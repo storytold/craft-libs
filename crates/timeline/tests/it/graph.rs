@@ -190,6 +190,37 @@ fn an_inline_range_widens_and_holds_while_shown() {
     assert_eq!(seen.borrow().range_events, events);
 }
 
+/// The readouts a frame painted: the numbers among its texts (an inline graph draws no value grid labels).
+fn readouts(fixture: &Fixture) -> Vec<(Rect, f64)> {
+    fixture.texts().iter().filter_map(|text| text.text.trim().parse::<f64>().ok().map(|value| (text.rect, value))).collect()
+}
+
+/// While a key drag is held, before the host takes the move, the dragged key stands where the pointer has taken it
+/// and reads its new value beside it, above it and past it; once the drag ends the readout goes (the host here keeps
+/// its curves, so the key is back where it was).
+#[trial]
+fn a_held_key_drag_shows_the_key_at_the_pointer_with_its_value() {
+    let (mut fixture, model, _) = graph(GraphLayout::Inline);
+    let start = target(&fixture, "").center();
+    let side = 16.0;
+    let near = |bounds: &[Rect], at: egui::Pos2| bounds.iter().any(|b| b.width() <= side && b.center().distance(at) < 2.0);
+    assert!(readouts(&fixture).is_empty(), "no readout at rest");
+    let lift = vec2(0.0, -30.0);
+    let at_rest_value = model.borrow().curves[0].keys[0].value;
+    fixture.drag_at_pausing(start, lift, |fixture| {
+        fixture.frame(Vec::new());
+        let shown = readouts(fixture);
+        assert_eq!(shown.len(), 1, "one readout while the drag is held: {shown:?}");
+        let (rect, value) = shown[0];
+        assert!(value > at_rest_value, "the readout is the raised value: {value} over {at_rest_value}");
+        let held = start + lift;
+        assert!(rect.left() > held.x && rect.bottom() < held.y, "the readout stands above and past the held key: {rect:?} at {held:?}");
+        assert!(near(fixture.shape_bounds(), held), "the key is painted at the pointer");
+    });
+    fixture.frame(Vec::new());
+    assert!(readouts(&fixture).is_empty(), "the readout goes with the drag");
+}
+
 /// A flat curve (every key and sample at one value) shown at its own range (`auto_range`, as a host shows a graph the
 /// first time) stands mid-graph, not on the plot's top or bottom edge.
 #[trial]
