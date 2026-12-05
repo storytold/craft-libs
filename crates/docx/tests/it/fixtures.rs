@@ -3140,6 +3140,41 @@ fn rounded_rectangle_corners_are_read_and_saved() {
     assert_eq!(corners(&craft_docx::read(&bytes).unwrap()), expected);
 }
 
+/// wordcraft#8725: a text box (`txBox="1"`) keeps its preset geometry. A rounded-rectangle box,
+/// and one continuing its text (`wps:linkedTxbx`), read as rounded rectangles with their corner
+/// and their story, and are saved as `roundRect`, not `rect`.
+#[test]
+fn text_boxes_keep_their_rounded_rectangle_geometry() {
+    let sppr = r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 30000"/></a:avLst></a:prstGeom>"#;
+    let nv = r#"<wps:cNvSpPr txBox="1"/>"#;
+    let text = r#"<wps:txbx id="1"><w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx>"#;
+    let body = [
+        anchored_wsp("Rounded box", 2540000, 254000, sppr, text, nv),
+        anchored_wsp("Rounded box 2", 2540000, 254000, sppr, r#"<wps:linkedTxbx id="1" seq="1"/>"#, nv),
+    ]
+    .concat();
+    let boxes = |d: &Document| -> Vec<(ShapeKind, Option<u32>, bool)> {
+        paras(d)[0]
+            .objects
+            .iter()
+            .filter_map(|o| match o {
+                InlineObject::Shape { kind, extra, story, .. } => Some((*kind, extra.corner, story.is_some())),
+                _ => None,
+            })
+            .collect()
+    };
+    let expected = vec![(ShapeKind::RoundedRectangle, Some(30_000), true); 2];
+    let d = read_body(&format!("<w:p>{body}</w:p>"));
+    assert_eq!(boxes(&d), expected);
+    assert_eq!(d.text_box_chains().len(), 1, "the second box still continues the first");
+    let bytes = craft_docx::write(&d).unwrap();
+    let mut xml = String::new();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+    std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+    assert_eq!(xml.matches(r#"<a:prstGeom prst="roundRect">"#).count(), 2, "{xml}");
+    assert_eq!(boxes(&craft_docx::read(&bytes).unwrap()), expected);
+}
+
 /// A `frame` preset (a letterhead's page border) is a frame, not a filled rectangle: its border
 /// width is its `adj1`, read, capped and written back as the same preset.
 #[test]
