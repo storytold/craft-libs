@@ -1,5 +1,6 @@
 //! Integration tests for craft-pcap.
 
+mod dns_answers_query_known_answers;
 mod dns_discovery_answers;
 mod dns_question_class;
 mod dns_rdata_names;
