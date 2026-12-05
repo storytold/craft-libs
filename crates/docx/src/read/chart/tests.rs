@@ -2014,6 +2014,27 @@ fn a_hidden_points_legend_key_is_blank_and_keeps_its_name() {
 }
 
 #[test]
+fn an_empty_points_legend_key_is_in_the_line_it_is_drawn_with() {
+    let keys = |plot: &str| {
+        let chart = Chart::parse(&space(plot), &theme()).expect("chart");
+        chart.legend_entries().into_iter().map(|e| e.1).collect::<Vec<_>>()
+    };
+    // A hidden point with a red line of its own keys in red; with no line, its key is blank.
+    let red =
+        r#"<c:dPt><c:idx val="1"/><c:spPr><a:noFill/><a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr></c:dPt>"#;
+    let s = with_dpts(&ser(0, "S", None, &CATS, &["1", "2", "3"]), red);
+    for plot in [format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#), column_chart("", std::slice::from_ref(&s))] {
+        let k = keys(&plot);
+        assert_eq!(k[1], Some(RED), "hidden point with a line: {plot}");
+        assert!(k[0].is_some_and(|c| c != RED) && k[2].is_some_and(|c| c != RED), "filled points key in their fill");
+    }
+    // An outline-only pie series keys every slice in its line.
+    let sp = r#"<c:spPr><a:noFill/><a:ln w="19050"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr>"#;
+    let s = ser(0, "S", None, &CATS, &["1", "2", "3"]).replacen("</c:tx>", &format!("</c:tx>{sp}"), 1);
+    assert_eq!(keys(&format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#)), vec![Some(RED); 3], "outline-only pie");
+}
+
+#[test]
 fn a_hidden_point_keeps_a_line_of_its_own() {
     // Point 1 has `a:noFill` and its own red line; the series has no line of its own, and in
     // the second case a line with `a:noFill`.

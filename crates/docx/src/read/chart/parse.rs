@@ -238,16 +238,23 @@ impl Chart {
     /// for any chart that varies colours by point (even when a series colour keeps the points one
     /// colour, as Word does), and for a one-series chart that could vary with a point coloured on
     /// its own (#5978); else one entry per series. Points without a category name (scatter) are
-    /// numbered. The key of a bar or slice left empty (`a:noFill`, its own or the series') is
-    /// `None`: Word leaves it blank and keeps its name.
+    /// numbered. A bar or slice left empty (`a:noFill`, its own or the series') keys in the
+    /// line it is drawn with (a hidden point's own, else its or the series' outline), as the
+    /// series legend keys an outline-only series; with no line the key is `None`: Word leaves
+    /// it blank and keeps its name.
     pub(super) fn legend_entries(&self) -> Vec<(String, Option<Rgb>)> {
         if self.point_legend {
             let n = if self.cats.is_empty() { self.n } else { self.cats.len() };
-            let hollow = |i: usize| matches!(self.kind, Kind::Bar | Kind::Pie | Kind::Doughnut) && self.series.first().is_some_and(|s| !s.fills(i));
+            let empty = |i: usize| self.series.first().filter(|s| matches!(self.kind, Kind::Bar | Kind::Pie | Kind::Doughnut) && !s.fills(i));
             return (0..n)
                 .map(|i| {
                     let name = self.cats.get(i).filter(|c| !c.is_empty()).cloned().unwrap_or_else(|| (i + 1).to_string());
-                    (name, (!hollow(i)).then(|| self.key_colour(0, i)))
+                    let key = match empty(i) {
+                        None => Some(self.key_colour(0, i)),
+                        Some(s) if s.hidden_point(i) => s.hidden_point_line(i).map(|(c, _)| c),
+                        Some(s) => s.outlines.get(i).copied().flatten(),
+                    };
+                    (name, key)
                 })
                 .collect();
         }
