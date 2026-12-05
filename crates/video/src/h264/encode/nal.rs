@@ -248,8 +248,12 @@ pub struct SliceHeader {
     pub log2_max_frame_num: u32,
     pub poc_lsb: u32,
     pub log2_max_poc_lsb: u32,
-    /// Reorder RefPicList0 so that this picNum difference (abs_diff_pic_num_minus1, subtract) comes first.
-    pub l0_modification: Option<u32>,
+    /// ref_pic_list_modification of RefPicList0: (modification_of_pic_nums_idc 0 or 1, abs_diff_pic_num_minus1) in
+    /// order; empty for the initial list.
+    pub l0_modification: Vec<(u32, u32)>,
+    /// Short-term reference frames this reference picture marks unused (memory_management_control_operation 1),
+    /// as difference_of_pic_nums_minus1; empty for the sliding window.
+    pub unref: Vec<u32>,
     pub cabac: bool,
     pub slice_qp: i32,
     pub pic_init_qp: i32,
@@ -297,14 +301,13 @@ impl SliceHeader {
                 }
             }
             // ref_pic_list_modification
-            match self.l0_modification {
-                Some(d) => {
-                    w.write_bit(true);
-                    w.write_ue(0); // modification_of_pic_nums_idc: subtract
+            w.write_bit(!self.l0_modification.is_empty());
+            if !self.l0_modification.is_empty() {
+                for &(idc, d) in &self.l0_modification {
+                    w.write_ue(idc);
                     w.write_ue(d);
-                    w.write_ue(3);
                 }
-                None => w.write_bit(false),
+                w.write_ue(3);
             }
             if self.slice_type == SliceType::B {
                 w.write_bit(false);
@@ -315,7 +318,14 @@ impl SliceHeader {
                 w.write_bit(false); // no_output_of_prior_pics_flag
                 w.write_bit(false); // long_term_reference_flag
             } else {
-                w.write_bit(false); // adaptive_ref_pic_marking_mode_flag
+                w.write_bit(!self.unref.is_empty()); // adaptive_ref_pic_marking_mode_flag
+                if !self.unref.is_empty() {
+                    for &d in &self.unref {
+                        w.write_ue(1); // mark a short-term picture unused
+                        w.write_ue(d);
+                    }
+                    w.write_ue(0);
+                }
             }
         }
         if self.cabac && self.slice_type != SliceType::I {

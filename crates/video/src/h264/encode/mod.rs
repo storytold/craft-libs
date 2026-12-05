@@ -3,7 +3,8 @@
 //! - Profiles: Constrained Baseline (CAVLC, I/P), Main (CABAC, I/P/B) and High (CABAC, 8x8 transform, I/P/B), 4:2:0 8-bit;
 //!   High 10 (4:2:0, 8 to 10 bits, input via [`YuvFrame16`]) and the intra-only High 10 Intra.
 //! - Intra 16x16 / 4x4 / 8x8 mode decision, hexagon motion search with quarter-sample refinement,
-//!   16x16/16x8/8x16/8x8 partitions, P_Skip, B-frames with spatial direct/B_Skip, in-loop deblocking.
+//!   16x16/16x8/8x16/8x8 partitions, P_Skip, B-frames with spatial direct/B_Skip (the middle one of each group a
+//!   reference for the others in progressive streams), in-loop deblocking.
 //! - Interlaced frames coded as frame pictures or as field pairs, chosen per frame (field pictures refer to two
 //!   fields per list).
 //! - Rate control: constant QP, constant quality (CRF-like), 1-pass ABR with VBV, 2-pass VBR; a macroblock tree (a
@@ -295,9 +296,15 @@ impl EncoderConfig {
             return Err(Error::InvalidConfig(format!("an interlaced picture {} lines high is not a whole number of macroblock pairs", self.height)));
         }
         let fps = self.fps_num as f64 / self.fps_den as f64;
+        // A B-frame of each group of two or more is kept as a reference for the others (progressive frames only).
+        let pyramid =
+            !self.intra_only && self.profile != Profile::Baseline && self.interlaced.is_none() && self.bframes >= 2 && self.preset != Preset::Speed;
         // Field pairs keep two reference frames: the second field refers to the first and to the previous frame.
+        // B-frames refer to the reference frames on both sides, and the B-frames of a group also to its B reference.
         let max_refs = if self.intra_only {
             0
+        } else if pyramid {
+            3
         } else if (self.bframes > 0 && self.profile != Profile::Baseline) || self.interlaced.is_some() {
             2
         } else {
@@ -362,7 +369,7 @@ impl EncoderConfig {
         } else {
             level
         };
-        Ok(Plan { mbw, mbh, fps, max_refs, qp_min, vbv, level })
+        Ok(Plan { mbw, mbh, fps, max_refs, qp_min, vbv, level, pyramid })
     }
 }
 
@@ -376,6 +383,8 @@ struct Plan {
     /// VBV maximum rate and buffer size, in kbit/s and kbit.
     vbv: (Option<u32>, Option<u32>),
     level: u8,
+    /// A B-frame of each group of two or more is a reference for the other B-frames of the group.
+    pyramid: bool,
 }
 
 /// A planar 4:2:0 8-bit input picture of the configured size.
@@ -498,6 +507,8 @@ struct Input<P> {
     tree_refs: [Option<u64>; 2],
     /// How many times its size at the frame quantiser the macroblock tree's quantiser offsets make the frame (1 without).
     boost: f64,
+    /// A B-frame kept as a reference for the other B-frames of its group.
+    bref: bool,
 }
 
 struct Pool {
@@ -531,6 +542,8 @@ struct Core<P> {
     rc: ratecontrol::RateControl,
     record_pass1: bool,
     pending: VecDeque<Input<P>>,
+    /// The non-reference B-frames of the last group, held back to be coded with the next P frame.
+    held_bs: Vec<Input<P>>,
     /// Frames analysed and given their type but not yet coded: the macroblock tree looks this far ahead.
     lookahead: VecDeque<Input<P>>,
     la_depth: usize,
@@ -575,6 +588,11 @@ struct Core<P> {
     ref_uid: u32,
     max_refs: usize,
     depth: Depth,
+    /// [`Plan::pyramid`], and how many frames a picture may be decoded before frames shown before it.
+    pyramid: bool,
+    reorder: u32,
+    /// The half-resolution picture of the B reference of the group being coded.
+    bref_lowres: Option<Arc<LowRes>>,
 }
 
 /// How strongly the macroblock tree lowers the quantiser of blocks that later pictures take over: the QP offset is
@@ -648,7 +666,7 @@ impl<P: Pixel> Core<P> {
     }
 
     fn new_with_extra_motion_search_starts(mut cfg: EncoderConfig, extra_motion_search_starts: bool) -> Result<Self, Error> {
-        let Plan { mbw, mbh, fps, max_refs, qp_min, vbv, level } = cfg.plan()?;
+        let Plan { mbw, mbh, fps, max_refs, qp_min, vbv, level, pyramid } = cfg.plan()?;
         if cfg.profile == Profile::Baseline || cfg.intra_only {
             cfg.bframes = 0;
         }
@@ -751,7 +769,15 @@ impl<P: Pixel> Core<P> {
             // constraint_set3_flag marks High 10 Intra (A.2.8).
             Profile::High10 => (110, if cfg.intra_only { 0x10 } else { 0x00 }),
         };
-        let reorder = if cfg.bframes > 0 { 1 } else { 0 };
+        // A group's B reference is its middle B-frame (the first of two): the B-frames before it are coded after it and
+        // after the P frame.
+        let reorder = if cfg.bframes == 0 {
+            0
+        } else if pyramid {
+            1 + (u32::from(cfg.bframes) - 1) / 2
+        } else {
+            1
+        };
         let sps = Sps {
             profile_idc,
             constraint_flags: constraint,
@@ -831,6 +857,7 @@ impl<P: Pixel> Core<P> {
             rc,
             record_pass1,
             pending: VecDeque::new(),
+            held_bs: Vec::new(),
             lookahead: VecDeque::new(),
             la_depth,
             la_open: 0,
@@ -864,6 +891,9 @@ impl<P: Pixel> Core<P> {
             ref_uid: 0,
             max_refs,
             depth,
+            pyramid,
+            reorder,
+            bref_lowres: None,
             cfg,
         })
     }
@@ -984,6 +1014,7 @@ impl<P: Pixel> Core<P> {
             motion: None,
             tree_refs: [None; 2],
             boost: 1.0,
+            bref: false,
         };
         self.plan_ahead(input);
         let mut out = Vec::new();
@@ -1002,6 +1033,7 @@ impl<P: Pixel> Core<P> {
             self.process(i, &mut out);
         }
         self.flush_minigop(&mut out);
+        self.flush_held(&mut out);
         self.release(out, true)
     }
 
@@ -1010,6 +1042,7 @@ impl<P: Pixel> Core<P> {
     fn process(&mut self, mut input: Input<P>, out: &mut Vec<Packet>) {
         if input.idr {
             self.flush_minigop(out);
+            self.flush_held(out);
             self.last_idr = input.display;
             let fields = self.field_coded([&input]);
             self.apply_tree(&mut [&mut input]);
@@ -1050,18 +1083,29 @@ impl<P: Pixel> Core<P> {
         }
         let start = self.lookahead.len() - n;
         let last = n - 1;
-        let next = self.lookahead.back().map(|i| (i.display, Arc::clone(&i.lowres)));
-        let prev = self.la_last_ref.clone();
+        // the B reference: the middle B-frame of two or more (the first of two)
+        let bref = (self.pyramid && last >= 2).then(|| (last - 1) / 2);
+        let at = |k: usize| self.lookahead.get(start + k).map(|i| (i.display, Arc::clone(&i.lowres)));
+        let (prev, next, bref_of) = (self.la_last_ref.clone(), at(last), bref.and_then(at));
+        // what each list refers to: the reference before and the reference after, a B reference between them for the
+        // other B-frames of its group
+        let refs: Vec<[Option<RefOf>; 2]> = (0..n)
+            .map(|k| match bref {
+                _ if k == last => [prev.clone(), None],
+                Some(b) if k < b => [prev.clone(), bref_of.clone()],
+                Some(b) if k > b => [bref_of.clone(), next.clone()],
+                _ => [prev.clone(), next.clone()],
+            })
+            .collect();
         let tree = self.tree_strength > 0.0;
         let pool = &self.pool;
-        for (k, i) in self.lookahead.range_mut(start..).enumerate() {
-            // a B-frame refers to the reference frames before and after it, a P frame to the one before it
-            let l1 = if k == last { None } else { next.clone() };
+        for (k, (i, [l0, l1])) in self.lookahead.range_mut(start..).zip(refs).enumerate() {
             i.kind = Some(if k == last { SliceType::P } else { SliceType::B });
-            i.tree_refs = [prev.as_ref().map(|r| r.0), l1.as_ref().map(|r| r.0)];
-            if let (true, Some((_, l0))) = (tree, &prev) {
+            i.bref = bref == Some(k);
+            i.tree_refs = [l0.as_ref().map(|r| r.0), l1.as_ref().map(|r| r.0)];
+            if let (true, Some((_, l0))) = (tree, l0) {
                 let l1 = l1.map(|r| r.1);
-                i.motion = Some(pool.install(|| lookahead::motion(&i.lowres, &i.intra, l0, l1.as_deref())));
+                i.motion = Some(pool.install(|| lookahead::motion(&i.lowres, &i.intra, &l0, l1.as_deref())));
             }
         }
         self.la_last_ref = next;
@@ -1083,8 +1127,9 @@ impl<P: Pixel> Core<P> {
                     None | Some(SliceType::I) => break,
                     Some(SliceType::B) => group.push(i),
                     Some(_) => {
-                        // coding order: the P frame, then the B-frames before it
                         order.push(i);
+                        // coding order: the P frame, the B reference, the other B-frames
+                        group.sort_by_key(|b| !b.bref);
                         order.append(&mut group);
                     }
                 }
@@ -1173,7 +1218,7 @@ impl<P: Pixel> Core<P> {
             } else if self.all_pts.len() >= 2 {
                 let mut v = self.all_pts.clone();
                 v.sort_unstable();
-                self.dts_offset = Some(v[1] - v[0]);
+                self.dts_offset = Some((v[1] - v[0]).saturating_mul(i64::from(self.reorder.max(1))));
             } else if flushing {
                 self.dts_offset = Some(0);
             } else {
@@ -1194,16 +1239,41 @@ impl<P: Pixel> Core<P> {
         let fields = self.field_coded(self.pending.iter());
         let Some(mut p) = self.pending.pop_back() else { return };
         let mut bs: Vec<Input<P>> = self.pending.drain(..).collect();
+        // The B reference: the middle B-frame of two or more (the first of two), as the lookahead planned it. Coding
+        // order: the P frame, the B reference, the other B-frames.
+        let k = (self.pyramid && bs.len() >= 2).then(|| (bs.len() - 1) / 2);
+        for (j, b) in bs.iter_mut().enumerate() {
+            b.bref = Some(j) == k;
+        }
+        let mut bref = k.map(|k| bs.remove(k));
         {
-            let mut batch: Vec<&mut Input<P>> = std::iter::once(&mut p).chain(bs.iter_mut()).collect();
+            let mut batch: Vec<&mut Input<P>> = std::iter::once(&mut p).chain(bref.iter_mut()).chain(bs.iter_mut()).collect();
             self.apply_tree(&mut batch);
         }
-        let bs: Vec<(Input<P>, SliceType, bool)> = bs.into_iter().map(|b| (b, SliceType::B, false)).collect();
-        self.encode_batch(vec![(p, SliceType::P, false)], fields, out);
-        if !bs.is_empty() {
-            // B-frames are non-reference pictures: encode them all concurrently.
-            self.encode_batch(bs, fields, out);
+        // With B references (progressive frames), the other B-frames of the group before are coded side by side with
+        // this P frame, which refers to neither them nor their B reference, and come before it in the stream: two
+        // rounds of pictures per group, as without B references (the P frame, then the B-frames), not three.
+        let mut first: Vec<(Input<P>, SliceType, bool)> = std::mem::take(&mut self.held_bs).into_iter().map(|b| (b, SliceType::B, false)).collect();
+        first.push((p, SliceType::P, false));
+        self.encode_batch(first, fields, out);
+        self.bref_lowres = None;
+        if let Some(b) = bref {
+            self.encode_batch(vec![(b, SliceType::B, false)], fields, out);
+            self.held_bs = bs;
+        } else if !bs.is_empty() {
+            // The other B-frames are non-reference pictures: encode them all concurrently.
+            self.encode_batch(bs.into_iter().map(|b| (b, SliceType::B, false)).collect(), fields, out);
         }
+    }
+
+    /// Code the B-frames held back to go with the next P frame (see [`Self::flush_minigop`]): before an IDR frame,
+    /// which clears the references they refer to, and at the end.
+    fn flush_held(&mut self, out: &mut Vec<Packet>) {
+        let held: Vec<(Input<P>, SliceType, bool)> = std::mem::take(&mut self.held_bs).into_iter().map(|b| (b, SliceType::B, false)).collect();
+        if !held.is_empty() {
+            self.encode_batch(held, false, out);
+        }
+        self.bref_lowres = None;
     }
 
     /// Whether interlaced frames are coded as field pairs rather than frame pictures: when more than one in fifteen
@@ -1364,6 +1434,10 @@ impl<P: Pixel> Core<P> {
         // the reference frames: (frame number, order count, DPB index of the frame, of its top and of its bottom field)
         let mut frames: Vec<(u32, i32, [Option<usize>; 3])> = Vec::new();
         for (i, r) in self.dpb.iter().enumerate() {
+            // only B-frames refer to B references
+            if r.bref && st == SliceType::P {
+                continue;
+            }
             let k = match frames.iter().position(|f| f.0 == r.pair) {
                 Some(k) => k,
                 None => {
@@ -1455,7 +1529,7 @@ impl<P: Pixel> Core<P> {
         let refs: Vec<&LowRes> = match st {
             SliceType::I => Vec::new(),
             SliceType::P => self.ref_lowres.last().map(|r| r.as_ref()).into_iter().collect(),
-            SliceType::B => self.ref_lowres.iter().map(|r| r.as_ref()).collect(),
+            SliceType::B => self.ref_lowres.iter().chain(&self.bref_lowres).map(|r| r.as_ref()).collect(),
         };
         let inter = if refs.is_empty() {
             input.cplx.inter
@@ -1467,7 +1541,7 @@ impl<P: Pixel> Core<P> {
             SliceType::I => input.cplx.intra,
             _ => inter,
         } as f64;
-        let qpf = self.rc.frame_qp(st, input.cplx.intra as f64, inter as f64, self.coded_count as usize + queued, input.boost);
+        let qpf = self.rc.frame_qp(st, input.bref, input.cplx.intra as f64, inter as f64, self.coded_count as usize + queued, input.boost);
         // Rate control works in QPY; the slice encoders in QP' = QPY + QpBdOffset (0..=51 + offset).
         let qpy = qpf.round().clamp(f64::from(-self.depth.qp_offset), 51.0) as i32;
         (qpf, qpy, cplx)
@@ -1490,17 +1564,24 @@ impl<P: Pixel> Core<P> {
         } else {
             0
         };
+        let frame_num = self.next_frame_num % (1 << LOG2_MAX_FRAME_NUM);
+        let (l0_modification, unref, unref_pairs) = if self.pyramid && parity.is_none() && st == SliceType::P {
+            self.p_list_commands(&l0, frame_num, nal_ref_idc != 0 && !idr)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
         let hdr = SliceHeader {
             first_mb: 0,
             slice_type: st,
             nal_ref_idc,
             idr,
             idr_pic_id: self.idr_count % 2,
-            frame_num: self.next_frame_num % (1 << LOG2_MAX_FRAME_NUM),
+            frame_num,
             log2_max_frame_num: LOG2_MAX_FRAME_NUM,
             poc_lsb: (poc as u32) % (1 << LOG2_MAX_POC_LSB),
             log2_max_poc_lsb: LOG2_MAX_POC_LSB,
-            l0_modification: None,
+            l0_modification,
+            unref,
             cabac: self.params.cabac,
             slice_qp: qpy,
             pic_init_qp: 26,
@@ -1513,7 +1594,62 @@ impl<P: Pixel> Core<P> {
         };
         let rec = self.new_picture(parity);
         let mbs = self.new_mbs_for(parity);
-        Job { src, st, idr, qp, aq, hdr, nal_ref_idc, l0, l1, poc, parity, pair: fj.pair, rec: Some(rec), mbs, results: Vec::new() }
+        Job {
+            src,
+            st,
+            idr,
+            qp,
+            aq,
+            hdr,
+            nal_ref_idc,
+            l0,
+            l1,
+            poc,
+            parity,
+            pair: fj.pair,
+            bref: fj.reference && st == SliceType::B,
+            unref_pairs,
+            rec: Some(rec),
+            mbs,
+            results: Vec::new(),
+        }
+    }
+
+    /// A P frame's RefPicList0 is its active references (`l0`, DPB indices) in order, without the B references that
+    /// its initial list (every short-term reference frame by descending PicNum, 8.2.4.2.1) starts with: the
+    /// ref_pic_list_modification (8.2.4.3.1) that makes it so when the initial list differs. A reference P frame also
+    /// marks the B references in the DPB unused (memory_management_control_operation 1, 8.2.5.4.1), so that no later
+    /// frame refers to them: those commands, as difference_of_pic_nums_minus1, and the reference frames they drop.
+    fn p_list_commands(&self, l0: &[usize], frame_num: u32, reference: bool) -> (Vec<(u32, u32)>, Vec<u32>, Vec<u32>) {
+        let max = 1i64 << LOG2_MAX_FRAME_NUM;
+        let cur = i64::from(frame_num);
+        // FrameNumWrap (8.2.4.1), the PicNum of a frame
+        let pic_num = |r: &RefPic<P>| {
+            let f = i64::from(r.frame_num);
+            if f > cur { f - max } else { f }
+        };
+        let mut init: Vec<usize> = (0..self.dpb.len()).filter(|&i| self.dpb[i].parity.is_none()).collect();
+        init.sort_by_key(|&i| std::cmp::Reverse(pic_num(&self.dpb[i])));
+        let mut mods = Vec::new();
+        if init.get(..l0.len()) != Some(l0) {
+            let mut pred = cur;
+            for &i in l0 {
+                let Some(r) = self.dpb.get(i) else { continue };
+                let v = pic_num(r).rem_euclid(max);
+                let down = (pred - v).rem_euclid(max);
+                let up = (v - pred).rem_euclid(max);
+                mods.push(if down <= up { (0, (down - 1).max(0) as u32) } else { (1, (up - 1).max(0) as u32) });
+                pred = v;
+            }
+        }
+        let (mut unref, mut pairs) = (Vec::new(), Vec::new());
+        if reference {
+            for r in self.dpb.iter().filter(|r| r.bref && r.parity.is_none()) {
+                unref.push((cur - pic_num(r) - 1).max(0) as u32);
+                pairs.push(r.pair);
+            }
+        }
+        (mods, unref, pairs)
     }
 
     /// Plan a frame at frame level: its type, quantiser and reference number. `queued` is the number of frames
@@ -1535,13 +1671,17 @@ impl<P: Pixel> Core<P> {
             (false, _) => (self.pick_refs(st, None, 2 * d).0, 2 * d),
         };
         let (qpf, qpy, cplx) = self.frame_rate(st, input, queued);
-        let reference = st != SliceType::B;
+        let reference = st != SliceType::B || input.bref;
         if reference {
             self.ref_frames = self.ref_frames.wrapping_add(1);
+        }
+        if st != SliceType::B {
             if self.ref_lowres.len() >= 2 {
                 self.ref_lowres.remove(0);
             }
             self.ref_lowres.push(Arc::clone(&input.lowres));
+        } else if input.bref {
+            self.bref_lowres = Some(Arc::clone(&input.lowres));
         }
         FrameJob { pts: input.pts, st, idr, qpf, qpy, cplx, reference, pair: self.ref_frames, poc, fields, boost: input.boost }
     }
@@ -1555,6 +1695,7 @@ impl<P: Pixel> Core<P> {
         pairs.dedup();
         for pair in pairs {
             let has = |p: Option<u8>| self.dpb.iter().any(|r| r.pair == pair && r.parity == p);
+            let (frame_num, bref) = self.dpb.iter().find(|r| r.pair == pair).map_or((0, false), |r| (r.frame_num, r.bref));
             let made: Vec<(Frame<P>, Option<u8>, i32)> = if fields {
                 if has(Some(0)) && has(Some(1)) {
                     continue;
@@ -1600,7 +1741,7 @@ impl<P: Pixel> Core<P> {
                     build_hpel(&f.y, depth, hp)
                 });
                 self.ref_uid += 1;
-                self.dpb.push(RefPic { frame: f, hpel, mbs: Vec::new(), poc, id: self.ref_uid, parity, pair });
+                self.dpb.push(RefPic { frame: f, hpel, mbs: Vec::new(), poc, id: self.ref_uid, parity, pair, frame_num, bref });
             }
         }
     }
@@ -1752,7 +1893,7 @@ impl<P: Pixel> Core<P> {
                     field: j.parity.is_some(),
                 })
                 .collect();
-            let deblock: Vec<bool> = jobs.iter().map(|j| j.hdr.slice_type != SliceType::B || capture).collect();
+            let deblock: Vec<bool> = jobs.iter().map(|j| j.nal_ref_idc != 0 || capture).collect();
             type Task<'t, P> = (usize, usize, usize, usize, &'t mut [P], &'t mut [P], &'t mut [P], &'t mut [MbInfo]);
             let mut tasks: Vec<Task<P>> = Vec::new();
             for (pi, (rec, mbs)) in bufs.iter_mut().enumerate() {
@@ -1812,7 +1953,7 @@ impl<P: Pixel> Core<P> {
     /// The NAL units of one coded picture, in its access unit's order. A reference picture joins the DPB (true
     /// returned); the reconstruction is captured into the frame's `recon` when that is on.
     fn finish_picture(&mut self, job: Job<P>, nals: &mut Vec<Vec<u8>>, recon: &mut Option<ReconFrame>) -> bool {
-        let Job { src, st, idr, poc, parity, pair, nal_ref_idc, rec, mbs, results, .. } = job;
+        let Job { src, st, idr, poc, parity, pair, nal_ref_idc, rec, mbs, results, bref, unref_pairs, hdr, .. } = job;
         let Some(mut rec) = rec else { return false };
         let annexb = self.cfg.format == PacketFormat::AnnexB;
         if annexb && self.cfg.aud {
@@ -1869,9 +2010,17 @@ impl<P: Pixel> Core<P> {
                 build_hpel(&rec.y, depth, hp)
             });
             self.ref_uid += 1;
-            // Sliding window (8.2.5.3): a new reference frame (or its first field) makes room by dropping the oldest
-            // frame once max_num_ref_frames are kept; a second field joins its frame.
-            if !self.dpb.iter().any(|r| r.pair == pair) {
+            // Marked unused by the picture's memory management control operations (8.2.5.4), or the sliding window
+            // (8.2.5.3): a new reference frame (or its first field) makes room by dropping the oldest frame once
+            // max_num_ref_frames are kept; a second field joins its frame.
+            if !unref_pairs.is_empty() {
+                let (old, keep): (Vec<RefPic<P>>, Vec<RefPic<P>>) =
+                    std::mem::take(&mut self.dpb).into_iter().partition(|r| unref_pairs.contains(&r.pair));
+                self.dpb = keep;
+                for r in old {
+                    self.recycle_ref(r);
+                }
+            } else if !self.dpb.iter().any(|r| r.pair == pair) {
                 let mut pairs: Vec<u32> = self.dpb.iter().map(|r| r.pair).collect();
                 pairs.sort_unstable();
                 pairs.dedup();
@@ -1885,7 +2034,7 @@ impl<P: Pixel> Core<P> {
                     }
                 }
             }
-            self.dpb.push(RefPic { frame: rec, hpel, mbs, poc, id: self.ref_uid, parity, pair });
+            self.dpb.push(RefPic { frame: rec, hpel, mbs, poc, id: self.ref_uid, parity, pair, frame_num: hdr.frame_num, bref });
         } else {
             self.recycle(rec);
             self.recycle_mbs(mbs);
@@ -1908,7 +2057,7 @@ impl<P: Pixel> Core<P> {
             data.extend_from_slice(n);
         }
         let total_bits = data.len() as u64 * 8;
-        self.rc.update(fj.st, fj.qpf, fj.cplx, total_bits, fj.boost);
+        self.rc.update(fj.st, fj.reference, fj.qpf, fj.cplx, total_bits, fj.boost);
         if self.record_pass1 {
             self.rc.record_pass1(fj.st, fj.qpf, fj.cplx, total_bits);
         }
@@ -2027,6 +2176,10 @@ struct Job<P> {
     poc: i32,
     parity: Option<u8>,
     pair: u32,
+    /// A B reference.
+    bref: bool,
+    /// The reference frames this picture marks unused (see [`Core::p_list_commands`]).
+    unref_pairs: Vec<u32>,
     rec: Option<Frame<P>>,
     mbs: Vec<MbInfo>,
     results: Vec<SliceOut>,
@@ -2418,6 +2571,47 @@ mod tests {
     fn rate_distortion_optimisation_lowers_the_coded_cost() {
         let (on, off) = (picture_cost(true), picture_cost(false));
         assert!(on < off * 0.98, "with {on:.0}, without {off:.0}");
+    }
+
+    /// The nal_ref_idc of the first slice of each packet, with the packet's frame type.
+    fn slice_ref_idc(packets: &[Packet]) -> Vec<(FrameType, u8)> {
+        packets
+            .iter()
+            .filter_map(|p| {
+                let at = p.data.windows(5).position(|w| w[..4] == [0, 0, 0, 1] && matches!(w[4] & 0x1f, 1 | 5))?;
+                Some((p.frame_type, (p.data[at + 4] >> 5) & 3))
+            })
+            .collect()
+    }
+
+    /// With two B-frames per group, the first of each group is a reference (nal_ref_idc set) for the other: P frames
+    /// never refer to a B-frame, a group's B reference is gone from the DPB once the next P frame is coded, and the DPB
+    /// stays within max_num_ref_frames.
+    #[test]
+    fn b_references_serve_only_their_group() {
+        let (w, h) = (64usize, 48usize);
+        let mut cfg = EncoderConfig::new(w as u32, h as u32, 30, 1);
+        cfg.bframes = 2;
+        cfg.rate = RateControl::Crf(26.0);
+        cfg.threads = 1;
+        cfg.scenecut = false;
+        let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
+        let mut packets = Vec::new();
+        for t in 0..19 {
+            let (y, u, v) = camera(w, h, t);
+            packets.extend(core.try_encode(Source::Eight(&YuvFrame { y: &y, u: &u, v: &v, y_stride: w, uv_stride: w / 2 }), t as i64).unwrap());
+            assert!(core.dpb.iter().filter(|r| r.bref).count() <= 1, "one B reference at a time");
+            assert!(core.dpb.len() <= core.max_refs, "{} references kept, max_num_ref_frames {}", core.dpb.len(), core.max_refs);
+            let (l0, _) = core.ref_lists(SliceType::P, None, 1000);
+            assert!(l0.iter().all(|&i| !core.dpb[i].bref), "a P frame would refer to a B-frame");
+        }
+        packets.extend(core.flush());
+        let refs = slice_ref_idc(&packets);
+        // I P B B P B B ... : one reference B-frame per group of two
+        let b_refs = refs.iter().filter(|(t, r)| *t == FrameType::B && *r != 0).count();
+        let bs = refs.iter().filter(|(t, _)| *t == FrameType::B).count();
+        assert_eq!((bs, b_refs), (12, 6), "{refs:?}");
+        assert!(core.reorder == 1, "the first B-frame of two is the reference: no more reordering than without");
     }
 
     /// Picture `t` of a clip whose left half is a still texture and whose right half is new noise in every picture (in

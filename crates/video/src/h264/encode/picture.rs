@@ -76,6 +76,10 @@ pub struct RefPic<P> {
     pub parity: Option<u8>,
     /// The reference frame the picture belongs to, counted in decoding order (both fields of a frame share it).
     pub pair: u32,
+    /// The frame_num it was coded with.
+    pub frame_num: u32,
+    /// A B-frame kept as a reference (only the B-frames of its own group refer to it).
+    pub bref: bool,
 }
 
 /// Compute the H, V and centre half-sample planes over the whole padded area (clamped at the buffer edge,

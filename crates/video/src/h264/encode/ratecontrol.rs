@@ -67,7 +67,17 @@ const FIRST_PASS_STEP: f64 = 2.0;
 /// and the proportions kept between them while a type is unobserved. Measured on natural 1080p footage and
 /// synthetic sources at 4 to 25 Mbit/s: I and P frames come out near 1 (0.6 to 1.8), B frames far below
 /// (0.02 to 0.5 on natural footage, up to 1.1 on synthetic sources).
-const INITIAL_COEF: [f64; 3] = [1.0, 1.0, 0.3];
+///
+/// A B-frame kept as a reference for the other B-frames of its group has a model of its own (the fourth): it is coded
+/// finer than the others and costs, for its complexity, between a P frame and a B-frame; with pictures shown twice,
+/// the other B-frames of its group repeat it at next to no cost, and a model shared with them priced it many times too
+/// high.
+const INITIAL_COEF: [f64; 4] = [1.0, 1.0, 0.3, 0.6];
+
+/// The rate model of a frame of type `t`, a B reference for `bref` (see [`INITIAL_COEF`]).
+fn model_idx(t: SliceType, bref: bool) -> usize {
+    if bref && t == SliceType::B { 3 } else { type_idx(t) }
+}
 
 /// Statistics of one frame from the first pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -260,8 +270,8 @@ pub struct RateControl {
     kind: RcKind,
     fps: f64,
     /// bits ≈ coef * cplx / qscale per frame type.
-    coef: [f64; 3],
-    coef_n: [u32; 3],
+    coef: [f64; 4],
+    coef_n: [u32; 4],
     total_bits: f64,
     frames: u64,
     sum_s: f64,
@@ -275,8 +285,8 @@ pub struct RateControl {
     prior: Option<(f64, f64)>,
     /// 1-pass ABR: the rate-model terms (`coef · cplx^QCOMP / type_factor`) of the recently coded P and B frames,
     /// averaged per type, and how many frames of each type have been coded (indexed like `coef`; I unused).
-    type_s: [f64; 3],
-    type_n: [u32; 3],
+    type_s: [f64; 4],
+    type_n: [u32; 4],
     /// 1-pass ABR: B-frames per P frame, the distance between IDR frames, and how many inter frames pay back what
     /// an I frame takes beyond an even share (its GOP, at most a second of frames).
     bframes: f64,
@@ -303,6 +313,8 @@ pub struct RateControl {
     /// and how many reference frames have been coded.
     ref_peq: [f64; 2],
     refs_n: u32,
+    /// The QP of the B reference of the group being coded, as a P-frame QP.
+    bref_peq: Option<f64>,
     /// The qscale of each frame type relative to a P frame's.
     tf: TypeFactors,
 }
@@ -316,7 +328,7 @@ impl RateControl {
             kind,
             fps,
             coef: INITIAL_COEF,
-            coef_n: [0; 3],
+            coef_n: [0; 4],
             total_bits: 0.0,
             frames: 0,
             sum_s: 0.0,
@@ -326,8 +338,8 @@ impl RateControl {
             pass1: Vec::new(),
             last_q: 0.0,
             prior: None,
-            type_s: [0.0; 3],
-            type_n: [0; 3],
+            type_s: [0.0; 4],
+            type_n: [0; 4],
             bframes: f64::from(bframes),
             keyint: f64::from(keyint.max(1)),
             payback: f64::from(keyint.max(1) - 1).min(fps),
@@ -341,6 +353,7 @@ impl RateControl {
             seg_left: 0,
             ref_peq: [0.0; 2],
             refs_n: 0,
+            bref_peq: None,
             tf,
         }
     }
@@ -348,7 +361,7 @@ impl RateControl {
     /// The average rate-model term of a frame of type index `k`; before the first of that type, the model's
     /// guess for a frame of complexity `c0`.
     fn type_term(&self, k: usize, c0: f64) -> f64 {
-        if self.type_n[k] > 0 { self.type_s[k] } else { self.coef[k] * c0.powf(QCOMP) / self.tf.0[k] }
+        if self.type_n[k] > 0 { self.type_s[k] } else { self.coef[k] * c0.powf(QCOMP) / self.tf.0[k.min(2)] }
     }
 
     /// The average rate-model term of an inter frame: P and B frames in the proportion the GOP structure codes them.
@@ -425,10 +438,11 @@ impl RateControl {
     /// Choose the frame QP (fractional) for frame `index` (coding order) of `t` with lookahead complexities `intra` and
     /// `inter` (against the frames it is predicted from; an I frame's against the frame before it). The rate model
     /// follows the intra one for an I frame and the inter one otherwise; a first-pass segment's quantiser the inter one.
-    /// `boost` is how many times its size at the frame quantiser the macroblock quantiser offsets make the frame.
-    pub fn frame_qp(&mut self, t: SliceType, intra: f64, inter: f64, index_in_coding_order: usize, boost: f64) -> f64 {
+    /// `boost` is how many times its size at the frame quantiser the macroblock quantiser offsets make the frame, and
+    /// `bref` says a B-frame is a reference.
+    pub fn frame_qp(&mut self, t: SliceType, bref: bool, intra: f64, inter: f64, index_in_coding_order: usize, boost: f64) -> f64 {
         let boost = if boost.is_finite() && boost > 0.0 { boost } else { 1.0 };
-        let ti = type_idx(t);
+        let ti = model_idx(t, bref);
         let cplx = if t == SliceType::I { intra } else { inter }.max(1.0);
         let qp = match &self.kind {
             RcKind::Qp(q) => {
@@ -481,11 +495,14 @@ impl RateControl {
                     let qp = qscale2qp(rf * cplx.powf(1.0 - QCOMP) * self.tf.of(t) * if t == SliceType::B { ABR_B_FACTOR } else { 1.0 });
                     // A B-frame that nearly repeats a reference costs next to nothing coded no finer than its references,
                     // but by its complexity was coded up to 13 QP finer, at many times its share of bits correcting
-                    // them: it is held to the QP of the coarser of the two references around it, the P/B ratio
-                    // coarser. Held to their mean, a B-frame repeating the reference coded coarser was coded finer
-                    // than the picture it repeats.
+                    // them: it is held to the QP of the coarsest of the references it may repeat (the two around it,
+                    // and its group's B reference), the P/B ratio coarser. Held to the mean of the two around it, a
+                    // B-frame repeating a reference coded coarser than the other was coded finer than the picture it
+                    // repeats, and with a B reference repeated by the other B-frame of its group, at up to a hundred
+                    // times its share.
                     let near_repeat = t == SliceType::B && self.refs_n >= 2 && inter < NEAR_REPEAT * intra;
-                    if near_repeat { qp.max(self.ref_peq[0].max(self.ref_peq[1]) + self.tf.offset(t)) } else { qp }
+                    let coarsest = self.ref_peq[0].max(self.ref_peq[1]).max(if bref { f64::MIN } else { self.bref_peq.unwrap_or(f64::MIN) });
+                    if near_repeat { qp.max(coarsest + self.tf.offset(t)) } else { qp }
                 } else {
                     let seg = match self.seg_qp {
                         Some(qp) if t == SliceType::B || (t == SliceType::P && self.seg_left > 0 && settled) => {
@@ -542,13 +559,16 @@ impl RateControl {
     }
 
     /// Update after coding a frame with actual `bits`; `boost` as in [`Self::frame_qp`].
-    pub fn update(&mut self, t: SliceType, qp: f64, cplx: f64, bits: u64, boost: f64) {
+    pub fn update(&mut self, t: SliceType, bref: bool, qp: f64, cplx: f64, bits: u64, boost: f64) {
         let boost = if boost.is_finite() && boost > 0.0 { boost } else { 1.0 };
-        let ti = type_idx(t);
+        let ti = model_idx(t, bref);
         let cplx = cplx.max(1.0);
         if t != SliceType::B {
             self.ref_peq = [self.ref_peq[1], qp - self.tf.offset(t)];
             self.refs_n = self.refs_n.saturating_add(1);
+            self.bref_peq = None;
+        } else if bref {
+            self.bref_peq = Some(qp - self.tf.offset(t));
         }
         // 1-pass ABR: what the model expected a frame of this type to cost before this one was measured
         let c0 = self.prior.map_or(cplx, |p| p.1);
