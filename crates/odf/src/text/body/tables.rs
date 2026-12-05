@@ -2,6 +2,41 @@
 
 use super::{Borders, Cell, FTable};
 
+/// The covered cells under a cell that spans rows and columns (a file has one for each column) are
+/// the one cell, as many columns wide, that the model's merged cells below a spanning one are: the
+/// several would not match the span above.
+pub(in crate::text) fn merge_covered(rows: &mut [Vec<Cell>]) {
+    for r in 0..rows.len() {
+        let mut g = 0usize;
+        let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+        for c in rows[r].iter() {
+            let (span, down) = (c.colspan.clamp(1, 63) as usize, c.rowspan.clamp(1, 1000) as usize);
+            if down > 1 && span > 1 {
+                spans.push((g, span, down));
+            }
+            g += span;
+        }
+        for (g, span, down) in spans {
+            for rr in r + 1..(r + down).min(rows.len()) {
+                // The cell starting at grid column `g` in that row, and the `span - 1` after it, when all are covered ones of one column.
+                let mut x = 0usize;
+                let Some(at) = rows[rr].iter().position(|c| {
+                    let here = x;
+                    x += c.colspan.clamp(1, 63) as usize;
+                    here == g
+                }) else {
+                    continue;
+                };
+                let end = at + span;
+                if end <= rows[rr].len() && rows[rr][at..end].iter().all(|c| c.covered && c.colspan <= 1) {
+                    rows[rr].drain(at + 1..end);
+                    rows[rr][at].colspan = span as u32;
+                }
+            }
+        }
+    }
+}
+
 /// Give each edge two cells share the line either cell draws: LibreOffice gives a shared edge to
 /// one of them only (the left cell's right side is `none`, the right cell's left side draws it),
 /// while WordCraft's cells each draw their own four sides. The cell below is the one in the next
@@ -135,6 +170,7 @@ impl TableB {
             }
         };
         let mut rows = self.rows;
+        merge_covered(&mut rows);
         share_edges(&mut rows);
         // A table whose cells all say "no line" draws none.
         let stated = rows.iter().flatten().filter(|c| !c.covered).all(|c| c.borders.is_some());
