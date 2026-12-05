@@ -152,9 +152,16 @@ pub(crate) struct FillCounts(IdMap<f32>);
 pub(crate) struct ContentFills(IdMap<(Axis, u32)>);
 
 /// The memoized views running this pass whose content holds a direct child that fills the axis the body around the
-/// view shares (`Scoped::fill_view`), by view id, with that axis and the filling child's weight.
+/// view shares (`Scoped::fill_view`), by view id, with that axis, the sum of the filling children's weights and the
+/// sum of what they took along it.
 #[derive(Default)]
-pub(crate) struct ViewFills(IdMap<(Axis, f32)>);
+pub(crate) struct ViewFills(IdMap<(Axis, f32, f32)>);
+
+/// The least each leaf that fills the axis the memoized view around it shares takes along that axis, by leaf id, as
+/// its measure step asked it (`note_view_least`): the view's content keeps no transcript of the body around the view
+/// that `layout_memory::fill_least` reads.
+#[derive(Default)]
+pub(crate) struct ViewLeasts(IdMap<f32>);
 
 /// Memoized views whose direct content fills their surrounding body's measuring axis.
 #[derive(Default)]
@@ -482,14 +489,20 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
         && env.content.1
         && let Some(line) = env.row_line.and_then(|line| line.height)
     {
+        drop_view_least(ui.ctx(), env, id, axis);
         return measured.max(line);
     }
     if !given {
+        drop_view_least(ui.ctx(), env, id, axis);
         return measured;
     }
-    if let Some((view, along)) = env.fill_view.filter(|(_, along)| *along == axis) {
-        pass_state::with::<ViewFills, _>(ui.ctx(), |fills| fills.0.insert(view, (along, weight)));
-    }
+    let took = main_fill_size(ui, env, id, axis, measured, offered, weight);
+    pass_view_fill(ui.ctx(), env, Some((axis, weight)), took);
+    took
+}
+
+/// The size a child given `axis` to fill takes along it (`fill_size`).
+fn main_fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, offered: f32, weight: f32) -> f32 {
     // In a body that shares the axis and scrolls along it, a share never cuts the child's content: what is past the
     // view scrolls.
     if env.fill_body.is_some_and(|(_, along)| along == axis) && view_room(ui, env, axis).is_some() {
@@ -500,6 +513,7 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
         };
     }
     if !offered.is_finite() {
+        drop_view_least(ui.ctx(), env, id, axis);
         return measured;
     }
     match main_fill(ui, env, id, axis, weight) {
@@ -521,8 +535,15 @@ fn main_fill(ui: &Ui, env: &Env, id: Id, axis: Axis, weight: f32) -> MainFill {
     let Some((body, _)) = env.fill_body.filter(|(_, along)| *along == axis) else { return MainFill::Room(0.0) };
     layout_memory::leaf_fill(ui.ctx(), id, body, axis);
     if let Some(share) = env.fill_share {
-        return MainFill::Share(share, layout_memory::fill_least(ui.ctx(), id, axis));
+        // A leaf that fills the content of a memoized view takes the least its measure step noted: the view's content
+        // keeps no transcript of the body around it.
+        let least = match in_view_fill(env, axis) {
+            true => pass_state::with::<ViewLeasts, _>(ui.ctx(), |leasts| leasts.0.remove(&id)).unwrap_or(0.0),
+            false => layout_memory::fill_least(ui.ctx(), id, axis),
+        };
+        return MainFill::Share(share, least);
     }
+    drop_view_least(ui.ctx(), env, id, axis);
     if measure::active(ui.ctx()) {
         count_fill(ui.ctx(), body, weight);
         return MainFill::Measuring;
@@ -558,9 +579,14 @@ pub(crate) fn view_fill_axis(ctx: &egui::Context, env: &Env) -> Option<Axis> {
 }
 
 /// Counts one child that fills the main axis of the sharing body `body` with its weight, in the first sweep of its
-/// measuring run.
+/// measuring run, which opened the count. A memoized view that stands in for a body (`Scoped::fill_body`) opens none:
+/// the children of its content add nothing, as its body counts the view (`count_fill_view`).
 fn count_fill(ctx: &egui::Context, body: Id, weight: f32) {
-    pass_state::with::<FillCounts, _>(ctx, |counts| *counts.0.entry(body).or_insert(0.0) += weight);
+    pass_state::with::<FillCounts, _>(ctx, |counts| {
+        if let Some(count) = counts.0.get_mut(&body) {
+            *count += weight;
+        }
+    });
 }
 
 /// Counts the memoized view whose content fills the main axis of the sharing body that places children under `env` as
@@ -572,16 +598,61 @@ pub(crate) fn count_fill_view(ctx: &egui::Context, env: &Env, weight: f32) {
     }
 }
 
+/// How many fill counts the measuring sweeps of this pass left open (`FillCounts`).
+#[cfg(feature = "testing")]
+pub(crate) fn open_fill_counts(ctx: &egui::Context) -> usize {
+    pass_state::with::<FillCounts, _>(ctx, |counts| counts.0.len())
+}
+
+/// Tells the memoized view whose content places children under `env` (`Scoped::fill_view`) that a direct child of that
+/// content fills an axis with a weight, when that axis is the one the body around the view shares: a child that fills
+/// (`fill_size`), or a memoized view nested there whose own content filled it (`contract::lazy`). `took` is what the
+/// child took along the axis, a nested view's fixed room (`take_view_fill`) left out. `None` tells it nothing.
+pub(crate) fn pass_view_fill(ctx: &egui::Context, env: &Env, fill: Option<(Axis, f32)>, took: f32) {
+    let Some((axis, weight)) = fill else { return };
+    if let Some((view, along)) = env.fill_view.filter(|(_, along)| *along == axis) {
+        pass_state::with::<ViewFills, _>(ctx, |fills| {
+            let entry = fills.0.entry(view).or_insert((along, 0.0, 0.0));
+            entry.1 += weight;
+            entry.2 += took;
+        });
+    }
+}
+
 /// Opens the record of whether the content of the memoized view `view` fills the axis its body shares, before its run.
 pub(crate) fn open_view_fill(ctx: &egui::Context, view: Id) {
     pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view));
     pass_state::with::<ViewContentFills, _>(ctx, |fills| fills.0.remove(&view));
 }
 
-/// The axis the content of the memoized view `view` filled in the run that just ended, with the filling child's weight,
-/// as `fill_size` noted them; closes the record.
-pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id) -> Option<(Axis, f32)> {
-    pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view))
+/// The axis the content of the memoized view `view` filled in the run that just ended, with the sum of the weights of
+/// its filling children, as `fill_size` noted them, and what the content, `size` large, took along that axis besides
+/// its filling children (the item spacing and the children that do not fill); closes the record. The caller keeps that
+/// room in the view's measure (`runtime::lazy::Measured::fixed`).
+pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id, size: egui::Vec2) -> Option<(Axis, f32, f32)> {
+    let (axis, weight, took) = pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view))?;
+    let along = if axis == Axis::X { size.x } else { size.y };
+    Some((axis, weight, (along - took).max(0.0)))
+}
+
+/// Notes the least `least` the leaf `id`, which fills the axis the memoized view around it shares, takes along it, for
+/// its `fill_size` in this run (`ViewLeasts`).
+pub(crate) fn note_view_least(ctx: &egui::Context, id: Id, least: f32) {
+    pass_state::with::<ViewLeasts, _>(ctx, |leasts| leasts.0.insert(id, least));
+}
+
+/// Drops the least `note_view_least` noted for the leaf `id` when its `fill_size` takes no share along `axis` (not
+/// given the axis, an unbounded offer, a content-height line, no share known yet), so no entry outlives the run.
+fn drop_view_least(ctx: &egui::Context, env: &Env, id: Id, axis: Axis) {
+    if in_view_fill(env, axis) {
+        pass_state::with::<ViewLeasts, _>(ctx, |leasts| leasts.0.remove(&id));
+    }
+}
+
+/// Whether a leaf placed under `env` fills `axis` as a child of the content of a memoized view that shares it with the
+/// body around the view (`Scoped::fill_view`): its least comes from `note_view_least`.
+pub(crate) fn in_view_fill(env: &Env, axis: Axis) -> bool {
+    env.fill_view.zip(env.fill_body).is_some_and(|((view, along), (body, shared))| view == body && along == axis && shared == axis)
 }
 
 /// Closes a memoized view's content-fill record and reports it to the surrounding body or view.
@@ -1772,8 +1843,8 @@ pub(crate) fn leaf_fill_room(ui: &Ui, env: &Env) -> Vec2 {
     Vec2::new(x.unwrap_or(room.x), y.unwrap_or(room.y))
 }
 
-/// Whether the children placed under `env` are the children of a `Stack` body that shares its height among those that
-/// fill.
+/// Whether the children placed under `env` share a height among those that fill: the children of a `Stack` body that
+/// shares its height, or of a memoized view's content that splits the view's share of it (`Scoped::fill_body`).
 pub(crate) fn shares_y(env: &Env) -> bool {
     env.fill_body.is_some_and(|(_, along)| along == Axis::Y)
 }
