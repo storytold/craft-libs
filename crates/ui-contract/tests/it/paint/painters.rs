@@ -314,6 +314,66 @@ fn a_kept_mesh_tessellates_a_fill_and_the_stroke_of_the_same_circle_or_rectangle
     }
 }
 
+// A kept mesh keeps a fill and an opaque stroke of the same shape apart where one shape with both would paint other
+// pixels: a stroke so thin against the feathering that it is tessellated as a translucent ridge, and a rectangle whose
+// corners are rounder than the stroke is wide by less than the tessellator makes them under the stroke.
+#[trial]
+fn a_kept_mesh_keeps_a_fill_apart_from_a_stroke_that_would_change_its_edge() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::primitives::{PaintShape, StrokeWidth};
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{DataColor, Ink};
+    use craft_ui::testing::{Frames, style};
+    use egui::{Color32, CornerRadius, Id, Rect, Shape};
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let (fill, stroke) = (DataColor::new(Color32::from_rgb(200, 90, 20)), DataColor::new(Color32::from_rgb(20, 60, 200)));
+    let mut frames = Frames::new();
+    frames.ctx.set_pixels_per_point(1.0);
+    // The vertex count of one kept mesh of `steps`: a fill (`None`) or a stroke of the width given of each shape, in
+    // order.
+    let kept = |frames: &mut Frames, steps: &[(&PaintShape, Option<StrokeWidth>)]| -> usize {
+        let (shapes, _) = style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.kept_mesh(Id::unique("apart marks"), &format!("{steps:?}"), |shapes| {
+                for &(shape, width) in steps {
+                    match width {
+                        Some(width) => shapes.stroke(shape, width, stroke),
+                        None => shapes.data_fill(shape, fill),
+                    }
+                }
+            });
+        });
+        match shapes.as_slice() {
+            [Shape::Mesh(mesh)] => mesh.vertices.len(),
+            _ => panic!("one mesh: {shapes:?}"),
+        }
+    };
+    let apart = |frames: &mut Frames, shape: &PaintShape, width: StrokeWidth| kept(frames, &[(shape, None)]) + kept(frames, &[(shape, Some(width))]);
+    let both = |frames: &mut Frames, shape: &PaintShape, width: StrokeWidth| kept(frames, &[(shape, None), (shape, Some(width))]);
+
+    // A 1-point corner is 1.4 points round under the fill and under a 1-point stroke, and 2.1 under a 2-point one.
+    let rounded = PaintShape::Rect(Rect::from_center_size(pos2(60.0, 40.0), vec2(12.0, 12.0)), CornerRadius::same(1));
+    assert!(
+        both(&mut frames, &rounded, StrokeWidth::Thin) < apart(&mut frames, &rounded, StrokeWidth::Thin),
+        "a stroke that leaves the corner as round joins the fill"
+    );
+    assert_eq!(
+        both(&mut frames, &rounded, StrokeWidth::Thick),
+        apart(&mut frames, &rounded, StrokeWidth::Thick),
+        "a corner rounder under the stroke keeps the fill apart"
+    );
+
+    let options = frames.ctx.tessellation_options(|options| *options);
+    frames.ctx.tessellation_options_mut(|current| current.feathering_size_in_pixels = 2.0);
+    let dot = PaintShape::Circle(pos2(20.0, 40.0), 4.0);
+    assert_eq!(
+        both(&mut frames, &dot, StrokeWidth::Thin),
+        apart(&mut frames, &dot, StrokeWidth::Thin),
+        "a stroke thinner than the feathering keeps the fill apart"
+    );
+    frames.ctx.tessellation_options_mut(|current| *current = options);
+}
+
 // Under a fade the painter makes an opaque stroke translucent, so a kept mesh keeps the fill under it as its own shape,
 // and a mesh joined at full opacity is tessellated again rather than reused inside the fade.
 #[trial]

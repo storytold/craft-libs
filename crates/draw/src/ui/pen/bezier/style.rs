@@ -53,10 +53,11 @@ impl BezierStyle {
     }
 
     /// How far outside the overlay a handle's end may lie and still paint into it: the reach, or the half side and
-    /// stroke of the largest handle end when that is further.
+    /// stroke of the largest handle end, and one point for its feathered edge, when that is further.
     pub(super) fn handle_reach(&self) -> f32 {
         let side = self.control.side.max(self.close.side);
         let stroke = self.control.stroke_width.max(self.close.stroke_width);
-        self.reach.max(side / 2.0 + stroke)
+        // egui's default feathering of one pixel spans at most one point on a display of one or more pixels per point.
+        self.reach.max(side / 2.0 + stroke + 1.0)
     }
 }

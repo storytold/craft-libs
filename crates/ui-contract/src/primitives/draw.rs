@@ -960,7 +960,9 @@ impl<'a> Draw<'a> {
     /// scales, they are tessellated for the scaled size, so the edges stay as soft as the layer's other shapes. A fill of
     /// a circle or a rectangle followed straight away by an opaque stroke of the same shape is tessellated as one shape
     /// with both, which shares one ring of vertices between the fill's edge and the stroke, but only while the painter's
-    /// opacity is 1: under a fade below that they stay two shapes. A kept mesh is tessellated again, calling `build`,
+    /// opacity is 1: under a fade below that they stay two shapes. They also stay two shapes when the stroke is no wider
+    /// than 0.9 of the feathering, or when a rectangle has a rounded corner that the stroke's width makes rounder. A
+    /// kept mesh is tessellated again, calling `build`,
     /// whenever the painter's opacity moves between 1 and below 1.
     pub fn kept_mesh<K>(&self, id: egui::Id, key: &K, build: impl FnOnce(&mut MeshShapes<'_, 'a>))
     where
@@ -995,7 +997,9 @@ impl<'a> Draw<'a> {
                 mesh
             }
             None => {
-                let mut shapes = MeshShapes { draw: self, shapes: Vec::new(), last_fill: None, join_fills };
+                // egui tessellates a stroke no wider than 0.9 of the feathering as a translucent ridge.
+                let thin_line = if options.feathering { 0.9 * (options.feathering_size_in_pixels * (1.0 / pixels_per_point)) } else { 0.0 };
+                let mut shapes = MeshShapes { draw: self, shapes: Vec::new(), last_fill: None, join_fills, thin_line };
                 build(&mut shapes);
                 // Without the font atlas's prepared discs a small filled circle is tessellated as a polygon, so the
                 // mesh holds no texture coordinates that a later change to the atlas would leave wrong.
@@ -1034,6 +1038,8 @@ pub struct MeshShapes<'d, 'a> {
     last_fill: Option<(PaintShape, Color32, usize)>,
     /// Whether a fill and an opaque stroke may join: only while the painter paints at full opacity.
     join_fills: bool,
+    /// The widest stroke, in points, that egui tessellates as a translucent ridge, which never joins a fill.
+    thin_line: f32,
 }
 
 impl MeshShapes<'_, '_> {
@@ -1057,7 +1063,19 @@ impl MeshShapes<'_, '_> {
     fn add(&mut self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>) {
         // An opaque stroke of the shape the last call filled replaces that fill's shapes with one shape holding both. A
         // translucent stroke stays apart, so the fill still shows through it.
-        let opaque = self.join_fills && stroke.is_some_and(|stroke| stroke.color.is_opaque());
+        // A stroke thin enough to be a translucent ridge, or one that makes a rectangle's rounded corners rounder than
+        // its fill's, stays apart too: egui widens a rounded corner, which it first makes 0.4 points rounder, to the
+        // stroke's width and 0.1 points.
+        let joins = |stroke: Stroke| {
+            let corners = match shape {
+                PaintShape::Rect(_, radius) => {
+                    [radius.nw, radius.ne, radius.sw, radius.se].iter().all(|&corner| corner == 0 || f32::from(corner) + 0.4 >= stroke.width + 0.1)
+                }
+                _ => true,
+            };
+            stroke.color.is_opaque() && stroke.width > self.thin_line && corners
+        };
+        let opaque = self.join_fills && stroke.is_some_and(joins);
         let (fill, start) = match self.last_fill.take() {
             Some((filled, color, start)) if fill.is_none() && opaque && filled == *shape => (Some(color), start),
             _ => (fill, self.shapes.len()),

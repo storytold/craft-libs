@@ -540,6 +540,26 @@ fn a_wide_handle_end_of_another_path_just_off_the_overlay_draws() {
     }
 }
 
+// The feathered edge of a wide handle end paints half a pixel past its stroke, so another path's handle end whose
+// stroke stops a quarter point short of the overlay still draws.
+#[trial]
+fn the_feathered_edge_of_another_paths_handle_end_just_off_the_overlay_draws() {
+    let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
+    let vertices = |listed: bool| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-17.25, 200.0));
+        let mut h = harness(vec![path_a(), other]);
+        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
+        h.update(|st| st.selection = selection);
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        h.fixture.root(root);
+        let shapes = h.fixture.frame_shapes();
+        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+    };
+    assert!(vertices(true) > vertices(false), "the handle end 17.25 points off the overlay paints its feathered edge into it");
+}
+
 // One anchor selected over all paths shows its handles; one in each path is two, so none.
 #[trial]
 fn one_anchor_shows_handles_only_while_one_anchor_is_selected_over_all_paths() {
