@@ -3,7 +3,7 @@
 use craft_behavior::EditEvents;
 use craft_theme::Srgba;
 use craft_ui::choice::Swatch;
-use craft_ui::contract::{Bind, Outcome, Pattern, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Label;
@@ -42,6 +42,7 @@ pub struct ColorPopover<'a> {
     value: Bind<'a, PickedColor>,
     setup: Option<Setup<'a>>,
     anchor: Option<(Response, Bind<'a, bool>)>,
+    wide: bool,
 }
 
 /// What [`ColorPopover::show`] reports.
@@ -75,13 +76,19 @@ impl Outcome for ColorPopoverOutput {
 impl<'a> ColorPopover<'a> {
     /// A well named `label` (its accessible name, translated: "Fill colour") over `value`, opening a picker.
     pub fn new(label: impl Into<Label>, value: Bind<'a, PickedColor>) -> Self {
-        ColorPopover { label: label.into(), value, setup: None, anchor: None }
+        ColorPopover { label: label.into(), value, setup: None, anchor: None, wide: false }
     }
 
     /// Sets up the picker in the popover (alpha, eyedropper, constraint, models): `setup` gets the Compact picker the
     /// popover made, in each run of the popover's body, so the measuring run and the real run show the same picker.
     pub fn picker(mut self, setup: impl for<'b> Fn(ColorPicker<'b>) -> ColorPicker<'b> + 'a) -> Self {
         self.setup = Some(Box::new(setup));
+        self
+    }
+
+    /// The well fills the width of its row, as a property row's colour value does, instead of standing square.
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
         self
     }
 
@@ -94,14 +101,16 @@ impl<'a> ColorPopover<'a> {
 
     /// Shows the well and, while open, the popover.
     pub fn show(self, ui: &mut Ui) -> ColorPopoverOutput {
-        let ColorPopover { label, mut value, setup, anchor } = self;
+        let ColorPopover { label, mut value, setup, anchor, wide } = self;
         if let Some((opener, mut open)) = anchor {
             let (events, screen_pick, shown) = popover(ui, &label, &mut value, setup.as_ref(), &opener, open.reborrowed());
             return ColorPopoverOutput { response: opener, events, screen_pick, open: shown };
         }
-        let shown = Stack::new().show(ui, |ui, cx| {
+        let stack = if wide { Stack::new().fill_width() } else { Stack::new() };
+        let shown = stack.show(ui, |ui, cx| {
             let color = value.reborrow().read(cx).and_then(|held| held.same().map(|picked| picked.color)).unwrap_or(Srgba::rgb(0.0, 0.0, 0.0));
-            let well = Swatch::new(label.clone(), color).show(ui);
+            let well = Swatch::new(label.clone(), color);
+            let well = if wide { well.sizing(Sizing::FillWidth) } else { well }.show(ui);
             let state = cx.memory::<Session>();
             if well.clicked {
                 state.open = !state.open;

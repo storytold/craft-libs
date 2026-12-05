@@ -9,7 +9,9 @@ use crate::contract::{
     Props as _, Role, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::textures::UNTINTED;
-use crate::primitives::{Checker, ContentPainterCx, DataWidth, Draw, FacePaint, IconSpec, PaintShape, StrokeWidth, TextureCache, WellFill};
+use crate::primitives::{
+    Checker, ContentPainterCx, DataWidth, Draw, FacePaint, IconSpec, MixedMark, PaintShape, StrokeWidth, TextureCache, WellFill,
+};
 use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
 use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
@@ -95,6 +97,8 @@ pub struct SwatchStyle {
     checker: [Rgba; 2],
     /// The mixed well's colour, which `inner_edge` contrasts with.
     mixed_rgba: Rgba,
+    /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
+    bar: Vec2,
 }
 
 impl SwatchStyle {
@@ -123,13 +127,16 @@ pub enum SwatchShape {
     Hexagon,
     /// A round well: a circle in the square, a pill when the swatch fills its width. The ranges of Hue/Saturation.
     Round,
+    /// A colour mark `size.stroke.heavy` wide and `size.icon.md` high, with the well's corners: a read-only swatch
+    /// before a name, as a Properties panel shows a node's colour.
+    Bar,
 }
 
 /// What fills a swatch's well.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SwatchFill {
-    /// A colour over a checkerboard where it is translucent; `Mixed` shows the mixed well with its dash.
+    /// A colour over a checkerboard where it is translucent; `Mixed` shows the mixed well with its mark.
     Color(Mixed<Srgba>),
     /// A colour before and after a change: the first fills the half at the start edge, the second the half at the end
     /// edge.
@@ -221,6 +228,12 @@ pub struct SwatchOutput {
     pub activation: Option<Activation>,
     /// The request for the host's colour picker, set on a click of a `picker` swatch; it has no colour while the swatch is `Mixed`.
     pub pick_color: Option<ColorRequest>,
+    /// The enabled swatch was asked for its context menu this pass: a secondary click on it, Shift+F10 (or the Menu key off
+    /// macOS) while it has focus, or an AccessKit `ShowContextMenu`. The swatch's access node offers `ShowContextMenu`
+    /// only when a `Trigger::Context` opener is registered on it or the host calls `offer_context_menu` for its id in
+    /// that pass.
+    /// The host opens its menu for the swatch; the request is not an activation and does not set `clicked`.
+    pub context: bool,
 }
 
 impl Outcome for SwatchOutput {
@@ -241,11 +254,13 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// A colour well that shows a colour from data and reports its activation; it edits nothing.
 ///
 /// The colour fills the well over a checkerboard where it has alpha, inside a thin ring that separates it from the
-/// panel. A `Mixed` colour shows a neutral well with a dash and has no colour value. `with_fill` shows any
+/// panel. A `Mixed` colour shows a neutral well with a dash, or a question mark with
+/// [`mixed_mark`](Swatch::mixed_mark), and has no colour value. `with_fill` shows any
 /// [`SwatchFill`]: a before and after pair, the hue wheel, a picture or an empty well. An [`optional`](Swatch::optional)
 /// swatch of no colour shows the sunken well with a diagonal and reads "None". An [`icon`](Swatch::icon) swatch shows
 /// its glyph on the empty well, as a palette's Other… cell does. A click reports `clicked` and the
-/// `activation`. A swatch with a `picker` key also files a `ColorRequest` for that key, opened at the swatch's colour
+/// `activation`; a secondary click, or Shift+F10 (or the Menu key off macOS) on the focused swatch, reports `context`,
+/// for the host's context menu. A swatch with a `picker` key also files a `ColorRequest` for that key, opened at the swatch's colour
 /// and titled with its label, as `pick_color`; the host opens its colour picker and answers with the picked colour. A
 /// `Mixed` swatch files a request with no colour: the host's picker opens empty and the first pick sets the colour.
 /// The host writes the pick to every target. A swatch given a payload with [`drag`](Swatch::drag) drags it to the
@@ -292,6 +307,9 @@ pub struct Swatch<T: Value + 'static = ()> {
     /// The shape of the well.
     #[prop]
     shape: SwatchShape,
+    /// The mark a `Mixed` well shows: the dash, or a question mark.
+    #[prop]
+    mixed_mark: MixedMark,
     /// The key of the `ColorRequest` a click files.
     #[prop(into)]
     picker: Option<String>,
@@ -321,6 +339,7 @@ impl Swatch<()> {
             stroke: false,
             face: None,
             shape: SwatchShape::default(),
+            mixed_mark: MixedMark::default(),
             picker: None,
             icon: None,
             drag: None,
@@ -354,6 +373,7 @@ impl<T: Value + 'static> Swatch<T> {
             stroke: self.stroke,
             face: self.face,
             shape: self.shape,
+            mixed_mark: self.mixed_mark,
             picker: self.picker,
             icon: self.icon,
             drag: self.drag,
@@ -475,10 +495,14 @@ impl<T: Value + 'static> Component for Swatch<T> {
             glyph: cx.tokens.size.icon.sm,
             checker: [colors.overlay.checker_light, colors.overlay.checker_dark],
             mixed_rgba: colors.surface.sunken,
+            bar: Vec2::new(cx.tokens.stroke.heavy, cx.tokens.size.icon.md),
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if self.shape == SwatchShape::Bar {
+            return cx.style.bar;
+        }
         let side = cx.style.side;
         let width = if cx.resolved.sizing() == Some(Sizing::FillWidth) {
             cx.room.filter(|room| room.is_finite()).map_or(side, |room| room.max(side))
@@ -507,7 +531,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             self.checked = group.is(value);
         }
         match self.shape {
-            SwatchShape::Square => {}
+            SwatchShape::Square | SwatchShape::Bar => {}
             SwatchShape::Round => cx.focus_shape(FocusShape::Circle),
             SwatchShape::Hexagon => cx.focus_shape(FocusShape::Polygon(hexagon(cx.rect))),
         }
@@ -562,6 +586,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             marks: self.marks,
             glyph: self.icon.as_ref(),
             shape: self.shape,
+            mixed_mark: self.mixed_mark,
             rtl: cx.flow.is_rtl(),
         };
         face.paint(&ui.content_painter(cx), cx.rect);
@@ -573,7 +598,13 @@ impl<T: Value + 'static> Component for Swatch<T> {
             _ => None,
         };
         let pick_color = self.picker.filter(|_| self.activation.is_some()).map(|key| ColorRequest::new(key, color).title(cx.label()));
-        SwatchOutput { response: cx.response.clone(), clicked: self.activation.is_some(), activation: self.activation, pick_color }
+        SwatchOutput {
+            response: cx.response.clone(),
+            clicked: self.activation.is_some(),
+            activation: self.activation,
+            pick_color,
+            context: cx.resolved.enabled && cx.context_requested(),
+        }
     }
 }
 
@@ -590,6 +621,7 @@ struct Face<'a> {
     marks: CellMarks,
     glyph: Option<&'a IconId>,
     shape: SwatchShape,
+    mixed_mark: MixedMark,
     rtl: bool,
 }
 
@@ -668,14 +700,14 @@ impl Face<'_> {
     fn radius(&self, rect: Rect) -> CornerRadius {
         match self.shape {
             SwatchShape::Round => UiTokens::corner(rect.width().min(rect.height()) / 2.0),
-            SwatchShape::Square | SwatchShape::Hexagon => self.style.radius,
+            SwatchShape::Square | SwatchShape::Hexagon | SwatchShape::Bar => self.style.radius,
         }
     }
 
     /// The outline of a well in `rect`.
     fn outline(&self, rect: Rect) -> PaintShape {
         match self.shape {
-            SwatchShape::Square | SwatchShape::Round => PaintShape::Rect(rect, self.radius(rect)),
+            SwatchShape::Square | SwatchShape::Round | SwatchShape::Bar => PaintShape::Rect(rect, self.radius(rect)),
             SwatchShape::Hexagon => PaintShape::Polygon(hexagon(rect)),
         }
     }
@@ -699,7 +731,7 @@ impl Face<'_> {
                 let mesh = spectrum_mesh(well.center(), &self.corners(well));
                 match self.shape {
                     SwatchShape::Hexagon => painter.data_shapes([Shape::mesh(mesh)]),
-                    SwatchShape::Square | SwatchShape::Round => painter.mesh_in(well, self.radius(well), mesh),
+                    SwatchShape::Square | SwatchShape::Round | SwatchShape::Bar => painter.mesh_in(well, self.radius(well), mesh),
                 }
             }
             SwatchFill::Image(image) => {
@@ -719,22 +751,24 @@ impl Face<'_> {
                         }
                         painter.data_shapes([Shape::mesh(mesh)]);
                     }
-                    SwatchShape::Square | SwatchShape::Round => painter.picture(texture, well, uv, f32::from(self.radius(well).nw)),
+                    SwatchShape::Square | SwatchShape::Round | SwatchShape::Bar => {
+                        painter.picture(texture, well, uv, f32::from(self.radius(well).nw))
+                    }
                 }
             }
         }
     }
 
-    /// The well of `color` (the checkerboard behind a translucent one, the dash of `None`) over `well`.
+    /// The well of `color` (the checkerboard behind a translucent one, the mixed mark of `None`) over `well`.
     fn color_well(&self, painter: &ContentPainterCx<'_>, well: Rect, color: Option<Srgba>) {
-        self.well(painter, well, WellFill::from(color));
+        self.well(painter, well, self.mixed_mark.well(color));
     }
 
     /// The well `fill` over `well`, in the swatch's shape.
     fn well(&self, painter: &ContentPainterCx<'_>, well: Rect, fill: WellFill) {
         painter.with_draw(|draw| match self.shape {
             SwatchShape::Hexagon => draw.swatch_polygon_well(&hexagon(well), fill),
-            SwatchShape::Square | SwatchShape::Round => draw.swatch_well(well, self.radius(well), fill),
+            SwatchShape::Square | SwatchShape::Round | SwatchShape::Bar => draw.swatch_well(well, self.radius(well), fill),
         });
     }
 
@@ -743,7 +777,9 @@ impl Face<'_> {
     fn corners(&self, well: Rect) -> Vec<Pos2> {
         match self.shape {
             SwatchShape::Hexagon => hexagon(well),
-            SwatchShape::Square | SwatchShape::Round => vec![well.left_top(), well.right_top(), well.right_bottom(), well.left_bottom()],
+            SwatchShape::Square | SwatchShape::Round | SwatchShape::Bar => {
+                vec![well.left_top(), well.right_top(), well.right_bottom(), well.left_bottom()]
+            }
         }
     }
 }
@@ -855,6 +891,7 @@ impl SwatchFace {
             marks: CellMarks::default(),
             glyph: None,
             shape: SwatchShape::Square,
+            mixed_mark: MixedMark::Dash,
             rtl: false,
         };
         face.paint(cx, rect);
