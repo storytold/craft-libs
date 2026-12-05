@@ -680,6 +680,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                                     aligns: aligns.clone(),
                                     pressed: state.pressed.clone(),
                                     menu_open: state.menu_open,
+                                    view: below_frozen,
                                 }));
                             }),
                         );

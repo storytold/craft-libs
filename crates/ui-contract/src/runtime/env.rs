@@ -487,6 +487,11 @@ pub struct ItemFacts {
     /// The row's menu is open (`RowState::menu_open`).
     #[doc(hidden)]
     pub menu_open: bool,
+    /// The collection's view of its rows, below its frozen rows, in the rows' space; `Rect::EVERYTHING` outside a
+    /// collection's run. The item's node and its parts report the share of them it shows. It moves with the
+    /// collection, unlike the clip of the code around it (an outer scroll), so a replay at a moved place reports what
+    /// a run there does.
+    pub(crate) view: egui::Rect,
 }
 
 /// The innermost body that owns the scroll of a scope (`Scoped::scroll_owner`).

@@ -384,6 +384,38 @@ fn a_card_holding_a_scrolling_body_replays_moved_with_its_rows_places() {
     frames.idle(SETTLE, &mut show);
 }
 
+/// A view holding a list of a few rows.
+#[derive(MemoProps)]
+struct ListCard {}
+
+fn list_card(_: &mut ListCard, ui: &mut Ui) {
+    let keys: Vec<usize> = (0..3).collect();
+    let source = craft_behavior::keyed(&keys, |key: &usize| *key);
+    List::new("Rows").show_items(ui, &source, &mut |key, _| ListRow::new(format!("Row {key}")));
+}
+
+/// A view whose list rows a move takes out past the top of the clip around it replays as a run there reports: a row
+/// reports the share of it its list's view shows, which moves with the view, not the share the clip around the view
+/// leaves, which a replay cannot know.
+#[trial]
+fn a_view_whose_list_rows_move_out_of_the_clip_around_it_replays_with_the_rows_bounds_of_a_run() {
+    let mut frames = Frames::new();
+    audit_replays(&frames.ctx, true);
+    let top = Cell::new(40.0);
+    let mut show = |ui: &mut Ui| {
+        ui.set_clip_rect(Rect::from_min_max(Pos2::new(0.0, 30.0), Pos2::new(400.0, 400.0)));
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, top.get()), Vec2::new(200.0, 120.0)), |ui| {
+            MemoView::new("list card", ListCard {}, list_card).show(ui);
+        });
+    };
+    frames.idle(SETTLE, &mut show);
+    top.set(20.0);
+    frames.frame(vec![], &mut show);
+    let runs = last_frame_memo_runs(&frames.ctx);
+    assert!(runs.iter().any(|(name, _, run)| name.contains("ListCard") && *run == MemoRun::Replayed), "the moved view replayed: {runs:?}");
+    frames.idle(SETTLE, &mut show);
+}
+
 /// A card on half points moved by whole pixels replays while it keeps its side of zero, and runs when the move takes it
 /// across: paint rounds a half pixel away from zero, so across zero the card snaps one pixel off the move. The audit
 /// finds every replay equal to a run.
