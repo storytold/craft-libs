@@ -15,7 +15,8 @@
 //! On the focused bar a letter without Alt is a mnemonic too: it opens the title it marks, and one no title marks does
 //! nothing, so it runs no shortcut.
 //! Down and Enter open the focused title's menu; Space opens none. A `&` in a title's words row marks its mnemonic; without
-//! one the title takes the first letter no earlier title holds. The mnemonic is underlined while Alt is held.
+//! one the title takes the first letter no earlier title holds. The mnemonic is underlined while Alt is held, on a
+//! bar that takes the keyboard only.
 //!
 //! The Help menu can start with a search field over a list of `HelpEntry` commands: typing lists up to `search::MAX_RESULTS`
 //! matches by label, English label, menu path or command id, each as a command row with its path as detail.
@@ -737,6 +738,7 @@ impl Component for MenuBar<'_> {
             node.name = Name::Text(name);
             node.has_popup(PopupKind::Menu);
             if let Open::Title(title) = slot
+                && self.keyboard
                 && let Some((letter, _)) = texts[*title].1
             {
                 node.access_key(letter);
@@ -749,7 +751,8 @@ impl Component for MenuBar<'_> {
         let found = declared(cx);
         let texts = self.texts(&cx.env);
         let words = cx.env.words::<MenuWords>();
-        let underlined = cx.modifiers().alt || cx.is_focused();
+        // A bar whose keyboard is off (a view's own bar) takes no Alt+letter or letter, so it marks none.
+        let underlined = self.keyboard && (cx.modifiers().alt || cx.is_focused());
         for slot in Self::slots(found) {
             let part = Self::slot_part(slot);
             let text = match slot {
