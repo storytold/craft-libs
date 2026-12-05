@@ -1,6 +1,6 @@
 # craft-trace
 
-Image Trace for the Craft suite's 2D vector kernel (RFC-0030): raster in, `craft_geom::PathData` out. Carved from VectorCraft's `crates/trace` and re-synced from storytold/vectorcraft@9de706507c30eda3b956862875a0a1655170063f, with its tests. VectorCraft's copy is retired by its RFC-0030 adoption PR.
+Image Trace for the Craft suite's 2D vector kernel (RFC-0030): raster in, `craft_geom::PathData` out. Carved from VectorCraft's `crates/trace` and re-synced from storytold/vectorcraft@b62403e27be0383c38a8498e63bd6a51edf254b6, with its tests. VectorCraft's copy is retired by its RFC-0030 adoption PR.
 
 A clean-room tracer built from the published ideas behind bitmap tracers (the potrace paper and classic colour quantisation), not from any existing implementation. The pipeline:
 

@@ -1,6 +1,6 @@
 # craft-geom
 
-The Craft suite's 2D vector drawing kernel (RFC-0030): the anchor-based editable path model and the geometry every drawing app needs around it. Carved from VectorCraft's `crates/geom` and re-synced from storytold/vectorcraft@9de706507c30eda3b956862875a0a1655170063f, with its tests. VectorCraft's copy is retired by its RFC-0030 adoption PR.
+The Craft suite's 2D vector drawing kernel (RFC-0030): the anchor-based editable path model and the geometry every drawing app needs around it. Carved from VectorCraft's `crates/geom` and re-synced from storytold/vectorcraft@b62403e27be0383c38a8498e63bd6a51edf254b6, with its tests. VectorCraft's copy is retired by its RFC-0030 adoption PR.
 
 ## The path model
 

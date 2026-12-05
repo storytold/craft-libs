@@ -2,7 +2,7 @@
 
 Path operations for the Craft suite's 2D vector kernel (RFC-0030): booleans, Pathfinder operations, Shape Builder regions, Live Paint planar maps, offset path, outline stroke and simplify. Everything takes and returns `craft_geom::PathData`.
 
-Carved from VectorCraft's `crates/pathops` and re-synced from storytold/vectorcraft@9de706507c30eda3b956862875a0a1655170063f, with its tests. VectorCraft's copy is retired by its RFC-0030 adoption PR.
+Carved from VectorCraft's `crates/pathops` and re-synced from storytold/vectorcraft@b62403e27be0383c38a8498e63bd6a51edf254b6, with its tests. VectorCraft's copy is retired by its RFC-0030 adoption PR.
 
 ## Booleans (curve-preserving)
 
