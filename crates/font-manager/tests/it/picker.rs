@@ -44,6 +44,8 @@ struct Seen {
     rested: Vec<String>,
     /// The family the open list proposes as a live preview, as the last pass reported it.
     preview: Option<String>,
+    /// The style the preview shows, as the pass that last reported a preview gave it.
+    preview_style: Option<String>,
     actions: Vec<usize>,
     /// The id of the shown picker, as the last pass reported it.
     id: Option<egui::Id>,
@@ -97,8 +99,11 @@ fn rig_full(
         }
         let out = picker.show(ui);
         match out.preview {
-            Preview::Shows(family) => seen.preview = Some(family),
-            Preview::Ended => seen.preview = None,
+            Preview::Shows(family) => {
+                seen.preview = Some(family);
+                seen.preview_style = out.preview_style;
+            }
+            Preview::Ended => (seen.preview, seen.preview_style) = (None, None),
             _ => {}
         }
         if let Some(family) = out.picked {
@@ -163,6 +168,130 @@ fn a_style_row_under_an_expanded_family_picks_family_and_style_once() {
 
     open(&mut fx);
     assert!(!present(&fx, "SemiBold"), "the expanded set is gone when the list reopens");
+}
+
+/// The rows a typed query lists: Hack is listed only when the query does not narrow the list to Inter.
+fn hack_listed(fx: &Fixture) -> bool {
+    fx.by_label("Favorite Hack").is_some()
+}
+
+/// A click on a family's disclosure or star while a typed query filters the list keeps the query, the field's focus
+/// and the narrowed list; a style row picked then picks that family and style.
+#[trial]
+fn a_typed_query_stays_while_a_family_opens_its_styles_or_takes_a_star() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Int");
+    fx.settle();
+    assert!(!hack_listed(&fx), "the query narrows the list to Inter");
+
+    let expand = fx.by_label("Expand Inter").expect("Inter's disclosure");
+    fx.click(&expand);
+    fx.settle();
+    assert!(present(&fx, "SemiBold"), "the open family lists its styles");
+    assert!(!hack_listed(&fx), "the list stays narrowed by the query");
+    assert!(present(&fx, "Int"), "the field keeps the typed query");
+
+    let star = fx.by_label("Favorite Inter").expect("Inter's star");
+    fx.click(&star);
+    fx.settle();
+    assert!(!hack_listed(&fx), "a star keeps the query too");
+    assert!(present(&fx, "SemiBold"), "and the open family");
+
+    // Typing goes on in the field: the focus stayed there.
+    fx.type_text("e");
+    fx.settle();
+    assert!(present(&fx, "Inte"), "the field takes the next letter");
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked yet");
+
+    let style = fx.by_label("SemiBold").expect("the style row");
+    fx.click(&style);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("SemiBold".to_owned()))], "the style row picks family and style");
+    assert!(!present(&fx, "SemiBold"), "the list closed");
+}
+
+/// A typed query that names a family whole stays as typed through a click on its disclosure: the caret stays at its
+/// end, so Backspace takes one letter and the query still narrows the list.
+#[trial]
+fn a_whole_family_name_typed_keeps_its_caret_through_a_disclosure_click() {
+    let (mut fx, _) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Inter");
+    fx.settle();
+    let expand = fx.by_label("Expand Inter").expect("Inter's disclosure");
+    fx.click(&expand);
+    fx.settle();
+    fx.key(Key::Backspace, Modifiers::NONE);
+    fx.settle();
+    assert!(present(&fx, "Inte"), "Backspace takes the last letter of the query");
+    assert!(!hack_listed(&fx), "the query still narrows the list");
+}
+
+/// A row of the family the field already shows, picked over a typed query, closes the list and puts the family's name
+/// back in the field.
+#[trial]
+fn picking_the_current_family_over_a_query_shows_its_name_again() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    seen.borrow_mut().family = "Inter".to_owned();
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Int");
+    fx.settle();
+    let star = fx.by_label("Favorite Inter").expect("Inter's star");
+    fx.click(&star);
+    fx.settle();
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.click(&inter);
+    fx.settle();
+    assert!(fx.by_label("Favorite Inter").is_none(), "the list closed");
+    assert!(!present(&fx, "Int"), "the query is gone from the field");
+    assert!(present(&fx, "Inter"), "the field shows the family again");
+}
+
+/// A style row shows the sample in its own face: SemiBold's sample is wider than the regular face's at one size.
+#[trial]
+fn a_style_row_samples_the_text_in_its_own_face() {
+    let (mut fx, _) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), vec![]);
+    open(&mut fx);
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.access(AccessActionKind::Expand, &inter);
+    fx.settle();
+    let sample = fx.by_label("Inter SemiBold: Sample").expect("the style row has a sample");
+    let family = fx.by_label("Inter: Sample").expect("the family row's sample");
+    let ink = |rect: egui::Rect| {
+        fx.texts().iter().find(|painted| painted.text == "Sample" && rect.contains(painted.rect.center())).map(|painted| painted.rect)
+    };
+    let (bold, regular) = (ink(sample.rect).expect("SemiBold's sample is painted"), ink(family.rect).expect("Inter's sample is painted"));
+    assert!((bold.height() - regular.height()).abs() < 0.5, "both samples are set at one size: {bold:?} {regular:?}");
+    assert!(bold.width() > regular.width(), "the style's sample is drawn in the heavier face: {bold:?} {regular:?}");
+}
+
+/// The lead on a style row previews its family in that style; back on the family row the preview has no style.
+#[trial]
+fn a_style_row_under_the_pointer_previews_its_style() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), vec![]);
+    open(&mut fx);
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.access(AccessActionKind::Expand, &inter);
+    fx.settle();
+    let style = fx.by_label("SemiBold").expect("the style row");
+    fx.frame(vec![Event::PointerMoved(style.center())]);
+    fx.settle();
+    assert_eq!(seen.borrow().preview.as_deref(), Some("Inter"), "the style row previews its family");
+    assert_eq!(seen.borrow().preview_style.as_deref(), Some("SemiBold"), "in the hovered style");
+
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.frame(vec![Event::PointerMoved(inter.center())]);
+    fx.settle();
+    assert_eq!(seen.borrow().preview.as_deref(), Some("Inter"));
+    assert_eq!(seen.borrow().preview_style, None, "the family row previews no style of its own");
 }
 
 #[trial]
