@@ -20,7 +20,7 @@ const RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 const COLUMNS: std::ops::RangeInclusive<f64> = 1.0..=12.0;
 
 /// A row of the states story, in the group's form rows.
-fn row(label: &'static str) -> Field {
+fn row(label: &'static str) -> Field<'static> {
     Field::new(label).id_salt(label)
 }
 
@@ -241,17 +241,18 @@ fn number_field_snapped(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("snapped", Some(SIZE))).range(RANGE).step(5.0).snap_typed(true).show(ui).edit.into()
 }
 
-/// Fields in the inline look ([`NumberLook::Inline`]): the number and its unit one run at the field's start, at rest,
-/// mixed and disabled. The drive types into the first, so its caret and selection run through the unit too.
-fn inline_fields(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+/// Fields in the inline look ([`NumberLook::Inline`], the number and its unit one run at the field's start) or the
+/// plain look ([`NumberLook::Plain`], that run at the field's end with no box at rest), at rest, mixed and disabled.
+/// The drive types into the first, so its caret and selection run through the unit too.
+fn run_fields(ui: &mut Ui, data: &mut StoryData, look: NumberLook) -> StoryOutput {
     let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0);
     let out = with_env(
         ui,
         |overrides| {
-            overrides.values.set(NumberLook::Inline);
+            overrides.values.set(look);
         },
         |ui| {
-            FieldGroup::new("Inline number fields")
+            FieldGroup::new(if look == NumberLook::Plain { "Plain number fields" } else { "Inline number fields" })
                 .show(ui, |ui, _| {
                     let first = row("Length").show(ui, |ui, _| NumberField::length("Width", data.bind("width", Some(720.0)), lengths).show(ui).edit);
                     row("Angle").show(ui, |ui, _| {
@@ -276,7 +277,7 @@ fn inline_fields(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(NumberField<'static>, covers = [], drive = Drive::Type("42"), title = "Inline unit")]
 fn number_field_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    inline_fields(ui, data)
+    run_fields(ui, data, NumberLook::Inline)
 }
 
 /// Focuses the first field with Tab: its whole run selected.
@@ -287,7 +288,17 @@ fn focus_first(fixture: &mut Fixture) {
 
 #[story(NumberField<'static>, covers = [], drive = Drive::Custom(focus_first), title = "Inline unit, focused")]
 fn number_field_inline_focused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    inline_fields(ui, data)
+    run_fields(ui, data, NumberLook::Inline)
+}
+
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Plain value")]
+fn number_field_plain(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    run_fields(ui, data, NumberLook::Plain)
+}
+
+#[story(NumberField<'static>, covers = [], drive = Drive::Custom(focus_first), title = "Plain value, focused")]
+fn number_field_plain_focused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    run_fields(ui, data, NumberLook::Plain)
 }
 
 /// Fields at the measured precision ([`NumberPrecision::Measured`]): a percentage reads whole, a length to a thousandth
