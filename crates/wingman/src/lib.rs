@@ -3,7 +3,8 @@ pub mod commands;
 pub mod markdown;
 mod wingman;
 pub use wingman::{
-    Host, Suggestions, Tool, Wingman, assistant_parts, compact, mcp, mermaid, message_math, message_parts, pixels, provider, set_config_dir, snap,
+    Host, Suggestions, Tool, Wingman, assistant_parts, compact, math_preview, mcp, mermaid, message_math, message_parts, pixels, provider,
+    set_config_dir, snap,
 };
 
 /// Translation supplied by a host rendering Wingman controls in its own interface.

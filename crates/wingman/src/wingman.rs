@@ -4,7 +4,7 @@ mod equation;
 #[cfg(test)]
 mod host_tests;
 mod math;
-mod math_preview;
+pub mod math_preview;
 pub mod mcp;
 pub mod mermaid;
 pub mod message_math;

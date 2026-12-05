@@ -119,15 +119,16 @@ fn prepare(src: &str, bg: Color32) -> Result<MathList, &'static str> {
 
 /// Display math occupies its own row, centred at the transcript's text scale.
 pub(super) fn show(ui: &mut Ui, src: &str) -> Result<(), &'static str> {
-    draw(ui, src, true)
+    draw(ui, src, true, crate::i18n::Language)
 }
 
 /// A natural-width, read-only widget for an inline run in a horizontal wrapping layout.
 pub(super) fn inline(ui: &mut Ui, src: &str) -> Result<(), &'static str> {
-    draw(ui, src, false)
+    draw(ui, src, false, crate::i18n::Language)
 }
 
-fn draw(ui: &mut Ui, src: &str, display: bool) -> Result<(), &'static str> {
+/// Draw a transcript equation with a keyboard-accessible, localized source popup.
+pub fn draw(ui: &mut Ui, src: &str, display: bool, labels: impl crate::Labels) -> Result<(), &'static str> {
     let bg = ui.visuals().panel_fill;
     let body = TextStyle::Body.resolve(ui.style()).size;
     let em = body * if display { 1.25 } else { 1.0 };
@@ -158,15 +159,30 @@ fn draw(ui: &mut Ui, src: &str, display: bool) -> Result<(), &'static str> {
     let ink_size = size * scale;
     let width = if display { available } else { (ink_size.x + 2.0 * pad).min(available) };
     let height = (ink_size.y + 2.0 * pad).max(ui.text_style_height(&TextStyle::Body));
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(Role::Math, true, src));
-    response.on_hover_text(src);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}: {src}", labels.tr("Equation source"))));
+    let response = response.on_hover_text(src);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, bg);
         let list = ui.memory_mut(|m| m.caches.cache::<Layouts>().for_paint(src, bg, fresh))?;
         equation::paint_at(&painter, rect.center() - ink_size / 2.0, &list, ui.visuals().text_color(), scale);
     }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 0.0, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+    }
+    egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_max_width(400.0_f32.min(ui.ctx().content_rect().width()));
+        let mut text = src;
+        let label = ui.label(labels.tr("Equation source"));
+        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            ui.add(egui::TextEdit::multiline(&mut text).font(TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(1))
+                .labelled_by(label.id);
+        });
+        if ui.button(labels.tr("Copy source")).clicked() {
+            ui.ctx().copy_text(src.to_owned());
+        }
+    });
     Ok(())
 }
 

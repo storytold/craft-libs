@@ -273,4 +273,24 @@ mod tests {
         let huge = format!("a|b\n---|---\n{}", "x|y\n".repeat(MAX_CELLS));
         assert!(parse(&huge).is_none());
     }
+
+    #[test]
+    fn mixed_math_and_tables_render_without_splitting_a_currency_cell() {
+        let src = "Outside $x$\n\n| Item | Price |\n|---|---|\n| Pen | $3 |\n\nAfter";
+        let ctx = egui::Context::default();
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            let mut seen = Vec::new();
+            visit_tables(ui, src, |ui, range, table| {
+                seen.push((range.clone(), table));
+                if table {
+                    show(ui, &src[range.clone()], range.start, &[]);
+                }
+            });
+            assert_eq!(seen.len(), 3);
+            assert!(!seen[0].1 && seen[1].1 && !seen[2].1);
+            assert!(src[seen[1].0.clone()].contains("| Pen | $3 |"));
+            assert_eq!(seen.iter().map(|(r, _)| &src[r.clone()]).collect::<String>(), src);
+        });
+        frame.textures_delta.clear();
+    }
 }
