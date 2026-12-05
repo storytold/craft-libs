@@ -413,7 +413,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.type_ahead(comp, cx, &layout, lead_at);
         self.rest_lead(cx, &layout);
         let lead_now = self.lead.key.as_ref().and_then(|key| self.index_of(key));
-        request::record_lead(&cx.core.ctx, cx.core.id, lead_now);
+        // The row the view keeps: the one being renamed, else the lead, else the first. A view shorter than it (a
+        // capped layer's fixed parts took the room) cannot show it, nor its rename field.
+        let kept = self.renaming.key.as_ref().and_then(|key| self.index_of(key)).or(lead_now).or((!self.source.is_empty()).then_some(0));
+        let slack = kept.filter(|&at| self.scrolls && layout.shown(at)).map(|at| view - layout.rect(at, ScrollPos::default()).height());
+        request::record_lead(&cx.core.ctx, cx.core.id, lead_now, slack);
         // A collection whose lead item shows the focus ring takes the ring around that item while it is shown, and
         // around itself while it has no lead or its lead is not shown, so its focus always shows.
         if comp.rings_lead() {

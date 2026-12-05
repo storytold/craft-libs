@@ -73,9 +73,9 @@ pub(crate) use header::HeaderFacts;
 #[doc(hidden)]
 pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;
+pub use request::{cancel_rename, rename_pending, request_rename};
 #[doc(hidden)]
-pub use request::lead_position;
-pub use request::{cancel_rename, request_rename};
+pub use request::{lead_position, lead_slack};
 
 use drag::Drags;
 use header::Header;

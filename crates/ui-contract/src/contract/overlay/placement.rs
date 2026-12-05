@@ -259,7 +259,7 @@ fn off_edge(overlay: &Overlay, bounds: Rect, anchor: Rect, inset: f32) -> Rect {
 fn cap(overlay: &Overlay, bounds: Rect, anchor: Rect) -> egui::Vec2 {
     let cap = match overlay.fit {
         OverlayFit::ContentCapped(share) => {
-            egui::Vec2::new((bounds.width() * share.x).max(overlay.least_width(anchor.width())), bounds.height() * share.y)
+            egui::Vec2::new((bounds.width() * share.x).max(overlay.least_width(anchor.width())), overlay.capped_height(share.y, bounds.height()))
         }
         _ => bounds.size(),
     };

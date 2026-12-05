@@ -248,10 +248,12 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     automation_key: Option<Arc<str>>,
 }
 
-/// The picker's state while its field is shown: the popover's open state (without `open_at`).
+/// The picker's state while its field is shown: the popover's open state (without `open_at`), and the least height
+/// of the field's dropdown (`Overlay::cap_floor`) that keeps a row of presets in view, from the last pass.
 #[derive(Clone, Default)]
 struct Session {
     open: bool,
+    floor: Option<f32>,
 }
 
 impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
@@ -452,10 +454,17 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                         open = !open;
                     }
                     // Hanging from its field, the popover is the field's dropdown: as tall as its presets up to the
-                    // dropdown's share of the window, as a select's list, and it scrolls beyond.
-                    let popover = Popover::new(label.clone(), Bind::bound(&mut open))
-                        .opened_by(&edit.response)
-                        .overlay(|overlay| overlay.fit(crate::contract::Overlay::dropdown().fit));
+                    // dropdown's share of the window, as a select's list, and it scrolls beyond. Where its fixed parts
+                    // (a head, the toolbar, a band, the footer) take that share, the share gives way to them and a row
+                    // of presets, so a rename or a reveal has its row to show and focus.
+                    let floor = session.floor;
+                    let popover = Popover::new(label.clone(), Bind::bound(&mut open)).opened_by(&edit.response).overlay(|overlay| {
+                        let overlay = overlay.fit(crate::contract::Overlay::dropdown().fit);
+                        match floor {
+                            Some(floor) => overlay.cap_floor(floor),
+                            None => overlay,
+                        }
+                    });
                     (popover, Some(edit), edit_requested)
                 }
             };
@@ -468,7 +477,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             // preset menu lists them.
             let actions = &action_rows;
             let action_labels = actions.iter().cloned();
+            // The id the browser takes, which names its presets' view.
+            let shown_browser = std::cell::Cell::new(None);
             let mut browse = |ui: &mut Ui| {
+                shown_browser.set(Some(browser_id.unwrap_or_else(|| ui.scope_id())));
                 let mut browser = PresetBrowser::new(label.clone(), state.reborrowed(), source)
                     .cell_shape(cell_shape)
                     .view_lock(view)
@@ -530,6 +542,25 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             });
             let closed_as = popup.output.closed;
             let open_after = popup.output.open;
+            // The dropdown is as tall as it is less the room its presets' view had to spare around the row it keeps
+            // (the one being renamed, else the lead): where its fixed parts leave the presets less than that row, the
+            // cap gives way by what the row lacks; with room to spare the floor stays under the share. Presets left
+            // no room at all show nothing and report nothing, so the cap gives way by a control's height for them to
+            // show in: when the popover opens, and while a rename asked of them waits.
+            if face_edit.is_some() {
+                let height = popup.output.response.rect.height();
+                let browser = shown_browser.get().filter(|_| open_after);
+                let slack = browser.and_then(|browser| super::browser::presets_slack(ui.ctx(), browser));
+                let waits = browser.is_some_and(|browser| super::browser::presets_rename_pending(ui.ctx(), browser));
+                let unshown = open_after && (session.floor.is_none() || waits) && !source.rows(ui.ctx(), &Env::of(ui)).is_empty();
+                session.floor = match slack {
+                    Some(slack) => Some(height - slack),
+                    None if unshown => Some(height + Env::of(ui).tokens.size.control.md),
+                    None if open_after => session.floor,
+                    None => None,
+                }
+                .filter(|floor| floor.is_finite() && *floor > 0.0);
+            }
             let browsed = popup.inner.flatten();
 
             let mut edit = face_edit.unwrap_or_else(|| EditResponse::lifted(popup.output.response.clone(), EditEvents::new(), None));

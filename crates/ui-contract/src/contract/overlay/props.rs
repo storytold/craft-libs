@@ -231,6 +231,10 @@ pub struct Overlay {
     pub most_width: Option<crate::contract::LeastWidth>,
     /// `most_width` in points, as the theme the layer opens in names it (`opened_in`).
     pub(crate) most_points: Option<f32>,
+    /// The least height of an `OverlayFit::ContentCapped` layer's cap, in points: the cap is the fit's share of the
+    /// window or this, whichever is taller, within the safe rect. A dropdown whose fixed parts fill its share keeps
+    /// room for a row of its list this way. `None` caps at the share.
+    pub cap_floor: Option<f32>,
     /// Set only by [`Overlay::full_window`].
     full_window: bool,
 }
@@ -278,6 +282,7 @@ impl Overlay {
             off_edge: false,
             most_width: None,
             most_points: None,
+            cap_floor: None,
             full_window: false,
         }
     }
@@ -293,6 +298,7 @@ impl Overlay {
         mapped.placed = mapped.placed.map(|rect| to_screen * rect);
         mapped.placed_at = mapped.placed_at.map(|pos| to_screen * pos);
         mapped.bounds = mapped.bounds.map(|rect| to_screen * rect);
+        mapped.cap_floor = mapped.cap_floor.map(|floor| floor * to_screen.scaling);
         match &mut mapped.place {
             Place::Float(FloatPlace { pos: Some(pos), .. }) => *pos = to_screen * *pos,
             // An offset is a vector: it scales with the layer's space and does not translate.
@@ -559,6 +565,21 @@ impl Overlay {
     pub fn most_width(mut self, role: crate::contract::LeastWidth) -> Overlay {
         self.most_width = Some(role);
         self
+    }
+
+    /// The least height of a content-capped layer's cap, in points (the `cap_floor` field). A floor that is not
+    /// finite and positive leaves the cap at the fit's share.
+    #[must_use]
+    pub fn cap_floor(mut self, points: f32) -> Overlay {
+        self.cap_floor = (points.is_finite() && points > 0.0).then_some(points);
+        self
+    }
+
+    /// The height of the cap of a content-capped layer of `share` in a safe rect `height` high: the share, at least
+    /// the cap's floor, never more than the rect.
+    pub(crate) fn capped_height(&self, share: f32, height: f32) -> f32 {
+        let capped = height * share;
+        self.cap_floor.map_or(capped, |floor| capped.max(floor.min(height)))
     }
 
     pub(crate) fn least_width(&self, anchor_width: f32) -> f32 {

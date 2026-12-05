@@ -1715,3 +1715,16 @@ fn grid_group_row<'s, K>(shown: &'s [usize], rows: &[PresetRow<K>], group: usize
 fn rows_id(scope: Id) -> Id {
     scope.with("browser-rows")
 }
+
+/// How much taller the presets' view of the browser `browser` (its `browser_id`, or the `scope_id` of the `Ui` it is
+/// shown in) was in its last pass than the row it keeps in view (the one being renamed, else the lead), negative by
+/// as much as it fell short (`contract::lead_slack`). `None` before the presets scrolled in a view of their own.
+pub(crate) fn presets_slack(ctx: &egui::Context, browser: Id) -> Option<f32> {
+    crate::contract::lead_slack(ctx, rows_id(browser))
+}
+
+/// Whether a rename asked of the browser `browser` (`PresetBrowser::request_rename`) waits for its presets to take it:
+/// presets left no room show nothing and take none.
+pub(crate) fn presets_rename_pending(ctx: &egui::Context, browser: Id) -> bool {
+    crate::contract::rename_pending::<BrowserKey>(ctx, rows_id(browser))
+}
