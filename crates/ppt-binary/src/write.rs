@@ -101,10 +101,12 @@ impl Writer<'_> {
             let rec = self.master(m);
             objects.push((master_pid(i as u32), rec));
         }
+        let mut outlines = Vec::with_capacity(p.slides.len());
         for (i, s) in p.slides.iter().enumerate() {
             let k = noted.iter().position(|&n| n == i).map(|k| notes_id(k as u32)).unwrap_or(0);
-            let rec = self.slide(s, k);
+            let (rec, outline) = self.slide(s, k);
             objects.push((slide_pid(i as u32), rec));
+            outlines.push(outline);
         }
         for (k, &i) in noted.iter().enumerate() {
             let rec = self.notes(&p.slides[i], FIRST_SLIDE_ID + i as u32);
@@ -117,7 +119,16 @@ impl Writer<'_> {
 
         let persist = |pid: u32, id: u32| atom(rt::SLIDE_PERSIST_ATOM, 0, &le32(&[pid, 0, 0, id, 0]));
         let masters_list: Vec<Vec<u8>> = (0..n_masters).map(|i| persist(master_pid(i), MASTER_ID_BASE + 1 + i)).collect();
-        let slides_list: Vec<Vec<u8>> = (0..n_slides).map(|i| persist(slide_pid(i), FIRST_SLIDE_ID + i)).collect();
+        // Each slide's persist atom, then its title and body text, which its placeholders point at.
+        let slides_list: Vec<Vec<u8>> = outlines
+            .iter()
+            .enumerate()
+            .flat_map(|(i, blocks)| {
+                let i = i as u32;
+                let head = atom(rt::SLIDE_PERSIST_ATOM, 0, &le32(&[slide_pid(i), 0, blocks.len() as u32, FIRST_SLIDE_ID + i, 0]));
+                std::iter::once(head).chain(blocks.iter().cloned())
+            })
+            .collect();
         let notes_list: Vec<Vec<u8>> = (0..noted.len() as u32).map(|k| persist(notes_pid(k), notes_id(k))).collect();
         let document = self.document(if has_notes { notes_master_pid } else { 0 }, masters_list, slides_list, notes_list);
         objects.insert(0, (1, document));
@@ -243,7 +254,8 @@ impl Writer<'_> {
         container(rt::MAIN_MASTER, 0, &kids)
     }
 
-    fn slide(&mut self, s: &Slide, notes_id: u32) -> Vec<u8> {
+    /// The slide's record, and its outline text blocks for the slide list.
+    fn slide(&mut self, s: &Slide, notes_id: u32) -> (Vec<u8>, Vec<Vec<u8>>) {
         let p = self.p;
         let (mi, kind) =
             p.masters.iter().enumerate().find_map(|(i, m)| m.layout(s.layout).map(|l| (i, l.kind))).unwrap_or((0, LayoutType::TitleAndContent));
@@ -261,6 +273,7 @@ impl Writer<'_> {
         for sh in &s.shapes {
             d.shape(self, sh);
         }
+        let outline = std::mem::take(&mut d.outline);
         let drawing = d.finish(self, s.background.as_ref());
         let mut kids = vec![slide_atom(geom, &phs, MASTER_ID_BASE + 1 + mi as u32, notes_id, flags)];
         if s.hidden {
@@ -273,7 +286,7 @@ impl Writer<'_> {
         }
         kids.push(drawing);
         kids.push(atom(rt::COLOR_SCHEME, 1, &color_scheme(m)));
-        container(rt::SLIDE, 0, &kids)
+        (container(rt::SLIDE, 0, &kids), outline)
     }
 
     fn notes(&mut self, s: &Slide, slide_id: u32) -> Vec<u8> {

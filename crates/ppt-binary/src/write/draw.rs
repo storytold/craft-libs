@@ -142,13 +142,15 @@ pub(crate) struct Drawing<'p> {
     shapes: Vec<Vec<u8>>,
     /// Placeholders numbered so far, for their `PlaceholderAtom.position`.
     body_slots: i32,
+    /// A slide's title and body text, for the slide list; their shapes point at it.
+    pub outline: Vec<Vec<u8>>,
 }
 
 impl<'p> Drawing<'p> {
     pub fn new(w: &mut Writer, page: Page<'p>) -> Self {
         let (id, first) = w.next_drawing();
         // The patriarch takes the first shape id.
-        Drawing { id, next_spid: first + 1, count: 1, page, shapes: Vec::new(), body_slots: 0 }
+        Drawing { id, next_spid: first + 1, count: 1, page, shapes: Vec::new(), body_slots: 0, outline: Vec::new() }
     }
 
     fn spid(&mut self) -> u32 {
@@ -453,7 +455,17 @@ impl<'p> Drawing<'p> {
             let scheme = page.scheme.clone();
             let mut cx =
                 TextCtx { fonts: &mut w.fonts, scheme: &scheme, major: &master.theme.fonts.major.latin, minor: &master.theme.fonts.minor.latin };
-            kids.push(container(rt::CLIENT_TEXTBOX, 0, &text::text_block(t, text_type, &inherited, &mut cx)));
+            let block = text::text_block(t, text_type, &inherited, &mut cx);
+            // A slide's title and body text lives in the slide list, as PowerPoint's outline reads it.
+            let outline =
+                self.page.owner == PageKind::Slide && !in_group && matches!(text_type, ty::TITLE | ty::BODY | ty::CENTER_BODY | ty::CENTER_TITLE);
+            if outline {
+                let index = self.outline.len() as u32;
+                self.outline.push(block.concat());
+                kids.push(container(rt::CLIENT_TEXTBOX, 0, &[atom(rt::OUTLINE_TEXT_REF, 0, &index.to_le_bytes())]));
+            } else {
+                kids.push(container(rt::CLIENT_TEXTBOX, 0, &block));
+            }
         }
         Some(container(rt::SP_CONTAINER, 0, &kids))
     }

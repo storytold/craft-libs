@@ -169,3 +169,18 @@ fn what_the_file_cannot_hold_is_named() {
     let (_, clean) = crate::export_report(&deck()).unwrap();
     assert!(clean.is_empty(), "{clean:?}");
 }
+
+#[test]
+fn a_slides_title_text_is_in_the_slide_list_where_the_outline_reads_it() {
+    let bytes = crate::export(&deck()).unwrap();
+    let file = craft_cfb::CompoundFile::open(&bytes).unwrap();
+    let stream = file.read_path_capped(crate::DOCUMENT_STREAM, bytes.len() as u64).unwrap();
+    let user = file.read_path_capped("Current User", bytes.len() as u64).unwrap();
+    let d = crate::doc::read(&user, &stream).unwrap();
+    // The first slide's title is outline text; the free text box keeps its own.
+    assert_eq!(d.slides[0].outline.len(), 1);
+    assert!(d.slides[1].outline.is_empty());
+    let back = read(&bytes);
+    let title = find(&back.slides[0], |sh| sh.ph_type() == Some(PhType::Title));
+    assert_eq!(title.text.as_ref().unwrap().text(), "Quarterly review");
+}
