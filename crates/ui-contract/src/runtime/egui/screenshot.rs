@@ -139,6 +139,8 @@ pub(crate) fn facts(ctx: &Context, viewport: ViewportId) -> Option<ScreenshotFac
         let size = window.inner.map(|inner| inner.size()).or_else(|| running.then(|| input.viewport_rect().size()));
         (size, input.max_texture_side)
     });
+    // Wayland reports no inner rect: the size another pass of the viewport ran at stands in for it.
+    let size_points = size_points.or_else(|| crate::runtime::windows::pass_size(ctx, viewport));
     let zoom = ctx.zoom_factor();
     let pixels_per_point =
         window.native_scale.filter(|scale| scale.is_finite() && *scale > 0.0).map_or_else(|| ctx.pixels_per_point(), |scale| scale * zoom);
