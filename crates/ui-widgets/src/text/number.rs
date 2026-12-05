@@ -24,7 +24,7 @@ use craft_behavior::{
     Codec, ColumnKey, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey, PressPhase, Sense,
     ValueDrag, decimals_for_step, wheel_step,
 };
-use craft_theme::{Rgba, Stateful, States};
+use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
@@ -96,6 +96,9 @@ pub enum NumberLook {
     /// The number and its unit as one run ("720 pt", "0°", "100%") at the field's start, in the interface face and
     /// the value's colour: editing shows the same text, and the caret and the selection go through the whole run.
     Inline,
+    /// The run of [`Inline`](NumberLook::Inline) at the field's end with no box at rest: the frame and fill show only
+    /// while the field has focus, as a value read beside a slider.
+    Plain,
 }
 
 /// How many decimals a number field without a codec, fixed or maximum decimals of its own shows. An app sets it once
@@ -156,6 +159,18 @@ pub struct NumberStyle {
     handle: Stateful<StyleColor>,
     /// The width of one number cell at the control's size (`size.length.number`), padding included.
     cell: f32,
+}
+
+/// What Enter does in a focused number field. An app sets it once at its root (`RootEnv::values`); the default goes
+/// on to the scope's default action. A field built with [`NumberField::submits`] keeps Enter whatever this says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum NumberEnter {
+    /// Enter commits the typed value and goes on to the scope's default action: it presses a dialog's OK.
+    #[default]
+    DefaultAction,
+    /// Enter commits the typed value and is the field's alone: a dialog around it stays open.
+    Commits,
 }
 
 /// A number field: a text part over [`NumberCodec`]; empty text is `None`.
@@ -475,7 +490,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The unit drawn apart inside the field after the number: [`Self::unit_label`], except where the number's run holds
     /// it (the inline look) and for a derived value, whose unit is in its parenthesised text.
     fn shown_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
-        if self.look == NumberLook::Inline || self.derives(value) { None } else { self.unit_label(units) }
+        if self.look != NumberLook::Centred || self.derives(value) { None } else { self.unit_label(units) }
     }
 
     /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows, not a
@@ -487,7 +502,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
     /// already carries its unit.
     fn derived_text(&self, number: &str, units: &Units) -> String {
-        match self.unit_label(units).filter(|_| self.look != NumberLook::Inline) {
+        match self.unit_label(units).filter(|_| self.look == NumberLook::Centred) {
             Some(unit) => format!("({number} {})", unit.as_str()),
             None => format!("({number})"),
         }
@@ -500,7 +515,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if self.status_zoom {
             return Some((String::new(), env.units().symbol(UnitKind::Percent)));
         }
-        if !self.unit_inside() || self.look != NumberLook::Inline {
+        if !self.unit_inside() || self.look == NumberLook::Centred {
             return None;
         }
         match (&self.unit, self.unit_kind) {
@@ -515,11 +530,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
     }
 
-    /// The face the number is set in: the mono face, or the interface's label face in the inline look.
+    /// The face the number is set in: the mono face, or the interface's label face in the inline and plain looks.
     fn value_role(&self) -> TypeRole {
         match self.look {
             NumberLook::Centred => TypeRole::Mono,
-            NumberLook::Inline => TypeRole::Label,
+            NumberLook::Inline | NumberLook::Plain => TypeRole::Label,
         }
     }
 
@@ -804,6 +819,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             if let Some(border) = &mut surface.border {
                 border.off = States::new(clear, clear, clear, clear);
             }
+        } else if cx.env::<NumberLook>() == NumberLook::Plain {
+            // The box shows while the field has focus, in an edit; at rest the value is text on the panel.
+            let clear = cx.color(Rgba::TRANSPARENT);
+            surface.kind = None;
+            surface.fill = Stateful::new(clear).when(Flags::FOCUSED, surface.fill.off.rest);
+            if let Some(border) = &mut surface.border {
+                border.off = States::new(clear, clear, clear, clear);
+            }
         }
         let faint = cx.color(cx.tokens.color.text.faint);
         let muted = cx.color(cx.tokens.color.text.muted);
@@ -904,15 +927,16 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         let text = placed.text;
         // A percentage reads "100.0%": the number stands against its sign, not in the middle of the room. The inline
-        // run starts at the field's start.
+        // run starts at the field's start, the plain run ends at its end.
         let centred = self.look == NumberLook::Centred;
         self.options.centred = centred && !self.is_percent();
-        self.options.end_aligned = centred && self.is_percent();
+        self.options.end_aligned = (centred && self.is_percent()) || self.look == NumberLook::Plain;
         self.options.mono = centred;
         if !centred {
             self.options.role = self.value_role();
         }
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
+        self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
         if self.options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
