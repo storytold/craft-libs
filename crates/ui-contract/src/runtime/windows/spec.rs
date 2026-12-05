@@ -22,10 +22,10 @@ pub enum WindowLevel {
     AlwaysOnTop,
 }
 
-/// The app's state that its palettes follow, as its windows reported it in the last frame.
+/// The app's state that its palettes follow, as its windows reported it in the last root frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct AppState {
-    /// No window of the app has focus.
+    /// Every window of the app reported that it has no focus.
     pub away: bool,
     /// The window that holds an app-modal layer, which blocks the app's other windows.
     pub modal: Option<ViewportId>,
@@ -63,9 +63,10 @@ impl WindowLevel {
     }
 }
 
-/// How an OS window opens (21.2): what it is for, who draws its frame, where it stands and whether it has a taskbar
-/// entry. Its size limits, position and resizability are the container's fallback `Overlay`'s (`size_limits`,
-/// `placed`, `resizable`).
+/// How an OS window opens (21.2): what it is for, who draws its frame, where it stands and whether it has a taskbar entry.
+///
+/// Its size limits, position and resizability are the container's fallback `Overlay`'s (`size_limits`, `placed`,
+/// `resizable`).
 ///
 /// A chrome or caption layout the spec leaves unset is the installed decision's for the window's kind
 /// (`InstallSpec::frame`); with no decision installed the window has the OS's frame.
@@ -92,6 +93,9 @@ pub struct WindowSpec {
     /// Whether an Escape nothing in the window takes is the Cancel of the window it was opened from (a dock window's):
     /// no component, layer, capture or app widget of the window, and no reader of its intents.
     pub hands_on_cancel: bool,
+    /// Whether the window opens in an OS window of its own also from a full-screen or Wayland-maximized window
+    /// ([`over_full_screen`](Self::over_full_screen)).
+    pub over_full_screen: bool,
 }
 
 impl WindowSpec {
@@ -125,6 +129,7 @@ impl WindowSpec {
             takes_focus: true,
             passes_pointer: false,
             hands_on_cancel: false,
+            over_full_screen: false,
         }
     }
 
@@ -200,6 +205,15 @@ impl WindowSpec {
     #[must_use]
     pub fn shown_after_first_paint(mut self, hidden_until_painted: bool) -> Self {
         self.shown_after_first_paint = hidden_until_painted;
+        self
+    }
+
+    /// Sets whether the window opens in an OS window of its own also from a full-screen (or, on Wayland, maximized)
+    /// window, where a window otherwise shows as a layer in its opener: a window that stands beside a full-screen one,
+    /// as a presenter's window beside its show, usually on another display.
+    #[must_use]
+    pub fn over_full_screen(mut self, over_full_screen: bool) -> Self {
+        self.over_full_screen = over_full_screen;
         self
     }
 }

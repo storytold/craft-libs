@@ -16,7 +16,7 @@ use crate::runtime::env::ThemeScope;
 use crate::style::StyleCx;
 use crate::testing::pointer::secondary;
 use crate::testing::pointer::{moved, wheel};
-use crate::testing::relations::{above, grows_with};
+use crate::testing::relations::{above, equals_token, grows_with};
 use crate::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_key_bytes, trial};
 use craft_theme::Size;
 use egui::{Rect, Vec2};
@@ -153,6 +153,105 @@ fn in_a_short_room_the_rows_scroll_above_the_footer_that_stays_in_view() {
         assert!(grows_with(first.top(), last.top()), "{height}: the last button is in view after scrolling: {last:?}");
         assert!(above(last, foot), "{height}: the last button is above the footer after scrolling: {last:?}");
         assert_eq!(rect(&fixture, "Foot"), foot, "{height}: the footer stays put");
+    }
+}
+
+/// A regular rail's buttons stand `size.rail.button` apart down a column: a button and the tight gap after it take
+/// that step, so a column of a given height holds as many buttons as the step divides into it.
+#[trial]
+fn a_regular_rails_buttons_stand_a_rail_button_apart() {
+    let grid = DockGrid::rail(LABELS.len()).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()));
+    let (fixture, _) = rail_in(grid.width(1), 800.0);
+    let step = StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.size.rail.button);
+    let tops: Vec<f32> = LABELS.iter().map(|label| rect(&fixture, label).top()).collect();
+    for pair in tops.windows(2) {
+        assert!(equals_token(pair[1] - pair[0], step), "the buttons stand {step} apart: {tops:?}");
+    }
+}
+
+/// A one-column rail in a room `height` high, with `footer_scrolls` when `scrolls`, and the size `measure_rail` gives
+/// it.
+fn scrolling_rail_in(width: f32, height: f32, scrolls: bool) -> (Fixture, Rc<Cell<Vec2>>) {
+    let measured = Rc::new(Cell::new(Vec2::ZERO));
+    let report = Rc::clone(&measured);
+    let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        let rail = || {
+            let rail = ToolRail::new("Tools", &slots, &0, &last);
+            if scrolls { rail.footer_scrolls() } else { rail }
+        };
+        report.set(rail().measure_rail(ui, width, |ui, _| {
+            Button::new("Foot").show(ui);
+        }));
+        rail().show_rail(ui, |ui, _| {
+            Button::new("Foot").show(ui);
+        });
+    });
+    fixture.room(Vec2::new(width, height)).settle();
+    (fixture, measured)
+}
+
+/// With `footer_scrolls` the footer stands under the last row inside the scroll region. In a tall room the rail lays
+/// out and measures as one whose footer stays in view; in a short room it shows more buttons than that rail, the
+/// footer starts out of view, and scrolling brings it in under the last button.
+#[trial]
+fn with_footer_scrolls_the_footer_scrolls_with_the_rows() {
+    let grid = DockGrid::rail(LABELS.len()).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()));
+    let width = grid.width(1);
+    let ((pinned, pinned_size), (scrolled, scrolled_size)) = (scrolling_rail_in(width, 800.0, false), scrolling_rail_in(width, 800.0, true));
+    let (pinned_size, scrolled_size) = (pinned_size.get(), scrolled_size.get());
+    assert!(near(scrolled_size.y, pinned_size.y), "in a tall room the measures match: {scrolled_size:?} against {pinned_size:?}");
+    for label in LABELS.iter().copied().chain(["Foot"]) {
+        let (at, pinned_at) = (rect(&scrolled, label), rect(&pinned, label));
+        assert!(near(at.top(), pinned_at.top()), "{label} stands where it does under a footer that stays in view: {at:?} against {pinned_at:?}");
+    }
+
+    let height = 100.0;
+    // A button is in view above the footer and inside the rail.
+    let in_view = |fixture: &Fixture| {
+        let bottom = rect(fixture, "Tools").bottom().min(rect(fixture, "Foot").top());
+        LABELS.iter().filter(|label| rect(fixture, label).bottom() <= bottom).count()
+    };
+    let ((pinned, _), (mut scrolled, measured)) = (scrolling_rail_in(width, height, false), scrolling_rail_in(width, height, true));
+    assert!(measured.get().y > height, "the rows and the footer do not fit the room");
+    let (pinned_count, scrolled_count) = (in_view(&pinned), in_view(&scrolled));
+    assert!(scrolled_count > pinned_count, "more buttons are in view: {scrolled_count} against {pinned_count}");
+    let rail = rect(&scrolled, "Tools");
+    assert!(rect(&scrolled, "Foot").top() >= rail.bottom(), "the footer starts out of view");
+
+    scrolled.frame(vec![moved(rect(&scrolled, "Move").center())]);
+    for _ in 0..10 {
+        scrolled.frame(vec![wheel(-120.0)]);
+    }
+    scrolled.settle();
+    let (last, foot) = (rect(&scrolled, "Clone Stamp"), rect(&scrolled, "Foot"));
+    assert!(grows_with(foot.bottom(), rail.bottom()), "the footer is in view after scrolling: {foot:?} in {rail:?}");
+    assert!(above(last, foot), "the last button is above the footer: {last:?} over {foot:?}");
+}
+
+/// A rail too short for its rows shows its bar in the end padding beside the buttons while the pointer is away only
+/// with `bar_at_rest`.
+#[trial]
+fn a_short_rail_shows_its_bar_at_rest_only_with_bar_at_rest() {
+    let grid = DockGrid::rail(LABELS.len()).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()));
+    for at_rest in [false, true] {
+        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            let rail = ToolRail::new("Tools", &slots, &0, &last);
+            let rail = if at_rest { rail.bar_at_rest() } else { rail };
+            rail.show_rail(ui, |ui, _| {
+                Button::new("Foot").show(ui);
+            });
+        });
+        fixture.room(Vec2::new(grid.width(1), 100.0)).settle();
+        let (rail, first, foot) = (rect(&fixture, "Tools"), rect(&fixture, "Move"), rect(&fixture, "Foot"));
+        assert!(rect(&fixture, "Clone Stamp").bottom() > foot.top(), "at rest {at_rest}: the rows do not fit the room");
+        let band = Rect::from_x_y_ranges(first.right()..=rail.right(), rail.top()..=foot.top());
+        fixture.frame(vec![moved(rail.right_bottom() + Vec2::splat(200.0))]);
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        let paints = shapes.iter().map(egui::Shape::visual_bounding_rect).any(|b| b.is_positive() && band.expand(0.5).contains_rect(b));
+        assert_eq!(paints, at_rest, "at rest {at_rest}: a bar shows in the end padding with the pointer away: {band:?}");
     }
 }
 
@@ -305,6 +404,7 @@ struct Seen {
     footer_runs: usize,
     selected: Vec<u8>,
     edit_toolbar: Option<Rect>,
+    edit_clicks: usize,
 }
 
 /// A rail with the Edit Toolbar button, a footer and a tool held in `Seen::current`.
@@ -321,10 +421,19 @@ fn memo_rail() -> (Fixture, Rc<RefCell<Seen>>) {
         });
         let mut seen = shared.borrow_mut();
         seen.selected.extend(out.select);
+        seen.edit_clicks += usize::from(out.edit_toolbar.as_ref().is_some_and(crate::contract::clicked));
         seen.edit_toolbar = out.edit_toolbar.map(|response| response.rect);
     });
     fixture.room(Vec2::new(200.0, 600.0)).settle();
     (fixture, seen)
+}
+
+#[trial]
+fn the_rail_reports_an_edit_button_activation_once() {
+    let (mut fixture, seen) = memo_rail();
+    let button = fixture.by_label("Edit Toolbar").expect("the edit button is present");
+    fixture.access(crate::testing::focus::AccessActionKind::Click, &button).settle();
+    assert_eq!(seen.borrow().edit_clicks, 1);
 }
 
 /// How the slot grid took part in the last frame: (ran, replayed).

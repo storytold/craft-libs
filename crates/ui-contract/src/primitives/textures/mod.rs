@@ -29,12 +29,40 @@ use egui::{Color32, ColorImage, Context, TextureHandle, TextureId, TextureOption
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 /// One cached texture and the frame that last asked for it.
 struct Entry {
     /// `None` for a key whose image had nothing to draw.
-    handle: Option<TextureHandle>,
+    handle: Option<Arc<TextureHandle>>,
     used: u64,
+}
+
+/// A replayed mesh refers to its texture by ID. Keep the image alive for the lifetime of the
+/// recorded paint, even when new icons evict its entry from the lookup cache.
+#[derive(Clone, PartialEq)]
+struct RecordedTexture(Arc<TextureHandle>);
+
+impl std::fmt::Debug for RecordedTexture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.0.id(), f)
+    }
+}
+
+impl crate::runtime::Shift for RecordedTexture {
+    fn shifted(&self, _: &egui::RecordShift) -> Self {
+        self.clone()
+    }
+
+    fn snapped(&self, _: &Self, _: f32) -> Self {
+        self.clone()
+    }
+}
+
+fn texture_id(ctx: &Context, handle: Arc<TextureHandle>) -> TextureId {
+    let id = handle.id();
+    crate::runtime::replay::journal_distinct(ctx, || RecordedTexture(handle), |_, _| {});
+    id
 }
 
 /// The textures of one context by key hash. A handle that is dropped frees its texture, so the cache owns them.
@@ -98,19 +126,20 @@ impl TextureCache {
         let known = memory::with(ctx, |loaded: &mut Loaded| {
             loaded.handles.get_mut(&hash).map(|entry| {
                 entry.used = frame;
-                entry.handle.as_ref().map(TextureHandle::id)
+                entry.handle.clone()
             })
         });
-        if let Some(id) = known {
-            return id;
+        if let Some(handle) = known {
+            return handle.map(|handle| texture_id(ctx, handle));
         }
         // The image is built and uploaded outside the service lock: neither calls back into the cache.
-        let handle = image().map(|image| textures::load(ctx, format!("craft_ui/{hash:016x}"), image, options));
-        memory::with(ctx, |loaded: &mut Loaded| {
-            let id = loaded.handles.entry(hash).or_insert(Entry { handle, used: frame }).handle.as_ref().map(TextureHandle::id);
+        let handle = image().map(|image| Arc::new(textures::load(ctx, format!("craft_ui/{hash:016x}"), image, options)));
+        let handle = memory::with(ctx, |loaded: &mut Loaded| {
+            let handle = loaded.handles.entry(hash).or_insert(Entry { handle, used: frame }).handle.clone();
             loaded.evict(frame);
-            id
-        })
+            handle
+        });
+        handle.map(|handle| texture_id(ctx, handle))
     }
 
     /// The number of textures the context holds.

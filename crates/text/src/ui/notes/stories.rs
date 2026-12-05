@@ -1,10 +1,13 @@
 //! Stories of the notes editor.
 
+use craft_theme::variant::Tone;
 use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::primitives::FlagMark;
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
-use super::{NotesEditor, NotesParagraph, NotesRun, NotesText};
+use super::{NotesEditor, NotesEditorForm, NotesFlag, NotesFlagPolicy, NotesParagraph, NotesRun, NotesText};
 use crate::lists::ListMarker;
 
 /// Speaker notes: an opening paragraph, a key message with a bold lead, two bullets one level in, and a closing line.
@@ -51,4 +54,43 @@ fn long_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn read_only(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let notes = data.value("notes", speaker_notes());
     NotesEditor::new("Notes", notes).read_only(true).show(ui).response.into()
+}
+
+/// Flagged notes painted with the shared flag mark.
+#[story(NotesEditor<'static>, covers = [], drive = Drive::Never)]
+fn notes_flagged(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    flagged(ui, data, NotesFlagPolicy::All)
+}
+
+/// Empty read-only notes show the empty message.
+#[story(NotesEditor<'static>, covers = [], drive = Drive::Never)]
+fn notes_read_only_empty(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let notes = data.value("notes", NotesText::from_plain(""));
+    NotesEditor::new("Notes", notes).read_only(true).show(ui).response.into()
+}
+
+fn flagged(ui: &mut Ui, data: &mut StoryData, policy: NotesFlagPolicy) -> StoryOutput {
+    let text = format!("Mispelt {}", "wrappingword".repeat(20));
+    let flags = [NotesFlag::new(0..7, Tone::Bad), NotesFlag::new(8..text.chars().count(), Tone::Warn)];
+    let notes = data.value("notes", NotesText::from_plain(&text));
+    with_env(
+        ui,
+        |scope| {
+            scope.values.set(FlagMark::Wave);
+        },
+        |ui| NotesEditor::new("Notes", notes).flags(&flags).flag_policy(policy).show(ui).response.into(),
+    )
+}
+
+/// Focusing and moving the caret hides only its containing flag.
+#[story(NotesEditor<'static>, covers = [], drive = Drive::Never)]
+fn notes_flags_outside_caret(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    flagged(ui, data, NotesFlagPolicy::OutsideCaret)
+}
+
+/// A notes pane measures a two-line minimum while retaining the document editor's arrangement.
+#[story(NotesEditor<'static>, covers = [], drive = Drive::Never)]
+fn notes_pane(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let notes = data.value("notes", NotesText::from_plain("Introduce the agenda."));
+    NotesEditor::new("Notes", notes).form(NotesEditorForm::Pane).show(ui).response.into()
 }

@@ -1,11 +1,12 @@
 //! A tile's badge bar never draws one part over another: at every width the stars, the flag and the colour dot it
 //! shows are apart and inside the tile, and a part that does not fit is left out.
 
-use craft_theme::Srgba;
+use craft_theme::{Opacity, Srgba};
 use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::list::ThumbAspect;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Frames, trial};
-use craft_ui::tile_grid::{BadgeVisibility, CardText, Tile, TileFlag};
+use craft_ui::tile_grid::{BadgeVisibility, CaptionPlace, CaptionType, CardText, Tile, TileFlag};
 use egui::{Color32, Rect, Shape, pos2, vec2};
 
 /// The tile's rect and the bounds of the glyphs (stars and flag) and colour dots it paints in a region `width` wide.
@@ -151,6 +152,120 @@ fn a_selected_band_tile_is_outlined() {
     assert!(edges(true) > edges(false), "selected {} against unselected {}", edges(true), edges(false));
 }
 
+/// A framed picture shows its edge at rest, where an open one shows none, and its selection ring has rounded corners,
+/// where an open one's is square.
+#[trial]
+fn a_framed_picture_has_an_edge_at_rest_and_a_rounded_selection_ring() {
+    use craft_ui::tile_grid::PictureEdge;
+    let painted = |edge: PictureEdge, selected: bool| {
+        let mut rects: Vec<_> = tile_shapes(|| Tile::new("1").picture_edge(edge).selected(selected))
+            .into_iter()
+            .filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None })
+            .filter(|rect| rect.fill.a() > 0 || (rect.stroke.width > 0.0 && rect.stroke.color.a() > 0))
+            .collect();
+        rects.sort_by(|a, b| b.visual_bounding_rect().area().total_cmp(&a.visual_bounding_rect().area()));
+        rects
+    };
+    let (open, framed) = (painted(PictureEdge::Open, false), painted(PictureEdge::Framed, false));
+    let (open_bounds, framed_bounds) = (open[0].visual_bounding_rect(), framed[0].visual_bounding_rect());
+    assert!(framed_bounds.contains_rect(open_bounds) && framed_bounds != open_bounds, "the frame lies round the picture at rest");
+    let (open, framed) = (painted(PictureEdge::Open, true), painted(PictureEdge::Framed, true));
+    assert!(open[0].corner_radius == egui::CornerRadius::ZERO, "an open picture's ring is square");
+    assert!(framed[0].corner_radius != egui::CornerRadius::ZERO, "a framed picture's ring is rounded");
+}
+
+/// The shapes a lone tile paints once it has settled.
+fn tile_shapes(tile: impl Fn() -> Tile<'static>) -> Vec<Shape> {
+    let mut frames = Frames::new();
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = frames.frame_shapes(|ui| {
+            tile().show(ui);
+        });
+    }
+    shapes
+}
+
+/// The picture of a lone tile (the placeholder that fills it) and the rings stroked round it, innermost first.
+fn picture_and_rings(tile: impl Fn() -> Tile<'static>) -> (Rect, Vec<egui::epaint::RectShape>) {
+    let rects: Vec<_> = tile_shapes(tile).into_iter().filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
+    let picture =
+        rects.iter().filter(|rect| rect.fill.a() > 0).map(|rect| rect.rect).max_by(|a, b| a.area().total_cmp(&b.area())).expect("the picture");
+    let mut rings: Vec<_> = rects.into_iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).collect();
+    rings.sort_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
+    (picture, rings)
+}
+
+/// A framed picture's selection ring stands off the picture, so the pane shows between them, and needs no halo; an
+/// open picture's ring lies against the picture, with a halo so it reads on any picture.
+#[trial]
+fn a_framed_selection_ring_stands_off_the_picture_without_a_halo() {
+    use craft_ui::tile_grid::PictureEdge;
+    let (picture, open) = picture_and_rings(|| Tile::new("1").picture_edge(PictureEdge::Open).selected(true));
+    assert_eq!(open.first().map(|ring| ring.rect), Some(picture), "an open ring lies against its picture");
+    let (picture, framed) = picture_and_rings(|| Tile::new("1").picture_edge(PictureEdge::Framed).selected(true));
+    let ring = framed.first().expect("a framed picture's ring").rect;
+    assert!(ring.contains_rect(picture) && ring.left() < picture.left() && ring.top() < picture.top(), "the ring {ring:?} stands off {picture:?}");
+    assert!(framed.len() < open.len(), "a framed ring has no halo: {} rings against an open picture's {}", framed.len(), open.len());
+}
+
+/// A selected tile under `PictureEdge::Fill` shows its choice as a fill across the cell, with no ring round its glyph,
+/// where an open tile rings it.
+#[trial]
+fn a_filled_tile_shows_its_selection_as_a_fill_not_a_ring() {
+    use craft_ui::tile_grid::PictureEdge;
+    let painted = |edge: PictureEdge, selected: bool| {
+        let rects: Vec<_> = tile_shapes(|| Tile::new("Bullet").glyph("•").picture_edge(edge).selected(selected))
+            .into_iter()
+            .filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None })
+            .collect();
+        let rings = rects.iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).count();
+        let fills = rects.iter().filter(|rect| rect.fill.a() > 0).count();
+        (rings, fills)
+    };
+    let ((open_rings, _), (rings, fills), (_, rest_fills)) =
+        (painted(PictureEdge::Open, true), painted(PictureEdge::Fill, true), painted(PictureEdge::Fill, false));
+    assert!(open_rings > 0, "an open tile rings its selection");
+    assert_eq!(rings, 0, "a filled tile draws no ring");
+    assert!(fills > rest_fills, "the selected filled tile adds a fill: {fills} against {rest_fills} at rest");
+}
+
+/// A hidden framed picture fades into the surface under it, lighter than the scrim that veils an open one.
+#[trial]
+fn a_hidden_framed_picture_fades_instead_of_going_under_the_scrim() {
+    use craft_ui::tile_grid::PictureEdge;
+    let veil = |edge: PictureEdge| {
+        let shapes = tile_shapes(|| Tile::new("1").picture_edge(edge).hidden());
+        let fills: Vec<_> = shapes.into_iter().filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
+        let picture = fills.iter().filter(|rect| rect.fill.a() > 0).map(|rect| rect.rect).max_by(|a, b| a.area().total_cmp(&b.area()));
+        let last = fills.iter().rev().find(|rect| Some(rect.rect) == picture && rect.fill.a() > 0).expect("the veil").fill;
+        let [r, g, b, _] = last.to_srgba_unmultiplied();
+        u32::from(r) + u32::from(g) + u32::from(b)
+    };
+    assert!(veil(PictureEdge::Framed) > veil(PictureEdge::Open), "the framed veil is lighter than the scrim");
+}
+
+/// A selected framed tile keeps its mark in the faint ink it has at rest; an open tile's mark takes the normal ink.
+#[trial]
+fn a_selected_framed_tiles_mark_keeps_its_faint_ink() {
+    use craft_behavior::IconId;
+    use craft_ui::tile_grid::{CaptionPlace, PictureEdge, TileMark};
+    let mark = |edge: PictureEdge, selected: bool| {
+        tile_shapes(|| {
+            let mark = TileMark::new(IconId::new("star_filled"), "Has animation");
+            Tile::new("1").caption(CaptionPlace::Start).picture_edge(edge).mark(mark).selected(selected)
+        })
+        .into_iter()
+        .find_map(|shape| match shape {
+            Shape::Mesh(mesh) => mesh.vertices.iter().map(|vertex| vertex.color).find(|color| color.a() > 0),
+            _ => None,
+        })
+        .expect("the mark is painted")
+    };
+    assert_ne!(mark(PictureEdge::Open, true), mark(PictureEdge::Open, false), "an open tile's mark changes ink when selected");
+    assert_eq!(mark(PictureEdge::Framed, true), mark(PictureEdge::Framed, false), "a framed tile's mark keeps its ink");
+}
+
 /// A card of a preset centres its name; a card of a file sets it at the reading start.
 #[trial]
 fn card_text_places_the_name_centred_for_presets_and_at_the_start_for_files() {
@@ -170,6 +285,29 @@ fn card_text_places_the_name_centred_for_presets_and_at_the_start_for_files() {
     assert!((name.center().x - tile.center().x).abs() <= 1.0, "a preset's name is centred: {name:?} in {tile:?}");
     let (tile, name) = name_in(CardText::File);
     assert!(name.left() - tile.left() < tile.width() / 4.0, "a file's name starts at the tile's start edge: {name:?} in {tile:?}");
+}
+
+/// A preset card's name is set in the body type, and a card that asks for the strong preset name sets it as strongly as a
+/// file card's.
+#[trial]
+fn a_preset_cards_name_is_strong_only_when_the_card_asks_for_it() {
+    let width = |text: CardText| {
+        let mut frames = Frames::new();
+        // A fixture's context has the suite's fonts without the facts text layout reads of them, so a semibold role
+        // paints in the regular face there and both roles measure alike. Loading them as an app does (`fonts::load`)
+        // records that the semibold family exists, so the strong name paints in Inter SemiBold and is wider.
+        craft_ui::fonts::load(&frames.ctx, craft_ui::fonts::deflated_default_definitions());
+        for _ in 0..3 {
+            frames.frame(Vec::new(), |ui| {
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 300.0));
+                in_region(ui, region, |ui| Tile::new("Letter Poster").card().card_text(text).detail("Just now").show(ui).response.rect);
+            });
+        }
+        frames.texts().iter().find(|line| line.text == "Letter Poster").expect("the name is painted").rect.width()
+    };
+    let (body, strong, file) = (width(CardText::Preset), width(CardText::PresetStrong), width(CardText::File));
+    assert!(strong > body, "a preset's name is set in the body type until the card asks for the strong one: {body} against {strong}");
+    assert!((strong - file).abs() < 0.5, "the strong preset name is set as strongly as a file's: {strong} against {file}");
 }
 
 /// An icon-only card tile with paper paints the paper fill, draws a crisp frame border, and scales the centered icon.
@@ -411,4 +549,180 @@ fn a_page_card_wraps_its_name_and_sets_the_detail_under_it() {
         );
         assert!(tile.contains_rect(detail), "the detail is inside the card: {detail:?} in {tile:?}");
     }
+}
+
+/// A wrapped caption shows a name too long for one line whole on two, centred under the picture and inside the tile,
+/// where the one-line caption cuts it; a short name keeps one line and the tile the same height.
+#[trial]
+fn a_wrapped_caption_sets_a_long_name_on_two_lines() {
+    let shown = |name: &'static str, place: CaptionPlace| {
+        let mut frames = Frames::new();
+        let mut tile = Rect::NOTHING;
+        for _ in 0..3 {
+            frames.frame(Vec::new(), |ui| {
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 300.0));
+                tile = in_region(ui, region, |ui| Tile::new(name).caption(place).thumb(ThumbAspect::new(16, 9), |_, _| {}).show(ui).response.rect);
+            });
+        }
+        let texts = frames.texts();
+        let line = texts.iter().find(|line| line.text == name).expect("the name is painted");
+        (tile, line.elided, line.rect)
+    };
+    let long_name = "Sample deck: Northern Lights over the harbour";
+    let (_, cut, _) = shown(long_name, CaptionPlace::Below);
+    assert!(cut, "the one-line caption cuts the long name");
+    let (short_tile, _, short) = shown("Slate", CaptionPlace::BelowWrapped);
+    let (tile, elided, long) = shown(long_name, CaptionPlace::BelowWrapped);
+    assert!(!elided, "the wrapped caption shows the whole name");
+    assert!(long.height() > short.height() * 1.5, "the long name takes a second line: {long:?} against {short:?}");
+    assert!((long.center().x - tile.center().x).abs() <= 1.0, "the name is centred: {long:?} in {tile:?}");
+    assert!(tile.contains_rect(long), "the name is inside the tile: {long:?} in {tile:?}");
+    assert_eq!(short_tile.height(), tile.height(), "the band keeps both lines whatever the name");
+}
+
+/// A body caption sets the name of a tile that is not a card taller than the default small caption, and the tile
+/// grows its caption band to hold it, so the name stays inside the tile.
+#[trial]
+fn a_body_caption_sets_the_name_larger_inside_a_taller_tile() {
+    let shown = |caption_type: CaptionType| {
+        let mut frames = Frames::new();
+        let mut tile = Rect::NOTHING;
+        for _ in 0..3 {
+            frames.frame(Vec::new(), |ui| {
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 300.0));
+                tile = in_region(ui, region, |ui| {
+                    Tile::new("Slate").caption_type(caption_type).thumb(ThumbAspect::new(16, 9), |_, _| {}).show(ui).response.rect
+                });
+            });
+        }
+        let name = frames.texts().iter().find(|line| line.text == "Slate").expect("the name is painted").rect;
+        (tile, name)
+    };
+    let (small_tile, small) = shown(CaptionType::Small);
+    let (body_tile, body) = shown(CaptionType::Body);
+    assert!(body.height() > small.height(), "the body name is taller: {body:?} against {small:?}");
+    assert!(body_tile.height() > small_tile.height(), "the tile grows with its name: {body_tile:?} against {small_tile:?}");
+    assert!(body_tile.contains_rect(body), "the name is inside the tile: {body:?} in {body_tile:?}");
+}
+
+/// Rich item content stays out of the grid until the pointer rests long enough to open its tooltip layer.
+#[trial]
+fn an_items_painted_tip_shows_after_the_pointer_rests_on_it() {
+    use craft_behavior::keyed;
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::display::Text;
+    use craft_ui::runtime::env::Label;
+    use craft_ui::runtime::overlay::{self, OpenFilter};
+    use craft_ui::testing::{Fixture, pointer};
+    use craft_ui::tile_grid::TileGrid;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let detail = Label::from("A painted preview with document details");
+    let content = detail.clone();
+    let layer = Rc::new(Cell::new(None::<egui::LayerId>));
+    let painted_on = layer.clone();
+    let twice = Rc::new(Cell::new(false));
+    let discard = twice.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0u64];
+        let source = keyed(&keys, |key: &u64| *key);
+        let _ = TileGrid::new("Documents").show_items(ui, &source, &mut |_, cx| {
+            let detail = content.clone();
+            let painted_on = painted_on.clone();
+            cx.tip(move |ui| {
+                painted_on.set(Some(ui.layer_id()));
+                Text::new(detail).show(ui);
+            });
+            Tile::new("Preview")
+        });
+        if discard.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("a rich item tooltip must also paint on the input-free second pass");
+        }
+    });
+    fixture.settle();
+    let tile = fixture.by_label("Preview").expect("the grid shows its tile");
+    fixture.frame(vec![pointer::moved(tile.center())]);
+    assert!(!overlay::any_open(fixture.ctx(), OpenFilter::Any), "moving onto the tile does not open its tooltip");
+    assert!(!fixture.texts().iter().any(|run| run.text == detail.as_str()), "the rich content is hidden before the delay");
+    // Each frame advances 1/60 s; half the delay leaves room for the settling frames too.
+    fixture.advance(DELAY / 2.0).settle();
+    assert!(!overlay::any_open(fixture.ctx(), OpenFilter::Any), "the tooltip stays hidden while the rest is too short");
+    assert!(!fixture.texts().iter().any(|run| run.text == detail.as_str()), "the rich content does not paint early");
+    twice.set(true);
+    fixture.advance(DELAY).settle();
+    twice.set(false);
+    assert!(overlay::any_open(fixture.ctx(), OpenFilter::Any), "the rest opens the rich content's layer");
+    let painted = fixture.texts().iter().find(|run| run.text == detail.as_str()).expect("the tooltip paints the ItemCx::tip content");
+    assert_eq!(layer.get().map(|layer| layer.order), Some(egui::Order::Tooltip), "the rich content paints on the tooltip layer");
+    assert!(!tile.rect.contains(painted.rect.center()), "the rich content is outside the tile's face");
+}
+
+/// A `PageTile` card paints a veil of the scrim at the theme's tint opacity over the whole card at rest, and a `Page`
+/// card paints no fill of its own.
+#[trial]
+fn a_page_tile_card_rests_on_a_tile_and_a_page_card_does_not() {
+    use craft_ui::runtime::env::Env;
+    // The scrim and the fills of the rects that cover the whole card.
+    let shown = |text: CardText| {
+        let mut frames = Frames::new();
+        let (mut tile, mut scrim, mut shapes) = (Rect::NOTHING, Color32::TRANSPARENT, Vec::new());
+        for _ in 0..3 {
+            shapes = frames.frame_shapes(|ui| {
+                let [r, g, b, a] = Env::of(ui).tokens.tokens().color.surface.scrim.0;
+                scrim = Color32::from_rgba_unmultiplied(r, g, b, a);
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 300.0));
+                tile = in_region(ui, region, |ui| {
+                    Tile::new("Letter").card().card_text(text).detail("8.5 × 11 in").page(612.0, 792.0).show(ui).response.rect
+                });
+            });
+        }
+        let covering: Vec<Color32> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if rect.rect.contains_rect(tile.shrink(1.0)) && tile.expand(1.0).contains_rect(rect.rect) => Some(rect.fill),
+                _ => None,
+            })
+            .collect();
+        (scrim, covering)
+    };
+    let (scrim, covering) = shown(CardText::PageTile);
+    let tint = (f32::from(scrim.a()) * Opacity::TINT + 0.5) as u8;
+    let veil = |fill: &Color32| fill.a() == tint && fill.to_opaque() == scrim.to_opaque();
+    assert!(covering.iter().any(veil), "a page tile card rests on a veil of the scrim {scrim:?} at alpha {tint}: {covering:?}");
+    let (_, covering) = shown(CardText::Page);
+    assert!(covering.iter().all(|fill| *fill == Color32::TRANSPARENT), "a page card lies flat, with no fill of its own: {covering:?}");
+}
+
+/// A plain tile asked for two name lines wraps a long name onto them instead of cutting it, and grows by one caption
+/// line; with the default one line the name is cut and the tile keeps its height.
+#[trial]
+fn a_tile_with_two_name_lines_wraps_its_name_and_grows_by_a_line() {
+    const NAME: &str = "Channels shuffle with a long name";
+    let shown = |lines: u8| {
+        let mut frames = Frames::new();
+        let (mut rect, mut shapes) = (Rect::NOTHING, Vec::new());
+        for _ in 0..3 {
+            shapes = frames.frame_shapes(|ui| {
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(96.0, 400.0));
+                rect = in_region(ui, region, |ui| Tile::new(NAME).name_lines(lines).show(ui).response.rect);
+            });
+        }
+        let rows = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(text) if NAME.starts_with(text.galley.job.text.split('\u{2026}').next().unwrap_or_default()) => {
+                    Some(text.galley.rows.len())
+                }
+                _ => None,
+            })
+            .expect("the name is painted");
+        (rect, rows)
+    };
+    let (one, one_rows) = shown(1);
+    let (two, two_rows) = shown(2);
+    assert_eq!(one_rows, 1, "one line by default");
+    assert_eq!(two_rows, 2, "the long name wraps onto the second line");
+    assert!(two.height() > one.height(), "the tile grows by the second line: {one:?} -> {two:?}");
 }

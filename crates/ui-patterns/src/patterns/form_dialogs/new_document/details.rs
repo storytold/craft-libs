@@ -5,7 +5,7 @@ use super::presets::{
     BackgroundContents, ColorMode, DocumentOptions, MAX_NAME, MAX_SAVED, Orientation, PIXEL_ASPECTS, RESOLUTION_UNITS, SIZE_UNITS, SQUARE_PIXELS,
 };
 use super::settings::{DetailsCx, DocumentSettings, RasterMemory};
-use super::{BACKGROUND_COLOR_KEY, NewDocumentWords, Read, Session, background_rgb, depth_label, mode_label};
+use super::{BACKGROUND_COLOR_KEY, DocumentTabs, NewDocumentWords, Read, Session, background_rgb, depth_label, mode_label};
 use crate::buttons::{Button, IconButton};
 use crate::choice::{Checkbox, Segmented, Swatch};
 use crate::contract::{Bind, Entry, FieldLayout, Gap, MemoProps, Props as _, Show as _, ShowContainer as _, Sizing, Validity, clicked};
@@ -19,6 +19,7 @@ use crate::runtime::env::{Env, Label, Message, UnitKind, Units};
 use crate::runtime::focus::{self, FocusTarget};
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 use crate::runtime::words::CommonWords;
+use crate::sections::{HeaderStrength, Section};
 use crate::style::TypeRole;
 use crate::text::{NumberField, TextField};
 use craft_behavior::{ColumnWidth, EditEvent, EditEvents, IconId, NumberCodec, PixelSize};
@@ -107,20 +108,22 @@ pub(super) fn show<S: DocumentSettings>(
         DetailsCx::new(read.setup, &mut session.memory, read.units, words, &mut session.orientation, &mut session.card, std::mem::take(answers));
 
     Text::new(words.preset_details.clone()).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
-    FieldGroup::new(words.preset_details.clone()).gap(Gap::Tight).show(ui, |ui, _| {
-        Field::new(words.name.clone()).layout(FieldLayout::Above).id_salt("name").show(ui, |ui, _| {
-            Row::new().show(ui, |ui, _| {
-                let shown = TextField::new(words.name.clone(), Bind::given(values.name().to_owned()))
-                    .limit(MAX_NAME)
-                    .select_on_focus()
-                    .sizing(Sizing::FillWidth)
-                    .show(ui);
-                if let Some(name) = shown.value().cloned() {
-                    values.set_name(name);
-                }
-                if std::mem::take(&mut session.focus_name) {
-                    focus::request(ui.ctx(), FocusTarget::Id(shown.response.id));
-                }
+    FieldGroup::new(words.preset_details.clone()).gap(Gap::Stack).show(ui, |ui, _| {
+        // The name needs no caption over it: the field holds the name and is named by it, the save icon at its end.
+        Row::new().show(ui, |ui, _| {
+            let shown = TextField::new(words.name.clone(), Bind::given(values.name().to_owned()))
+                .limit(MAX_NAME)
+                .select_on_focus()
+                .sizing(Sizing::FillWidth)
+                .show(ui);
+            if let Some(name) = shown.value().cloned() {
+                values.set_name(name);
+            }
+            if std::mem::take(&mut session.focus_name) {
+                focus::request(ui.ctx(), FocusTarget::Id(shown.response.id));
+            }
+            // Saved presets live on the Saved tab, so only the dialog that shows it offers to save one.
+            if read.tabs == DocumentTabs::RecentPresetsSaved {
                 let title = words.save_preset_title.clone();
                 let save = IconButton::new(IconId::new("square_plus")).label(title.clone()).tooltip(title).id_salt("save-preset").show(ui);
                 if clicked(&save) {
@@ -128,7 +131,7 @@ pub(super) fn show<S: DocumentSettings>(
                     session.name_tried = false;
                     session.focus_preset_name = true;
                 }
-            });
+            }
         });
         S::details(ui, values, &mut cx);
     });
@@ -179,6 +182,8 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
         working.map_or_else(|| words.working.clone(), |profiles| Label::from(words.working_profile.fill(&[("name", profiles.working.as_str())])));
     let others: Vec<&String> = working.map_or_else(Vec::new, |profiles| profiles.others.iter().collect());
     let mut profiles = vec![Entry::new(None, working_label)];
+    let unmanaged = setup.unmanaged_profile.as_ref();
+    profiles.extend(unmanaged.map(|id| Entry::new(Some(id.clone()), words.dont_color_manage.clone())));
     profiles.extend(others.iter().map(|name| Entry::new(Some((*name).clone()), (*name).clone())));
     let mut backgrounds = vec![
         Entry::new(BackgroundKind::White, words.white.clone()),
@@ -209,7 +214,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
                     .range(range)
                     .codec(NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end()))
                     .step(kind.step())
-                    .sizing(Sizing::FillWidth)
+                    .sizing(Sizing::Content)
                     .show(ui);
                 apply_number(memory, &shown.edit.events, |size, value| size.set_height(value));
                 return;
@@ -217,6 +222,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
             let shown = UnitSelect::new(side.name(words).clone(), Bind::given(Some(value)), Bind::given(memory.size.unit()), &size_units)
                 .range(range)
                 .unit_label(side.unit_name(words).clone())
+                .cell_number(true)
                 .sizing(Sizing::FillWidth)
                 .show(ui);
             apply_number(memory, &shown.edit.events, |size, value| size.set_width(value));
@@ -226,10 +232,10 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
         });
     };
     dimension(ui, memory, Side::Width);
-    // Two shares, as Color Mode and Depth: a content-sized column here was measured empty, which clipped Orientation
-    // out of reach.
-    const HEIGHT_AND_ORIENTATION: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
-    Grid::new(&HEIGHT_AND_ORIENTATION).fill().show(ui, |ui, _| {
+    // Height, Orientation and Artboards share a row, each under its caption; the compact height field lines up with
+    // the width's number. Orientation's two icons take the largest share, so they stay side by side.
+    const HEIGHT_ROW: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.4), ColumnWidth::fill(1.0)];
+    Grid::new(&HEIGHT_ROW).fill().show(ui, |ui, _| {
         dimension(ui, memory, Side::Height);
         Field::new(words.orientation.clone()).layout(FieldLayout::Above).id_salt("orientation").show(ui, |ui, _| {
             let current = Orientation::of(memory.size.pixels());
@@ -245,13 +251,14 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
                 keep_selection = true;
             }
         });
+        Field::new(words.artboards.clone()).layout(FieldLayout::Above).id_salt("artboards").show(ui, |ui, _| {
+            let shown = Checkbox::new(Bind::given(values.artboard)).show(ui);
+            if let Some(on) = shown.value().cloned() {
+                values.artboard = on;
+                memory.preset_artboard = false;
+            }
+        });
     });
-
-    let shown = Checkbox::new(Bind::given(values.artboard)).label(words.artboards.clone()).show(ui);
-    if let Some(on) = shown.value().cloned() {
-        values.artboard = on;
-        memory.preset_artboard = false;
-    }
 
     Field::new(words.resolution.clone()).layout(FieldLayout::Above).id_salt("resolution").show(ui, |ui, _| {
         let shown = UnitSelect::new(
@@ -262,6 +269,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
         )
         .range(memory.size.resolution_range())
         .unit_label(words.resolution_unit.clone())
+        .cell_number(true)
         .sizing(Sizing::FillWidth)
         .show(ui);
         apply_number(memory, &shown.edit.events, LinkedSize::set_resolution);
@@ -271,14 +279,17 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
     });
     values.take_linked(&memory.size);
 
-    const MODE_AND_DEPTH: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+    // The mode's names are longer than the depths'.
+    const MODE_AND_DEPTH: [ColumnWidth; 2] = [ColumnWidth::fill(2.0), ColumnWidth::fill(1.0)];
     Grid::new(&MODE_AND_DEPTH).fill().show(ui, |ui, _| {
         Field::new(words.color_mode.clone()).layout(FieldLayout::Above).id_salt("mode").show(ui, |ui, _| {
             let shown = Select::new(words.color_mode.clone(), Bind::given(values.color_mode), &modes).sizing(Sizing::FillWidth).show(ui);
             if let Some(mode) = shown.value().cloned() {
                 values.color_mode = mode;
-                // A profile of the old mode's colour space does not suit the new one.
-                values.profile = None;
+                // A profile of the old mode's colour space does not suit the new one; Don't Color Manage suits every mode.
+                if values.profile.as_ref() != unmanaged {
+                    values.profile = None;
+                }
             }
         });
         Field::new(words.depth.clone()).layout(FieldLayout::Above).id_salt("depth").show(ui, |ui, _| {
@@ -308,20 +319,23 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
             }
         });
     });
-    Field::new(words.profile.clone()).layout(FieldLayout::Above).id_salt("profile").show(ui, |ui, _| {
-        let current = values.profile.clone().filter(|profile| others.contains(&profile));
-        let shown = Select::new(words.profile.clone(), Bind::given(current), &profiles).sizing(Sizing::FillWidth).show(ui);
-        if let Some(profile) = shown.value().cloned() {
-            values.profile = profile;
-        }
-    });
-    Field::new(words.pixel_aspect.clone()).layout(FieldLayout::Above).id_salt("pixel-aspect").show(ui, |ui, _| {
-        let listed = pixel_aspects.iter().any(|entry| entry.value() == Some(&values.pixel_aspect));
-        let current = if listed { values.pixel_aspect.clone() } else { SQUARE_PIXELS.to_owned() };
-        let shown = Select::new(words.pixel_aspect.clone(), Bind::given(current), &pixel_aspects).sizing(Sizing::FillWidth).show(ui);
-        if let Some(id) = shown.value().cloned() {
-            values.pixel_aspect = id;
-        }
+    // Color Profile and Pixel Aspect Ratio stand under Advanced Options, open by default; collapsing it keeps their values.
+    Section::new(words.advanced_options.clone()).strength(HeaderStrength::Subheading).id_salt("advanced").show(ui, |ui, _| {
+        Field::new(words.profile.clone()).layout(FieldLayout::Above).id_salt("profile").show(ui, |ui, _| {
+            let current = values.profile.clone().filter(|profile| others.contains(&profile) || Some(profile) == unmanaged);
+            let shown = Select::new(words.profile.clone(), Bind::given(current), &profiles).sizing(Sizing::FillWidth).show(ui);
+            if let Some(profile) = shown.value().cloned() {
+                values.profile = profile;
+            }
+        });
+        Field::new(words.pixel_aspect.clone()).layout(FieldLayout::Above).id_salt("pixel-aspect").show(ui, |ui, _| {
+            let listed = pixel_aspects.iter().any(|entry| entry.value() == Some(&values.pixel_aspect));
+            let current = if listed { values.pixel_aspect.clone() } else { SQUARE_PIXELS.to_owned() };
+            let shown = Select::new(words.pixel_aspect.clone(), Bind::given(current), &pixel_aspects).sizing(Sizing::FillWidth).show(ui);
+            if let Some(id) = shown.value().cloned() {
+                values.pixel_aspect = id;
+            }
+        });
     });
 
     if ask_color {

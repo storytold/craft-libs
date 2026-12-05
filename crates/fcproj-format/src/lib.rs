@@ -15,7 +15,7 @@ pub type Migration = fn(Value) -> Result<Value, String>;
 /// edit a shipped one.
 pub const MIGRATIONS: &[Migration] = &[
     v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8, v8_to_v9, v9_to_v10, v10_to_v11, v11_to_v12, v12_to_v13, v13_to_v14,
-    v14_to_v15, v15_to_v16, v16_to_v17, v17_to_v18,
+    v14_to_v15, v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19, v19_to_v20, v20_to_v21, v21_to_v22,
 ];
 
 /// The schema version this build writes (and the newest it reads).
@@ -262,6 +262,32 @@ fn v17_to_v18(doc: Value) -> Result<Value, String> {
     Ok(doc)
 }
 
+/// v18 → v19: Script Project items (`ItemKind::Script`: script lines, slates with linked takes,
+/// marks and independently positioned thumbnails). Existing data needs no change; older builds
+/// must refuse such projects instead of failing on or dropping the Script items when saving.
+fn v18_to_v19(doc: Value) -> Result<Value, String> {
+    Ok(doc)
+}
+
+/// v19 → v20: effect masks may carry a colour range. Existing masks have none; older builds must
+/// refuse such projects instead of silently dropping saved colour ranges.
+fn v19_to_v20(doc: Value) -> Result<Value, String> {
+    Ok(doc)
+}
+
+/// v20 → v21: MXF audio and picture components may have independent identities and paths.
+/// Earlier media references, Script items, RAW settings and mask colour ranges keep their representation.
+fn v20_to_v21(doc: Value) -> Result<Value, String> {
+    Ok(doc)
+}
+
+/// v21 → v22: audio tracks, clip channel formats and a sequence's `audio_master` may be discrete 7.1 (`"Surround71"`, WAVE
+/// order L, R, C, LFE, Lrs, Rrs, Ls, Rs). Existing layouts are unchanged; older builds must refuse
+/// such projects instead of failing on, or dropping, the new layout when saving.
+fn v21_to_v22(doc: Value) -> Result<Value, String> {
+    Ok(doc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,10 +298,10 @@ mod tests {
         let bare = json!({"version": 2, "items": {}, "root": {}, "extra": [1, 2]});
         assert_eq!(detect_version(&bare).unwrap(), 1);
         let migrated = migrate_with(MIGRATIONS, bare, 1).unwrap();
-        assert_eq!(migrated["schema_version"], 18);
+        assert_eq!(migrated["schema_version"], SCHEMA_VERSION);
         assert_eq!(migrated["project"]["extra"], json!([1, 2]));
         assert_eq!(migrated["generator"], "FilmCraft (schema v1)");
-        assert_eq!(detect_bytes(serde_json::to_string(&migrated).unwrap().as_bytes()).unwrap(), 18);
+        assert_eq!(detect_bytes(serde_json::to_string(&migrated).unwrap().as_bytes()).unwrap(), SCHEMA_VERSION);
         let parsed: EnvelopeIn<Value> = serde_json::from_value(migrated).unwrap();
         assert!(parsed.view.is_none());
         assert_eq!(parsed.project["extra"], json!([1, 2]));
@@ -303,20 +329,100 @@ mod tests {
         let item = json!({"Media": {"interpret": {"par": [1, 1]}}});
         let v17 = json!({"format": FORMAT_ID, "schema_version": 17, "project": {"items": {"1": {"kind": item}}, "root": {}}});
         let up = migrate_with(MIGRATIONS, v17.clone(), 17).unwrap();
-        assert_eq!(up["schema_version"], 18);
+        assert_eq!(up["schema_version"], SCHEMA_VERSION);
         assert_eq!(up["project"], v17["project"]);
         let raw = json!({"white_balance": {"Custom": {"temperature": 3200.0, "tint": 12.5}}, "exposure": -0.75});
         let mut v18 = up;
+        v18["schema_version"] = json!(18);
         v18["project"]["items"]["1"]["kind"]["Media"]["interpret"]["raw"] = raw.clone();
         let bytes = serde_json::to_vec(&v18).unwrap();
         let (file, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
         assert_eq!(version, 18);
         assert_eq!(file.project["items"]["1"]["kind"]["Media"]["interpret"]["raw"], raw);
     }
+    /// Schema 19 (Script items): a v18 project upgrades with its data untouched, and a v19 project
+    /// with a Script item is read rather than refused as too new.
+    #[test]
+    fn v18_upgrades_and_v19_script_items_are_read() {
+        let media = json!({"Media": {"interpret": {"par": [1, 1]}}});
+        let v18 = json!({"format": FORMAT_ID, "schema_version": 18, "project": {"items": {"1": {"kind": media}}, "root": {}}});
+        let up = migrate_with(MIGRATIONS, v18.clone(), 18).unwrap();
+        assert!(up["schema_version"].as_u64().unwrap() > 18);
+        assert_eq!(up["project"], v18["project"]);
+        let script = json!({"Script": {"lines": [{"id": 1, "text": "one"}], "slates": [{"id": 2, "takes": [{"id": 3, "source": 1}]}], "next_id": 4}});
+        let mut v19 = up;
+        v19["schema_version"] = json!(19);
+        v19["project"]["items"]["2"] = json!({"kind": script.clone()});
+        let bytes = serde_json::to_vec(&v19).unwrap();
+        let (file, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
+        assert_eq!(version, 19);
+        assert_eq!(file.project["items"]["2"]["kind"], script);
+        assert_eq!(file.project["items"]["1"]["kind"], media);
+    }
+    /// Schema 20 (mask colour ranges): a v19 project upgrades with its data untouched, and a v20
+    /// project with a colour range on a mask is read rather than refused as too new.
+    #[test]
+    fn v19_upgrades_and_v20_mask_colour_ranges_are_read() {
+        let mask = json!({"mode": "add"});
+        let v19 = json!({"format": FORMAT_ID, "schema_version": 19, "project": {"items": {}, "root": {}, "effects": [{"masks": [mask]}]}});
+        let up = migrate_with(MIGRATIONS, v19.clone(), 19).unwrap();
+        assert!(up["schema_version"].as_u64().unwrap() > 19);
+        assert_eq!(up["project"], v19["project"]);
+        let range = json!({"hue": [0.1, 0.2], "luma": [0.0, 0.2]});
+        let mut v20 = up;
+        v20["schema_version"] = json!(20);
+        v20["project"]["effects"][0]["masks"][0]["color"] = range.clone();
+        let bytes = serde_json::to_vec(&v20).unwrap();
+        let (file, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
+        assert_eq!(version, 20);
+        assert_eq!(file.project["effects"][0]["masks"][0]["color"], range);
+    }
+    #[test]
+    fn saving_component_media_preserves_script_and_raw_data_from_v19() {
+        let project = json!({"items": {
+            "1": {"kind": {"Script": {"lines":[{"id":1,"text":"Scene one"}]}}},
+            "2": {"kind": {"Media": {"media":{"File":{"path":"original.mxf"}}, "interpret":{"raw":{"exposure":-0.75}}}}}
+        }});
+        let old = json!({"format":FORMAT_ID,"schema_version":19,"project":project,"view":{"active":1}});
+        let (mut file, _): (EnvelopeIn<Value>, _) = decode(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(file.project, project);
+        let components = json!({"Components":{
+            "picture":{"track":1,"file_package":vec![1;32],"path":"picture.mxf","source_start":0,"length":100},
+            "channels":[{"track":2,"file_package":vec![2;32],"path":null,"stream":0,"channel":0,"source_start":0,"length":100}]
+        }});
+        file.project["items"]["2"]["kind"]["Media"]["media"] = components;
+        let saved = encode(&file.project, file.view.as_ref(), "FilmCraft test".into(), false);
+        let (reopened, version): (EnvelopeIn<Value>, _) = decode(&saved).unwrap();
+        assert!(version > 20);
+        assert_eq!(reopened.project, file.project);
+        assert_eq!(reopened.view, Some(old["view"].clone()));
+    }
+
+    /// Schema 22 (discrete 7.1): a v21 project upgrades with its data untouched, and a v22 project
+    /// with a 7.1 track and master is read rather than refused as too new.
+    #[test]
+    fn v21_upgrades_and_v22_surround_7_1_layouts_are_read() {
+        let sequence = json!({"audio_master": "Surround51", "tracks": [{"channels": "Surround51"}]});
+        let v21 = json!({"format": FORMAT_ID, "schema_version": 21, "project": {"items": {"1": {"kind": {"Sequence": sequence}}}, "root": {}}});
+        let up = migrate_with(MIGRATIONS, v21.clone(), 21).unwrap();
+        assert_eq!(up["schema_version"], SCHEMA_VERSION);
+        assert_eq!(up["project"], v21["project"]);
+        let mut v22 = up;
+        v22["schema_version"] = json!(22);
+        let seq = &mut v22["project"]["items"]["1"]["kind"]["Sequence"];
+        seq["audio_master"] = json!("Surround71");
+        seq["tracks"][0]["channels"] = json!("Surround71");
+        let bytes = serde_json::to_vec(&v22).unwrap();
+        let (file, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
+        assert_eq!(version, 22);
+        assert_eq!(file.project["items"]["1"]["kind"]["Sequence"]["tracks"][0]["channels"], "Surround71");
+    }
     #[test]
     fn rejects_wrong_future_and_damaged_envelopes() {
         assert!(matches!(detect_bytes(br#"{"format":"other","schema_version":1}"#), Err(FormatError::NotAProject(_))));
-        assert!(matches!(detect_bytes(br#"{"schema_version":19}"#), Err(FormatError::TooNew { found: 19, supported: 18 })));
+        let future = SCHEMA_VERSION + 1;
+        let bytes = serde_json::to_vec(&json!({"schema_version": future})).unwrap();
+        assert!(matches!(detect_bytes(&bytes), Err(FormatError::TooNew { found, supported: SCHEMA_VERSION }) if found == future));
         assert!(matches!(detect_bytes(br#"{"schema_version":0}"#), Err(FormatError::TooOld { found: 0, oldest: 1 })));
         assert!(matches!(detect_bytes(b"{"), Err(FormatError::Corrupt(_))));
         assert!(matches!(migrate_with(MIGRATIONS, json!([]), 1), Err(FormatError::Migration { from: 1, .. })));
