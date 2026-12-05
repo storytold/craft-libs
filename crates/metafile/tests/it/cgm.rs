@@ -397,6 +397,58 @@ fn text_the_reader_sets_differently_is_noted() {
 }
 
 #[test]
+fn appended_text_after_a_text_attribute_change_is_noted() {
+    let body = |color: [u8; 3]| {
+        cgm(
+            &[],
+            &[extent(), direct()],
+            &[
+                el(5, 14, &[255, 0, 0]),
+                el(4, 4, &[be(&[100, 200, 0]), s("Hel")].concat()),
+                el(5, 14, &color),
+                el(4, 6, &[be(&[1]), s("lo")].concat()),
+            ],
+        )
+    };
+    let c = read(&body([0, 0, 255]));
+    assert!(c.notes.append_attributes, "{:?}", c.notes);
+    let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
+    assert_eq!(t.text, "Hello");
+    // The same color again is no change.
+    assert!(!read(&body([255, 0, 0])).notes.append_attributes);
+}
+
+#[test]
+fn text_in_a_utf8_character_set_is_decoded_as_utf8() {
+    // CHARACTER SET LIST: Latin-1's G-set, then UTF-8 as a complete code.
+    let list = el(1, 14, &[be(&[0]), s("B"), be(&[4]), s("/I"), be(&[4]), s("/L")].concat());
+    let text = |index: i16, bytes: &[u8]| {
+        let string = [vec![bytes.len() as u8], bytes.to_vec()].concat();
+        let c = read(&cgm(std::slice::from_ref(&list), &[extent()], &[el(5, 19, &be(&[index])), el(4, 4, &[be(&[100, 200, 1]), string].concat())]));
+        let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
+        t.text.clone()
+    };
+    assert_eq!(text(2, "é".as_bytes()), "é");
+    assert_eq!(text(1, &[0xE9]), "é");
+    // UTF-16, big-endian; a last odd byte is no character of its own.
+    assert_eq!(text(3, &[0x00, 0xE9, 0x4E]), "é\u{FFFD}");
+}
+
+#[test]
+fn alpha_color_models_read_four_components() {
+    // COLOUR MODEL 6 is RGB-alpha: a transparent red cell, then an opaque blue one.
+    let data = [be(&[0, 0, 200, 100, 200, 0, 2, 1, 8, 1]), vec![255, 0, 0, 0, 0, 0, 255, 255]].concat();
+    let c = read(&cgm(&[el(1, 19, &be(&[6]))], &[extent(), direct()], &[el(4, 9, &data)]));
+    let [Item::Bitmap { rgba, .. }] = &c.picture.items[..] else { panic!("one bitmap: {:?}", c.picture.items) };
+    assert_eq!(rgba, &[255, 0, 0, 0, 0, 0, 255, 255]);
+    assert!(!c.notes.cie_colors && c.notes.alpha_opaque, "{:?}", c.notes);
+    // A direct line color takes four components too, and the line after it is still read.
+    let c = read(&cgm(&[el(1, 19, &be(&[8]))], &[extent(), direct()], &[el(5, 4, &[0, 255, 0, 255]), el(4, 1, &be(&[0, 0, 100, 100]))]));
+    let [Item::Path { stroke: Some((color, _)), .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
+    assert_eq!(*color, [0, 255, 0, 255]);
+}
+
+#[test]
 fn cell_arrays_become_bitmaps_packed_or_run_length() {
     // 2 × 2 cells over (0, 0) to (200, 100), the first row along the bottom: red, green, then
     // blue, white.

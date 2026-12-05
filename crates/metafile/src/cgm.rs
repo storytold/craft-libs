@@ -58,6 +58,13 @@ pub struct CgmNotes {
     /// Font names past the first 256 of the font list were not read; text in those fonts uses
     /// the default font.
     pub fonts_cut: bool,
+    /// APPEND TEXT that followed a change to the text's color, font, height, expansion or
+    /// spacing was set in the attributes its text began with.
+    pub append_attributes: bool,
+    /// The color model has an alpha component (RGB-alpha or sRGB-alpha). Direct colors in cell
+    /// arrays keep it; every other color, color table entries and the background included, was
+    /// drawn opaque.
+    pub alpha_opaque: bool,
     /// Drawing elements left out because their parameters are cut short, describe no shape or overflow a stroke width or dash length.
     pub damaged_elements: u32,
 }
@@ -352,6 +359,29 @@ impl Spec {
     }
 }
 
+/// How the bytes of a string of text are decoded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Encoding {
+    /// ISO 8859-1, the default, and every set other than the two complete codes below.
+    Latin1,
+    /// The complete code designated by 2/15 4/9.
+    Utf8,
+    /// The complete code designated by 2/15 4/12, big-endian.
+    Utf16,
+}
+
+impl State {
+    /// Direct color components: four for CMYK and the alpha models, three otherwise.
+    fn comps(&self) -> usize {
+        if self.cmyk || self.alpha { 4 } else { 3 }
+    }
+
+    /// The encoding of the selected character set; Latin-1 when the index lists none.
+    fn encoding(&self) -> Encoding {
+        usize::try_from(self.char_set - 1).ok().and_then(|i| self.char_sets.get(i)).copied().unwrap_or(Encoding::Latin1)
+    }
+}
+
 /// A color as the file gives it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Color {
@@ -373,7 +403,15 @@ struct State {
     vdc_int: u8,
     vdc_real: Real,
     cmyk: bool,
-    /// COLOUR VALUE EXTENT: the components' black and white (each four, CMYK's or RGB's three).
+    /// The color model is RGB-alpha or sRGB-alpha (6 or 8): direct colors have a fourth, alpha
+    /// component. Cell arrays keep it; other colors are drawn opaque.
+    alpha: bool,
+    /// CHARACTER SET LIST: how text in each listed set is decoded.
+    char_sets: Arc<Vec<Encoding>>,
+    /// CHARACTER SET INDEX: the set text is in, from 1.
+    char_set: i64,
+    /// COLOUR VALUE EXTENT: the components' black and white (each four for CMYK and the alpha
+    /// models, RGB's three).
     extent: Option<([f64; 4], [f64; 4])>,
     fonts: Arc<Vec<String>>,
     // Picture descriptor.
@@ -433,6 +471,9 @@ impl State {
             vdc_int: 16,
             vdc_real: Real::Fixed32,
             cmyk: false,
+            alpha: false,
+            char_sets: Arc::default(),
+            char_set: 1,
             extent: None,
             fonts: Arc::default(),
             metric: None,
@@ -576,9 +617,8 @@ impl<'a> Params<'a> {
 
     /// A direct color's components, at `bits` each, as RGB.
     fn cd(&mut self, st: &State, bits: u8) -> Option<[u8; 3]> {
-        let n = if st.cmyk { 4 } else { 3 };
         let mut v = [0.0; 4];
-        for c in v.iter_mut().take(n) {
+        for c in v.iter_mut().take(st.comps()) {
             *c = self.uint(bits)? as f64;
         }
         Some(to_rgb(st, v, bits))
@@ -591,6 +631,39 @@ impl<'a> Params<'a> {
     /// A string: a length byte, or 255 and partitions of up to 32767 bytes, each but the last
     /// flagged. Its bytes are read as ISO 8859-1.
     fn string(&mut self, notes: &mut CgmNotes) -> Option<String> {
+        self.text(notes, Encoding::Latin1)
+    }
+
+    /// A string of text in `encoding`, cut to the character limit.
+    fn text(&mut self, notes: &mut CgmNotes, encoding: Encoding) -> Option<String> {
+        let raw = self.raw_string()?;
+        // Only the bytes of one character past the limit are decoded: four at most in UTF-8, and
+        // a surrogate pair in UTF-16.
+        let room = (MAX_CHARS + 1) * if encoding == Encoding::Latin1 { 1 } else { 4 };
+        let raw = raw.get(..room).unwrap_or(&raw);
+        let decoded: String = match encoding {
+            Encoding::Latin1 => raw.iter().map(|b| char::from(*b)).collect(),
+            Encoding::Utf8 => String::from_utf8_lossy(raw).into_owned(),
+            Encoding::Utf16 => {
+                let (pairs, rest) = raw.as_chunks::<2>();
+                // A last odd byte is no code unit.
+                let odd = !rest.is_empty();
+                let units: Vec<u16> = pairs.iter().map(|c| u16::from_be_bytes(*c)).collect();
+                let mut s = String::from_utf16_lossy(&units);
+                if odd {
+                    s.push(char::REPLACEMENT_CHARACTER);
+                }
+                s
+            }
+        };
+        let mut chars = decoded.chars();
+        let kept: String = chars.by_ref().take(MAX_CHARS).filter(|c| !c.is_control()).collect();
+        notes.text_cut |= chars.next().is_some();
+        Some(kept)
+    }
+
+    /// A string's bytes.
+    fn raw_string(&mut self) -> Option<Vec<u8>> {
         let n = *self.bytes(1)?.first()?;
         let mut raw: Vec<u8> = Vec::new();
         if n < 255 {
@@ -604,8 +677,7 @@ impl<'a> Params<'a> {
                 }
             }
         }
-        notes.text_cut |= raw.len() > MAX_CHARS;
-        Some(raw.iter().take(MAX_CHARS).map(|b| char::from(*b)).filter(|c| !c.is_control()).collect())
+        Some(raw)
     }
 
     /// A width or a size as `spec` gives it: VDC units in the abstract mode, a real otherwise.
@@ -617,6 +689,12 @@ impl<'a> Params<'a> {
 /// Components `v` (RGB, or CMYK when the color model is) of `bits` each as RGB, through the
 /// color value extent.
 fn to_rgb(st: &State, v: [f64; 4], bits: u8) -> [u8; 3] {
+    let [r, g, b, _] = to_rgba(st, v, bits);
+    [r, g, b]
+}
+
+/// [`to_rgb`] with the alpha component of the alpha models, opaque otherwise.
+fn to_rgba(st: &State, v: [f64; 4], bits: u8) -> [u8; 4] {
     let top = ((1u64 << bits.min(32)) - 1) as f64;
     let (lo, hi) = match st.extent {
         // The extent is given at the color precision; a cell array's local precision scales
@@ -631,9 +709,9 @@ fn to_rgb(st: &State, v: [f64; 4], bits: u8) -> [u8; 3] {
     let byte = |x: f64| (x * 255.0).round() as u8;
     if st.cmyk {
         let k = unit(3);
-        [byte((1.0 - unit(0)) * (1.0 - k)), byte((1.0 - unit(1)) * (1.0 - k)), byte((1.0 - unit(2)) * (1.0 - k))]
+        [byte((1.0 - unit(0)) * (1.0 - k)), byte((1.0 - unit(1)) * (1.0 - k)), byte((1.0 - unit(2)) * (1.0 - k)), 255]
     } else {
-        [byte(unit(0)), byte(unit(1)), byte(unit(2))]
+        [byte(unit(0)), byte(unit(1)), byte(unit(2)), if st.alpha { byte(unit(3)) } else { 255 }]
     }
 }
 
@@ -939,10 +1017,14 @@ impl Player {
                 }
                 st.fonts = Arc::new(fonts);
             }
+            (1, 14) => st.char_sets = Arc::new(char_set_list(p)?),
             (1, 19) => {
                 let model = p.ix(st)?;
+                // 6 is RGB-alpha, 7 sRGB and 8 sRGB-alpha (WebCGM 2.1).
                 st.cmyk = model == 4;
-                if model != 1 && model != 4 {
+                st.alpha = model == 6 || model == 8;
+                self.notes.alpha_opaque |= st.alpha;
+                if !matches!(model, 1 | 4 | 6..=8) {
                     self.notes.cie_colors = true;
                 }
             }
@@ -1570,7 +1652,7 @@ impl Player {
             _ => None,
         };
         let last = p.e()?;
-        let s = p.string(&mut self.notes)?;
+        let s = p.text(&mut self.notes, st.encoding())?;
         match at {
             Some(at) => {
                 self.flush_text();
@@ -1578,6 +1660,13 @@ impl Player {
             }
             None => {
                 let t = self.text.as_mut()?;
+                // The text is one run in the attributes it began with.
+                let (a, b) = (&t.st, st);
+                self.notes.append_attributes |= a.text_color != b.text_color
+                    || a.font != b.font
+                    || a.char_height != b.char_height
+                    || a.expansion != b.expansion
+                    || a.spacing != b.spacing;
                 let room = MAX_CHARS.saturating_sub(t.text.chars().count());
                 self.notes.text_cut |= s.chars().count() > room;
                 t.text.extend(s.chars().take(room));
@@ -1673,7 +1762,7 @@ impl Player {
             self.cut(TruncationReason::OpcodeLimitExceeded);
             return Some(());
         }
-        let comps: usize = if st.direct { if st.cmyk { 4 } else { 3 } } else { 1 };
+        let comps: usize = if st.direct { st.comps() } else { 1 };
         let bits = match local {
             0 if st.direct => u32::from(st.color),
             0 => u32::from(st.color_index),
@@ -1716,8 +1805,7 @@ fn cells(data: &[u8], st: &State, nx: u32, ny: u32, comps: usize, bits: u32, pac
         for c in v.iter_mut().take(comps) {
             *c = b.take(bits)? as f64;
         }
-        let c = if st.direct { to_rgb(st, v, bits as u8) } else { st.rgb(Color::Index(v[0] as u32)) };
-        Some(rgba(c))
+        Some(if st.direct { to_rgba(st, v, bits as u8) } else { rgba(st.rgb(Color::Index(v[0] as u32))) })
     };
     for _ in 0..ny {
         let mut x = 0u32;
@@ -1801,9 +1889,25 @@ fn rect(st: &State, p: &mut Params) -> Option<[f64; 4]> {
     Some([a[0], a[1], b[0], b[1]])
 }
 
+/// CHARACTER SET LIST: each entry is a set type and its designation, type 4 a complete code.
+/// The list keeps its first 256 entries.
+fn char_set_list(p: &mut Params) -> Option<Vec<Encoding>> {
+    let mut sets = Vec::new();
+    while p.left() > 0 && sets.len() < MAX_FONTS {
+        let kind = p.e()?;
+        let designation = p.raw_string()?;
+        sets.push(match (kind, designation.as_slice()) {
+            (4, [.., 0x2F, 0x49]) => Encoding::Utf8,
+            (4, [.., 0x2F, 0x4C]) => Encoding::Utf16,
+            _ => Encoding::Latin1,
+        });
+    }
+    Some(sets)
+}
+
 /// COLOUR VALUE EXTENT: the black and the white of each component.
 fn color_extent(st: &State, p: &mut Params) -> Option<([f64; 4], [f64; 4])> {
-    let n = if st.cmyk { 4 } else { 3 };
+    let n = st.comps();
     let (mut lo, mut hi) = ([0.0; 4], [0.0; 4]);
     for c in lo.iter_mut().take(n) {
         *c = p.uint(st.color)? as f64;
@@ -1828,6 +1932,7 @@ fn attribute(st: &mut State, id: u8, p: &mut Params) -> Option<()> {
         13 => st.spacing = p.r(st)?,
         14 => st.text_color = p.co(st)?,
         15 => st.char_height = Some(p.vdc(st)?),
+        19 => st.char_set = p.ix(st)?,
         16 => (st.up, st.base) = (p.point(st)?, p.point(st)?),
         17 => st.text_path = p.e()?,
         18 => st.align = (p.e()?, p.e()?),
