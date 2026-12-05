@@ -196,6 +196,55 @@ fn surround_fields_both_stand_beside_the_square_in_a_strip() {
     }
 }
 
+/// A panner with both fields in a strip `room` wide.
+fn strip_panner(room: f32) -> Fixture {
+    use craft_audio::ui::panner::SurroundPanner;
+    use craft_behavior::Mixed;
+    use craft_ui::contract::Bind;
+    let mut fixture = Fixture::new(|ui| {
+        SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 100.0]))).center(Bind::given(100.0)).lfe(Bind::given(-96.0)).show(ui);
+    });
+    fixture.room(egui::vec2(room, 300.0)).settle();
+    fixture
+}
+
+/// Each name sits on its field and the two pairs touch, as production's column stood: a rack row's height already
+/// holds its tight gap, so the column ends near the square's foot instead of a gap per row below it.
+#[trial]
+fn surround_field_rows_touch_so_the_column_ends_near_the_square() {
+    let fixture = strip_panner(96.0);
+    let text = |label: &str| fixture.texts().iter().find(|text| text.text == label).expect("the name").rect;
+    let field = |label: &str| fixture.by_label(label).expect("the field").rect;
+    let rows = [text("Center"), field("Center"), text("LFE"), field("LFE")];
+    for pair in rows.windows(2) {
+        assert!(pair[1].top() <= pair[0].bottom() + 0.5, "a row stands a gap below the one over it: {:?} under {:?}", pair[1], pair[0]);
+    }
+}
+
+/// The speakers are dots in the names' dim ink, not squares in the text's: production's room marks stood back from
+/// the puck.
+#[trial]
+fn surround_speakers_are_dim_dots() {
+    let mut fixture = strip_panner(96.0);
+    let square = fixture.by_label("Surround").expect("the square").rect;
+    let shapes = fixture.frame_shapes();
+    let name_ink = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "Center" => {
+                let color = text.galley.job.sections.first()?.format.color;
+                Some(if color == egui::Color32::PLACEHOLDER { text.fallback_color } else { color })
+            }
+            _ => None,
+        })
+        .expect("the Center name");
+    let dots = shapes
+        .iter()
+        .filter(|shape| matches!(shape, egui::Shape::Circle(circle) if square.contains(circle.center) && circle.fill == name_ink))
+        .count();
+    assert!(dots >= 5, "the five speakers are dots in the names' dim ink {name_ink:?}: {dots} found");
+}
+
 /// A script drags a fader from the middle of its keyed node, as production keyed the cap: the node is the part a press
 /// grabs, not the slider with its scale labels beside the track.
 #[trial]

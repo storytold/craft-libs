@@ -10,10 +10,10 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::{ContentPainterCx, PaintShape};
 use craft_ui::runtime::env::{Label, with_env};
-use craft_ui::style::TypeRole;
+use craft_ui::style::{Ink, TypeRole};
 use craft_ui::text::{FieldLook, NumberField};
 use craft_ui::value_drag::{PointDrag, PointMark, PointPicker};
-use egui::{CornerRadius, Rect, Ui, Vec2, pos2};
+use egui::{Rect, Ui, pos2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -66,17 +66,14 @@ impl<'a> SurroundPanner<'a> {
                 .drag(PointDrag::Relative)
                 .mark(PointMark::Puck)
                 .backdrop(|painter: &ContentPainterCx<'_>, plot: Rect| {
-                    // The plot is the puck's travel: the speakers stand at its corners and front centre.
+                    // The plot is the puck's travel: the speakers stand at its corners and front centre, small dim dots
+                    // that mark the room without drawing the eye from the puck.
                     let style = painter.style_cx();
-                    let side = style.tokens.size.handle.sm;
+                    let radius = style.tokens.size.handle.sm / 2.0;
+                    let ink = style.ink(Ink::Muted);
                     for (x, y) in [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
                         let at = pos2(egui::lerp(plot.x_range(), x), egui::lerp(plot.y_range(), y));
-                        painter.with_draw(|draw| {
-                            draw.fill(
-                                &PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO),
-                                style.color(painter.ink().into()),
-                            )
-                        });
+                        painter.with_draw(|draw| draw.fill(&PaintShape::Circle(at, radius), ink.clone()));
                     }
                 });
             if let Some(key) = &self.key {
@@ -84,9 +81,9 @@ impl<'a> SurroundPanner<'a> {
             }
             let point = picker.show(ui);
             // The fields stand beside the square, each under its small dim name and a text line high, as a rack's rows,
-            // so both fit beside it.
+            // so both fit beside it. A rack row's height carries its own tight gap, so the rows touch.
             let mut column = |ui: &mut Ui| {
-                Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Stack::new().gap(Gap::None).show(ui, |ui, _| {
                     let center = center.as_mut().and_then(|bind| {
                         Text::new("Center").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                         let mut field = NumberField::named("Center", bind.reborrowed())
