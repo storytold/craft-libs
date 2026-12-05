@@ -410,6 +410,10 @@ pub struct StartScreen<'a> {
     /// The icon of a recent row that shows no picture, a catalogue name, in place of `file`.
     #[prop]
     recent_icon: Option<IconId>,
+    /// The grid's cards show a recent file's name without its extension, and the extension in capitals as a badge on
+    /// the picture. By default a card shows the whole name.
+    #[prop(flag)]
+    recent_type_badges: bool,
     /// PdfCraft's section look: the Recent, Pinned Folders and Templates headings in the heading strength and quiet,
     /// a ghost Pin Folder button, and a Clear button among Recent's controls that reports
     /// [`StartAction::ClearRecent`]. By default the sections keep their plain titles and buttons and Recent has no
@@ -516,6 +520,7 @@ impl<'a> StartScreen<'a> {
             pinned_title: None,
             recent_rows: RecentRows::default(),
             recent_icon: None,
+            recent_type_badges: false,
             heading_sections: false,
             pinned_first: false,
             sections: Vec::new(),
@@ -603,6 +608,8 @@ pub(super) struct Page<'p> {
     pub(super) recent_rows: RecentRows,
     /// The icon of a recent row without a picture, in place of `file`.
     pub(super) recent_icon: Option<&'p IconId>,
+    /// A recent card shows its name without the extension and the extension as a badge.
+    pub(super) recent_type_badges: bool,
 }
 
 impl<'p> Page<'p> {
@@ -760,6 +767,7 @@ impl StartScreen<'_> {
             pinned_title,
             recent_rows,
             recent_icon,
+            recent_type_badges,
             heading_sections,
             pinned_first,
             sections,
@@ -788,6 +796,7 @@ impl StartScreen<'_> {
             recent_title: recent_title.as_ref(),
             recent_rows,
             recent_icon: recent_icon.as_ref(),
+            recent_type_badges,
             actions: &actions,
         };
         let view = RefCell::new(view);
@@ -858,7 +867,7 @@ impl StartScreen<'_> {
                         home_drop(&page, ui, hint, center, wide);
                     } else {
                         let desktop_home = drop_area.is_some_and(|(_, wide)| wide);
-                        recent_section(&page, ui, &view, &sort, current_view, &files, desktop_home);
+                        recent_section(&page, ui, &view, &sort, (current_view, current_sort), &files, desktop_home);
                     }
                 }
                 if let Some(pinned) = pinned.filter(|_| !pinned_first) {
@@ -898,7 +907,7 @@ impl StartScreen<'_> {
                         if !files.is_empty() {
                             let _ = column_section(page.recent_title())
                                 .command_scope(StartRecentCommands::SCOPE)
-                                .show(ui, |ui, cx| recent_body(&page, ui, cx, &files, RecentView::List, &words.no_recent, false));
+                                .show(ui, |ui, cx| recent_body(&page, ui, cx, &files, (RecentView::List, None), &words.no_recent, false));
                         }
                         app_section(ui, column_section);
                         if !templates.is_empty() {
@@ -1397,7 +1406,7 @@ fn recent_section(
     ui: &mut Ui,
     view: &RefCell<Bind<'_, RecentView>>,
     sort: &RefCell<Bind<'_, RecentSort>>,
-    current: RecentView,
+    (current, current_sort): (RecentView, RecentSort),
     files: &[RecentFile],
     desktop_home: bool,
 ) {
@@ -1426,7 +1435,7 @@ fn recent_section(
                 }
             }
         })
-        .show(ui, |ui, cx| recent_body(page, ui, cx, files, current, &words.no_recent, desktop_home));
+        .show(ui, |ui, cx| recent_body(page, ui, cx, files, (current, Some(current_sort)), &words.no_recent, desktop_home));
 }
 
 /// A row of the pinned folders' list.
