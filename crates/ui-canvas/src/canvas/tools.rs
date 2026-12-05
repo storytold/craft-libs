@@ -627,11 +627,12 @@ pub struct ZoomTool {
     alt_step: Option<AltStep>,
 }
 
-/// An Alt+click zoom-out step on its way: asked for in the click's release, then easing from the next pass.
+/// An Alt+click zoom-out step on its way: asked for in the click's release, then easing from the next pass, toward
+/// its target `zoom`. An ease toward another zoom (a view command's) replaced the step.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum AltStep {
-    Asked,
-    Easing,
+struct AltStep {
+    zoom: f64,
+    easing: bool,
 }
 
 impl ZoomTool {
@@ -698,18 +699,18 @@ impl ZoomTool {
     /// target already keeps the clicked point. Other keys, the pointer and an ease that ended leave the step alone.
     fn end_alt_step(&mut self, cx: &mut ToolContext<'_>) {
         let Some(step) = self.alt_step else { return };
-        let easing = cx.space().is_some_and(|space| space.easing());
+        let ours = cx.space().filter(|space| space.easing() && space.target().zoom == step.zoom);
         if !cx.mods.alt {
             self.alt_step = None;
-            if let Some(space) = cx.space().filter(|_| easing) {
+            if let Some(space) = ours {
                 cx.set_view(space.target());
             }
             return;
         }
-        self.alt_step = match (step, easing) {
-            (AltStep::Asked, true) => Some(AltStep::Easing),
-            (AltStep::Easing, false) => None,
-            (step, _) => Some(step),
+        self.alt_step = match (step.easing, ours.is_some()) {
+            (false, true) => Some(AltStep { easing: true, ..step }),
+            (true, false) => None,
+            _ => Some(step),
         };
     }
 
@@ -803,6 +804,10 @@ impl CanvasTool for ZoomTool {
         true
     }
 
+    fn each_pass_lent(&mut self, cx: &mut ToolContext<'_>) {
+        self.end_alt_step(cx);
+    }
+
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.end_alt_step(cx);
         // The hold advances without pointer movement, so a press held perfectly still keeps zooming.
@@ -867,7 +872,7 @@ impl CanvasTool for ZoomTool {
                     cx.ease_view(next, anchored);
                     // Alt chose this step's zoom-out: letting go of it ends the ease.
                     let alt_out = out && !self.out && pointer.mods.alt && !self.lent;
-                    self.alt_step = alt_out.then_some(AltStep::Asked);
+                    self.alt_step = alt_out.then_some(AltStep { zoom: next.zoom, easing: false });
                 }
                 Some(ZoomClick::Changed(next)) => cx.set_view(next),
                 Some(ZoomClick::AtLimit) | None => cx.set_view(start),

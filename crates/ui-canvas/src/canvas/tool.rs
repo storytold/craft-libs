@@ -811,6 +811,11 @@ pub trait CanvasTool {
     /// what runs without the pointer (an animation). Default: nothing.
     fn each_pass(&mut self, _cx: &mut ToolContext<'_>) {}
 
+    /// Called first in every pass a momentary tool stands in for this selected tool, in place of
+    /// [`each_pass`](Self::each_pass): the tool may end what it started before the lend once its keys say so. Default:
+    /// nothing.
+    fn each_pass_lent(&mut self, _cx: &mut ToolContext<'_>) {}
+
     /// A button the tool takes went down on the canvas away from every canvas control.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction;
 

@@ -716,6 +716,7 @@ impl<'m> ToolHost<'m> {
             answered: false,
             gesture_lines: None,
         };
+        run.each_pass_lent();
         run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
         run.hover_scrolls = run.pick_as(None).autoscrolls_on_hover();
         run.lent = lent;
@@ -1268,6 +1269,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
         match stand {
             Some(stand) => stand,
             None => run_as(self.set.as_deref_mut(), self.momentary, &mut *self.selected),
+        }
+    }
+
+    /// The selected tool's pass while a momentary tool stands in for it.
+    fn each_pass_lent(&mut self) {
+        if self.momentary.is_some() {
+            let mut cx = self.context(None);
+            self.selected.each_pass_lent(&mut cx);
+            self.absorb(cx, false);
         }
     }
 
