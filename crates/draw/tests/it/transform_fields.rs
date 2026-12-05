@@ -327,3 +327,54 @@ fn the_position_first_link_stands_between_the_width_and_height_rows() {
         assert!((link.center().y - middle).abs() <= 1.0, "the link is centred across the two rows: {dump}");
     }
 }
+
+/// An interpolation the host makes unavailable lists greyed: its row reads as disabled and a click on it keeps the held
+/// choice, while the available rows still pick.
+#[trial]
+fn an_unavailable_interpolation_lists_disabled_and_cannot_be_picked() {
+    use craft_draw::ui::transform::Interpolation;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&picked);
+    let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut linked = true;
+    let mut held = Interpolation::Bilinear;
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+            .bar()
+            .interpolation(Bind::bound(&mut held))
+            .unavailable_interpolations(&[Interpolation::Bicubic])
+            .show(ui);
+        seen.borrow_mut().extend(out.interpolation);
+    });
+    fixture.room(egui::vec2(1600.0, 80.0)).settle();
+    let open = |fixture: &mut Fixture| {
+        let select = fixture
+            .by_role(Role::COMBO_BOX)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node) == Some("Interpolation"))
+            .expect("the bar shows the Interpolation select");
+        fixture.click(&select).settle();
+    };
+    let option = |fixture: &Fixture, label: &str| {
+        fixture
+            .by_role(Role::LIST_BOX_OPTION)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node) == Some(label))
+            .unwrap_or_else(|| panic!("the list shows {label}"))
+    };
+    open(&mut fixture);
+    let bicubic = option(&fixture, "Bicubic");
+    assert!(fixture.tree().is_disabled_key(bicubic.node), "Bicubic reads as disabled");
+    let nearest = option(&fixture, "Nearest Neighbor");
+    assert!(!fixture.tree().is_disabled_key(nearest.node), "Nearest Neighbor stays available");
+    fixture.click(&bicubic).settle();
+    assert!(picked.borrow().is_empty(), "a click on the greyed row picks nothing");
+    if fixture.by_role(Role::LIST_BOX).is_empty() {
+        open(&mut fixture);
+    }
+    let nearest = option(&fixture, "Nearest Neighbor");
+    fixture.click(&nearest).settle();
+    assert_eq!(picked.borrow().last(), Some(&Interpolation::NearestNeighbor), "an available row still picks");
+}
