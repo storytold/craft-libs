@@ -8,6 +8,7 @@ pub(crate) mod panel_drag_menu;
 pub(crate) mod panel_eye;
 pub(crate) mod panel_eye_menu;
 pub(crate) mod panel_filter;
+pub(crate) mod panel_frame_cells;
 pub(crate) mod panel_input;
 pub(crate) mod panel_lock;
 pub(crate) mod panel_memo;
