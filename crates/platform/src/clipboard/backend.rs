@@ -215,7 +215,8 @@ impl SystemClipboard {
     }
 
     /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which hands the
-    /// platform pixels only. Without one, a write offers no PNG.
+    /// platform pixels only. Without one, a PNG flavor gives a write no bitmap: that comes from an `RGBA8` flavor, if
+    /// there is one. A write of pixels may still offer them as PNG (on Wayland this crate encodes it).
     pub fn decoder(mut self, decode: impl Fn(&[u8]) -> Option<ClipboardImage> + Send + 'static) -> Self {
         self.decode = Some(Box::new(decode));
         self
@@ -288,8 +289,9 @@ impl ClipboardBackend for SystemClipboard {
                 TEXT => present(self.open()?.get().text(), true)?.map(|text| Flavor::text(&text)),
                 HTML => present(self.open()?.get().html(), true)?.map(|html| Flavor::new(HTML, html.into_bytes())),
                 RTF => offer::read_rtf(&mut self.offer, limit)?.map(|text| Flavor::new(RTF, text.into_bytes())),
-                // The bytes as the clipboard holds them; `PNG` is the encoded picture a write put beside its
-                // bitmap, never a bitmap converted to PNG.
+                // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
+                // write gave, or one made from its pixels when it was written (by this crate on Wayland, by arboard
+                // on Windows and X11; none on macOS).
                 SVG => offer::read_encoded(&mut self.offer, SVG, limit)?.map(|data| Flavor::new(SVG, data)),
                 PDF => offer::read_encoded(&mut self.offer, PDF, limit)?.map(|data| Flavor::new(PDF, data)),
                 PNG => offer::read_encoded(&mut self.offer, PNG, limit)?.map(|data| Flavor::new(PNG, data)),
@@ -340,13 +342,15 @@ impl ClipboardBackend for SystemClipboard {
     // `unreadable`. When the offer lists no bitmap, the bitmap is still tried now, as `read` does, so a bitmap that
     // arboard decodes but the offer misses still pastes, and an empty clipboard gives no closure.
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
+        // The list of formats on offer, asked for once per call: an X11 owner that doesn't answer costs one wait.
+        let mut offered = None;
         read_later_deferring_bitmaps(
             self,
             mimes,
             limit,
-            |clipboard, mime| {
+            move |clipboard, mime| {
                 clipboard.open()?;
-                Ok(offer::holds(&mut clipboard.offer, mime))
+                Ok(offer::holds(&mut clipboard.offer, mime, &mut offered))
             },
             SystemClipboard::new,
         )

@@ -145,7 +145,8 @@ pub(super) fn wayland_offer(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<(usi
                 Some(png) => png.to_vec(),
                 None => encode_png(&picture.pixels)?,
             };
-            [Some((picture.index, PNG, png)), text(&plan.html, HTML), text(&plan.text, UTF8_TEXT)].into_iter().flatten().collect()
+            // The text before the HTML: the plain-text aliases serve the first text type offered.
+            [Some((picture.index, PNG, png)), text(&plan.text, UTF8_TEXT), text(&plan.html, HTML)].into_iter().flatten().collect()
         }
         // arboard offers a file list with the names file managers read (`text/uri-list` and GNOME's own).
         Some(Primary::Files) => return Ok(None),
@@ -167,7 +168,11 @@ fn wayland_write(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<usize>, Clipboa
         .into_iter()
         .map(|(mime, data)| MimeSource { source: Source::Bytes(data.into()), mime_type: copy::MimeType::Specific(mime.into()) })
         .collect();
-    Options::new().copy_multi(sources).map_err(|error| ClipboardError::Other(error.to_string()))?;
+    // wl-clipboard-rs serves the plain-text aliases from the first type it takes for text, HTML, SVG and MathML
+    // among them, so only a copy with text of its own gets the aliases.
+    let mut options = Options::new();
+    options.omit_additional_text_mime_types(plan.text.is_none());
+    options.copy_multi(sources).map_err(|error| ClipboardError::Other(error.to_string()))?;
     Ok(Some(first))
 }
 
@@ -228,7 +233,7 @@ pub(super) fn formats(state: &mut State) -> Vec<String> {
     state.targets().map(x11::Targets::offered).unwrap_or_default()
 }
 
-/// Always `None`: [`encoded`] reads only a type that [`formats`] lists, so [`has`](super::has) answers for it.
+/// Always `None`: [`encoded`] reads only a type that [`formats`] lists, so that list answers for it.
 pub(super) fn holds_encoded(_state: &mut State, _mime: &str) -> Option<bool> {
     None
 }

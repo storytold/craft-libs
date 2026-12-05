@@ -210,24 +210,35 @@ pub(super) fn formats(offer: &mut Offer) -> Vec<String> {
     platform::formats(&mut offer.state)
 }
 
-/// Whether the offer holds one of `mimes`.
+/// Whether the offer holds one of `mimes`. [`PNG`] is asked as [`holds`] asks it, so on Windows and macOS, where
+/// [`formats`] lists any bitmap as `image/png`, it means the encoded PNG [`read_encoded`] takes.
 pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
-    let offered = formats(offer);
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let holds = unix::offered_has;
-    #[cfg(any(windows, target_os = "macos"))]
-    let holds = named_has;
-    mimes.iter().any(|&mime| holds(&offered, mime))
+    let mut offered = None;
+    mimes.iter().any(|&mime| match mime {
+        PNG => holds(offer, mime, &mut offered),
+        mime => listed(offer, mime, &mut offered),
+    })
 }
 
 /// Whether the offer holds `mime`. [`SVG`] and [`PNG`] on Windows, and [`SVG`], [`PDF`] and [`PNG`] on macOS, are
 /// looked up by the one format [`read_encoded`] reads, since [`formats`] lists only the first formats on offer
-/// there, up to a fixed count. Any other type is looked up in [`formats`], as [`has`] does.
-pub(super) fn holds(offer: &mut Offer, mime: &str) -> bool {
+/// there, up to a fixed count. Any other type is looked up in [`formats`], whose list is asked for once and kept in
+/// `offered` for the next call.
+pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Vec<String>>) -> bool {
     match platform::holds_encoded(&mut offer.state, mime) {
         Some(held) => held,
-        None => has(offer, &[mime]),
+        None => listed(offer, mime, offered),
     }
+}
+
+/// Whether [`formats`] lists `mime`; the list is taken from `offered`, and asked for when that is empty.
+fn listed(offer: &mut Offer, mime: &str, offered: &mut Option<Vec<String>>) -> bool {
+    let offered = offered.get_or_insert_with(|| formats(offer));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let lists = unix::offered_has;
+    #[cfg(any(windows, target_os = "macos"))]
+    let lists = named_has;
+    lists(offered, mime)
 }
 
 /// Whether this process owns the clipboard, by the `owner` marker; `None` when the platform cannot tell.
