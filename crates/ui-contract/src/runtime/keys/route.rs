@@ -191,7 +191,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // The app's own widget, focused or the window's canvas, reads its keys from egui.
     let host = target.as_ref().or(canvas.as_ref()).is_some_and(|rec| rec.stop.host);
     withdraw_taken(ctx, host, &batch, &held, &withdrawn_texts, &scalar_owned);
-    let pasted = batch.paste.clone().zip(focused).map(|(content, id)| (id, content));
+    let queued_paste = current(ctx, |stage| std::mem::take(&mut stage.queued_paste));
+    let pasted = batch.paste.clone().or(queued_paste).zip(focused).map(|(content, id)| (id, content));
     // PLAN: a repeat Tab of a held-over key is not gated; `take_nav` reads `batch.tabs` before this hook runs (owner: focus).
     // One Escape press cancels once: its repeats cancel nothing more, in the layer it closed or in what that uncovered.
     let kept: Vec<&EscapePress> = batch.escapes.iter().filter(|escape| !escape.repeat).collect();
@@ -833,13 +834,26 @@ pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
     let Some(id) = focus::focused_rec(ctx).filter(|rec| !rec.stop.host && rec.stop.keys.edits.contains(command)).map(|rec| rec.stop.id) else {
         return false;
     };
-    if command == EditCommand::Paste {
-        crate::runtime::egui::clipboard::request_paste(ctx);
-    } else if with(ctx, viewport, |stage| {
+    let queued_paste = if command == EditCommand::Paste {
+        let Some(content) = crate::runtime::egui::clipboard::read_paste(ctx) else {
+            crate::runtime::egui::clipboard::request_paste(ctx);
+            return true;
+        };
+        (content.text.is_some() || content.image.is_some()).then_some(content)
+    } else {
+        None
+    };
+    if with(ctx, viewport, |stage| {
         if !stage.intents_read {
             push(&mut stage.routed, Some(id), Intent::Edit(command), false);
+            if let Some(content) = queued_paste {
+                stage.pasted = Some((id, content));
+            }
         } else {
             stage.queued_edits.push(command);
+            if let Some(content) = queued_paste {
+                stage.queued_paste = Some(content);
+            }
         }
         stage.intents_read
     }) {
