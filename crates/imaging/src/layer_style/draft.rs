@@ -141,6 +141,7 @@ impl LayerStyleDraft {
     }
 
     /// Copies an instance above its source and selects the copy.
+    #[cfg(feature = "ui")]
     pub(crate) fn copy_instance(&mut self, source: EffectId) {
         let Some(at) = self.style.effects.iter().position(|effect| effect.id == source) else { return };
         let mut copy = self.style.effects[at].clone();
