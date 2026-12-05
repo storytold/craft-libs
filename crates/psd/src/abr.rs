@@ -334,18 +334,18 @@ fn read_desc(data: &[u8], out: &mut AbrFile) {
 /// into their ancestor at this depth.
 pub const MAX_FOLDER_DEPTH: usize = 32;
 /// Longest folder name kept (characters).
-const MAX_FOLDER_NAME: usize = 255;
+pub(super) const MAX_FOLDER_NAME: usize = 255;
 
 /// Most bytes of folder names held across all presets' folder paths (each name also counts its
 /// `String`). Presets past it are imported at the top level. 20,000 presets three folders deep
 /// with 20-character names take about 3 MB.
-const MAX_FOLDER_BYTES: usize = 16 << 20;
+pub(super) const MAX_FOLDER_BYTES: usize = 16 << 20;
 
 /// Reads the `phry` token stream into one folder path per preset (`presets` of them, the count
 /// read from `desc`), in order. Paths are built only for those presets, within
 /// [`MAX_FOLDER_BYTES`]: a small section can't make the reader allocate more than that. `None`
 /// (with a warning) when the section is unreadable.
-fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<Vec<Vec<String>>> {
+pub(super) fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<Vec<Vec<String>>> {
     let vd = match VersionedDescriptor::parse_prefix(data) {
         Ok((vd, _)) => vd,
         Err(e) => {
@@ -606,7 +606,7 @@ fn folder_uuid(path: &[&str], seq: usize) -> String {
 
 /// The `phry` descriptor for presets in `folders` (one path per preset, in preset order).
 /// Presets of one folder that are not adjacent reopen it (a reader merges them by path).
-fn hierarchy_descriptor(folders: &[Vec<String>]) -> Descriptor {
+pub(super) fn hierarchy_descriptor(folders: &[Vec<String>]) -> Descriptor {
     let text = |s: &str| Value::Text(crate::descriptor::UnicodeString::new_nul(s));
     let mut items = Vec::new();
     let mut open: Vec<&str> = Vec::new();
