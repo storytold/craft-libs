@@ -943,7 +943,8 @@ fn anchor_props(ctx: &WalkCtx<'_>, cp: u32) -> CharProps {
 fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
     let instr = f.instr.trim().to_string();
     let result = f.sep.unwrap_or_default();
-    if let Some(target) = hyperlink_target(&instr) {
+    // A link around no text has nothing to carry its target: it stays a field, with an empty result.
+    if let Some(target) = hyperlink_target(&instr).filter(|_| !result.text.is_empty()) {
         let cost = target.len() as u64;
         let mut chars = result.text.chars();
         for (len, props) in result.runs {
