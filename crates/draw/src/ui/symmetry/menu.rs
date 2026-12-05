@@ -18,6 +18,7 @@ craft_ui::words! {
         dual: "symmetry.dual" = "Dual Axis";
         diagonal: "symmetry.diagonal" = "Diagonal";
         work_path: "symmetry.workPath" = "Work Path";
+        selected_path: "symmetry.selectedPath" = "Selected Path";
         transform: "symmetry.transform" = "Transform Symmetry";
         commit: "symmetry.commit" = "Commit transform";
         cancel: "symmetry.cancel" = "Cancel transform";
@@ -66,6 +67,8 @@ pub enum SymmetryCommand {
     Mode(SymmetryMode),
     /// Symmetry from the path keyed so.
     FromPath(String),
+    /// Use the path currently targeted by the app, rather than a path chosen from individual rows.
+    SelectedPath,
     /// Transform Symmetry: the app opens a [`SymmetryTransform`](super::SymmetryTransform).
     Transform,
 }
@@ -94,6 +97,8 @@ impl Outcome for SymmetryMenuOutput {
 /// and one row per path (checked when it is the source) when there are paths, a separator, then Transform Symmetry
 /// (enabled only with [`can_transform`](Self::can_transform)). Every row but Transform Symmetry is disabled without
 /// [`can_set`](Self::can_set) (no document, or a job running on it).
+/// [`selection_marks(false)`](Self::selection_marks) opts out of value marks. Calling
+/// [`selected_path`](Self::selected_path) replaces the per-path rows with one app-targeted command.
 #[must_use = "show the button with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct SymmetryMenu<'a> {
@@ -102,12 +107,14 @@ pub struct SymmetryMenu<'a> {
     paths: &'a [SymmetryPathRow],
     can_transform: bool,
     can_set: bool,
+    selection_marks: bool,
+    selected_path: Option<bool>,
 }
 
 impl<'a> SymmetryMenu<'a> {
     /// The button named `label` for the symmetry `current`.
     pub fn new(label: impl Into<Label>, current: &'a SymmetryChoice) -> Self {
-        Self { label: label.into(), current, paths: &[], can_transform: false, can_set: true }
+        Self { label: label.into(), current, paths: &[], can_transform: false, can_set: true, selection_marks: true, selected_path: None }
     }
 
     /// Whether Off, the mode rows and the path rows are enabled: false with no document or while an
@@ -120,6 +127,19 @@ impl<'a> SymmetryMenu<'a> {
     /// The paths a symmetry can come from.
     pub fn paths(mut self, rows: &'a [SymmetryPathRow]) -> Self {
         self.paths = rows;
+        self
+    }
+
+    /// Whether entries carry radio/check marks. True retains the existing value-menu behavior.
+    pub fn selection_marks(mut self, show: bool) -> Self {
+        self.selection_marks = show;
+        self
+    }
+
+    /// Replace individual path rows with one Selected Path command. `available` means a path is targeted;
+    /// the row also requires an active symmetry and `can_set`. Omit this option to retain individual rows.
+    pub fn selected_path(mut self, available: bool) -> Self {
+        self.selected_path = Some(available);
         self
     }
 
@@ -137,7 +157,7 @@ impl<'a> SymmetryMenu<'a> {
         let is_off = matches!(current, SymmetryChoice::Off);
 
         let mut entries: Vec<Entry<SymmetryCommand>> =
-            vec![Entry::new(SymmetryCommand::Off, words.off.clone()).checked(is_off).enabled(!is_off && self.can_set)];
+            vec![Entry::new(SymmetryCommand::Off, words.off.clone()).checked(self.selection_marks && is_off).enabled(!is_off && self.can_set)];
         entries.push(Entry::separator());
         for mode in SymmetryMode::ALL {
             let (label, icon) = match mode {
@@ -147,17 +167,28 @@ impl<'a> SymmetryMenu<'a> {
                 SymmetryMode::Diagonal => (&words.diagonal, "symmetry_diagonal"),
             };
             let chosen = *current == SymmetryChoice::Mode(mode);
-            entries.push(Entry::new(SymmetryCommand::Mode(mode), label.clone()).icon(IconId::new(icon)).checked(chosen).enabled(self.can_set));
+            entries.push(
+                Entry::new(SymmetryCommand::Mode(mode), label.clone())
+                    .icon(IconId::new(icon))
+                    .checked(self.selection_marks && chosen)
+                    .enabled(self.can_set),
+            );
         }
-        if !self.paths.is_empty() {
+        if self.selected_path.is_none() && !self.paths.is_empty() {
             entries.push(Entry::separator());
         }
-        for row in self.paths {
+        for row in self.paths.iter().filter(|_| self.selected_path.is_none()) {
             let chosen = matches!(current, SymmetryChoice::Path(key) if *key == row.key);
-            entries
-                .push(Entry::new(SymmetryCommand::FromPath(row.key.clone()), Label::from(row.label.clone())).checked(chosen).enabled(self.can_set));
+            entries.push(
+                Entry::new(SymmetryCommand::FromPath(row.key.clone()), Label::from(row.label.clone()))
+                    .checked(self.selection_marks && chosen)
+                    .enabled(self.can_set),
+            );
         }
         entries.push(Entry::separator());
+        if let Some(available) = self.selected_path {
+            entries.push(Entry::new(SymmetryCommand::SelectedPath, words.selected_path.clone()).enabled(available && !is_off && self.can_set));
+        }
         entries.push(Entry::new(SymmetryCommand::Transform, words.transform.clone()).enabled(self.can_transform));
 
         let value = match current {
@@ -175,7 +206,9 @@ impl<'a> SymmetryMenu<'a> {
             button = button.description(value);
         }
         let button = button.id_salt("button").show(ui).response;
-        let picked = Menu::new(self.label).values().opened_by(&button, Trigger::Press).pick(ui, &entries);
+        let menu = Menu::new(self.label);
+        let menu = if self.selection_marks { menu.values() } else { menu };
+        let picked = menu.opened_by(&button, Trigger::Press).pick(ui, &entries);
         SymmetryMenuOutput { response: button, command: picked.picked }
     }
 }

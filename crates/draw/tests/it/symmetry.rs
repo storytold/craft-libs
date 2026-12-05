@@ -4,6 +4,84 @@ use craft_behavior::kurbo::{Point, Size};
 use craft_draw::ui::symmetry::{Symmetry, SymmetryMode};
 use craft_ui::testing::trial;
 
+#[trial]
+fn selected_path_menu_replaces_path_rows_without_radio_or_check_marks() {
+    use craft_draw::ui::symmetry::{SymmetryChoice, SymmetryCommand, SymmetryMenu, SymmetryPathRow};
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::{cell::RefCell, rc::Rc};
+
+    let picked = Rc::new(RefCell::new(None));
+    let seen = Rc::clone(&picked);
+    let mut fixture = Fixture::new(move |ui| {
+        let current = SymmetryChoice::Mode(SymmetryMode::Vertical);
+        let paths = [SymmetryPathRow::new("work", "Work Path"), SymmetryPathRow::new("Saved", "Saved")];
+        if let Some(command) =
+            SymmetryMenu::new("Symmetry", &current).paths(&paths).selection_marks(false).selected_path(true).can_transform(true).show(ui).command
+        {
+            *seen.borrow_mut() = Some(command);
+        }
+    });
+    fixture.settle();
+    let button = fixture.by_label("Set painting symmetry options").expect("the symmetry button");
+    fixture.click(&button).settle();
+    assert!(fixture.by_role(Role::MENU_ITEM_RADIO).is_empty());
+    assert!(fixture.by_role(Role::MENU_ITEM_CHECK_BOX).is_empty());
+    let rows = fixture.by_role(Role::MENU_ITEM);
+    let names: Vec<_> = rows.iter().filter_map(|row| fixture.tree().name_of(row.node)).collect();
+    assert!(!names.contains(&"Work Path") && !names.contains(&"Saved"), "targeted-path mode does not list individual paths");
+    let selected = names.iter().position(|name| *name == "Selected Path").expect("one targeted-path row");
+    let transform = names.iter().position(|name| *name == "Transform Symmetry").expect("transform follows it");
+    assert!(selected > 0 && selected < transform);
+    assert_eq!(names.iter().filter(|name| **name == "Selected Path").count(), 1);
+    let selected = fixture.by_label("Selected Path").expect("the targeted-path command");
+    fixture.click(&selected).settle();
+    assert_eq!(*picked.borrow(), Some(SymmetryCommand::SelectedPath));
+}
+
+#[trial]
+fn selected_path_requires_active_symmetry_target_and_permission_while_legacy_rows_keep_radio_roles() {
+    use craft_draw::ui::symmetry::{SymmetryChoice, SymmetryMenu, SymmetryPathRow};
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::{cell::Cell, rc::Rc};
+
+    for (current, target, can_set) in [
+        (SymmetryChoice::Off, true, true),
+        (SymmetryChoice::Mode(SymmetryMode::Vertical), false, true),
+        (SymmetryChoice::Mode(SymmetryMode::Vertical), true, false),
+    ] {
+        let picked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&picked);
+        let mut fixture = Fixture::new(move |ui| {
+            if SymmetryMenu::new("Symmetry", &current).selection_marks(false).selected_path(target).can_set(can_set).show(ui).command.is_some() {
+                seen.set(true);
+            }
+        });
+        fixture.settle();
+        let button = fixture.by_label("Set painting symmetry options").expect("the symmetry button");
+        fixture.click(&button).settle();
+        let selected = fixture.by_label("Selected Path").expect("the unavailable targeted-path row remains discoverable");
+        assert!(fixture.tree().is_disabled_key(selected.node));
+        fixture.click(&selected).settle();
+        assert!(!picked.get(), "a disabled targeted-path command does not fire");
+    }
+
+    let mut fixture = Fixture::new(|ui| {
+        let current = SymmetryChoice::Off;
+        let paths = [SymmetryPathRow::new("work", "Work Path")];
+        SymmetryMenu::new("Symmetry", &current).paths(&paths).show(ui);
+    });
+    fixture.settle();
+    let button = fixture.by_label("Set painting symmetry options").expect("the legacy symmetry button");
+    fixture.click(&button).settle();
+    assert!(!fixture.by_role(Role::MENU_ITEM_RADIO).is_empty(), "callers that omit the new options retain their value menu");
+    let off = fixture.by_label("Symmetry Off").expect("the default off row remains discoverable");
+    assert!(fixture.tree().is_disabled_key(off.node));
+    assert!(fixture.by_label("Work Path").is_some());
+    assert!(fixture.by_label("Selected Path").is_none());
+}
+
 /// Every mode on 100 x 100 and 101 x 53 gives segments inside the page; a horizontal axis at y -5 gives none.
 #[trial]
 fn segments_clip_to_the_page_and_vanish_when_the_centre_line_misses_it() {
