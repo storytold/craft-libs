@@ -3,7 +3,7 @@
 //! the rows' minimum heights in `tableRowProperties`, as PowerPoint writes them.
 
 use craft_pptx::table::{Cell, Row, Table};
-use craft_pptx::{Fill, Geom, Line, Shape, ShapeKind, TextBody, Xfrm};
+use craft_pptx::{Fill, Geom, Line, Shape, ShapeKind, Xfrm};
 
 /// `tableProperties` and `tableRowProperties` ([MS-ODRAW]).
 pub(crate) const TABLE_PROPERTIES: u16 = 0x039F;
@@ -100,13 +100,15 @@ pub(crate) fn from_shapes(children: &[Shape], heights: Option<&[f64]>) -> Option
             }
         }
         let mut cell = Cell { grid_span: (c1 - c0) as u32, row_span: (r1 - r0) as u32, ..Cell::new("") };
-        let text = s.text.clone().unwrap_or_default();
-        let b = &text.body;
+        let mut text = s.text.clone().unwrap_or_default();
+        let b = &mut text.body;
         if let (Some(l), Some(r), Some(tp), Some(bt)) = (b.inset_l, b.inset_r, b.inset_t, b.inset_b) {
             cell.margins = Some([l, r, tp, bt]);
         }
-        cell.anchor = b.anchor;
-        cell.text = TextBody { body: Default::default(), ..text };
+        cell.anchor = b.anchor.take();
+        // What the cell holds itself leaves the body; the rest (wrap, centring) stays.
+        (b.inset_l, b.inset_r, b.inset_t, b.inset_b) = (None, None, None, None);
+        cell.text = text;
         cell.fill = s.fill.clone().filter(|f| !matches!(f, Fill::None));
         // No border unless a line says so.
         cell.borders = [Some(Line::none()), Some(Line::none()), Some(Line::none()), Some(Line::none())];
