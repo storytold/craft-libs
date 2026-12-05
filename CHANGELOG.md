@@ -25,6 +25,29 @@ All crates share the workspace version. See [the versioning policy](docs/version
   schema: readers reject version 1 and other unsupported versions. Builds predating this change
   cannot open version 2 files.
 
+### mesh-ops
+
+- `Mesh::append` now returns `Result<()>`, and callers must handle or propagate it. It returns
+  `GeomError::Invalid` for a mesh it previously appended without checks, such as one with a
+  partial triangle or a nonempty UV array shorter than its vertex array, or a result with more than
+  `MAX_TRIANGLES` (20,000,000) triangles, and `GeomError::OutOfMemory` when reserving the
+  receiving mesh's buffers or a temporary copy fails. A returned error leaves the mesh's contents
+  unchanged.
+- When both meshes have vertices and only one has UVs, normals or tangents, `Mesh::append` fills
+  or computes the missing attribute for the other side instead of concatenating the arrays as
+  supplied. A side that has tangents but no normals gets computed normals and rebuilt tangents,
+  so supply normals with custom tangents to keep them. When either side has tangents, the result
+  gets zero-filled UVs even if neither input had UVs. None of this runs when either mesh has no
+  vertices.
+- When a mesh with submeshes has no material list and the other mesh contributes materials or
+  submeshes, `Mesh::append` gives it an unnamed material entry, so each side's submeshes keep
+  their own material. Material indices of the appended mesh shift by the receiving mesh's entry
+  count, including that unnamed entry.
+- `primitives::udim_plane`, `primitives::material_ball` and `primitives::crate_scene` now return
+  `Result<Mesh>` instead of `Mesh`, and callers must handle or propagate it.
+  `primitives::builtin` still returns `Option<Mesh>` and returns `None` when one of them fails;
+  call the constructor directly to read the error.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
