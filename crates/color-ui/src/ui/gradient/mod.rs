@@ -9,7 +9,7 @@ mod value;
 mod words;
 
 pub use crate::gradient::{ColorStop, GradientStops, OpacityStop, Sampler, StopRow, StopRows, StopRules, default_sampler, stops};
-pub use editor::{GradientEditor, GradientEditorOutput, StopDrop, marker_texts};
+pub use editor::{GradientEditor, GradientEditorOutput, StopDrop, StopFields, marker_texts};
 pub use ramp::GradientRamp;
 pub use value::{StopColor, StopRef};
 pub use words::GradientWords;

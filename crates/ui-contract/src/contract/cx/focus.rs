@@ -98,7 +98,9 @@ impl Focus for CxCore<'_> {
 
     fn take_reveal(&mut self, view: Rect) -> Option<Vec2> {
         let quiet = measure::active(&self.ctx);
-        let rect = if quiet { crate::contract::peek_reveal(&self.ctx, self.id) } else { crate::contract::take_reveal(&self.ctx, self.id) }?;
+        let into = Some(self.response.layer_id);
+        let rect =
+            if quiet { crate::contract::peek_reveal(&self.ctx, self.id, into) } else { crate::contract::take_reveal(&self.ctx, self.id, into) }?;
         let (by, shown) = crate::contract::steps::reveal_move(rect, view);
         if !quiet {
             self.reveal = Some(shown);

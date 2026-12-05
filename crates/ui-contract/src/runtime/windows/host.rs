@@ -14,7 +14,7 @@ use crate::runtime::egui::{pass, screenshot, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::Placement;
 use craft_behavior::{Monitor, PointerButton};
-use craft_host::target::{Caps, ShellInfo, WindowState};
+use craft_host::target::{Caps, ShellInfo, WindowKind, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use craft_window::desktop::Desktop;
 use craft_window::policy::{Decision, Frame, LayoutWatch};
@@ -277,10 +277,11 @@ impl WindowHost {
         true
     }
 
-    /// Withdraws the injected input of `viewport` (the document changed) at its next input hook: a step whose pass
-    /// has not run and the queue behind it; what is dropped counts as withdrawn
+    /// Withdraws the stale injected input of `viewport` (the document or layout changed) at its next input hook: the
+    /// requests aimed at a screen point and the node actions whose node is gone. Keys, text and input-method steps go to
+    /// the focus current when they run, and the other node actions to their nodes. What is dropped counts as withdrawn
     /// ([`take_injected_withdrawn`](Self::take_injected_withdrawn)). Called from the raw input hook, so every
-    /// request queued before the framework's input hook is dropped with the rest.
+    /// request queued before the framework's input hook is judged with the rest.
     pub fn withdraw_injected(&self, viewport: ViewportId) {
         injected::withdraw(&self.ctx, viewport);
     }
@@ -314,11 +315,24 @@ impl WindowHost {
         injected::take_withdrawn(&self.ctx)
     }
 
+    /// How a failure names the node of a node action ([`inject_access`](Self::inject_access)) withdrawn since the
+    /// last call because its node is gone: its number and its name.
+    pub fn take_injected_gone(&self) -> Option<String> {
+        injected::take_gone(&self.ctx)
+    }
+
     /// Asks for one pass of `viewport` after `seconds`; a negative time means now, a non-finite one asks for
-    /// nothing. An idle window draws no frames, so a timer that must fire asks for its own.
+    /// nothing. An idle window draws no frames, so a timer that must fire asks for its own. Any thread may call it:
+    /// outside a pass of this context (the control server's and agent link's threads) it only asks egui, since the
+    /// pass state that records a pass's wake belongs to the thread running the pass.
     pub fn repaint_in(&self, viewport: ViewportId, seconds: f64) {
-        if seconds.is_finite() {
+        if !seconds.is_finite() {
+            return;
+        }
+        if crate::runtime::pass_state::in_pass_here(&self.ctx) {
             crate::runtime::egui::repaint::request_after(&self.ctx, viewport, seconds);
+        } else {
+            self.ctx.request_repaint_after_for(std::time::Duration::from_secs_f64(seconds.max(0.0)), viewport);
         }
     }
 
@@ -354,7 +368,8 @@ impl WindowHost {
     }
 
     /// The window that has the keys: the one the platform reports focused, else the main window. A key the platform
-    /// takes from the windows (a native menu's key equivalent) belongs to it.
+    /// takes from the windows (a native menu's key equivalent) belongs to it, or to the main window
+    /// ([`key_equivalent_window`](Self::key_equivalent_window)).
     pub fn key_window(&self) -> ViewportId {
         viewports::key_window(&self.ctx)
     }
@@ -363,6 +378,16 @@ impl WindowHost {
     /// stop types text, or egui focus is on a text edit the app drew itself.
     pub fn typing(&self) -> bool {
         crate::runtime::focus::typing(&self.ctx, self.key_window())
+    }
+
+    /// The window a native menu's key equivalent goes to as a key press: the [`key_window`](Self::key_window), except
+    /// a tool window ([`WindowSpec::tool`](super::WindowSpec::tool)) where no text field has the keys
+    /// ([`typing`](Self::typing)). From such a tool window the press goes to the main window, as it does while the
+    /// tool window's panel is docked there.
+    pub fn key_equivalent_window(&self) -> ViewportId {
+        let key = self.key_window();
+        let tool = PerViewport::<Record>::with_existing(&self.ctx, key, |record| record.kind == Some(WindowKind::Tool)).unwrap_or(false);
+        if tool && !self.typing() { ViewportId::ROOT } else { key }
     }
 
     /// `previous` (or a new record) updated to where `viewport`'s window is, recorded as an app window's saved
@@ -414,19 +439,23 @@ impl WindowHost {
         PerViewport::<Record>::with(&self.ctx, viewport, |record| record.kind.is_some()).then_some(viewport)
     }
 
-    /// The window under the desktop point `at`: where windows overlap, the focused one, else the one focused last,
-    /// else the smallest.
+    /// The shown window under the desktop point `at`: where windows overlap, the focused one, else the one focused
+    /// last, else the smallest.
     pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId> {
         self.viewports_at(at).first().copied()
     }
 
-    /// The windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]).
+    /// The shown windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]). A
+    /// minimized window, a window the app's state hides and a window waiting for its first pass are not listed.
     pub fn viewports_at(&self, at: Pos2) -> Vec<ViewportId> {
         let stacking = shared(&self.ctx, |shared| shared.stacking.clone());
         let mut under: Vec<(ViewportId, WindowFacts)> = viewports::reported(&self.ctx)
             .into_iter()
+            .filter(|(viewport, _)| {
+                !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.hidden || record.awaiting_first_paint).unwrap_or(false)
+            })
             .filter_map(|(viewport, _)| self.facts(viewport).map(|facts| (viewport, facts)))
-            .filter(|(_, facts)| facts.outer.unwrap_or(facts.inner).contains(at))
+            .filter(|(_, facts)| facts.state != WindowState::Minimized && facts.outer.unwrap_or(facts.inner).contains(at))
             .collect();
         let area = |facts: &WindowFacts| {
             let rect = facts.outer.unwrap_or(facts.inner);
@@ -501,6 +530,18 @@ impl WindowHost {
         Some(self.inner_on_desktop(from)?.min - self.inner_on_desktop(to)?.min)
     }
 
+    /// `at` in `viewport`'s window as a desktop point, by the inner rect the window last reported.
+    pub(crate) fn to_desktop(&self, viewport: ViewportId, at: Pos2) -> Option<Pos2> {
+        Some(self.inner_on_desktop(viewport)?.min + at.to_vec2())
+    }
+
+    /// The desktop point `desktop` in the coordinates of `viewport`'s window, when it lies inside that window, as
+    /// [`Self::pointer_in`] maps the desktop pointer.
+    pub(crate) fn desktop_in(&self, viewport: ViewportId, desktop: Pos2) -> Option<Pos2> {
+        let inner = self.inner_on_desktop(viewport)?;
+        inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
+    }
+
     /// The inner rect of `viewport`'s window on the desktop, as the window last reported it.
     fn inner_on_desktop(&self, viewport: ViewportId) -> Option<Rect> {
         PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts.and_then(|facts| facts.inner))
@@ -530,6 +571,13 @@ pub(super) fn monitor_of(ctx: &Context, facts: &viewports::Facts) -> Option<Moni
 /// The scale of a window with `facts`: the platform's report, else the scale of its monitor ([`monitor_of`]).
 pub(super) fn scale_of(ctx: &Context, facts: &viewports::Facts) -> Option<f32> {
     facts.native_scale.or_else(|| monitor_of(ctx, facts).map(|monitor| monitor.scale))
+}
+
+/// The factor that takes a window's rects from its points to the desktop space all the app's windows share. On macOS
+/// a window's points are already the shared desktop points, whatever the backing scale of its display; elsewhere the
+/// shared space is physical pixels, at the window's own scale.
+pub(super) fn desktop_scale_of(ctx: &Context, facts: &viewports::Facts) -> f32 {
+    if super::shell::os_of(ctx) == craft_host::target::Os::Mac { 1.0 } else { scale_of(ctx, facts).unwrap_or(1.0) }
 }
 
 /// Records the pointer of the viewport a drag runs in, `local` in that viewport's coordinates, as a desktop

@@ -2,10 +2,10 @@
 
 use craft_behavior::geometry::{SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{CancelReason, CanvasView, RulerUnits, TickLabels, Ticks};
+use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
-    Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, PageFrame, Pasteboard, RulerText, Rulers, Snap, StepLadder, TickRule,
-    ToolAction, ToolContext, ToolPath, ToolPointer,
+    CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, PageFrame, Pasteboard, RulerText, Rulers, Snap,
+    StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::TickRank;
@@ -58,6 +58,24 @@ fn labelled_ticks_never_touch_at_any_zoom() {
             assert!(gap >= f64::from(ladder.label_gap) - 1e-9, "the step ladder at zoom {zoom}: labels {gap} points apart");
         }
     }
+}
+
+/// A document ruler labels every whole centimetre at 100% (28.35 points each), and thins the labels out when zoomed
+/// out so they never touch.
+#[trial]
+fn a_centimetre_document_ruler_labels_each_centimetre_and_thins_out_zoomed_out() {
+    let centimetres = RulerUnits::new(2.54 / 72.0, Ticks::decimal(false));
+    let rule = TickRule::of_unit(UnitKind::Centimetres);
+    let at_full = least_label_gap(&centimetres, rule, 1.0);
+    assert!(at_full < f64::from(LABEL_STEP_MIN), "labels at 100% are closer than the generic metric step: {at_full}");
+    let one_cm = 72.0 / 2.54;
+    assert!((at_full - one_cm).abs() < 1e-6, "labels at 100% are one centimetre apart: {at_full}");
+    let least = f64::from(CENTIMETRE_LABEL_STEP_MIN) - 1e-9;
+    for zoom in ZOOMS {
+        let gap = least_label_gap(&centimetres, rule, zoom);
+        assert!(gap >= least, "centimetre labels at zoom {zoom}: {gap} points apart");
+    }
+    assert!(least_label_gap(&centimetres, rule, 0.25) > at_full, "labels thin out when zoomed out");
 }
 
 /// A vertical label stacks its characters one label-role size apart; the longest label the metric rule gives at the
@@ -155,6 +173,87 @@ fn signed_tick_labels_carry_the_sign_and_drop_trailing_zeros() {
     }
 }
 
+/// A host table that labels every unit, whatever the zoom.
+fn every_unit(_: f64) -> (f64, u32) {
+    (1.0, 1)
+}
+
+/// Where a host's table labels ticks closer than a label is long, the rulers leave the labels out rather than run one
+/// into the next: no two label runs in the strips overlap, the vertical strip's stacked characters included.
+#[trial]
+fn labels_that_do_not_fit_between_labelled_ticks_are_left_out() {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    // A unit every 8 points: two-digit labels are longer than that across and down.
+    let text = RulerText::new(RulerUnits::new(1.0 / 8.0, Ticks::Custom(every_unit)), UnitKind::Points);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.room(room);
+    fixture.settle();
+    let content = content.get();
+    let runs: Vec<Rect> =
+        fixture.texts().iter().map(|run| run.rect).filter(|rect| rect.max.y <= content.min.y + 0.5 || rect.max.x <= content.min.x + 0.5).collect();
+    for (at, a) in runs.iter().enumerate() {
+        for b in &runs[at + 1..] {
+            assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "ruler labels overlap: {a:?} and {b:?}");
+        }
+    }
+}
+
+/// A host table that labels every unit and ticks its halves.
+fn every_unit_halved(_: f64) -> (f64, u32) {
+    (1.0, 2)
+}
+
+/// A two-digit number stacked down the vertical strip reaches the half-unit tick, which would cut it in two. The
+/// rulers leave out a stacked number a tick runs into; the level two-digit labels across the top stay.
+#[trial]
+fn no_tick_cuts_a_stacked_vertical_label() {
+    let room = Vec2::new(800.0, 900.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(0.0, 0.0), 1.0);
+    let text = RulerText::new(RulerUnits::new(2.54 / 72.0, Ticks::Custom(every_unit_halved)), UnitKind::Centimetres);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.room(room);
+    fixture.settle();
+    let content = content.get();
+    let (top, left) = (|rect: &Rect| rect.max.y <= content.min.y + 0.5, |rect: &Rect| rect.max.x <= content.min.x + 0.5);
+    let runs: Vec<(Rect, String)> =
+        fixture.texts().iter().filter(|run| top(&run.rect) || left(&run.rect)).map(|run| (run.rect, run.text.clone())).collect();
+    let ticks: Vec<Rect> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, .. } => Some(Rect::from_two_pos(points[0], points[1])),
+            _ => None,
+        })
+        // The painter clips the strip's ticks to it, off the corner box.
+        .filter(|tick| left(tick) && tick.height() < 0.5 && tick.min.y >= content.min.y)
+        .collect();
+    assert!(!ticks.is_empty(), "the vertical strip paints ticks");
+    for (run, label) in runs.iter().filter(|(run, _)| left(run) && run.min.y >= content.min.y) {
+        let crossing: Vec<&Rect> = ticks.iter().filter(|tick| tick.intersects(run.shrink(0.5))).collect();
+        assert!(crossing.is_empty(), "the label {label:?} at {run:?} is crossed by {crossing:?}");
+    }
+    assert!(runs.iter().any(|(run, label)| top(run) && label.len() == 2), "two-digit labels stay across the top: {runs:?}");
+}
+
 /// How far past the canvas the tool's fill and the marquee reach.
 const PAST: f32 = 60.0;
 
@@ -220,6 +319,73 @@ fn with_rulers_on_the_tool_and_a_canvas_control_paint_inside_the_view_and_the_ru
     assert!(strips_keep_the_canvas, "the rulers paint inside the top strip under the canvas's rect: {strip:?} in {shapes:?}");
 }
 
+/// The units menu names each unit as a list of units does ("Points", "Millimetres"), not by the symbol a number
+/// carries ("pt", "mm").
+#[trial]
+fn the_units_menu_names_each_unit() {
+    const UNITS: [UnitKind; 4] = [UnitKind::Points, UnitKind::Picas, UnitKind::Inches, UnitKind::Millimetres];
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let shown_zero = Rc::clone(&zero);
+    let room = Rc::new(Cell::new(Rect::NOTHING));
+    let shown_room = Rc::clone(&room);
+    let mut fixture = Fixture::new(move |ui| {
+        let at = ui.available_rect_before_wrap();
+        shown_room.set(at);
+        let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+        let mut zero = shown_zero.borrow_mut();
+        let _ =
+            Canvas::new("Document").view(view).with_rulers(Some(Rulers::new("Rulers", Bind::bound(&mut *zero)).units(&UNITS))).show(ui, |_, _| {});
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    let at = egui::pos2(room.get().center().x, room.get().min.y + 4.0);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, true)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, false)]);
+    fixture.settle();
+    assert!(fixture.by_label("Reset Zero Point").is_some(), "the units menu is open");
+    for (name, symbol) in [("Points", "pt"), ("Picas", "pica"), ("Inches", "in"), ("Millimetres", "mm")] {
+        assert!(fixture.by_label(name).is_some(), "the menu lists {name}");
+        assert!(fixture.by_label(symbol).is_none(), "no row reads {symbol}");
+    }
+}
+
+/// A ruler counting Feet & Inches checks the Feet & Inches row of the units menu, not the Feet row beside it, and
+/// picking Feet & Inches reports that unit rather than Feet.
+#[trial]
+fn the_units_menu_tells_feet_and_inches_from_feet() {
+    const UNITS: [UnitKind; 3] = [UnitKind::Inches, UnitKind::Feet, UnitKind::FeetInches];
+    let text = RulerText::new(RulerUnits::new(1.0 / 864.0, Ticks::decimal(false)), UnitKind::FeetInches);
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let shown_zero = Rc::clone(&zero);
+    let room = Rc::new(Cell::new(Rect::NOTHING));
+    let shown_room = Rc::clone(&room);
+    let picked = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&picked);
+    let mut fixture = Fixture::new(move |ui| {
+        let at = ui.available_rect_before_wrap();
+        shown_room.set(at);
+        let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+        let mut zero = shown_zero.borrow_mut();
+        let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero)).units(&UNITS);
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(rulers)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(kind) = shown.output.rulers.and_then(|rulers| rulers.unit_picked) {
+            seen.set(Some(kind));
+        }
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    let at = egui::pos2(room.get().center().x, room.get().min.y + 4.0);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, true)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, false)]);
+    fixture.settle();
+    let feet_inches = fixture.by_label("Feet & Inches").expect("the menu lists Feet & Inches");
+    let feet = fixture.by_label("Feet").expect("the menu lists Feet");
+    assert_eq!(fixture.tree().toggled_of(feet_inches.node), Some(Mixed::Same(true)), "the ruler's unit is checked");
+    assert_ne!(fixture.tree().toggled_of(feet.node), Some(Mixed::Same(true)), "Feet is not checked for a Feet & Inches ruler");
+    fixture.click(&feet_inches).settle();
+    assert_eq!(picked.get(), Some(UnitKind::FeetInches), "the pick names Feet & Inches");
+}
+
 /// A drag of the rulers' corner with one move past the drag threshold, released there, moves the zero point to where it
 /// was released: the drag proposes its landing at its start and at its release, not only on the moves between.
 #[trial]
@@ -264,6 +430,98 @@ fn a_corner_drag_the_host_cancelled_lands_nothing_at_its_release() {
     fixture.frame(vec![craft_ui::testing::pointer::release(to + Vec2::splat(10.0))]);
     fixture.settle();
     assert_eq!(*zero.borrow(), host, "the release after the host's change leaves the zero point where the host put it");
+}
+
+/// The strokes of the vertical cross hair that a corner drag shows in `mode` and `contrast`, in paint order, and the
+/// colour of the pasteboard under them.
+fn cross_hair_strokes(mode: craft_theme::Mode, contrast: craft_theme::Contrast) -> (Vec<Color32>, craft_theme::Rgba) {
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let view = |room: Rect| CanvasView::new(room, Point::new(f64::from(room.center().x), f64::from(room.center().y)), 1.0);
+    let snap = Snap::new(std::sync::Arc::new(SnapTargets::new()), SnapOptions::default());
+    let mut fixture = ToolFixture::with_rulers("Document", Overpaint, view, snap, zero, |_, _| {});
+    fixture.fixture().theme(mode, contrast).room(Vec2::new(500.0, 400.0)).settle();
+    let canvas = fixture.canvas().rect;
+    let (from, to) = (canvas.min + Vec2::splat(4.0), canvas.center());
+    let fixture = fixture.fixture();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
+    let shapes = fixture.frame_shapes();
+    let vertical = |points: &[Pos2]| {
+        points.len() == 2
+            && (points[0].x - to.x).abs() < 1.0
+            && (points[1].x - to.x).abs() < 1.0
+            && (points[0].y - points[1].y).abs() > canvas.height() / 2.0
+    };
+    let strokes = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, stroke } if vertical(points) => Some(stroke.color),
+            Shape::Path(path) if vertical(&path.points) => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => Some(color),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let pasteboard = craft_ui::testing::style::tokens(mode, contrast).color.surface.canvas;
+    (strokes, pasteboard)
+}
+
+/// The rulers' corner marks the draggable zero point with a "+": a level and an upright line, each centred in the
+/// corner and inside it.
+#[trial]
+fn the_ruler_corner_marks_the_zero_point_with_a_plus() {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let _ = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+    });
+    fixture.room(room);
+    fixture.settle();
+    let corner = fixture.by_label("Ruler origin").expect("the rulers' corner").rect;
+    let lines: Vec<[Pos2; 2]> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, .. } => Some(*points),
+            Shape::Path(path) if path.points.len() == 2 => Some([path.points[0], path.points[1]]),
+            _ => None,
+        })
+        .filter(|[a, b]| corner.contains(*a) && corner.contains(*b))
+        .collect();
+    // The pointer marker crosses the whole corner under its fill; the plus is shorter than the corner's side.
+    let mark = |length: f32| length > 1.0 && length < corner.width() * 0.75;
+    let centred = |a: Pos2, b: Pos2| ((a + b.to_vec2()) / 2.0 - corner.center()).length() < 1.0;
+    let level = lines.iter().any(|[a, b]| (a.y - b.y).abs() < 0.01 && mark((a.x - b.x).abs()) && centred(*a, *b));
+    let upright = lines.iter().any(|[a, b]| (a.x - b.x).abs() < 0.01 && mark((a.y - b.y).abs()) && centred(*a, *b));
+    assert!(level && upright, "the corner {corner:?} shows a centred plus: lines {lines:?}");
+}
+
+/// With artboards hidden the paper fills the canvas, so the zero point's cross hairs cross the paper as well as the
+/// pasteboard and dark art. Over each, the top line contrasts with what lies under it (the strokes below it over the
+/// backdrop) by the minimum the theme sets for overlay strokes on their halo: 3 to 1, and 4.5 to 1 in high contrast.
+#[trial]
+fn the_zero_point_cross_hairs_contrast_with_the_paper_and_the_pasteboard() {
+    use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, over};
+    let rgba = |color: Color32| Rgba(color.to_srgba_unmultiplied());
+    for mode in [Mode::Light, Mode::Dark] {
+        for contrast in [Contrast::Standard, Contrast::High] {
+            let (strokes, pasteboard) = cross_hair_strokes(mode, contrast);
+            let Some((line, under)) = strokes.split_last() else {
+                panic!("{mode:?} {contrast:?}: a corner drag shows a vertical cross hair");
+            };
+            let min = if contrast == Contrast::High { 4.5 } else { 3.0 };
+            for (name, backdrop) in [("the paper", Rgba::WHITE), ("dark art", Rgba::BLACK), ("the pasteboard", pasteboard)] {
+                let below = under.iter().fold(backdrop, |bg, stroke| over(rgba(*stroke), bg));
+                let ratio = contrast_ratio(over(rgba(*line), below), below);
+                assert!(ratio >= min, "{mode:?} {contrast:?}: the cross hair over {name} contrasts {ratio:.2} to 1, needs {min}");
+            }
+        }
+    }
 }
 
 /// A right-click on a ruler strip or on the corner is the rulers': they report the part, for their units menu, and

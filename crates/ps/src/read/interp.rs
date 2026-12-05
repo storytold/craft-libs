@@ -190,10 +190,13 @@ pub struct Interp {
     /// Executable names can resolve to each other without entering a procedure frame.
     pub name_depth: usize,
     pub next_fid: usize,
+    /// The id the next Separation or DeviceN space gets (`Space::Tint::id`).
+    pub next_space_id: u64,
     pub main: usize,
     pub warnings: Vec<String>,
-    /// Tiling pattern cells already written, by pattern and colour.
-    pub cells: std::collections::HashMap<(crate::read::obj::Key, Vec<u64>), usize>,
+    /// Tiling pattern cells already written, by pattern, colour, the spot space an uncoloured
+    /// one paints in (by its id, 0 for none) and overprint (the cell's paints carry it).
+    pub cells: std::collections::HashMap<(crate::read::obj::Key, Vec<u64>, u64, bool), usize>,
     /// CMaps by index (CMap dictionaries refer to them).
     pub cmaps: Vec<crate::read::composite::CMap>,
     /// CFF font sets read by StartData.
@@ -243,6 +246,7 @@ impl Interp {
             depth: 0,
             name_depth: 0,
             next_fid: 1,
+            next_space_id: 1,
             main,
             warnings: Vec::new(),
             recent: std::collections::VecDeque::new(),

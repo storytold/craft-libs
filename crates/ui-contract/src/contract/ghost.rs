@@ -32,7 +32,8 @@ pub fn paint(ctx: &Context) {
 /// direction: the env of the region that asks, for this pass only. It sits toward the lower end side of the pointer
 /// (the lower right, mirrored under right-to-left), flips to the other side where the window has no room and stays
 /// inside the window. Labels start at the reading start and values end at the reading end, the widest label and the
-/// widest value a section gap apart. Labels are in the muted ink and values in the normal one. No rows paint nothing.
+/// widest value a section gap apart. A row with an empty label reserves only its value's width, with no section gap.
+/// Labels are in the muted ink and values in the normal one. No rows paint nothing.
 pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)]) {
     if rows.is_empty() {
         return;
@@ -42,20 +43,25 @@ pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, Strin
     let direction = env.direction();
     let painter = painter(ctx);
     let record = RefCell::new(PaintRecord::default());
-    let draw = Draw::new(&painter, &record, DrawEnv { tokens, direction, ink: Ink::OnPanel });
+    let draw = Draw::new(&painter, &record, DrawEnv { tokens, direction, ink: Ink::OnPanel, mark: env.get::<crate::primitives::FlagMark>() });
     let runs: Vec<(String, String)> = rows.iter().map(|(label, value)| (env.resolve(label).as_str().to_owned(), value.clone())).collect();
     let layouts: Vec<_> = runs
         .iter()
         .map(|(label, value)| {
-            (draw.layout(&TextRun::spans(vec![Span::new(label.as_str()).muted()]), f32::INFINITY), draw.layout(&TextRun::new(value), f32::INFINITY))
+            let label = (!label.is_empty()).then(|| draw.layout(&TextRun::spans(vec![Span::new(label.as_str()).muted()]), f32::INFINITY));
+            (label, draw.layout(&TextRun::new(value), f32::INFINITY))
         })
         .collect();
     let space = &tokens.space;
     let pad = vec2(space.gap.stack, space.gap.row);
-    let label_width = layouts.iter().fold(0.0f32, |widest, (label, _)| widest.max(label.size().x));
-    let value_width = layouts.iter().fold(0.0f32, |widest, (_, value)| widest.max(value.size().x));
-    let width = 2.0 * pad.x + label_width + space.gap.section + value_width;
-    let heights: Vec<f32> = layouts.iter().map(|(label, value)| label.size().y.max(value.size().y)).collect();
+    let label_width = layouts.iter().filter_map(|(label, _)| label.as_ref()).fold(0.0f32, |widest, label| widest.max(label.size().x));
+    let content_width = layouts.iter().fold(0.0f32, |widest, (label, value)| {
+        let before = if label.is_some() { label_width + space.gap.section } else { 0.0 };
+        widest.max(before + value.size().x)
+    });
+    let width = 2.0 * pad.x + content_width;
+    let heights: Vec<f32> =
+        layouts.iter().map(|(label, value)| label.as_ref().map_or(value.size().y, |label| label.size().y.max(value.size().y))).collect();
     let height = 2.0 * pad.y + heights.iter().sum::<f32>() + tokens.stroke.thin * (heights.len() - 1) as f32;
     let tip = tokens.size.pointer_tip;
     let rtl = direction.is_rtl();
@@ -63,12 +69,11 @@ pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, Strin
     draw.surface(outer, SurfaceKind::Popup, Corners::All);
     let mut y = outer.min.y + pad.y;
     for ((label, value), row_height) in layouts.iter().zip(&heights) {
-        let (label_x, value_x) = if rtl {
-            (outer.max.x - pad.x - label.size().x, outer.min.x + pad.x)
-        } else {
-            (outer.min.x + pad.x, outer.max.x - pad.x - value.size().x)
-        };
-        draw.galley(Pos2::new(label_x, y), label);
+        if let Some(label) = label {
+            let label_x = if rtl { outer.max.x - pad.x - label.size().x } else { outer.min.x + pad.x };
+            draw.galley(Pos2::new(label_x, y), label);
+        }
+        let value_x = if rtl { outer.min.x + pad.x } else { outer.max.x - pad.x - value.size().x };
         draw.galley(Pos2::new(value_x, y), value);
         y += row_height + tokens.stroke.thin;
     }
@@ -110,6 +115,9 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     let closed = pointer::frame_raw(ctx).buttons.contains(craft_behavior::Buttons::PRIMARY);
     let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. });
     let whole = pointer_art(env, &cursor, closed, false);
+    // A brush tip is canvas geometry at the canvas's zoom; any other pointer takes the interface zoom only where it
+    // follows it.
+    let whole = if tip { whole } else { whole.scaled(cursor::art_scale(ctx)) };
     let confined = cursor::current_region(ctx).filter(|region| tip && !shows_whole(ctx, region, &whole, at));
     let ring = |painter: &egui::Painter| {
         let art = pointer_art(env, &cursor.clone().marked(false, None), closed, false);
@@ -159,7 +167,11 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
         }
     }
     let record = RefCell::new(PaintRecord::default());
-    let draw = &Draw::new(painter, &record, DrawEnv { tokens: &env.tokens, direction: env.direction, ink: Ink::OnPanel });
+    let draw = &Draw::new(
+        painter,
+        &record,
+        DrawEnv { tokens: &env.tokens, direction: env.direction, ink: Ink::OnPanel, mark: env.get::<crate::primitives::FlagMark>() },
+    );
     let Some(at) = pointer::frame_raw(ctx).pos else { return };
     match &session.preview {
         DragPreview::Badge(label) => {
@@ -192,7 +204,8 @@ fn paint_region_name(painter: &egui::Painter, tokens: &UiTokens, env: &Env, area
         return;
     }
     let record = RefCell::new(PaintRecord::default());
-    let draw = Draw::new(painter, &record, DrawEnv { tokens, direction: env.direction, ink: Ink::OnPanel });
+    let draw =
+        Draw::new(painter, &record, DrawEnv { tokens, direction: env.direction, ink: Ink::OnPanel, mark: env.get::<crate::primitives::FlagMark>() });
     let layout = draw.layout(&TextRun::new(name.as_str()).elide(), inner.width());
     if layout.size().y > inner.height() {
         return;

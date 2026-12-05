@@ -10,7 +10,9 @@ use crate::runtime::access::{self, SetPosition};
 use crate::runtime::env::{ArenaId, Env};
 use crate::style::Flags;
 use craft_behavior::Sense;
-use egui::{Context, Id, Rect, Ui};
+use egui::{Context, Id, Rect, Ui, ViewportId};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// A member with its id, whether it is enabled, its sense and what its run prepared.
 type Prepared<K, I> = (Member<K, ()>, Id, bool, Sense, run::MemberPrep<I>);
@@ -53,7 +55,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
             .into_iter()
             .map(|member| {
                 let Member { at, key, mut item, row, clip, flags, position, renaming, openers, shown } = member;
-                let member_id = item_id(id, &key);
+                let member_id = item_id(ctx, id, &key);
                 let on = enabled && item.common_mut(Internal::new()).enabled.unwrap_or(true);
                 let item_sense = item.sense();
                 let prep = run::member_prepare(ui, env, member_id, row, hover.find(|hit| hit.owner == member_id).is_some(), item);
@@ -76,7 +78,16 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
         let clip = ui.clip_rect();
         for ((member, member_id, on, item_sense, prep), sensed) in prepared.drain(..).zip(sensed) {
             let Member { at, key, row, clip: row_clip, flags, position, renaming, openers, shown, .. } = member;
-            let node = run::MemberNode { owner: id, part: ITEM_NODE.at(key_hash(&key)), parent, position, flags, enabled: on, item_sense, reported };
+            let node = run::MemberNode {
+                owner: id,
+                part: ITEM_NODE.at(item_hash(ctx, id, &key)),
+                parent,
+                position,
+                flags,
+                enabled: on,
+                item_sense,
+                reported,
+            };
             ui.set_clip_rect(row_clip);
             let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node);
             ui.set_clip_rect(clip);
@@ -95,14 +106,175 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
     }
 }
 
-/// The id of the item `key` of the collection `id`: a member's owner id in the arena, as a run item's id.
-pub(super) fn item_id<K: std::hash::Hash>(id: Id, key: &K) -> Id {
-    crate::runtime::memory::sub(id, ("key", key_hash(key)))
+/// The id of the item `key` of the collection `id`: a member's owner id in the arena, as a run item's id. A key takes
+/// `("key", hash)` until a key that is not equal to it but hashes the same is asked for in the same pass of the
+/// viewport or in one of the next [`FIRST_KEY_PASSES`] passes. From then on the keys of that hash are listed for the collection, the earlier key
+/// first and the others in the order they came, and the key at place `n` of the list takes `("key", hash)` for `n` 0
+/// and `("key", hash, n)` after, in every later pass, whichever of them the pass shows.
+pub(super) fn item_id<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
+    let (hash, slot) = key_slot(ctx, id, key);
+    if slot == 0 { crate::runtime::memory::sub(id, ("key", hash)) } else { crate::runtime::memory::sub(id, ("key", hash, slot)) }
+}
+
+/// The hash that stands for the item `key` of the collection `id` in its part indexes, access nodes and measures: the
+/// hash of the key's hash and its place among the keys of that hash ([`item_id`]), place 0 included, so a key whose own
+/// hash equals another key's hash and place does not take that key's parts.
+pub(super) fn item_hash<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> u64 {
+    let (hash, slot) = key_slot(ctx, id, key);
+    slotted(hash, slot)
+}
+
+/// Runs `f` with a reader of [`item_hash`] for keys of the collection `id` that does not record the keys it reads, for
+/// the rows a pass places but does not build. Reads refresh existing first-key assignments. The collection's held keys
+/// are taken out of memory once for all the reads `f` makes, so `f` hashes only the keys it asks for and does not read
+/// key places through [`item_id`] or [`item_hash`]; it may read the collection's other memory.
+pub(super) fn with_item_hashes<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static, R>(
+    ctx: &Context,
+    id: Id,
+    f: impl FnOnce(&dyn Fn(&K) -> u64) -> R,
+) -> R {
+    let stored = crate::runtime::memory::sub(id, "item_key_slots");
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
+    crate::runtime::memory::with_shown::<KeySlots<K>, _>(ctx, id, stored, |slots| {
+        slots.count_pass((viewport, pass_nr));
+        let slots = RefCell::new(slots);
+        f(&|key| {
+            let hash = key_hash(key);
+            let mut slots = slots.borrow_mut();
+            let passes = slots.passes;
+            if let Some((first, seen)) = slots.first.get_mut(&hash)
+                && &*first == key
+            {
+                *seen = passes;
+            }
+            slotted(hash, slots.place(hash, key))
+        })
+    })
+}
+
+/// [`item_hash`] without recording `key`: the place `key` would take among the keys of its hash, read from the
+/// collection's held keys without copying them. A key the collection did not ask for in its recent passes reads the
+/// place it would take if asked for next.
+fn read_item_hash<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> u64 {
+    let hash = key_hash(key);
+    let stored = crate::runtime::memory::sub(id, "item_key_slots");
+    slotted(hash, crate::runtime::memory::MemoryStage::peek_with::<KeySlots<K>, _>(ctx, stored, |slots| slots.place(hash, key)))
+}
+
+fn slotted(hash: u64, slot: usize) -> u64 {
+    key_hash(&(hash, slot))
+}
+
+/// The hash of `key` and its place among the keys of that hash in the collection `id`, recording the key for this pass.
+fn key_slot<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> (u64, usize) {
+    let hash = key_hash(key);
+    // Measuring items must not mark the collection itself as shown.
+    let stored = crate::runtime::memory::sub(id, "item_key_slots");
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
+    let slot = crate::runtime::memory::with_shown::<KeySlots<K>, _>(ctx, id, stored, |slots| {
+        slots.count_pass((viewport, pass_nr));
+        slots.slot(hash, key)
+    });
+    (hash, slot)
+}
+
+/// How many passes of the collection without a key keep that key as the first key of its hash.
+const FIRST_KEY_PASSES: u64 = 60;
+
+/// The item keys of one collection, by key hash: the first key asked for with each hash, with the pass that last asked
+/// for it, kept until [`FIRST_KEY_PASSES`] passes go by without showing or sizing it, and the keys of each hash that two
+/// unequal keys shared, in the order they met, kept across passes until the collection's shown state is evicted.
+/// Cloning the shown slot copies the keys so forked contexts assign collisions independently.
+#[derive(Clone)]
+struct KeySlots<K> {
+    pass: Option<(ViewportId, u64)>,
+    passes: u64,
+    first: HashMap<u64, (K, u64)>,
+    shared: HashMap<u64, Vec<K>>,
+}
+
+impl<K> Default for KeySlots<K> {
+    fn default() -> Self {
+        Self { pass: None, passes: 0, first: HashMap::new(), shared: HashMap::new() }
+    }
+}
+
+impl<K: Clone + Eq> KeySlots<K> {
+    /// Counts a new pass when `pass` differs from the last one, and forgets the first keys that the last
+    /// [`FIRST_KEY_PASSES`] passes did not ask for.
+    fn count_pass(&mut self, pass: (ViewportId, u64)) {
+        if self.pass == Some(pass) {
+            return;
+        }
+        self.pass = Some(pass);
+        self.passes += 1;
+        let passes = self.passes;
+        self.first.retain(|_, (_, seen)| passes - *seen <= FIRST_KEY_PASSES);
+        if self.first.capacity() > 4 * self.first.len() + 64 {
+            self.first.shrink_to_fit();
+        }
+    }
+
+    /// The place `slot` would give `key`, without recording it.
+    fn place(&self, hash: u64, key: &K) -> usize {
+        if let Some(keys) = self.shared.get(&hash) {
+            return keys.iter().position(|held| held == key).unwrap_or(keys.len());
+        }
+        match self.first.get(&hash) {
+            Some((first, _)) if first != key => 1,
+            _ => 0,
+        }
+    }
+
+    /// The place of `key` among the keys of its hash in the collection.
+    fn slot(&mut self, hash: u64, key: &K) -> usize {
+        if let Some(keys) = self.shared.get_mut(&hash) {
+            if let Some(slot) = keys.iter().position(|held| held == key) {
+                return slot;
+            }
+            let next = keys.len();
+            keys.push(key.clone());
+            return next;
+        }
+        let passes = self.passes;
+        match self.first.remove(&hash) {
+            None => {
+                self.first.insert(hash, (key.clone(), passes));
+                0
+            }
+            Some((first, _)) if &first == key => {
+                self.first.insert(hash, (first, passes));
+                0
+            }
+            Some((first, _)) => {
+                self.shared.insert(hash, vec![first, key.clone()]);
+                1
+            }
+        }
+    }
 }
 
 /// The access node of the item `key` of the members collection `id` (a tab strip, a swatch table): the sub-node of its
 /// item part, which [`focused_node`](crate::runtime::access::focused_node) reports while the item is the lead of the
-/// focused collection.
+/// focused collection. This is the node of a key that no other key of the collection hashes the same as (place 0 of its
+/// hash); [`item_node_in`] also tells apart keys that are not equal but hash the same.
 pub fn item_node<K: std::hash::Hash>(id: Id, key: &K) -> Id {
-    access::sub_node_id(id, ITEM_NODE.at(key_hash(key)))
+    access::sub_node_id(id, ITEM_NODE.at(slotted(key_hash(key), 0)))
+}
+
+/// The access node of the item `key` of the members collection `id`, as [`item_node`]. Keys that are not equal but hash
+/// the same get separate nodes, as they get separate item ids. Reading it does not record `key` in the collection, so a
+/// key the collection did not show does not take a place among the keys of its hash.
+/// Two keys the collection has not yet assigned places can get the same node. Use the node after the collection has
+/// shown the key.
+pub fn item_node_in<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
+    access::sub_node_id(id, ITEM_NODE.at(read_item_hash(ctx, id, key)))
+}
+
+/// The access node of the item `key` of the collection `id` for the collection's own pass, recording `key` as
+/// [`item_hash`] does.
+pub(super) fn shown_item_node<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
+    access::sub_node_id(id, ITEM_NODE.at(item_hash(ctx, id, key)))
 }
