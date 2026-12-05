@@ -10,6 +10,9 @@ Windows metafiles for the Craft apps: one reader for WMF, EMF and EMF+, and writ
   callers that draw it; `crop_window` is the crop rule they share with bitmaps (a negative crop
   side pads the picture).
 - `write::emf` and `write::wmf` (feature `write`) write a list of drawing operations.
+- `parse_pict(bytes)` reads QuickDraw pictures, and `parse_cgm(bytes, abstract_side)` and
+  `is_cgm(bytes)` read binary Computer Graphics Metafiles (see [CGM](#cgm)), into the same
+  `Picture`.
 
 The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
 (PNG, JPEG, GIF, TIFF and BMP decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`
@@ -128,6 +131,50 @@ and `Unclip`. `region` is the part of that space the picture covers.
   (`translucent_images`, `turned_images`, `clips_ignored`, `oversized_images`).
 
 The reader reads back what the writers write; the tests round-trip both formats.
+
+## CGM
+
+`parse_cgm` reads the first picture of a Computer Graphics Metafile in the binary encoding of
+ISO/IEC 8632-3, the encoding [WebCGM 2.1](https://www.w3.org/TR/webcgm21/) profiles, into a
+`Picture` in points, y down. `is_cgm` recognizes the file by BEGIN METAFILE followed by METAFILE
+VERSION.
+
+- The frame is the VDC extent, its first corner at the bottom left: at the picture's metric scale,
+  or scaled so its longer side is `abstract_side` points.
+- Polylines, disjoint polylines, polybeziers and open arcs are stroked with the line attributes;
+  line types 2 to 5 repeat at multiples of the line's width, and LINE AND EDGE TYPE DEFINITION
+  defines others.
+- Polygons, polygon sets (without their hidden edges), rectangles, circles, ellipses, closed arcs
+  and figures are filled by the interior style with the odd-even rule and outlined with the edge
+  attributes while edges are visible.
+- Markers are small paths, text, restricted text and appended text are `Text` items (the
+  character height is the cap height, 0.7 of the type size), and cell arrays are bitmaps.
+- The clip rectangle is each item's `region` while the clip indicator is on.
+
+Where the file leaves a value to the device, the reader uses its own: a nominal line or edge is
+1/1000 of the picture's longer side, a nominal marker 1/100 of it, and colors 0 to 7 of the
+default table are white, black, red, green, blue, yellow, cyan and magenta.
+
+`Cgm::notes` reports hatch, pattern and interpolated fills drawn in their fill color, a second
+picture that was not read, CIE colors read as RGB, text paths other than right, restricted text
+not fitted to its box, character spacing not applied, text cut at the character limit (`text_cut`),
+and the drawing elements left out because their parameters are cut short, describe no shape, or
+overflow a stroke width or dash length.
+`Picture::skipped_records` counts the primitives not played (B-splines, hyperbolic and parabolic
+arcs, symbols, tiles, GDPs and segment copies), `truncated` a file cut short or past a limit, and
+`dropped_images` the cell arrays not read. A frame whose size in points does not fit an `f32` stops
+the parse with `truncated` and `TruncationReason::OpcodeLimitExceeded`. Clear text and character
+encoded files are refused with `CgmError::NotBinary`.
+
+| Limit | Value | Past it |
+|---|---|---|
+| Elements in a file | 2^24 | The parse stops. |
+| Bytes in one element, partitions joined | 256 MiB | The parse stops. |
+| Items in a picture; path segments, a figure's included | 2^20; 2^23 | The parse stops. |
+| Bytes of path segments, pixels and text kept | 256 MiB | The parse stops; a cell array that would pass it is left out. |
+| Cells in one cell array | 2^24 | The cell array is left out. |
+| Colors in the color table; defined line types; dashes in one | 65,536; 256; 64 | Further ones are dropped. |
+| Characters in one string of text | 16,384 | The string is cut and `Cgm::notes.text_cut` is set, including for appended text. |
 
 ## Limits
 

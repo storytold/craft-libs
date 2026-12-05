@@ -5,7 +5,9 @@
 //! filled and stroked paths with their line styles, pattern fills, RGBA bitmaps and text strings,
 //! each with the clip it was drawn under, in a picture frame with y down. Nothing in the model
 //! belongs to an application: mapping it onto a document (or drawing it) is the caller's.
-//! [`Picture::place`] fits a picture into a rectangle for callers that draw it.
+//! [`Picture::place`] fits a picture into a rectangle for callers that draw it. [`parse_pict`]
+//! reads QuickDraw pictures and [`parse_cgm`] binary Computer Graphics Metafiles into the same
+//! model.
 //!
 //! Text stays font-agnostic: a [`Text`] item names the font the file asks for and carries the
 //! string, its advances and alignment; the caller resolves the font and draws the glyphs.
@@ -21,6 +23,7 @@
 
 mod bytes;
 mod canvas;
+pub mod cgm;
 mod clip;
 mod cliprect;
 mod dib;
@@ -46,6 +49,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use canvas::Raw;
+pub use cgm::{Cgm, CgmError, CgmNotes, is_cgm, parse as parse_cgm};
 pub use eof::ends_early;
 use geom::{Op, P};
 pub use pict::{TruncationReason, is_pict, parse as parse_pict};
