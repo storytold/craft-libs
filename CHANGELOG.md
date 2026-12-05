@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dav
+
+- `parse_multistatus_with_limits` reads a multistatus with a larger byte and node limit
+  (`Limits`), for listings past the defaults: a Nextcloud folder of more than about 4,500 files.
+  Depth and attribute limits stay fixed. `parse_multistatus` keeps the `MAX_*` limits.
+- `for_each_response` reads a multistatus one `d:response` at a time, so a listing of any length
+  needs about one response in memory beyond the document's bytes, instead of a whole tree.
+  `max_nodes` then bounds each response, not how many there are. Responses handed out before an
+  error are to be discarded.
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the

@@ -326,6 +326,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   (app menu, Window, Help, system-key clashes), a platform backend trait, and key equivalents
   fed back to egui as the input egui-winit would have made. Commands and their enabled state
   stay in each app.
+- [`craft-nextcloud`](crates/nextcloud/README.md): Nextcloud sign-in with trust on first use, WebDAV listing,
+  server previews, Range reads, an originals cache and Memories metadata. Where files appear stays in each app.
 - [`craft-mesh`](crates/mesh/README.md): 3D mesh file formats behind one neutral model (meshes
   of polygons with per-corner indices, materials, a node hierarchy): STL, OBJ with MTL, PLY,
   glTF 2.0 / GLB, FBX and 3MF, one feature each. Readers are bounded by `Limits`, never open a file
