@@ -99,6 +99,10 @@ struct Ctx<'a> {
     notes_styles: Option<std::rc::Rc<StyleSheet>>,
     /// Paragraphs and runs made so far, against [`text::MAX_TEXT_ITEMS`].
     text_items: std::cell::Cell<usize>,
+    /// The current slide's PowerPoint 97 animations, with their order.
+    anims: Vec<(i16, craft_pptx::Animation, u8)>,
+    /// Master placeholders' PowerPoint 97 build types, by master and placeholder kind.
+    master_builds: HashMap<(u32, u8), u8>,
 }
 
 /// A page side in master units as points, else `fallback` when it is missing or out of range.
@@ -127,6 +131,8 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
         app,
         used_notes: HashSet::new(),
         notes_styles: None,
+        anims: Vec::new(),
+        master_builds: HashMap::new(),
         text_items: std::cell::Cell::new(0),
     };
     let environment = d.document.child(rt::ENVIRONMENT);
@@ -430,6 +436,9 @@ impl<'a> Ctx<'a> {
         }
         for s in shapes {
             self.master_props.insert((master, s.spid), s.props.clone());
+            if let (Some(ph), Some(b)) = (s.placeholder, s.anim.and_then(crate::anim97::build_type)) {
+                self.master_builds.insert((master, ph.kind), b);
+            }
             self.remember_master_props(master, &s.children, depth + 1);
         }
     }
@@ -496,7 +505,18 @@ impl<'a> Ctx<'a> {
             masters: ids,
         };
         let background = if atom.follow_master_background { None } else { drawing.background.as_ref().and_then(|b| self.background(b, &scope)) };
+        self.anims.clear();
         let mut shapes: Vec<Shape> = drawing.shapes.iter().filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
+        // In the slide's build order; those following the master's order come last.
+        let mut anims = std::mem::take(&mut self.anims);
+        anims.sort_by_key(|(order, ..)| (*order < 0, *order.max(&0)));
+        let animations: Vec<craft_pptx::Animation> = anims
+            .into_iter()
+            .flat_map(|(_, a, depth)| {
+                let text = (depth > 1).then(|| find_shape(&shapes, a.shape)).flatten().and_then(|sh| sh.text.as_ref());
+                text.and_then(|t| crate::anim97::split_levels(&a, depth, t)).unwrap_or_else(|| vec![a])
+            })
+            .collect();
         // The slide's own headers and footers, else the document's for every slide but title
         // slides when the document skips those.
         let skip = atom.geom == 0 && self.p.header_footer.hide_on_title;
@@ -523,6 +543,7 @@ impl<'a> Ctx<'a> {
             background,
             hidden,
             transition,
+            animations,
             show_master_shapes: atom.follow_master_objects,
             notes,
             comments: crate::comment::read(&s.rec),
@@ -639,6 +660,19 @@ impl<'a> Ctx<'a> {
         props
     }
 
+    /// For a slide placeholder, the build type of the master placeholder it follows (`Some(None)`
+    /// when that has none); `None` for other shapes.
+    fn master_build(&self, raw: &RawShape<'a>, scope: &Scope) -> Option<Option<u8>> {
+        // Title slots follow the master's title, body slots its body (on a title master, its
+        // centred title and subtitle).
+        let kinds: &[u8] = match raw.placeholder?.kind {
+            0x0D | 0x0F | 0x11 => &[0x01, 0x03],
+            0x0E | 0x10 | 0x12 => &[0x02, 0x04],
+            _ => return None,
+        };
+        Some(scope.masters.iter().flatten().find_map(|&m| kinds.iter().find_map(|&k| self.master_builds.get(&(m, k)).copied())))
+    }
+
     fn shape(&mut self, raw: &RawShape<'a>, scope: &Scope, depth: usize, map: Map) -> Option<Shape> {
         if raw.deleted || depth > MAX_DEPTH {
             return None;
@@ -659,13 +693,22 @@ impl<'a> Ctx<'a> {
             hidden: props.flag(prop::GROUP_BOOLS, 1).unwrap_or(false),
             ..Default::default()
         };
+        if !scope.master
+            && let Some(data) = raw.anim
+            && let Some(a) = crate::anim97::read(data, s.id, &scope.scheme, self.master_build(raw, scope))
+        {
+            self.anims.push(a);
+        }
         if raw.is_group {
             // Children are placed in slide points; the group's child space is its own box.
             let at = s.xfrm.unwrap_or_default();
             let inner = Map::into_group(&at, &raw.group_rect.unwrap_or(anchor));
+            let animated = self.anims.len();
             let children: Vec<Shape> = raw.children.iter().filter_map(|c| self.shape(c, scope, depth + 1, inner)).collect();
             // A table is a group PowerPoint marks as one: its cells and border lines become the table.
-            let is_table = raw.props.get(crate::table::TABLE_PROPERTIES).is_some_and(|f| f & crate::table::IS_TABLE != 0);
+            // A table with animated cells stays a group, so the animations keep their shapes.
+            let is_table =
+                raw.props.get(crate::table::TABLE_PROPERTIES).is_some_and(|f| f & crate::table::IS_TABLE != 0) && self.anims.len() == animated;
             let heights = raw.props.complex(crate::table::TABLE_ROW_PROPERTIES).map(|b| crate::table::row_heights(b, inner.sy));
             if is_table && let Some(t) = crate::table::from_shapes(&children, heights.as_deref()) {
                 s.kind = ShapeKind::Table(t);
@@ -1338,6 +1381,15 @@ pub(crate) fn layout_kind(geom: u32, placeholders: &[u8; 8]) -> LayoutType {
         1 if placeholders[1] == VERTICAL_BODY => LayoutType::TitleAndVerticalText,
         _ => LayoutType::TitleAndContent,
     }
+}
+
+/// The shape `id` among `shapes` and their groups' children.
+fn find_shape(shapes: &[Shape], id: ShapeId) -> Option<&Shape> {
+    shapes.iter().find_map(|sh| match &sh.kind {
+        _ if sh.id == id => Some(sh),
+        ShapeKind::Group { children, .. } => find_shape(children, id),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
 
+mod anim97;
 mod blip;
 mod comment;
 mod convert;

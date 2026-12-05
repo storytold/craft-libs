@@ -227,6 +227,8 @@ pub struct RawShape<'a> {
     pub text: Option<Rec<'a>>,
     /// The `StyleTextProp9Atom` in the client data's `___PPT9` tag: the text's numbering.
     pub style9: Option<Vec<crate::text::Pf9>>,
+    /// The body of its PowerPoint 97 `AnimationInfoAtom`.
+    pub anim: Option<&'a [u8]>,
 }
 
 /// The top-level shapes and the background shape of a `DrawingContainer`.
@@ -294,6 +296,7 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
         placeholder: None,
         text: None,
         style9: None,
+        anim: None,
     };
     // Tables in specificity order: primary (the last one first), then secondary and tertiary.
     let mut primary: Vec<Rec> = vec![];
@@ -345,6 +348,7 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
                     .and_then(|t| crate::doc::ppt9_data(&t))
                     .and_then(|d| crate::record::Records::new(d).find(|x| x.kind == rt::STYLE_TEXT_PROP9))
                     .map(|x| crate::text::read_style9(x.data));
+                s.anim = r.child(rt::ANIMATION_INFO).and_then(|a| a.child(rt::ANIMATION_INFO_ATOM)).map(|a| a.data);
             }
             rt::CLIENT_TEXTBOX => s.text = Some(r),
             _ => {}

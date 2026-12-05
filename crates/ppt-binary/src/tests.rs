@@ -1420,3 +1420,102 @@ fn a_group_marked_as_a_table_reads_as_one() {
     let ShapeKind::Group { children, .. } = &p.slides[0].shapes[0].kind else { panic!("{:?}", p.slides[0].shapes[0].kind) };
     assert_eq!(children.len(), 2);
 }
+
+/// A rectangle with a PowerPoint 97 animation: effect, direction, build type, order and whether
+/// it starts by itself after `delay` ms.
+fn animated(spid: u32, effect: u8, dir: u8, build: u8, order: i16, automatic: bool, delay: i32) -> Vec<u8> {
+    let mut body = vec![0u8; 28];
+    body[4] = if automatic { 0x4 } else { 0 };
+    body[12..16].copy_from_slice(&delay.to_le_bytes());
+    body[16..18].copy_from_slice(&order.to_le_bytes());
+    (body[20], body[21], body[22]) = (build, effect, dir);
+    let info = container(rt::ANIMATION_INFO, 0, &[atom(rt::ANIMATION_INFO_ATOM, 0, &body)]);
+    container(rt::SP_CONTAINER, 0, &[fsp(1, spid, 0xA00), anchor(400, 500, 1500, 1200), container(rt::CLIENT_DATA, 0, &[info])])
+}
+
+#[test]
+fn powerpoint_97_animations_read_in_build_order() {
+    // Flown in from the bottom by itself, second; wiped in from the left on a click, first; and a
+    // shape whose atom says it isn't built.
+    let shapes = [animated(2049, 12, 3, 1, 2, true, 500), animated(2050, 10, 2, 1, 1, false, 0), animated(2051, 12, 3, 0, 3, false, 0)];
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &shapes)]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let s = &p.slides[0];
+    let id_of = |i: usize| s.shapes[i].id;
+    let anims = &s.animations;
+    assert_eq!(anims.iter().map(|a| a.shape).collect::<Vec<_>>(), vec![id_of(1), id_of(0)]);
+    let (wipe, fly) = (&anims[0], &anims[1]);
+    assert_eq!((wipe.effect.as_str(), wipe.option.as_str(), wipe.start), ("wipe", "l", craft_pptx::AnimStart::OnClick));
+    assert_eq!((fly.effect.as_str(), fly.option.as_str(), fly.start), ("fly", "b", craft_pptx::AnimStart::AfterPrevious));
+    assert_eq!((fly.delay_ms, wipe.delay_ms), (500, 0));
+}
+
+#[test]
+fn a_deeper_paragraph_starts_with_its_owner_after_the_same_delay() {
+    let a = craft_pptx::Animation { start: craft_pptx::AnimStart::AfterPrevious, delay_ms: 500, ..Default::default() };
+    let para = |level: u8, text: &str| craft_pptx::Paragraph { level, runs: vec![craft_pptx::Run::new(text)], ..Default::default() };
+    let text = TextBody { paragraphs: vec![para(0, "One"), para(1, "Two"), para(2, "Deeper")], ..Default::default() };
+    let steps = super::anim97::split_levels(&a, 2, &text).expect("steps");
+    let deeper = steps.iter().find(|s| s.paragraph == Some(2)).unwrap();
+    assert_eq!((deeper.start, deeper.delay_ms), (craft_pptx::AnimStart::WithPrevious, 500));
+}
+
+#[test]
+fn an_animation_following_the_master_comes_after_the_last_ordered_one() {
+    let shapes = [animated(2049, 10, 2, 1, -2, false, 0), animated(2050, 10, 2, 1, i16::MAX, false, 0)];
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &shapes)]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let s = &p.slides[0];
+    assert_eq!(s.animations.iter().map(|a| a.shape).collect::<Vec<_>>(), vec![s.shapes[1].id, s.shapes[0].id]);
+}
+
+/// A placeholder of `kind` with text and paragraph levels, built as `build` (no atom for `None`).
+fn built_placeholder(spid: u32, kind: u8, build: Option<u8>, paras: &[(&str, u16)]) -> Vec<u8> {
+    let mut data = vec![atom(rt::PLACEHOLDER_ATOM, 0, &[0, 0, 0, 0, kind, 0, 0, 0])];
+    if let Some(b) = build {
+        let mut body = vec![0u8; 28];
+        (body[20], body[21]) = (b, 10);
+        data.push(container(rt::ANIMATION_INFO, 0, &[atom(rt::ANIMATION_INFO_ATOM, 0, &body)]));
+    }
+    let text: String = paras.iter().map(|(t, _)| *t).collect::<Vec<_>>().join("\r");
+    let mut style = vec![];
+    for (i, (t, level)) in paras.iter().enumerate() {
+        let n = t.encode_utf16().count() as u32 + u32::from(i + 1 < paras.len()) + u32::from(i + 1 == paras.len());
+        style.extend_from_slice(&n.to_le_bytes());
+        style.extend_from_slice(&level.to_le_bytes());
+        style.extend_from_slice(&0u32.to_le_bytes());
+    }
+    style.extend_from_slice(&(text.encode_utf16().count() as u32 + 1).to_le_bytes());
+    style.extend_from_slice(&0u32.to_le_bytes());
+    container(
+        rt::SP_CONTAINER,
+        0,
+        &[
+            fsp(1, spid, 0xA00),
+            anchor(400, 500, 5260, 3000),
+            container(rt::CLIENT_DATA, 0, &data),
+            text_box(1, &text, &[atom(rt::STYLE_TEXT_PROP, 0, &style)]),
+        ],
+    )
+}
+
+/// A placeholder whose build follows the master builds as the master's placeholder does: not at
+/// all when that has no build, by second-level paragraphs when it builds them.
+#[test]
+fn placeholders_following_the_master_build_as_its_placeholders_do() {
+    let master = master_with(&[built_placeholder(1030, 0x01, None, &[("T", 0)]), built_placeholder(1031, 0x02, Some(0x03), &[("B", 0)])]);
+    let follow = Some(super::anim97::FOLLOW_MASTER);
+    let title = built_placeholder(2049, 0x0D, follow, &[("Title", 0)]);
+    let body = built_placeholder(2050, 0x0E, follow, &[("One", 0), ("Under one", 1), ("Deeper", 2), ("Two", 0)]);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[title, body])]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master, slide, None, &[], &[]));
+    let s = &p.slides[0];
+    let body = s.shapes.iter().find(|sh| sh.ph_type() == Some(PhType::Body)).expect("a body");
+    assert!(s.animations.iter().all(|a| a.shape == body.id), "the title isn't built: {:?}", s.animations);
+    // Levels one and two each take a click; the third-level paragraph comes with the one before.
+    let clicks: Vec<Option<u32>> = s.animations.iter().filter(|a| a.start == craft_pptx::AnimStart::OnClick).map(|a| a.paragraph).collect();
+    assert_eq!(clicks, [Some(0), Some(1), Some(3)]);
+    assert!(s.animations.iter().any(|a| a.paragraph == Some(2) && a.start == craft_pptx::AnimStart::WithPrevious));
+}

@@ -51,6 +51,8 @@ pub mod rt {
     pub const DATETIME_MC: u16 = 0x0FF7;
     pub const GENERIC_DATE_MC: u16 = 0x0FF8;
     pub const PLACEHOLDER_ATOM: u16 = 0x0BC3;
+    pub const ANIMATION_INFO: u16 = 0x1014;
+    pub const ANIMATION_INFO_ATOM: u16 = 0x0FF1;
     pub const PERSIST_DIRECTORY: u16 = 0x1772;
     pub const CRYPT_SESSION: u16 = 0x2F14;
 
