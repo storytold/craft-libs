@@ -770,6 +770,10 @@ fn polygon_shift_constrains_to_45_degrees() {
     focus(&mut rig);
     hold(&mut rig, Modifiers::SHIFT);
     click(&mut rig, (50.0, 50.0), Mods::SHIFT);
+    // Shift held since the first click only set Add: it snaps once released and pressed again.
+    hold(&mut rig, Modifiers::NONE);
+    drag_to(&mut rig, (100.0, 60.0), NONE);
+    hold(&mut rig, Modifiers::SHIFT);
     // 11 degrees from the last vertex goes onto the axis, keeping the pointer's x.
     click(&mut rig, (150.0, 70.0), Mods::SHIFT);
     hold(&mut rig, Modifiers::SHIFT | Modifiers::ALT);

@@ -529,8 +529,9 @@ impl OutlineDraft {
     /// clicked corners, newest first. The last one goes with the freehand points drawn after it (releasing ⌥ afterwards
     /// still closes through the last release: [`mods_changed`](Self::mods_changed)); once none is left,
     /// the freehand part and the start point stay and the call changes nothing (`None`), as in the reference
-    /// application. An outline begun in straight-segment mode (⌥ with nothing selected) has no freehand part, so its
-    /// start point still cancels. The other kinds retract as [`retract`](Self::retract) does.
+    /// application. An outline that is down to its start point alone (begun in straight-segment mode with ⌥ and nothing
+    /// selected, or begun freehand with no freehand point drawn before its corners) has no freehand part to keep, so
+    /// its start point still cancels. The other kinds retract as [`retract`](Self::retract) does.
     pub fn retract_clicked(&mut self) -> Option<DraftEvent> {
         if self.kind != DraftKind::Mixed || !self.takes_retract() || self.points.len() <= 1 {
             return self.retract();

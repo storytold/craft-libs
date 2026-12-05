@@ -325,6 +325,7 @@ impl Cells<'_> {
             low.min(high)..=low.max(high)
         });
         let mut edited = None;
+        let mut unit_typed = false;
         cell_field.show(ui, |ui, _| {
             let mut field = NumberField::new(cell.caption.clone(), Bind::given(Some(shown))).range(range.clone()).scrub_by_label();
             if let Some(c) = conversion {
@@ -343,6 +344,7 @@ impl Cells<'_> {
                 let unit = s.unit_of(cell.first);
                 // Text that names a unit of the menu ("3 in", "50%") switches the field to it, as a pick does.
                 let typed = out.typed_unit.filter(|typed| *typed != unit && s.units.iter().any(|entry| entry.value() == Some(typed)));
+                unit_typed = typed.is_some();
                 *unit_picked = unit_picked.or(typed);
                 let entries: Vec<Entry<UnitKind>> = s.units.iter().map(|entry| entry.clone().checked(entry.value() == Some(&unit))).collect();
                 let menu = Menu::context(cell.caption.clone(), &out.response).values().pick(ui, &entries);
@@ -353,8 +355,10 @@ impl Cells<'_> {
         let Some(c) = conversion else { return Some(ConstraintFields::ratio(edited)) };
         // Compare the same fixed-precision formatting NumberCodec uses before trimming/localizing it.
         // A half-unit tolerance can lose exact pixels at a binary floating-point rounding midpoint.
+        // Text naming another unit always commits: the host switches the field to that unit, and the value must be the
+        // one typed in it, even where both read the same in the old unit.
         let places = c.decimals();
-        if format!("{edited:.places$}") == format!("{shown:.places$}") {
+        if !unit_typed && format!("{edited:.places$}") == format!("{shown:.places$}") {
             return None;
         }
         Some(c.pixels(edited).clamp(1.0, ConstraintFields::SIZE_MAX))

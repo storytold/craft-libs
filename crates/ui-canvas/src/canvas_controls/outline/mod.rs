@@ -59,14 +59,6 @@ impl MaskLook {
     }
 }
 
-/// The step, in document units, between two texels of `mask`: `HoverMask::sampled` takes one texel
-/// per document unit until the long side reaches its ceiling, so this is that step. Its grid is at
-/// least 1 x 1 even for an empty mask, so the division has no zero case.
-fn texel_step(mask: &HoverMask) -> f64 {
-    let [across, _] = mask.size();
-    (mask.bounds().width() / across as f64).max(1.0)
-}
-
 /// The depth, in texels, of an edge `units` document units wide: at least one texel, since a width
 /// under one texel still gets the only texel the grid has, and never more than the mask is deep.
 /// 0 units asks for no band.
@@ -74,7 +66,7 @@ fn band_depth(mask: &HoverMask, units: f32) -> usize {
     if units <= 0.0 {
         return 0;
     }
-    let step = texel_step(mask);
+    let step = mask.texel_step();
     let [across, down] = mask.size();
     ((f64::from(units) / step).round() as usize).clamp(1, across.max(down))
 }
