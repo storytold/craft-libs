@@ -51,6 +51,8 @@ pub(crate) struct EmbedWriter<'d> {
     scrubbed: HashMap<String, Vec<u8>>,
     /// A chart past the chart limits has been written (and the loss logged, once per save).
     chart_cut: bool,
+    /// The font table kept from a file, when it is written back (see [`Self::font_table`]).
+    font_table: Option<String>,
 }
 
 impl<'d> EmbedWriter<'d> {
@@ -74,6 +76,15 @@ impl<'d> EmbedWriter<'d> {
         .map(ToString::to_string)
         .collect();
         taken.insert(VBA_PROJECT_PART.to_ascii_lowercase());
+        // The font table kept from a file is written back only when it is XML. Otherwise the
+        // writer's own takes the usual name, and a copy of the kept one that another kept part
+        // relates to is renamed.
+        let font_table = crate::package::font_table_key(&doc.passthrough)
+            .filter(|k| doc.passthrough.get(*k).is_some_and(|t| xml::well_formed(t)))
+            .map(str::to_string);
+        if font_table.is_none() {
+            taken.insert(crate::package::FONT_TABLE_PART.to_ascii_lowercase());
+        }
         // The bibliography writer uses these names when sources are present (#532).
         if !doc.sources.is_empty() {
             taken.extend(["customxml/item1.xml".into(), "customxml/itemprops1.xml".into()]);
@@ -98,14 +109,17 @@ impl<'d> EmbedWriter<'d> {
             drop_glossary: false,
             scrubbed: HashMap::new(),
             chart_cut: false,
+            font_table,
         }
     }
 
     /// Write the font table kept from a file, with the fonts it embeds, relating it from `rels`.
-    /// Whether there was one to write.
+    /// Whether there was one to write: a table that isn't well-formed XML isn't written back
+    /// (saved as read, the package would hold a part that isn't XML), and the writer makes its
+    /// own instead, under the name [`Self::new`] keeps for it.
     pub fn font_table(&mut self, rels: &mut PartRels) -> bool {
         let mut written = Vec::new();
-        let Some(root) = crate::package::font_table_key(self.passthrough).map(str::to_string) else { return false };
+        let Some(root) = self.font_table.clone() else { return false };
         let Some(name) = self.copy_tree(&root, &mut HashMap::new(), &mut written) else { return false };
         rels.add(rt::FONT_TABLE, &relative(STORY_PART, &name), false);
         true
