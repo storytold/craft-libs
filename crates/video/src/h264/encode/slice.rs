@@ -73,6 +73,9 @@ pub struct EncParams {
     /// Coefficient scans (frame zig-zag or field scan, 8.5.6): scan index -> raster index.
     pub scan4: &'static [usize; 16],
     pub scan8: &'static [usize; 64],
+    /// Quarter-sample steps per list of the joint refinement of a 16x16 bi-prediction's two vectors (0: none; see
+    /// `refine_bi`).
+    pub bi_refine: u8,
 }
 
 /// Per-frame shared encoding state.

@@ -712,6 +712,7 @@ impl<P: Pixel> Core<P> {
                 field: false,
                 scan4: &ZIGZAG4,
                 scan8: &ZIGZAG8,
+                bi_refine: 0,
             },
             Preset::Balanced => EncParams {
                 mbw,
@@ -739,6 +740,7 @@ impl<P: Pixel> Core<P> {
                 field: false,
                 scan4: &ZIGZAG4,
                 scan8: &ZIGZAG8,
+                bi_refine: 1,
             },
             Preset::Quality => EncParams {
                 mbw,
@@ -766,6 +768,7 @@ impl<P: Pixel> Core<P> {
                 field: false,
                 scan4: &ZIGZAG4,
                 scan8: &ZIGZAG8,
+                bi_refine: 2,
             },
         };
         // The macroblock tree looks a GOP ahead (at most 48 frames, and about 64 million samples of pictures held),
@@ -2744,6 +2747,52 @@ mod tests {
         let on = picture_cost_of(fade, 10, b, |_| {});
         let off = picture_cost_of(fade, 10, b, |c| c.set_implicit_bipred(false));
         assert!(on < off * 0.97, "with {on:.0}, without {off:.0}");
+    }
+
+    /// A detailed texture drifting by a fraction of a sample per picture each way, under fresh grain.
+    fn drift(w: usize, h: usize, t: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let grain = |i: usize| ((i as u32).wrapping_mul(2_654_435_761) ^ (t as u32).wrapping_mul(40_503)).wrapping_mul(2_246_822_519) >> 29;
+        let y = (0..w * h)
+            .map(|i| {
+                let (x, yy) = ((i % w) as f64 - 0.7 * t as f64, (i / w) as f64 - 0.4 * t as f64);
+                let v = 128.0 + 50.0 * (x / 3.1).sin() * (yy / 2.7).cos() + 30.0 * ((x - yy) / 4.3).sin() + f64::from(grain(i)) - 4.0;
+                v.clamp(0.0, 255.0) as u8
+            })
+            .collect();
+        (y, vec![128; w * h / 4], vec![128; w * h / 4])
+    }
+
+    /// B-frames whose 16x16 bi-predictions have their two vectors refined together, each against the other's
+    /// prediction, cost less in squared error plus lambda times bits than with each list's vector searched alone.
+    #[test]
+    fn joint_bi_refinement_lowers_the_cost_of_b_frames() {
+        let cost = |steps: u8| {
+            let (w, h) = (128usize, 96usize);
+            let mut cfg = EncoderConfig::new(w as u32, h as u32, 30, 1);
+            cfg.rate = RateControl::Qp(22);
+            cfg.threads = 1;
+            cfg.scenecut = false;
+            let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
+            core.params.bi_refine = steps;
+            core.set_recon_capture(true);
+            let frames: Vec<_> = (0..10).map(|t| drift(w, h, t)).collect();
+            let mut packets = Vec::new();
+            for (t, (y, u, v)) in frames.iter().enumerate() {
+                packets.extend(core.try_encode(Source::Eight(&YuvFrame { y, u, v, y_stride: w, uv_stride: w / 2 }), t as i64).unwrap());
+            }
+            packets.extend(core.flush());
+            let b: Vec<&Packet> = packets.iter().filter(|p| p.frame_type == FrameType::B).collect();
+            let bits: usize = b.iter().map(|p| p.data.len() * 8).sum();
+            let ssd: u64 = core
+                .take_recon()
+                .iter()
+                .filter(|r| b.iter().any(|p| p.pts == r.pts))
+                .map(|r| r.y.iter().zip(&frames[r.pts as usize].0).map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2)).sum::<u64>())
+                .sum();
+            ssd as f64 + 0.85 * 2f64.powf((24.0 - 12.0) / 3.0) * bits as f64
+        };
+        let (on, off) = (cost(1), cost(0));
+        assert!(on < off * 0.98, "with {on:.0}, without {off:.0}");
     }
 
     /// Inter macroblocks coded with both transform sizes, the one of lower rate-distortion cost kept, cost less in

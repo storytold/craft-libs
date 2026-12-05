@@ -60,12 +60,13 @@ fn cfg(profile: Profile, preset: Preset, rate: RateControl) -> EncoderConfig {
 /// Quality one again with P partitions chosen by rate-distortion cost, and the one-pass VBR and CBR ones with one-pass
 /// rate control spending ahead what the frames in its lookahead are expected to leave unspent; the High ones again with
 /// B macroblocks coded B_Skip when the direct prediction without its residual costs less by rate-distortion cost; the
-/// B-frame ones (all but the Baseline one) with bi-predicted blocks weighted by their references' distances.
+/// B-frame ones (all but the Baseline one) with bi-predicted blocks weighted by their references' distances, and the
+/// High ones again with the two vectors of 16x16 bi-predictions refined together.
 #[test]
 fn coded_slices_are_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x3704_966a_abd0_61c5u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x7d6e_44b8_cff3_66a4),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x0ab4_53d3_5cba_792bu64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xf2ac_c687_b3bb_8b5f),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x0a84_0b6f_fdbf_c269),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x65e7_805f_6d3c_b263),
     ];
@@ -88,12 +89,12 @@ fn coded_slices_are_pinned() {
 /// rate-distortion cost the Quality one again, and one-pass rate control spending ahead what the frames in its
 /// lookahead are expected to leave unspent the VBR and CBR ones again, and B_Skip chosen by rate-distortion cost the
 /// High ones again, and implicit weighted bi-prediction all but the Baseline one: the Main Speed one, FilmCraft's own
-/// value until then, too.
+/// value until then, too; and the joint refinement of bi-predictions' vectors the High ones again.
 #[test]
 fn filmcraft_writer_keeps_shared_search_decisions_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x73bc_eae7_1839_1689u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xcf04_379e_88fa_eab2),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0xecec_73d7_57cc_b176u64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xb2da_24c2_1f6e_6498),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x448c_5394_ac93_62d0),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xc947_0160_c2b4_ba8b),
     ];

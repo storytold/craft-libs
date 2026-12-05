@@ -1,7 +1,11 @@
 use super::{
     Avail, Cand, MbCtx, MbEdges, MbInfo, MbKind, Mv, MvNb, Part, PartGeom, PartSearch, Pixel, PredOut, Shape, SliceEnc, Src, mv_bits, sad16, satd,
 };
-use crate::h264::encode::picture::wavg_into;
+use crate::h264::encode::picture::{RefPic, wavg_into};
+
+/// How far above the better single list's search cost a 16x16 bi-prediction's may be for its vectors to be refined
+/// together (numerator, denominator): an eighth. A gate twice as wide refined no more of the bi-predictions kept.
+const BI_REFINE_MARGIN: (u64, u64) = (1, 8);
 
 /// A macroblock's luma and chroma predictions.
 type Pred<P> = ([P; 256], [P; 64], [P; 64]);
@@ -15,6 +19,66 @@ struct Direct<'d, P> {
 
 impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     // ------------------------------------------------------------------ B slices
+
+    /// Refine the two vectors of a 16x16 bi-prediction together (`mv`, from each list's own search, and `pred`, their
+    /// predictions, are updated): each list's vector in turn moves to the quarter-sample neighbour (of eight) whose
+    /// prediction, combined with the other list's, has the lowest SATD + lambda * vector bits against the source, up
+    /// to `rounds` steps per list. A vector searched alone fits its own prediction to the source; the average of two
+    /// such vectors' predictions is often fitted better by others.
+    #[allow(clippy::too_many_arguments)]
+    fn refine_bi(
+        &self,
+        (px, py): (usize, usize),
+        src: &Src<P>,
+        refs: [&RefPic<P>; 2],
+        rref: [i8; 2],
+        mvp: [Mv; 2],
+        mv: &mut [Mv; 2],
+        pred: &mut [Pred<P>; 2],
+        lam: u32,
+        rounds: usize,
+    ) {
+        let w = self.f.bipred.get(rref[0].max(0) as usize).and_then(|r| r.get(rref[1].max(0) as usize)).copied().unwrap_or((32, 32));
+        let d = self.f.p.depth;
+        let mut buf = [P::default(); 256];
+        let mut comb = [P::default(); 256];
+        for l in 0..2 {
+            let other = pred[1 - l].0;
+            let mut cost = |m: Mv| -> u32 {
+                let (pr, ps) = refs[l].luma_ref(px, py, m, 16, 16, &mut buf);
+                for r in 0..16 {
+                    let (a, b) = (&pr[r * ps..r * ps + 16], &other[r * 16..r * 16 + 16]);
+                    let (p0, p1) = if l == 0 { (a, b) } else { (b, a) };
+                    let row = &mut comb[r * 16..r * 16 + 16];
+                    row.copy_from_slice(p0);
+                    wavg_into(row, p1, w, d);
+                }
+                satd(&src.y, 16, &comb, 16, 16, 16) + ((lam * mv_bits(m, mvp[l])) >> 8)
+            };
+            let start = mv[l];
+            let mut best = (cost(start), start);
+            for _ in 0..rounds {
+                let c = best.1;
+                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                    let m = Mv::new(c.x as i32 + dx, c.y as i32 + dy);
+                    if self.mv_ok(px, py, 16, 16, m) {
+                        let k = cost(m);
+                        if k < best.0 {
+                            best = (k, m);
+                        }
+                    }
+                }
+                if best.1 == c {
+                    break;
+                }
+            }
+            if best.1 != start {
+                mv[l] = best.1;
+                let (a, b, c) = &mut pred[l];
+                self.pred_block(refs[l], (px, py), (0, 0, 16, 16), best.1, PredOut { y: a, u: b, v: c });
+            }
+        }
+    }
 
     /// The bi-prediction of `rect` (x, y, w, h in the macroblock) in place: `a`, the list 0 prediction, combined with
     /// `b`, the list 1 one, with the weights of the references `r0` and `r1` (the plain average unless the picture
@@ -421,12 +485,24 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         }
         let mut bi = preds[0];
         self.bi_combine(&mut bi, &preds[1], (0, 0, 16, 16), rref[0], rref[1]);
-        let bits = |l: usize| mv_bits(res[l].0, res[l].1) + Self::ref_bits(rref[l] as usize, lists[l].len());
-        let costs = [
+        let mut bmv = [res[0].0, res[1].0];
+        let bits = |l: usize, m: Mv| mv_bits(m, res[l].1) + Self::ref_bits(rref[l] as usize, lists[l].len());
+        let mut costs = [
             res[0].2 as u64 + ((lam * 3) >> 8) as u64,
             res[1].2 as u64 + ((lam * 3) >> 8) as u64,
-            satd(&src.y, 16, &bi.0, 16, 16, 16) as u64 + ((lam * (bits(0) + bits(1) + 5)) >> 8) as u64,
+            satd(&src.y, 16, &bi.0, 16, 16, 16) as u64 + ((lam * (bits(0, bmv[0]) + bits(1, bmv[1]) + 5)) >> 8) as u64,
         ];
+        // only a bi-prediction that comes close to the better single list's is worth refining
+        if f.p.bi_refine > 0 && costs[2] * BI_REFINE_MARGIN.1 <= costs[0].min(costs[1]) * (BI_REFINE_MARGIN.0 + BI_REFINE_MARGIN.1) {
+            let mut bpreds = preds;
+            let rp = [lists[0][rref[0] as usize], lists[1][rref[1] as usize]];
+            self.refine_bi((px, py), src, rp, rref, [res[0].1, res[1].1], &mut bmv, &mut bpreds, lam, usize::from(f.p.bi_refine));
+            if bmv != [res[0].0, res[1].0] {
+                bi = bpreds[0];
+                self.bi_combine(&mut bi, &bpreds[1], (0, 0, 16, 16), rref[0], rref[1]);
+                costs[2] = satd(&src.y, 16, &bi.0, 16, 16, 16) as u64 + ((lam * (bits(0, bmv[0]) + bits(1, bmv[1]) + 5)) >> 8) as u64;
+            }
+        }
         let dir = (0..3).min_by_key(|&d| costs[d]).unwrap_or(0);
         let mut ci = Cand::new();
         ci.code.kind = MbKind::BInter;
@@ -437,9 +513,10 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let mut mvds = [[Mv::ZERO; 4]; 2];
         for l in 0..2 {
             if dir == 2 || dir == l {
+                let v = if dir == 2 { bmv[l] } else { res[l].0 };
                 refs[l] = [rref[l]; 4];
-                mvs[l] = [res[l].0; 4];
-                mvds[l][0] = Mv::new(res[l].0.x as i32 - res[l].1.x as i32, res[l].0.y as i32 - res[l].1.y as i32);
+                mvs[l] = [v; 4];
+                mvds[l][0] = Mv::new(v.x as i32 - res[l].1.x as i32, v.y as i32 - res[l].1.y as i32);
             }
         }
         ci.code.mvd = mvds;
