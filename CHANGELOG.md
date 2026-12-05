@@ -48,6 +48,36 @@ All crates share the workspace version. See [the versioning policy](docs/version
   wheel step takes at most one pass over the stops, and a non-finite delta takes no step. The queue holds at most 64
   passes of input.
 
+### mesh-ops
+
+- `Mesh::append` now returns `Result<()>`, and callers must handle or propagate it. It returns
+  `GeomError::Invalid` for a mesh it previously appended without checks, such as one with a
+  partial triangle or a nonempty UV array shorter than its vertex array, or a result with more than
+  `MAX_TRIANGLES` (20,000,000) triangles, and `GeomError::OutOfMemory` when reserving the
+  receiving mesh's buffers or a temporary copy fails. A returned error leaves the mesh's contents
+  unchanged.
+- New `Mesh::append_all(parts)` appends each part of any iterable of `Mesh` or `&Mesh` in order, as
+  `Mesh::append` does, and checks the receiving mesh's indices and submeshes once, before the first
+  part, instead of once per part. Before, merging many parts meant calling `Mesh::append` in a loop.
+  Now every plain `Mesh::append` call checks every index and submesh of both meshes, so repeated
+  calls rescan the receiver each time and the cost of a loop grows with the receiver's size. Callers
+  that append many parts in a loop should call `Mesh::append_all` once instead. If a part fails, the
+  parts before it stay appended and the failing part leaves the mesh as it was before it.
+- When both meshes have vertices and only one has UVs, normals or tangents, `Mesh::append` fills
+  or computes the missing attribute for the other side instead of concatenating the arrays as
+  supplied. A side that has tangents but no normals gets computed normals and rebuilt tangents,
+  so supply normals with custom tangents to keep them. When either side has tangents, the result
+  gets zero-filled UVs even if neither input had UVs. None of this runs when either mesh has no
+  vertices.
+- When a mesh with submeshes has no material list and the other mesh contributes materials or
+  submeshes, `Mesh::append` gives it an unnamed material entry, so each side's submeshes keep
+  their own material. Material indices of the appended mesh shift by the receiving mesh's entry
+  count, including that unnamed entry.
+- `primitives::udim_plane`, `primitives::material_ball` and `primitives::crate_scene` now return
+  `Result<Mesh>` instead of `Mesh`, and callers must handle or propagate it.
+  `primitives::builtin` still returns `Option<Mesh>` and returns `None` when one of them fails;
+  call the constructor directly to read the error.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
