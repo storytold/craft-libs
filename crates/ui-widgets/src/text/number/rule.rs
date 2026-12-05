@@ -142,7 +142,8 @@ fn is_plain(text: &str) -> bool {
 
 /// The field's codec with what a committed value is held to: the range, the step grid when typed values snap, and
 /// the decimals a committed value is rounded to. A plain number applies as it is typed unless typed values snap or
-/// the inline look defers them, which apply on commit only. While the field shows no value (a mixed binding) typed numbers apply on commit only,
+/// the inline look defers them, which apply on commit only, and unless the field applies on commit
+/// (`NumberField::applies_on_commit`). While the field shows no value (a mixed binding) typed numbers apply on commit only,
 /// and empty text is not a value: it would clear every target, so the draft stays open until Escape or a focus
 /// loss restores the mixed display. Text that spells a name of the presets (case ignored) is that name.
 pub(super) struct Ruled<V> {
@@ -150,6 +151,8 @@ pub(super) struct Ruled<V> {
     pub(super) rule: Rule,
     pub(super) snap: bool,
     pub(super) defer_plain: bool,
+    /// Typed text applies on commit only (`NumberField::applies_on_commit`).
+    pub(super) on_commit: bool,
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
     pub(super) stored_range: Option<RangeInclusive<f64>>,
@@ -176,6 +179,7 @@ impl<V> Clone for Ruled<V> {
             rule: self.rule.clone(),
             snap: self.snap,
             defer_plain: self.defer_plain,
+            on_commit: self.on_commit,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.stored_range.clone(),
             truncate: self.truncate,
@@ -318,7 +322,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
-        !self.snap && !self.defer_plain && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+        !self.snap && !self.defer_plain && !self.on_commit && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
 
     fn filter(&self, c: char) -> bool {
