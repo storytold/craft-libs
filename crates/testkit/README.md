@@ -260,7 +260,7 @@ Changes from `craft-media-testkit`'s `hammer`:
 
 ## oracle
 
-`craft_testkit::oracle` finds the external programs that tests compare against, such as ffmpeg, ffprobe, qpdf, `pdftoppm` and `pdftotext`. It is not built for `wasm32`.
+`craft_testkit::oracle` finds the external programs that tests compare against, such as ffmpeg, ffprobe, qpdf, `pdftoppm` and `pdftotext`. It is not built for `wasm32` or ESP-IDF.
 
 `find(program, version_arg)` takes a bare file name: a name that is empty, `.` or `..`, or contains `/`, `\`, `:` or NUL returns `OracleError::InvalidName`. It looks in this order:
 
@@ -270,7 +270,7 @@ Changes from `craft-media-testkit`'s `hammer`:
 
 A `version_arg` containing NUL returns `OracleError::InvalidVersionArg` before the search, including when the program is missing.
 
-The program found is run once with `version_arg` and standard input closed. `Oracle::version()` is the first non-blank line of its standard output, or of its standard error when standard output is blank. `ProbeLimits` bounds the run: each output stream may hold at most `max_output_bytes`, and the child is killed and reaped when it passes `timeout` or the byte limit. On Unix the child runs in its own process group, and the whole group is killed. On Windows the child and its descendants run in a Job Object and are stopped together through `process-wrap`. On Windows, a process that escapes the job and holds an output pipe keeps that pipe's reader blocked until it exits; at most 64 readers may be alive in the test process, and a probe that would pass that limit returns `OracleError::Read` without starting the program. `ProbeLimits::VERSION` (the default) allows 64 KiB per stream and 5 seconds, and `ProbeLimits::LISTING` allows 1 MiB per stream and 5 seconds. These values are this crate's own defaults. A timeout too long to set a deadline, such as `Duration::MAX`, returns `OracleError::InvalidTimeout` without starting the program. The probe runs in the current directory captured for the lookup. A successful lookup is cached for the process under every input it read; a failed lookup is not cached, so the next call searches again. When the current directory could not be captured or is no longer a reachable directory, the probe inherits the process's current directory and its result is not cached. The cache does not check the file itself, so a program replaced at the same path during the process keeps the version first probed.
+The program found is run once with `version_arg` and standard input connected to the null device. `Oracle::version()` is the first non-blank line of its standard output, or of its standard error when standard output is blank. `ProbeLimits` bounds the run: each output stream may hold at most `max_output_bytes`, and the child is killed and reaped when it passes `timeout` or the byte limit. On Unix the child runs in its own process group, and the whole group is killed. On Windows the child and its descendants run in a Job Object and are stopped together through `process-wrap`. On Windows, a process that escapes the job and holds an output pipe keeps that pipe's reader blocked until it exits; at most 64 readers may be alive in the test process, and a probe that would pass that limit returns `OracleError::Start` without starting the program. `ProbeLimits::VERSION` (the default) allows 64 KiB per stream and 5 seconds, and `ProbeLimits::LISTING` allows 1 MiB per stream and 5 seconds. These values are this crate's own defaults. A timeout too long to set a deadline, such as `Duration::MAX`, returns `OracleError::InvalidTimeout` without starting the program. The probe runs in the current directory captured for the lookup. A successful lookup is cached for the process under every input it read; a failed lookup is not cached, so the next call searches again. When the current directory could not be captured or is no longer a reachable directory, the probe inherits the process's current directory and its result is not cached. The cache does not check the file itself, so a program replaced at the same path during the process keeps the version first probed.
 
 On Windows, drive-relative paths such as `C:tools\qpdf.exe` use the captured current directory on the same drive, or that drive's current directory otherwise. Returned executable paths are absolute. The resolved executable path is part of the cache key.
 
@@ -279,7 +279,7 @@ On Windows, the search skips a non-`.exe` path with an appended `.exe` sibling, 
 After one version probe succeeds, concurrent and later lookups with the same cache key reuse its
 result. A failed probe can be retried by a waiting or later lookup.
 If a Unix permission query is unavailable, the lookup attempts to start the candidate. On every
-platform, an execution permission denial continues the search, or rejects an explicit path. Other failures to start return
+platform, an execution permission denial continues the search, or rejects an explicit path. When no candidate is left after a denial, the lookup returns the last denial as `OracleError::Start`, so `require_oracle!` fails the test instead of skipping it. Other failures to start return
 `OracleError::Start`. Unix process-group
 cleanup sends a signal directly. An exit observed after the probe deadline returns a timeout.
 

@@ -11,14 +11,14 @@
 //! On Unix the child leads its own process group, and the whole group is signaled, including any
 //! process it started that still holds the output pipes. A successful run waits until both output
 //! pipes close and then for the direct child's exit status, so a descendant that keeps a pipe open
-//! holds the run until the timeout. It leaves the other members of the child's group running. On
+//! holds the run until the timeout, or without a timeout until that pipe closes. It leaves the other members of the child's group running. On
 //! Windows the child and its descendants run in a Job Object: a failed run attempts to terminate
 //! the job, and every run closes it when `run` returns, which ends any process still in it. A successful run
 //! waits until both output pipes close and then for the direct child's exit status, not for every
 //! process in the job. A process that escapes the job and holds an output pipe keeps that pipe's
 //! reader blocked until it exits, so on Windows at most 64 pipe readers may be alive in one
-//! process. A run that would pass that limit fails with [`RunError::Read`] without starting the
-//! program.
+//! process. A run that would pass that limit fails with `RunError::ReadersBusy` without starting
+//! the program.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -77,6 +77,9 @@ pub(crate) enum RunError {
     OutputLimit { stream: Stream, limit: usize },
     /// Reading a stream, starting a reader thread or waiting for the child failed.
     Read(io::Error),
+    /// Too many pipe readers of earlier runs are still alive, so the program was not started.
+    #[cfg(any(windows, test))]
+    ReadersBusy,
     /// The child could not be reaped within `REAP_GRACE`, or checking its exit failed.
     Unreaped { original: Box<RunError>, source: io::Error },
 }
@@ -89,6 +92,8 @@ impl fmt::Display for RunError {
             Self::Timeout(timeout) => write!(f, "the child did not finish within {timeout:?} and was killed"),
             Self::OutputLimit { stream, limit } => write!(f, "the child wrote more than {limit} bytes to {stream} and was killed"),
             Self::Read(source) => write!(f, "could not read the child's output or exit status: {source}"),
+            #[cfg(any(windows, test))]
+            Self::ReadersBusy => f.write_str("too many pipe readers of earlier runs are still alive, so the program was not started"),
             Self::Unreaped { original, source } => write!(f, "{original}; could not reap the child after attempting to kill it: {source}"),
         }
     }
@@ -120,6 +125,9 @@ pub(crate) struct Observed {
     wait_readers: Option<WaitReaders>,
     #[cfg(test)]
     reap: Option<fn(&mut Child) -> io::Result<()>>,
+    /// A reader pool and its limit that replace the process-wide one, on every platform.
+    #[cfg(test)]
+    slots: Option<(&'static ReaderSlots, usize)>,
 }
 
 /// A replacement for [`wait_readers`] that a test installs to control the reader waits.
@@ -152,6 +160,7 @@ static LIVE_READERS: ReaderSlots = ReaderSlots::new();
 /// A count of live pipe readers. On Windows a process that escapes the job can keep a pipe open,
 /// and its reader stays blocked until that process exits.
 #[cfg(any(windows, test))]
+#[derive(Debug)]
 struct ReaderSlots {
     live: std::sync::Mutex<usize>,
 }
@@ -187,11 +196,40 @@ impl Drop for ReaderSlot {
     }
 }
 
+#[cfg(test)]
+impl ReaderSlots {
+    /// How many readers are counted now.
+    fn live(&self) -> usize {
+        *self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// The slot a reader holds while it runs: a counted [`ReaderSlot`] on Windows, nothing elsewhere.
-#[cfg(windows)]
-type Slot = ReaderSlot;
-#[cfg(not(windows))]
+/// Tests can count readers on every platform through [`Observed`].
+#[cfg(any(windows, test))]
+type Slot = Option<ReaderSlot>;
+#[cfg(not(any(windows, test)))]
 type Slot = ();
+
+/// Reserve the two reader slots of one run, or refuse it with [`RunError::ReadersBusy`].
+#[cfg(any(windows, test))]
+fn reserve_readers(_seen: &Observed) -> Result<(Slot, Slot), RunError> {
+    #[cfg(windows)]
+    let pool = Some((&LIVE_READERS, MAX_LIVE_READERS));
+    #[cfg(not(windows))]
+    let pool: Option<(&'static ReaderSlots, usize)> = None;
+    #[cfg(test)]
+    let pool = _seen.slots.or(pool);
+    match pool {
+        Some((pool, max)) => pool.reserve(max).map(|(out, err)| (Some(out), Some(err))).map_err(|_| RunError::ReadersBusy),
+        None => Ok((None, None)),
+    }
+}
+
+#[cfg(not(any(windows, test)))]
+fn reserve_readers(_seen: &Observed) -> Result<(Slot, Slot), RunError> {
+    Ok(((), ()))
+}
 
 enum ReadFail {
     Limit,
@@ -223,10 +261,7 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     {
         return Err(RunError::InvalidTimeout(timeout));
     }
-    #[cfg(windows)]
-    let (stdout_slot, stderr_slot) = LIVE_READERS.reserve(MAX_LIVE_READERS).map_err(RunError::Read)?;
-    #[cfg(not(windows))]
-    let (stdout_slot, stderr_slot): (Slot, Slot) = ((), ());
+    let (stdout_slot, stderr_slot) = reserve_readers(seen)?;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -588,6 +623,83 @@ mod tests {
         assert!(LIVE.reserve(4).is_err(), "one free slot is not enough for a run");
         drop(first.1);
         assert!(LIVE.reserve(4).is_ok(), "dropped slots must be reusable");
+    }
+
+    /// The test binary listing no tests: a short run that writes a little output on every platform.
+    fn list_nothing() -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--list", "no-test-has-this-name"]);
+        command
+    }
+
+    #[test]
+    fn a_run_refused_by_the_reader_limit_does_not_start_the_program() {
+        static POOL: ReaderSlots = ReaderSlots::new();
+        let held = POOL.reserve(2).unwrap();
+        let mut seen = Observed { slots: Some((&POOL, 2)), ..Observed::default() };
+        let refused = run(list_nothing(), LIMITS, &mut seen);
+        assert!(matches!(refused, Err(RunError::ReadersBusy)), "{refused:?}");
+        assert_eq!(seen.pid, None, "a refused run must not start the program");
+        drop(held);
+        let mut seen = Observed { slots: Some((&POOL, 2)), ..Observed::default() };
+        run(list_nothing(), LIMITS, &mut seen).unwrap();
+        assert!(seen.pid.is_some());
+        assert_eq!(POOL.live(), 0, "the readers' slots must be free once the run has returned");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_holds_its_reader_slots_while_the_child_holds_its_pipes() {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        static POOL: ReaderSlots = ReaderSlots::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (ready, go) = (dir.path().join("ready"), dir.path().join("go"));
+        for fifo in [&ready, &go] {
+            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
+        }
+        let mut command = sh(r#"echo ready > "$1"; read line < "$2""#);
+        command.arg("sh").arg(&ready).arg(&go);
+        let (finished, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut seen = Observed { slots: Some((&POOL, 2)), ..Observed::default() };
+            let _ = finished.send(run(command, LIMITS, &mut seen).map(|out| out.status.success()));
+        });
+        // Both FIFOs are opened without blocking, so a run that ends early fails the test instead
+        // of leaving it waiting.
+        let nonblock = rustix::fs::OFlags::NONBLOCK.bits() as i32;
+        let mut from_child = std::fs::OpenOptions::new().read(true).custom_flags(nonblock).open(&ready).unwrap();
+        let mut line = Vec::new();
+        while !line.ends_with(b"\n") {
+            match done.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {}
+                ended => panic!("the run ended before the child was ready: {ended:?}"),
+            }
+            let mut chunk = [0u8; 16];
+            match from_child.read(&mut chunk) {
+                Ok(n) => line.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("could not read the child's line: {e}"),
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(POOL.live(), 2, "both readers must hold their slots while the child runs");
+        let mut to_child = loop {
+            match done.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {}
+                ended => panic!("the run ended before the child waited to be released: {ended:?}"),
+            }
+            match std::fs::OpenOptions::new().write(true).custom_flags(nonblock).open(&go) {
+                Ok(file) => break file,
+                Err(e) if e.raw_os_error() == Some(rustix::io::Errno::NXIO.raw_os_error()) => std::thread::yield_now(),
+                Err(e) => panic!("could not open the release FIFO: {e}"),
+            }
+        };
+        to_child.write_all(b"\n").unwrap();
+        drop(to_child);
+        assert!(done.recv().unwrap().unwrap());
+        assert_eq!(POOL.live(), 0, "the readers' slots must be free once they end");
     }
 
     /// Run `script` with the platform's Unix shell.

@@ -25,8 +25,9 @@
 //! On Windows the search also skips a non-`.exe` path with an appended `.exe` sibling. An explicit
 //! path with that ambiguity returns [`OracleError::InvalidExplicitPath`].
 //! If a Unix permission query is unavailable, the lookup attempts to start the candidate. An
-//! execution permission denial continues the search, or rejects an explicit path. Other failures
-//! to start return [`OracleError::Start`].
+//! execution permission denial continues the search, or rejects an explicit path. When no
+//! candidate is left after a denial, the lookup returns the last denial as [`OracleError::Start`].
+//! Other failures to start return [`OracleError::Start`].
 //!
 //! The program found is run once with its version argument. [`Oracle::version`] is the first
 //! non-blank line of its standard output, or of its standard error when standard output is blank.
@@ -35,9 +36,11 @@
 //! the byte limit. On Unix the child runs in its own process group, and the whole group is killed,
 //! so a process it started that holds the output pipes ends too. On Windows the child and its
 //! descendants run in a Job Object and are stopped together. Each run goes through the crate's
-//! process runner. A successful lookup is cached for the process under every input it read (the
-//! program, the version argument, the explicit variable and its value, `PATH`, `PATHEXT`, the
-//! current directory, the install folders and the limits). A failed lookup is not cached.
+//! process runner. A successful lookup whose probe ran in the captured current directory is cached
+//! for the process under every input it read (the program, the version argument, the explicit
+//! variable and its value, `PATH`, `PATHEXT`, the current directory, the install folders and the
+//! limits). A probe that inherits the process's current directory, because the captured one is
+//! missing or unusable, is not cached. A failed lookup is not cached.
 //! After one probe succeeds, concurrent and later lookups with the same cache key reuse its
 //! result. A failed probe can be retried by a waiting or later lookup.
 //!
@@ -523,28 +526,40 @@ fn lookup_with_probe(
         return Err(OracleError::InvalidVersionArg { version_arg: version_arg.to_owned() });
     }
     let mut denied = HashSet::new();
+    let mut last_denial = None;
     loop {
-        let path = if denied.is_empty() { locate(s)? } else { locate_if(s, |path| !denied.contains(path))? };
+        let located = if denied.is_empty() { locate(s) } else { locate_if(s, |path| !denied.contains(path)) };
+        let path = match (located, last_denial.take()) {
+            (Ok(path), _) => path,
+            // Every candidate left was denied permission to start, so the program is installed.
+            (Err(OracleError::Missing { .. }), Some(denial)) => return Err(denial),
+            (Err(error), _) => return Err(error),
+        };
         // The directory is decided once, so the probe runs where the cache key says it ran. Without
         // a usable captured directory the probe inherits one the key cannot record, so its result
         // is not cached. A start that fails because the directory stopped being usable meanwhile
-        // falls back to that uncached probe.
+        // falls back to that uncached probe. A run the reader limit refused is returned as it is.
         let result = match probe_dir(s) {
             Some(dir) => {
                 let key = (Key::new(s, version_arg, limits), path.clone());
                 match cached_probe(key, || {}, || probe(&path, Some(dir))) {
-                    Err(OracleError::Start { .. }) if probe_dir(s).is_none() || searchable(dir).is_none() => probe(&path, None),
+                    Err(OracleError::Start { ref source, .. })
+                        if !refused_before_start(source) && (probe_dir(s).is_none() || searchable(dir).is_none()) =>
+                    {
+                        probe(&path, None)
+                    }
                     result => result,
                 }
             }
             None => probe(&path, None),
         };
         match result {
-            Err(OracleError::Start { source, .. }) if retry_denied_probe(&source) => {
+            Err(OracleError::Start { source, path: started }) if retry_denied_probe(&source) => {
                 if let Some(explicit) = s.explicit.filter(|value| !value.is_empty()) {
                     return Err(OracleError::InvalidExplicitPath { variable: s.explicit_label.to_owned(), path: PathBuf::from(explicit) });
                 }
                 denied.insert(path);
+                last_denial = Some(OracleError::Start { path: started, source });
             }
             result => return result,
         }
@@ -560,7 +575,7 @@ fn probe_dir<'a>(s: &Search<'a>) -> Option<&'a Path> {
 
 /// Whether the effective user may search `dir`, or `None` when the platform cannot check it. A
 /// probe that fails to start in an unchecked directory falls back to the inherited directory.
-#[cfg(all(unix, not(any(target_os = "android", target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
 fn searchable(dir: &Path) -> Option<bool> {
     use rustix::fs::{Access, AtFlags, CWD, accessat};
     Some(accessat(CWD, dir, Access::EXEC_OK, AtFlags::EACCESS).is_ok())
@@ -578,7 +593,7 @@ fn searchable(dir: &Path) -> Option<bool> {
     Some(accessat(CWD, dir, Access::EXEC_OK, AtFlags::empty()).is_ok())
 }
 
-#[cfg(any(not(unix), target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))]
+#[cfg(any(not(unix), target_os = "horizon", target_os = "redox", target_os = "vita"))]
 fn searchable(_: &Path) -> Option<bool> {
     None
 }
@@ -696,7 +711,7 @@ fn command_for_path(path: &Path) -> Result<Command, OracleError> {
     Ok(Command::new(path))
 }
 
-#[cfg(all(unix, not(any(target_os = "android", target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
 fn executable(p: &Path) -> bool {
     execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::EACCESS))
 }
@@ -712,13 +727,13 @@ fn executable(p: &Path) -> bool {
     execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::empty()))
 }
 
-/// On ESP-IDF, Horizon, Redox and Vita, the launch probe checks whether a regular file can execute.
-#[cfg(any(target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))]
+/// On Horizon, Redox and Vita, the launch probe checks whether a regular file can execute.
+#[cfg(any(target_os = "horizon", target_os = "redox", target_os = "vita"))]
 fn executable(_: &Path) -> bool {
     true
 }
 
-#[cfg(all(unix, not(any(target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
+#[cfg(all(unix, not(any(target_os = "horizon", target_os = "redox", target_os = "vita"))))]
 fn execute_permission(result: rustix::io::Result<()>) -> bool {
     !matches!(result, Err(rustix::io::Errno::ACCESS | rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR))
 }
@@ -775,6 +790,17 @@ fn probe(cmd: Command, path: &Path, limits: ProbeLimits) -> Result<Output, Oracl
     process::run(cmd, run_limits, &mut Observed::default()).map_err(|e| probe_error(path, e))
 }
 
+/// Whether a start failure is the process runner refusing the run before it started the program.
+#[cfg(any(windows, test))]
+fn refused_before_start(error: &io::Error) -> bool {
+    matches!(error.get_ref().and_then(|inner| inner.downcast_ref::<RunError>()), Some(RunError::ReadersBusy))
+}
+
+#[cfg(not(any(windows, test)))]
+fn refused_before_start(_: &io::Error) -> bool {
+    false
+}
+
 fn probe_error(path: &Path, e: RunError) -> OracleError {
     let path = path.to_path_buf();
     match e {
@@ -783,6 +809,8 @@ fn probe_error(path: &Path, e: RunError) -> OracleError {
         RunError::Timeout(timeout) => OracleError::Timeout { path, timeout },
         RunError::OutputLimit { limit, .. } => OracleError::OutputLimit { path, limit },
         RunError::Read(source) => OracleError::Read { path, source },
+        #[cfg(any(windows, test))]
+        error @ RunError::ReadersBusy => OracleError::Start { path, source: io::Error::other(error) },
         error @ RunError::Unreaped { .. } => OracleError::Read { path, source: io::Error::other(error) },
     }
 }
@@ -884,7 +912,7 @@ mod tests {
         assert_eq!(cached_probe(key, || {}, || Err(OracleError::Missing { program: "tool".into() })).unwrap(), expected);
     }
 
-    #[cfg(all(unix, not(any(target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
+    #[cfg(all(unix, not(any(target_os = "horizon", target_os = "redox", target_os = "vita"))))]
     #[test]
     fn an_unavailable_permission_query_does_not_report_a_missing_program() {
         use rustix::io::Errno;
@@ -894,6 +922,28 @@ mod tests {
         assert!(!execute_permission(Err(Errno::ACCESS)));
         assert!(!execute_permission(Err(Errno::NOENT)));
         assert!(!execute_permission(Err(Errno::NOTDIR)));
+    }
+
+    #[test]
+    fn a_program_whose_only_candidate_is_denied_is_not_reported_missing() {
+        let dir = Scratch::new("only-denied-probe");
+        let denied = dir.file("tool");
+        let path = dir.path().as_os_str().to_owned();
+        let input = search("tool", None, Some(&path), &[]);
+        let result = lookup_with_probe(&input, "--version", ProbeLimits::VERSION, |path, _| {
+            Err(OracleError::Start { path: path.to_owned(), source: io::Error::from(io::ErrorKind::PermissionDenied) })
+        });
+        assert!(
+            matches!(&result, Err(OracleError::Start { path, source }) if *path == denied && source.kind() == io::ErrorKind::PermissionDenied),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_probe_refused_by_the_reader_limit_is_a_start_failure() {
+        let error = probe_error(Path::new("tool"), RunError::ReadersBusy);
+        assert!(matches!(&error, OracleError::Start { path, .. } if path == Path::new("tool")), "{error:?}");
+        assert!(error.to_string().contains("was not started"), "{error}");
     }
 
     #[test]
@@ -989,6 +1039,24 @@ mod tests {
             Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: format!("{}", cwd.is_some()) })
         });
         assert_eq!(again.unwrap().version(), "true", "the inherited-directory result must not be cached under the captured key");
+    }
+
+    #[test]
+    fn a_run_refused_by_the_reader_limit_is_not_retried_in_the_inherited_directory() {
+        let bin = Scratch::new("probe-busy-bin");
+        let work = Scratch::new("probe-busy-work");
+        bin.file("tool");
+        let path = bin.path().as_os_str().to_owned();
+        let input = Search { cwd: Some(work.path()), ..search("tool", None, Some(&path), &[]) };
+        let result = lookup_with_probe(&input, "--busy", ProbeLimits::VERSION, |path: &Path, cwd: Option<&Path>| match cwd {
+            Some(cwd) => {
+                std::fs::remove_dir(cwd).unwrap();
+                Err(probe_error(path, RunError::ReadersBusy))
+            }
+            None => Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: "inherited".into() }),
+        });
+        assert!(matches!(&result, Err(OracleError::Start { .. })), "{result:?}");
+        std::fs::create_dir(work.path()).unwrap();
     }
 
     #[cfg(unix)]
