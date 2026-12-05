@@ -550,6 +550,8 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
     });
     let content_painter =
         options.content_painter.then(|| quote!(impl #impl_generics #k::contract::ContentPainter for #ident #type_generics #where_clause {}));
+    let canvas_control =
+        options.canvas_control.then(|| quote!(impl #impl_generics #k::contract::CanvasControl for #ident #type_generics #where_clause {}));
     let widget = options.widget.then(|| {
         let mut generics = input.generics.clone();
         generics
@@ -598,6 +600,7 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
         }
         #has_props
         #content_painter
+        #canvas_control
         #widget
         #registration
     })

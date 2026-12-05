@@ -1623,7 +1623,11 @@ impl Component for BezierOverlay<'_> {
             Vec::new()
         } else {
             (0..paths.len())
-                .flat_map(|at| other_handles(paths, at, self.selection, &scene.selected, self.handles, &view).into_iter().map(move |shown| (at, shown.knot, shown.at)))
+                .flat_map(|at| {
+                    other_handles(paths, at, self.selection, &scene.selected, self.handles, &view)
+                        .into_iter()
+                        .map(move |shown| (at, shown.knot, shown.at))
+                })
                 .collect()
         };
         for item in scene.items.iter().filter(|item| matches!(item.kind, Kind::Handle(_))) {
@@ -1633,7 +1637,11 @@ impl Component for BezierOverlay<'_> {
             draw_line(&paths[at], knot, end);
         }
         for item in scene.items.iter().filter(|item| matches!(item.kind, Kind::Handle(_))) {
-            let fill = Fill::Style(if cx.part_if_declared(item.part()).is_some() { cx.resolve_part(item.part(), handle_fill) } else { cx.resolve(handle_fill) });
+            let fill = Fill::Style(if cx.part_if_declared(item.part()).is_some() {
+                cx.resolve_part(item.part(), handle_fill)
+            } else {
+                cx.resolve(handle_fill)
+            });
             draw_end(&paths[item.path], item.at, fill);
         }
         for &(at, _, end) in &others {
