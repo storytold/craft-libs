@@ -29,11 +29,25 @@ fn literal(ui: &mut Ui, text: &str, refs: &[&str]) {
     }
 }
 fn prose(ui: &mut Ui, text: &str, refs: &[&str]) {
+    if text.contains('|') && text.contains(['$', '\\']) {
+        crate::markdown::visit_tables(ui, text, |ui, span, table| prose_part(ui, &text[span], refs, !table));
+    } else {
+        prose_part(ui, text, refs, true);
+    }
+}
+
+fn prose_part(ui: &mut Ui, text: &str, refs: &[&str], math: bool) {
     if text.is_empty() {
         return;
     }
     let mut pos = 0;
-    let spans = message_math::spans(text, 12, 0, &[]);
+    let spans = if math { message_math::spans(text, 12, 0, &[]) } else { Vec::new() };
+    if spans.is_empty() {
+        let mut ranges = Vec::new();
+        super::references::matching(text, refs, |range, _| ranges.push(range));
+        crate::markdown::show(ui, text, 0, &ranges);
+        return;
+    }
     let mut remaining = spans.as_slice();
     loop {
         let (inline, displays) = remaining.split_at(remaining.iter().take_while(|s| !s.display).count());

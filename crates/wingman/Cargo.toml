@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
 ratex-parser = "=0.1.14"
 ratex-layout = "=0.1.14"
 ratex-types = "=0.1.14"

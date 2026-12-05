@@ -2,7 +2,7 @@
 
 Editors with a workbook-specific panel can use the same provider, MCP client, tool snapshots, compactor and preview renderers without adopting the generic panel. The host supplies translated labels, its compaction instructions and its replay history. Cell commands, approval targets, document undo and file operations stay in the editor. Browser builds do not need this desktop dependency.
 
-Native assistant panel for ArtCraft document editors. The host owns the document, the selection and undo. The panel owns the provider connection, thread, approvals and external tools.
+Native assistant panel for ArtCraft document editors. The host owns the document, the selection and undo. The panel owns the provider connection, thread, approvals and external tools. Transcripts draw Markdown tables, lists and inline styles with native widgets; copying a message preserves its original text. Custom editor panels can reuse `markdown::show` for the same presentation.
 
 Enable **Show Wingman pane** in the host's settings, then open Wingman in the editor. **Open JSON** opens the current desktop profile's `wingman.json`. A new file points to `http://127.0.0.1:8000/v1`. Reload declared models or choose **Find models** for a configured discovery endpoint. No connection is made simply by enabling the launcher. A remote endpoint receives the text and approved context you send to it.
 
