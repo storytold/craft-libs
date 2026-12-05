@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: inert components
+
+- New `Component::inert` method (default `false`, so existing components are unchanged). A component that returns `true`
+  takes no space, paints nothing, adds no accessibility node, hover target or key capture, and runs no body, in flow and
+  at an explicit rect, as a leaf, a container, a face and a measured child. An inert container opens no focus scope and
+  its modal layer does not block the controls behind it, and a labelled inert leaf shows no label. A row's cached layout
+  stays valid between frames when it drops a leaf. Collection items, members included, ignore `inert`. A read-only
+  numeric collection member keeps its read-only state for screen readers.
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
