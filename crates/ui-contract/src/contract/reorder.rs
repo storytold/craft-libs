@@ -172,23 +172,23 @@ fn holder_below(outline: &dyn NavOutline, above: usize, depth: usize) -> Option<
 }
 
 /// Where a drop at `at` over row `over` of a tree lands. `row` is the row's rect and `step` its indent step. A row that
-/// has children takes the drop into itself over its middle; over its top or bottom, and over any other row's top or
+/// allows a center drop takes the drop into itself over its middle; over its top or bottom, and over any other row's top or
 /// bottom half, the drop lands before or after the row at the row's depth. Below the last row of a group the pointer's
 /// indent picks the depth, between the row's own and the next row's.
 pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, step: f32, at: Pos2) -> TreeGap {
-    let holds = outline.has_children(over);
+    let allows_center_drop = outline.allows_center_drop(over);
     let depth = outline.depth(over);
-    let edge = if holds { GROUP_EDGE } else { 0.5 };
+    let edge = if allows_center_drop { GROUP_EDGE } else { 0.5 };
     let from_top = if row.height() > 0.0 { (at.y - row.min.y) / row.height() } else { 0.0 };
     let line = |y: f32, depth: usize| tree_line(row, rtl, step, depth, y);
-    if holds && from_top >= edge && from_top < 1.0 - edge {
+    if allows_center_drop && from_top >= edge && from_top < 1.0 - edge {
         return TreeGap { insert: over + 1, parent: Some(over), mark: DropMark::Into(row) };
     }
     if from_top < edge {
         return TreeGap { insert: over, parent: parent_of(outline, over), mark: line(row.min.y, depth) };
     }
     let next = if over + 1 < outline.len() { outline.depth(over + 1) } else { 0 };
-    if holds && next > depth {
+    if outline.has_children(over) && next > depth {
         return TreeGap { insert: over + 1, parent: Some(over), mark: line(row.max.y, depth + 1) };
     }
     let lead = if rtl { row.max.x - at.x } else { at.x - row.min.x };
