@@ -314,3 +314,92 @@ fn the_curve_is_sampled_once_per_device_pixel_column() {
     fixture.frame(Vec::new());
     assert!(calls.get() > 0, "a changed pixel scale resamples");
 }
+
+/// The colour and the from and to points of each line segment in `shapes`.
+fn segments(shapes: &[Shape]) -> Vec<(egui::Color32, egui::Pos2, egui::Pos2)> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, stroke } => Some((stroke.color, points[0], points[1])),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A plot's grid stands back from its curve as a panel's dividers do, not in the overlay grid drawn over a document:
+/// production's grid was barely visible on its plot.
+#[trial]
+fn a_plot_grid_reads_in_the_divider_ink() {
+    use craft_ui::display::Divider;
+    let mut fixture = Fixture::new(|ui| {
+        Divider::horizontal().show(ui);
+        ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0).show(ui);
+    });
+    fixture.room(vec2(700.0, 400.0));
+    fixture.settle();
+    let plot = fixture.by_label("Response").expect("the plot").rect;
+    let lines = segments(&fixture.frame_shapes());
+    let divider = lines.iter().find(|(_, from, _)| from.y < plot.top()).expect("the divider above the plot").0;
+    let grid: Vec<_> = lines.iter().filter(|(_, from, to)| (from.x - to.x).abs() < 0.5 && plot.contains(*from)).collect();
+    assert!(!grid.is_empty(), "the plot draws vertical grid lines");
+    for (color, from, _) in grid {
+        assert_eq!(*color, divider, "the grid line at x {} reads in the divider's ink", from.x);
+    }
+}
+
+/// A node's ring sits inside the square that grabs it, as production's 16 px rings did, and the ring and its name read
+/// in the band's state: an off band in the plot's faint label ink, an on band in another.
+#[trial]
+fn plot_node_rings_sit_inside_their_hit_square_and_read_their_state() {
+    let mut fixture = Fixture::new(|ui| {
+        ResponsePlot::new("Equaliser", PlotAxis::LogFrequency, -30.0..=30.0)
+            .nodes(vec![
+                PlotNode::new("peak", "1", Bind::given(Mixed::each(PEAK))),
+                PlotNode::new("high-pass", "HP", Bind::given(Mixed::each(HIGH_PASS))).on(false),
+            ])
+            .show(ui);
+    });
+    fixture.room(vec2(700.0, 400.0));
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    let text_ink = |label: &str| {
+        shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    let color = text.galley.job.sections.first()?.format.color;
+                    Some(if color == egui::Color32::PLACEHOLDER { text.fallback_color } else { color })
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the text {label}"))
+    };
+    let ring = |label: &str| {
+        let hit = fixture.by_label(label).unwrap_or_else(|| panic!("the node {label}")).rect;
+        let ring = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Circle(circle) if hit.contains(circle.center) && circle.stroke.width > 0.0 => Some(*circle),
+                _ => None,
+            })
+            .min_by(|a, b| a.radius.total_cmp(&b.radius))
+            .unwrap_or_else(|| panic!("the ring of {label}"));
+        (hit, ring)
+    };
+    for label in ["1", "HP"] {
+        let (hit, ring) = ring(label);
+        assert!(ring.radius + ring.stroke.width < hit.width() / 2.0, "{label}'s ring {ring:?} sits inside its hit square {hit:?}");
+        assert_eq!(ring.stroke.color, text_ink(label), "{label}'s ring reads in its name's ink");
+        let name = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(text) if text.galley.text() == label => Some(text.galley.size().x),
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert!(name <= 2.0 * ring.radius + 0.5, "{label}'s name, {name} wide, stands inside its ring {ring:?}");
+    }
+    let label_ink = text_ink("100");
+    assert_eq!(ring("HP").1.stroke.color, label_ink, "an off band reads in the plot's faint label ink");
+    assert_ne!(ring("1").1.stroke.color, label_ink, "an on band reads apart from an off one");
+}

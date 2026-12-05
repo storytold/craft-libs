@@ -79,8 +79,12 @@ pub struct ResponsePlotStyle {
     hit: f32,
     /// The room between a label and what it names.
     gap: f32,
-    /// A node's ring.
+    /// A node's ring: the shared marker's size and width.
     marker: MarkerLook,
+    /// The ink of a node's ring and name while its band is on: `text.normal`.
+    node_on: StyleColor,
+    /// The ink of a node's ring and name while its band is off: `text.faint`, as a bypassed item reads.
+    node_off: StyleColor,
 }
 
 /// A plot on the sunken surface with a log-frequency or linear grid, its curve sampled per device column into
@@ -308,7 +312,8 @@ fn caption(draw: &Draw<'_>, run: &TextRun<'_>, place: impl FnOnce(Vec2) -> Pos2)
 }
 
 impl ResponsePlot<'_> {
-    /// The grid, the diagonal and the labels over the sunken surface.
+    /// The grid, the diagonal and the labels over the sunken surface. The grid is divider rules, as a curve graph's
+    /// quarter grid: it stands back from the curve, unlike the overlay grid drawn over a document.
     fn paint_grid(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, map: &Mapper) {
         let (style, area) = (cx.style, map.area);
         let ink = cx.resolve(&style.caption.color);
@@ -329,7 +334,7 @@ impl ResponsePlot<'_> {
             if x <= area.left() || x >= area.right() {
                 continue;
             }
-            draw.rule(RuleKind::Grid, pos2(x, area.top()), pos2(x, area.bottom()));
+            draw.rule(RuleKind::Divider, pos2(x, area.top()), pos2(x, area.bottom()));
             if matches!(self.x, PlotAxis::LogFrequency) {
                 let text = if value >= 1_000.0 {
                     let thousands = value / 1_000.0;
@@ -356,7 +361,7 @@ impl ResponsePlot<'_> {
             if value == 0.0 {
                 draw.rule(RuleKind::Edge, pos2(area.left(), y), pos2(area.right(), y));
             } else if !on_edge {
-                draw.rule(RuleKind::Grid, pos2(area.left(), y), pos2(area.right(), y));
+                draw.rule(RuleKind::Divider, pos2(area.left(), y), pos2(area.right(), y));
             }
             if self.y_labels && !on_edge {
                 let text = signed(&number, value, decimals);
@@ -417,9 +422,6 @@ impl Component for ResponsePlot<'_> {
     fn style(cx: &StyleCx<'_>, _: ResponsePlotStyleKey) -> ResponsePlotStyle {
         let colors = &cx.tokens.color;
         let hit = cx.tokens.size.control.sm;
-        let mut marker = cx.marker();
-        marker.radius = hit / 2.0;
-        marker.ring_width = cx.focus_look().stroke.width;
         ResponsePlotStyle {
             metrics: Metrics::new().min_size(Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height)),
             focus: cx.focus_look(),
@@ -428,7 +430,9 @@ impl Component for ResponsePlot<'_> {
             inset: hit / 2.0,
             hit,
             gap: cx.tokens.space.gap.inline,
-            marker,
+            marker: cx.marker(),
+            node_on: cx.color(colors.text.normal),
+            node_off: cx.color(colors.text.faint),
         }
     }
 
@@ -477,7 +481,6 @@ impl Component for ResponsePlot<'_> {
             }
         }
         let mut outputs = Vec::new();
-        let ink = cx.resolve(&style.caption.color);
         for node in std::mem::take(&mut self.nodes) {
             let PlotNode { key, automation_key, label: name, value, on, fixed_y, step } = node;
             let before = value.value().copied().unwrap_or(ALL_MIXED);
@@ -494,9 +497,16 @@ impl Component for ResponsePlot<'_> {
             // they agree in every pass of a drag, and the node's own rect stays its ring's hit square.
             let center = map.point(map.placed(output.edit.value().unwrap_or(&before)));
             let draw = ui.draw();
-            // The name stands inside its ring, so close nodes never crowd each other's names.
-            caption(&draw, &label(shown.as_str(), style.caption.role, ink), |size| center - size / 2.0);
-            draw.marker(&style.marker, &Marker::hollow(center).selected(on));
+            // The name stands inside its ring, so close nodes never crowd each other's names: the shared marker's ring,
+            // widened only to hold a name wider than it (HP, LP). Ring and name read in the band's state: light while it
+            // is on, faint while it is off.
+            let ink = if on { style.node_on.clone() } else { style.node_off.clone() };
+            let name = label(shown.as_str(), style.caption.role, ink.clone());
+            let width = draw.layout(&name, f32::INFINITY).size().x;
+            caption(&draw, &name, |size| center - size / 2.0);
+            let mut look = style.marker.clone();
+            look.ring = ink;
+            draw.marker(&look, &Marker::hollow(center).radius(look.radius.max(width / 2.0)));
             outputs.push(output);
         }
         self.outputs = outputs;
