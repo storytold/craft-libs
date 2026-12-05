@@ -24,6 +24,7 @@ testing = ["craft-ui-panels/testing"]
 craft-ui-panels = { workspace = true }
 craft-behavior = { workspace = true }
 craft-keymap = { workspace = true, features = ["egui"] }
+craft-platform = { workspace = true, features = ["diagnostics"] }
 craft-theme = { workspace = true }
 craft-ui-macros = { workspace = true }
 egui = { workspace = true }
