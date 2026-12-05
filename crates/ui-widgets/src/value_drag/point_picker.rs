@@ -132,6 +132,9 @@ pub struct PointPicker<'a> {
     /// How the point is marked.
     #[prop]
     mark: PointMark,
+    /// Whether wheel notches step the two axes. Enabled by default.
+    #[prop]
+    wheel_steps: bool,
 }
 
 impl<'a> PointPicker<'a> {
@@ -171,6 +174,7 @@ impl<'a> PointPicker<'a> {
             backdrop: None,
             same: None,
             mark: PointMark::Cross,
+            wheel_steps: true,
         }
         .ltr_axis()
     }
@@ -365,7 +369,7 @@ impl Component for PointPicker<'_> {
     }
 
     fn sense(&self) -> Sense {
-        Sense::FOCUS | Sense::WHEEL_X | Sense::WHEEL_Y
+        if self.wheel_steps { Sense::FOCUS | Sense::WHEEL_X | Sense::WHEEL_Y } else { Sense::FOCUS }
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -401,7 +405,8 @@ impl Component for PointPicker<'_> {
             now = with_axis(&now, axis, next);
             cx.set(now);
         }
-        if let Some(wheel) = cx.take_wheel()
+        if self.wheel_steps
+            && let Some(wheel) = cx.take_wheel()
             && !running
             && let Some((axis, next)) = self.wheeled(&wheel, self.placed(&now))
         {
