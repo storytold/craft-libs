@@ -2529,5 +2529,11 @@ fn a_native_palettes_tab_torn_off_floats_it_at_its_own_float_size() {
     assert!((window.size() - PALETTE_FLOAT).length() > 1.0, "the window's size is not the palette's float size: {window:?}");
     let (drop_at, float) = tear_palette_off_to_the_desktop(&mut dock, &system);
     assert!((float.size() - PALETTE_FLOAT).length() < 1.0, "the palette floats at its own size: {float:?}");
-    assert!(float.x_range().contains(drop_at.x) && !MAIN_AT.intersects(float), "under the pointer, outside the main window: {float:?}");
+    // The float's rect is in the main window's points, as the floating layout's; the release point is the desktop's.
+    let desktop = float.translate(MAIN_AT.min.to_vec2());
+    assert!(
+        desktop.x_range().contains(drop_at.x) && (desktop.min.y..=desktop.min.y + ROW_AT.y * 2.0).contains(&drop_at.y),
+        "the pointer is on its title row: {desktop:?}"
+    );
+    assert!(!MAIN_AT.intersects(desktop), "outside the main window: {desktop:?}");
 }
