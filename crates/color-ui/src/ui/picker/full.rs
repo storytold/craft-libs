@@ -138,6 +138,7 @@ impl<'a> Body<'a> {
         let ModelChoice { visible, offered, words } = choice;
         let values = pass.shown.values_in(model);
         let lab_lightness_first = pass.lab_lightness_first && model.id() == LabModel.id();
+        let lab_as_shown = pass.lab_as_shown && model.id() == LabModel.id();
         for (i, channel) in model.channels().iter().enumerate() {
             let name = channel_name(model, i, visible);
             match offered.iter().find(|mode| mode.model().id() == model.id() && mode.strip() == i).copied() {
@@ -207,7 +208,11 @@ impl<'a> Body<'a> {
                     }
                     got.adopt(edit, pass.shown, |v, mine| {
                         if let Some(v) = v {
-                            *mine = mine.with_channel(model, i, *v, &pass.rules);
+                            *mine = if lab_as_shown {
+                                mine.with_channel_as_shown(model, i, *v, &pass.rules)
+                            } else {
+                                mine.with_channel(model, i, *v, &pass.rules)
+                            };
                         }
                     });
                 }

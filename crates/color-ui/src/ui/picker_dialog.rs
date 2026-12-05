@@ -310,6 +310,7 @@ pub struct ColorPickerDialog {
     /// Input the picker held to its range in the last pass, with the title and scope that word its alert.
     pending_alert: Option<(Label, HeldInput, Env)>,
     focus_lab_lightness: bool,
+    lab_values_as_shown: bool,
     requests: HostRequests,
     sampling: bool,
     sample: Option<Srgba>,
@@ -499,6 +500,7 @@ impl ColorPickerDialog {
             pending_screen: None,
             pending_alert: None,
             focus_lab_lightness: false,
+            lab_values_as_shown: false,
             requests: HostRequests::new(),
             sampling: false,
             sample: None,
@@ -703,6 +705,14 @@ impl ColorPickerDialog {
     #[must_use]
     pub fn focus_lab_lightness(mut self) -> Self {
         self.focus_lab_lightness = true;
+        self
+    }
+
+    /// A typed Lab channel keeps the other Lab channels as their fields show them, for a host whose document is Lab
+    /// ([`ColorPicker::lab_values_as_shown`]).
+    #[must_use]
+    pub fn lab_values_as_shown(mut self) -> Self {
+        self.lab_values_as_shown = true;
         self
     }
 
@@ -1087,6 +1097,7 @@ impl StackDialog for ColorPickerDialog {
             pending_screen,
             pending_alert,
             focus_lab_lightness,
+            lab_values_as_shown,
             open,
             layout,
             standard,
@@ -1168,7 +1179,8 @@ impl StackDialog for ColorPickerDialog {
                     .warnings(warnings)
                     .eyedropper(screen)
                     .eyedropper_busy(busy)
-                    .focus_lab_lightness(*focus_lab_lightness);
+                    .focus_lab_lightness(*focus_lab_lightness)
+                    .lab_values_as_shown(*lab_values_as_shown);
                 if let Some(sampled) = sampled {
                     picker = picker.sampled(sampled);
                     sample_processed = true;

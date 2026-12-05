@@ -280,6 +280,8 @@ struct Pass<'a> {
     initial_focus: bool,
     /// Whether the Lab lightness field is the initial field instead of hex.
     lab_lightness_first: bool,
+    /// Whether a typed Lab channel keeps the other Lab channels as their fields show them.
+    lab_as_shown: bool,
 }
 
 impl Pass<'_> {
@@ -369,6 +371,11 @@ pub struct ColorPicker<'a> {
     /// Focuses Lab lightness on the first show of a full picker that has a Lab model.
     #[prop]
     focus_lab_lightness: bool,
+    /// A typed Lab channel keeps the other Lab channels as their fields show them (whole numbers), not the unrounded
+    /// values the colour converts to, so the Lab values the person sees are the ones kept: `L: 50` on ff8000 keeps
+    /// a 45 and b 75. For a host whose document is Lab.
+    #[prop]
+    lab_values_as_shown: bool,
 }
 
 impl<'a> ColorPicker<'a> {
@@ -392,6 +399,7 @@ impl<'a> ColorPicker<'a> {
             sampled: None,
             shown_model: None,
             focus_lab_lightness: false,
+            lab_values_as_shown: false,
         }
     }
 
@@ -452,6 +460,7 @@ impl<'a> ColorPicker<'a> {
             sampled,
             mut shown_model,
             focus_lab_lightness,
+            lab_values_as_shown,
         } = self;
         let full = layout == ColorPickerLayout::Full;
         let models: Vec<&'a dyn ColorModel> = models
@@ -476,6 +485,7 @@ impl<'a> ColorPicker<'a> {
             web: web_colors.as_mut().map(|held| held.reborrow()),
             shown_model: shown_model.as_mut().map(|held| held.reborrow()),
             focus_lab_lightness,
+            lab_values_as_shown,
             constrain,
             sampled,
             compare,
@@ -503,6 +513,7 @@ struct Run<'s, 'a> {
     /// The host's model of the Compact rows; without it `Memo.model` holds it.
     shown_model: Option<BindMut<'s, Option<&'static str>>>,
     focus_lab_lightness: bool,
+    lab_values_as_shown: bool,
     constrain: Option<ColorConstraint<'a>>,
     sampled: Option<Srgba>,
     /// The host's compare colour.
@@ -565,7 +576,18 @@ impl<'a> Run<'_, 'a> {
             self.set(body, next);
         }
 
-        let pass = Pass { shown: self.latest, empty, rules: rules.clone(), mode, model, web: held_web, compare, initial_focus, lab_lightness_first };
+        let pass = Pass {
+            shown: self.latest,
+            empty,
+            rules: rules.clone(),
+            mode,
+            model,
+            web: held_web,
+            compare,
+            initial_focus,
+            lab_lightness_first,
+            lab_as_shown: self.lab_values_as_shown,
+        };
         let mut got = Collected { empty, ..Collected::default() };
         self.parts.run(ui, &pass, &mut got);
 

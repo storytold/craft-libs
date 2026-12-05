@@ -5,6 +5,7 @@ use std::rc::Rc;
 use craft_theme::{ChannelPrecision, ColorModel, ModelValues, Rgba, Srgba};
 
 use super::PickedColor;
+use super::channel::ChannelRule;
 use crate::ui::channels::{WEB_LEVELS, snapped};
 
 /// The host's constraint on every colour the picker reports.
@@ -116,6 +117,23 @@ impl PickedColor {
             return *self;
         }
         values.values[channel] = value;
+        self.with_values(&values, model, rules)
+    }
+
+    /// [`Self::with_channel`] with the model's other channels as their fields show them, rounded to each channel's
+    /// decimals: what the person sees is what is kept.
+    pub(super) fn with_channel_as_shown(&self, model: &dyn ColorModel, channel: usize, value: f64, rules: &Rules<'_>) -> PickedColor {
+        let mut values = self.values_in(model);
+        for (i, (v, rule)) in values.values.iter_mut().zip(model.channels().iter().map(|ch| ChannelRule::in_model(model, ch))).enumerate() {
+            if i != channel {
+                let scale = 10f64.powi(i32::from(rule.decimals));
+                *v = ((f64::from(*v) * scale).round() / scale) as f32;
+            }
+        }
+        if model.channel_precision() == ChannelPrecision::Float32 && !value.is_finite() {
+            return *self;
+        }
+        values.values[channel] = value as f32;
         self.with_values(&values, model, rules)
     }
 

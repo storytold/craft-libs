@@ -1122,6 +1122,32 @@ fn lab_lightness_can_take_initial_focus_and_tab_continues_to_lab_a() {
     assert_focus(&fixture, "Green-red");
 }
 
+/// With Lab values as shown, a typed Lab channel keeps the other Lab channels as their fields show them: `L: 50` on
+/// ff8000 keeps a 45 and b 75, not the unrounded 45.5 and 74.8 the colour converts to (storytold/photocraft#19720).
+#[trial]
+fn a_typed_lab_channel_keeps_the_other_lab_channels_as_shown() {
+    let typed = |as_shown: bool| {
+        let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&dialogs);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(vec2(900.0, 700.0));
+        fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
+        let dialog = ColorPickerDialog::new("foreground", "Color Picker", Srgba::rgb(1.0, 128.0 / 255.0, 0.0)).focus_lab_lightness();
+        dialogs.borrow_mut().open(if as_shown { dialog.lab_values_as_shown() } else { dialog });
+        fixture.idle(6);
+        fixture.type_text("50").key(Key::Tab, Modifiers::NONE).settle();
+        let picked = dialogs.borrow().get::<ColorPickerDialog>().and_then(ColorPickerDialog::current).unwrap();
+        let model = picked.model.unwrap();
+        assert_eq!(model.model, LabModel.id());
+        (model.values, picked.color.to_hex())
+    };
+    let (values, hex) = typed(true);
+    assert_eq!(values[..3], [50.0, 45.0, 75.0], "the a and b the fields show are kept");
+    assert_eq!(hex, "#c65100");
+    let (values, _) = typed(false);
+    assert!(values[1].fract() != 0.0, "without the option the other channels stay unrounded: {values:?}");
+}
+
 /// A request that asks for the swatches opens the picker on its Color Swatches view; one that doesn't opens it on the
 /// Color Models.
 #[trial]
