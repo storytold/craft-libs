@@ -22,6 +22,7 @@ pub(crate) mod number_width;
 pub(crate) mod part_layout;
 pub(crate) mod rtl_paragraph;
 pub(crate) mod selectable;
+pub(crate) mod selection_fill;
 pub(crate) mod step_arrows;
 pub(crate) mod submit_key;
 pub(crate) mod tab_source;
