@@ -2,7 +2,7 @@
 //!
 //! Wayland when `WAYLAND_DISPLAY` is set and the compositor has a data-control protocol, else
 //! X11: the order arboard picks its own backend in. On Wayland a write is one offer from
-//! `wl_clipboard_rs::copy` with SVG, PDF and the owner marker in it; on X11 arboard owns the selection, and
+//! `wl_clipboard_rs::copy` with SVG, PDF, the PNG of a bitmap and the owner marker in it; on X11 arboard owns the selection, and
 //! ownership is the selection owner being the window arboard set.
 
 use std::io::Read;
@@ -11,7 +11,7 @@ use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
 
 use super::{Plan, Primary, arboard_write};
-use crate::clipboard::types::{BITMAP, ClipboardError, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
+use crate::clipboard::types::{BITMAP, ClipboardError, ClipboardImage, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
 
 /// The Wayland text type the copy's text goes under; wl-clipboard-rs serves the plain-text
 /// aliases from the first text type offered.
@@ -120,14 +120,32 @@ fn wayland_read(mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardErro
     Ok(Some(out))
 }
 
-/// The plan as one Wayland offer with the owner marker; `None` when the plan needs arboard (a
-/// bitmap given as pixels only: this crate has no PNG encoder, arboard has) or offers nothing.
-fn wayland_write(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<usize>, ClipboardError> {
+/// `pixels` as PNG bytes, for a Wayland offer whose copy gave its bitmap as pixels only.
+fn encode_png(pixels: &ClipboardImage) -> Result<Vec<u8>, ClipboardError> {
+    let mut png = Vec::new();
+    craft_png::write_8bit(&mut png, pixels.width, pixels.height, craft_png::Layout::Rgba, &pixels.rgba).map_err(|error| match error {
+        craft_png::EncodeError::Dimensions(..) | craft_png::EncodeError::SampleLength { .. } => ClipboardError::BadImage,
+        craft_png::EncodeError::Png(error) => ClipboardError::Other(error.to_string()),
+    })?;
+    Ok(png)
+}
+
+/// A Wayland offer's MIME types with their bytes, in the order offered.
+type WaylandOffer = Vec<(&'static str, Vec<u8>)>;
+
+/// The plan as one Wayland offer with the owner marker, and the index of the first flavour
+/// written. A bitmap given as pixels only is encoded as PNG here, and a failed encoding is the
+/// write's error. `None` when the plan needs arboard (a file list) or offers nothing.
+pub(super) fn wayland_offer(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<(usize, WaylandOffer)>, ClipboardError> {
     let text = |part: &Option<super::Part<'_>>, mime: &'static str| part.as_ref().map(|part| (part.index, mime, part.text.as_bytes().to_vec()));
-    let parts: Vec<(usize, &str, Vec<u8>)> = match plan.primary() {
+    let parts: Vec<(usize, &'static str, Vec<u8>)> = match plan.primary() {
         Some(Primary::Picture) => {
-            let Some((index, png)) = plan.picture.as_ref().and_then(|picture| Some((picture.index, picture.png?))) else { return Ok(None) };
-            [Some((index, PNG, png.to_vec())), text(&plan.html, HTML), text(&plan.text, UTF8_TEXT)].into_iter().flatten().collect()
+            let Some(picture) = plan.picture.as_ref() else { return Ok(None) };
+            let png = match picture.png {
+                Some(png) => png.to_vec(),
+                None => encode_png(&picture.pixels)?,
+            };
+            [Some((picture.index, PNG, png)), text(&plan.html, HTML), text(&plan.text, UTF8_TEXT)].into_iter().flatten().collect()
         }
         // arboard offers a file list with the names file managers read (`text/uri-list` and GNOME's own).
         Some(Primary::Files) => return Ok(None),
@@ -135,11 +153,20 @@ fn wayland_write(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<usize>, Clipboa
         _ => [text(&plan.text, UTF8_TEXT), text(&plan.html, HTML), text(&plan.rtf, RTF), text(&plan.mathml, MATHML)].into_iter().flatten().collect(),
     };
     let Some(first) = parts.iter().map(|&(index, _, _)| index).min() else { return Ok(None) };
-    let source = |mime: &str, data: Vec<u8>| MimeSource { source: Source::Bytes(data.into()), mime_type: copy::MimeType::Specific(mime.into()) };
-    let mut sources: Vec<MimeSource> = parts.into_iter().map(|(_, mime, data)| source(mime, data)).collect();
+    let mut offer: WaylandOffer = parts.into_iter().map(|(_, mime, data)| (mime, data)).collect();
     // SVG and PDF go beside the bitmap or the text, after them.
-    sources.extend(plan.encoded.iter().map(|encoded| source(encoded.mime, encoded.data.to_vec())));
-    sources.push(source(OWNER_MIME, owner.to_vec()));
+    offer.extend(plan.encoded.iter().map(|encoded| (encoded.mime, encoded.data.to_vec())));
+    offer.push((OWNER_MIME, owner.to_vec()));
+    Ok(Some((first, offer)))
+}
+
+/// The plan written as one Wayland offer ([`wayland_offer`]); `None` when the plan needs arboard.
+fn wayland_write(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<usize>, ClipboardError> {
+    let Some((first, offer)) = wayland_offer(plan, owner)? else { return Ok(None) };
+    let sources = offer
+        .into_iter()
+        .map(|(mime, data)| MimeSource { source: Source::Bytes(data.into()), mime_type: copy::MimeType::Specific(mime.into()) })
+        .collect();
     Options::new().copy_multi(sources).map_err(|error| ClipboardError::Other(error.to_string()))?;
     Ok(Some(first))
 }

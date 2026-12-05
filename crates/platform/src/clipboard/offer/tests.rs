@@ -188,6 +188,34 @@ fn a_read_finds_the_offered_spelling_of_a_type() {
     assert_eq!(offered_name(&offered, PDF), None);
 }
 
+// A Wayland copy of a bitmap given as pixels only still offers its SVG and PDF: the pixels go on
+// offer as a whole PNG, beside the SVG, the PDF and the owner marker. A PNG the caller gave is
+// offered as given.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_wayland_bitmap_from_pixels_keeps_its_svg_and_pdf() {
+    use super::Plan;
+    use super::unix::wayland_offer;
+    use crate::clipboard::types::{ClipboardImage, Flavor, PDF, PNG, SVG};
+
+    let image = ClipboardImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 128] };
+    let svg = Flavor::new(SVG, b"<svg/>".to_vec());
+    let pdf = Flavor::new(PDF, b"%PDF-1.7".to_vec());
+    let flavors = [Flavor::rgba8(&image), svg.clone(), pdf.clone()];
+    let (first, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+    assert_eq!(first, 0);
+    let mimes: Vec<&str> = offer.iter().map(|&(mime, _)| mime).collect();
+    assert_eq!(&mimes[..3], [PNG, SVG, PDF]);
+    assert_eq!(offer.last().map(|(_, data)| data.as_slice()), Some(&b"owner"[..]));
+    let png = &offer[0].1;
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(super::png_end(png), Some(png.len()), "the PNG is whole, through IEND");
+
+    let flavors = [Flavor::rgba8(&image), Flavor::new(PNG, b"given".to_vec()), svg, pdf];
+    let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+    assert_eq!(offer[0], (PNG, b"given".to_vec()));
+}
+
 /// Ported from WordCraft (#7317). An X11 property read is taken only when it came whole and within the cap: over the
 /// cap, or with bytes still left to read, it is refused rather than pasted truncated.
 #[cfg(all(unix, not(target_os = "macos")))]

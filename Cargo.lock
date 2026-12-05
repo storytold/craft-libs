@@ -3826,6 +3826,7 @@ dependencies = [
  "craft-docpath",
  "craft-host",
  "craft-i18n",
+ "craft-png",
  "craft-testkit",
  "craft-theme",
  "fmv-macos-events",
