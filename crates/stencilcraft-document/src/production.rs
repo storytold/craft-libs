@@ -28,6 +28,8 @@ pub enum Process {
 pub enum Strategy {
     Line,
     Fill,
+    /// Raster a member image's luminance into laser power.
+    Raster,
     Pocket,
     Drill,
     Score,
@@ -63,6 +65,15 @@ pub struct OperationSettings {
     pub deboss: bool,
     /// Punch diameter for `OperationKind::Punch`.
     pub punch_diameter_mm: Option<f64>,
+    /// Strategy override, accepted only on Engrave with Fill or Raster.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<Strategy>,
+    /// Sweep parameters used when the effective strategy is Fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<SweepSettings>,
+    /// Raster parameters used when the effective strategy is Raster.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raster: Option<RasterSettings>,
 }
 
 impl Default for OperationSettings {
@@ -77,7 +88,113 @@ impl Default for OperationSettings {
             tip: None,
             deboss: false,
             punch_diameter_mm: None,
+            strategy: None,
+            fill: None,
+            raster: None,
         }
+    }
+}
+
+fn finite(value: f64, field: &str) -> Result<(), DocError> {
+    if value.is_finite() { Ok(()) } else { Err(DocError::Model(format!("{field} must be finite"))) }
+}
+
+fn in_range(value: f64, low: f64, high: f64, field: &str) -> Result<(), DocError> {
+    finite(value, field)?;
+    if (low..=high).contains(&value) { Ok(()) } else { Err(DocError::Model(format!("{field} must be between {low} and {high}"))) }
+}
+
+/// Sweep fill parameters, mirroring the scan crate's spec A table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SweepSettings {
+    pub line_interval_mm: f64,
+    pub angle_deg: f64,
+    pub bidirectional: bool,
+    pub overscan_mm: f64,
+    pub cross_hatch: bool,
+    pub flatten_tolerance_mm: f64,
+}
+
+impl Default for SweepSettings {
+    fn default() -> Self {
+        Self { line_interval_mm: 0.1, angle_deg: 0.0, bidirectional: true, overscan_mm: 0.0, cross_hatch: false, flatten_tolerance_mm: 0.01 }
+    }
+}
+
+impl SweepSettings {
+    /// Check every parameter against spec A, naming the offending field.
+    pub fn validate(&self) -> Result<(), DocError> {
+        in_range(self.line_interval_mm, 0.01, 10.0, "line_interval_mm")?;
+        in_range(self.angle_deg, -360.0, 360.0, "angle_deg")?;
+        in_range(self.overscan_mm, 0.0, 50.0, "overscan_mm")?;
+        in_range(self.flatten_tolerance_mm, 0.001, 1.0, "flatten_tolerance_mm")
+    }
+}
+
+/// How an image's luminance becomes laser power.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RasterMode {
+    Threshold,
+    Dither,
+    Grayscale,
+}
+
+/// The on/off pattern used by [`RasterMode::Dither`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DitherMethod {
+    Bayer,
+    ErrorDiffusion,
+}
+
+/// Raster parameters, mirroring the scan crate's spec B table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RasterSettings {
+    pub line_interval_mm: f64,
+    pub mode: RasterMode,
+    pub threshold: u8,
+    pub min_power_pct: f64,
+    pub max_power_pct: f64,
+    pub invert: bool,
+    pub scan_angle_deg: f64,
+    pub bidirectional: bool,
+    pub overscan_mm: f64,
+    pub dither: DitherMethod,
+}
+
+impl Default for RasterSettings {
+    fn default() -> Self {
+        Self {
+            line_interval_mm: 0.1,
+            mode: RasterMode::Grayscale,
+            threshold: 128,
+            min_power_pct: 0.0,
+            max_power_pct: 100.0,
+            invert: false,
+            scan_angle_deg: 0.0,
+            bidirectional: true,
+            overscan_mm: 2.0,
+            dither: DitherMethod::Bayer,
+        }
+    }
+}
+
+impl RasterSettings {
+    /// Check every parameter against spec B, naming the offending field.
+    pub fn validate(&self) -> Result<(), DocError> {
+        in_range(self.line_interval_mm, 0.02, 5.0, "line_interval_mm")?;
+        in_range(self.min_power_pct, 0.0, 100.0, "min_power_pct")?;
+        in_range(self.max_power_pct, 0.0, 100.0, "max_power_pct")?;
+        if self.min_power_pct > self.max_power_pct {
+            return Err(DocError::Model("min_power_pct must not exceed max_power_pct".to_string()));
+        }
+        if !matches!(self.scan_angle_deg, 0.0 | 90.0) {
+            return Err(DocError::Model(format!("scan_angle_deg must be 0 or 90 (got {})", self.scan_angle_deg)));
+        }
+        in_range(self.overscan_mm, 0.0, 50.0, "overscan_mm")
     }
 }
 
@@ -197,6 +314,11 @@ impl Operation {
         self.kind.kind_name()
     }
 
+    /// The strategy this operation runs: the explicit override if set, else the kind's default.
+    pub fn effective_strategy(&self) -> Strategy {
+        self.settings.strategy.unwrap_or_else(|| self.kind.strategy())
+    }
+
     /// Rejects non-finite or nonsensical settings before they reach a file or machine.
     pub fn validate(&self) -> Result<(), DocError> {
         let s = &self.settings;
@@ -234,6 +356,26 @@ impl Operation {
             if tab.width_mm < 0.0 {
                 return Err(DocError::Model(format!("tab {i} width cannot be negative")));
             }
+        }
+        if let Some(strategy) = s.strategy {
+            if self.kind != OperationKind::Engrave {
+                return Err(DocError::Model("strategy overrides are only supported on engrave operations".to_string()));
+            }
+            if !matches!(strategy, Strategy::Fill | Strategy::Raster) {
+                return Err(DocError::Model("engrave strategy must be fill or raster".to_string()));
+            }
+        }
+        if let Some(fill) = &s.fill {
+            if self.kind != OperationKind::Engrave || self.effective_strategy() != Strategy::Fill {
+                return Err(DocError::Model("fill settings are only supported by engrave operations with the fill strategy".to_string()));
+            }
+            fill.validate()?;
+        }
+        if let Some(raster) = &s.raster {
+            if self.kind != OperationKind::Engrave || self.effective_strategy() != Strategy::Raster {
+                return Err(DocError::Model("raster settings are only supported by engrave operations with the raster strategy".to_string()));
+            }
+            raster.validate()?;
         }
         Ok(())
     }
