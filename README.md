@@ -251,6 +251,10 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-render-parity`](crates/render-parity/README.md): test support for the shared develop
   pipeline (#587): how far two renders of the same photo are apart (per-channel error, CIEDE2000,
   the worst pixel) and whether that is within a stated tolerance.
+- [`craft-vdb`](crates/vdb/README.md): OpenVDB sparse volumes for smoke, fog and fire: float
+  and Vec3f grids of the standard 5-4-3 tree, read and written (file versions 222 to 224,
+  uncompressed or zip, full or half floats), as 8³ leaf blocks and tiles with a scale-and-translate
+  transform. Blosc chunks and other value types are reported as unsupported. Bounded on hostile input.
 - [`craft-tga`](crates/tga/src/lib.rs): Truevision Targa, from FilmCraft (reader) and PhotoCraft
   (writer): true-colour, grayscale and colour-mapped pictures, raw or run-length encoded, any
   origin, to RGBA8, and a run-length writer whose packets end with their scan line. Bounded on
