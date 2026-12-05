@@ -728,9 +728,11 @@ impl Component for MenuItem<'_> {
 
     fn flags(&self) -> Flags {
         let mut flags = Flags::empty();
-        // A mixed row reports Mixed, not Checked, as the list's and the tile grid's toggles do.
-        flags.set(Flags::CHECKED, !self.mixed && (self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true)));
-        flags.set(Flags::MIXED, self.mixed);
+        // A mixed row reports Mixed, not Checked, as the list's and the tile grid's toggles do. Only the mark the row
+        // really shows counts: a radio mark wins the mark column, so such a row reports Checked.
+        let mixed = self.mixed && self.radio_mark.is_none();
+        flags.set(Flags::CHECKED, !mixed && (self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true)));
+        flags.set(Flags::MIXED, mixed);
         flags.set(Flags::SELECTED, self.chosen);
         let highlighted = self.active || self.submenu_engaged;
         flags.set(Flags::LEAD, highlighted);
