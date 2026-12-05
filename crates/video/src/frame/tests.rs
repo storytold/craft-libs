@@ -453,6 +453,16 @@ fn prores_frame_converts() {
     assert_eq!(f.sar, None);
 }
 
+#[cfg(feature = "vc2-decode")]
+#[test]
+fn vc2_picture_number_is_not_a_presentation_timestamp() {
+    use crate::vc2::{ChromaFormat, Frame};
+    let mut p = Frame::new(4, 4, ChromaFormat::Yuv420, 10);
+    p.picture_number = 25;
+    let f = VideoFrame::try_from(p).unwrap();
+    assert_eq!(f.pts, None);
+}
+
 #[cfg(feature = "prores")]
 #[test]
 fn prores_aspect_ratio_gives_the_sample_aspect_ratio() {
