@@ -269,6 +269,31 @@ fn a_selected_card_in_buttons_form_reports_reply_resolve_reopen_and_delete() {
     );
 }
 
+#[trial]
+fn a_host_can_require_reopening_a_balloon_before_replying() {
+    let mut closed = thread(1, "Resolved");
+    closed.resolved = true;
+    let host = RefCell::new((closed, selecting(1)));
+    let pages = [page()];
+    let mut fixture = Fixture::new(move |ui| {
+        let (thread, state) = &mut *host.borrow_mut();
+        let items = [BalloonItem::thread(thread, 0, Pos2::new(30.0, 100.0))];
+        let out = CommentBalloons::new("Comments", &pages, &items, state).reply_to_resolved(false).show(ui);
+        if out.edits.iter().any(|edit| matches!(edit, CommentEdit::Resolve { thread: ThreadId(1), resolved: false, .. })) {
+            thread.resolved = false;
+        }
+    });
+    fixture.room(room()).settle();
+    let words = CommentsWords::default();
+    assert!(fixture.by_label(words.reply_button.as_str()).is_none());
+    assert!(fixture.by_label(words.reply.as_str()).is_none());
+    assert!(fixture.by_label(words.post.as_str()).is_none());
+    assert!(fixture.by_label(words.delete.as_str()).is_some());
+    let reopen = fixture.by_label(words.reopen.as_str()).expect("Reopen is still offered");
+    fixture.click(&reopen).settle();
+    assert!(fixture.by_label(words.reply.as_str()).is_some(), "the reopened thread offers a reply field");
+}
+
 /// Long bodies are cut to ten rows by the text layout (`Wrap::Clamp`), selected or not, so the next card stays in view; a locked card's text stays in its
 /// card; under right-to-left a card's text starts at its right edge.
 #[trial]
