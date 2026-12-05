@@ -336,3 +336,43 @@ fn extensions_and_private_use_do_not_set_script_or_region() {
         assert_eq!(direction(tag), dir, "{tag}");
     }
 }
+
+#[test]
+fn hebrew_legacy_aliases_plurals_and_rtl_isolate() {
+    use Script::{Hebr, Latn};
+
+    static HE: &Embedded = &[("he", "@id\tlanguage.name\tעברית\n@plural\t{n} page|{n} pages\t{n} עמוד|{n} עמודים|{n} עמודים\n", "")];
+    let i = all(HE).0;
+    let he = lang(&i, "he");
+    assert!(i.rtl(he));
+    assert_eq!(i.name(he), "עברית");
+    assert_eq!(i.match_tag("he_IL.UTF-8"), Some(he));
+    assert_eq!(i.match_tag("iw_IL.UTF-8"), Some(he));
+    assert_eq!(i.match_tag("iw-IL"), Some(he));
+    assert_eq!(candidates("iw-IL"), ["he-il", "iw-il", "he", "iw"]);
+    assert_eq!(candidates("he-IL"), ["he-il", "iw-il", "he", "iw"]);
+
+    static IW_ONLY: &Embedded = &[("iw", "\tSave\tשמירה\n", "")];
+    let iw_i18n = all(IW_ONLY).0;
+    let iw = lang(&iw_i18n, "iw");
+    assert_eq!(iw_i18n.match_tag("iw-IL"), Some(iw));
+    assert_eq!(iw_i18n.match_tag("he-IL"), Some(iw));
+    assert_eq!(iw_i18n.match_tag("he_IL.UTF-8"), Some(iw));
+
+    assert_eq!(i.trn(he, 1, "{n} page", "{n} pages"), "\u{2066}1\u{2069} עמוד");
+    assert_eq!(i.trn(he, 2, "{n} page", "{n} pages"), "\u{2066}2\u{2069} עמודים");
+    assert_eq!(i.trn(he, 10, "{n} page", "{n} pages"), "\u{2066}10\u{2069} עמודים");
+    assert_eq!(i.trn_plain(he, 10, "{n} page", "{n} pages"), "10 עמודים");
+
+    let mixed = fmt(
+        "שמירת {file} בתיקייה {dir} ({note})",
+        &[("file", "Report 2.pdf"), ("dir", &ltr("/Users/dana/docs")), ("note", &rtl_isolate("PDF בעברית"))],
+    );
+    assert_eq!(mixed, "שמירת \u{2068}Report 2.pdf\u{2069} בתיקייה \u{2066}/Users/dana/docs\u{2069} (\u{2067}PDF בעברית\u{2069})");
+
+    assert_eq!(scripts("iw_IL.UTF-8"), &[Hebr]);
+    assert_eq!(direction("iw-IL"), Direction::Rtl);
+    assert_eq!(scripts("ji"), &[Hebr]);
+    assert_eq!(direction("ji"), Direction::Rtl);
+    assert_eq!(scripts("in-ID"), &[Latn]);
+}
