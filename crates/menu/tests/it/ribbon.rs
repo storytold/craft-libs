@@ -403,13 +403,10 @@ fn slide(direction: Direction, motion: MotionMode, from: usize, to: usize) -> (f
     fixture.click(&tab);
     assert_eq!(shown.get(), to, "the click on the tab showed it");
     let title = ["Alpha", "Beta", "Gamma"][to];
-    let mut first = group_x(&controls, title);
-    // At rest `Region::slide` stays inline with no transform layer, so starting a slide spawns the transform `Area`
-    // fresh; as in `first_and_settled`, a newly spawned `Area` paints nothing in its first frame.
-    if first.is_nan() {
-        fixture.frame(Vec::new());
-        first = group_x(&controls, title);
-    }
+    // At rest `Region::slide` stays inline with no transform layer; the frame that spawns the transform `Area` discards
+    // its first pass, so the row shows on that very frame.
+    let first = group_x(&controls, title);
+    assert!(!first.is_nan(), "the row is shown on the first frame of the slide");
     // The slide is a tween on the frame clock: two seconds of clock bring it to rest in the frames a settle runs.
     fixture.advance(2.0).settle();
     let rest = group_x(&controls, title);
