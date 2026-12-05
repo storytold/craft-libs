@@ -480,6 +480,32 @@ fn cell_arrays_become_bitmaps_packed_or_run_length() {
     assert!(p.items.is_empty() && p.dropped_images == 1);
 }
 
+/// A run-length cell array of one row of `cells` cells of one color: a few dozen bytes that
+/// decode to `4 * cells` bytes. The integer precision is 32 bits so that one run can be that long.
+fn long_run(cells: u32) -> Vec<u8> {
+    let (nx, ny, local, mode) = (cells.to_be_bytes(), 1u32.to_be_bytes(), 0u32.to_be_bytes(), be(&[0]));
+    el(4, 9, &[be(&[0, 0, 200, 100, 200, 0]), nx.to_vec(), ny.to_vec(), local.to_vec(), mode, nx.to_vec(), vec![255, 0, 0]].concat())
+}
+
+#[test]
+fn a_run_length_cell_array_that_decodes_to_far_more_than_its_bytes_is_dropped() {
+    let wide = [el(1, 4, &be(&[32]))];
+    let at_limit = 1u32 << 24;
+    let one = |cells: u32| read(&cgm(&wide, &[extent(), direct()], &[long_run(cells)])).picture;
+    // 40 bytes of cells decode to 64 MiB: left out and counted, without being decoded.
+    let element = long_run(at_limit);
+    assert!(element.len() < 64, "{}", element.len());
+    let p = one(at_limit);
+    assert!(p.items.is_empty() && p.dropped_images == 1 && !p.truncated, "{p:?}");
+    // The same array at a size a small file is allowed is a bitmap.
+    let p = one(1 << 20);
+    assert!(matches!(&p.items[..], [Item::Bitmap { width, height: 1, rgba, .. }] if *width == 1 << 20 && rgba.len() == 4 << 20), "{p:?}");
+    assert_eq!(p.dropped_images, 0);
+    // The allowance is shared by all the arrays of a file: two of 8 MiB fit, a third does not.
+    let p = read(&cgm(&wide, &[extent(), direct()], &[long_run(1 << 21), long_run(1 << 21), long_run(1 << 21)])).picture;
+    assert_eq!((p.items.len(), p.dropped_images), (2, 1), "{p:?}");
+}
+
 #[test]
 fn primitives_cut_short_are_left_out_and_counted() {
     // A rectangle with one corner, an arc closed without its close type, a polyline of one point
@@ -767,16 +793,81 @@ fn only_the_first_picture_is_read_and_unread_primitives_are_counted() {
 
 #[test]
 fn damaged_files_never_panic() {
+    // One of every primitive and every attribute class the reader plays, so that each is cut and
+    // damaged at every byte.
+    let run = |color: [u8; 3]| [be(&[1]), color.to_vec()].concat();
+    let corners = be(&[0, 0, 200, 100, 200, 0]);
     let sample = cgm(
-        &[el(1, 13, &s("Helvetica"))],
-        &[extent(), direct()],
+        &[
+            el(1, 13, &[s("Helvetica"), s("Times-Roman")].concat()),
+            el(1, 14, &[be(&[4]), vec![2, 0x2F, 0x49]].concat()),
+            el(1, 12, &el(1, 13, &s("Courier"))),
+        ],
+        &[extent(), direct(), el(2, 3, &be(&[0])), el(2, 17, &be(&[-1, 200, 1, 3])), el(2, 7, &[240, 240, 240])],
         &[
             solid(),
+            el(5, 34, &[9, 0, 200, 0]),
+            // Line, marker, edge and fill attributes.
+            el(5, 2, &be(&[2])),
+            el(5, 3, &be(&[4])),
+            el(5, 4, &[0, 0, 255]),
+            el(5, 6, &be(&[2])),
+            el(5, 7, &be(&[10])),
+            el(5, 8, &[255, 0, 0]),
+            el(5, 22, &be(&[1])),
+            el(5, 23, &[0, 255, 0]),
+            el(5, 27, &be(&[-1])),
+            el(5, 28, &be(&[2])),
+            el(5, 29, &[255, 0, 255]),
+            el(5, 30, &be(&[1])),
+            el(5, 37, &be(&[2, 2])),
+            el(5, 38, &be(&[4])),
+            el(5, 44, &be(&[2])),
+            el(5, 45, &be(&[2])),
+            el(3, 19, &be(&[2, 0])),
+            // Text attributes.
+            el(5, 10, &be(&[2])),
+            el(5, 12, &be(&[1, 0])),
+            el(5, 13, &be(&[0, 0])),
+            el(5, 14, &[255, 0, 0]),
+            el(5, 15, &be(&[20])),
+            el(5, 16, &be(&[0, 1, 1, 0])),
+            el(5, 17, &be(&[0])),
+            el(5, 18, &be(&[2, 2, 0, 0, 0, 0])),
+            el(5, 19, &be(&[1])),
+            // Lines, markers, shapes and arcs.
+            el(4, 1, &be(&[0, 0, 100, 0, 100, 100])),
+            el(4, 2, &be(&[0, 0, 100, 0, 0, 10, 100, 10])),
+            el(4, 3, &be(&[100, 100, 900, 400])),
             el(4, 7, &be(&[0, 0, 100, 0, 50, 80])),
+            el(4, 8, &be(&[0, 0, 1, 100, 0, 1, 100, 100, 1, 0, 100, 2, 200, 0, 1, 300, 0, 1, 300, 100, 3])),
+            el(4, 11, &be(&[10, 10, 90, 60])),
             el(4, 12, &be(&[500, 250, 100])),
+            el(4, 13, &be(&[900, 250, 800, 350, 700, 250])),
+            el(4, 14, &be(&[900, 250, 800, 350, 700, 250, 0])),
+            el(4, 15, &be(&[100, 50, 0, -1, 0, 1, 50])),
+            el(4, 16, &be(&[100, 400, 1, 0, 0, 1, 50, 0])),
+            el(4, 17, &be(&[200, 100, 300, 100, 200, 125])),
             el(4, 18, &be(&[300, 400, 350, 400, 300, 420, 1, 0, 0, 1])),
-            el(4, 4, &[be(&[10, 10, 1]), s("abc")].concat()),
-            el(4, 9, &[be(&[0, 0, 200, 100, 200, 0, 2, 2, 8, 1]), vec![1; 12]].concat()),
+            el(4, 19, &be(&[300, 400, 350, 400, 300, 420, 1, 0, 0, 1, 1])),
+            el(4, 20, &be(&[500, 250, 1, 0, 0, 1, 50])),
+            el(4, 21, &be(&[500, 250, 1, 0, 0, 1, 50, 1])),
+            el(4, 26, &be(&[1, 0, 0, 10, 0, 20, 10, 30, 10])),
+            // A figure of lines and an arc.
+            el(0, 8, &[]),
+            el(4, 1, &be(&[0, 0, 100, 0])),
+            el(4, 15, &be(&[100, 50, 0, -1, 0, 1, 50])),
+            el(0, 9, &[]),
+            // Text, restricted text and appended text, then a clip.
+            el(4, 4, &[be(&[10, 10, 0]), s("abc")].concat()),
+            el(4, 6, &[be(&[1]), s("def")].concat()),
+            el(4, 5, &[be(&[100, 50, 20, 20, 1]), s("box")].concat()),
+            el(3, 5, &be(&[0, 0, 500, 250])),
+            el(3, 6, &be(&[1])),
+            // Cell arrays: packed, run-length and indexed.
+            el(4, 9, &[corners.clone(), be(&[2, 2, 8, 1]), vec![1; 12]].concat()),
+            el(4, 9, &[corners.clone(), be(&[2, 2, 8, 0]), run([255, 0, 0]), run([0, 255, 0]), run([0, 0, 255]), run([255, 255, 255])].concat()),
+            el(5, 2, &be(&[1])),
         ],
     );
     for cut in 0..sample.len() {

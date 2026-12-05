@@ -84,6 +84,14 @@ const MAX_ITEMS: usize = 1 << 20;
 const MAX_SEGS: usize = 1 << 23;
 /// Most cells one cell array may hold.
 const MAX_CELLS: u64 = 1 << 24;
+/// Bytes of run-length cell arrays a file may decode whatever its size, and the bytes more for
+/// each byte of the file: a small file can't make the reader write hundreds of megabytes.
+const RUN_LENGTH_BASE: usize = 16 << 20;
+const RUN_LENGTH_PER_INPUT_BYTE: usize = 4096;
+/// What the items one primitive makes cost beside their segments, pixels and text, held back
+/// when counting the segments that still fit: two items (a fill and its edges), each with the
+/// item itself and one clip rectangle.
+const ITEM_RESERVE: usize = 2 * (std::mem::size_of::<Item>() + std::mem::size_of::<[f32; 4]>());
 /// Most bytes one element's parameters may take once its partitions are joined.
 const MAX_ELEMENT: usize = 1 << 28;
 /// Most no-ops skipped between BEGIN METAFILE and METAFILE VERSION when checking a file.
@@ -186,6 +194,7 @@ pub(crate) fn parse_with(bytes: &[u8], abstract_side: f64, max_element: usize) -
     }
     let side = if abstract_side.is_finite() && abstract_side > 0.0 { abstract_side } else { 72.0 };
     let mut p = Player::new(side);
+    p.input_len = bytes.len();
     let mut count = 0usize;
     for e in els.by_ref() {
         count += 1;
@@ -838,11 +847,27 @@ fn join_first_run(edges: &mut Path, at: usize, end: Option<usize>) {
     edges.segs.remove(edges.segs.len() - len);
 }
 
-/// Text waiting for its APPEND TEXT elements.
+/// Text waiting for its APPEND TEXT elements: its string and what [`Player::flush_text`] reads of
+/// the state it began under (the color, font, height, expansion, spacing, path, alignment,
+/// orientation and clip). It keeps no copy of the state, so a COLOUR TABLE or another element
+/// arriving while text is pending changes the state's shared tables in place instead of copying
+/// them.
 struct PendingText {
     at: [f64; 2],
     text: String,
-    st: State,
+    color: Color,
+    rgb: [u8; 3],
+    /// The font's index in the font list, and the name it had there.
+    font: i64,
+    name: String,
+    char_height: Option<f64>,
+    expansion: f64,
+    spacing: f64,
+    path: i64,
+    align: (i64, i64),
+    up: [f64; 2],
+    base: [f64; 2],
+    region: Option<Vec<[f32; 4]>>,
 }
 
 #[derive(PartialEq)]
@@ -863,9 +888,14 @@ struct Player {
     ended: bool,
     figure: Option<Path>,
     text: Option<PendingText>,
-    /// Path segments kept, and bytes of segments, pixels and text.
+    /// Path segments kept, and bytes of the items kept: their segments, pixels and text, the
+    /// items themselves, their dashes and their clip regions.
     segs: usize,
     kept: usize,
+    /// The length of the file being read, and the bytes its run-length cell arrays have been
+    /// allowed to decode so far.
+    input_len: usize,
+    run_length: usize,
 }
 
 impl Player {
@@ -884,6 +914,28 @@ impl Player {
             text: None,
             segs: 0,
             kept: 0,
+            input_len: 0,
+            run_length: 0,
+        }
+    }
+
+    /// Text at `at` in the attributes of `st`.
+    fn pending_text(&self, at: [f64; 2], text: String, st: &State) -> PendingText {
+        PendingText {
+            at,
+            text,
+            color: st.text_color,
+            rgb: st.rgb(st.text_color),
+            font: st.font,
+            name: usize::try_from(st.font - 1).ok().and_then(|i| st.fonts.get(i)).cloned().unwrap_or_default(),
+            char_height: st.char_height,
+            expansion: st.expansion,
+            spacing: st.spacing,
+            path: st.text_path,
+            align: st.align,
+            up: st.up,
+            base: st.base,
+            region: self.region_of(st),
         }
     }
 
@@ -1070,10 +1122,28 @@ impl Player {
             self.notes.damaged_elements = self.notes.damaged_elements.saturating_add(1);
             return;
         }
+        let region_bytes = |r: &Option<Vec<[f32; 4]>>| r.as_ref().map_or(0, |r| r.len().saturating_mul(std::mem::size_of::<[f32; 4]>()));
+        let held = std::mem::size_of::<Item>();
         let (n, bytes) = match &item {
-            Item::Path { segs, .. } | Item::Pattern { segs, .. } => (segs.len(), segs.len() * std::mem::size_of::<Seg>()),
-            Item::Bitmap { rgba, .. } => (1, rgba.len()),
-            Item::Text(t) => (1, t.text.len().saturating_add(t.font.family.len())),
+            Item::Path { segs, line, region, .. } => {
+                let dash = line.dash.len().saturating_mul(std::mem::size_of::<f32>());
+                (
+                    segs.len(),
+                    segs.len()
+                        .saturating_mul(std::mem::size_of::<Seg>())
+                        .saturating_add(held)
+                        .saturating_add(dash)
+                        .saturating_add(region_bytes(region)),
+                )
+            }
+            Item::Pattern { segs, region, .. } => {
+                (segs.len(), segs.len().saturating_mul(std::mem::size_of::<Seg>()).saturating_add(held).saturating_add(region_bytes(region)))
+            }
+            Item::Bitmap { rgba, region, .. } => (1, rgba.len().saturating_add(held).saturating_add(region_bytes(region))),
+            Item::Text(t) => {
+                let boxed = std::mem::size_of::<Text>().saturating_add(t.text.len()).saturating_add(t.font.family.len());
+                (1, boxed.saturating_add(held).saturating_add(region_bytes(&t.region)))
+            }
         };
         if self.pic.items.len() >= MAX_ITEMS || self.segs + n > MAX_SEGS || self.kept.saturating_add(bytes) > MAX_BYTES {
             self.cut(TruncationReason::OpcodeLimitExceeded);
@@ -1084,10 +1154,12 @@ impl Player {
         self.pic.items.push(item);
     }
 
-    /// Segments still available, including the bytes they take and the figure being built.
+    /// Segments still available, including the bytes they take (and the items that hold them) and
+    /// the figure being built.
     fn remaining_segs(&self) -> usize {
         let held = self.figure.as_ref().map_or(0, |f| f.segs.len());
-        MAX_SEGS.saturating_sub(self.segs).min(MAX_BYTES.saturating_sub(self.kept) / std::mem::size_of::<Seg>()).saturating_sub(held)
+        let by_bytes = MAX_BYTES.saturating_sub(self.kept).saturating_sub(ITEM_RESERVE) / std::mem::size_of::<Seg>();
+        MAX_SEGS.saturating_sub(self.segs).min(by_bytes).saturating_sub(held)
     }
 
     /// Stop before expanding a point list past the picture's remaining budget.
@@ -1656,17 +1728,16 @@ impl Player {
         match at {
             Some(at) => {
                 self.flush_text();
-                self.text = Some(PendingText { at, text: s, st: st.clone() });
+                self.text = Some(self.pending_text(at, s, st));
             }
             None => {
                 let t = self.text.as_mut()?;
                 // The text is one run in the attributes it began with.
-                let (a, b) = (&t.st, st);
-                self.notes.append_attributes |= a.text_color != b.text_color
-                    || a.font != b.font
-                    || a.char_height != b.char_height
-                    || a.expansion != b.expansion
-                    || a.spacing != b.spacing;
+                self.notes.append_attributes |= t.color != st.text_color
+                    || t.font != st.font
+                    || t.char_height != st.char_height
+                    || t.expansion != st.expansion
+                    || t.spacing != st.spacing;
                 let room = MAX_CHARS.saturating_sub(t.text.chars().count());
                 self.notes.text_cut |= s.chars().count() > room;
                 t.text.extend(s.chars().take(room));
@@ -1684,30 +1755,29 @@ impl Player {
         if t.text.trim().is_empty() {
             return;
         }
-        let st = &t.st;
-        if st.text_path != 0 {
+        if t.path != 0 {
             self.notes.text_path = true;
         }
-        if st.spacing != 0.0 {
+        if t.spacing != 0.0 {
             self.notes.character_spacing = true;
         }
         let len = |v: [f64; 2]| v[0].hypot(v[1]);
-        let (base, up) = (map.dir(st.base), map.dir(st.up));
+        let (base, up) = (map.dir(t.base), map.dir(t.up));
         let (bl, ul) = (len(base), len(up));
         if !(bl > 0.0 && ul > 0.0 && bl.is_finite() && ul.is_finite()) {
             return;
         }
-        let height = st.char_height.map_or(map.side / 100.0, |h| h.abs() * map.k);
+        let height = t.char_height.map_or(map.side / 100.0, |h| h.abs() * map.k);
         // Text space: x along the base vector, y down against the up vector, in points.
-        let (bx, by) = (base[0] / bl * st.expansion, base[1] / bl * st.expansion);
+        let (bx, by) = (base[0] / bl * t.expansion, base[1] / bl * t.expansion);
         let (dx, dy) = (-up[0] / ul, -up[1] / ul);
-        let h_align = match st.align.0 {
+        let h_align = match t.align.0 {
             2 => HAlign::Center,
             3 => HAlign::Right,
             _ => HAlign::Left,
         };
         // Cap and half are put on the baseline, that far below the reference point.
-        let (v_align, drop) = match st.align.1 {
+        let (v_align, drop) = match t.align.1 {
             1 => (VAlign::Top, 0.0),
             2 => (VAlign::Baseline, height),
             3 => (VAlign::Baseline, height / 2.0),
@@ -1716,8 +1786,7 @@ impl Player {
         };
         let at = map.pt(t.at);
         let transform = [bx, by, dx, dy, at[0] + dx * drop, at[1] + dy * drop];
-        let name = usize::try_from(st.font - 1).ok().and_then(|i| st.fonts.get(i)).cloned().unwrap_or_default();
-        let font = font(&name, height / CAP_HEIGHT);
+        let font = font(&t.name, height / CAP_HEIGHT);
         if !transform.iter().all(|v| v.is_finite()) || !height.is_finite() || !font.height.is_finite() {
             self.notes.damaged_elements = self.notes.damaged_elements.saturating_add(1);
             return;
@@ -1725,8 +1794,7 @@ impl Player {
         if height <= 0.0 {
             return;
         }
-        let color = rgba(st.rgb(st.text_color));
-        let region = self.region_of(st);
+        let color = rgba(t.rgb);
         self.push(Item::Text(Box::new(Text {
             transform,
             text: t.text,
@@ -1737,13 +1805,14 @@ impl Player {
             h_align,
             v_align,
             clip: None,
-            region,
+            region: t.region,
             clips: Vec::new(),
         })));
     }
 
-    /// CELL ARRAY. One past the item, cell or byte limits, or whose cells can't be read, is counted in
-    /// `dropped_images`; one without its parameters is `None`.
+    /// CELL ARRAY. One past the item, cell or byte limits, a run-length one that decodes to more
+    /// than its share of the file, or whose cells can't be read, is counted in `dropped_images`;
+    /// one without its parameters is `None`.
     fn cell_array(&mut self, p: &mut Params, st: &State, map: Map) -> Option<()> {
         let (pp, qq, rr) = (p.point(st)?, p.point(st)?, p.point(st)?);
         let (nx, ny, local, mode) = (p.i(st)?, p.i(st)?, p.i(st)?, p.e()?);
@@ -1772,6 +1841,18 @@ impl Player {
                 return Some(());
             }
         };
+        // Run-length rows can decode to far more than their bytes. Past a share of the file's
+        // size the array is dropped, and every array that is decoded counts, so a file of many
+        // small arrays that end early can't keep the reader writing either.
+        if mode != 1 {
+            let allowed = RUN_LENGTH_BASE.saturating_add(RUN_LENGTH_PER_INPUT_BYTE.saturating_mul(self.input_len));
+            let total = self.run_length.saturating_add(n as usize * 4);
+            if total > allowed {
+                self.pic.dropped_images += 1;
+                return Some(());
+            }
+            self.run_length = total;
+        }
         let Some(rgba_px) = cells(p.rest(), st, nx, ny, comps, bits, mode == 1) else {
             self.pic.dropped_images += 1;
             return Some(());
@@ -2019,18 +2100,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn text_and_its_font_family_share_the_retained_byte_budget() {
+    fn text_its_font_family_and_its_item_share_the_retained_byte_budget() {
         let family = "Example Family";
         let text = "é";
-        let bytes = text.len() + family.len();
-        for room in [bytes, bytes - 1] {
+        let run = |kept: usize| {
             let mut player = Player::new(576.0);
             player.st.fonts = Arc::new(vec![family.to_string()]);
             player.begin_body();
-            player.kept = MAX_BYTES - room;
-            player.text = Some(PendingText { at: [0.0, 0.0], text: text.to_string(), st: player.st.clone() });
+            player.kept = kept;
+            player.text = Some(player.pending_text([0.0, 0.0], text.to_string(), &player.st));
             player.flush_text();
-            if room == bytes {
+            player
+        };
+        // What the text costs: its string and its family, the item that holds them and its clip.
+        let cost = run(0).kept;
+        assert!(cost >= text.len() + family.len() + std::mem::size_of::<Item>() + std::mem::size_of::<[f32; 4]>(), "{cost}");
+        for room in [cost, cost - 1] {
+            let player = run(MAX_BYTES - room);
+            if room == cost {
                 assert!(!player.pic.truncated);
                 assert_eq!(player.pic.items.len(), 1);
                 assert_eq!(player.kept, MAX_BYTES);
@@ -2041,6 +2128,85 @@ mod tests {
                 assert_eq!(player.kept, MAX_BYTES - room);
             }
         }
+    }
+
+    #[test]
+    fn a_dashed_clipped_path_counts_its_item_dashes_and_clip_region() {
+        let segs = vec![Seg::Move(0.0, 0.0), Seg::Line(1.0, 1.0)];
+        let item = |dash: usize, region: usize| Item::Path {
+            segs: segs.clone(),
+            fill: None,
+            stroke: Some(([0, 0, 0, 255], 1.0)),
+            line: LineStyle { dash: vec![1.0; dash], ..LineStyle::default() },
+            even_odd: true,
+            region: (region > 0).then(|| vec![[0.0; 4]; region]),
+            clips: Vec::new(),
+        };
+        let cost = |item: Item| {
+            let mut player = Player::new(576.0);
+            player.push(item);
+            assert!(!player.pic.truncated);
+            player.kept
+        };
+        let bare = cost(item(0, 0));
+        assert_eq!(bare, 2 * std::mem::size_of::<Seg>() + std::mem::size_of::<Item>());
+        assert_eq!(cost(item(6, 0)) - bare, 6 * std::mem::size_of::<f32>());
+        assert_eq!(cost(item(0, 3)) - bare, 3 * std::mem::size_of::<[f32; 4]>());
+    }
+
+    fn element(class: u8, id: u8, params: Vec<u8>) -> Element<'static> {
+        Element { class, id, params: params.into() }
+    }
+
+    /// TEXT (4) or APPEND TEXT (6) parameters: a point for the first, the final flag and a string.
+    fn text_params(first: bool, last: bool, text: &str) -> Vec<u8> {
+        let mut words: Vec<i16> = if first { vec![10, 10] } else { Vec::new() };
+        words.push(i16::from(last));
+        let mut params: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+        params.push(text.len() as u8);
+        params.extend(text.bytes());
+        params
+    }
+
+    #[test]
+    fn pending_text_shares_no_color_table_so_a_table_element_does_not_copy_it() {
+        let mut player = Player::new(576.0);
+        player.seen_picture = true;
+        player.begin_body();
+        player.st.table = Arc::new((0..MAX_TABLE as u32).map(|i| (i, [1, 2, 3])).collect());
+        let table = Arc::as_ptr(&player.st.table);
+
+        player.element(&element(4, 4, text_params(true, false, "ab")));
+        assert!(player.text.is_some());
+        assert_eq!(Arc::strong_count(&player.st.table), 1, "the pending text holds no share of the table");
+
+        // A COLOUR TABLE element while text waits changes the table where it is, every time.
+        for i in 1..=8u8 {
+            player.element(&element(5, 34, vec![i, 9, 9, 9]));
+            player.element(&element(4, 4, text_params(true, false, "ab")));
+            assert_eq!(Arc::strong_count(&player.st.table), 1);
+            assert!(Arc::as_ptr(&player.st.table) == table, "the table was copied");
+        }
+        assert_eq!(player.st.table.get(&8), Some(&[9, 9, 9]));
+    }
+
+    #[test]
+    fn text_keeps_the_color_it_began_with_when_the_table_changes_before_its_end() {
+        let mut player = Player::new(576.0);
+        player.seen_picture = true;
+        player.begin_body();
+        // Text color 1 is index 1 of the table.
+        player.element(&element(5, 34, vec![1, 1, 2, 3]));
+        player.element(&element(4, 4, text_params(true, false, "ab")));
+        player.element(&element(5, 34, vec![1, 9, 9, 9]));
+        player.element(&element(4, 6, text_params(false, true, "c")));
+        let [Item::Text(t)] = &player.pic.items[..] else { panic!("one text: {:?}", player.pic.items) };
+        assert_eq!(t.text, "abc");
+        assert_eq!(t.color, [1, 2, 3, 255]);
+        // The color the table gave later is the one for text that begins after it.
+        player.element(&element(4, 4, text_params(true, true, "d")));
+        let Some(Item::Text(t)) = player.pic.items.last() else { panic!("a second text") };
+        assert_eq!(t.color, [9, 9, 9, 255]);
     }
 
     #[test]
@@ -2084,7 +2250,7 @@ mod tests {
                 player.begin_body();
                 match counter {
                     0 => player.segs = MAX_SEGS - budget,
-                    1 => player.kept = MAX_BYTES - budget * std::mem::size_of::<Seg>(),
+                    1 => player.kept = MAX_BYTES - budget * std::mem::size_of::<Seg>() - ITEM_RESERVE,
                     _ => {
                         player.segs = MAX_SEGS - budget - 1;
                         let mut figure = Path::default();
@@ -2106,7 +2272,7 @@ mod tests {
                 // returns as a damaged element and allows playback to continue.
                 match counter {
                     0 => player.segs = MAX_SEGS - budget,
-                    1 => player.kept = MAX_BYTES - budget * std::mem::size_of::<Seg>(),
+                    1 => player.kept = MAX_BYTES - budget * std::mem::size_of::<Seg>() - ITEM_RESERVE,
                     _ => {
                         player.segs = MAX_SEGS - budget - 1;
                         player.figure.as_mut().unwrap().segs.truncate(1);
