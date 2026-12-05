@@ -2198,9 +2198,11 @@ const STYLE_WORDS: [&str; 11] = ["bold", "italic", "oblique", "roman", "regular"
 
 /// Words that name a width or weight in a style suffix after a hyphen, as in
 /// `HelveticaNeue-CondensedBold`. After a space they stay in the family, as in Arial Narrow.
-/// Weights the font has no field for, such as Black and Thin, stay in the family name.
-/// `It` is the italic of names such as `MinionPro-BoldIt`.
-const SUFFIX_WORDS: [&str; 9] = ["condensed", "cond", "narrow", "compressed", "extended", "expanded", "extra", "ultra", "it"];
+/// Weights the font has no field for, such as Black and Thin, are among them: alone, as in
+/// `Arial-Black`, they stay in the family name. `It` is the italic of names such as
+/// `MinionPro-BoldIt`.
+const SUFFIX_WORDS: [&str; 12] =
+    ["condensed", "cond", "narrow", "compressed", "extended", "expanded", "extra", "ultra", "black", "heavy", "thin", "it"];
 
 /// The font a font list name asks for at `size` points: `Helvetica-BoldOblique` and
 /// `Helvetica Bold Oblique` are Helvetica, bold and italic.
@@ -2251,7 +2253,15 @@ fn font(name: &str, size: f64) -> Font {
         family: family.trim().to_string(),
         height: -(size as f32),
         width: 0.0,
-        weight: if style.contains("bold") || style.contains("demi") { 700 } else { 400 },
+        weight: if style.contains("black") || style.contains("heavy") {
+            900
+        } else if style.contains("bold") || style.contains("demi") {
+            700
+        } else if style.contains("thin") {
+            100
+        } else {
+            400
+        },
         italic: style.contains("italic") || style.contains("oblique") || style.trim_end_matches(['-', ' ']).ends_with("it"),
         underline: false,
         strike: false,
@@ -2545,6 +2555,9 @@ mod tests {
         assert_eq!(parts("Helvetica-Narrow"), ("Helvetica-Narrow".to_string(), 400, false));
         assert_eq!(parts("Helvetica-Narrow-Bold"), ("Helvetica".to_string(), 700, false));
         assert_eq!(parts("MinionPro-BoldIt"), ("MinionPro".to_string(), 700, true));
+        assert_eq!(parts("Avenir-BlackOblique"), ("Avenir".to_string(), 900, true));
+        assert_eq!(parts("Arial-Black Italic"), ("Arial".to_string(), 900, true));
+        assert_eq!(parts("Roboto-ThinItalic"), ("Roboto".to_string(), 100, true));
         assert_eq!(parts("MinionPro-BoldIt "), ("MinionPro".to_string(), 700, true));
         assert_eq!(parts("MinionPro-It"), ("MinionPro-It".to_string(), 400, false));
         assert_eq!(parts("Arial Narrow"), ("Arial Narrow".to_string(), 400, false));
