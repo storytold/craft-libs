@@ -6,15 +6,15 @@ pub(crate) mod stories;
 
 use crate::canvas::{CanvasRulers, CanvasSpace, canvas_space};
 use crate::contract::{Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Role};
-use crate::primitives::{ContentPainterCx, Dashes, PaintShape, Rule, StrokeWidth, TextRun};
+use crate::primitives::{ContentPainterCx, Dashes, PaintShape, Rule, Span, StrokeWidth, TextRun};
 use crate::runtime::env::{Env, Units};
-use crate::style::{ComponentStyle, DataColor, RuleLook, RuleWidth, StyleColor, StyleCx, TypeRole, UiTokens};
+use crate::style::{ComponentStyle, DataColor, RuleLook, RuleWidth, StyleColor, StyleCx, TypeRole};
 use craft_behavior::geometry::{EqualGap, SnapLine};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, CanvasView, Metrics, Sense};
 use craft_theme::{Rgba, contrast_ratio};
 use egui::emath::GuiRounding as _;
-use egui::{Color32, CornerRadius, Pos2, Response, Vec2};
+use egui::{Color32, Pos2, Rect, Response, Vec2};
 
 /// An alignment line of [`SmartGuides`], in document coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,16 +143,21 @@ pub struct SmartGuidesStyle {
     label_height: f32,
     /// Between the line through a distance's middle and the left edge of its label.
     label_gap: f32,
-    radius: CornerRadius,
+    /// The side of the square left out of each corner of a label, in whole physical pixels.
+    notch: f32,
+    /// The label's text size as a share of the caption's, so the text is the theme's tag text size.
+    text_scale: f32,
 }
 
 /// The alignment lines and distances an app shows while something moves (Smart Guides and Alt distances).
 ///
 /// Paint only: the app computes what aligns and how far apart things are. A [`SmartLine`] is a thin line in the smart
-/// guide colour, an extension is dashed or dotted, a [`Measure`] has end caps and a label on a pill beside its middle
-/// (the distance in the canvas's ruler units unless the app gives the text). [`color`](Self::color) replaces the
-/// colour (an app's "Smart Guide Color" preference); the label text stays dark or light, whichever contrasts more with
-/// it. [`bounds`](Self::bounds) outlines the moving object. Not in the accessibility tree: they
+/// guide colour, an extension is dashed or dotted, a [`Measure`] has end caps and a label (the distance in the canvas's
+/// ruler units unless the app gives the text, at the theme's tag text size with tabular figures, so labels of as many
+/// digits are as wide) beside its middle on a square fill with the theme's tag notch left out of each corner.
+/// [`color`](Self::color) replaces the colour (an app's "Smart Guide Color" preference); the label text stays dark or
+/// light, whichever contrasts more with it. [`bounds`](Self::bounds) outlines the moving object. Not in the
+/// accessibility tree: they
 /// are hints during a gesture, whose result the moved object's own value reports.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(canvas_control, content_painter)]
@@ -239,8 +244,27 @@ pub(crate) fn paint_lines(
     }
 }
 
-/// The distance loop of [`SmartGuides`]'s paint: a line per measure with end caps and its label on a pill over its
-/// middle, or for an equal gap no caps and the pill beside the line. The tool host paints the measures a tool added
+/// `rect` (on whole physical pixels) as square-cornered rects that leave out a square of `notch` physical pixels,
+/// rounded to whole pixels, at each corner: a middle band across the full width and a band above and below it between
+/// the notches. They don't overlap, so a translucent fill stays even, and their edges lie on pixel edges, so no edge
+/// is antialiased.
+fn notched(rect: Rect, notch: f32, ppp: f32) -> Vec<Rect> {
+    // At most half of each side, in whole physical pixels, so an odd side doesn't put a band edge on a half pixel.
+    let half = |side: f32| (side * ppp / 2.0).floor() / ppp;
+    let notch = (notch.round() / ppp).min(half(rect.width())).min(half(rect.height()));
+    if notch <= 0.0 {
+        return vec![rect];
+    }
+    let (x0, x1, y0, y1) = (rect.min.x, rect.max.x, rect.min.y, rect.max.y);
+    vec![
+        Rect::from_min_max(Pos2::new(x0 + notch, y0), Pos2::new(x1 - notch, y0 + notch)),
+        Rect::from_min_max(Pos2::new(x0, y0 + notch), Pos2::new(x1, y1 - notch)),
+        Rect::from_min_max(Pos2::new(x0 + notch, y1 - notch), Pos2::new(x1 - notch, y1)),
+    ]
+}
+
+/// The distance loop of [`SmartGuides`]'s paint: a line per measure with end caps and its label on a notched square fill
+/// beside its middle, or for an equal gap no caps and the label beside the line. The tool host paints the measures a tool added
 /// through it.
 pub(crate) fn paint_measures(
     painter: &ContentPainterCx<'_>,
@@ -273,7 +297,7 @@ pub(crate) fn paint_measures(
                 painter.painter.extend(arrowheads(&line, a, b, style.head, ppp));
             }
             let text = measure.text(&rulers, numbers);
-            let run = TextRun::new(text.as_str()).role(TypeRole::Caption).color(ink);
+            let run = TextRun::spans(vec![Span::new(text.as_str()).tabular()]).role(TypeRole::Caption).size_scale(style.text_scale).color(ink);
             let layout = draw.layout(&run, f32::INFINITY);
             let size = layout.size() + 2.0 * style.pad;
             let middle = a.lerp(b, 0.5);
@@ -284,7 +308,9 @@ pub(crate) fn paint_measures(
             } else {
                 egui::Rect::from_center_size(middle - Vec2::new(style.beside + size.x / 2.0, 0.0), size).round_to_pixels(ppp)
             };
-            painter.painter.rect_filled(pill, style.radius, fill);
+            for part in notched(pill, style.notch, ppp) {
+                painter.painter.rect_filled(part, 0.0, fill);
+            }
             let at: Pos2 = pill.center() - layout.size() / 2.0;
             draw.galley(at, &layout);
         }
@@ -345,7 +371,8 @@ impl Component for SmartGuides<'_> {
             beside: tokens.space.gap.item + tokens.stroke.thin,
             label_height: tokens.size.control.sm,
             label_gap: tokens.space.gap.item,
-            radius: UiTokens::corner(tokens.shape.radius.control),
+            notch: tokens.size.tag.notch,
+            text_scale: tokens.size.tag.text / tokens.typography.get(TypeRole::Caption).size.max(1.0),
         }
     }
 

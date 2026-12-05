@@ -130,6 +130,8 @@ enum RailEvent<T> {
     TornOff(TornOff<SlotId>),
     /// The Edit Toolbar button's response in the run.
     EditToolbar(Response),
+    /// A measuring response, used only when no real response is available.
+    MeasuredEditToolbar(Response),
     /// The Edit Toolbar row of the Extra Tools flyout ran.
     EditToolbarRow,
     /// A click, Enter or Space ran the Edit Toolbar button.
@@ -510,7 +512,9 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         // of the rail's view stays a focus stop and an accessibility node.
                                         let view = MemoView::new(("slot", slot.id), props, slot_button::<T>).shown_out_of_view();
                                         let shown = view.show(ui).flatten();
-                                        if let Some(rect) = shown {
+                                        if let Some(rect) = shown
+                                            && !crate::runtime::measure::active(ui.ctx())
+                                        {
                                             shown_at.push((*index, rect));
                                         }
                                         for event in events {
@@ -532,7 +536,11 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             None if editing => {
                                                 let more = IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui);
                                                 edit_toolbar = Some(more.response.id);
-                                                sent.send(RailEvent::EditToolbar(more.response));
+                                                if !crate::runtime::measure::active(ui.ctx()) {
+                                                    sent.send(RailEvent::EditToolbar(more.response));
+                                                } else {
+                                                    sent.send(RailEvent::MeasuredEditToolbar(more.response));
+                                                }
                                             }
                                             // Without extra tools the cell is a slot of its own (photocraft#17831): a click
                                             // opens the drawer, and a hold, a drag away or a right click opens a flyout of
@@ -552,7 +560,11 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                                 if more.activated {
                                                     sent.send(RailEvent::EditToolbarClicked);
                                                 }
-                                                sent.send(RailEvent::EditToolbar(more.response));
+                                                if !crate::runtime::measure::active(ui.ctx()) {
+                                                    sent.send(RailEvent::EditToolbar(more.response));
+                                                } else {
+                                                    sent.send(RailEvent::MeasuredEditToolbar(more.response));
+                                                }
                                             }
                                         }
                                     }
@@ -761,7 +773,8 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             edit_toolbar = edit;
             *laid.borrow_mut() = slots;
         });
-        let (mut select, mut double_clicked, mut flyout, mut dropped, mut torn_off, mut ran) = (None, None, None, None, None, None);
+        let (mut select, mut double_clicked, mut flyout, mut dropped, mut torn_off, mut ran, mut measured) =
+            (None, None, None, None, None, None, None);
         let (mut edit_toolbar_row, mut edit_toolbar_clicked) = (false, false);
         for event in events {
             match event {
@@ -771,12 +784,13 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
                 RailEvent::Dropped(drop) => dropped = Some(drop),
                 RailEvent::TornOff(torn) => torn_off = Some(torn),
                 RailEvent::EditToolbar(response) => ran = Some(response),
+                RailEvent::MeasuredEditToolbar(response) => measured = Some(response),
                 RailEvent::EditToolbarRow => edit_toolbar_row = true,
                 RailEvent::EditToolbarClicked => edit_toolbar_clicked = true,
             }
         }
         // A replayed grid sends nothing: its button is shown again, and its response is read back.
-        let edit_toolbar = ran.or_else(|| edit_toolbar.and_then(|id| crate::contract::response_of(ui, id)));
+        let edit_toolbar = ran.or_else(|| edit_toolbar.and_then(|id| crate::contract::response_of(ui, id))).or(measured);
         // While the toolbar is edited the cell is a plain button, whose response's click is its own; otherwise the
         // flyout slot reports its clicks.
         let edit_toolbar_clicked = edit_toolbar_clicked || (editing && edit_toolbar.as_ref().is_some_and(crate::contract::clicked));
