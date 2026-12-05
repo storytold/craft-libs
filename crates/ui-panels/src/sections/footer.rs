@@ -929,14 +929,18 @@ impl FooterBar {
                         // Every button in a row is as wide as the widest: each keeps room for the widest one's label, as
                         // the scope's words show it, so a long translation widens all of them. A column's buttons fill
                         // the column instead, and side buttons standing in a row in a short window (`one_line`) keep their
-                        // own widths so that the row fits where it can.
-                        let widest = widgets.iter_mut().map(|(at, widget)| (*at, widget.measure_in(ui, Proposal::Ideal).x)).fold(
-                            None,
-                            |widest: Option<(usize, f32)>, (at, width)| match widest {
-                                Some((_, most)) if most >= width => widest,
-                                _ => Some((at, width)),
-                            },
-                        );
+                        // own widths so that the row fits where it can. The measure is a run of its own (`measure::run`):
+                        // it joins no kept transcript of the body around the footer, so a real run does not check it
+                        // against what the button, shown with the widest one's room, answered there.
+                        let widest = crate::runtime::measure::run(ui.ctx(), || {
+                            widgets.iter_mut().map(|(at, widget)| (*at, widget.measure_in(ui, Proposal::Ideal).x)).fold(
+                                None,
+                                |widest: Option<(usize, f32)>, (at, width)| match widest {
+                                    Some((_, most)) if most >= width => widest,
+                                    _ => Some((at, width)),
+                                },
+                            )
+                        });
                         if let Some((widest, _)) = widest {
                             let room = buttons[widest].label.resolved(&Env::of(ui).words);
                             widgets = widgets.into_iter().map(|(at, widget)| (at, widget.room_for(room.clone()))).collect();
