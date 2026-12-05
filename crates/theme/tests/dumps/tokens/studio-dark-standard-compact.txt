@@ -82,6 +82,7 @@ overlay.handle_stroke = #8b7cf6ff
 overlay.marquee = #ffffffff
 overlay.guide = #4affffff
 overlay.guide_drag = #333333ff
+overlay.guide_selected = #0000ffff
 overlay.grid = #8c8c8cff
 overlay.checker_light = #fafafaff
 overlay.checker_dark = #d6d6d6ff
