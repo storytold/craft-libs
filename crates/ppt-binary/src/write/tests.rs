@@ -9,6 +9,7 @@ use craft_pptx::{
     SlideId, TextBody, Xfrm,
 };
 
+use crate::doc::rt;
 use crate::tests::AppDefaults;
 
 fn png() -> Vec<u8> {
@@ -177,6 +178,11 @@ fn what_the_file_cannot_hold_is_named() {
     assert!(lost.iter().any(|l| l.contains("links")), "{lost:?}");
     let back = read(&bytes);
     assert!(back.slides[0].shapes.len() < written);
+    // Only the ink is left out.
+    let names: Vec<&str> = back.slides[0].shapes.iter().map(|s| s.name.as_str()).collect();
+    for kept in p.slides[0].shapes.iter().filter(|s| !matches!(s.kind, ShapeKind::Ink { .. })) {
+        assert!(names.contains(&kept.name.as_str()), "{} missing from {names:?}", kept.name);
+    }
     let (_, clean) = crate::export_report(&deck()).unwrap();
     assert!(clean.is_empty(), "{clean:?}");
 }
@@ -194,4 +200,164 @@ fn a_slides_title_text_is_in_the_slide_list_where_the_outline_reads_it() {
     let back = read(&bytes);
     let title = find(&back.slides[0], |sh| sh.ph_type() == Some(PhType::Title));
     assert_eq!(title.text.as_ref().unwrap().text(), "Quarterly review");
+}
+
+/// The document stream's top-level records, and the records under `kind` (searched depth first).
+fn records(bytes: &[u8]) -> Vec<u8> {
+    let file = craft_cfb::CompoundFile::open(bytes).unwrap();
+    file.read_path_capped(crate::DOCUMENT_STREAM, bytes.len() as u64).unwrap()
+}
+
+fn each_record(b: &[u8], f: &mut dyn FnMut(&crate::record::Rec)) {
+    for r in crate::record::Records::new(b) {
+        f(&r);
+        if r.ver == 0xF {
+            each_record(r.data, f);
+        }
+    }
+}
+
+#[test]
+fn record_versions_are_the_ones_the_format_requires() {
+    let stream = records(&crate::export(&deck()).unwrap());
+    let mut seen = vec![];
+    each_record(&stream, &mut |r| {
+        if let Some(v) = match r.kind {
+            rt::DOCUMENT_ATOM | rt::NOTES_ATOM => Some(1),
+            rt::SLIDE_ATOM => Some(2),
+            _ => None,
+        } {
+            seen.push((r.kind, r.ver, v));
+        }
+    });
+    assert!(seen.iter().any(|s| s.0 == rt::NOTES_ATOM));
+    assert!(seen.iter().all(|(_, have, want)| have == want), "{seen:?}");
+}
+
+#[test]
+fn shape_ids_stay_unique_when_a_drawing_fills_its_cluster() {
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.shapes.extend((0..1100).map(|i| shape(5000 + i, [1.0, 1.0, 5.0, 5.0])));
+    let stream = records(&crate::export(&p).unwrap());
+    let mut ids = vec![];
+    each_record(&stream, &mut |r| {
+        if r.kind == rt::FSP {
+            ids.extend(r.u32(0));
+        }
+    });
+    let n = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert!(n > 1100);
+    assert_eq!(ids.len(), n, "a shape id is used twice");
+}
+
+#[test]
+fn a_deck_with_more_pages_than_drawing_ids_is_refused() {
+    let mut p = deck();
+    let more = p.slides[0].clone();
+    p.slides.extend((0..2100).map(|_| more.clone()));
+    assert!(matches!(crate::export(&p), Err(crate::WriteError::TooLarge(_))));
+}
+
+#[test]
+fn body_text_written_before_the_title_still_takes_the_second_outline_slot() {
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let mut body = shape(1030, [40.0, 120.0, 640.0, 300.0]);
+    body.ph = Some(Placeholder { kind: PhType::Body, idx: 1, ..Default::default() });
+    body.text = Some(TextBody::from_text("Agenda"));
+    s.shapes.insert(0, body);
+    let bytes = crate::export(&p).unwrap();
+    let file = craft_cfb::CompoundFile::open(&bytes).unwrap();
+    let user = file.read_path_capped("Current User", bytes.len() as u64).unwrap();
+    let stream = records(&bytes);
+    let d = crate::doc::read(&user, &stream).unwrap();
+    // Each block's header is numbered by its place, the title's first.
+    let headers: Vec<(u16, u32)> =
+        d.slides[0].outline.iter().map(|b| b.clone().next().map(|h| (h.instance, h.u32(0).unwrap_or(9))).unwrap()).collect();
+    assert_eq!(headers, [(0, super::text::ty::TITLE), (1, super::text::ty::BODY)]);
+    let back = read(&bytes);
+    let text = |k: PhType| find(&back.slides[0], |sh| sh.ph_type() == Some(k)).text.as_ref().unwrap().text();
+    assert_eq!((text(PhType::Title), text(PhType::Body)), ("Quarterly review".to_string(), "Agenda".to_string()));
+}
+
+#[test]
+fn numbered_paragraphs_read_back_numbered_in_outline_text_and_text_boxes() {
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let numbered =
+        |scheme: &str, start_at: u32| ParaProps { bullet: Some(Bullet::AutoNum { scheme: scheme.into(), start_at }), ..Default::default() };
+    let mut body = shape(1030, [40.0, 120.0, 640.0, 300.0]);
+    body.ph = Some(Placeholder { kind: PhType::Body, idx: 1, ..Default::default() });
+    body.text = Some(TextBody {
+        paragraphs: vec![
+            Paragraph { props: numbered("romanUcPeriod", 1), runs: vec![Run::new("One")], ..Default::default() },
+            Paragraph { props: ParaProps { bullet: Some(Bullet::None), ..Default::default() }, runs: vec![Run::new("Plain")], ..Default::default() },
+        ],
+        ..Default::default()
+    });
+    s.shapes.push(body);
+    let tb = s.shapes.iter_mut().find(|sh| sh.id == ShapeId(1002)).unwrap();
+    tb.text.as_mut().unwrap().paragraphs[1].props.bullet = Some(Bullet::AutoNum { scheme: "alphaLcParenR".into(), start_at: 3 });
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.is_empty(), "{lost:?}");
+    let back = read(&bytes);
+    let bullets = |name: &str| -> Vec<Option<Bullet>> {
+        find(&back.slides[0], |sh| sh.name == name).text.as_ref().unwrap().paragraphs.iter().map(|p| p.props.bullet.clone()).collect()
+    };
+    assert_eq!(bullets("Shape 1030")[0], Some(Bullet::AutoNum { scheme: "romanUcPeriod".into(), start_at: 1 }));
+    assert!(!matches!(bullets("Shape 1030")[1], Some(Bullet::AutoNum { .. })));
+    assert_eq!(bullets("Shape 1002")[1], Some(Bullet::AutoNum { scheme: "alphaLcParenR".into(), start_at: 3 }));
+}
+
+#[test]
+fn groups_keep_their_turn_and_hidden_flag_and_gradients_their_colours() {
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let group = s.shapes.iter_mut().find(|sh| sh.id == ShapeId(1005)).unwrap();
+    group.xfrm.as_mut().unwrap().rot = 30.0;
+    group.hidden = true;
+    let rect = s.shapes.iter_mut().find(|sh| sh.id == ShapeId(1003)).unwrap();
+    let c = |r, g, b| ColorRef::rgb(Rgba::rgb(r, g, b));
+    let stop = |pos: f64, color: ColorRef| craft_pptx::style::GradientStop { pos, color };
+    rect.fill = Some(Fill::Gradient(craft_pptx::style::Gradient {
+        stops: vec![stop(0.0, c(255, 0, 0)), stop(0.4, c(0, 255, 0)), stop(1.0, c(0, 0, 255))],
+        shape: Some(craft_pptx::style::GradientShape::Linear { angle: 90.0, scaled: false }),
+        flip: None,
+        rotate_with_shape: Some(true),
+        tile: [0.0; 4],
+    }));
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.is_empty(), "{lost:?}");
+    let back = read(&bytes);
+    let g = find(&back.slides[0], |sh| sh.name == "Shape 1005");
+    assert!(g.hidden);
+    assert!((g.xfrm.unwrap().rot - 30.0).abs() < 0.01);
+    let Some(Fill::Gradient(gr)) = &find(&back.slides[0], |sh| sh.name == "Shape 1003").fill else { panic!("no gradient") };
+    let colours: Vec<Rgba> = gr.stops.iter().map(|s| s.color.resolve(&back.masters[0].scheme(), None)).collect();
+    assert_eq!(colours, [Rgba::rgb(255, 0, 0), Rgba::rgb(0, 255, 0), Rgba::rgb(0, 0, 255)]);
+    assert!(gr.stops.windows(2).all(|w| w[0].pos < w[1].pos));
+}
+
+#[test]
+fn a_slide_on_a_layout_with_its_own_background_keeps_it() {
+    let mut p = deck();
+    let m = Arc::make_mut(&mut p.masters[0]);
+    let id = p.slides[0].layout;
+    let green = Fill::solid(ColorRef::rgb(Rgba::rgb(0, 160, 0)));
+    m.layouts.iter_mut().find(|l| l.id == id).unwrap().background = Some(craft_pptx::Background::Fill { fill: green.clone() });
+    let back = read(&crate::export(&p).unwrap());
+    assert_eq!(back.slides[0].background, Some(craft_pptx::Background::Fill { fill: green }));
+    assert_eq!(back.slides[1].background, None);
+}
+
+#[test]
+fn the_document_footer_settings_read_back() {
+    let mut p = deck();
+    p.header_footer = craft_pptx::HeaderFooter { footer: true, footer_text: "Workshop".into(), slide_number: true, ..Default::default() };
+    let back = read(&crate::export(&p).unwrap());
+    assert!(back.header_footer.footer && back.header_footer.slide_number);
+    assert_eq!(back.header_footer.footer_text, "Workshop");
 }

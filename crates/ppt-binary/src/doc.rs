@@ -286,6 +286,8 @@ impl Doc<'_> {
 pub struct SlideAtom {
     /// `SlideLayoutType`.
     pub geom: u32,
+    /// The `PlaceholderEnum` of each of the layout's placeholders.
+    pub placeholders: [u8; 8],
     pub master_id: u32,
     pub follow_master_objects: bool,
     pub follow_master_scheme: bool,
@@ -299,6 +301,7 @@ pub fn slide_atom(container: &Rec) -> SlideAtom {
     let flags = a.u16(20).unwrap_or(0x7);
     SlideAtom {
         geom: a.u32(0).unwrap_or(0),
+        placeholders: a.data.get(4..12).and_then(|b| b.try_into().ok()).unwrap_or_default(),
         master_id: a.u32(12).unwrap_or(0),
         follow_master_objects: flags & 0x1 != 0,
         follow_master_scheme: flags & 0x2 != 0,
@@ -362,19 +365,21 @@ pub fn headers_footers(container: &Rec, instance: u16) -> Option<HeadersFooters>
     })
 }
 
+/// The records in a `ProgTags`' `___PPT9` tag (its data is an atom whose body holds records).
+pub fn ppt9_data<'a>(tags: &Rec<'a>) -> Option<&'a [u8]> {
+    let ppt9 = tags
+        .children_of(rt::PROG_BINARY_TAG)
+        .find(|tag| tag.child(rt::CSTRING).is_some_and(|name| cstring_units(name.data).eq("___PPT9".encode_utf16())));
+    ppt9.and_then(|t| t.child(rt::BINARY_TAG_DATA)).map(|d| d.data)
+}
+
 /// The PowerPoint 2000 paragraph formatting of the slides' outline text ([MS-PPT] §2.4.22.10,
 /// the document's `___PPT9` tag): by slide id and text type, one `StyleTextProp9Atom` for each of
 /// the slide's outline blocks of that type, in order.
 pub fn outline_numbering(document: &Rec) -> HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> {
     let mut out: HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> = HashMap::new();
-    let tags = document.child(rt::LIST).and_then(|l| l.child(rt::PROG_TAGS));
-    let Some(tags) = tags else { return out };
-    let ppt9 = tags
-        .children_of(rt::PROG_BINARY_TAG)
-        .find(|tag| tag.child(rt::CSTRING).is_some_and(|name| cstring_units(name.data).eq("___PPT9".encode_utf16())));
-    let Some(data) = ppt9.and_then(|t| t.child(rt::BINARY_TAG_DATA)) else { return out };
-    // The tag's data is an atom whose body holds records.
-    for props in Records::new(data.data).filter(|r| r.kind == rt::OUTLINE_TEXT_PROPS9) {
+    let Some(data) = document.child(rt::LIST).and_then(|l| l.child(rt::PROG_TAGS)).and_then(|t| ppt9_data(&t)) else { return out };
+    for props in Records::new(data).filter(|r| r.kind == rt::OUTLINE_TEXT_PROPS9) {
         let mut header = None;
         for r in props.children() {
             if r.kind == rt::OUTLINE_TEXT_PROPS_HEADER {

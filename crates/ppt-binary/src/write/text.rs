@@ -2,6 +2,7 @@
 //! master text styles, and a shape's text block (`TextHeaderAtom`, `TextCharsAtom`,
 //! `StyleTextPropAtom` and its field atoms).
 
+use craft_drawingml::theme::{FontScheme, FontSet};
 use craft_pptx::text::{Align, Bullet, LevelStyle, ListStyle, ParaProps, RunKind, Spacing};
 use craft_pptx::{ColorScheme, Fill, RunProps, TextBody};
 
@@ -73,19 +74,38 @@ impl Fonts {
 pub(crate) struct TextCtx<'a> {
     pub fonts: &'a mut Fonts,
     pub scheme: &'a ColorScheme,
-    /// The theme's heading and body fonts, for `+mj-lt` and `+mn-lt`.
-    pub major: &'a str,
-    pub minor: &'a str,
+    /// The theme's heading and body fonts, for `+mj-lt`, `+mn-ea` and the like.
+    pub theme: &'a FontScheme,
+    /// What the text records could not keep, for the export report.
+    pub lost: Vec<&'static str>,
 }
+
+/// A text block's records, and its paragraphs' numbering (a `StyleTextProp9Atom` body) when
+/// any is numbered.
+pub(crate) struct Block {
+    pub records: Vec<Vec<u8>>,
+    pub style9: Option<Vec<u8>>,
+}
+
+/// Numbering formats one text can name (`pp9rt` has four bits).
+const MAX_NUMBERINGS: usize = 16;
 
 impl TextCtx<'_> {
     fn font(&mut self, f: &str) -> u16 {
-        let name = match f {
-            "+mj-lt" | "+mj-ea" | "+mj-cs" => self.major,
-            "+mn-lt" | "+mn-ea" | "+mn-cs" => self.minor,
-            other => other,
+        let set = |s: &'_ FontSet, script: &str| -> String {
+            let v = match script {
+                "ea" => &s.ea,
+                "cs" => &s.cs,
+                _ => &s.latin,
+            };
+            // A script with no font of its own uses the Latin one.
+            if v.is_empty() { s.latin.clone() } else { v.clone() }
         };
-        let name = name.to_string();
+        let name = match f.strip_prefix('+').and_then(|r| r.split_once('-')) {
+            Some(("mj", script)) => set(&self.theme.major, script),
+            Some(("mn", script)) => set(&self.theme.minor, script),
+            _ => f.to_string(),
+        };
         self.fonts.index(&name)
     }
 }
@@ -116,14 +136,19 @@ pub(crate) fn pf_default() -> Vec<u8> {
     b
 }
 
-/// A `TextMasterStyleAtom` of text type `instance` from five levels of `style`.
-pub(crate) fn master_style(instance: u16, style: &ListStyle, cx: &mut TextCtx) -> Vec<u8> {
+/// A `TextMasterStyleAtom` of text type `instance` from five levels of `style`, each completed
+/// from `base`'s.
+pub(crate) fn master_style(instance: u16, style: &ListStyle, base: Option<&ListStyle>, cx: &mut TextCtx) -> Vec<u8> {
     let mut b = 5u16.to_le_bytes().to_vec();
     for level in 0..5u8 {
         if u32::from(instance) >= ty::CENTER_BODY {
             b.extend_from_slice(&u16::from(level).to_le_bytes());
         }
-        let l = style.level(level).cloned().unwrap_or_default();
+        let mut l = style.level(level).cloned().unwrap_or_default();
+        if let Some(d) = base.and_then(|b| b.level(level)) {
+            l.para.inherit(&d.para);
+            l.run.inherit(&d.run);
+        }
         b.extend_from_slice(&pf(&l.para, cx));
         b.extend_from_slice(&cf(&l.run, cx));
     }
@@ -143,8 +168,14 @@ pub(crate) fn pf(p: &ParaProps, cx: &mut TextCtx) -> Vec<u8> {
             flags |= 1;
             bullet_char = char.encode_utf16().next();
         }
-        // Numbering and picture bullets have no .ppt 97 record of their own: a plain bullet stands in.
-        Some(_) => {
+        // Numbering is a plain bullet here, with the scheme in the text's PowerPoint 2000 records.
+        Some(Bullet::AutoNum { .. }) => {
+            mask |= 1;
+            flags |= 1;
+            bullet_char = Some(0x2022);
+        }
+        Some(Bullet::Picture { .. }) => {
+            cx.lost.push("picture bullets (written as round bullets)");
             mask |= 1;
             flags |= 1;
             bullet_char = Some(0x2022);
@@ -250,8 +281,17 @@ fn spacing(s: &Spacing) -> i16 {
 
 /// The character exception that sets what `r` sets.
 pub(crate) fn cf(r: &RunProps, cx: &mut TextCtx) -> Vec<u8> {
+    cf9(r, cx, None)
+}
+
+/// [`cf`], naming entry `pp9rt` of the text's PowerPoint 2000 formatting.
+fn cf9(r: &RunProps, cx: &mut TextCtx, pp9rt: Option<u8>) -> Vec<u8> {
     let mut mask = 0u32;
     let mut style = 0u16;
+    if let Some(k) = pp9rt {
+        mask |= 0xF << 10;
+        style |= u16::from(k & 0xF) << 10;
+    }
     for (bit, v) in [(0, r.bold), (1, r.italic), (2, r.underline.as_deref().map(|u| u != "none")), (4, r.shadow.as_ref().map(|_| true))] {
         if let Some(on) = v {
             mask |= 1 << bit;
@@ -311,8 +351,10 @@ fn rgb_index(c: craft_pptx::Rgba) -> [u8; 4] {
 /// The client text box records of `text`: its type, characters, formatting runs and fields.
 /// `inherited` gives a level's style from above the shape's own list style; each paragraph's
 /// formatting is written out whole, so the text looks the same whatever the master says.
-pub(crate) fn text_block(text: &TextBody, text_type: u32, inherited: &dyn Fn(u8) -> LevelStyle, cx: &mut TextCtx) -> Vec<Vec<u8>> {
+pub(crate) fn text_block(text: &TextBody, text_type: u32, inherited: &dyn Fn(u8) -> LevelStyle, cx: &mut TextCtx) -> Block {
     let mut chars: Vec<u16> = Vec::new();
+    // Numbering formats (scheme, first number), each paragraph's runs naming theirs.
+    let mut numberings: Vec<(u16, i16)> = Vec::new();
     let mut para_runs: Vec<(u32, u16, Vec<u8>)> = Vec::new();
     let mut char_runs: Vec<(u32, Vec<u8>)> = Vec::new();
     let mut fields: Vec<Vec<u8>> = Vec::new();
@@ -335,6 +377,24 @@ pub(crate) fn text_block(text: &TextBody, text_type: u32, inherited: &dyn Fn(u8)
         lvl.run.inherit(&up.run);
         let mut pp = para.props.clone();
         pp.inherit(&lvl.para);
+        // A numbered paragraph's runs name its numbering format.
+        let pp9rt = match &pp.bullet {
+            Some(Bullet::AutoNum { scheme, start_at }) => {
+                let n = (auto_number_value(scheme), (*start_at).clamp(1, i16::MAX as u32) as i16);
+                match numberings.iter().position(|x| *x == n) {
+                    Some(k) => Some(k as u8),
+                    None if numberings.len() < MAX_NUMBERINGS => {
+                        numberings.push(n);
+                        Some((numberings.len() - 1) as u8)
+                    }
+                    None => {
+                        cx.lost.push("more than 16 numbering formats in one text (written as bullets)");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
         let start = chars.len();
         let run_props = |rp: &RunProps| {
             let mut r = rp.clone();
@@ -343,6 +403,9 @@ pub(crate) fn text_block(text: &TextBody, text_type: u32, inherited: &dyn Fn(u8)
         };
         for run in &para.runs {
             let props = run_props(&run.props);
+            if props.link.is_some() || props.hover.is_some() {
+                cx.lost.push("links and click actions");
+            }
             let at = chars.len() as u32;
             let n = match &run.kind {
                 RunKind::Break => {
@@ -369,13 +432,13 @@ pub(crate) fn text_block(text: &TextBody, text_type: u32, inherited: &dyn Fn(u8)
                     n
                 }
             };
-            push_run(&mut char_runs, n, cf(&props, cx));
+            push_run(&mut char_runs, n, cf9(&props, cx, pp9rt));
         }
         // The paragraph mark: a CR between paragraphs, the virtual end mark after the last.
         if pi < last {
             chars.push(0x0D);
         }
-        push_run(&mut char_runs, 1, cf(&run_props(&para.end_props), cx));
+        push_run(&mut char_runs, 1, cf9(&run_props(&para.end_props), cx, pp9rt));
         let n = (chars.len() - start) as u32 + u32::from(pi == last);
         para_runs.push((n, u16::from(level), pf(&pp, cx)));
     }
@@ -395,5 +458,23 @@ pub(crate) fn text_block(text: &TextBody, text_type: u32, inherited: &dyn Fn(u8)
         atom(rt::STYLE_TEXT_PROP, 0, &style),
     ];
     out.extend(fields);
-    out
+    // TextPFException9 (automatic numbering, its scheme and first number), then an empty
+    // TextCFException9 and TextSIException for each format.
+    let style9 = (!numberings.is_empty()).then(|| {
+        let mut b = vec![];
+        for (scheme, start) in &numberings {
+            b.extend_from_slice(&((1u32 << 24) | (1 << 25)).to_le_bytes());
+            b.extend_from_slice(&1u16.to_le_bytes());
+            b.extend_from_slice(&scheme.to_le_bytes());
+            b.extend_from_slice(&start.to_le_bytes());
+            b.extend_from_slice(&[0; 8]);
+        }
+        b
+    });
+    Block { records: out, style9 }
+}
+
+/// The `TextAutoNumberSchemeEnum` value of a DrawingML numbering scheme.
+fn auto_number_value(scheme: &str) -> u16 {
+    (0..=0x28).find(|v| crate::text::auto_number_scheme(*v) == scheme).unwrap_or(3)
 }

@@ -3885,6 +3885,7 @@ dependencies = [
  "craft-pptx",
  "image",
  "log",
+ "md4",
  "miniz_oxide 0.8.9",
  "thiserror 2.0.21",
 ]
