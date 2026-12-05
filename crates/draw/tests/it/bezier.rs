@@ -596,6 +596,80 @@ fn a_revision_keeps_the_scene_and_the_outlines_from_frame_to_frame() {
     }
 }
 
+/// `n` closed squares of four smooth anchors in a grid.
+fn squares(n: u64) -> Vec<EditPath> {
+    (0..n)
+        .map(|i| {
+            let (x, y) = (20.0 + (i % 20) as f64 * 20.0, 20.0 + (i / 20) as f64 * 20.0);
+            let knots =
+                [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)].map(|(dx, dy)| Knot::smooth(p(x + dx, y + dy), p(x + dx + 3.0, y + dy + 1.0)));
+            EditPath::new(i + 1, vec![EditSubpath::new(knots.to_vec(), true)])
+        })
+        .collect()
+}
+
+// The anchors and handles paint as one shape however many there are: a frame paints one shape more than the outlines
+// alone, for 2 paths and for 60 with every anchor selected and its handles shown.
+#[trial]
+fn the_anchors_and_handles_paint_as_one_shape_however_many_there_are() {
+    for n in [2, 60] {
+        let shapes = |anchors: AnchorsShown| {
+            let mut selection = PathSelection::new(Some(1), (0..4).map(kr).collect(), None);
+            for key in 2..=n {
+                selection = selection.also(key, (0..4).map(kr).collect());
+            }
+            let mut h = harness(squares(n));
+            h.update(|st| (st.anchors, st.selection) = (anchors, selection));
+            h.fixture.frame_shapes()
+        };
+        let (all, outlines) = (shapes(AnchorsShown::All), shapes(AnchorsShown::Hidden));
+        assert_eq!(all.len(), outlines.len() + 1, "{n} paths: the anchors and handles are one more shape");
+        assert!(all.iter().any(|shape| matches!(shape, egui::Shape::Mesh(mesh) if !mesh.is_empty())), "{n} paths: they paint as a mesh");
+    }
+}
+
+// A frame at rest paints the anchors and handles the context kept and tessellates none again; a hovered anchor, a new
+// selection and a moved anchor each tessellate them again and paint what a new overlay paints.
+#[trial]
+fn the_anchors_and_handles_are_tessellated_again_only_when_they_change() {
+    use craft_ui::primitives::take_kept_mesh_builds;
+    let mut h = two_paths();
+    h.update(|st| (st.selection, st.revision) = (sel(1, &[(0, 2)]), Some(1)));
+    let rest = format!("{:?}", h.fixture.frame_shapes());
+    take_kept_mesh_builds(h.fixture.ctx());
+    h.fixture.idle(3);
+    assert_eq!(take_kept_mesh_builds(h.fixture.ctx()), 0, "frames at rest tessellate nothing");
+
+    let anchor = h.screen(p(160.0, 60.0));
+    h.move_to(anchor);
+    let hovered = format!("{:?}", h.fixture.frame_shapes());
+    assert!(take_kept_mesh_builds(h.fixture.ctx()) > 0, "the hovered anchor's look is tessellated");
+    assert_ne!(hovered, rest, "the hovered anchor shows its hover look");
+    h.move_to(h.screen(p(400.0, 300.0)));
+    assert_eq!(format!("{:?}", h.fixture.frame_shapes()), rest, "the pointer away, the anchors paint as at rest");
+
+    type Change = fn(&mut State);
+    let changes: [(&str, Change); 2] = [
+        ("another selected anchor", |st| st.selection = sel(1, &[(0, 1)])),
+        ("a moved anchor", |st| {
+            st.paths[0].subpaths[0].knots[2].anchor = p(250.0, 70.0);
+            st.revision = st.revision.map(|revision| revision + 1);
+        }),
+    ];
+    for (what, change) in changes {
+        take_kept_mesh_builds(h.fixture.ctx());
+        h.update(change);
+        assert!(take_kept_mesh_builds(h.fixture.ctx()) > 0, "{what}: tessellated again");
+        let fresh = {
+            let mut fresh = harness(h.state.borrow().paths.clone());
+            let selection = h.state.borrow().selection.clone();
+            fresh.update(|st| st.selection = selection);
+            format!("{:?}", fresh.fixture.frame_shapes())
+        };
+        assert_eq!(format!("{:?}", h.fixture.frame_shapes()), fresh, "{what}: paints what a new overlay paints");
+    }
+}
+
 // A kept drawing follows what it was kept for: after the host changes a path and its revision, the selection, or the
 // view, the overlay with a revision paints what the overlay without one paints.
 #[trial]
@@ -629,6 +703,7 @@ fn the_pass_of_a_reset_paints_the_restored_paths() {
         let placed = shapes.into_iter().filter_map(|shape| match shape {
             egui::Shape::Path(path) => Some(format!("{:?}", path.points)),
             egui::Shape::Rect(rect) => Some(format!("{:?}", rect.rect)),
+            egui::Shape::Mesh(mesh) => Some(format!("{:?}", mesh.vertices.iter().map(|vertex| vertex.pos).collect::<Vec<_>>())),
             _ => None,
         });
         placed.collect::<Vec<_>>()
