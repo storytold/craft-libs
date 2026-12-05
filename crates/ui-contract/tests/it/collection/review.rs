@@ -252,6 +252,11 @@ fn drag_policies_select_once_at_start_and_carry_only_the_grabbed_row() {
         _ => panic!("a held drag previews its move"),
     };
     frames.frame(vec![pointer::release(to)], &mut show);
+    assert!(
+        !run.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Reorder(_))),
+        "release resolves the current targets before committing"
+    );
+    frames.idle(1, &mut show);
     let committed = run
         .events
         .borrow()
