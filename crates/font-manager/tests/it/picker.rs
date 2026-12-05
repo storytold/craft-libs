@@ -255,6 +255,36 @@ fn picking_the_current_family_over_a_query_shows_its_name_again() {
     assert!(present(&fx, "Inter"), "the field shows the family again");
 }
 
+/// A style row of another family picked over a typed query, in a field that shows a mixed selection or one other
+/// family, closes the list and shows the picked family's name in place of the query.
+#[trial]
+fn picking_another_family_over_a_query_shows_its_name() {
+    for mixed in [true, false] {
+        let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]);
+        let mut family = if mixed { craft_behavior::Mixed::<String>::Mixed } else { craft_behavior::Mixed::Same("Hack".to_owned()) };
+        let mut fx = Fixture::new(move |ui| {
+            FontPicker::new("Font family", Bind::bound_mixed(&mut family), &catalog).show(ui);
+        });
+        fx.in_room(Room::Window);
+        fx.settle();
+        let field = fx.by_label("Font family").expect("the family field");
+        fx.click(&field);
+        fx.settle();
+        fx.type_text("Int");
+        fx.settle();
+        let expand = fx.by_label("Expand Inter").expect("Inter's disclosure");
+        fx.click(&expand);
+        fx.settle();
+        let style = fx.by_label("SemiBold").expect("the style row");
+        fx.click(&style);
+        fx.settle();
+        assert!(!present(&fx, "SemiBold"), "the list closed (mixed: {mixed})");
+        assert!(!present(&fx, "Int"), "the query is gone from the field (mixed: {mixed})");
+        let field = fx.by_role(craft_ui::runtime::access::Role::COMBO_BOX).into_iter().next().expect("the family field");
+        assert_eq!(fx.tree().value_of(field.node), Some("Inter"), "the field shows the picked family (mixed: {mixed})");
+    }
+}
+
 /// A style row shows the sample in its own face: SemiBold's sample is wider than the regular face's at one size.
 #[trial]
 fn a_style_row_samples_the_text_in_its_own_face() {
@@ -1308,20 +1338,27 @@ const SAMPLE_TEXTS: [(&str, &str, &str); 2] = [("selection", "Selected Text", "H
 /// An open library list in the `Chips` layout over Inter, keeping `settings`, with the host's sample texts when
 /// `offered` and "Hello" as the preview text.
 fn sample_texts_rig(settings: Rc<RefCell<FontPickerSettings>>, offered: bool) -> Fixture {
+    sample_texts_rig_with(settings, offered, Some(FontFilters::default()))
+}
+
+/// [`sample_texts_rig`] with the filters bound only when `filters` is given.
+fn sample_texts_rig_with(settings: Rc<RefCell<FontPickerSettings>>, offered: bool, filters: Option<FontFilters>) -> Fixture {
     let catalog = catalog_of(&[INTER_REGULAR]);
     let mut family = "Inter".to_owned();
-    let mut filters = FontFilters::default();
+    let mut filters = filters;
     let mut fx = Fixture::new(move |ui| {
         let texts: Vec<SampleText<'_>> =
             if offered { SAMPLE_TEXTS.iter().map(|(key, label, text)| SampleText::new(key, *label, text)).collect() } else { Vec::new() };
         let mut settings = settings.borrow_mut();
-        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+        let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
             .settings(Bind::bound(&mut settings))
-            .filters(Bind::bound(&mut filters))
             .filter_layout(FilterLayout::Chips)
             .preview_text("Hello")
-            .sample_texts(&texts)
-            .show(ui);
+            .sample_texts(&texts);
+        if let Some(filters) = filters.as_mut() {
+            picker = picker.filters(Bind::bound(filters));
+        }
+        picker.show(ui);
     });
     fx.in_room(Room::Window);
     fx.settle();
@@ -1360,6 +1397,23 @@ fn the_sample_text_dropdown_picks_what_every_sample_shows() {
     let fx = sample_texts_rig(stored("word"), false);
     assert!(fx.by_label("Sample Text").is_none(), "without the host's sample texts there is no dropdown");
     assert!(fx.by_label("Inter: Hello").is_some(), "without sample texts the rows show the preview text");
+}
+
+/// A library list in the `Chips` layout without bound filters still offers the Sample Text dropdown, and a choice
+/// from it changes every row.
+#[trial]
+fn the_sample_text_dropdown_shows_without_bound_filters() {
+    let settings = Rc::new(RefCell::new(FontPickerSettings::default()));
+    let mut fx = sample_texts_rig_with(Rc::clone(&settings), true, None);
+    assert!(fx.by_label("Inter: Hello").is_some(), "the rows show the first sample text");
+    let dropdown = fx.by_label("Sample Text").expect("the sample text dropdown without bound filters");
+    fx.click(&dropdown);
+    fx.settle();
+    let word = fx.by_label("Word").expect("the dropdown lists the host's sample texts");
+    fx.click(&word);
+    fx.settle();
+    assert_eq!(settings.borrow().sample_text.as_deref(), Some("word"), "the choice is kept in the settings");
+    assert!(fx.by_label("Inter: Abc").is_some(), "the row follows the chosen sample text");
 }
 
 /// The repository's Noto Sans CJK SC subset (CFF): its line (hhea 1160/-288) is taller than Inter's.
