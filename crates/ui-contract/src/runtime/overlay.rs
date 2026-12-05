@@ -490,6 +490,16 @@ pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
 }
 
+/// The popups and modals of the running viewport shown last frame: whether a modal is among them, and the screen rect of
+/// each popup.
+pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<Rect>) {
+    with_pass(ctx, |pass| {
+        let live = || pass.last.iter().filter(|entry| !entry.exiting);
+        let modal = live().any(|entry| entry.rank.is_modal());
+        (modal, live().filter(|entry| entry.rank == Rank::Popup).map(|entry| entry.rect).collect())
+    })
+}
+
 /// The layer that receives Cancel: the newest member of the topmost family that takes keys.
 pub fn top(ctx: &Context) -> Option<Id> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
@@ -615,6 +625,11 @@ pub(crate) fn note_appeared(ctx: &Context, id: Id, exiting: bool) -> bool {
 pub(crate) fn appeared_this_frame(ctx: &Context, id: Id) -> bool {
     let now = pass::root_frame_nr(ctx);
     with_persist(ctx, pass::current_viewport(ctx), |persist| persist.appeared.get(&id).is_some_and(|(frame, _)| *frame == now))
+}
+
+/// The root frame and viewport pass in which the layer `id` first shows.
+pub(crate) fn appeared_at(ctx: &Context, id: Id) -> Option<(u64, u64)> {
+    with_persist(ctx, pass::current_viewport(ctx), |persist| persist.appeared.get(&id).copied())
 }
 
 /// Marks the layer `id`'s body as running, so layers opened from inside it become its children, with the `side` of
@@ -1141,14 +1156,24 @@ pub(crate) enum LayerKeys {
 /// focus is in (or above the window when it is in none), else that layer's key class. With `below`, only the layers
 /// under the layer `below` count: the stack as it is once that layer closes.
 pub(crate) fn key_layer(ctx: &Context, scopes: &[Id], below: Option<Id>) -> LayerKeys {
+    layer_keys(ctx, scopes, below, |pass| &pass.last)
+}
+
+/// [`key_layer`] for a hook at the end of a pass, after every layer of the pass has shown: judged by the layers this
+/// pass showed, so a modal that stopped showing in it no longer blocks and one that started does.
+pub(crate) fn key_layer_at_end(ctx: &Context, scopes: &[Id]) -> LayerKeys {
+    layer_keys(ctx, scopes, None, |pass| &pass.current)
+}
+
+fn layer_keys(ctx: &Context, scopes: &[Id], below: Option<Id>, shown: impl Fn(&Pass) -> &Vec<OpenEntry>) -> LayerKeys {
     let viewport = pass::current_viewport(ctx);
     let stack = with_persist(ctx, viewport, |persist| persist.stack.clone());
     let at = |id: Id| stack.iter().position(|layer| *layer == id);
     let under = |id: Id| below.is_none_or(|top| id != top && at(top).is_none_or(|ceiling| at(id).is_none_or(|layer| layer < ceiling)));
     let (inside, modals) = with_pass(ctx, |pass| {
-        let inside = scopes.iter().find_map(|scope| pass.last.iter().find(|entry| entry.id == *scope && !entry.exiting && under(entry.id)).cloned());
-        let modals: Vec<Id> =
-            pass.last.iter().filter(|entry| entry.blocks_window() && !entry.exiting && under(entry.id)).map(|entry| entry.id).collect();
+        let shown = shown(pass);
+        let inside = scopes.iter().find_map(|scope| shown.iter().find(|entry| entry.id == *scope && !entry.exiting && under(entry.id)).cloned());
+        let modals: Vec<Id> = shown.iter().filter(|entry| entry.blocks_window() && !entry.exiting && under(entry.id)).map(|entry| entry.id).collect();
         (inside, modals)
     });
     let floor = inside.as_ref().and_then(|entry| at(entry.id));

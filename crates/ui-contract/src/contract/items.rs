@@ -86,7 +86,7 @@ mod keys;
 mod lead;
 mod measure;
 mod members;
-pub use members::item_node;
+pub use members::{item_node, item_node_in};
 mod output;
 mod press;
 mod rename;
@@ -105,14 +105,15 @@ const SCROLL: craft_behavior::PartKey = craft_behavior::PartKey::new("items_scro
 const SECTION: craft_behavior::PartKey = craft_behavior::PartKey::new("section");
 /// The band of the line between two rows that an edge press takes (`Collection::edge_press`).
 const EDGE: craft_behavior::PartKey = craft_behavior::PartKey::new("items_edge");
-/// The sub-node of a toggle cell of an item row; the index is the hash of the row's key and the column.
+/// The sub-node of a toggle cell of an item row; the index is the hash of the row's item hash (`members::item_hash`)
+/// and the column.
 const TOGGLE_CELL: craft_behavior::PartKey = craft_behavior::PartKey::new("toggle_cell");
-/// The hover-only part over an item row's rect; the index is the hash of the row's key. The parts under the pointer
+/// The hover-only part over an item row's rect; the index is the row's item hash. The parts under the pointer
 /// (`pointer::parts_under`) name the row it is over, under the row's own shapes, so a memoized view around the
 /// collection replays while the pointer moves within one row.
 const ROW: craft_behavior::PartKey = craft_behavior::PartKey::new("items_row");
 /// The part an item row's own access node stands for in the collection: AccessKit requests on the row's node reach
-/// the collection under this part, the index being the hash of the row's key.
+/// the collection under this part, the index being the row's item hash.
 const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
 
 /// The part of a collection that stands for the section row `key` (`ItemSource::section_stop`): the item step builds
@@ -230,6 +231,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The collection senses the wheel itself (a tab strip stepping its tabs): the wheel is its own, not the rows'
     /// scroll.
     own_wheel: bool,
+    /// The collection is in the body of a view (a canvas): the view takes the wheel over it.
+    in_view: bool,
     /// The collection shows at most `max_rows` rows: its height is bounded by its rows, whatever its sizing.
     capped: bool,
     /// The distance one wheel notch scrolls the rows, from `CollectionProps::notch`.
@@ -317,6 +320,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             from_content: (false, false),
             scrolls: true,
             own_wheel: false,
+            in_view: false,
             capped: false,
             notch: craft_behavior::WheelNotch::DEFAULT,
             overflow: Axis::Y,
