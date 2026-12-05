@@ -34,6 +34,10 @@ pub enum PanelRow {
     Submenu(Label, Vec<PanelRow>),
     /// A command row that runs its alternate's command while the alternate's modifiers are held, as the bar's rows do.
     Alternated(CommandRef, super::Alternate),
+    /// A command row that shows the caller's shortcut text in place of its command's chord: a row that runs one
+    /// command and shows the key of another that does the same, such as a dialog row showing the key of the command
+    /// it stands for.
+    Shortcut(CommandRef, Label),
     /// A separator.
     Separator,
 }
@@ -91,6 +95,9 @@ impl PanelMenu {
                     let held = crate::runtime::pointer::frame(ui.ctx()).mods;
                     let shown = if alternate.selected_by(held) { &alternate.command } else { command };
                     MenuItem::command(shown.clone()).id_salt(command.key()).show(ui);
+                }
+                PanelRow::Shortcut(command, keys) => {
+                    MenuItem::command(command.clone()).shortcut(keys.clone()).show(ui);
                 }
                 PanelRow::Separator => {
                     Divider::horizontal().show(ui);
