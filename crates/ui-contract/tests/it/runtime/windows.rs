@@ -2081,6 +2081,30 @@ fn a_contact_canceled_under_a_modal_in_another_window_lets_its_press_go() {
     }
 }
 
+/// A contact whose primary press never reaches the window (a menu or a modal took it) does not hold a later mouse
+/// press that the platform reports up.
+#[trial]
+fn a_contact_without_a_delivered_press_does_not_hold_a_mouse_press() {
+    use craft_ui::testing::windows::HeldButtons;
+
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+    let primary = egui::PointerButton::Primary;
+    let down = Cell::new(false);
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| ui.ctx().input(|input| down.set(input.pointer.button_down(primary))));
+    };
+    let at = Pos2::new(20.0, 20.0);
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    frame(vec![moved(at)]);
+    frame(vec![Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(7), phase: egui::TouchPhase::Start, pos: at, force: None }]);
+    frame(vec![Event::PointerButton { pos: at, button: primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+    assert!(down.get(), "a mouse press is down");
+    frame(vec![moved(Pos2::new(40.0, 20.0))]);
+    frame(vec![moved(Pos2::new(50.0, 20.0))]);
+    assert!(!down.get(), "a contact whose press was not delivered does not hold the mouse press");
+}
+
 fn a_canceled_contact_lets_its_press_go(modal: bool) {
     use craft_ui::testing::windows::HeldButtons;
 

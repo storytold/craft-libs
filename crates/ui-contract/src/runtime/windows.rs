@@ -355,13 +355,12 @@ fn held_of(button: egui::PointerButton) -> HeldButtons {
 
 /// Follows in `contact` the touch contact that egui turns into the pointer, from `events`: egui makes the contact that
 /// starts while no other one is the pointer into the pointer, and the pointer contact ends when that contact ends or
-/// is canceled. With `starts` false only the end of the pointer contact is followed. Returns whether the pointer
-/// contact is down.
-fn follow_touch<'a>(events: impl IntoIterator<Item = &'a egui::Event>, contact: &mut Option<egui::TouchId>, starts: bool) -> bool {
+/// is canceled. Returns whether the pointer contact is down.
+fn follow_touch<'a>(events: impl IntoIterator<Item = &'a egui::Event>, contact: &mut Option<egui::TouchId>) -> bool {
     for event in events {
         if let egui::Event::Touch { id, phase, .. } = event {
             match phase {
-                egui::TouchPhase::Start if starts && contact.is_none() => *contact = Some(*id),
+                egui::TouchPhase::Start if contact.is_none() => *contact = Some(*id),
                 egui::TouchPhase::End | egui::TouchPhase::Cancel if *contact == Some(*id) => *contact = None,
                 _ => {}
             }
@@ -370,12 +369,12 @@ fn follow_touch<'a>(events: impl IntoIterator<Item = &'a egui::Event>, contact: 
     contact.is_some()
 }
 
-/// Ends the pointer touch contact of `viewport` at its end or cancel in `events`, in the input hook before the key
-/// stage while a modal layer in another viewport blocks `viewport`: the modal drops the touch events there, and a
-/// contact that started before the modal opened would otherwise keep the primary press from being released (H4).
-/// A contact that starts under the modal is not followed, since the modal drops its press too.
-pub(crate) fn end_contact_under_modal(ctx: &Context, viewport: ViewportId, events: &[crate::runtime::egui::input::Arrived]) {
-    PerViewport::<Record>::with(ctx, viewport, |record| follow_touch(events.iter().map(|arrived| &arrived.event), &mut record.touch, false));
+/// Follows the pointer touch contact of `viewport` through `events`, in the input hook before the key stage while a
+/// modal layer in another viewport blocks `viewport`: the modal drops the touch events there, and a contact that
+/// started before the modal opened would otherwise keep the primary press from being released (H4). A contact that
+/// starts under the modal is kept only when the canvas the modal leaves open admits its press ([`input_hook`]).
+pub(crate) fn follow_contact_under_modal(ctx: &Context, viewport: ViewportId, events: &[crate::runtime::egui::input::Arrived]) {
+    PerViewport::<Record>::with(ctx, viewport, |record| follow_touch(events.iter().map(|arrived| &arrived.event), &mut record.touch));
 }
 
 /// The least change of an inner size, in points, that counts as a resize: far under one physical pixel at any scale
@@ -423,7 +422,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         let modifiers = egui::Modifiers { command, mac_cmd: command && mac, ctrl: command && !mac, ..egui::Modifiers::NONE };
         input.events.push(egui::Event::ModifiersChanged(modifiers));
     }
-    let touching = PerViewport::<Record>::with(ctx, viewport, |record| follow_touch(&input.events, &mut record.touch, true));
+    let touching = PerViewport::<Record>::with(ctx, viewport, |record| follow_touch(&input.events, &mut record.touch));
     let lost: Vec<egui::PointerButton> = match buttons {
         Some(held) if no_button_event => {
             let down = PerViewport::<Record>::with(ctx, viewport, |record| record.buttons_down.clone());
@@ -466,10 +465,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
             raw_input::push_release(input, primary, record.last_pos.unwrap_or(Pos2::ZERO));
             record.synthesized_releases.push(primary);
         }
-        let primary_was_down = record.buttons_down.contains(&primary);
         raw_input::follow_buttons(&input.events, &mut record.buttons_down, &mut record.last_pos);
-        // A release of the primary press ends the pointer contact too, where the contact's end did not arrive.
-        if primary_was_down && !record.buttons_down.contains(&primary) {
+        // The pointer contact holds only a primary press that reached the window: a release of the press ends the
+        // contact where its end did not arrive, and a contact whose press a menu or a modal took is not followed.
+        if !record.buttons_down.contains(&primary) {
             record.touch = None;
         }
         (release || !lost.is_empty(), handed_off)
