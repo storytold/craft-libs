@@ -26,7 +26,7 @@ use crate::tabs::PanelTabLook;
 use craft_behavior::dock::{Column, DockEdge, Group};
 use craft_behavior::overlay::Side;
 use craft_behavior::{Axis, CursorIcon, DockSide, Metrics, PartKey, PressPhase, Sense, Value};
-use craft_theme::ControlSize;
+use craft_theme::{ControlSize, TypeRole};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -83,6 +83,21 @@ impl IconicSizes {
         StyleCx::with_root(ctx, IconicSizes::style)
     }
 
+    /// The least column width at which every cell shows its panel's name in full beside its icon: the icon cell, the
+    /// room between icon and name, and the widest of `names` in the names' type role, and at least
+    /// [`labels`](Self::labels), so the names show at all. Rounded up to a whole point. Before the root viewport's first
+    /// pass egui has no fonts to measure with, and the width is `labels`. An app that collapses a column with its
+    /// panels' names showing starts it at this width (`Action::resize_iconic`). It is the column's own width
+    /// (`Column::iconic_width`), which a card ([`DockConfig::column_cards`](super::DockConfig::column_cards)) holds
+    /// whole: the dock places a card that much wider, by its inset ([`DockSizes::card_inset`]).
+    pub fn named_width<S: AsRef<str>>(&self, cx: &StyleCx<'_>, names: impl IntoIterator<Item = S>) -> f32 {
+        if cx.frame_ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT) == 0 {
+            return self.labels.ceil();
+        }
+        let longest = names.into_iter().map(|name| cx.text_width(NAME_ROLE, name.as_ref())).fold(0.0_f32, f32::max);
+        self.labels.max(self.cell + name_gap(cx) + longest).ceil()
+    }
+
     /// The height of the icons of `column` under its bar: a grip strip per group, a cell per panel and the room between
     /// every two groups.
     pub fn icons_height<P>(&self, column: &Column<P>) -> f32 {
@@ -90,6 +105,14 @@ impl IconicSizes {
         let groups = column.groups.len();
         groups as f32 * self.grip + cells as f32 * self.cell + groups.saturating_sub(1) as f32 * self.separator
     }
+}
+
+/// The type role of the names a wide column shows: a `TextRun`'s own.
+const NAME_ROLE: TypeRole = TypeRole::Label;
+
+/// The room between an icon and its name in a wide column.
+fn name_gap(cx: &StyleCx<'_>) -> f32 {
+    cx.tokens.space.gap.item
 }
 
 /// What the icons of an iconic column open.
@@ -573,7 +596,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             sizes: IconicSizes::style(cx),
             name: cx.color(colors.text.normal),
             name_open: cx.color(colors.accent.text),
-            name_gap: cx.tokens.space.gap.item,
+            name_gap: name_gap(cx),
             // The references' grip: a row of upright ticks, in the theme's grip ink.
             grip: GripMarks::style(cx),
             separator: cx.env::<IconGroupSeparator>(),
