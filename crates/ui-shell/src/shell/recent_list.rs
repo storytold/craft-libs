@@ -1,7 +1,7 @@
 //! `RecentList`: the recent files as rows with their age and thumbnail, and the body every recent view of the start
 //! page shares.
 
-use super::recent::{RecentFile, RecentView, ThumbKey};
+use super::recent::{RecentFile, RecentSort, RecentView, ThumbKey};
 use super::start::{
     HOME_RECENT_PICTURE_ASPECT, Leads, PICTURE_HIGH, PICTURE_WIDE, Page, REMOVE, StartAction, StartOutput, StartRecentCommands, ThumbHost, folder_of,
     paint_thumb, read_events,
@@ -9,8 +9,8 @@ use super::start::{
 use super::words::ShellWords;
 use crate::buttons::Button;
 use crate::contract::{
-    ActivateOn, BodyCx, CollectionEvent, Gap, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-    clicked,
+    ActivateOn, BodyCx, CollectionEvent, CollectionResponse, ColumnSort, ColumnSpec, Gap, Props as _, Remember as _, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Sizing, clicked,
 };
 use crate::display::{Shade, Text};
 use crate::list::{List, ListRow, RowEvent, RowInk, ThumbAspect, ThumbSize, TrailingFace};
@@ -19,8 +19,9 @@ use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::{IconSpec, ThumbSource, Thumbnails};
 use crate::runtime::commands::{self, CommandSet as _, Commands as _};
 use crate::runtime::env::{Env, Label};
-use crate::tile_grid::{Tile, TilePartEvent};
-use craft_behavior::{IconId, keyed};
+use crate::table::Table;
+use crate::tile_grid::{BadgeKind, BadgeSlot, Tile, TileBadge, TilePartEvent};
+use craft_behavior::{ColumnKey, ColumnWidth, IconId, keyed};
 use craft_theme::variant::Tone;
 use egui::Ui;
 use std::borrow::Cow;
@@ -55,6 +56,37 @@ pub enum RecentRows {
     /// strength with no rule above it, as the rows read as one block with it. The row shows no picture. FilmCraft's
     /// Import page.
     Inline,
+    /// A table under a header row of Name, Type, Recent and Size: the picture, the name without its extension and the
+    /// extension in capitals after it; the file's format (`RecentFile::kind`, else the extension); how long ago it was
+    /// last opened; and its size (`RecentFile::size`). The header marks the column the files are sorted by; its cells
+    /// do not sort, the page's Sort choice does.
+    Columns,
+}
+
+/// The columns of `RecentRows::Columns`.
+const NAME_COLUMN: ColumnKey = ColumnKey::new("name");
+const TYPE_COLUMN: ColumnKey = ColumnKey::new("type");
+const RECENT_COLUMN: ColumnKey = ColumnKey::new("recent");
+const SIZE_COLUMN: ColumnKey = ColumnKey::new("size");
+
+/// The header of `RecentRows::Columns`, in the page's words.
+fn recent_columns(words: &ShellWords) -> Vec<ColumnSpec> {
+    vec![
+        ColumnSpec::new(NAME_COLUMN, words.column_name.clone(), ColumnWidth::fill(1.0)),
+        ColumnSpec::new(TYPE_COLUMN, words.column_type.clone(), ColumnWidth::Controls(3.0)),
+        ColumnSpec::new(RECENT_COLUMN, words.column_recent.clone(), ColumnWidth::Controls(5.0)),
+        ColumnSpec::new(SIZE_COLUMN, words.column_size.clone(), ColumnWidth::Controls(3.0)).numeric(),
+    ]
+}
+
+/// The header's mark for the files' order: Last Opened is the Recent column newest first, Name the Name column. Created
+/// has no column, so no header is marked.
+fn column_sort(sort: Option<RecentSort>) -> Option<ColumnSort> {
+    match sort? {
+        RecentSort::Opened => Some(ColumnSort::descending(RECENT_COLUMN)),
+        RecentSort::Name => Some(ColumnSort::ascending(NAME_COLUMN)),
+        _ => None,
+    }
 }
 
 /// The recent files as rows, with the commands of a recent file and its context menu. The files arrive in the order
@@ -195,6 +227,7 @@ impl<'a> RecentList<'a> {
             recent_title: heading.as_ref(),
             recent_rows: rows,
             recent_icon: icon.as_ref(),
+            recent_type_badges: false,
         };
         let files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
         let empty = empty.unwrap_or_else(|| words.no_recent.clone());
@@ -209,7 +242,7 @@ impl<'a> RecentList<'a> {
             if files.is_empty() {
                 let _ = Text::new(empty.clone()).shade(Shade::Muted).show(ui);
             } else {
-                recent_body(&page, ui, cx, &files, RecentView::List, &empty, false);
+                recent_body(&page, ui, cx, &files, (RecentView::List, None), &empty, false);
             }
         });
         StartOutput { response: shown.output.response, actions: actions.into_inner() }
@@ -218,13 +251,14 @@ impl<'a> RecentList<'a> {
 
 /// The body of a recent section: the commands of the recent files, the rows as a grid or a list, the events as
 /// actions and the context menu. `empty` is the text of the no-files state when the page has no drop card.
-/// `desktop_home` gives the grid's cards the desktop Home page's wider pictures and regular padding.
+/// `desktop_home` gives the grid's cards the desktop Home page's wider pictures and regular padding. `sort` is the
+/// order the files are in when the page chose it, which a table's header marks.
 pub(super) fn recent_body(
     page: &Page<'_>,
     ui: &mut Ui,
     cx: &mut BodyCx<'_>,
     files: &[RecentFile],
-    current: RecentView,
+    (current, sort): (RecentView, Option<RecentSort>),
     empty: &Label,
     desktop_home: bool,
 ) {
@@ -271,9 +305,18 @@ pub(super) fn recent_body(
         };
         let out = grid.show_items(ui, &source, &mut |path, _| {
             let Some(file) = file_of(path) else { return Tile::new(Label::Empty) };
-            page.tile(&file.name, page.recent_detail(file), ThumbKey::Recent(file.path.clone()))
+            let (name, extension) = if page.recent_type_badges { file.name_and_extension() } else { (file.name.as_str(), None) };
+            let tile = page
+                .tile(name, page.recent_detail(file), ThumbKey::Recent(file.path.clone()))
                 .action(IconId::new("close"), StartRecentCommands::Remove)
-                .tooltip(file.path.display().to_string())
+                .tooltip(file.path.display().to_string());
+            match extension {
+                Some(extension) => {
+                    let tip = Label::from(words.file_type.fill(&[("type", extension.as_str())]));
+                    tile.badge(TileBadge::new(BadgeSlot::StartBottom, BadgeKind::Text(Label::from(extension)), Tone::Neutral, Some(tip)))
+                }
+                None => tile,
+            }
         });
         let corner: Vec<PathBuf> = out
             .response
@@ -290,42 +333,73 @@ pub(super) fn recent_body(
         (out.response.response, (opened, removed))
     } else {
         let icon = page.recent_icon.cloned().unwrap_or_else(|| IconId::new("file"));
-        let out = List::<PathBuf>::new(page.recent_title())
-            .select(SelectMode::Single)
-            .deletable(true)
-            .activate(ActivateOn::Click)
-            .sizing(Sizing::FillWidth)
-            .natural_height(true)
-            .show_items(ui, &source, &mut |path, _| {
-                let Some(file) = file_of(path) else { return ListRow::new(Label::Empty) };
-                let row = ListRow::new(Label::from(file.name.clone())).detail(folder_of(&file.path));
-                let row = match page.recent_rows {
-                    RecentRows::TwoLines => row,
-                    // The folder follows the name on its line in the detail's look; the one-line rows differ only in
-                    // the name's ink.
-                    RecentRows::OneLine => row.ink(RowInk::Accent).detail_after(),
-                    RecentRows::Inline => row.detail_after(),
-                };
-                let row = row.tooltip(file.path.display().to_string());
-                let detail = page.recent_detail(file);
-                let (face, name) =
-                    (TrailingFace::Icon(IconSpec::svg(IconId::new("close"))), words.remove_recent.fill(&[("name", file.name.as_str())]));
-                // The first trailing item is the outermost: an always-shown remove part comes first, so every row's
-                // remove keeps the end column and a row's age or note stands before it.
-                let row = match page.remove {
-                    RecentRemove::Revealed => with_detail(row, detail).trailing_part_revealed(REMOVE, face, name),
-                    RecentRemove::Always => with_detail(row.trailing_part(REMOVE, face, name), detail),
-                };
-                match (page.thumbnails, page.recent_rows) {
-                    (Some((thumbnails, source)), RecentRows::TwoLines) => {
-                        let (key, icon) = (ThumbKey::Recent(file.path.clone()), icon.clone());
-                        row.thumb_aspect(ThumbSize::Medium, ThumbAspect::new(page.picture.0, page.picture.1), move |cx, rect| {
-                            paint_thumb(cx, rect, thumbnails, source, &key, page.paper, &icon);
-                        })
+        let pictured = |row, file, size| pictured(page, row, file, &icon, size);
+        let out: CollectionResponse<PathBuf, RowEvent> = if page.recent_rows == RecentRows::Columns {
+            let units = page.env.units();
+            Table::<PathBuf>::new(page.recent_title(), recent_columns(words))
+                .select(SelectMode::Single)
+                .deletable(true)
+                .activate(ActivateOn::Click)
+                .sort(column_sort(sort))
+                .sizing(Sizing::FillWidth)
+                .natural_height(true)
+                .show_items(ui, &source, &mut |path, icx| {
+                    let Some(file) = file_of(path) else { return ListRow::new(Label::Empty) };
+                    let (name, extension) = file.name_and_extension();
+                    let mut row = ListRow::new(Label::from(name.to_owned())).cells(icx.cells()).tooltip(file.path.display().to_string());
+                    if let Some(extension) = &extension {
+                        row = row.detail(extension.clone()).detail_after();
                     }
-                    _ => row.icon(IconSpec::svg(file.icon.clone().unwrap_or_else(|| icon.clone()))),
-                }
-            });
+                    if let Some(kind) = file.kind.clone().or(extension) {
+                        row = row.cell(TYPE_COLUMN, kind).cell_muted(TYPE_COLUMN);
+                    }
+                    if let Some(age) = page.age(file.opened) {
+                        row = row.cell(RECENT_COLUMN, age).cell_muted(RECENT_COLUMN);
+                    }
+                    if let Some(size) = file.size {
+                        row = row.cell(SIZE_COLUMN, units.file_size(size)).cell_muted(SIZE_COLUMN);
+                    }
+                    let (face, remove) =
+                        (TrailingFace::Icon(IconSpec::svg(IconId::new("close"))), words.remove_recent.fill(&[("name", file.name.as_str())]));
+                    let row = match page.remove {
+                        RecentRemove::Revealed => row.trailing_part_revealed(REMOVE, face, remove),
+                        RecentRemove::Always => row.trailing_part(REMOVE, face, remove),
+                    };
+                    pictured(row, file, ThumbSize::Small)
+                })
+        } else {
+            List::<PathBuf>::new(page.recent_title())
+                .select(SelectMode::Single)
+                .deletable(true)
+                .activate(ActivateOn::Click)
+                .sizing(Sizing::FillWidth)
+                .natural_height(true)
+                .show_items(ui, &source, &mut |path, _| {
+                    let Some(file) = file_of(path) else { return ListRow::new(Label::Empty) };
+                    let row = ListRow::new(Label::from(file.name.clone())).detail(folder_of(&file.path));
+                    let row = match page.recent_rows {
+                        // The folder follows the name on its line in the detail's look; the one-line rows differ only in
+                        // the name's ink.
+                        RecentRows::OneLine => row.ink(RowInk::Accent).detail_after(),
+                        RecentRows::Inline => row.detail_after(),
+                        RecentRows::TwoLines | RecentRows::Columns => row,
+                    };
+                    let row = row.tooltip(file.path.display().to_string());
+                    let detail = page.recent_detail(file);
+                    let (face, name) =
+                        (TrailingFace::Icon(IconSpec::svg(IconId::new("close"))), words.remove_recent.fill(&[("name", file.name.as_str())]));
+                    // The first trailing item is the outermost: an always-shown remove part comes first, so every row's
+                    // remove keeps the end column and a row's age or note stands before it.
+                    let row = match page.remove {
+                        RecentRemove::Revealed => with_detail(row, detail).trailing_part_revealed(REMOVE, face, name),
+                        RecentRemove::Always => with_detail(row.trailing_part(REMOVE, face, name), detail),
+                    };
+                    match page.recent_rows {
+                        RecentRows::OneLine | RecentRows::Inline => row.icon(IconSpec::svg(file.icon.clone().unwrap_or_else(|| icon.clone()))),
+                        RecentRows::TwoLines | RecentRows::Columns => pictured(row, file, ThumbSize::Medium),
+                    }
+                })
+        };
         // The revealed remove part reports `RowEvent::Trailing`, which `read_events` does not read.
         let part: Vec<PathBuf> = out
             .events
@@ -354,6 +428,19 @@ pub(super) fn recent_body(
         });
     }
     cx.keep::<Leads>().recent = lead;
+}
+
+/// `row` with the picture of `file` at `size`, else `icon`.
+fn pictured<'r>(page: &Page<'r>, row: ListRow<'r>, file: &RecentFile, icon: &IconId, size: ThumbSize) -> ListRow<'r> {
+    match page.thumbnails {
+        Some((thumbnails, source)) => {
+            let (key, icon, paper) = (ThumbKey::Recent(file.path.clone()), icon.clone(), page.paper);
+            row.thumb_aspect(size, ThumbAspect::new(page.picture.0, page.picture.1), move |cx, rect| {
+                paint_thumb(cx, rect, thumbnails, source, &key, paper, &icon);
+            })
+        }
+        None => row.icon(IconSpec::svg(file.icon.clone().unwrap_or_else(|| icon.clone()))),
+    }
 }
 
 /// `row` with its age or note, when it has one, as its next trailing text.

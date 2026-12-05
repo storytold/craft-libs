@@ -32,12 +32,40 @@ pub struct RecentFile {
     pub note: Option<String>,
     /// The glyph of the file's kind on its row (FilmCraft's project glyph); the generic file glyph without it.
     pub icon: Option<IconId>,
+    /// The file's format as the app names it ("TIFF"), for the Type column of `RecentRows::Columns`. Without it the
+    /// column shows the extension in capitals.
+    pub kind: Option<String>,
+    /// The file's size in bytes, for the Size column of `RecentRows::Columns`.
+    pub size: Option<u64>,
 }
 
 impl RecentFile {
     /// A recent file at `path` shown as `name`, with no dates.
     pub fn new(path: impl Into<PathBuf>, name: impl Into<String>) -> Self {
-        RecentFile { path: path.into(), name: name.into(), opened: None, created: None, note: None, icon: None }
+        RecentFile { path: path.into(), name: name.into(), opened: None, created: None, note: None, icon: None, kind: None, size: None }
+    }
+
+    /// This file's format as the app names it ("TIFF"), translated by the app.
+    #[must_use]
+    pub fn kind(mut self, kind: impl Into<String>) -> Self {
+        self.kind = Some(kind.into());
+        self
+    }
+
+    /// This file `size` bytes long.
+    #[must_use]
+    pub fn size(mut self, size: u64) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    /// The name without its extension, and the extension in capitals: "Poster" and "PSD" for "Poster.psd". A name
+    /// with no extension, or one that is only an extension (".profile"), is all name.
+    pub fn name_and_extension(&self) -> (&str, Option<String>) {
+        match self.name.rsplit_once('.') {
+            Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => (stem, Some(extension.to_uppercase())),
+            _ => (self.name.as_str(), None),
+        }
     }
 
     /// This file last opened at `opened`, in seconds since the Unix epoch.
