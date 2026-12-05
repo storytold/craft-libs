@@ -1016,6 +1016,33 @@ pub(crate) mod tests {
         }
     }
 
+    /// Placing every other name of 2,000 among the rest, at the top or in the middle, gives each edit's index and
+    /// reads each name a few times, not once per moved name for each name in the list. In the middle, each moved name
+    /// is checked against the names above the slot at least once.
+    #[trial]
+    fn placing_many_moved_names_reads_each_name_a_few_times() {
+        let names: Vec<String> = (0..2_000).map(|i| format!("N{i}")).collect();
+        let order: Vec<&str> = names.iter().map(String::as_str).collect();
+        let moved: Vec<&str> = order.iter().copied().step_by(2).collect();
+        let set = name_set(&moved);
+
+        name_reads::take();
+        let slots = move_slots(&order, &moved, &set, 0);
+        let reads = name_reads::take();
+        assert_eq!(slots, (0..1_000).collect::<Vec<_>>(), "at the top, each moved name lands right after the one before it");
+        assert!(reads < 5 * order.len(), "names read to place 1000 moved names at the top of 2000 names: {reads}");
+
+        name_reads::take();
+        let slots = move_slots(&order, &moved, &set, 500);
+        let reads = name_reads::take();
+        // Each of the 500 moved names above the slot lands at index 999, below the moved names above it that are not
+        // placed yet; the 500 moved names below the slot follow at 1,000 to 1,499.
+        let expected: Vec<usize> = std::iter::repeat_n(999, 500).chain(1_000..1_500).collect();
+        assert_eq!(slots, expected, "in the middle, the moved names end up together after the 500th staying name");
+        assert!(reads >= moved.len(), "names read to place 1000 moved names in the middle, at least one per moved name: {reads}");
+        assert!(reads < 5 * order.len(), "names read to place 1000 moved names in the middle of 2000 names: {reads}");
+    }
+
     /// A slot past the names that stay places the moved names at the end, as the slot of the last staying name does.
     #[trial]
     fn a_slot_past_the_staying_names_places_the_moved_names_at_the_end() {
