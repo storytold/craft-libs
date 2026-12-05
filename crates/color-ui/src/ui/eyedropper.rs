@@ -33,7 +33,7 @@ use craft_ui::pickers::Select;
 use craft_ui::primitives::{Draw, PaintShape};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::DataColor;
-use egui::{Color32, Pos2, Response, Ui, Vec2, vec2};
+use egui::{Color32, Pos2, Rect, Response, Ui, Vec2, vec2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -285,6 +285,9 @@ const RING_GREY: Color32 = Color32::from_gray(127);
 const RING_OFFSET: f32 = 0.5;
 /// How many segments approximate a ring.
 const RING_SEGMENTS: usize = 48;
+/// The most a drag past the edge of the image area scrolls per pointer move, in screen points: the reference
+/// application's cap, measured at 186 and 386 pixels past the edge.
+const SCROLL_STEP_MAX: f32 = 32.0;
 
 /// The Eyedropper tool: a press samples the foreground (Alt: the background) and a drag resamples. The sampling ring
 /// (the new colour over the current one) paints while the button is held.
@@ -294,13 +297,14 @@ pub struct EyedropperTool<'a> {
     held: Option<EyedropperRing>,
     picked: Option<EyedropperPick>,
     foreground: Srgba,
+    bars: bool,
 }
 
 impl<'a> EyedropperTool<'a> {
     /// A tool sampling through `sample` with the document point, the sample size and the source (`None` outside the
     /// document).
     pub fn new(options: EyedropperOptions, sample: impl FnMut([f64; 2], SampleSize, SampleSource) -> Option<Srgba> + 'a) -> Self {
-        EyedropperTool { options, sample: Box::new(sample), held: None, picked: None, foreground: Srgba::rgb(0.0, 0.0, 0.0) }
+        EyedropperTool { options, sample: Box::new(sample), held: None, picked: None, foreground: Srgba::rgb(0.0, 0.0, 0.0), bars: false }
     }
 
     /// The current foreground colour: the lower half of the sampling ring.
@@ -318,6 +322,24 @@ impl<'a> EyedropperTool<'a> {
         self
     }
 
+    /// Whether the view shows a document window's scroll bars along its right and bottom edges, the theme's
+    /// `size.icon.md` thick (`CanvasScrollbars::document_chrome`): they lie outside the image area, so a drag over them
+    /// scrolls ([`CanvasTool::drag`]). Default: no.
+    #[must_use]
+    pub fn scroll_bars(mut self, shown: bool) -> Self {
+        self.bars = shown;
+        self
+    }
+
+    /// The image area on screen: the view without its scroll bars. A drag past its edge scrolls; `None` for a canvas
+    /// without a view or one too small to have an area.
+    pub fn image_area(&self, cx: &ToolContext<'_>) -> Option<Rect> {
+        let rect = cx.space()?.view.rect;
+        let inset = if self.bars { cx.icon_side() } else { 0.0 };
+        let area = Rect::from_min_max(rect.min, rect.max - Vec2::splat(inset));
+        area.is_positive().then_some(area)
+    }
+
     /// The ring while the button is held over the document; `None` once it is up or the gesture is cancelled.
     pub fn ring(&self) -> Option<EyedropperRing> {
         self.held
@@ -326,6 +348,26 @@ impl<'a> EyedropperTool<'a> {
     /// The newest pick, once.
     pub fn take(&mut self) -> Option<EyedropperPick> {
         self.picked.take()
+    }
+
+    /// Scrolls the view one step when `pointer` is past the edge of the image area (the view without its scroll bars;
+    /// the rulers and the rest of the window lie outside it too), as far as the scroll bars reach with Overscroll on.
+    /// Returns whether the view moved.
+    fn scroll_past_edge(&self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> bool {
+        let (Some(space), Some(area)) = (cx.space(), self.image_area(cx)) else { return false };
+        let mut view = space.view;
+        let step = scroll_step(area, pointer.pos);
+        if step == Vec2::ZERO {
+            return false;
+        }
+        let before = view.center;
+        view.center += view.unmap_vec(step);
+        cx.limit_to_scroll_range(&mut view);
+        if view.center == before || !(view.center.x.is_finite() && view.center.y.is_finite()) {
+            return false;
+        }
+        cx.set_view(view);
+        true
     }
 
     fn sample_at(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
@@ -344,6 +386,14 @@ impl<'a> EyedropperTool<'a> {
             }
         }
     }
+}
+
+/// One auto-scroll step of a drag at `pos` past the edge of the image area `area`, in screen points: on each axis half
+/// the distance past that edge, toward the pointer, at least 1 and at most [`SCROLL_STEP_MAX`]; zero inside.
+fn scroll_step(area: Rect, pos: Pos2) -> Vec2 {
+    let past = pos - area.clamp(pos);
+    let axis = |d: f32| if d == 0.0 || !d.is_finite() { 0.0 } else { d.signum() * (d.abs() / 2.0).clamp(1.0, SCROLL_STEP_MAX) };
+    vec2(axis(past.x), axis(past.y))
 }
 
 /// The points of the arc of `radius` from angle `from` to `to` around `center`.
@@ -371,12 +421,21 @@ impl CanvasTool for EyedropperTool<'_> {
         ToolAction::Claimed
     }
 
+    /// Resamples under the pointer. Past the edge of the image area each pointer move scrolls the view one step
+    /// first, as the reference application does: no timer, so a pointer held still does not scroll.
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if cx.pointer_moved() {
+            self.scroll_past_edge(pointer, cx);
+        }
         self.sample_at(pointer, cx);
         cx.request_repaint();
     }
 
-    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
+    /// A release past the edge of the image area scrolls one more step and samples there.
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if self.scroll_past_edge(pointer, cx) {
+            self.sample_at(pointer, cx);
+        }
         self.held = None;
     }
 
@@ -407,8 +466,14 @@ impl CanvasTool for EyedropperTool<'_> {
         PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None).into()
     }
 
+    /// The drag scrolls by itself, one step per pointer move ([`CanvasTool::drag`]), not by the host's timer.
     fn autoscrolls(&self) -> bool {
         false
+    }
+
+    /// Every pointer move is a drag call, so each one scrolls a step past the edge.
+    fn takes_every_move(&self) -> bool {
+        true
     }
 
     fn command_form(&self) -> ToolPath {
