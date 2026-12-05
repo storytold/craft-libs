@@ -217,6 +217,7 @@ pub struct FormDialog<'a, V: Value + Default> {
     footer_extra: Option<FooterExtraFn<'a>>,
     /// The Preview check box when shown, over its owner's bind or (`None`) the footer's memory.
     preview: Option<Option<Bind<'a, bool>>>,
+    preview_label: Option<Label>,
     extra_buttons: Vec<FooterButton>,
     shaped: Option<Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>>,
     answers: Vec<HostAnswer>,
@@ -252,6 +253,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             button_place: ButtonPlace::Foot,
             footer_extra: None,
             preview: None,
+            preview_label: None,
             extra_buttons: Vec::new(),
             shaped: None,
             answers: Vec::new(),
@@ -377,6 +379,13 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
+    /// Overrides the Preview check box's label when Preview is shown.
+    /// Without an override, the form uses its translated Preview label.
+    pub fn preview_label(mut self, label: impl Into<Label>) -> Self {
+        self.preview_label = Some(label.into());
+        self
+    }
+
     /// Where the buttons stand (`Dialog::button_place`): across the foot by default; `ButtonPlace::Side` puts them in a
     /// column beside the body, with the Preview check box and the footer controls under them, as Photoshop's
     /// button-column dialogs.
@@ -450,6 +459,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             button_place,
             footer_extra,
             preview,
+            preview_label,
             extra_buttons,
             shaped,
             mut answers,
@@ -530,7 +540,8 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         let changed = RefCell::new(None::<V>);
         let (preview_on, comparing) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
         if footer_extra.is_some() || preview.is_some() {
-            let (on, held, label) = (Rc::clone(&preview_on), Rc::clone(&comparing), env.words::<FormDialogWords>().preview.clone());
+            let label = preview_label.unwrap_or_else(|| env.words::<FormDialogWords>().preview.clone());
+            let (on, held) = (Rc::clone(&preview_on), Rc::clone(&comparing));
             let (mut extra, mut preview) = (footer_extra, preview);
             dialog = dialog.footer(move |ui, footer| {
                 if let Some(owner) = preview.as_mut() {
