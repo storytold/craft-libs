@@ -247,6 +247,13 @@ const STEP_TOLERANCE: f64 = 1e-9;
 const NUMBER_SAMPLE: &str = "0000.00";
 
 impl NumberCodec {
+    /// Reads a leading `+` as an absolute sign without changing how positive values are written.
+    /// The reader still handles expressions and relative multiplication/division.
+    pub fn leading_plus_absolute(mut self, on: bool) -> Self {
+        self.reader = self.reader.leading_plus_absolute(on);
+        self
+    }
+
     /// A codec reading with `reader` and writing at most `decimals` decimal places.
     pub fn new(reader: Reader, decimals: usize) -> Self {
         NumberCodec {
