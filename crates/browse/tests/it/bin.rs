@@ -4,10 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::keyed;
-use craft_behavior::{ColumnKey, Selection};
+use craft_behavior::{ColumnKey, ColumnWidth, Selection};
 use craft_browse::ui::bin::{BinEntry, BinItem, BinModel, BinView, OpenHow};
 use craft_browse::ui::{BinEvent, BinState, MediaBin};
-use craft_ui::contract::{Bind, ListDrag, ShowCollection as _};
+use craft_ui::contract::{Bind, ColumnSort, ColumnSpec, ListDrag, ShowCollection as _};
 use craft_ui::list::{List, ListRow};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::tile_grid::{TileStatus, TileWords};
@@ -537,4 +537,81 @@ fn no_picture_shapes(glyph: bool) -> usize {
 fn an_item_with_no_picture_shows_its_kinds_glyph_on_its_tile() {
     let blank = no_picture_shapes(false);
     assert!(no_picture_shapes(true) > blank, "the glyph adds to the {blank} shapes of a blank tile");
+}
+
+/// Root bins Footage, Audio and Empty, in that order, beside items with a Duration: Clip B and Clip A share one.
+struct Durations;
+
+impl BinModel<u32> for Durations {
+    fn children(&self, parent: Option<&u32>, out: &mut Vec<BinEntry<u32>>) {
+        if parent.is_none() {
+            out.extend([BinEntry::Bin(1), BinEntry::Bin(2), BinEntry::Bin(3), BinEntry::Item(10), BinEntry::Item(11), BinEntry::Item(12)]);
+        }
+    }
+
+    fn item(&self, key: &u32, item: &mut BinItem) {
+        item.name = match key {
+            1 => "Footage",
+            2 => "Audio",
+            3 => "Empty",
+            10 => "Clip B",
+            11 => "Clip A",
+            _ => "Clip C",
+        }
+        .to_owned();
+    }
+
+    fn cell(&self, key: &u32, _: &ColumnKey) -> String {
+        match key {
+            10 | 11 => "00:05".to_owned(),
+            12 => "00:09".to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    fn is_bin(&self, key: &u32) -> bool {
+        *key < 10
+    }
+
+    fn parent(&self, _: &u32) -> Option<u32> {
+        None
+    }
+
+    fn count(&self, _: &u32) -> usize {
+        0
+    }
+}
+
+/// The List view's rows from the top, sorted by `column`.
+fn sorted_rows(column: &'static str, descending: bool) -> Vec<&'static str> {
+    let mut state = BinState::<u32>::default();
+    state.settings.sort = Some(ColumnSort::new(ColumnKey::new(column), descending));
+    let columns = vec![
+        ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::fill(1.0)).sortable(),
+        ColumnSpec::new(ColumnKey::new("duration"), "Duration", ColumnWidth::Fixed(80.0)).sortable(),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &Durations).columns(columns.clone()).show(ui);
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let mut rows: Vec<(f32, &'static str)> = ["Footage", "Audio", "Empty", "Clip A", "Clip B", "Clip C"]
+        .into_iter()
+        .map(|name| (fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).center().y, name))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, name)| name).collect()
+}
+
+/// A bin has no value in an item's column: sorted by one, the bins stand in name order whatever the direction, and
+/// only the items follow it, those with the same value by name. Sorted by name, the bins follow the direction.
+#[trial]
+fn bins_keep_name_order_under_a_column_they_have_no_value_in() {
+    let rows = sorted_rows("duration", true);
+    assert_eq!(&rows[..3], ["Audio", "Empty", "Footage"], "the bins stand in name order: {rows:?}");
+    assert_eq!(&rows[3..], ["Clip C", "Clip B", "Clip A"], "the items follow the direction, ties too: {rows:?}");
+    let ascending = sorted_rows("duration", false);
+    assert_eq!(&ascending[..3], &rows[..3], "the bins hold their order when the direction turns: {ascending:?}");
+    assert_eq!(&ascending[3..], ["Clip A", "Clip B", "Clip C"], "ascending, tied items stand in name order: {ascending:?}");
+    let by_name = sorted_rows("name", true);
+    assert_eq!(&by_name[..3], ["Footage", "Empty", "Audio"], "sorted by name, the bins follow the direction: {by_name:?}");
 }
