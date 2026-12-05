@@ -2,9 +2,10 @@ use crate::font::blob::{CffFontBlob, OpenTypeFontBlob, Type1FontBlob};
 use crate::font::generated::glyph_names;
 use crate::font::standard_font::select_standard_font;
 use crate::font::{
-    FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_glyph, strip_subset_prefix,
+    FallbackFontQuery, FontData, FontFlags, FontQuery, read_to_unicode, stretch_glyph,
+    strip_subset_prefix,
 };
-use crate::{CMapResolverFn, CacheKey, FontResolverFn};
+use crate::{CMapResolverFn, CacheKey, FontResolverFn, FurtherFacesFn};
 use hayro_cmap::{BfString, CMap, CharacterCollection, CidFamily, WritingMode};
 use hayro_syntax::object;
 use hayro_syntax::object::Dict;
@@ -22,13 +23,21 @@ use skrifa::raw::tables::post::DEFAULT_GLYPH_NAMES;
 use skrifa::raw::types::Tag;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::collections::HashMap;
+use std::cell::RefCell;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+// PdfCraft patch (#5352): a glyph from further face n (counted from 1) is `(n << FACE_SHIFT) | glyph`;
+// a glyph of the font itself or its substitute has no face bits.
+const FACE_SHIFT: u32 = 16;
+const GLYPH_MASK: u32 = u16::MAX as u32;
+const MAX_FURTHER_FACES: usize = 64;
+
 #[derive(Debug)]
 pub(crate) struct Type0Font {
     font_type: FontType,
+    further_faces: RefCell<Vec<FurtherFace>>,
     horizontal: bool,
     cache_key: u128,
     dw: f32,
@@ -74,6 +83,7 @@ impl Type0Font {
     pub(crate) fn new(
         dict: &Dict<'_>,
         font_resolver: &FontResolverFn,
+        further_faces: &FurtherFacesFn,
         cmap_resolver: &CMapResolverFn,
     ) -> Option<Self> {
         let cmap = read_encoding(&dict.get::<Object<'_>>(ENCODING)?, cmap_resolver)?;
@@ -95,34 +105,51 @@ impl Type0Font {
             .filter(|cc| cc.family != CidFamily::AdobeIdentity)
             .or_else(|| read_cid_system_info(&descendant_font));
 
-        let (font_type, fallback, _is_standard_fallback) = match FontType::new(&font_descriptor) {
-            Some(ft) => (ft, false, false),
-            None => {
-                let (query, is_standard) =
-                    if let Some((standard, _)) = select_standard_font(dict, &font_descriptor) {
-                        (FontQuery::Standard(standard), true)
-                    } else {
-                        // PdfCraft patch: the style comes from the descendant's descriptor.
-                        let mut query =
-                            FallbackFontQuery::with_descriptor(dict, Some(font_descriptor.clone()));
-                        query.character_collection = character_collection.clone();
+        let mut fallback_query =
+            FallbackFontQuery::with_descriptor(dict, Some(font_descriptor.clone()));
+        fallback_query.character_collection = character_collection.clone();
 
+        let (font_type, fallback, _is_standard_fallback, fallback_data) = match FontType::new(&font_descriptor) {
+            Some(ft) => (ft, false, false, None),
+            None => {
+                let (query, is_standard) = match select_standard_font(dict, &font_descriptor) {
+                    Some((standard, false))
+                        if is_adobe_cjk(character_collection.as_ref())
+                            && !names_standard_family(&fallback_query) =>
+                    {
+                        fallback_query.standard_hint = Some(standard);
+                        (FontQuery::Fallback(fallback_query.clone()), false)
+                    }
+                    Some((standard, _)) => (FontQuery::Standard(standard), true),
+                    None => {
                         warn!(
                             "unable to load CID font {} ({:?}), attempting fallback",
-                            query.post_script_name.as_deref().unwrap_or("(no name)"),
+                            fallback_query.post_script_name.as_deref().unwrap_or("(no name)"),
                             dict.obj_id()
                         );
-
-                        (FontQuery::Fallback(query), false)
-                    };
+                        (FontQuery::Fallback(fallback_query.clone()), false)
+                    }
+                };
 
                 let (data, index) = font_resolver(&query)?;
-                let blob = OpenTypeFontBlob::new(data.clone(), index)
-                    .map(FontType::OpenType)
-                    .or_else(|| CffFontBlob::new(data).map(FontType::Cff))?;
-                (blob, true, is_standard)
+                let blob = FontType::from_data(data.clone(), index)?;
+                (blob, true, is_standard, Some((data, index)))
             }
         };
+
+        let further_faces = fallback_data
+            .as_ref()
+            .map(|(substitute, substitute_index)| {
+                further_faces(&fallback_query)
+                    .into_iter()
+                    .take(MAX_FURTHER_FACES)
+                    .filter(|(data, index)| {
+                        *index != *substitute_index || data.as_ref().as_ref() != substitute.as_ref().as_ref()
+                    })
+                    .map(|(data, index)| FurtherFace { data, index, font_type: None })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let default_width = descendant_font.get::<f32>(DW).unwrap_or(1000.0);
         let dw2 = descendant_font
@@ -167,9 +194,7 @@ impl Type0Font {
             to_unicode_is_cid_indexed = true;
         }
 
-        let adobe_collection = character_collection
-            .as_ref()
-            .is_some_and(|cc| cc.family.ucs2_cmap().is_some());
+        let adobe_collection = is_adobe_cjk(character_collection.as_ref());
         // PdfCraft patch (107): only a substitute draws a CID through its character, and so
         // loses the vertical form the CID names; an embedded program has the CID's own glyph.
         let vertical_forms = character_collection
@@ -199,6 +224,7 @@ impl Type0Font {
 
         Some(Self {
             cache_key,
+            further_faces: RefCell::new(further_faces),
             horizontal,
             encoding: cmap,
             to_unicode,
@@ -290,7 +316,6 @@ impl Type0Font {
     /// font's cmap. `cid` is the code's CID.
     fn map_via_unicode(&self, key: u32, cid: u32) -> Option<GlyphId> {
         let to_unicode = self.to_unicode.as_ref()?;
-
         let (character, selector) = to_unicode
             .lookup_bf_string(key)
             .or_else(|| {
@@ -301,7 +326,6 @@ impl Type0Font {
                         return Some(BfString::Char(code));
                     }
                 }
-
                 None
             })
             .and_then(|bf| match bf {
@@ -318,56 +342,31 @@ impl Type0Font {
                 }
             })?;
 
-        match &self.font_type {
-            FontType::OpenType(t) => {
-                let font = t.font_ref();
-                let charmap = font.charmap();
-                // PdfCraft patch: the face's glyph for that form when its `cmap` has one, else its
-                // glyph for the character, as when a form isn't supported (Unicode FAQ on
-                // variation sequences).
-                let glyph = if let Some(selector) = selector
-                    && let Some(MapVariant::Variant(glyph)) = charmap.map_variant(character, selector)
-                {
-                    Some(glyph)
-                } else {
-                    // PdfCraft patch: a substitute may lack a spacing character (#3601; e.g.
-                    // Adobe-Japan1's U+2002). Draw its ordinary space instead of .notdef;
-                    // the PDF's widths and Unicode mapping still determine advance and text.
-                    charmap.map(character).or_else(|| match character {
-                        '\u{00a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => charmap.map(' '),
-                        _ => None,
-                    })
-                }?;
-                // PdfCraft patch (107): a CID that is its character's vertical form (「 in a
-                // vertical column is CID 7911 in Adobe-Japan1, not 686) draws the substitute's
-                // vertical glyph for the character, not its ordinary one (#7167).
-                Some(match &self.vertical_forms {
-                    Some(forms) if forms.is_vertical_form(cid, character) => {
-                        forms.vertical_glyph(font, glyph)
-                    }
-                    _ => glyph,
-                })
-            }
-            FontType::Cff(c) => {
-                // Map codepoint to glyph name via AFL, and then look it up.
-                let by_name = |character: char| {
-                    glyph_names::get_reverse(character).and_then(|name| c.glyph_index_by_name(name))
-                };
-                // PdfCraft patch: a soft hyphen the substitute has no glyph for is its hyphen
-                // (#5888). Windows exporters map the hyphen glyph of a font they don't embed to
-                // U+00AD, which ISO 32000-2 Annex D.2 calls typographically the same as the
-                // hyphen; without this the CID, taken as a glyph index, drew an unrelated glyph.
-                by_name(character).or_else(|| (character == '\u{00ad}').then(|| by_name('-')).flatten())
-            }
-            FontType::Type1(_) => {
-                // We could in theory map to a glyph via AFL and then look up
-                // the glyph index in the encoding, but since skrifa doesn't have
-                // an API for that and this is only really necessary for fallback
-                // fonts (which currently only supports OpenType and CFF as fallback),
-                // so we don't support this for now.
-                None
+        if let Some(glyph) = map_character(&self.font_type, character, selector) {
+            // PdfCraft patch (107): a CID that is its character's vertical form (「 in a
+            // vertical column is CID 7911 in Adobe-Japan1, not 686) draws the substitute's
+            // vertical glyph for the character, not its ordinary one (#7167).
+            return Some(match (&self.font_type, &self.vertical_forms) {
+                (FontType::OpenType(t), Some(forms)) if forms.is_vertical_form(cid, character) => {
+                    forms.vertical_glyph(t.font_ref(), glyph)
+                }
+                _ => glyph,
+            });
+        }
+
+        // PdfCraft patch (#5352): a character the substitute lacks is drawn by the first further
+        // face that has it, its glyph tagged with the face (`tag_further_glyph`). Such a glyph
+        // never takes the substitute's vertical form.
+        let mut faces = self.further_faces.borrow_mut();
+        for (position, face) in faces.iter_mut().enumerate() {
+            let Some(font_type) = face.parsed() else { continue };
+            if let Some(glyph) = map_character(font_type, character, selector)
+                && let Some(tagged) = tag_further_glyph(position, glyph)
+            {
+                return Some(tagged);
             }
         }
+        None
     }
 
     /// PdfCraft patch: the substitute's glyph for the author's glyph that `cid` gives, found by
@@ -402,27 +401,35 @@ impl Type0Font {
     }
 
     pub(crate) fn outline_glyph(&self, glyph: GlyphId, code: u32) -> BezPath {
-        let path = match &self.font_type {
-            FontType::OpenType(t) => t.outline_glyph(glyph),
-            FontType::Cff(c) => c.outline_glyph(glyph),
-            FontType::Type1(t) => t.outline_glyph(glyph),
+        let face_number = glyph.to_u32() >> FACE_SHIFT;
+        let raw = untag_glyph(glyph);
+        let (path, actual_width) = if face_number == 0 {
+            (self.font_type.outline(raw), self.font_type.advance_width(raw))
+        } else {
+            let Some(position) = usize::try_from(face_number - 1).ok() else { return BezPath::new() };
+            let mut faces = self.further_faces.borrow_mut();
+            let Some(face) = faces.get_mut(position) else { return BezPath::new() };
+            let Some(font_type) = face.parsed() else { return BezPath::new() };
+            (font_type.outline(raw), font_type.advance_width(raw))
         };
 
         if self.fallback
-            && let FontType::OpenType(t) = &self.font_type
             && let Some(cid) = self.code_to_cid(code)
-            && let Some(actual_width) = t.glyph_metrics().advance_width(glyph)
+            && let Some(actual_width) = actual_width
             // Only use an expected width if there is an explicit /W array,
             // not the default width, as it leads to weird results from my testing.
             && let Some(expected_width) = self.widths.get(&cid).copied()
         {
             return stretch_glyph(path, expected_width, actual_width);
         }
-
         path
     }
 
-    pub(crate) fn font_data(&self) -> Option<crate::font::FontData> {
+    pub(crate) fn is_further_glyph(&self, glyph: GlyphId) -> bool {
+        glyph.to_u32() >> FACE_SHIFT != 0
+    }
+
+    pub(crate) fn font_data(&self) -> Option<FontData> {
         match &self.font_type {
             FontType::OpenType(t) => Some(t.font_data()),
             FontType::Cff(c) => Some(c.font_data()),
@@ -920,6 +927,28 @@ enum FontType {
 }
 
 impl FontType {
+    fn from_data(data: FontData, index: u32) -> Option<Self> {
+        OpenTypeFontBlob::new(data.clone(), index)
+            .map(Self::OpenType)
+            .or_else(|| CffFontBlob::new(data).map(Self::Cff))
+    }
+
+    fn outline(&self, glyph: GlyphId) -> BezPath {
+        match self {
+            Self::OpenType(font) => font.outline_glyph(glyph),
+            Self::Cff(font) => font.outline_glyph(glyph),
+            Self::Type1(font) => font.outline_glyph(glyph),
+        }
+    }
+
+    fn advance_width(&self, glyph: GlyphId) -> Option<f32> {
+        match self {
+            Self::OpenType(font) => font.glyph_metrics().advance_width(glyph),
+            Self::Cff(font) => font.advance_width(glyph),
+            Self::Type1(_) => None,
+        }
+    }
+
     fn new(descriptor: &Dict<'_>) -> Option<Self> {
         // PDF has a distinction between CIDFontType0 and CIDFontType 2, with
         // specific requirements what font type can appear where. However, some
@@ -951,6 +980,107 @@ impl FontType {
 
         Some(parsed)
     }
+}
+
+/// PdfCraft patch (#5352): a face `InterpreterSettings::further_faces` gave, parsed when first needed.
+struct FurtherFace {
+    data: FontData,
+    index: u32,
+    font_type: Option<FontType>,
+}
+
+impl std::fmt::Debug for FurtherFace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FurtherFace").field("index", &self.index).finish_non_exhaustive()
+    }
+}
+
+impl FurtherFace {
+    fn parsed(&mut self) -> Option<&FontType> {
+        if self.font_type.is_none() {
+            self.font_type = FontType::from_data(self.data.clone(), self.index);
+        }
+        self.font_type.as_ref()
+    }
+}
+
+/// The glyph `font` draws `character` with (in the form `selector` names, if any), or `None`
+/// when it has none.
+fn map_character(font: &FontType, character: char, selector: Option<char>) -> Option<GlyphId> {
+    let glyph = match font {
+        FontType::OpenType(font) => {
+            let charmap = font.font_ref().charmap();
+            // PdfCraft patch: the face's glyph for that form when its `cmap` has one, else its
+            // glyph for the character, as when a form isn't supported (Unicode FAQ on
+            // variation sequences).
+            selector
+                .and_then(|selector| match charmap.map_variant(character, selector) {
+                    Some(MapVariant::Variant(glyph)) => Some(glyph),
+                    _ => None,
+                })
+                .or_else(|| charmap.map(character))
+                // PdfCraft patch: a substitute may lack a spacing character (#3601; e.g.
+                // Adobe-Japan1's U+2002). Draw its ordinary space instead of .notdef;
+                // the PDF's widths and Unicode mapping still determine advance and text.
+                .or_else(|| match character {
+                    '\u{00a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => charmap.map(' '),
+                    _ => None,
+                })
+        }
+        FontType::Cff(font) => {
+            // Map codepoint to glyph name via AFL, and then look it up.
+            let by_name = |character: char| {
+                glyph_names::get_reverse(character).and_then(|name| font.glyph_index_by_name(name))
+            };
+            // PdfCraft patch: a soft hyphen the substitute has no glyph for is its hyphen
+            // (#5888). Windows exporters map the hyphen glyph of a font they don't embed to
+            // U+00AD, which ISO 32000-2 Annex D.2 calls typographically the same as the
+            // hyphen; without this the CID, taken as a glyph index, drew an unrelated glyph.
+            by_name(character).or_else(|| (character == '\u{00ad}').then(|| by_name('-')).flatten())
+        }
+        // We could in theory map to a glyph via AFL and then look up
+        // the glyph index in the encoding, but since skrifa doesn't have
+        // an API for that and this is only really necessary for fallback
+        // fonts (which currently only supports OpenType and CFF as fallback),
+        // so we don't support this for now.
+        FontType::Type1(_) => None,
+    }?;
+    (glyph != GlyphId::NOTDEF).then_some(glyph)
+}
+
+/// `glyph` of the further face at `position`, tagged with the face; `None` when either is out of range.
+fn tag_further_glyph(position: usize, glyph: GlyphId) -> Option<GlyphId> {
+    let face = u32::try_from(position).ok()?.checked_add(1)?;
+    let glyph = glyph.to_u32();
+    if face > MAX_FURTHER_FACES as u32 || glyph > GLYPH_MASK {
+        return None;
+    }
+    Some(GlyphId::new((face << FACE_SHIFT) | glyph))
+}
+
+/// The face's own glyph id, without the face tag.
+fn untag_glyph(glyph: GlyphId) -> GlyphId {
+    GlyphId::new(glyph.to_u32() & GLYPH_MASK)
+}
+
+/// Whether the CIDs belong to an Adobe CJK collection: Japan1, GB1, CNS1, Korea1, or Adobe-KR,
+/// which has no Unicode CMap here.
+fn is_adobe_cjk(collection: Option<&CharacterCollection>) -> bool {
+    collection.is_some_and(|collection| {
+        collection.family.ucs2_cmap().is_some()
+            || matches!(&collection.family, CidFamily::Custom { registry, ordering }
+                if registry.as_slice() == b"Adobe" && ordering.as_slice() == b"KR")
+    })
+}
+
+/// Whether the font's name names a standard face's family (Arial, Zapf, Dingbats): such a font of a
+/// CJK collection still takes the standard face. A name that only suggests one (Sans, Serif, Mono)
+/// asks for a CJK stand-in, with the standard face as its hint.
+fn names_standard_family(query: &FallbackFontQuery) -> bool {
+    query.post_script_name.as_deref().is_some_and(|name| {
+        let name = name.to_ascii_lowercase();
+        ["arial", "zapf", "dingbat"].iter().any(|family| name.contains(family))
+    })
 }
 
 #[derive(Debug, Default)]
