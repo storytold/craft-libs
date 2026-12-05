@@ -6,7 +6,7 @@ use craft_behavior::EditEvent;
 use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::FakeLayers;
-use craft_layers::ui::panel::{LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersPanel, MaskMove};
+use craft_layers::ui::panel::{LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersPanel, MaskMove, MenuTarget};
 use craft_layers::ui::tree::{LayerPart, LayerRowKey, LayerTree as _};
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, ListDrag, Tracked};
@@ -17,8 +17,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 type Seen = Rc<RefCell<Vec<LayersEvent<u32>>>>;
-/// The rows the host's row menu was asked for, `None` for the empty space.
-type Asked = Rc<RefCell<Vec<Option<LayerRowKey<u32>>>>>;
+/// The targets the host's row menu was asked for.
+type Asked = Rc<RefCell<Vec<MenuTarget<u32>>>>;
 
 /// The room of the panel: wide enough for a row's parts, tall enough for the sample tree and the footer.
 const PANEL: Vec2 = Vec2::new(420.0, 560.0);
@@ -32,7 +32,7 @@ fn rig() -> (Fixture, Seen, Asked) {
     let mut fixture = Fixture::new(move |ui| {
         let out = LayersPanel::new(&tree)
             .row_menu(|target| {
-                menus.borrow_mut().push(target.row.clone());
+                menus.borrow_mut().push(target.clone());
                 vec![Entry::new(String::from("rename"), "Rename Layer…").into()]
             })
             .show(ui);
@@ -188,6 +188,21 @@ fn a_row_drag_carries_its_layers_for_targets_outside_the_panel() {
     fixture.release_at(mask + away).idle(2);
 }
 
+/// The effects badge can open a different host menu without changing the clicked row's identity.
+#[trial]
+fn right_click_reports_the_effects_badge_separately_from_the_row() {
+    for badge in [true, false] {
+        let (mut fixture, _, asked) = rig();
+        let at = if badge { fx_badge(&fixture, "Styled") } else { node(&fixture, "Styled").center() };
+        right_click(&mut fixture, at);
+        let asked = asked.borrow();
+        let target = asked.last().expect("the styled layer opened its context menu");
+        assert_eq!(target.row, Some(LayerRowKey::Layer(7)));
+        assert!(target.part.is_none(), "the badge is not a thumbnail");
+        assert_eq!(target.on_effects_badge, badge);
+    }
+}
+
 /// The row menu ends with the Label Color submenu, whose pick colours the row's layer as the eye's menu does.
 #[trial]
 fn the_row_menus_label_color_submenu_colours_the_layer() {
@@ -215,7 +230,7 @@ fn a_right_click_below_the_rows_opens_the_menu_of_the_empty_space() {
     let (mut fixture, seen, asked) = rig();
     let last = node(&fixture, "Background").rect;
     right_click(&mut fixture, Pos2::new(last.center().x, last.bottom() + 20.0));
-    assert_eq!(asked.borrow().last(), Some(&None), "the host's menu is asked for the empty space");
+    assert_eq!(asked.borrow().last(), Some(&MenuTarget::new(None)), "the host's menu is asked for the empty space");
     assert!(!seen.borrow().iter().any(|event| matches!(event, LayersEvent::Select(_))), "the selection is left alone");
 }
 

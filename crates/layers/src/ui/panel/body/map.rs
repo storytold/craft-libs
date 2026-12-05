@@ -3,7 +3,7 @@
 use craft_behavior::{ColumnKey, DropOperation, EditEvent, Mixed, SelectionChange};
 use craft_keymap::Mods;
 use craft_ui::contract::{CollectionEvent, OpenChange, request_rename};
-use craft_ui::list::{RowEvent, ThumbTarget};
+use craft_ui::list::{RowEvent, ThumbTarget, TrailingPart};
 use craft_ui::runtime::env::Label;
 use egui::Ui;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use super::super::context::PanelContext;
 use super::super::drag::{LayersDrag, drop_event, host_drop_place, part_drop_event};
 use super::super::events::{ActivateOn, LayerColumn, LayerSelect, LayerToggle, LayersEvent, MenuTarget};
 use super::super::menu::{OpenMenu, shared_label};
-use super::super::row::{EYE, FX_PART, LOCK_PART, NAME, OPTIONS_PART};
+use super::super::row::{EYE, FX_BADGE, FX_PART, LOCK_PART, NAME, OPTIONS_PART};
 use super::rows::{ToggleSweeps, thumb_click_replaces_select, thumb_part};
 use crate::ui::sweep::{SweepOut, sweep_events};
 use crate::ui::tree::{LayerRowKey, LayerTree};
@@ -117,7 +117,8 @@ pub(super) fn map_events<T: LayerTree>(
                     // A right-click on a thumbnail opens the menu for what it shows (a mask).
                     let part =
                         request.part.and_then(ThumbTarget::of_part).map(|which| thumb_part(&request.key, &tree.info(request.key.layer()), which));
-                    session.menu = Some(OpenMenu::Row(MenuTarget { row: Some(request.key.clone()), part, on_selection }));
+                    let on_effects_badge = matches!(request.key, LayerRowKey::Layer(_)) && request.part == Some(TrailingPart::new(FX_BADGE).part());
+                    session.menu = Some(OpenMenu::Row(MenuTarget { row: Some(request.key.clone()), part, on_effects_badge, on_selection }));
                 }
             }
             CollectionEvent::EdgePressed { above: LayerRowKey::Layer(upper), .. } => {
@@ -125,7 +126,7 @@ pub(super) fn map_events<T: LayerTree>(
                 events.push(LayersEvent::ClipLine { upper, release });
             }
             CollectionEvent::EmptyContextMenu { .. } => {
-                session.menu = Some(OpenMenu::Row(MenuTarget { row: None, part: None, on_selection: false }));
+                session.menu = Some(OpenMenu::Row(MenuTarget::new(None)));
             }
             CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, filtered)),
             CollectionEvent::Dropped { at, op, payload, .. } => match payload.get::<LayersDrag<T::Id>>() {
