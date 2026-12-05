@@ -848,7 +848,8 @@ struct InFlight {
     alone: u64,
     /// The most decoded bytes in flight, and the most compressed bytes of the chunks in flight.
     bytes: u64,
-    /// The chunks in flight at which the next piece waits (a piece may take it past this).
+    /// The chunks in flight at which the next piece waits if a piece before the last one is
+    /// still in flight (a piece may take it past this).
     chunks: usize,
 }
 
@@ -1042,8 +1043,8 @@ fn estimate_for(index: &Index, request: &Request, budget: Option<(u64, u64)>) ->
 /// Memory is bounded. Each chunk's decoded bytes are estimated from the headers as its
 /// decompressed block plus 4 bytes per pixel for each requested slot of its part (see
 /// [`Stats::in_flight`]). The next piece is read only while fewer than two chunks per worker are
-/// in flight (read and not yet delivered), so every worker has a chunk to decode and the next
-/// one waiting, and while the decoded bytes in flight and their compressed bytes stay within
+/// in flight (read and not yet delivered) or everything before the last piece has been
+/// delivered, so every worker has a chunk to decode and the next one waiting, and while the decoded bytes in flight and their compressed bytes stay within
 /// 64 MiB, or, if that is more, within two of the request's largest chunks per worker but no
 /// more than the bytes the request delivers. So a read on many threads holds more: for a
 /// 1920 × 1080 part of 32 channels read whole on 16 workers, up to about 265 MB (PIZ) instead of
@@ -1211,6 +1212,8 @@ fn read_into<R: Read + Seek + ?Sized, E>(
         // before they are delivered, so the first bands come after two pieces at most.
         let mut first_piece: Option<usize> = None;
         let mut pieces = 0usize;
+        // The sequence number of the first chunk of the piece read last.
+        let mut last_piece = 0usize;
         // Hands over what is next in order and takes it off the bytes in flight.
         let mut deliver = |order: &mut InOrder, in_flight: &mut u64, held: &mut u64, stats: &mut Stats| -> std::result::Result<(), Stop<E>> {
             let before = order.next;
@@ -1230,8 +1233,9 @@ fn read_into<R: Read + Seek + ?Sized, E>(
             let piece = rest.get(..take).unwrap_or_default();
             let cost = piece.iter().map(|j| j.cost).fold(0, u64::saturating_add);
             let bytes = piece.iter().map(|j| j.len).fold(0, u64::saturating_add);
-            // Keep what is in flight within the window: two chunks per worker, their decoded and
-            // their compressed bytes within its bytes. A piece over `alone` is read once
+            // Keep what is in flight within the window: two chunks per worker (or, when the chunks
+            // are small, one piece ahead of what has been delivered, as many as that is), their
+            // decoded and their compressed bytes within its bytes. A piece over `alone` is read once
             // everything before it is delivered, and nothing after it before it is delivered.
             // (`order.next` is a chunk not received yet whenever this waits, so a result is on
             // its way: everything decoded on this thread is delivered at once.)
@@ -1240,7 +1244,7 @@ fn read_into<R: Read + Seek + ?Sized, E>(
                 && (alone
                     || order.next < alone_until
                     || first_piece.is_some_and(|end| pieces >= 2 && order.next < end)
-                    || submitted - order.next >= window.chunks
+                    || (submitted - order.next >= window.chunks && order.next < last_piece)
                     || in_flight.saturating_add(cost) > window.bytes
                     || held.saturating_add(bytes) > window.bytes)
             {
@@ -1259,6 +1263,7 @@ fn read_into<R: Read + Seek + ?Sized, E>(
             }
             first_piece.get_or_insert(submitted + piece.len());
             pieces += 1;
+            last_piece = submitted;
             in_flight = in_flight.saturating_add(cost);
             held = held.saturating_add(bytes);
             stats.in_flight = stats.in_flight.max(in_flight);
