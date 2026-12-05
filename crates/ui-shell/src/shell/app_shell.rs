@@ -576,6 +576,9 @@ pub struct AppShell<'a, S> {
     /// The screen mode. Without a binding the shell keeps it, starting at `Standard`.
     #[prop]
     screen_mode: Bind<'a, ScreenMode>,
+    /// Separate maximized and full-screen window states on native Linux. Off by default.
+    #[prop]
+    linux_fullscreen_keep_apart: bool,
     /// Which screen modes the F key cycles through. The shell publishes it to its regions.
     #[prop]
     mode_set: ScreenModeSet,
@@ -634,6 +637,7 @@ impl<'a, S> AppShell<'a, S> {
             embedded: false,
             content_room: None,
             screen_mode: Bind::kept(),
+            linux_fullscreen_keep_apart: false,
             mode_set: ScreenModeSet::default(),
             dropped: Bind::kept(),
             toast_alignment: None,
@@ -803,6 +807,7 @@ impl<'a, S> AppShell<'a, S> {
             embedded,
             content_room,
             mut screen_mode,
+            linux_fullscreen_keep_apart,
             mut place,
             mode_set,
             mut dropped,
@@ -856,7 +861,7 @@ impl<'a, S> AppShell<'a, S> {
 
             let name: Arc<str> = words.screen_mode.as_str().into();
             let held_mode = page.as_ref().filter(|_| page_kind == PageKind::Presentation).map(|_| ScreenMode::FullScreen);
-            let by = FollowBy { os: !embedded, set: mode_set, held: held_mode };
+            let by = FollowBy { os: !embedded, set: mode_set, held: held_mode, linux_fullscreen_keep_apart };
             let (mode, changed) = kept.screen.follow(&ctx, cx, screen_mode.reborrow(), Arc::clone(&name), by);
             if changed {
                 kept.reveal.clear();
