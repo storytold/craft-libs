@@ -1029,7 +1029,7 @@ fn begin_pass(
     if text.window_blur && state.end == Some(End::Blur) {
         state.end = None;
     }
-    if part.options.holds_drafts {
+    if part.options.holds_drafts && !part.options.holds_as_typed {
         // A press the focus service held for this part keeps focus; the draft shows as its value would.
         if state.end.is_none() && crate::runtime::focus::held_draft(&core.ctx) == Some(core.id) {
             state.end = Some(End::Rewrite { refuses: false });

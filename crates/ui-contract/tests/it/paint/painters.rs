@@ -156,7 +156,7 @@ fn delegated_handles_keep_content_clips_and_dim_disabled_data() {
     }
 }
 
-// A kept mesh paints as one shape the quads its shapes paint when drawn one by one, and the context tessellates it
+// A kept mesh paints as one shape the triangles its shapes paint when drawn one by one, and the context tessellates it
 // again only for a new key or a new display scale: an equal key reuses the mesh without calling the build.
 #[trial]
 fn a_kept_mesh_paints_its_shapes_and_is_tessellated_again_only_for_a_new_key_or_scale() {
@@ -213,7 +213,7 @@ fn a_kept_mesh_paints_its_shapes_and_is_tessellated_again_only_for_a_new_key_or_
     let first = kept(&mut frames, [20.0, 40.0]);
     assert_eq!(builds(&frames), 1, "the first call tessellates");
     assert!(matches!(first.as_slice(), [Shape::Mesh(_)]), "one mesh: {first:?}");
-    assert_eq!(vertices(&frames, first.clone()), vertices(&frames, direct), "the mesh is the quads of its shapes");
+    assert_eq!(vertices(&frames, first.clone()), vertices(&frames, direct), "the mesh is the triangles of its shapes");
 
     assert_eq!(kept(&mut frames, [20.0, 40.0]), first, "an equal key paints the kept mesh");
     assert_eq!(builds(&frames), 0, "an equal key builds nothing");
@@ -361,127 +361,132 @@ fn a_faded_kept_mesh_keeps_the_fill_under_an_opaque_stroke() {
     assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "the fade tessellates again");
 }
 
-// egui scales a mesh with its layer after it is made, so on a layer zoomed 4 times a kept mesh, and a filled polygon
-// drawn directly, are tessellated at 4 device pixels per point: their edges stay within a device pixel of the shapes
-// on the screen. A new zoom tessellates the kept mesh again.
+// On a layer the context scales, a kept mesh and a filled polygon keep a one-pixel soft edge, as the layer's other
+// shapes do, rather than an edge scaled with the layer.
 #[trial]
-fn on_a_zoomed_layer_a_kept_mesh_and_a_filled_polygon_keep_one_device_pixel_edges() {
+fn a_kept_mesh_on_a_scaled_layer_keeps_a_one_pixel_soft_edge() {
     use craft_theme::{Contrast, Mode};
-    use craft_ui::primitives::{PaintShape, take_kept_mesh_builds};
+    use craft_ui::primitives::{Draw, DrawEnv, FlagMark, PaintRecord, PaintShape, take_kept_mesh_builds};
     use craft_ui::runtime::env::Direction;
     use craft_ui::style::{DataColor, Ink};
     use craft_ui::testing::{Frames, style};
     use egui::emath::TSTransform;
-    use egui::{Color32, CornerRadius, Id, Rect, Shape};
+    use egui::{Color32, Id, Pos2, Shape};
+    use std::cell::RefCell;
 
+    const SCALE: f32 = 4.0;
     let tokens = style::tokens(Mode::Light, Contrast::Standard);
     let data = DataColor::new(Color32::from_rgb(200, 90, 20));
-    let square = Rect::from_center_size(pos2(40.0, 40.0), vec2(6.0, 6.0));
-    // Square corners, so the feather at a corner stays within the polygon's bounds expanded by the feather.
-    let quad = vec![pos2(60.0, 30.0), pos2(70.0, 30.0), pos2(70.0, 40.0), pos2(60.0, 40.0)];
-    let quad_bounds = Rect::from_points(&quad);
+    let center = pos2(20.0, 20.0);
+    let radius = 3.0;
+    let square = vec![pos2(40.0, 10.0), pos2(50.0, 10.0), pos2(50.0, 20.0), pos2(40.0, 20.0)];
     let mut frames = Frames::new();
-    let layer = std::cell::Cell::new(None);
-    frames.frame_shapes(|ui| layer.set(Some(ui.layer_id())));
-    let layer = layer.get().unwrap_or_else(|| panic!("the frame has a layer"));
-    let ctx = frames.ctx.clone();
-    let id = Id::unique("zoomed marks");
-    // The meshes painted on the layer zoomed `zoom` times, on the screen: the kept mesh first when `kept`, otherwise
-    // the polygon filled directly.
-    let paint = |frames: &mut Frames, zoom: f32, kept: bool| -> Vec<egui::Mesh> {
-        let (shapes, _) = style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
-            ctx.set_transform_layer(layer, TSTransform::from_scaling(zoom));
-            if kept {
-                draw.kept_mesh(id, &(), |shapes| {
-                    shapes.data_fill(&PaintShape::Rect(square, CornerRadius::ZERO), data);
-                    shapes.data_fill(&PaintShape::Polygon(quad.clone()), data);
-                });
-            } else {
-                draw.data_fill(&PaintShape::Polygon(quad.clone()), data);
-            }
-        });
-        ctx.set_transform_layer(layer, TSTransform::IDENTITY);
-        shapes.into_iter().filter_map(|shape| if let Shape::Mesh(mesh) = shape { Some((*mesh).clone()) } else { None }).collect()
+    let paint = |frames: &mut Frames, scale: f32| {
+        let record = RefCell::new(PaintRecord::default());
+        frames.frame_shapes(|ui| {
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(scale));
+            let draw = Draw::new(
+                ui.painter(),
+                &record,
+                DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: Ink::default(), mark: FlagMark::default() },
+            );
+            draw.kept_mesh(Id::unique("scaled dot"), &(), |shapes| shapes.data_fill(&PaintShape::Circle(center, radius), data));
+            draw.data_fill(&PaintShape::Polygon(square.clone()), data);
+        })
     };
-    let within_a_pixel = |meshes: &[egui::Mesh], zoom: f32, rects: &[Rect]| {
-        assert!(!meshes.is_empty(), "the shapes paint");
-        for vertex in meshes.iter().flat_map(|mesh| &mesh.vertices) {
-            let near = rects.iter().any(|rect| (*rect * zoom).expand(1.0).contains(vertex.pos));
-            assert!(near, "zoom {zoom}: {:?} lies more than a device pixel outside the shapes", vertex.pos);
-        }
+    // The mesh painted around `at` on the scaled layer.
+    let mesh_at = |shapes: &[Shape], at: Pos2| {
+        let at = (at.to_vec2() * SCALE).to_pos2();
+        let meshes = shapes.iter().filter_map(|shape| if let Shape::Mesh(mesh) = shape { Some(mesh) } else { None });
+        let found = meshes.filter(|mesh| mesh.calc_bounds().contains(at)).min_by(|a, b| a.calc_bounds().area().total_cmp(&b.calc_bounds().area()));
+        found.cloned().unwrap_or_else(|| panic!("a mesh covers {at:?}: {shapes:?}"))
     };
-
     take_kept_mesh_builds(&frames.ctx);
-    within_a_pixel(&paint(&mut frames, 4.0, true), 4.0, &[square, quad_bounds]);
-    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "the first call tessellates");
-    within_a_pixel(&paint(&mut frames, 4.0, true), 4.0, &[square, quad_bounds]);
-    assert_eq!(take_kept_mesh_builds(&frames.ctx), 0, "the same zoom reuses the mesh");
-    within_a_pixel(&paint(&mut frames, 2.0, true), 2.0, &[square, quad_bounds]);
-    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "a new zoom tessellates again");
-    within_a_pixel(&paint(&mut frames, 4.0, false), 4.0, &[quad_bounds]);
+    paint(&mut frames, 1.0);
+    let shapes = paint(&mut frames, SCALE);
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 2, "a new layer scale tessellates the kept mesh again");
+    let dot = mesh_at(&shapes, center);
+    let dot = dot.vertices.iter().map(|vertex| vertex.pos.distance((center.to_vec2() * SCALE).to_pos2())).fold(0.0, f32::max) - radius * SCALE;
+    assert!(dot > 0.0 && dot < 1.0, "the dot's soft edge stays within one pixel on the scaled layer: {dot}");
+    let edge = mesh_at(&shapes, pos2(45.0, 15.0)).calc_bounds().right() - 50.0 * SCALE;
+    assert!(edge > 0.0 && edge < 1.0, "the polygon's soft edge stays within one pixel on the scaled layer: {edge}");
 }
 
-// A kept mesh that no call paints for a few passes, such as a closed overlay's, leaves the context's memory, while a
-// mesh painted every pass stays.
+/// A component that paints one kept square.
+#[derive(craft_ui::contract::Component)]
+struct KeptSquare {
+    #[common]
+    common: craft_ui::contract::Common,
+}
+
+impl craft_ui::contract::Component for KeptSquare {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: KeptSquareStyleKey) -> Self::Style {
+        craft_ui_test_kit::contract::PlainStyle::default()
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &craft_ui::contract::Cx<'_, Self>) {
+        use craft_ui::primitives::PaintShape;
+        use craft_ui::style::DataColor;
+        let square = PaintShape::Rect(egui::Rect::from_min_size(cx.rect.min, vec2(12.0, 12.0)), egui::CornerRadius::ZERO);
+        ui.draw().kept_mesh(cx.id.with("kept"), &(), |shapes| shapes.data_fill(&square, DataColor::new(egui::Color32::from_rgb(200, 90, 20))));
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+// A kept mesh goes with the shown state of the component that painted it, and one painted outside a component goes
+// once its id is painted no more: shown again, each is tessellated afresh.
 #[trial]
-fn a_kept_mesh_no_call_paints_leaves_the_context() {
+fn a_kept_mesh_goes_when_its_painter_is_no_longer_shown() {
     use craft_theme::{Contrast, Mode};
-    use craft_ui::primitives::{PaintShape, kept_mesh_count, take_kept_mesh_builds};
+    use craft_ui::contract::{Props as _, Show as _};
+    use craft_ui::primitives::{PaintShape, take_kept_mesh_builds};
     use craft_ui::runtime::env::Direction;
     use craft_ui::style::{DataColor, Ink};
     use craft_ui::testing::{Frames, style};
     use egui::{Color32, Id};
 
-    let tokens = style::tokens(Mode::Light, Contrast::Standard);
-    let data = DataColor::new(Color32::from_rgb(200, 90, 20));
     let mut frames = Frames::new();
-    let ids = [Id::unique("open marks"), Id::unique("closed marks a"), Id::unique("closed marks b")];
-    let paint = |frames: &mut Frames, ids: &[Id]| {
-        style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
-            for (id, x) in ids.iter().zip([20.0, 30.0, 40.0]) {
-                draw.kept_mesh(*id, &(), |shapes| shapes.data_fill(&PaintShape::Circle(pos2(x, 20.0), 3.0), data));
-            }
+    let show = |frames: &mut Frames| {
+        frames.frame(vec![], |ui| {
+            let rect = egui::Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 24.0));
+            KeptSquare { common: craft_ui::contract::Common::new() }.id_salt("kept square").show_at(ui, rect);
         });
     };
-    paint(&mut frames, &ids);
-    let before = kept_mesh_count(&frames.ctx);
-    assert!(before >= 3, "each id keeps a mesh: {before}");
     take_kept_mesh_builds(&frames.ctx);
-    for _ in 0..8 {
-        paint(&mut frames, &ids[..1]);
+    for _ in 0..3 {
+        show(&mut frames);
     }
-    assert_eq!(kept_mesh_count(&frames.ctx), before - 2, "the two meshes no call painted are dropped");
-    assert_eq!(take_kept_mesh_builds(&frames.ctx), 0, "the mesh painted every pass is reused throughout");
-}
-
-// When the last call stops painting kept meshes, such as when the last overlay closes or shows outlines only, the
-// meshes still leave the context's memory a few passes later.
-#[trial]
-fn kept_meshes_leave_the_context_when_no_call_paints_any() {
-    use craft_theme::{Contrast, Mode};
-    use craft_ui::primitives::{PaintShape, kept_mesh_count};
-    use craft_ui::runtime::env::Direction;
-    use craft_ui::style::{DataColor, Ink};
-    use craft_ui::testing::{Frames, style};
-    use egui::{Color32, Id};
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "a shown component keeps its mesh");
+    for _ in 0..60 {
+        frames.frame(vec![], |_| {});
+    }
+    show(&mut frames);
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "the evicted component's mesh went with it");
 
     let tokens = style::tokens(Mode::Light, Contrast::Standard);
     let data = DataColor::new(Color32::from_rgb(200, 90, 20));
-    let mut frames = Frames::new();
-    let ids = [Id::unique("closing marks a"), Id::unique("closing marks b")];
-    let paint = |frames: &mut Frames, ids: &[Id]| {
+    let id = Id::unique("loose kept dot");
+    let paint = |frames: &mut Frames| {
         style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
-            for (id, x) in ids.iter().zip([20.0, 30.0]) {
-                draw.kept_mesh(*id, &(), |shapes| shapes.data_fill(&PaintShape::Circle(pos2(x, 20.0), 3.0), data));
-            }
+            draw.kept_mesh(id, &(), |shapes| shapes.data_fill(&PaintShape::Circle(pos2(20.0, 20.0), 2.0), data));
         });
     };
-    paint(&mut frames, &ids);
-    assert!(kept_mesh_count(&frames.ctx) >= 2, "each id keeps a mesh");
-    for _ in 0..8 {
-        paint(&mut frames, &[]);
+    for _ in 0..3 {
+        paint(&mut frames);
     }
-    assert_eq!(kept_mesh_count(&frames.ctx), 0, "no mesh stays once no call paints any");
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "a mesh painted each frame is kept");
+    for _ in 0..60 {
+        frames.frame(vec![], |_| {});
+    }
+    paint(&mut frames);
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "a mesh no longer painted went");
 }
 
 const INACTIVE_PART: craft_behavior::PartKey = craft_behavior::PartKey::new("inactive marks");
@@ -593,15 +598,15 @@ fn a_concave_polygon_fills_its_area_once_in_either_winding() {
     for shape in [ell, sector] {
         for ring in [shape.clone(), shape.iter().rev().copied().collect()] {
             let mesh = craft_ui::primitives::fill_polygon(&ring, Color32::WHITE, 0.0);
-            let quads: Vec<[Pos2; 3]> = mesh.indices.chunks(3).map(|t| [0, 1, 2].map(|k| mesh.vertices[t[k] as usize].pos)).collect();
-            let turns: Vec<f32> = quads.iter().map(|&[a, b, c]| cross(a, b, c)).collect();
-            assert!(turns.iter().all(|t| *t > 0.0) || turns.iter().all(|t| *t < 0.0), "every quad turns the same way");
+            let triangles: Vec<[Pos2; 3]> = mesh.indices.chunks(3).map(|t| [0, 1, 2].map(|k| mesh.vertices[t[k] as usize].pos)).collect();
+            let turns: Vec<f32> = triangles.iter().map(|&[a, b, c]| cross(a, b, c)).collect();
+            assert!(turns.iter().all(|t| *t > 0.0) || turns.iter().all(|t| *t < 0.0), "every triangle turns the same way");
             let covered: f32 = turns.iter().map(|t| t.abs() / 2.0).sum();
             let whole = area(&ring);
-            assert!((covered - whole).abs() < whole * 1e-3, "the quads cover {covered}, the polygon {whole}");
-            for [a, b, c] in quads {
+            assert!((covered - whole).abs() < whole * 1e-3, "the triangles cover {covered}, the polygon {whole}");
+            for [a, b, c] in triangles {
                 let centroid = pos2((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0);
-                assert!(inside(&ring, centroid), "a quad around {centroid:?} lies outside the polygon");
+                assert!(inside(&ring, centroid), "a triangle around {centroid:?} lies outside the polygon");
             }
         }
     }
