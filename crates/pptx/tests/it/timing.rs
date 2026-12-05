@@ -89,3 +89,12 @@ fn every_transition_and_animation_survives_writing_and_reading() {
         }
     }
 }
+
+#[test]
+fn a_delay_on_the_time_node_around_an_effect_holds_it_back() {
+    let shape = Shape { id: ShapeId(4), ..Default::default() };
+    let xml = br#"<p:timing xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:tnLst><p:par><p:cTn id="1" nodeType="tmRoot"><p:childTnLst><p:seq><p:cTn id="2" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="4"><p:stCondLst><p:cond delay="1000"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="5" presetID="10" presetClass="entr" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="6" dur="500"/><p:tgtEl><p:spTgt spid="4"/></p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#;
+    let anims = craft_pptx::anim::animations_from_timing(xml, &|id| Some(ShapeId(id)), &[shape]);
+    assert_eq!(anims.len(), 1, "{anims:?}");
+    assert!(anims[0].delay_ms >= 1000, "{anims:?}");
+}

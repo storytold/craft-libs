@@ -1367,3 +1367,71 @@ fn an_animation_following_the_master_comes_after_the_last_ordered_one() {
     let s = &p.slides[0];
     assert_eq!(s.animations.iter().map(|a| a.shape).collect::<Vec<_>>(), vec![s.shapes[1].id, s.shapes[0].id]);
 }
+
+/// A PowerPoint 2002 time node ([MS-PPT] `ExtTimeNodeContainer`): its type (None for parallel),
+/// duration, integer properties by id, then its other records.
+fn time_node(ty: Option<u32>, dur: Option<i32>, props: &[(u16, i32)], rest: &[Vec<u8>]) -> Vec<u8> {
+    let mut a = vec![0u8; 32];
+    let mut flags = 0u32;
+    if let Some(t) = ty {
+        a[8..12].copy_from_slice(&t.to_le_bytes());
+        flags |= 0x8;
+    }
+    if let Some(d) = dur {
+        a[24..28].copy_from_slice(&d.to_le_bytes());
+        flags |= 0x10;
+    }
+    a[28..32].copy_from_slice(&flags.to_le_bytes());
+    let mut kids = vec![atom(0xF127, 0, &a)];
+    if !props.is_empty() {
+        let vars: Vec<Vec<u8>> = props.iter().map(|&(id, v)| atom(0xF142, id, &[&[1u8][..], &v.to_le_bytes()].concat())).collect();
+        kids.push(container(0xF13D, 0, &vars));
+    }
+    kids.extend_from_slice(rest);
+    container(0xF144, 1, &kids)
+}
+
+/// A begin condition: after `delay` ms, or on a click (`None`).
+fn begin(delay: Option<i32>) -> Vec<u8> {
+    let mut c = vec![0u8; 16];
+    c[12..16].copy_from_slice(&delay.unwrap_or(-1).to_le_bytes());
+    container(0xF125, 1, &[atom(0xF128, 0, &c)])
+}
+
+/// A behaviour node of `kind` (its container and atom record types) on shape `spid`.
+fn behaviour(kind: (u16, u16), body: &[u8], spid: u32, dur: i32) -> Vec<u8> {
+    let mut target = vec![0u8; 20];
+    target[8..12].copy_from_slice(&spid.to_le_bytes());
+    let common = container(0xF12A, 0, &[atom(0xF133, 0, &[0u8; 16]), container(0xF13C, 0, &[atom(0x2AFB, 0, &target)])]);
+    time_node(Some(3), Some(dur), &[], &[container(kind.0, 0, &[atom(kind.1, 0, body), common])])
+}
+
+#[test]
+fn powerpoint_2002_animations_read_from_the_time_nodes() {
+    // A click spins the first shape a full turn, then the second fades out after it, 250 ms
+    // later; the first shape's PowerPoint 97 build (a wipe) is what older versions play instead.
+    let mut rot = vec![0u8; 20];
+    rot[0] = 0x1;
+    rot[4..8].copy_from_slice(&360f32.to_bits().to_le_bytes());
+    let spin = time_node(None, None, &[(0xB, 3), (0x9, 8), (0x14, 1), (0x13, 0)], &[begin(Some(0)), behaviour((0xF12F, 0xF138), &rot, 2049, 2000)]);
+    let fade =
+        time_node(None, None, &[(0xB, 2), (0x9, 10), (0x14, 3), (0x13, 1)], &[begin(Some(250)), behaviour((0xF12D, 0xF136), &[0u8; 12], 2050, 750)]);
+    let click = time_node(None, None, &[], &[begin(None), time_node(None, None, &[], &[begin(Some(0)), spin, fade])]);
+    let main = time_node(Some(1), Some(-1), &[(0x14, 4)], &[click]);
+    let root = time_node(None, Some(-1), &[(0x14, 9)], &[main]);
+    let name: Vec<u8> = "___PPT10".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let tags = container(rt::PROG_TAGS, 0, &[container(rt::PROG_BINARY_TAG, 0, &[atom(rt::CSTRING, 0, &name), atom(rt::BINARY_TAG_DATA, 0, &root)])]);
+    let shapes = [animated(2049, 10, 2, 1, 1, false, 0), animated(2050, 10, 2, 0, 0, false, 0)];
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &shapes), tags]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let s = &p.slides[0];
+    let anims = &s.animations;
+    assert_eq!(anims.iter().map(|a| a.shape).collect::<Vec<_>>(), vec![s.shapes[0].id, s.shapes[1].id]);
+    let (spin, fade) = (&anims[0], &anims[1]);
+    assert_eq!((spin.class, spin.effect.as_str(), spin.start), (craft_pptx::AnimClass::Emphasis, "spin", craft_pptx::AnimStart::OnClick));
+    assert!(spin.amount.is_some_and(|a| a > 0.0));
+    assert_eq!((fade.class, fade.effect.as_str(), fade.start), (craft_pptx::AnimClass::Exit, "fadeOut", craft_pptx::AnimStart::AfterPrevious));
+    assert!(fade.delay_ms > spin.delay_ms);
+    assert!(fade.duration_ms < spin.duration_ms);
+}

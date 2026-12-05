@@ -24,9 +24,11 @@ assert!(craft_ppt_binary::import(b"not a .ppt", &craft_pptx::Plain).is_err());
   lines, shadows, pictures (PNG, JPEG, DIB, TIFF, EMF and WMF), tables (with merged cells, borders
   and row heights), and text with the master's styles resolved into it, along with
   fields, numbering, headers and footers, notes, hidden slides, and their transitions
-  (PowerPoint 97's effects, speed, advancing on a click or after a time), and PowerPoint 97
-  animations (each effect as the nearest entrance effect, in build order, on a click or after the
-  previous one, by paragraph, word or letter, with dimming or hiding afterwards).
+  (PowerPoint 97's effects, speed, advancing on a click or after a time), and animations: the
+  PowerPoint 2002 timeline when the slide has one (entrance, emphasis, exit, motion path and media
+  effects with their timing, triggers and paragraph builds, read as a `.pptx` slide's timing is),
+  else the PowerPoint 97 builds (each effect as the nearest entrance effect, in build order, on a
+  click or after the previous one, by paragraph, word or letter, with dimming or hiding afterwards).
 - `export(&presentation)` writes a `.ppt` file, and `export_report` also names what the file
   couldn't keep (once each): transitions with no PowerPoint 97 effect, transition sounds and
   lengths other than the three speeds', animations, turned or flipped tables (written upright),

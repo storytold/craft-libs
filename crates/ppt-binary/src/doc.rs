@@ -339,7 +339,7 @@ pub struct HeadersFooters {
 
 /// The UTF-16 units of a `CString` body, up to its first NUL: the record has no terminator, but a
 /// writer that adds one would otherwise put a NUL into the text, or make a tag name fail to match.
-fn cstring_units(b: &[u8]) -> impl Iterator<Item = u16> + '_ {
+pub(crate) fn cstring_units(b: &[u8]) -> impl Iterator<Item = u16> + '_ {
     b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0)
 }
 
