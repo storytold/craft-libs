@@ -212,3 +212,7 @@ The format reference and tests are from the same TextureCraft source. The tests'
 their provenance in their headers.
 
 The media catalog tests generate their OP-Atom files and Broadcast Wave recordings at runtime with Craft-Libs writers and synthetic samples, under MIT OR Apache-2.0. The catalog uses [rusqlite](https://github.com/rusqlite/rusqlite) and libsqlite3-sys (MIT), which bundles [SQLite](https://sqlite.org/copyright.html) (public domain). File digests use the existing [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) dependency. Versions are pinned in Cargo.lock and the SQLite dependency notices are in NOTICE.
+
+## Scan straightening
+
+`crates/deskew` adapts the skew estimator and rotation of pdfcer `crates/pdfcer-core/src/deskew.rs` at `a53d4695f1917a47d50dc592ef7974c1e7e59ec8` (MIT, by the same author as this change). The point cap, the removal of ink connected to the image edge, the ink-share gate, the edge vote, the three-way result and the re-measure follow ideas discussed in storytold/pdfcraft#3662, #1012 and #7242; no code from those PRs is used. The key phase, thresholds and tests are new.
