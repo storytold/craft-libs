@@ -34,6 +34,8 @@ fn apply(properties: &mut LayerProperties, events: &[LayerPropertyEdit]) {
                     properties.fill = *value;
                 }
             }
+            // The story applies property edits. Its host owns presentation of validation feedback.
+            LayerPropertyEdit::OutOfRange(_) => {}
             LayerPropertyEdit::Lock { kind, on } => match kind {
                 LockKind::Transparency => properties.locks.transparency = *on,
                 LockKind::Pixels => properties.locks.pixels = *on,
