@@ -174,6 +174,7 @@ pub mod tag {
     pub const OPERATIONAL_PATTERN: u16 = 0x3B09;
     pub const PRODUCT_NAME: u16 = 0x3C02;
     pub const COMPANY_NAME: u16 = 0x3C01;
+    pub const VERSION_STRING: u16 = 0x3C04;
     pub const ESSENCE_CONTAINER_DATA_LINKED_PACKAGE: u16 = 0x2701;
     pub const INDEX_SID: u16 = 0x3F06;
     pub const BODY_SID: u16 = 0x3F07;
