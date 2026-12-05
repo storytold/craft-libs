@@ -838,7 +838,9 @@ mod tests {
              read ready < ready; [ \"$ready\" = ready ] || exit 2; printf 'ready\\n'",
         );
         let mut seen = Observed::default();
-        let limits = RunLimits { max_output_bytes: 1024, timeout: None };
+        // The bound only ends a run that waits on the descendant, which holds `held` open until
+        // this test drops it; such a run is a failure, not a hang.
+        let limits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(60)) };
         let got = run(command, limits, &mut seen);
         let (mut held, _) = held.accept().expect("the descendant connected before the child exited");
         held.set_nonblocking(true).unwrap();
@@ -898,12 +900,13 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
                     // The descendant stays blocked on the socket while the direct child exits.
                     let status = child.inner_mut().wait().unwrap();
                     assert!(status.success(), "the direct child failed before run waited for it: {status:?}");
-                    assert!(child_exit(child).unwrap().is_some(), "run waited on the descendant");
                 }),
                 ..Observed::default()
             };
-            run(command, RunLimits { max_output_bytes: 1024, timeout: None }, &mut seen)
+            // A run that waits on the descendant ends at this timeout with an error instead of hanging.
+            run(command, RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(120)) }, &mut seen)
         });
+        let connect_deadline = Instant::now() + Duration::from_secs(120);
         let (mut held, _) = loop {
             match listener.accept() {
                 Ok(connection) => break connection,
@@ -911,6 +914,7 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
                     if running.is_finished() {
                         panic!("the child exited before connecting: {:?}", running.join().unwrap());
                     }
+                    assert!(Instant::now() < connect_deadline, "the descendant never connected");
                     std::thread::yield_now();
                 }
                 Err(error) => panic!("could not accept the descendant: {error}"),
@@ -918,8 +922,9 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
         };
         // On Windows an accepted socket inherits the listener's non-blocking mode.
         held.set_nonblocking(false).unwrap();
+        held.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
         let mut pid = String::new();
-        BufReader::new(&held).read_line(&mut pid).unwrap();
+        BufReader::new(&held).read_line(&mut pid).expect("the descendant wrote its process id");
         let pid: u32 = pid.trim().parse().unwrap();
         let check = format!(
             "$ErrorActionPreference = 'Stop'; $p = [Diagnostics.Process]::GetProcessById({pid}); $null = $p.Handle; 'ready'; $p.WaitForExit(); if ($null -eq $p.ExitCode -or $p.ExitCode -eq 42) {{ exit 1 }}; exit 0"

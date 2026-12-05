@@ -197,7 +197,9 @@ impl std::error::Error for OracleError {
     }
 }
 
-/// How to install a program, for the message of a missing one.
+/// How to install a program, for the message of a missing one. On Windows it names no package
+/// manager, because the Unix ones do not exist there.
+#[cfg(not(windows))]
 fn install_hint(program: &str) -> &'static str {
     match program {
         "ffmpeg" | "ffprobe" => "apt install ffmpeg / brew install ffmpeg",
@@ -207,8 +209,20 @@ fn install_hint(program: &str) -> &'static str {
     }
 }
 
+/// How to install a program, for the message of a missing one. On Windows it names no package
+/// manager, because the Unix ones do not exist there.
+#[cfg(windows)]
+fn install_hint(program: &str) -> &'static str {
+    match program {
+        "ffmpeg" | "ffprobe" => "install ffmpeg and put its bin folder on PATH",
+        "qpdf" => "install qpdf and put its bin folder on PATH",
+        "pdftoppm" | "pdftotext" => "install Poppler and put its bin folder on PATH",
+        _ => "install it and put it on PATH",
+    }
+}
+
 /// The default explicit-path variable for `program`: `CRAFT_` and the program name in upper case,
-/// with each character other than a letter or digit written as `_` (`CRAFT_FFMPEG`).
+/// with each character other than an ASCII letter or digit written as `_` (`CRAFT_FFMPEG`).
 pub fn explicit_var(program: &str) -> String {
     let name: String = program.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect();
     format!("CRAFT_{name}")
@@ -1182,7 +1196,7 @@ mod tests {
             panic!("an absent program must go to the skip rule")
         };
         assert!(reason.contains("qpdf"), "{reason}");
-        assert!(reason.contains("apt install qpdf"), "{reason}");
+        assert!(reason.contains(install_hint("qpdf")), "{reason}");
         // An error other than absence fails without reading any required variable.
         let bad = Err(OracleError::InvalidExplicitPath { variable: "CRAFT_QPDF".into(), path: "/nope".into() });
         let Err(Outcome::Fail(message)) = outcome(bad, "PDFCRAFT_ORACLES_REQUIRED") else { panic!("a wrong explicit path must fail") };
@@ -1503,14 +1517,15 @@ mod tests {
         assert!(matches!(got, Err(OracleError::Timeout { ref path, timeout: Duration::ZERO }) if *path == tool), "{got:?}");
     }
 
-    /// A timeout too long to set a deadline maps to `OracleError::InvalidTimeout`.
+    /// A timeout too long to set a deadline, passed to the runner through `probe`, maps to
+    /// `OracleError::InvalidTimeout` and starts nothing.
     #[cfg(unix)]
     #[test]
     fn version_probe_with_an_unbounded_timeout_is_an_error() {
         let d = Scratch::new("no-deadline");
-        script(d.path(), "tool", "echo tool 1.0");
+        let tool = script(d.path(), "tool", "echo tool 1.0");
         let limits = ProbeLimits { max_output_bytes: 1024, timeout: Duration::MAX };
-        let got = find_on(d.path(), "tool", "-v", limits);
+        let got = probe(Command::new(&tool), &tool, limits);
         assert!(matches!(got, Err(OracleError::InvalidTimeout { timeout: Duration::MAX })), "{got:?}");
     }
 

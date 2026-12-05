@@ -103,8 +103,9 @@ fn parse_required(variable: &str, value: Option<&OsStr>) -> Result<bool, Require
 /// `if !skip(reason, var) { return; }`.
 ///
 /// The `SKIPPED:` line is written to the process's standard error, not through `eprint!`, so the
-/// test harness does not capture it: it shows in a default run of a passing test, and
-/// `--show-output` does not list it under the test's name. A failed write of the line is ignored.
+/// test harness does not capture it: under `cargo test` it shows in a default run of a passing test,
+/// and `--show-output` does not list it under the test's name. A runner that hides the output of a
+/// passing test, such as nextest by default, may not show it. A failed write of the line is ignored.
 #[allow(clippy::panic)]
 pub fn skip(reason: &str, required_var: &str) -> bool {
     match required(required_var) {
