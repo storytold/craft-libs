@@ -931,12 +931,12 @@ fn focus_modal(ctx: &Context, modal: ViewportId, windows: &[ViewportId]) {
 pub(crate) struct PalettesYield {
     /// An app-modal layer shows, or a popup whose place on the desktop is unknown: every palette hides.
     all: bool,
-    /// The desktop rects, in physical pixels, of the popup layers: a palette whose window overlaps one hides.
+    /// The desktop rects of the popup layers, in the space the app's windows share ([`host::desktop_scale_of`]): a palette whose window overlaps one hides.
     popups: Vec<Rect>,
 }
 
 impl PalettesYield {
-    /// Whether a palette window at `window` (its outer rect in desktop pixels; `None` while unknown) hides.
+    /// Whether a palette window at `window` (its outer rect in the same desktop space; `None` while unknown) hides.
     pub(crate) fn hides(&self, window: Option<Rect>) -> bool {
         self.all || (!self.popups.is_empty() && window.is_none_or(|window| self.popups.iter().any(|popup| popup.intersects(window))))
     }
@@ -953,7 +953,7 @@ fn follow_overlays(ctx: &Context) {
     let (modal, popups) = overlay::popups_and_modal(ctx);
     let root = viewports::current(ctx);
     let origin = root.inner.map(|inner| inner.min.to_vec2());
-    let scale = host::scale_of(ctx, &root).unwrap_or(1.0);
+    let scale = host::desktop_scale_of(ctx, &root);
     let placed = |rect: Rect| {
         let desktop = rect.translate(origin.filter(|_| rect.is_positive() && rect.is_finite())?);
         Some(Rect::from_min_max(desktop.min * scale, desktop.max * scale))

@@ -1801,11 +1801,18 @@ fn a_palette_stays_shown_beside_a_floating_layer_of_the_root() {
 /// Whether the palette titled "tool" shows after each frame of `menu` (opened on the frames it is true), with the main
 /// window's inside at the desktop's corner and the palette's window at `palette`.
 fn palette_shown_beside_a_menu_of_the_root(palette: Rect, menu: &[bool]) -> Vec<bool> {
-    let windows = Windows::new();
-    windows.root_info(ViewportInfo { inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() });
+    let root = ViewportInfo { inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() };
+    let palette = ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() };
+    palette_shown_beside_a_root_menu_in(Windows::new(), root, palette, menu)
+}
+
+/// [`palette_shown_beside_a_menu_of_the_root`] in `windows`, with the main window's info `root` and the palette's
+/// window info `palette`.
+fn palette_shown_beside_a_root_menu_in(windows: Windows, root: ViewportInfo, palette: ViewportInfo, menu: &[bool]) -> Vec<bool> {
+    windows.root_info(root);
     let frame = |open: bool| {
         // The palette's window stays where the user put it, whatever size its empty body asks for.
-        windows.child_info(ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() });
+        windows.child_info(palette.clone());
         windows.frame(vec![], vec![], |ui| {
             Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
             if open {
@@ -1836,6 +1843,22 @@ fn palette_shown_beside_a_menu_of_the_root(palette: Rect, menu: &[bool]) -> Vec<
 fn a_palette_away_from_a_menu_of_the_root_stays_shown() {
     let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
     let seen = palette_shown_beside_a_menu_of_the_root(palette, &[false, false, false, true, true, true, true]);
+    assert!(seen.iter().all(|shown| *shown), "the palette shows in every frame: {seen:?}");
+}
+
+/// On macOS a window's points are the desktop points every window shares, whatever its display's backing scale: a
+/// palette on a 1x display stays shown beside a menu of a main window on a 2x display, even where the two windows'
+/// rects scaled to their own pixels would overlap.
+#[trial]
+fn a_palette_on_another_density_away_from_a_root_menu_stays_shown_on_macos() {
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let main = Rect::from_min_size(Pos2::new(400.0, 0.0), Vec2::new(400.0, 600.0));
+    let root = ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), native_pixels_per_point: Some(2.0), ..ViewportInfo::default() };
+    let palette = Rect::from_min_size(Pos2::new(850.0, 100.0), Vec2::new(150.0, 300.0));
+    let palette =
+        ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+    let seen = palette_shown_beside_a_root_menu_in(windows, root, palette, &[false, false, false, true, true, true, true]);
     assert!(seen.iter().all(|shown| *shown), "the palette shows in every frame: {seen:?}");
 }
 

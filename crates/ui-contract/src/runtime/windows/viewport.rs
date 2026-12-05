@@ -176,7 +176,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
 }
 
 /// Whether `viewport` is a palette window that the root window's layers hide ([`super::PalettesYield::hides`]), by its
-/// outer rect in physical pixels as its last pass saw it. A popup window opened from a palette hides with the palette.
+/// outer rect in the desktop space the app's windows share, as its last pass saw it. A popup window opened from a palette hides with the palette.
 fn yields_to_root_layers(ctx: &Context, viewport: ViewportId) -> bool {
     let (palette, opener, facts) =
         PerViewport::<Record>::with(ctx, viewport, |record| (record.level == Some(WindowLevel::Palette), record.opener, record.facts));
@@ -188,7 +188,7 @@ fn yields_to_root_layers(ctx: &Context, viewport: ViewportId) -> bool {
     }
     let at = facts.and_then(|facts| {
         let rect = facts.outer.or(facts.inner)?;
-        let scale = super::host::scale_of(ctx, &facts).unwrap_or(1.0);
+        let scale = super::host::desktop_scale_of(ctx, &facts);
         Some(Rect::from_min_max(rect.min * scale, rect.max * scale))
     });
     shared(ctx, |shared| shared.palettes_yield.hides(at))
