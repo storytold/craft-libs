@@ -5,12 +5,16 @@
 use crate::av1;
 use crate::error::VideoError;
 use crate::frame::{FrameError, VideoFrame};
+#[cfg(feature = "h263-decode")]
+use crate::h263;
 #[cfg(feature = "h264-decode")]
 use crate::h264;
 #[cfg(feature = "hevc-decode")]
 use crate::hevc;
 #[cfg(feature = "mpeg2-decode")]
 use crate::mpeg2;
+#[cfg(feature = "mpeg4-decode")]
+use crate::mpeg4;
 #[cfg(feature = "vp9-decode")]
 use crate::vp9;
 use craft_media::{CodecId, CodecParams};
@@ -31,6 +35,10 @@ enum Inner {
     Av1 { dec: Box<av1::decode::Decoder>, config_obus: Vec<u8> },
     #[cfg(feature = "mpeg2-decode")]
     Mpeg2(Box<mpeg2::Decoder>),
+    #[cfg(feature = "mpeg4-decode")]
+    Mpeg4(Box<mpeg4::Decoder>),
+    #[cfg(feature = "h263-decode")]
+    H263(Box<h263::Decoder>),
     #[cfg(feature = "prores")]
     ProRes,
     #[cfg(feature = "dnx")]
@@ -55,6 +63,7 @@ enum Inner {
 /// | VP9 | `vp9-decode` | ignored (the frame headers repeat the `vpcC` values) |
 /// | AV1 | `av1-decode` | an `av1C` record, or empty |
 /// | MPEG-2 and MPEG-1 video | `mpeg2-decode` | a sequence header and its extensions, or empty |
+/// | H.263 | `h263-decode` | ignored |
 /// | ProRes | `prores` | ignored (frame headers carry the format) |
 /// | DNxHD / DNxHR | `dnx` | ignored (frame headers carry the format) |
 /// | APV | `apv-decode` | ignored (access units carry the format) |
@@ -213,6 +222,10 @@ impl TrackDecoder {
             Inner::Av1 { dec, .. } => dec.set_draft(on),
             #[cfg(feature = "mpeg2-decode")]
             Inner::Mpeg2(_) => {}
+            #[cfg(feature = "mpeg4-decode")]
+            Inner::Mpeg4(_) => {}
+            #[cfg(feature = "h263-decode")]
+            Inner::H263(_) => {}
             #[cfg(feature = "prores")]
             Inner::ProRes => {}
             #[cfg(feature = "dnx")]
@@ -266,6 +279,16 @@ impl TrackDecoder {
             }
             #[cfg(feature = "mpeg2-decode")]
             Inner::Mpeg2(dec) => {
+                let pics = dec.decode(packet, pts)?;
+                self.output(pics, None)
+            }
+            #[cfg(feature = "mpeg4-decode")]
+            Inner::Mpeg4(dec) => {
+                let pics = dec.decode(packet, pts)?;
+                self.output(pics, None)
+            }
+            #[cfg(feature = "h263-decode")]
+            Inner::H263(dec) => {
                 let pics = dec.decode(packet, pts)?;
                 self.output(pics, None)
             }
@@ -323,6 +346,16 @@ impl TrackDecoder {
             }
             #[cfg(feature = "mpeg2-decode")]
             Inner::Mpeg2(dec) => {
+                let pics = dec.flush();
+                self.output(pics, None)
+            }
+            #[cfg(feature = "mpeg4-decode")]
+            Inner::Mpeg4(dec) => {
+                let pics = dec.flush();
+                self.output(pics, None)
+            }
+            #[cfg(feature = "h263-decode")]
+            Inner::H263(dec) => {
                 let pics = dec.flush();
                 self.output(pics, None)
             }
@@ -385,6 +418,16 @@ impl TrackDecoder {
                 dec.reset();
                 Ok(())
             }
+            #[cfg(feature = "mpeg4-decode")]
+            Inner::Mpeg4(dec) => {
+                dec.reset();
+                Ok(())
+            }
+            #[cfg(feature = "h263-decode")]
+            Inner::H263(dec) => {
+                dec.reset();
+                Ok(())
+            }
             #[cfg(feature = "prores")]
             Inner::ProRes => Ok(()),
             #[cfg(feature = "dnx")]
@@ -424,6 +467,8 @@ impl TrackDecoder {
         feature = "vp9-decode",
         feature = "av1-decode",
         feature = "mpeg2-decode",
+        feature = "mpeg4-decode",
+        feature = "h263-decode",
         feature = "vp8-decode"
     ))]
     fn output<P>(&mut self, pics: Vec<P>, err: Option<VideoError>) -> Result<Vec<VideoFrame>, VideoError>
@@ -497,6 +542,16 @@ impl Inner {
                 }
                 Ok(Inner::Mpeg2(dec))
             }
+            #[cfg(feature = "mpeg4-decode")]
+            CodecId::Mpeg4Video => {
+                let mut dec = Box::new(mpeg4::Decoder::new());
+                if !extradata.is_empty() {
+                    dec.configure(extradata)?;
+                }
+                Ok(Inner::Mpeg4(dec))
+            }
+            #[cfg(feature = "h263-decode")]
+            CodecId::H263 => Ok(Inner::H263(Box::default())),
             #[cfg(feature = "prores")]
             CodecId::ProRes => Ok(Inner::ProRes),
             #[cfg(feature = "dnx")]
