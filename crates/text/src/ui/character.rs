@@ -831,6 +831,9 @@ pub struct CharacterControlsOutput {
     /// What this pass did to the live preview of the selected text: the family under the pointer or the keyboard row
     /// of the open font list (only with `font-picker`).
     pub preview_family: Preview<String>,
+    /// The style the preview shows while the lead is on a style row of an expanded family in the open font list; `None`
+    /// for a family row.
+    pub preview_style: Option<String>,
     /// The family the pointer rested on in the open font list long enough for the app to load its preview.
     pub rested_family: Option<String>,
     /// The colour swatch was clicked: the app opens its colour picker for this request (key [`COLOR_KEY`]) and sets
@@ -993,6 +996,7 @@ impl<'a> CharacterControls<'a> {
 
         let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
         let mut preview_family = Preview::Unchanged;
+        let mut preview_style = None;
         let mut rested_family = None;
         let mut requests = HostRequests::new();
         let mut picker_id = None;
@@ -1010,6 +1014,7 @@ impl<'a> CharacterControls<'a> {
             #[cfg(not(feature = "font-picker"))]
             let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), None, Some(Sizing::FillWidth));
             preview_family = family.preview;
+            preview_style = family.preview_style;
             rested_family = family.rested;
             picker_id = family.picker;
             edits.extend(family.edits);
@@ -1274,7 +1279,7 @@ impl<'a> CharacterControls<'a> {
                 ));
             }
         });
-        CharacterControlsOutput { response: shown.output, edits, preview_family, rested_family, requests, picker: picker_id }
+        CharacterControlsOutput { response: shown.output, edits, preview_family, preview_style, rested_family, requests, picker: picker_id }
     }
 }
 
