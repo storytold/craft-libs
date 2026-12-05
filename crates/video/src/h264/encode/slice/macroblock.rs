@@ -86,7 +86,16 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let av = self.avail(mx, my);
         let left = if av.left { Some(&self.mbs[idx - 1]) } else { None };
         let top = if av.top { Some(&self.mbs[idx - self.f.p.mbw]) } else { None };
-        let nb = NbCtx { left, top, cur: &self.mbs[idx], slice_type: self.f.st, prev_dqp_nz, t8x8_mode: self.f.p.t8x8 };
+        let nb = NbCtx {
+            left,
+            top,
+            cur: &self.mbs[idx],
+            slice_type: self.f.st,
+            prev_dqp_nz,
+            t8x8_mode: self.f.p.t8x8,
+            field: self.f.p.field,
+            num_ref: [self.f.l0.len() as u8, self.f.l1.len() as u8],
+        };
         if let Some(cab) = self.cabac.as_mut() {
             if nb.slice_type != SliceType::I {
                 cabac_mb::write_skip_flag(cab, &nb, kind.is_skip());
@@ -118,7 +127,16 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         info.cbp = c.code.cbp;
         let mut code = c.code.clone();
         code.qp_delta = qp as i32 - self.last_qp as i32;
-        let nb = NbCtx { left, top, cur: &info, slice_type: self.f.st, prev_dqp_nz: self.prev_dqp_nz, t8x8_mode: self.f.p.t8x8 };
+        let nb = NbCtx {
+            left,
+            top,
+            cur: &info,
+            slice_type: self.f.st,
+            prev_dqp_nz: self.prev_dqp_nz,
+            t8x8_mode: self.f.p.t8x8,
+            field: self.f.p.field,
+            num_ref: [self.f.l0.len() as u8, self.f.l1.len() as u8],
+        };
         if let Some(cab) = self.cabac.as_ref() {
             let mut est = CabacEstimator::new(cab.ctx.clone(), self.f.cost_tab);
             if nb.slice_type != SliceType::I {

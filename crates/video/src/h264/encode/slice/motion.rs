@@ -1,6 +1,6 @@
 use super::{
-    Avail, Cand, MbCtx, MbEdges, MbInfo, MbKind, Mv, MvNb, Part, PartGeom, PartSearch, Pixel, PredOut, RefPic, SearchBlock, Shape, SliceEnc, Src,
-    mv_bits, sad, sad8, sad16, satd,
+    Avail, Cand, MbCtx, MbEdges, MbInfo, MbKind, Mv, MvNb, Part, PartGeom, PartResult, PartSearch, Pixel, PredOut, RefPic, SearchBlock, Shape,
+    SliceEnc, Src, mv_bits, sad, sad8, sad16, satd,
 };
 use crate::h264::encode::picture::McBlock;
 
@@ -175,10 +175,12 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let (x, yy, w, h) = rect;
         r.mc_luma(McBlock { x: px + x, y: py + yy, w, h }, mv, &mut out.y[yy * 16 + x..], 16);
         let co = (yy / 2) * 8 + x / 2;
-        r.mc_chroma(McBlock { x: (px + x) / 2, y: (py + yy) / 2, w: w / 2, h: h / 2 }, mv, (&mut out.u[co..], &mut out.v[co..]), 8);
+        let cmv = Mv::new(mv.x as i32, mv.y as i32 + self.chroma_dy(r));
+        r.mc_chroma(McBlock { x: (px + x) / 2, y: (py + yy) / 2, w: w / 2, h: h / 2 }, cmv, (&mut out.u[co..], &mut out.v[co..]), 8);
     }
 
     pub(super) fn cand_inter_info(c: &mut Cand<P>, part: Part, refs: [[i8; 4]; 2], mvs: [[Mv; 4]; 2], mvds: [[Mv; 4]; 2]) {
+        c.code.refs = refs;
         for p in 0..part.count() {
             let (x, y, w, h) = part.rect(p);
             for by in y / 4..(y + h) / 4 {
@@ -224,25 +226,36 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         }
     }
 
-    /// Search each partition of `ps.part` for list `ps.list` sequentially (mvp depends on earlier partitions).
-    pub(super) fn search_part(&self, r: &RefPic<P>, ps: &PartSearch, src: &Src<P>, candidates: &[Mv]) -> ([Mv; 4], [Mv; 4], u32) {
-        let PartSearch { mx, my, part, list, lam, seed } = *ps;
+    /// Search each partition of `ps.part` for list `ps.list` sequentially (mvp depends on earlier partitions) on
+    /// every reference of `refs`: each partition takes the reference whose cost, with its ref_idx bits, is lowest.
+    pub(super) fn search_part(&self, refs: &[&RefPic<P>], ps: &PartSearch, src: &Src<P>, candidates: &[Mv]) -> PartResult {
+        let PartSearch { mx, my, part, list, lam, seed, only } = *ps;
         let (px, py) = (mx * 16, my * 16);
         let mut info = MbInfo::default();
-        let mut mvs = [Mv::ZERO; 4];
-        let mut mvps = [Mv::ZERO; 4];
-        let mut total = 0;
+        let mut res = PartResult { refs: [-1; 4], mvs: [Mv::ZERO; 4], mvps: [Mv::ZERO; 4], cost: 0 };
         for p in 0..part.count() {
             let (x, y, w, h) = part.rect(p);
             let nb = MvNb { cur: &info, mask: Self::mask_of(part, p), mx, my };
             let geom = PartGeom { x: (x / 4) as i32, y: (y / 4) as i32, w: (w / 4) as i32, shape: Self::shape_of(part, p) };
-            let mvp = self.mvp(nb, geom, list, 0);
             let blk = SearchBlock { x: px + x, y: py + y, w, h, src: &src.y[y * 16 + x..], sstride: 16 };
-            let (starts, nstarts) = search_starts(seed, mvs[0], candidates);
-            let (mv, cost) = self.search(r, &blk, mvp, &starts[..nstarts], lam);
-            mvs[p] = mv;
-            mvps[p] = mvp;
-            total += cost;
+            let (starts, nstarts) = search_starts(seed, res.mvs[0], candidates);
+            let mut best: Option<(i8, Mv, Mv, u32)> = None;
+            for (ri, r) in refs.iter().enumerate() {
+                if only.is_some_and(|o| o as usize != ri) {
+                    continue;
+                }
+                let mvp = self.mvp(nb, geom, list, ri as i8);
+                let (mv, cost) = self.search(r, &blk, mvp, &starts[..nstarts], lam);
+                let cost = cost + ((lam * Self::ref_bits(ri, refs.len())) >> 8);
+                if best.is_none_or(|b| cost < b.3) {
+                    best = Some((ri as i8, mv, mvp, cost));
+                }
+            }
+            let Some((rf, mv, mvp, cost)) = best else { break };
+            res.refs[p] = rf;
+            res.mvs[p] = mv;
+            res.mvps[p] = mvp;
+            res.cost += cost;
             // record in scratch info for the next partition's predictor
             for by in y / 4..(y + h) / 4 {
                 for bx in x / 4..(x + w) / 4 {
@@ -251,17 +264,17 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
             for by8 in y / 8..(y + h).div_ceil(8) {
                 for bx8 in x / 8..(x + w).div_ceil(8) {
-                    info.ref_idx[list][by8 * 2 + bx8] = 0;
+                    info.ref_idx[list][by8 * 2 + bx8] = rf;
                 }
             }
         }
-        (mvs, mvps, total)
+        res
     }
 
     pub(super) fn analyse_p(&self, mx: usize, my: usize, qp: u8, av: Avail, e: &MbEdges<P>, src: &Src<P>) -> Box<Cand<P>> {
         let f = self.f;
         // P slices always have a reference; without one the macroblock is coded intra.
-        let Some(r) = f.l0 else { return self.analyse_intra(&MbCtx { mx, my, qp, av, e, src }, u64::MAX) };
+        let Some(&r) = f.l0.first() else { return self.analyse_intra(&MbCtx { mx, my, qp, av, e, src }, u64::MAX) };
         let lam = f.lam.sad[qp as usize];
         let (px, py) = (mx * 16, my * 16);
         let skip_mv = self.pskip_mv(mx, my);
@@ -305,36 +318,36 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                 cands.push(colo.mv[0][0]);
             }
         }
-        let (mv16, mvp16, cost16) = {
-            let (m, p, c) = self.search_part(r, &PartSearch { mx, my, part: Part::P16x16, list: 0, lam, seed: skip_mv }, src, &cands);
-            (m, p, c)
-        };
+        let s16 = self.search_part(&f.l0, &PartSearch { mx, my, part: Part::P16x16, list: 0, lam, seed: skip_mv, only: None }, src, &cands);
+        // The partitions are searched on the reference the 16x16 search chose: most of what a choice per
+        // partition gains for a fraction of the time.
         let mut best_part = Part::P16x16;
-        let mut best_mvs = mv16;
-        let mut best_mvps = mvp16;
-        let mut best_cost = cost16 as u64 + (lam >> 8) as u64;
+        let mut best = s16;
+        let mut best_cost = s16.cost as u64 + (lam >> 8) as u64;
         if f.p.partitions {
-            let big = cost16 as u64 > (256 * 4) << f.p.depth.shift;
+            let big = s16.cost as u64 > (256 * 4) << f.p.depth.shift;
             if big {
                 for part in [Part::P8x8, Part::P16x8, Part::P8x16] {
                     if part != Part::P8x8 && best_part == Part::P16x16 {
                         continue;
                     }
-                    let (m, p, c) = self.search_part(r, &PartSearch { mx, my, part, list: 0, lam, seed: mv16[0] }, src, &[]);
+                    let s = self.search_part(&f.l0, &PartSearch { mx, my, part, list: 0, lam, seed: s16.mvs[0], only: Some(s16.refs[0]) }, src, &[]);
                     let extra = match part {
                         Part::P8x8 => 10,
                         _ => 3,
                     };
-                    let c = c as u64 + ((lam * extra) >> 8) as u64;
+                    let c = s.cost as u64 + ((lam * extra) >> 8) as u64;
                     if c < best_cost {
                         best_cost = c;
                         best_part = part;
-                        best_mvs = m;
-                        best_mvps = p;
+                        best = s;
                     }
                 }
             }
         }
+        let (best_mvs, best_mvps) = (best.mvs, best.mvps);
+        let mut best_refs = best.refs;
+        best_refs[best_part.count()..].fill(-1);
         // --- build inter candidate
         let mut ci = Cand::new();
         ci.code.kind = MbKind::PInter;
@@ -342,13 +355,14 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let mut py_ = [P::default(); 256];
         let mut pu = [P::default(); 64];
         let mut pv = [P::default(); 64];
-        if let (Part::P16x16, true, Some((a, b, c))) = (best_part, best_mvs[0] == skip_mv, skip_pred) {
+        if let (Part::P16x16, true, Some((a, b, c))) = (best_part, best_mvs[0] == skip_mv && best_refs[0] == 0, skip_pred) {
             py_ = a;
             pu = b;
             pv = c;
         } else {
             for p in 0..best_part.count() {
-                self.pred_block(r, (px, py), best_part.rect(p), best_mvs[p], PredOut { y: &mut py_, u: &mut pu, v: &mut pv });
+                let rp = f.l0.get(best_refs[p].max(0) as usize).copied().unwrap_or(r);
+                self.pred_block(rp, (px, py), best_part.rect(p), best_mvs[p], PredOut { y: &mut py_, u: &mut pu, v: &mut pv });
             }
         }
         let mut mvds = [[Mv::ZERO; 4]; 2];
@@ -356,10 +370,10 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             mvds[0][p] = Mv::new(best_mvs[p].x as i32 - best_mvps[p].x as i32, best_mvs[p].y as i32 - best_mvps[p].y as i32);
         }
         ci.code.mvd = mvds;
-        Self::cand_inter_info(&mut ci, best_part, [[0; 4], [-1; 4]], [best_mvs, [Mv::ZERO; 4]], mvds);
+        Self::cand_inter_info(&mut ci, best_part, [best_refs, [-1; 4]], [best_mvs, [Mv::ZERO; 4]], mvds);
         // The residual decides a P_Skip and the RD comparisons; otherwise it only matters when the
         // inter candidate is kept, so it is coded after an intra candidate had its chance.
-        let skip_candidate = best_part == Part::P16x16 && best_mvs[0] == skip_mv && skip_ok;
+        let skip_candidate = best_part == Part::P16x16 && best_mvs[0] == skip_mv && best_refs[0] == 0 && skip_ok;
         let coded_now = skip_candidate || f.p.rd;
         if coded_now {
             self.code_inter(src, &py_, &pu, &pv, qp, &mut ci);

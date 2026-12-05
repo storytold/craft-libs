@@ -175,16 +175,20 @@ pub fn aud_rbsp(primary_pic_type: u8) -> Vec<u8> {
 }
 
 /// Picture timing SEI (payloadType 1, D.1.3) of a sequence without HRD parameters whose VUI has
-/// `pic_struct_present_flag`: `pic_struct` 3 (top field, bottom field) when `top_first`, else 4
-/// (bottom, top), with no clock timestamps (NumClockTS 2, both flags 0).
-pub fn sei_pic_timing_rbsp(top_first: bool) -> Vec<u8> {
+/// `pic_struct_present_flag`, with no clock timestamps (Table D-1): `pic_struct` 1 (a top field) or 2 (a
+/// bottom field) of a field picture, one clock_timestamp_flag; 3 (top field, bottom field) or 4 (bottom, top)
+/// of a frame picture, two of them.
+pub fn sei_pic_timing_rbsp(pic_struct: u8) -> Vec<u8> {
+    let num_clock_ts = if matches!(pic_struct, 3 | 4) { 2 } else { 1 };
     let mut w = BitWriter::new();
     w.write_bits(1, 8); // payloadType pic_timing
-    w.write_bits(1, 8); // payloadSize: 6 bits and the alignment bits
-    w.write_bits(if top_first { 3 } else { 4 }, 4); // pic_struct
-    w.write_bits(0, 2); // clock_timestamp_flag[0], [1]
+    w.write_bits(1, 8); // payloadSize: at most 6 bits and the alignment bits
+    w.write_bits(u32::from(pic_struct), 4);
+    w.write_bits(0, num_clock_ts); // clock_timestamp_flag[i]
     w.write_bit(true); // bit_equal_to_one
-    w.write_bit(false); // bit_equal_to_zero
+    while !w.is_byte_aligned() {
+        w.write_bit(false); // bit_equal_to_zero
+    }
     w.rbsp_trailing();
     w.finish()
 }
@@ -252,8 +256,13 @@ pub struct SliceHeader {
     pub disable_deblocking: u32,
     pub alpha_offset_div2: i32,
     pub beta_offset_div2: i32,
-    /// The sequence is interlaced (`frame_mbs_only_flag` 0): `field_pic_flag` is written (0, a frame picture).
+    /// The sequence is interlaced (`frame_mbs_only_flag` 0): `field_pic_flag` is written.
     pub interlaced: bool,
+    /// A field picture (`field_pic_flag` 1) and its `bottom_field_flag`; `None` for a frame picture.
+    pub field: Option<bool>,
+    /// num_ref_idx_l0_active and num_ref_idx_l1_active. Written (num_ref_idx_active_override_flag) in every
+    /// field slice, whose default would be twice the PPS's, and in frame slices whose counts are not 1.
+    pub num_ref: [u32; 2],
 }
 
 impl SliceHeader {
@@ -264,7 +273,10 @@ impl SliceHeader {
         w.write_ue(0); // pic_parameter_set_id
         w.write_bits(self.frame_num, self.log2_max_frame_num);
         if self.interlaced {
-            w.write_bit(false); // field_pic_flag: a frame picture
+            w.write_bit(self.field.is_some()); // field_pic_flag
+            if let Some(bottom) = self.field {
+                w.write_bit(bottom); // bottom_field_flag
+            }
         }
         if self.idr {
             w.write_ue(self.idr_pic_id);
@@ -274,7 +286,16 @@ impl SliceHeader {
             w.write_bit(true); // direct_spatial_mv_pred_flag
         }
         if self.slice_type != SliceType::I {
-            w.write_bit(false); // num_ref_idx_active_override_flag
+            let b = self.slice_type == SliceType::B;
+            let counts = [self.num_ref[0].max(1), self.num_ref[1].max(1)];
+            let over = self.field.is_some() || counts[0] != 1 || (b && counts[1] != 1);
+            w.write_bit(over); // num_ref_idx_active_override_flag
+            if over {
+                w.write_ue(counts[0] - 1);
+                if b {
+                    w.write_ue(counts[1] - 1);
+                }
+            }
             // ref_pic_list_modification
             match self.l0_modification {
                 Some(d) => {
