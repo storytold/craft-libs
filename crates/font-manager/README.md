@@ -117,7 +117,11 @@ reads finish. The headless `family_rows` function reads these properties synchro
 The default native job service runs these reads on background threads. On WebAssembly each picker
 runs at most one queued family read per frame on the UI thread.
 Closed-field arrow and wheel inputs wait for the complete filtered order before changing the family.
-Moving focus away cancels pending steps.
+Moving focus away cancels steps that wait for that order. Every font picker queues its closed-field
+steps: an arrow or a new wheel gesture that arrives while a wheel gesture is open commits that gesture,
+and the remaining steps replay in the next frame, so each gesture and each arrow is a separate edit.
+A wheel gesture that the device cancels drops its queued notches, and a picker that becomes read-only
+or disabled drops its queued steps.
 
 ## Strings
 

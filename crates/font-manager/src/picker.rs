@@ -118,8 +118,8 @@ craft_ui::words! {
         preview_large: "fontPicker.previewLarge" = "Large";
         /// The dropdown of the host's sample texts, beside the preview size.
         sample_text: "fontPicker.sampleText" = "Sample Text";
-        /// The heading of the property rows.
-        font_properties: "fontPicker.fontProperties" = "Font Properties";
+        /// The heading of the property rows, and the chip that opens them.
+        appearance: "fontPicker.appearance" = "Appearance";
         /// The choice of a property row that filters nothing.
         any_property: "fontPicker.anyProperty" = "Any";
         weight: "fontPicker.weight" = "Weight";
@@ -338,7 +338,7 @@ pub enum FontFigures {
     Oldstyle,
 }
 
-/// The Font Properties filter: each property chosen keeps only the families that have it, and the chosen properties
+/// The Appearance filter: each property chosen keeps only the families that have it, and the chosen properties
 /// combine. Nothing chosen keeps every family. The grades are the picker's own thresholds:
 ///
 /// - weight: a family has a grade when any of its faces does; light below 350, regular 350 to 549, heavy 550 and up;
@@ -455,7 +455,7 @@ pub struct FontFilters {
     pub script: Option<FontScript>,
     /// Keys of the host family sets that are on; each keeps only its families.
     pub sets: Vec<String>,
-    /// The Font Properties filter.
+    /// The Appearance filter.
     pub properties: FontProperties,
 }
 
@@ -833,12 +833,15 @@ struct Typing {
     /// The pointer was over the open list's rows in the last pass.
     over_rows: bool,
     hide_classes: bool,
-    /// The `Chips` layout's Font Properties chip is on, so the property dropdowns show.
+    /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
     expanded: Vec<String>,
     rested: Vec<String>,
     focused: bool,
     steps: Vec<ClosedInput>,
+    /// `steps` were deferred with the stops ready, only to keep two edits apart, so they replay after the focus leaves;
+    /// steps that wait on font information do not.
+    steps_ready: bool,
     steps_origin: Option<(Option<String>, Option<String>)>,
     /// `steps_origin` holds a family the replay wrote, so a host that clears its host row for it has not changed it.
     steps_origin_family: bool,
@@ -857,7 +860,9 @@ struct ClosedInput {
 
 /// Keeps `inputs` for the closed field to replay in the next pass, and asks for that pass now.
 fn defer_inputs(cx: &mut Cx<'_, FontPicker<'_>>, inputs: Vec<ClosedInput>) {
-    cx.memory::<Typing>().steps = inputs;
+    let typing = cx.memory::<Typing>();
+    typing.steps = inputs;
+    typing.steps_ready = true;
     craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, 0.0);
 }
 
@@ -963,8 +968,8 @@ pub struct FontPicker<'a> {
     /// The scripts the script row offers (with All Scripts first); empty: no script row.
     #[prop]
     scripts: &'a [FontScript],
-    /// Offers the Font Properties dropdowns (weight, width, height, contrast, case and figures): under the toggle row in
-    /// the `Toolbar` layout, and in the `Chips` layout behind a Font Properties chip after Font Technology, which
+    /// Offers the Appearance dropdowns (weight, width, height, contrast, case and figures): under the toggle row in
+    /// the `Toolbar` layout, and in the `Chips` layout behind an Appearance chip after Font Technology, which
     /// clears them when turned off. Off: no dropdowns, and only properties already in the bound filters narrow the list.
     /// Outline properties load through the host's jobs. The list shows a loading message until those reads finish.
     /// On WebAssembly each picker runs at most one queued family read per frame on the UI thread.
@@ -1116,6 +1121,19 @@ impl<'a> FontPicker<'a> {
         Some(host.chain(self.ordered(cx, settings, filters)?.into_iter().map(|row| Stop::Family(row.family))).collect())
     }
 
+    /// The stop that `along` wheel steps reach from `from`: one stop per whole step, backward for a negative `along`, and
+    /// at most one pass over `stops`, so a huge or non-finite delta takes bounded time.
+    fn wheel_stop(stops: &[usize], from: Option<usize>, along: f64) -> Option<usize> {
+        Self::wheel_walk(stops.len(), from, along, |stop, forward| step_stop(stops, stop, forward))
+    }
+
+    /// Takes `step` once per whole wheel step of `along` from `from`, at most `len` times: a step holds at the ends, so
+    /// `len` steps reach either end. A non-finite `along` takes no step.
+    fn wheel_walk(len: usize, from: Option<usize>, along: f64, mut step: impl FnMut(Option<usize>, bool) -> Option<usize>) -> Option<usize> {
+        let steps = if along.is_finite() { (along.abs().round() as usize).min(len) } else { 0 };
+        (0..steps).fold(from, |stop, _| step(stop, along < 0.0))
+    }
+
     /// Applies the closed field's step onto `all[at]`: a host row is reported as `host_picked`; a family clears it and
     /// is written, by the wheel's run when `phase` is given, otherwise as the pick. Arrows that end where they started
     /// (`start`) apply nothing, and so does a wheel step that ends there while no wheel run is open. True when it
@@ -1202,7 +1220,7 @@ impl<'a> FontPicker<'a> {
                 // a separate one from there; only replayed queues fold the two into one move. An open wheel run, or
                 // a wheel step that reaches a host row, keeps the one move.
                 let wheel_to_family = wheel_along.is_some_and(|(_, along)| {
-                    let stop = (0..along.abs().round() as usize).fold(current, |stop, _| step_stop(&stops, stop, along < 0.0));
+                    let stop = Self::wheel_stop(&stops, current, along);
                     matches!(stop.and_then(|at| all.get(at)), Some(Stop::Family(_)))
                 });
                 // The wheel's part replays in the next pass, from the value the caller applied for the arrow. From a
@@ -1245,10 +1263,7 @@ impl<'a> FontPicker<'a> {
                     return;
                 }
             } else if let Some((phase, along)) = wheel_along {
-                let mut stop = current;
-                for _ in 0..along.abs().round() as usize {
-                    stop = step_stop(&stops, stop, along < 0.0);
-                }
+                let stop = Self::wheel_stop(&stops, current, along);
                 // A tick that cannot move leaves a pending arrow stop as it is.
                 let moved = stop != current;
                 current = stop;
@@ -1420,7 +1435,7 @@ impl Component for FontPicker<'_> {
         }
         let focused = cx.is_focused();
         let was_focused = std::mem::replace(&mut cx.memory::<Typing>().focused, focused);
-        if was_focused && !focused {
+        if was_focused && !focused && !cx.memory::<Typing>().steps_ready {
             cx.memory::<Typing>().steps.clear();
         }
         let list = cx.popup(POPUP);
@@ -1485,8 +1500,32 @@ impl Component for FontPicker<'_> {
         });
         let mut wheel_ended = wheel.as_ref().is_some_and(|wheel| wheel.phase == WheelPhase::End);
         let origin = (cx.value().cloned(), self.current_host.clone());
+        let editable = cx.resolved.enabled && !cx.resolved.read_only;
         let typing = cx.memory::<Typing>();
         let mut inputs = std::mem::take(&mut typing.steps);
+        typing.steps_ready = false;
+        // A device that cancels its gesture takes back the gesture's queued notches: the inputs from the canceled
+        // gesture's start (after the last ended gesture, or at the last gesture's start) lose their wheel part, and
+        // their arrow moves stay.
+        if wheel.as_ref().is_some_and(|wheel| wheel.phase == WheelPhase::Cancel) {
+            let from = inputs
+                .iter()
+                .rposition(|input| input.wheel_ended || matches!(input.wheel_along, Some((WheelPhase::Start, _))))
+                .map_or(0, |at| if inputs[at].wheel_ended { at + 1 } else { at });
+            for input in &mut inputs[from..] {
+                input.wheel_along = None;
+            }
+            inputs.retain(|input| !input.moves.is_empty() || input.wheel_along.is_some() || input.wheel_ended);
+        }
+        // A picker that no longer takes edits drops what it deferred: replaying it could still report a pick.
+        if !inputs.is_empty() && !editable {
+            inputs.clear();
+            cx.memory::<Typing>().steps_origin = None;
+            if cx.in_wheel_run() {
+                cx.cancel(CancelReason::Refused);
+            }
+        }
+        let typing = cx.memory::<Typing>();
         // A host that clears its host row for a family the replay wrote keeps the deferred inputs.
         let family_written = std::mem::take(&mut typing.steps_origin_family);
         if typing.steps_origin.take().is_some_and(|before| before.0 != origin.0 || (before.1 != origin.1 && !(family_written && origin.1.is_none())))
@@ -1578,4 +1617,11 @@ impl Component for FontPicker<'_> {
             host_picked,
         }
     }
+}
+
+/// The closed field's wheel walk over `len` stops, `along` steps from `from`, taking each step with `step`.
+#[doc(hidden)]
+#[cfg(feature = "screen-testing")]
+pub fn wheel_walk(len: usize, from: Option<usize>, along: f64, step: impl FnMut(Option<usize>, bool) -> Option<usize>) -> Option<usize> {
+    FontPicker::wheel_walk(len, from, along, step)
 }

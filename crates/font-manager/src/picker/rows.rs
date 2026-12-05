@@ -416,7 +416,7 @@ fn sample_text_select(
     }
 }
 
-/// One Font Properties choice: its name, then a dropdown of Any and each of `choices` named by it. Any clears `slot`.
+/// One Appearance choice: its name, then a dropdown of Any and each of `choices` named by it. Any clears `slot`.
 fn property_select<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &Label, any: &Label, slot: &mut Option<T>, choices: &[(T, &Label)]) {
     let before = slot.and_then(|value| choices.iter().position(|(choice, _)| *choice == value)).map_or(0u8, |at| at as u8 + 1);
     let entries: Vec<Entry<u8>> = std::iter::once(Entry::new(0u8, any.clone()))
@@ -432,7 +432,7 @@ fn property_select<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &Label, any: &L
     }
 }
 
-/// The Font Properties row: its heading when `heading`, then a dropdown each for weight, width, height, contrast, case
+/// The Appearance row: its heading when `heading`, then a dropdown each for weight, width, height, contrast, case
 /// and figures.
 fn property_rows(ui: &mut egui::Ui, properties: &mut FontProperties, heading: bool, words: &FontPickerWords) {
     let weights = [(Grade::Low, &words.weight_light), (Grade::Medium, &words.weight_regular), (Grade::High, &words.weight_heavy)];
@@ -443,7 +443,7 @@ fn property_rows(ui: &mut egui::Ui, properties: &mut FontProperties, heading: bo
     let figures = [(FontFigures::Lining, &words.figures_lining), (FontFigures::Oldstyle, &words.figures_oldstyle)];
     Row::new().wrap(true).show(ui, |ui, _| {
         if heading {
-            Text::new(words.font_properties.clone()).show(ui);
+            Text::new(words.appearance.clone()).show(ui);
         }
         property_select(ui, &words.weight, any, &mut properties.weight, &weights);
         property_select(ui, &words.width, any, &mut properties.width, &widths);
@@ -464,16 +464,19 @@ struct PreviewChoices<'s, 'a> {
 }
 
 /// The `Chips` filter area: the script row; Favorites, the host sets, Any Kind and the classes; Font Technology,
-/// Variable and, when `properties` is given, the Font Properties chip, which opens the property dropdowns under it and,
-/// turned off, clears them; and the similar chip while Show Similar Fonts is on.
+/// Variable and, when `properties` is given, the Appearance chip, which opens the property dropdowns under it and,
+/// turned off, clears them; the similar chip while Show Similar Fonts is on; and, while samples show, the Font Preview
+/// Size row and the Sample Text dropdown when the host offers sample texts.
 fn filter_chips(
     ui: &mut egui::Ui,
     filters: &mut FontFilters,
+    choices: PreviewChoices<'_, '_>,
     sets: &[FamilySet<'_>],
     scripts: &[FontScript],
     mut properties: Option<&mut bool>,
     words: &FontPickerWords,
 ) {
+    let PreviewChoices { size: preview, texts, chosen: sample, key } = choices;
     Stack::new().show(ui, |ui, _| {
         if !scripts.is_empty() {
             Row::new().wrap(true).show(ui, |ui, _| {
@@ -501,7 +504,7 @@ fn filter_chips(
             Text::new(words.font_technology.clone()).show(ui);
             ToggleButton::new(words.variable.clone(), Bind::bound(&mut filters.variable)).show(ui);
             if let Some((shown, _)) = open.as_mut() {
-                ToggleButton::new(words.font_properties.clone(), Bind::bound(shown)).show(ui);
+                ToggleButton::new(words.appearance.clone(), Bind::bound(shown)).show(ui);
             }
         });
         if let Some((shown, kept)) = open {
@@ -521,19 +524,6 @@ fn filter_chips(
                 }
             });
         }
-    });
-}
-
-/// Whether the `Chips` preview area shows: while samples show at a size.
-fn previews_shown(size: Option<FontPreviewSize>) -> bool {
-    size.is_some_and(|size| size != FontPreviewSize::None)
-}
-
-/// The `Chips` preview area, while samples show: the Font Preview Size row and the Sample Text dropdown when the host
-/// offers sample texts. It shows whether or not the filters are bound.
-fn preview_chips(ui: &mut egui::Ui, choices: PreviewChoices<'_, '_>, words: &FontPickerWords) {
-    let PreviewChoices { size: preview, texts, chosen: sample, key } = choices;
-    Stack::new().show(ui, |ui, _| {
         if let Some(size) = preview.as_mut().filter(|size| **size != FontPreviewSize::None) {
             let last = PREVIEW_SIZES.len() as u8 - 1;
             let before = PREVIEW_SIZES.iter().position(|s| s == size).map_or(last, |at| at as u8);
@@ -777,20 +767,14 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             }
             if let Some(filters) = filters.as_mut() {
                 if chips {
-                    filter_chips(ui, filters, sets, scripts, properties.then_some(&mut properties_open), &words);
+                    let choices = PreviewChoices { size: &mut preview_size, texts, chosen, key: &mut sample_key };
+                    filter_chips(ui, filters, choices, sets, scripts, properties.then_some(&mut properties_open), &words);
                 } else {
                     filter_bar(ui, filters, &mut hide_classes, &family, scripts, &words);
                     if properties {
                         property_rows(ui, &mut filters.properties, true, &words);
                     }
                 }
-            }
-            let previews = chips && !plain && previews_shown(preview_size);
-            if previews {
-                let choices = PreviewChoices { size: &mut preview_size, texts, chosen, key: &mut sample_key };
-                preview_chips(ui, choices, &words);
-            }
-            if has_filters || previews {
                 Divider::horizontal().show(ui);
             }
             Row::new().show(ui, |ui, _| {

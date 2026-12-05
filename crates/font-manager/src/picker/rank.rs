@@ -74,12 +74,22 @@ fn grade(value: f32, medium: f32, high: f32) -> Grade {
 fn grades(faces: &[FaceInfo], of: impl Fn(&FaceInfo) -> Grade) -> [bool; 3] {
     let mut held = [false; 3];
     for face in faces {
-        held[of(face) as usize] = true;
+        held[grade_index(of(face))] = true;
     }
     held
 }
 
-/// What the outlines of a family's regular face show, for the Font Properties filter: `None` where it cannot be read.
+/// `grade`'s place in [`grades`]' array. The match is exhaustive inside this crate, so a new [`Grade`] variant fails to
+/// compile here instead of indexing past the array.
+fn grade_index(grade: Grade) -> usize {
+    match grade {
+        Grade::Low => 0,
+        Grade::Medium => 1,
+        Grade::High => 2,
+    }
+}
+
+/// What the outlines of a family's regular face show, for the Appearance filter: `None` where it cannot be read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Shape {
     pub(super) height: Option<Grade>,
@@ -121,6 +131,10 @@ const READ_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
 /// What a finished read calls: a repaint of the viewport whose pass is waiting on reads.
 type Waker = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
+/// How many new reads one pass submits; the passes that follow submit the rest. Each submit scans the queue's waiting
+/// jobs, so the cap bounds that work per pass.
+const READS_PER_PASS: usize = 64;
+
 struct Reads {
     jobs: Arc<dyn craft_host::Jobs>,
     queue: JobQueue<(String, ReadKind), FontRead>,
@@ -129,6 +143,8 @@ struct Reads {
     inline_frame: Option<u64>,
     /// The frame of the last pass that listed with reads, which a closed popup's pass leaves its repaint to.
     listed_frame: Option<u64>,
+    /// How many reads this pass submitted, up to [`READS_PER_PASS`].
+    submitted: usize,
     /// Set by each pass while reads are waiting and cleared once none are, so the queue holds the context only
     /// while it has reads to report.
     waker: Waker,
@@ -188,7 +204,8 @@ const RANKINGS_HELD: usize = 2;
 /// What the ranked candidates depend on: the catalog, the query, the name language and the stars and served families.
 #[derive(PartialEq)]
 struct RankKey {
-    catalog: usize,
+    /// The catalog's id and generation: a reallocated catalog at the same address never matches.
+    catalog: (u64, u64),
     query: String,
     language: String,
     english: bool,
@@ -236,7 +253,7 @@ impl FamilyInfos {
     fn ranked(&self, catalog: &Arc<Catalog>, listing: &Listing<'_>, language: &Language<'_>, english: bool) -> (Vec<FamilyRow>, bool) {
         let settings = listing.settings;
         let key = RankKey {
-            catalog: Arc::as_ptr(catalog) as usize,
+            catalog: (catalog.id(), catalog.generation()),
             query: listing.query.to_owned(),
             language: listing.language.to_owned(),
             english,
@@ -309,11 +326,13 @@ impl FamilyInfos {
                 needed: HashSet::new(),
                 inline_frame: None,
                 listed_frame: None,
+                submitted: 0,
                 waker,
             });
         }
         let Some(reads) = reads.as_mut() else { return };
         reads.needed.clear();
+        reads.submitted = 0;
         reads.listed_frame = Some(cx.response.ctx.cumulative_frame_nr());
         // The repaint is in place before this pass submits or resumes reads; the pass's end clears it when none wait.
         let ctx = cx.response.ctx.clone();
@@ -363,7 +382,9 @@ impl FamilyInfos {
         let reads = reads.as_mut()?;
         let key = (family.to_owned(), kind);
         reads.needed.insert(key.clone());
-        if reads.waiting.insert(key.clone()) {
+        if !reads.waiting.contains(&key) && reads.submitted < READS_PER_PASS {
+            reads.submitted += 1;
+            reads.waiting.insert(key.clone());
             let (catalog, face) = (Arc::clone(catalog), info.regular.clone());
             reads.queue.submit(key, Priority::BACKGROUND, move |cancel| {
                 if cancel.is_cancelled() {
@@ -418,7 +439,7 @@ impl FamilyInfos {
     /// Whether the family has the weight and width `properties` chooses, from the scan's records alone.
     fn has_scanned(&self, family: &str, properties: &FontProperties) -> bool {
         let Some(info) = self.families.get(family) else { return false };
-        let held = |grades: &[bool; 3], chosen: Option<Grade>| chosen.is_none_or(|grade| grades[grade as usize]);
+        let held = |grades: &[bool; 3], chosen: Option<Grade>| chosen.is_none_or(|grade| grades[grade_index(grade)]);
         held(&info.weights, properties.weight) && held(&info.widths, properties.width)
     }
 
@@ -1074,6 +1095,7 @@ pub fn replaced_reads_hold(jobs: &Arc<craft_host::ManualJobs>) -> (usize, usize)
         needed: HashSet::new(),
         inline_frame: None,
         listed_frame: None,
+        submitted: 0,
         waker,
     };
     let held = Arc::clone(&context);

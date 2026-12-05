@@ -1,4 +1,4 @@
-//! The font picker's Font Properties filter over synthetic faces built in memory: each property comes from the face's
+//! The font picker's Appearance filter over synthetic faces built in memory: each property comes from the face's
 //! own tables and outlines, the properties combine, and the rows show only when the host asks for them.
 
 use std::cell::RefCell;
@@ -218,6 +218,20 @@ fn with(edit: impl FnOnce(&mut FontProperties)) -> FontProperties {
     properties
 }
 
+/// A change to the catalog ranks the list again, even for the same catalog and the same family data: a family whose
+/// face was removed leaves the list.
+#[trial]
+fn a_catalog_change_ranks_the_list_again() {
+    let catalog = catalog_of(&[face("Book")]);
+    catalog.add_bytes(font(&face("Poster")), Source::Document, &Limits::default()).expect("a font file");
+    let infos = FamilyInfos::of(&catalog);
+    let rows =
+        || -> Vec<String> { family_rows(&catalog, &infos, "", None, &FontFilters::default(), &[], "en").into_iter().map(|row| row.family).collect() };
+    assert_eq!(rows(), ["Book", "Poster"]);
+    assert_eq!(catalog.remove_added(Source::Document), 1);
+    assert_eq!(rows(), ["Book"], "the removed family leaves the list");
+}
+
 /// Weight and width come from every face of a family: a family with a bold face is heavy as well as regular, and a
 /// condensed face makes its family narrow.
 #[trial]
@@ -316,7 +330,7 @@ fn case_stays_unknown_without_comparable_outlines() {
     assert_eq!(kept(&catalog, with(|p| p.case = Some(FontCase::CapsOnly))), ["Caps"]);
 }
 
-/// An open library list over two families, in `layout`, with the Font Properties rows when `properties` is set.
+/// An open library list over two families, in `layout`, with the Appearance rows when `properties` is set.
 fn properties_rig(filters: Rc<RefCell<FontFilters>>, layout: FilterLayout, properties: bool) -> Fixture {
     properties_rig_on(filters, layout, properties, None)
 }
@@ -632,6 +646,64 @@ fn closed_field_wheel_waits_for_outline_properties() {
     jobs.run_all();
     fx.settle();
     assert_eq!(family.borrow().as_str(), "Poster", "the deferred wheel uses the complete filtered order");
+}
+
+/// A trackpad gesture queued while outline reads load moves the family once the reads finish, and a gesture that the
+/// device cancels before then moves nothing.
+#[trial]
+fn closed_field_drops_queued_notches_when_the_device_cancels_the_gesture() {
+    use craft_ui::testing::pointer::{moved, trackpad};
+    let cancel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::Vec2::ZERO,
+        phase: egui::TouchPhase::Cancel,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Trackpad,
+    };
+    for canceled in [false, true] {
+        let (mut fx, family, jobs) = closed_property_field();
+        let field = fx.by_label("Font family").expect("the family field");
+        fx.frame(vec![moved(field.center()), trackpad(-60.0)]);
+        if canceled {
+            fx.frame(vec![cancel.clone()]);
+        }
+        assert!(jobs.waiting() > 0, "the gesture waits on outline reads");
+        jobs.run_all();
+        fx.settle();
+        let expected = if canceled { "Book" } else { "Poster" };
+        assert_eq!(family.borrow().as_str(), expected, "canceled: {canceled}");
+    }
+}
+
+/// An arrow queued while outline reads load reports no pick once the picker has become read-only.
+#[trial]
+fn closed_field_drops_queued_steps_when_the_picker_becomes_read_only() {
+    use craft_ui::contract::Props as _;
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let read_only = Rc::new(std::cell::Cell::new(false));
+    let picks = Rc::new(RefCell::new(Vec::new()));
+    let (locked, seen) = (Rc::clone(&read_only), Rc::clone(&picks));
+    let catalog = catalog_of(&[face("Book"), face("Poster")]);
+    let mut family = "Book".to_owned();
+    let mut filters = FontFilters::default();
+    filters.properties.height = Some(Grade::Medium);
+    let mut fx = Fixture::new(move |ui| {
+        let output =
+            FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).read_only(locked.get()).show(ui);
+        seen.borrow_mut().extend(output.picked);
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx.key(Key::Tab, Modifiers::NONE);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    assert!(jobs.waiting() > 0, "the arrow waits on outline reads");
+    read_only.set(true);
+    fx.settle();
+    jobs.run_all();
+    fx.settle();
+    assert!(picks.borrow().is_empty(), "a read-only picker replays nothing: {:?}", picks.borrow());
 }
 
 /// A wheel notch, its explicit end and an arrow queued while outline reads load: the end commits the notch's family and
@@ -1199,22 +1271,22 @@ fn property_labels_stay_with_their_dropdowns_when_wrapping() {
     assert!(wrapped, "the property controls span more than one line");
 }
 
-/// In the chips layout the dropdowns open behind the Font Properties chip, so the closed chip adds no row, and turning
+/// In the chips layout the dropdowns open behind the Appearance chip, so the closed chip adds no row, and turning
 /// the chip off clears the choices it holds.
 #[trial]
-fn the_font_properties_chip_opens_the_dropdowns_and_turned_off_clears_them() {
+fn the_appearance_chip_opens_the_dropdowns_and_turned_off_clears_them() {
     let filters = Rc::new(RefCell::new(FontFilters::default()));
     let fx = properties_rig(Rc::clone(&filters), FilterLayout::Chips, false);
-    assert!(fx.by_label("Font Properties").is_none(), "no chip unless asked");
+    assert!(fx.by_label("Appearance").is_none(), "no chip unless asked");
 
     let mut fx = properties_rig(Rc::clone(&filters), FilterLayout::Chips, true);
     assert!(fx.by_label("Weight").is_none(), "the dropdowns wait for the chip");
-    let chip = fx.by_label("Font Properties").expect("the Font Properties chip");
+    let chip = fx.by_label("Appearance").expect("the Appearance chip");
     fx.click(&chip);
     fx.settle();
     pick_heavy(&mut fx);
     assert_eq!(filters.borrow().properties.weight, Some(Grade::High), "the choice is in the filters");
-    let chip = fx.by_label("Font Properties").expect("the Font Properties chip");
+    let chip = fx.by_label("Appearance").expect("the Appearance chip");
     fx.click(&chip);
     fx.settle();
     assert!(!filters.borrow().properties.any(), "turning the chip off clears its choices");

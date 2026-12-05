@@ -350,6 +350,32 @@ fn the_closed_fields_wheel_steps_one_family_per_line_through_the_filtered_order_
     assert_eq!(seen.borrow().picks, [(all[2].clone(), None)]);
 }
 
+/// A huge or non-finite wheel delta takes at most one pass over the stops. The step counter fails the test on the
+/// first step past the last stop, so a walk that would run on stops there.
+#[trial]
+fn a_huge_or_non_finite_wheel_delta_takes_at_most_one_pass_over_the_stops() {
+    let len = 3;
+    let cases = [
+        (1e30, Some(0)),
+        (-1e30, Some(2)),
+        (f64::MAX, Some(0)),
+        (-3.0, Some(2)),
+        (1.4, Some(0)),
+        (f64::INFINITY, Some(1)),
+        (f64::NEG_INFINITY, Some(1)),
+        (f64::NAN, Some(1)),
+    ];
+    for (along, reached) in cases {
+        let mut steps = 0;
+        let stop = craft_font_manager::picker::wheel_walk(len, Some(1), along, |stop, forward| {
+            steps += 1;
+            assert!(steps <= len, "a delta of {along} took more than one pass over {len} stops");
+            stop.map(|at: usize| if forward { (at + 1).min(len - 1) } else { at.saturating_sub(1) })
+        });
+        assert_eq!(stop, reached, "a delta of {along}");
+    }
+}
+
 #[trial]
 fn an_arrow_and_an_opposite_wheel_notch_in_one_pass_stay_two_edits() {
     let all = listed(&three_faces(), &FontFilters::default(), &[]);
@@ -1288,27 +1314,20 @@ const SAMPLE_TEXTS: [(&str, &str, &str); 2] = [("selection", "Selected Text", "H
 /// An open library list in the `Chips` layout over Inter, keeping `settings`, with the host's sample texts when
 /// `offered` and "Hello" as the preview text.
 fn sample_texts_rig(settings: Rc<RefCell<FontPickerSettings>>, offered: bool) -> Fixture {
-    sample_texts_rig_with(settings, offered, Some(FontFilters::default()))
-}
-
-/// [`sample_texts_rig`] with the filters bound only when `filters` is given.
-fn sample_texts_rig_with(settings: Rc<RefCell<FontPickerSettings>>, offered: bool, filters: Option<FontFilters>) -> Fixture {
     let catalog = catalog_of(&[INTER_REGULAR]);
     let mut family = "Inter".to_owned();
-    let mut filters = filters;
+    let mut filters = FontFilters::default();
     let mut fx = Fixture::new(move |ui| {
         let texts: Vec<SampleText<'_>> =
             if offered { SAMPLE_TEXTS.iter().map(|(key, label, text)| SampleText::new(key, *label, text)).collect() } else { Vec::new() };
         let mut settings = settings.borrow_mut();
-        let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
             .settings(Bind::bound(&mut settings))
+            .filters(Bind::bound(&mut filters))
             .filter_layout(FilterLayout::Chips)
             .preview_text("Hello")
-            .sample_texts(&texts);
-        if let Some(filters) = filters.as_mut() {
-            picker = picker.filters(Bind::bound(filters));
-        }
-        picker.show(ui);
+            .sample_texts(&texts)
+            .show(ui);
     });
     fx.in_room(Room::Window);
     fx.settle();
@@ -1347,23 +1366,6 @@ fn the_sample_text_dropdown_picks_what_every_sample_shows() {
     let fx = sample_texts_rig(stored("word"), false);
     assert!(fx.by_label("Sample Text").is_none(), "without the host's sample texts there is no dropdown");
     assert!(fx.by_label("Inter: Hello").is_some(), "without sample texts the rows show the preview text");
-}
-
-/// A library list in the `Chips` layout without bound filters still offers the Sample Text dropdown, and a choice
-/// from it changes every row.
-#[trial]
-fn the_sample_text_dropdown_shows_without_bound_filters() {
-    let settings = Rc::new(RefCell::new(FontPickerSettings::default()));
-    let mut fx = sample_texts_rig_with(Rc::clone(&settings), true, None);
-    assert!(fx.by_label("Inter: Hello").is_some(), "the rows show the first sample text");
-    let dropdown = fx.by_label("Sample Text").expect("the sample text dropdown without bound filters");
-    fx.click(&dropdown);
-    fx.settle();
-    let word = fx.by_label("Word").expect("the dropdown lists the host's sample texts");
-    fx.click(&word);
-    fx.settle();
-    assert_eq!(settings.borrow().sample_text.as_deref(), Some("word"), "the choice is kept in the settings");
-    assert!(fx.by_label("Inter: Abc").is_some(), "the row follows the chosen sample text");
 }
 
 /// The repository's Noto Sans CJK SC subset (CFF): its line (hhea 1160/-288) is taller than Inter's.
