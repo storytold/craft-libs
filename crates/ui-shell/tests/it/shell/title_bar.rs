@@ -2,10 +2,12 @@
 //! title is a button that reports its activation.
 
 use craft_host::target::ShellInfo;
-use craft_ui::contract::Role;
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Role, Show as _, ShowContainer as _};
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::shell::{AppShell, Caption, CaptionFamily, Captions, Frame, Title, TitleBar};
+use craft_ui::tabs::{DocumentTab, DocumentTabs};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::windows::NoWindows;
 use craft_ui::testing::{Fixture, trial};
@@ -690,4 +692,34 @@ fn a_fitted_bar_drops_its_trailing_members_by_rank_before_the_leading_content_na
         assert!((rtl_leading.right() - (width - leading.left())).abs() <= 0.5, "the leading content {rtl_leading:?} mirrors {leading:?} at {width}");
     }
     assert!(dropped_alone, "rank 1 never left alone");
+}
+
+#[trial]
+fn the_control_after_the_document_tabs_stands_on_their_line() {
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+    let (open, strip) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+    for count in [0usize, 2] {
+        for _ in 0..6 {
+            windows.frame(vec![], vec![], |ui| {
+                let _ = AppShell::new(WindowKey::main())
+                    .title_bar(
+                        |_| None,
+                        |ui, _, _: &mut ()| {
+                            let _ = TitleBar::new().show(ui, |ui, _| {
+                                Button::new("Home").show(ui);
+                                let tabs: Vec<_> = (0..count).map(|i| DocumentTab::new(i, format!("Doc {i}.pdf"))).collect();
+                                let shown = DocumentTabs::new("Documents", &tabs).trailing(|ui| open.set(Button::new("Open").show(ui).rect)).show(ui);
+                                strip.set(shown.response.rect);
+                            });
+                        },
+                    )
+                    .show(ui, &mut ());
+            });
+        }
+        let (open, strip) = (open.get(), strip.get());
+        assert!((open.center().y - strip.center().y).abs() <= 1.0, "{count} tabs: the control {open:?} is off the line of the strip {strip:?}");
+    }
 }
