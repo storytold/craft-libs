@@ -350,6 +350,19 @@ impl<'a> Menu<'a> {
         self.with_layer(|overlay| overlay.opener_anchor(anchor))
     }
 
+    /// Which end of the opener the menu lines up with along the side it hangs from, instead of the reading start:
+    /// `Align::End` puts its end edge at the opener's end edge, so it reaches back toward the reading start. The
+    /// window still keeps the menu inside it.
+    #[must_use]
+    pub fn align(self, align: Align) -> Self {
+        self.with_layer(|mut overlay| {
+            if let Place::Anchored { align: at, .. } = &mut overlay.place {
+                *at = align;
+            }
+            overlay
+        })
+    }
+
     /// A row that opens a submenu showing the rows of `body`, for use inside a menu body. The menu level holds which
     /// submenu row is open, so resting on a second submenu row closes the first.
     pub fn submenu_row(ui: &mut Ui, label: impl Into<Label>, body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> MenuItemOutput {
