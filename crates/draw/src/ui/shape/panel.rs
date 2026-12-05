@@ -187,6 +187,7 @@ pub(super) struct NumberCell {
     pub range: RangeInclusive<f64>,
     lengths: Option<LengthUnits>,
     codec: NumberCodec,
+    on_commit: bool,
 }
 
 impl NumberCell {
@@ -231,6 +232,7 @@ impl NumberCell {
             range,
             lengths: Some(lengths),
             codec: NumberCodec::new(units.length_reader(lengths), decimals),
+            on_commit: false,
         }
     }
 
@@ -244,7 +246,15 @@ impl NumberCell {
         value: impl Into<Option<f64>>,
         range: RangeInclusive<f64>,
     ) -> Self {
-        NumberCell { key, caption: caption.clone(), value: value.into(), range, lengths: None, codec: NumberCodec::new(units.reader(unit), decimals) }
+        NumberCell {
+            key,
+            caption: caption.clone(),
+            value: value.into(),
+            range,
+            lengths: None,
+            codec: NumberCodec::new(units.reader(unit), decimals),
+            on_commit: false,
+        }
     }
 
     /// A plain whole number.
@@ -262,6 +272,13 @@ impl NumberCell {
         Self::plain(units, Some(UnitKind::Percent), 0, key, caption, value, range)
     }
 
+    /// While the field has the focus, typing and the step keys change only its text; the value changes when the text
+    /// commits ([`NumberField::applies_on_commit`]).
+    pub fn applies_on_commit(mut self) -> Self {
+        self.on_commit = true;
+        self
+    }
+
     /// The field over the cell's value.
     pub fn field(&self) -> NumberField<'static> {
         let value = Bind::given(self.value);
@@ -269,7 +286,8 @@ impl NumberCell {
             Some(lengths) => NumberField::length(self.caption.clone(), value, lengths),
             None => NumberField::new(self.caption.clone(), value),
         };
-        field.range(self.range.clone()).codec(self.codec.clone())
+        let field = field.range(self.range.clone()).codec(self.codec.clone());
+        if self.on_commit { field.applies_on_commit() } else { field }
     }
 
     /// The edit of the field shown in `ui`, an emptied field as `None`, and the alert of a typed value that was

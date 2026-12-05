@@ -133,13 +133,19 @@ fn is_plain(text: &str) -> bool {
 
 /// The field's codec with what a committed value is held to: the range, the step grid when typed values snap, and
 /// the decimals a committed value is rounded to. A plain number applies as it is typed unless typed values snap,
-/// which apply on commit only. While the field shows no value (a mixed binding) typed numbers apply on commit only,
+/// which apply on commit only, and unless the field applies on commit (`NumberField::applies_on_commit`). While the
+/// field shows no value (a mixed binding) typed numbers apply on commit only,
 /// and empty text is not a value: it would clear every target, so the draft stays open until Escape or a focus
 /// loss restores the mixed display. Text that spells a name of the presets (case ignored) is that name.
 pub(super) struct Ruled<V> {
     pub(super) inner: NumberCodec,
     pub(super) rule: Rule,
     pub(super) snap: bool,
+    /// Typed text applies on commit only (`NumberField::applies_on_commit`).
+    pub(super) on_commit: bool,
+    /// The text a focused step put in the draft and the stored number it stands for: that text reads as that number,
+    /// without the rounding or snapping of typed text, while the number is in the range (`SteppedDraft`).
+    pub(super) stepped: Option<(String, f64)>,
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
     pub(super) stored_range: Option<RangeInclusive<f64>>,
@@ -165,6 +171,8 @@ impl<V> Clone for Ruled<V> {
             inner: self.inner.clone(),
             rule: self.rule.clone(),
             snap: self.snap,
+            on_commit: self.on_commit,
+            stepped: self.stepped.clone(),
             round_trip_f32: self.round_trip_f32,
             stored_range: self.stored_range.clone(),
             truncate: self.truncate,
@@ -262,6 +270,13 @@ impl<V: NumberValue> Codec for Ruled<V> {
         if let Some(name) = self.name_of(text) {
             return Ok((name, ParseNote::default()));
         }
+        // A range that changed since the step no longer holds the stepped number: the text reads as typed text then.
+        if let Some((stepped, number)) = &self.stepped
+            && stepped == text
+            && (self.rule.low..=self.rule.high).contains(&(number * self.scale))
+        {
+            return Ok((V::of_number(*number), ParseNote::default()));
+        }
         if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
             return Err(NotAValue);
         }
@@ -301,7 +316,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() => rest,
             _ => text,
         };
-        !self.snap && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+        !self.snap && !self.on_commit && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
 
     fn filter(&self, c: char) -> bool {

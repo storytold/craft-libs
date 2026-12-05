@@ -783,10 +783,12 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let at = state.draft.as_deref().filter(|_| typing).map(|text| (text, caret.unwrap_or_else(|| text.chars().count())));
     state.completions.refresh(input.options.complete.as_deref(), at);
     // An Arrow or Page key on a stepping field (`steps_value`) with an unapplied draft applies the draft in this pass,
-    // so the step the component takes next starts from the committed value, not from the value before the typing.
+    // so the step the component takes next starts from the committed value, not from the value before the typing. A
+    // field that steps its draft itself (`steps_draft`) keeps the draft unapplied.
     let stepped = shown.focused
         && !input.read_only
         && input.options.steps_value
+        && !input.options.steps_draft
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
