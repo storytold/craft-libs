@@ -29,17 +29,19 @@ assert!(craft_ppt_binary::import(b"not a .ppt", &craft_pptx::Plain).is_err());
   couldn't keep (once each): transitions with no PowerPoint 97 effect, transition sounds and
   lengths other than the three speeds', animations, turned or flipped tables (written upright),
   table styles, charts, audio and video, ink, links and click actions, freeform geometry (written
-  as its box), adjustments of presets other than a rounded rectangle, shapes on layouts, picture
-  bullets, embedded objects and 3-D models (kept as their picture), shapes with no position,
-  pictures in formats the file can't hold (GIF, WebP, SVG) or past the 4,095 a file can hold, and
-  page sizes outside 1 to 56 inches. The file is written as one edit: masters with their colour
-  scheme, text styles, background and shapes; slides with their shapes, groups, rotation, flips
-  and hidden flags, fills (solid, gradients of any number of colours, picture), lines, shadows,
-  pictures (PNG, JPEG, TIFF, BMP, EMF and WMF), tables (cells and borders as a table group),
-  placeholders, their layout's background and colour map, and text with its formatting and
-  numbering written out; the document's header and footer settings, notes pages, hidden slides and
-  transitions. A deck of more than 4,094 slides, masters and notes pages together, or a file past
-  2 GB, is refused (`WriteError::TooLarge`).
+  as its box), preset shapes with no PowerPoint 97 shape type (written as rectangles), adjustments
+  of presets other than a rounded rectangle, shapes on layouts, picture bullets, embedded objects
+  and 3-D models (kept as their picture), shapes with no position, pictures in formats the file
+  can't hold (GIF, WebP, SVG) or past the 4,095 a file can hold, and page sizes outside 1 to 56
+  inches. The file is written as one edit: masters with their colour scheme, text styles,
+  background and shapes; slides with their shapes, groups, rotation, flips and hidden flags, fills
+  (solid, gradients of any number of colours, picture), lines, shadows, pictures (PNG, JPEG, TIFF,
+  BMP, EMF and WMF), tables (cells and borders as a table group), placeholders, their layout's
+  background and colour map, and text with its formatting and numbering written out; the
+  document's header and footer settings, notes pages, hidden slides and transitions. A deck of
+  more than 4,094 slides, masters and notes pages together, or a file past 2 GB, is refused
+  (`WriteError::TooLarge`). `writable_transition(kind, option)` and `writable_preset(name)` tell
+  an app beforehand whether a transition or a preset shape will be kept.
 - Damaged files read as far as they can: a broken edit chain falls back to a scan of the edits,
   and unknown or damaged records are skipped. Sizes, counts, nesting and picture decoding are
   bounded, and a presentation's text makes at most 65,536 paragraphs and runs in all (text past

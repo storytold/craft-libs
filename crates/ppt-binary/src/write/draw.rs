@@ -468,10 +468,16 @@ impl<'p> Drawing<'p> {
         let shape_type = if picture.is_some() {
             PICTURE_FRAME
         } else if sh.text_box && ph.is_none() {
+            if matches!(&sh.geom, Geom::Preset { name, .. } if name != "rect" && preset_type(name).is_none()) {
+                w.lose("shapes with no PowerPoint 97 form (written as rectangles)");
+            }
             TEXT_BOX
         } else {
             match &sh.geom {
-                Geom::Preset { name, .. } => preset_type(name).unwrap_or(RECT),
+                Geom::Preset { name, .. } => preset_type(name).unwrap_or_else(|| {
+                    w.lose("shapes with no PowerPoint 97 form (written as rectangles)");
+                    RECT
+                }),
                 Geom::Custom { .. } => {
                     w.lose("freeform shapes (written as their bounding box)");
                     RECT
@@ -500,15 +506,7 @@ impl<'p> Drawing<'p> {
         }
         let (lp, mp) = self.parents(sh);
         if let Some((media, crop)) = picture {
-            match w.pictures.index(w.p, media) {
-                Ok(i) => props.push(Prop::new(0x4000 | prop::PIB, i)),
-                Err(why) => w.lose(why),
-            }
-            for (id, c) in [(prop::CROP_LEFT, crop[0]), (prop::CROP_TOP, crop[1]), (prop::CROP_RIGHT, crop[2]), (prop::CROP_BOTTOM, crop[3])] {
-                if c.abs() > 1e-6 {
-                    props.push(Prop::new(id, ((c.clamp(-1.0, 1.0) * 65536.0).round() as i32) as u32));
-                }
-            }
+            picture_props(&mut props, w, media, crop);
         }
         // Fill and line: the shape's own, its placeholder parents', then its style's.
         // A style's fill and line are the theme's, in the style's colour.
@@ -535,16 +533,7 @@ impl<'p> Drawing<'p> {
             }
         }
         props.extend(self.line_props(line.as_ref()));
-        if let Some(sd) = sh.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()) {
-            let (dx, dy) = (sd.dist * sd.dir.to_radians().cos(), sd.dist * sd.dir.to_radians().sin());
-            props.push(Prop::new(prop::SHADOW_COLOR, colorref(sd.color.resolve(&self.page.scheme, None))));
-            if sd.color.alpha() < 1.0 {
-                props.push(Prop::new(prop::SHADOW_OPACITY, (sd.color.alpha() * 65536.0).round() as u32));
-            }
-            props.push(Prop::new(prop::SHADOW_OFFSET_X, ((dx * EMU).round() as i32) as u32));
-            props.push(Prop::new(prop::SHADOW_OFFSET_Y, ((dy * EMU).round() as i32) as u32));
-            props.push(Prop::new(prop::SHADOW_BOOLS, 0x0002_0002));
-        }
+        shadow_props(&mut props, sh, &self.page.scheme);
         // An empty placeholder still has its text box, so it shows its prompt.
         let empty = TextBody::default();
         let text = sh.text.as_ref().or(ph.map(|_| &empty));
@@ -831,7 +820,7 @@ impl<'p> Drawing<'p> {
 }
 
 /// The OfficeArt shape type of a preset geometry.
-fn preset_type(name: &str) -> Option<u16> {
+pub(super) fn preset_type(name: &str) -> Option<u16> {
     (0..=202u16).find(|&t| crate::geom::preset_name(t) == Some(name))
 }
 
@@ -959,6 +948,33 @@ fn fopt_as(kind: u16, mut props: Vec<Prop>) -> Vec<u8> {
         b.extend_from_slice(&p.complex);
     }
     atom_ver(3, kind, props.len().min(0xFFF) as u16, &b)
+}
+
+/// A picture's index in the file's picture store and its crop.
+fn picture_props(props: &mut Vec<Prop>, w: &mut Writer, media: MediaId, crop: [f64; 4]) {
+    match w.pictures.index(w.p, media) {
+        Ok(i) => props.push(Prop::new(0x4000 | prop::PIB, i)),
+        Err(why) => w.lose(why),
+    }
+    for (id, c) in [(prop::CROP_LEFT, crop[0]), (prop::CROP_TOP, crop[1]), (prop::CROP_RIGHT, crop[2]), (prop::CROP_BOTTOM, crop[3])] {
+        if c.abs() > 1e-6 {
+            props.push(Prop::new(id, ((c.clamp(-1.0, 1.0) * 65536.0).round() as i32) as u32));
+        }
+    }
+}
+
+/// A shape's outer shadow.
+fn shadow_props(props: &mut Vec<Prop>, sh: &Shape, scheme: &ColorScheme) {
+    if let Some(sd) = sh.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()) {
+        let (dx, dy) = (sd.dist * sd.dir.to_radians().cos(), sd.dist * sd.dir.to_radians().sin());
+        props.push(Prop::new(prop::SHADOW_COLOR, colorref(sd.color.resolve(scheme, None))));
+        if sd.color.alpha() < 1.0 {
+            props.push(Prop::new(prop::SHADOW_OPACITY, (sd.color.alpha() * 65536.0).round() as u32));
+        }
+        props.push(Prop::new(prop::SHADOW_OFFSET_X, ((dx * EMU).round() as i32) as u32));
+        props.push(Prop::new(prop::SHADOW_OFFSET_Y, ((dy * EMU).round() as i32) as u32));
+        props.push(Prop::new(prop::SHADOW_BOOLS, 0x0002_0002));
+    }
 }
 
 /// A text box's insets, wrapping and anchoring: its own, else its layout's, else its master's.
