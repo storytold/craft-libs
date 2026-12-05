@@ -645,7 +645,8 @@ impl TrackDecoder {
     }
 
     /// Frames to decode before a seek target and drop, so the decoder has settled when the target
-    /// is reached: two AAC frames, 80 ms of Opus (RFC 7845 §4.6), one AC-3 or MP1/MP2 frame
+    /// is reached: two AAC frames, 320 ms of Opus (more than the 80 ms RFC 7845 §4.6 asks for at
+    /// least, so that CELT's energy prediction has settled), one AC-3 or MP1/MP2 frame
     /// (their filter banks overlap one frame), for MP3 the frames its bit reservoir can reach back
     /// over and two more, none for ALAC (its packets decode independently)
     /// and PCM. E-AC-3 syncframes of fewer than six blocks may reuse exponents from any syncframe
@@ -663,7 +664,7 @@ impl TrackDecoder {
             #[cfg(feature = "ac3-decode")]
             Inner::Ac3(..) | Inner::Eac3Programme { .. } => AC3_FRAME_SAMPLES,
             #[cfg(feature = "opus-decode")]
-            Inner::Opus { .. } => 3840,
+            Inner::Opus { .. } => OPUS_PREROLL_FRAMES,
             #[cfg(feature = "mpa-decode")]
             Inner::Mpa { .. } => self.last_frames.max(1152),
             // the bit reservoir reaches up to 511 bytes back: as many frames as that takes
@@ -735,6 +736,14 @@ fn reorder(mut channels: Vec<Vec<f32>>, order: Option<&[usize]>) -> Vec<Vec<f32>
         _ => channels,
     }
 }
+
+/// Frames of Opus (at 48 kHz) decoded before a seek target: 320 ms. CELT predicts each band's
+/// energy from the frame before (RFC 6716 §4.3.2.1), so the state a seek resets lingers in the
+/// output and fades only by half (6 dB) every 20 ms frame. After the 80 ms that RFC 7845 §4.6 asks
+/// for at least, the output is about 20 dB from a decode from the start (libopus's too); after
+/// sixteen 20 ms frames, about 90 dB.
+#[cfg(feature = "opus-decode")]
+const OPUS_PREROLL_FRAMES: usize = 16 * 960;
 
 /// Frames of an MP3 stream decoded before a seek target when neither a lookahead nor a decoded
 /// frame has said what the stream is: the most any stream needs. The smallest frames (8 kbit/s at
