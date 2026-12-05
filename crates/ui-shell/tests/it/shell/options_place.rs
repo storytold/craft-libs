@@ -154,3 +154,27 @@ fn without_the_bottom_dock_only_the_top_band_docks_the_options_bar() {
     assert!(!window.place.floating && !window.place.bottom, "the top band still docks the bar");
     assert!(top.options.expect("the bar shows in the top slot").bottom() <= top.body.top() + 0.5, "docked at the top, the bar is above the body");
 }
+
+#[trial]
+fn without_the_bottom_dock_the_lower_half_of_a_short_room_floats_the_options_bar() {
+    let mut window = Window { bottom_dock: false, ..Window::new() };
+    let tall = window.settle();
+    let bar = tall.options.expect("the bar shows in the top slot").height();
+    // A window whose body is one and a half bars tall, so the top band reaches past the middle of the body.
+    window.frames.window(vec2(800.0, 600.0 - tall.body.height() + 1.5 * bar));
+    let short = window.settle();
+    assert!(short.body.height() < 2.0 * bar && short.body.height() > bar, "the body is taller than one bar and shorter than two");
+
+    let lower = pos2(short.body.center().x, short.body.top() + 0.9 * bar);
+    assert!(lower.y > short.body.center().y && lower.y < short.body.top() + bar, "the drop is in the lower half and in the top band");
+    window.hold(lower);
+    window.drop_at(lower);
+    assert!(window.place.floating && !window.place.bottom, "a release in the lower half of a short room floats the bar");
+
+    let floating = window.settle();
+    let upper = pos2(floating.body.center().x, floating.body.top() + 2.0);
+    assert!(upper.y < floating.body.center().y, "the drop is in the upper half");
+    window.hold(upper);
+    window.drop_at(upper);
+    assert!(!window.place.floating && !window.place.bottom, "a release in the upper half still docks the bar at the top");
+}

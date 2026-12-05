@@ -90,7 +90,10 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
         if *bottom_dock && body.height() < 3.0 * bar {
             return Some(docked(at.y > body.center().y));
         }
-        if at.y < body.top() + bar {
+        // Without the bottom dock the lower half of a room shorter than two bands floats the bar, so the top band stops at
+        // the middle.
+        let top_band = if *bottom_dock { *bar } else { bar.min(body.height() / 2.0) };
+        if at.y < body.top() + top_band {
             return Some(docked(false));
         }
         if *bottom_dock && at.y > body.bottom() - bar {
