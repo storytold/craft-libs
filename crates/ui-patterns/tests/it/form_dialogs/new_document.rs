@@ -386,6 +386,140 @@ fn recent_preset_cards_paint_one_small_page_at_its_aspect() {
     }
 }
 
+/// Exercises the same flat card and grid in both cases, changing only the host's chosen glyph style.
+fn glyph_dialog(ui: &mut Ui, icons: bool, show: impl FnOnce(&mut Ui)) {
+    use craft_ui::patterns::form_dialogs::PresetCardLook;
+    craft_ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(if icons { PresetCardLook::CategoryGlyph } else { PresetCardLook::Glyph });
+        },
+        show,
+    );
+}
+
+/// Finds the one decorative SVG inside the named, accessible tab or card. Returning its actual
+/// texture distinguishes devices even when the selection tint changes or two presets share a name.
+fn preset_glyph(fixture: &mut Fixture, role: craft_ui::runtime::access::Role, title: &str) -> (egui::TextureId, egui::Pos2) {
+    let tree = fixture.tree();
+    let bounds = tree
+        .with_role(role)
+        .into_iter()
+        .find_map(|key| {
+            tree.name_of(key).is_some_and(|name| name == title || name.starts_with(&format!("{title},"))).then(|| tree.bounds_of(key)).flatten()
+        })
+        .unwrap_or_else(|| panic!("missing {role:?} for {title}"));
+    let glyphs: Vec<_> = fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && bounds.contains(mesh.calc_bounds().center()) => {
+                Some((mesh.texture_id, mesh.calc_bounds().center()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(glyphs.len(), 1, "one decorative glyph within {title} at {bounds:?}");
+    glyphs[0]
+}
+
+/// A tablet-shaped recent called by its matched catalog name is still history. Clicking the
+/// Mobile tab glyph and then the device glyph selects the real preset and applies its settings.
+#[trial]
+fn source_and_device_glyphs_follow_identity_and_share_the_named_controls() {
+    use craft_behavior::PixelSize;
+    use craft_ui::runtime::access::Role;
+
+    let tablet = PixelSize::new(2064, 2752);
+    let mut recent = DocumentOptions::default();
+    recent.size = tablet;
+    recent.pixels_per_inch = 72.0;
+    let values = Rc::new(RefCell::new(DocumentOptions::default()));
+    let held = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        glyph_dialog(ui, true, |ui| {
+            let mut recents = vec![recent.clone()];
+            let _ = NewDocumentDialog::new(Bind::bound(&mut *held.borrow_mut()))
+                .clipboard(PixelSize::new(650, 400))
+                .recent(Bind::bound(&mut recents))
+                .show(ui);
+        })
+    });
+    fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
+    let recent = preset_glyph(&mut fixture, Role::LIST_ITEM, "iPad Pro 13\"").0;
+    assert!(shows(&fixture, "Clipboard"));
+    let (mobile, at) = preset_glyph(&mut fixture, Role::TAB, "Mobile");
+    let web = preset_glyph(&mut fixture, Role::TAB, "Web").0;
+    assert_ne!(mobile, web);
+    fixture.click_at(at).settle();
+    let selected = fixture.by_label("Mobile").expect("the category keeps its accessible name");
+    assert_eq!(fixture.tree().selected_of(selected.node), Some(true));
+    let phone = preset_glyph(&mut fixture, Role::LIST_ITEM, "iPhone 16").0;
+    let (ipad, at) = preset_glyph(&mut fixture, Role::LIST_ITEM, "iPad Pro 13\"");
+    let watch = preset_glyph(&mut fixture, Role::LIST_ITEM, "Apple Watch 45mm").0;
+    let distinct: std::collections::HashSet<_> = [recent, phone, ipad, watch].into_iter().collect();
+    assert_eq!(distinct.len(), 4, "source snapshots and the three device types must be distinguishable");
+    fixture.click_at(at).settle();
+    assert_eq!(values.borrow().size, tablet);
+    assert!(values.borrow().artboard, "the device glyph clicks its preset, not a separate action");
+}
+
+/// Adding category icons must keep the natural opening width and row breaks of the preset grid.
+#[trial]
+fn preset_icons_keep_the_opening_geometry_of_the_dialog_and_its_cards() {
+    use craft_ui::runtime::access::Role;
+
+    let geometry = |icons| {
+        let mut options = DocumentOptions::default();
+        let mut fixture = Fixture::new(move |ui| {
+            glyph_dialog(ui, icons, |ui| {
+                let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+            })
+        });
+        fixture.motion(MotionMode::Off).room(Vec2::new(1280.0, 840.0)).settle();
+        let mobile = fixture.by_label("Mobile").expect("the Mobile tab");
+        fixture.click(&mobile).settle();
+        let dialog = fixture.by_role(Role::DIALOG).first().expect("the open dialog").rect;
+        let cards: Vec<_> = fixture.by_role(Role::LIST_ITEM).iter().map(|card| card.rect).collect();
+        assert!(cards.len() >= 4, "the fixture exercises a second row of preset cards");
+        (dialog, cards)
+    };
+    assert_eq!(geometry(true), geometry(false), "adding glyphs must keep the same outer window and card rectangles");
+}
+
+/// The icon and translated label take more room together. A category in the overflow menu must
+/// retain its name and open its own presets just as a visible tab does.
+#[trial]
+fn overflow_category_keeps_its_label_and_opens_its_presets() {
+    use craft_ui::patterns::form_dialogs::{DocumentPreset, PresetCategory};
+
+    use craft_ui::patterns::form_dialogs::PresetCardLook;
+    use craft_ui::runtime::env::{Word, WordRows, WordsOverride, with_env};
+    let last = "Préréglages supplémentaires pour les documents personnalisés";
+    let word = Word::plain("More custom document presets");
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(PresetCardLook::CategoryGlyph);
+                scope.words = Some(WordsOverride::Overlay(WordRows::new().row(word, last)));
+            },
+            |ui| {
+                let mut categories = PresetCategory::standard();
+                categories.push(PresetCategory::new("extra", word, vec![DocumentPreset::new("custom-test", "My custom page", 600, 900, 72.0)]));
+                let mut options = DocumentOptions::default();
+                let _ = NewDocumentDialog::new(Bind::bound(&mut options)).categories(categories).show(ui);
+            },
+        )
+    });
+    fixture.motion(MotionMode::Off).room(Vec2::new(900.0, 800.0)).settle();
+    let more = fixture.by_label("More tabs").expect("the last category does not fit");
+    fixture.click(&more).settle();
+    let choice = fixture.by_label(last).expect("the hidden category keeps its translated name");
+    fixture.click(&choice).settle();
+    assert!(shows(&fixture, "My custom page"), "choosing the overflow item must switch the preset grid");
+}
+
 /// An app that sets `PresetCardLook::Page` (VectorCraft) gets each preset card's page as blank paper at the preset's
 /// aspect above its title, and no page outline.
 #[trial]

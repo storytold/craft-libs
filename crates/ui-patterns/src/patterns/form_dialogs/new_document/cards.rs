@@ -8,12 +8,12 @@ use crate::contract::{Bind, CollectionEvent, MemoProps, Props as _, SelectMode, 
 use crate::display::{Shade, Text};
 use crate::list::{List, ListRow, ThumbAspect};
 use crate::patterns::presets::{PresetId, PresetLibrary};
-use crate::primitives::{ContentPainterCx, StrokeWidth};
+use crate::primitives::{ContentPainterCx, IconSpec, StrokeWidth};
 use crate::runtime::env::{Env, EnvValue, Label, UnitKind};
 use crate::style::TypeRole;
 use crate::tabs::{Tab, TabKind, TabStrip};
 use crate::tile_grid::{CardText, ColumnRule, Tile, TileGrid};
-use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange, keyed};
+use craft_behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChange, keyed};
 use egui::epaint::PathShape;
 use egui::{CornerRadius, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::borrow::Cow;
@@ -147,11 +147,14 @@ pub(super) fn clipboard_at<S: DocumentSettings>(session: &Session<S>, values: &S
 pub(super) fn tabs<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, read: &Read<'_, S>, left: &mut Left<S>) {
     let words = read.words;
     let tabs = TabId::shown(read.tabs, read.categories.len(), read.saved_after_recent);
-    let source = keyed(&tabs, |tab| *tab);
-    let strip = TabStrip::new(words.tabs.clone())
-        .kind(TabKind::Text)
-        .shown(session.tab)
-        .show_items(ui, &source, &mut |tab, _| Tab::new(tab_title(*tab, read.categories, words)));
+    let env = Env::of(ui);
+    let source = keyed(&tabs, |tab| *tab).with_text(|tab| env.view().resolve(&tab_title(*tab, read.categories, words)).into());
+    let icons = env.get::<PresetCardLook>() == PresetCardLook::CategoryGlyph && !ui.is_sizing_pass();
+    let strip = TabStrip::new(words.tabs.clone()).kind(TabKind::Text).shown(session.tab).show_items(ui, &source, &mut |tab, _| {
+        let item = Tab::new(tab_title(*tab, read.categories, words));
+        if icons { item.icon(IconId::new(category_icon(&tab.key(read.tabs, read.categories)).unwrap_or("file"))) } else { item }
+    });
+    left.tab = strip.picked;
     for event in strip.response.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(tab) = keys.last()
@@ -170,6 +173,7 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
     let selection = selected.map_or_else(|| Selection::new(Vec::new(), None, None), Selection::single);
     let stamp = stamp_of(tab, cards.len());
     let list = CardList(&cards);
+    let look = Env::of(ui).get::<PresetCardLook>();
     if tab == TabId::Saved {
         // Each row's Delete button removes its preset, as the Delete key removes the selected ones.
         let pressed: Cell<Option<usize>> = Cell::new(None);
@@ -182,14 +186,13 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
             .show_items(ui, &list, &mut |index, _| {
                 let at = *index;
                 let pressed = &pressed;
-                ListRow::new(cards[at].title.clone()).detail(cards[at].line.clone()).trailing_field(
-                    Button::new(words.delete.clone()).id_salt(("delete", at)),
-                    move |button: ButtonOutput| {
-                        if clicked(&button) {
-                            pressed.set(Some(at));
-                        }
-                    },
-                )
+                let row = ListRow::new(cards[at].title.clone()).detail(cards[at].line.clone());
+                let row = if look == PresetCardLook::CategoryGlyph { row.icon(IconId::new("save").into()) } else { row };
+                row.trailing_field(Button::new(words.delete.clone()).id_salt(("delete", at)), move |button: ButtonOutput| {
+                    if clicked(&button) {
+                        pressed.set(Some(at));
+                    }
+                })
             });
         route(shown.events, &cards, left);
         if let Some(card) = pressed.get().and_then(|at| cards.get(at)) {
@@ -200,20 +203,20 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
         let items = tab == TabId::Recent && read.recent_items;
         let heading = Label::from(if items { &words.recent_heading } else { &words.presets_heading }.fill(&[("n", &count)]));
         Text::new(heading).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
-        let look = Env::of(ui).get::<PresetCardLook>();
+        let category = (look == PresetCardLook::CategoryGlyph).then(|| tab.key(read.tabs, read.categories));
         let mut grid = TileGrid::<usize>::new(words.cards.clone())
             .card_columns(CARD_COLUMNS)
             .card()
             .card_text(match look {
                 PresetCardLook::Outline => CardText::Preset,
                 PresetCardLook::OutlineStrong => CardText::PresetStrong,
-                PresetCardLook::Page | PresetCardLook::Glyph => CardText::Page,
+                PresetCardLook::Page | PresetCardLook::Glyph | PresetCardLook::CategoryGlyph => CardText::Page,
                 PresetCardLook::PageTile => CardText::PageTile,
             })
             .column_rule(ColumnRule::FillRow)
             // Square pictures fill their cards: a grid whose every card paints its own picture takes their aspect.
             .aspect(if read.pictures.is_some() && !cards.is_empty() && cards.iter().all(|card| card.picture.is_some()) { 1.0 } else { 2.0 });
-        if look == PresetCardLook::Glyph {
+        if matches!(look, PresetCardLook::Glyph | PresetCardLook::CategoryGlyph) {
             // The glyphs need less room than pages: four cards to a row.
             grid = grid.card_columns(RECENT_COLUMNS);
         }
@@ -224,7 +227,7 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
         let shown = grid.select(SelectMode::Single).detail_line().rows_stamp(stamp).selection(Bind::given(selection)).show_items(
             ui,
             &list,
-            &mut |index, _| tile_of(&cards[*index], look, read.pictures),
+            &mut |index, _| tile_of(&cards[*index], look, read.pictures, category.as_deref()),
         );
         route(shown.response.events, &cards, left);
     }
@@ -288,6 +291,40 @@ fn stamp_of(tab: TabId, count: usize) -> u64 {
     (code << 32) | count as u64
 }
 
+/// The strip and its cards share the same category vocabulary, keyed before translation.
+fn category_icon(id: &str) -> Option<&'static str> {
+    match id {
+        RECENT_KEY => Some("clock"),
+        SAVED_KEY => Some("save"),
+        "photo" => Some("image"),
+        "art" => Some("brush"),
+        "web" => Some("app_window"),
+        "mobile" => Some("smartphone"),
+        "film" => Some("play"),
+        _ => None,
+    }
+}
+
+/// A snapshot keeps its provenance even when its title and dimensions match a device. Print and
+/// unknown categories retain their sheet glyph; default sizes on Recent are not history.
+fn card_icon<S>(category: &str, card: &DocumentCard<S>) -> Option<&'static str> {
+    match card.source {
+        CardSource::Recent => Some("clock"),
+        CardSource::Saved(_) => Some("save"),
+        CardSource::Clipboard => None,
+        CardSource::Preset { .. } => match (category, card.preset_id) {
+            ("web", Some("macbook-pro-16")) => Some("laptop"),
+            ("web", Some("imac-24")) => Some("monitor"),
+            ("mobile", Some("ipad-pro-13")) => Some("tablet"),
+            ("mobile", Some("apple-watch-45")) => Some("watch"),
+            (RECENT_KEY, Some("hdtv-1080p")) => Some("play"),
+            (RECENT_KEY, _) => None,
+            _ => category_icon(category),
+        },
+    }
+}
+
+/// The translated tab label used for both display and accessibility.
 fn tab_title<P>(tab: TabId, categories: &[PresetCategory<P>], words: &NewDocumentWords) -> Label {
     match tab {
         TabId::Recent => words.recent.clone(),
@@ -366,12 +403,14 @@ pub(super) fn raster_preset_card(preset: &DocumentPreset, cx: &CardCx<'_, Docume
     if preset.in_inches() && !matches!(cx.values.unit, UnitKind::Pixels | UnitKind::Percent) {
         settings.unit = cx.values.unit;
     }
-    DocumentCard::new(
+    let mut card = DocumentCard::new(
         preset_title(&preset, cx.setup, cx.words, cx.preset_words),
         size_line(&settings, cx.words, cx.units),
         settings,
         CardSource::Preset { artboard: Some(preset.artboard) },
-    )
+    );
+    card.preset_id = Some(preset.id);
+    card
 }
 
 /// The row of a saved preset. The dialog sets the source to the library's id; it restores everything but the name
@@ -444,11 +483,19 @@ pub enum PresetCardLook {
     /// A line-art glyph in content ink on `Page`'s flat card: a sheet with a folded corner in the preset's
     /// orientation, a clipboard on the Clipboard card. PhotoCraft's preset cards.
     Glyph,
+    /// Glyph's flat cards and four-column layout, with icons on category tabs, Saved rows, and
+    /// known preset cards. Clipboard keeps its glyph, and host-provided artwork takes precedence.
+    CategoryGlyph,
 }
 
 /// The tile of a card: its square picture when it has one and the dialog paints pictures, else the page at the card's
-/// aspect in `look`; then the title and the size line.
-fn tile_of<'p, S: DocumentSettings>(card: &DocumentCard<S>, look: PresetCardLook, pictures: Option<&'p PicturePainter<'p>>) -> Tile<'p> {
+/// aspect in `look`; then the title and the size line. The category glyph uses the raster catalog identity.
+fn tile_of<'p, S: DocumentSettings>(
+    card: &DocumentCard<S>,
+    look: PresetCardLook,
+    pictures: Option<&'p PicturePainter<'p>>,
+    category: Option<&str>,
+) -> Tile<'p> {
     let page = card.settings.page();
     let tile = Tile::new(card.title.clone()).detail(card.line.clone());
     let tile = match (pictures, &card.picture) {
@@ -461,10 +508,19 @@ fn tile_of<'p, S: DocumentSettings>(card: &DocumentCard<S>, look: PresetCardLook
                 tile.flat_thumbnail().thumb(ThumbAspect::new(2, 1), move |painter: &ContentPainterCx<'_>, rect: Rect| paint_page(painter, rect, page))
             }
             PresetCardLook::Page | PresetCardLook::PageTile => tile.page(page.0, page.1),
-            PresetCardLook::Glyph => {
+            PresetCardLook::Glyph | PresetCardLook::CategoryGlyph => {
+                let symbol = category.and_then(|category| card_icon(category, card));
                 let clipboard = card.source == CardSource::Clipboard;
                 tile.flat_thumbnail().thumb(ThumbAspect::new(2, 1), move |painter: &ContentPainterCx<'_>, rect: Rect| {
-                    if clipboard { paint_clipboard(painter, rect) } else { paint_sheet(painter, rect, page) }
+                    if let Some(id) = symbol {
+                        let side = rect.height().min(rect.width()).min(GLYPH_SIDE);
+                        let bounds = Rect::from_center_size(rect.center(), vec2(side, side));
+                        painter.with_draw(|draw| draw.icon(bounds, &IconSpec::svg(IconId::new(id))));
+                    } else if clipboard {
+                        paint_clipboard(painter, rect);
+                    } else {
+                        paint_sheet(painter, rect, page);
+                    }
                 })
             }
         },
