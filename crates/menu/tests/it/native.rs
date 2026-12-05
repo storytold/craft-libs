@@ -1,5 +1,5 @@
 //! The driver between a platform menu and the app: the gate, display-only shortcuts, key
-//! equivalents, clipboard keys, closing an open menu and reporting one opening. A fake backend stands
+//! equivalents and the window they go to, clipboard keys, closing an open menu and reporting one opening. A fake backend stands
 //! in for the platform, so the trials run everywhere.
 
 use std::cell::{Cell, RefCell};
@@ -7,17 +7,26 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use craft_behavior::{EditCommand, Input, Intent};
 use craft_keymap::Mods;
 use craft_menu::{
     Alternate, Attempt, Backend, Builtin, Chord, ClipboardKeys, CommandRef, Dispatch, Event, Gate, ItemState, LayoutOptions, MenuBar, NativeMenu,
     REBUILD_RETRY, RebuildRetry, apply_state, mac_layout, structure_key,
 };
-use craft_ui::contract::{Props as _, Show as _, Tracked};
-use craft_ui::testing::focus::key_release;
+use craft_ui::contract::{
+    Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Show as _, ShowContainer as _, Tracked,
+};
+use craft_ui::runtime::focus::{self, FocusTarget, KeyUse};
+use craft_ui::runtime::keys::intents_of;
+use craft_ui::runtime::windows::{WindowHost, WindowSpec};
+use craft_ui::style::StyleCx;
+use craft_ui::testing::focus::{Stop, key_release, named_id, register_stop, widget};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::click;
 use craft_ui::testing::{Frames, trial};
 use craft_ui::text::SelectableText;
+use craft_ui_test_kit::contract::PlainStyle;
+use craft_ui_test_kit::windows::Windows;
 use egui::{Key, Modifiers};
 
 use crate::sample::{chord, cmd, held, sample, typing};
@@ -249,6 +258,132 @@ fn clipboard_key_equivalents_reach_text_fields() {
     let mut frames = Frames::new();
     let seen = through(&mut menu, &mut frames, vec![]);
     assert_eq!(seen, [key(Key::C, true, mac_cmd(false)), key(Key::V, true, mac_cmd(false))]);
+}
+
+/// A container in an OS window of its own that opens as `spec`, with a body the trial gives it.
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct Window {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Window {
+    fn new(title: &'static str, spec: WindowSpec) -> Self {
+        let mount = Mount::viewport_with(Overlay::floating(), spec);
+        Window { common: Common::new(), props: ContainerProps::new().mount(mount) }.label(title).id_salt(title)
+    }
+}
+
+impl Component for Window {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: WindowStyleKey) -> PlainStyle {
+        PlainStyle::min(egui::vec2(120.0, 60.0))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for Window {}
+
+/// Which windows saw a ⌘Z press in their input: the main window's (a press that is no repeat), then the other
+/// window's; and whether the main window holds Z down after the frame.
+struct ZSeen {
+    root: bool,
+    window: bool,
+    root_held: bool,
+}
+
+/// With the main window unfocused and a window opened as `spec` focused, polls a ⌘Z key equivalent into a frame under
+/// `gate` and returns where it arrived: with nothing focused in the window, again after the key-up reached that
+/// window, and then with a text field focused there.
+fn cmd_z_with_focused(spec: WindowSpec, gate: Gate) -> [ZSeen; 3] {
+    let windows = Windows::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+    menu.set_gate(gate);
+    let focused = |on| egui::ViewportInfo {
+        focused: Some(on),
+        inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(300.0))),
+        ..Default::default()
+    };
+    windows.root_info(focused(false));
+    windows.child_info(focused(true));
+    let field = named_id("field");
+    let focus_field = Cell::new(false);
+    // The key press, or the text field's Undo the runtime made of it.
+    let undo = |ctx: &egui::Context, id: egui::Id| {
+        let pressed = ctx.input(|input| input.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Z, pressed: true, .. })));
+        pressed | intents_of(ctx, Some(id), false).take(Intent::Edit(EditCommand::Undo))
+    };
+    let fresh_z =
+        |input: &egui::InputState| input.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Z, pressed: true, repeat: false, .. }));
+    let frame_with = |child: Vec<egui::Event>| {
+        let (root, window, root_held) = (Cell::new(false), Cell::new(false), Cell::new(false));
+        windows.frame(vec![], child, |ui| {
+            root.set(ui.ctx().input(fresh_z));
+            root_held.set(ui.ctx().input(|input| input.keys_down.contains(&Key::Z)));
+            Window::new("window", spec.clone()).show(ui, |ui, _| {
+                let ctx = ui.ctx().clone();
+                widget(ui, field);
+                register_stop(&ctx, Stop::new(field, KeyUse::of(Input::Text)));
+                if focus_field.take() {
+                    focus::request(&ctx, FocusTarget::Id(field));
+                }
+                window.set(undo(&ctx, field));
+            });
+        });
+        ZSeen { root: root.get(), window: window.get(), root_held: root_held.get() }
+    };
+    let frame = || frame_with(vec![]);
+    let mut cmd_z = || {
+        events.borrow_mut().push(Event::Key(chord("Cmd+Z")));
+        windows.ctx.set_os(egui::os::OperatingSystem::Mac);
+        menu.poll(&windows.ctx);
+        frame()
+    };
+    for _ in 0..3 {
+        frame();
+    }
+    let host = WindowHost::of(&windows.ctx);
+    assert!(host.key_window() != egui::ViewportId::ROOT && !host.typing(), "the window has the keys, with nothing focused in it");
+    let unfocused = cmd_z();
+    // The platform delivers the key-up to the window that has the keys.
+    frame_with(vec![key(Key::Z, false, mac_cmd(false))]);
+    let again = cmd_z();
+    frame_with(vec![key(Key::Z, false, mac_cmd(false))]);
+    focus_field.set(true);
+    for _ in 0..3 {
+        frame();
+    }
+    assert!(host.typing(), "the window's text field has the keys");
+    [unfocused, again, cmd_z()]
+}
+
+/// A key equivalent made while a tool window has the keys goes to the main window, where the app's menu commands run,
+/// unless a text field in the tool window has the keys. A document window keeps its key equivalents, and so does a
+/// tool window while a shortcut is being recorded.
+#[trial]
+fn a_tool_windows_key_equivalent_goes_to_the_main_window_unless_it_is_typing() {
+    let [idle, again, typing] = cmd_z_with_focused(WindowSpec::tool(), Gate::default());
+    assert_eq!((idle.root, idle.window), (true, false), "⌘Z from a tool window with nothing typing reaches the main window only");
+    assert!(!idle.root_held, "the main window gets the release with the press, as the key-up goes to the tool window");
+    assert_eq!((again.root, again.window), (true, false), "a second ⌘Z is a new press in the main window, no repeat");
+    assert_eq!((typing.root, typing.window), (false, true), "⌘Z reaches the tool window's text field only");
+
+    let [idle, _, typing] = cmd_z_with_focused(WindowSpec::document(), Gate::default());
+    assert_eq!((idle.root, idle.window), (false, true), "a document window has its own key equivalents");
+    assert_eq!((typing.root, typing.window), (false, true), "and its text field's");
+
+    let [recording, _, _] = cmd_z_with_focused(WindowSpec::tool(), Gate::default().recording_shortcut(true));
+    assert_eq!((recording.root, recording.window), (false, true), "a shortcut recorder in a tool window gets ⌘Z");
 }
 
 /// The layout marks the shortcuts it gives (the app's key handling doesn't bind them), and a key
