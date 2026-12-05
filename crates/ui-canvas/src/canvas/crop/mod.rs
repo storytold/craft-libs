@@ -864,7 +864,12 @@ impl Component for CropOverlay<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let space = space_of(&cx.env, cx.rect);
+        let mut space = space_of(&cx.env, cx.rect);
+        // An image-mode gesture moves the view with the frame, and the host takes that view in the next pass: painted
+        // through this pass's view the frame would jump by the step for a pass and back, so it paints through the new one.
+        if let Some(view) = self.report.view {
+            space.view = view;
+        }
         let live = cx.recall::<Live>();
         let frame = self.shown(cx.value(), &space.view);
         let picked =
