@@ -144,7 +144,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 AccessAction::ScrollIntoView => {
                     self.reveal_with(layout, at);
-                    if self.scrolls {
+                    // In a view's body the view pans to the row (`reveal_with`); the rows' clipped rect would undo it.
+                    if self.scrolls && !self.in_view {
                         self.reveal_around = Some(at);
                     }
                 }
