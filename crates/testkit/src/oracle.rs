@@ -57,6 +57,7 @@ use std::process::{Command, ExitStatus, Output};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+pub use crate::process::Stream;
 use crate::process::{self, Observed, RunError, RunLimits};
 
 const UNIX_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/opt/local/bin", "/snap/bin"];
@@ -141,10 +142,16 @@ pub enum OracleError {
     Start { path: PathBuf, source: io::Error },
     /// The program ran past the probe's timeout and was killed.
     Timeout { path: PathBuf, timeout: Duration },
-    /// The program wrote more than the probe's byte limit to one stream and was killed.
-    OutputLimit { path: PathBuf, limit: usize },
+    /// The program wrote more than the probe's byte limit to `stream` and was killed.
+    OutputLimit { path: PathBuf, stream: Stream, limit: usize },
     /// The program's output or exit status could not be read.
     Read { path: PathBuf, source: io::Error },
+    /// A thread to read the program's output could not be started.
+    ReaderThread { path: PathBuf, source: io::Error },
+    /// A probe failed after the program started, the runner attempted to kill the program, and it
+    /// could not confirm that the program exited. `source` holds the runner's error, which names the
+    /// original failure; the program may still be running.
+    Unreaped { path: PathBuf, source: io::Error },
     /// The program exited with a failure status where success was required.
     Failed { path: PathBuf, status: ExitStatus },
 }
@@ -170,8 +177,10 @@ impl fmt::Display for OracleError {
             Self::AmbiguousPath { path } => write!(f, "`{}` has an ambiguous .exe sibling", path.display()),
             Self::Start { path, source } => write!(f, "could not start `{}`: {source}", path.display()),
             Self::Timeout { path, timeout } => write!(f, "`{}` did not finish within {timeout:?} and was killed", path.display()),
-            Self::OutputLimit { path, limit } => write!(f, "`{}` wrote more than {limit} bytes to one stream and was killed", path.display()),
+            Self::OutputLimit { path, stream, limit } => write!(f, "`{}` wrote more than {limit} bytes to {stream} and was killed", path.display()),
             Self::Read { path, source } => write!(f, "could not read the output of `{}`: {source}", path.display()),
+            Self::ReaderThread { path, source } => write!(f, "could not start a thread to read the output of `{}`: {source}", path.display()),
+            Self::Unreaped { path, source } => write!(f, "could not confirm that `{}` exited: {source}", path.display()),
             Self::Failed { path, status } => write!(f, "`{}` exited with {status}", path.display()),
         }
     }
@@ -180,7 +189,9 @@ impl fmt::Display for OracleError {
 impl std::error::Error for OracleError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Start { source, .. } | Self::Read { source, .. } => Some(source),
+            Self::Start { source, .. } | Self::Read { source, .. } | Self::ReaderThread { source, .. } | Self::Unreaped { source, .. } => {
+                Some(source)
+            }
             _ => None,
         }
     }
@@ -781,9 +792,10 @@ fn probe_error(path: &Path, e: RunError) -> OracleError {
         RunError::InvalidTimeout(timeout) => OracleError::InvalidTimeout { timeout },
         RunError::Start(source) => OracleError::Start { path, source },
         RunError::Timeout(timeout) => OracleError::Timeout { path, timeout },
-        RunError::OutputLimit { limit, .. } => OracleError::OutputLimit { path, limit },
+        RunError::OutputLimit { stream, limit } => OracleError::OutputLimit { path, stream, limit },
         RunError::Read(source) => OracleError::Read { path, source },
-        error @ RunError::Unreaped { .. } => OracleError::Read { path, source: io::Error::other(error) },
+        RunError::ReaderThread(source) => OracleError::ReaderThread { path, source },
+        error @ RunError::Unreaped { .. } => OracleError::Unreaped { path, source: io::Error::other(error) },
     }
 }
 
@@ -1500,6 +1512,24 @@ mod tests {
         let limits = ProbeLimits { max_output_bytes: 1024, timeout: Duration::MAX };
         let got = find_on(d.path(), "tool", "-v", limits);
         assert!(matches!(got, Err(OracleError::InvalidTimeout { timeout: Duration::MAX })), "{got:?}");
+    }
+
+    /// Each runner error keeps its kind, its stream and its timeout when it becomes an `OracleError`.
+    #[test]
+    fn probe_errors_keep_the_runner_error_kind() {
+        let path = Path::new("tool");
+        let got = probe_error(path, RunError::InvalidTimeout(Duration::MAX));
+        assert!(matches!(got, OracleError::InvalidTimeout { timeout: Duration::MAX }), "{got:?}");
+        for stream in [Stream::Stdout, Stream::Stderr] {
+            let got = probe_error(path, RunError::OutputLimit { stream, limit: 7 });
+            assert!(matches!(got, OracleError::OutputLimit { stream: s, limit: 7, .. } if s == stream), "{got:?}");
+            assert!(got.to_string().contains(&stream.to_string()), "{got}");
+        }
+        let original = RunError::Timeout(Duration::from_secs(3));
+        let got = probe_error(path, RunError::Unreaped { original: Box::new(original), source: io::Error::other("reap") });
+        assert!(matches!(got, OracleError::Unreaped { .. }), "{got:?}");
+        let got = probe_error(path, RunError::ReaderThread(io::Error::from_raw_os_error(11)));
+        assert!(matches!(got, OracleError::ReaderThread { ref source, .. } if source.raw_os_error() == Some(11)), "{got:?}");
     }
 
     /// An invalid timeout is reported even when the program is not found, so it cannot become a skip.

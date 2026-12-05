@@ -11,7 +11,7 @@
 //! On Unix the child leads its own process group, and the whole group is signaled, including any
 //! process it started that still holds the output pipes. A successful run waits until both output
 //! pipes close and then for the direct child's exit status, so a descendant that keeps a pipe open
-//! holds the run until the timeout. It leaves the other members of the child's group running. On
+//! holds the run until the timeout, or without end when `timeout` is `None`. It leaves the other members of the child's group running. On
 //! Windows the child and its descendants run in a Job Object: a failed run attempts to terminate
 //! the job, and every run closes it when `run` returns, which ends any process still in it. A successful run
 //! waits until both output pipes close and then for the direct child's exit status, not for every
@@ -72,8 +72,10 @@ pub(crate) enum RunError {
     Timeout(Duration),
     /// `stream` passed `limit` bytes.
     OutputLimit { stream: Stream, limit: usize },
-    /// Reading a stream, starting a reader thread or waiting for the child failed.
+    /// Reading a stream or waiting for the child failed.
     Read(io::Error),
+    /// A thread to read one of the child's streams could not be started.
+    ReaderThread(io::Error),
     /// The child could not be reaped within `REAP_GRACE`, or checking its exit failed.
     Unreaped { original: Box<RunError>, source: io::Error },
 }
@@ -86,6 +88,7 @@ impl fmt::Display for RunError {
             Self::Timeout(timeout) => write!(f, "the child did not finish within {timeout:?} and was killed"),
             Self::OutputLimit { stream, limit } => write!(f, "the child wrote more than {limit} bytes to {stream} and was killed"),
             Self::Read(source) => write!(f, "could not read the child's output or exit status: {source}"),
+            Self::ReaderThread(source) => write!(f, "could not start a thread to read the child's output: {source}"),
             Self::Unreaped { original, source } => write!(f, "{original}; could not reap the child after attempting to kill it: {source}"),
         }
     }
@@ -94,7 +97,7 @@ impl fmt::Display for RunError {
 impl std::error::Error for RunError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Start(source) | Self::Read(source) => Some(source),
+            Self::Start(source) | Self::Read(source) | Self::ReaderThread(source) => Some(source),
             Self::Unreaped { original, .. } => Some(original.as_ref()),
             _ => None,
         }
@@ -193,10 +196,10 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     #[cfg(not(unix))]
     let readers = Readers { rx: &rx };
     if let Err(source) = spawn_reader(stdout_pipe, Stream::Stdout, limits.max_output_bytes, tx.clone(), &stop) {
-        return abort(&mut child, &readers, 0, seen, RunError::Read(source));
+        return abort(&mut child, &readers, 0, seen, RunError::ReaderThread(source));
     }
     if let Err(source) = spawn_reader(stderr_pipe, Stream::Stderr, limits.max_output_bytes, tx, &stop) {
-        return abort(&mut child, &readers, 1, seen, RunError::Read(source));
+        return abort(&mut child, &readers, 1, seen, RunError::ReaderThread(source));
     }
     let timeout = || RunError::Timeout(limits.timeout.unwrap_or_default());
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
@@ -943,10 +946,8 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
         use std::net::TcpListener;
         use std::path::PathBuf;
 
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let directory = std::env::temp_dir().join(format!("craft-testkit-process-windows-descendant-{}-{nanos:x}", std::process::id()));
-        std::fs::create_dir(&directory).unwrap();
-        let ready = directory.join("ready");
+        let directory = tempfile::tempdir().unwrap();
+        let ready = directory.path().join("ready");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = mpsc::channel();
@@ -999,9 +1000,9 @@ $output.Flush()
         let mut held = rx.try_recv().expect("the descendant connected before the output limit");
         let _ = held.write_all(&[1]);
         drop(held);
-        let _ = std::fs::remove_dir_all(&directory);
         assert!(matches!(got, Err(RunError::OutputLimit { .. })), "{got:?}");
         assert!(seen.pipes_closed, "a descendant kept the output pipe readers blocked after abort");
+        drop(directory);
     }
 
     /// A process the child started in the background keeps standard error open. Killing the child's
