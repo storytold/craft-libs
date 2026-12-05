@@ -108,6 +108,9 @@ pub struct HitSink {
     events: Arc<Mutex<Vec<CaptionEvent>>>,
     /// The window to repaint when an event arrives from the window procedure.
     wake: Option<(Context, ViewportId)>,
+    /// The window's background as of its last pass (egui's panel fill, which the theme sets), for the window
+    /// procedure to fill a growing window's new area with until the next frame reaches it.
+    background: Arc<Mutex<Option<[u8; 3]>>>,
 }
 
 impl HitSink {
@@ -126,6 +129,10 @@ impl HitSink {
 
     fn publish(&self, published: Option<Published>) {
         *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = published;
+    }
+
+    fn set_background(&self, color: egui::Color32) {
+        *self.background.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some([color.r(), color.g(), color.b()]);
     }
 
     fn take_events(&self) -> Vec<CaptionEvent> {
@@ -147,6 +154,9 @@ impl Hits for HitSink {
         if let Some((ctx, viewport)) = &self.wake {
             ctx.request_repaint_of(*viewport);
         }
+    }
+    fn background(&self) -> Option<[u8; 3]> {
+        *self.background.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -274,6 +284,7 @@ pub(super) fn publish_regions(ctx: &Context, viewport: ViewportId) {
     if let Some(sink) = PerViewport::<Record>::with(ctx, viewport, |record| record.sink.clone()) {
         let pixels_per_point = scale::pixels_per_point(ctx);
         sink.publish(regions.map(|regions| Published { regions, pixels_per_point }));
+        sink.set_background(ctx.global_style().visuals.panel_fill);
     }
 }
 
