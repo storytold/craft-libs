@@ -202,6 +202,20 @@ fn radar_charts_draw_spokes_grid_and_series_polygons() {
 }
 
 #[test]
+fn radar_markers_take_the_series_marker_fill() {
+    let cats = ["Speed", "Power", "Range"];
+    // A blue series line; with a red marker fill of its own, then without.
+    let blue = ser(0, "A", Some("0000FF"), &cats, &["3", "4", "5"]);
+    let red_marks =
+        blue.replacen("</c:spPr>", r#"</c:spPr><c:marker><c:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></c:spPr></c:marker>"#, 1);
+    let dots = |items: &[GraphicItem]| -> Vec<Rgb> {
+        items.iter().filter_map(|it| if let GraphicItem::Shape { kind: ShapeKind::Ellipse, fill, .. } = it { *fill } else { None }).collect()
+    };
+    assert_eq!(dots(&radar_chart("marker", &[red_marks])), [Rgb(0xFF, 0, 0); 3], "the series' marker fill");
+    assert_eq!(dots(&radar_chart("marker", &[blue])), [Rgb(0, 0, 0xFF); 3], "else the series colour");
+}
+
+#[test]
 fn radar_charts_show_a_legend() {
     let cats = ["a", "b", "c"];
     // `c:varyColors val="0"`, as Word writes it, so the legend lists the series, "Team". Without
@@ -232,11 +246,12 @@ fn hostile_radar_charts_never_panic() {
     let small =
         chart_items(&space(&format!("<c:radarChart>{}</c:radarChart>", ser(0, "S", None, &["a", "b", "c"], &["1", "2", "3"]))), &theme(), 20.0, 20.0);
     let _ = small;
-    // Caps: thousands of categories and series stay bounded.
-    let cats: Vec<String> = (0..5000).map(|i| format!("c{i}")).collect();
+    // Caps: three times as many categories and series as are drawn stay bounded.
+    let n = 3 * MAX_SPOKES;
+    let cats: Vec<String> = (0..n).map(|i| format!("c{i}")).collect();
     let refs: Vec<&str> = cats.iter().map(String::as_str).collect();
-    let vals = vec!["1"; 5000];
-    let many: Vec<String> = (0..300).map(|i| ser(i, "S", None, &refs, &vals)).collect();
+    let vals = vec!["1"; n];
+    let many: Vec<String> = (0..3 * MAX_RADAR_SERIES).map(|i| ser(i, "S", None, &refs, &vals)).collect();
     let items = radar_chart("marker", &many);
     let polygons = items.iter().filter(|it| matches!(it, GraphicItem::Path { stroke: Some(c), .. } if *c != GRID)).count();
     assert!(polygons <= MAX_RADAR_SERIES, "{polygons}");
@@ -1630,6 +1645,29 @@ fn markers_use_the_automatic_series_colour_not_the_line_colour() {
     let own =
         r#"<c:marker><c:symbol val="circle"/><c:size val="9"/><c:spPr><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill></c:spPr></c:marker>"#;
     assert_eq!(first_ellipse(&line_with(own, "")).map(|e| e.1), Some(Rgb(0, 0xAA, 0)));
+}
+
+#[test]
+fn a_chart_type_dlblpos_places_series_labels_that_give_none() {
+    // A line series with markers, labels shown for the whole chart type at `type_pos`, and
+    // `own` in the series' own `c:dLbls`.
+    let at = |type_pos: &str, own: &str| {
+        let own = if own.is_empty() { String::new() } else { format!("<c:dLbls>{own}<c:showVal val=\"1\"/></c:dLbls>") };
+        let s = ser(0, "S", Some("FF0000"), &["Q1", "Q2", "Q3"], &["3.2", "4.1", "5"])
+            .replace("<c:cat>", &format!("{}{own}<c:cat>", marker_xml("circle", 9)));
+        let plot = format!(
+            r#"<c:lineChart><c:grouping val="standard"/>{s}<c:dLbls>{type_pos}<c:showVal val="1"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx>"#
+        );
+        let items = chart_items(&space(&plot), &theme(), 300.0, 200.0);
+        let (m, _) = first_ellipse(&items).unwrap();
+        let t =
+            items.iter().find_map(|it| if let GraphicItem::Text { text, rect, .. } = it { (text == "3.2").then_some(*rect) } else { None }).unwrap();
+        (t[1] + t[3] / 2.0) - (m[1] + m[3] / 2.0)
+    };
+    assert!(at(r#"<c:dLblPos val="t"/>"#, "") < -4.0, "the chart type's position: above");
+    assert!(at(r#"<c:dLblPos val="b"/>"#, "") > 4.0, "the chart type's position: below");
+    // The series' own position wins.
+    assert!(at(r#"<c:dLblPos val="t"/>"#, r#"<c:dLblPos val="b"/>"#) > 4.0, "the series' own position");
 }
 
 #[test]

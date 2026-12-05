@@ -3,7 +3,7 @@
 
 use craft_cdr::model::{Blend, Cap, Color, Flags, Geometry, Join, LayerKind, Matrix, Object, Segment};
 use craft_cdr::synth::{self, V, chunk, list};
-use craft_cdr::{Error, Limits, Warning, read};
+use craft_cdr::{Error, Limits, Warning, preview, read};
 use proptest::prelude::*;
 
 fn shapes(objects: &[Object]) -> Vec<&craft_cdr::model::Shape> {
@@ -1368,11 +1368,75 @@ fn containers_naming_one_group_stop_at_the_clipped_chunk_limit() {
     let d = read(&file, Limits::default()).unwrap();
     assert_eq!((count(&d.pages[0].layers[0].objects), d.pages[0].layers[0].guides.len()), (20, 20));
     assert!(d.warnings.is_empty(), "{:?}", d.warnings);
-    // The sixth container's walk stops after its guideline and 8 empty groups.
-    let d = read(&file, Limits { clipped_chunks: 53 * 5 + 10, ..Limits::default() }).unwrap();
+    // Looking through the guideline's and the rectangle's lists for what they keep for themselves
+    // takes 13 chunks, counted once. The sixth container's walk stops after its guideline and 8
+    // empty groups.
+    let d = read(&file, Limits { clipped_chunks: 53 * 5 + 13 + 10, ..Limits::default() }).unwrap();
     let layer = &d.pages[0].layers[0];
     assert_eq!((layer.objects.len(), count(&layer.objects), layer.guides.len()), (20, 5, 5));
     assert_eq!(d.warnings, vec![Warning::TooDeep]);
+}
+
+/// The chunks an object of a clipped group keeps for itself count toward the clipped chunk limit
+/// the first time a container names the group, and are not looked through again for the next
+/// containers.
+#[test]
+fn a_clipped_objects_own_chunks_count_once() {
+    let v = V(1100);
+    // A rectangle whose list holds 1,000 chunks before its own 5.
+    let synth::Node::List(form, own) = clip_rect(v, 10.0, &[], [0.0, 0.0]) else { panic!("an object is a list") };
+    let rect = synth::Node::List(form, (0..1000).map(|_| chunk(b"pad ", vec![])).chain(own).collect());
+    let containers: Vec<synth::Node> = (0..20).map(|_| clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])).collect();
+    let file = clip_drawing(1100, vec![(0x77, vec![rect.clone()])], containers);
+    let count = |d: &craft_cdr::Drawing| d.pages[0].layers[0].objects.iter().filter(|o| matches!(o, Object::Clip { .. })).count();
+    // Each container walks the group's `spnd` and the rectangle's list, and the first also looks
+    // through the rectangle's chunks for its `loda` (1,003 chunks), `flgs` (1,001) and `trfd`
+    // (1,005).
+    let first = 1003 + 1001 + 1005;
+    let d = read(&file, Limits { clipped_chunks: first + 20 * 2, ..Limits::default() }).unwrap();
+    assert_eq!(count(&d), 20);
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    // Past the limit while looking through them, no container keeps its group, nor the objects
+    // and guidelines read before it.
+    let mut guide = vec![0; 12];
+    guide.extend(90_000_000i32.to_le_bytes());
+    guide.extend([v.coord(36.0), v.coord(0.0)].concat());
+    let before = vec![clip_rect(v, 5.0, &[], [0.0, 0.0]), synth::object(v, 0x16, &[(16000, guide)], None), rect];
+    let file = clip_drawing(1100, vec![(0x77, before)], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+    let d = read(&file, Limits { clipped_chunks: 1000, ..Limits::default() }).unwrap();
+    let layer = &d.pages[0].layers[0];
+    assert!(matches!(layer.objects.as_slice(), [Object::Shape(_)]), "{:?}", layer.objects);
+    assert!(layer.guides.is_empty() && d.guides.is_empty(), "{:?}", layer.guides);
+    assert_eq!(d.warnings, vec![Warning::TooDeep]);
+    // The same past the limit while looking for an object's `loda`, `flgs` or `trfd` after 1,000
+    // chunks.
+    let synth::Node::List(form, own) = clip_rect(v, 10.0, &[], [0.0, 0.0]) else { panic!("an object is a list") };
+    let [flgs, lgob @ synth::Node::List(lgob_form, kids)] = own.as_slice() else { panic!("{own:?}") };
+    let [loda, transform @ synth::Node::List(trfl, trfd)] = kids.as_slice() else { panic!("{kids:?}") };
+    let pads = || (0..1000).map(|_| chunk(b"pad ", vec![]));
+    let loda_late = synth::Node::List(
+        form,
+        vec![flgs.clone(), synth::Node::List(*lgob_form, std::iter::once(transform.clone()).chain(pads()).chain([loda.clone()]).collect())],
+    );
+    let flags_late = synth::Node::List(form, std::iter::once(lgob.clone()).chain(pads()).chain([flgs.clone()]).collect());
+    let trfd_late = synth::Node::List(
+        form,
+        vec![flgs.clone(), synth::Node::List(*lgob_form, vec![loda.clone(), synth::Node::List(*trfl, pads().chain(trfd.iter().cloned()).collect())])],
+    );
+    for late in [loda_late, flags_late, trfd_late] {
+        let file = clip_drawing(1100, vec![(0x77, vec![late])], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+        let d = read(&file, Limits { clipped_chunks: 500, ..Limits::default() }).unwrap();
+        assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]), "{:?}", d.pages[0].layers[0].objects);
+        assert_eq!(d.warnings, vec![Warning::TooDeep]);
+    }
+    // Chunks after the ones an object keeps for itself are not looked through.
+    let synth::Node::List(form, own) = clip_rect(v, 10.0, &[], [0.0, 0.0]) else { panic!("an object is a list") };
+    let rect = synth::Node::List(form, own.into_iter().chain((0..1000).map(|_| chunk(b"pad ", vec![]))).collect());
+    let containers: Vec<synth::Node> = (0..20).map(|_| clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])).collect();
+    let file = clip_drawing(1100, vec![(0x77, vec![rect])], containers);
+    let d = read(&file, Limits { clipped_chunks: 3 + 1 + 5 + 20 * 2, ..Limits::default() }).unwrap();
+    assert_eq!(count(&d), 20);
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
 }
 
 /// A container, fill, outline or style argument too short for the id it names is damage: the
@@ -2103,6 +2167,7 @@ proptest! {
         let mut b = b"RIFF".to_vec();
         b.extend(bytes);
         let _ = read(&b, Limits::default());
+        let _ = preview(&b, Limits::default());
     }
 
     #[test]
@@ -2113,6 +2178,7 @@ proptest! {
             b[at % n] = v;
         }
         let _ = read(&b, Limits::default());
+        let _ = preview(&b, Limits::default());
     }
 
     #[test]
@@ -2158,6 +2224,65 @@ proptest! {
                 data[at % n] = v;
             }
         }
-        let _ = read(&synth::zip(&members, b""), Limits::default());
+        let zip = synth::zip(&members, b"");
+        let _ = read(&zip, Limits::default());
+        // The package has no picture member, and `preview` does not read the damaged drawing.
+        prop_assert_eq!(preview(&zip, Limits::default()), Ok(None));
     }
+
+    #[test]
+    fn preview_never_panics_on_mutated_pictures(version in prop::sample::select(vec![700u16, 1100, 1300, 1500, 1700]), deflate: bool, zipped: bool, edits in prop::collection::vec((any::<usize>(), any::<u8>()), 1..24)) {
+        let bitmap = disp_body(5, 3, 8);
+        let mut b = if version < 1400 {
+            // A compressed list before the `DISP` chunk, which the walk passes over.
+            let mut content = vec![chunk(b"vrsn", version.to_le_bytes().to_vec())];
+            content.push(synth::cmpr(&synth::sample_content(version)));
+            content.push(chunk(b"DISP", bitmap));
+            synth::riff(version, &content)
+        } else {
+            let (name, picture) = if version < 1700 {
+                ("metadata/thumbnails/thumbnail.bmp", [b"BM".as_slice(), &bitmap].concat())
+            } else {
+                ("previews/thumbnail.png", [b"\x89PNG\r\n\x1a\n".as_slice(), &bitmap].concat())
+            };
+            let mut picture = synth::Member { name: name.into(), data: picture, deflate };
+            // Edits to the member before it is zipped reach past its CRC-32.
+            if !zipped {
+                let n = picture.data.len();
+                for &(at, v) in &edits {
+                    picture.data[at % n] = v;
+                }
+            }
+            if version < 1600 {
+                synth::zip(&[synth::Member { name: "content/riffData.cdr".into(), data: synth::sample(version, false), deflate }, picture], b"")
+            } else {
+                let mut body = vec![chunk(b"vrsn", version.to_le_bytes().to_vec())];
+                body.extend(synth::sample_content(version));
+                synth::package16(version, &body, deflate, &[picture])
+            }
+        };
+        if zipped || version < 1400 {
+            let n = b.len();
+            for (at, v) in edits {
+                b[at % n] = v;
+            }
+        }
+        let _ = preview(&b, Limits::default());
+    }
+}
+
+/// A `DISP` body: 4 bytes, a 40-byte bitmap info header for `bits` per pixel, a full color table
+/// and the rows.
+fn disp_body(width: u32, rows: u32, bits: u16) -> Vec<u8> {
+    let mut b = 8u32.to_le_bytes().to_vec();
+    b.extend(40u32.to_le_bytes());
+    b.extend(width.to_le_bytes());
+    b.extend(rows.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(bits.to_le_bytes());
+    b.extend([0; 24]);
+    b.extend((0..(1u32 << bits) * 4).map(|i| i as u8));
+    let stride = (width * u32::from(bits)).div_ceil(32) * 4;
+    b.extend((0..stride * rows).map(|i| (i * 3) as u8));
+    b
 }
