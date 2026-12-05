@@ -563,3 +563,92 @@ fn a_right_click_on_a_ruler_is_the_rulers_not_the_tools() {
     assert_eq!(right_click(egui::pos2(canvas.center().x, canvas.min.y + 4.0)), (Some(RulerPart::Horizontal), false), "the top strip");
     assert_eq!(right_click(canvas.min + Vec2::splat(4.0)), (Some(RulerPart::Corner), false), "the corner, its zero point unlocked");
 }
+
+use craft_ui::canvas::RulerPart;
+
+/// Rulers on a canvas over a tool, built by `make`. Returns the fixture, the canvas's rect, and what the last right
+/// click asked for: the rulers' context part and whether the tool was asked.
+type Asked = Rc<RefCell<(Option<RulerPart>, bool)>>;
+
+fn rulers_over_a_tool(make: fn(Rulers<'_>) -> Rulers<'_>) -> (Fixture, Rect, Asked) {
+    use craft_ui::canvas::{ToolHost, tool_pass};
+    const UNITS: [UnitKind; 2] = [UnitKind::Pixels, UnitKind::Inches];
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let asked: Asked = Rc::new(RefCell::new((None, false)));
+    let (shown_zero, seen) = (Rc::clone(&zero), Rc::clone(&asked));
+    let room = Rc::new(Cell::new(Rect::NOTHING));
+    let shown_room = Rc::clone(&room);
+    let tool = RefCell::new(Overpaint);
+    let mut fixture = Fixture::new(move |ui| {
+        let at = ui.available_rect_before_wrap();
+        shown_room.set(at);
+        let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+        let mut zero = shown_zero.borrow_mut();
+        let mut host_asked = false;
+        let rulers = make(Rulers::new("Rulers", Bind::bound(&mut *zero)).units(&UNITS));
+        let canvas = Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                host_asked = ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()).context.is_some();
+            }
+        });
+        let mut seen = seen.borrow_mut();
+        seen.0 = seen.0.or(canvas.output.rulers.as_ref().and_then(|rulers| rulers.context));
+        seen.1 |= host_asked;
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    let rect = room.get();
+    (fixture, rect, asked)
+}
+
+/// Right-clicks at `at` and reports what it asked for and whether the units menu opened.
+fn right_click_at(fixture: &mut Fixture, asked: &Asked, at: Pos2) -> ((Option<RulerPart>, bool), bool) {
+    *asked.borrow_mut() = (None, false);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, true)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, false)]);
+    fixture.settle();
+    let opened = fixture.by_label("Reset Zero Point").is_some();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    (*asked.borrow(), opened)
+}
+
+/// With the corner's menu off, a right click on the corner opens nothing and reaches nothing beneath it, while a right
+/// click on either strip still opens the units menu.
+#[trial]
+fn without_the_corner_menu_a_right_click_on_the_corner_opens_nothing() {
+    let (mut fixture, canvas, asked) = rulers_over_a_tool(|rulers| rulers.corner_menu(false));
+    let corner = canvas.min + Vec2::splat(4.0);
+    assert_eq!(right_click_at(&mut fixture, &asked, corner), ((None, false), false), "the corner opens no menu and the tool is not asked");
+    let top = egui::pos2(canvas.center().x, canvas.min.y + 4.0);
+    assert_eq!(right_click_at(&mut fixture, &asked, top), ((Some(RulerPart::Horizontal), false), true), "the top strip keeps its menu");
+    let left = egui::pos2(canvas.min.x + 4.0, canvas.center().y);
+    assert_eq!(right_click_at(&mut fixture, &asked, left), ((Some(RulerPart::Vertical), false), true), "the left strip keeps its menu");
+
+    let (mut fixture, canvas, asked) = rulers_over_a_tool(|rulers| rulers);
+    let corner = canvas.min + Vec2::splat(4.0);
+    assert_eq!(right_click_at(&mut fixture, &asked, corner), ((Some(RulerPart::Corner), false), true), "by default the corner opens the menu");
+}
+
+/// The pointer a hover at `at` settles on.
+fn pointer_at(fixture: &mut Fixture, at: Pos2) -> Option<craft_behavior::Cursor> {
+    fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+    fixture.settle();
+    craft_ui::runtime::cursor::current(fixture.ctx())
+}
+
+/// With the arrow pointer, the pointer over either strip and over the corner is the default arrow; without it, each
+/// shows its own pointer.
+#[trial]
+fn the_arrow_pointer_stays_the_default_arrow_over_the_strips_and_the_corner() {
+    let (mut plain, canvas, _) = rulers_over_a_tool(|rulers| rulers.arrow_pointer(true));
+    let (mut shaped, _, _) = rulers_over_a_tool(|rulers| rulers);
+    let spots = [
+        ("the corner", canvas.min + Vec2::splat(4.0)),
+        ("the top strip", egui::pos2(canvas.center().x, canvas.min.y + 4.0)),
+        ("the left strip", egui::pos2(canvas.min.x + 4.0, canvas.center().y)),
+    ];
+    for (name, at) in spots {
+        assert_eq!(pointer_at(&mut plain, at), None, "{name} keeps the default arrow");
+        assert!(pointer_at(&mut shaped, at).is_some(), "by default {name} shows its own pointer");
+    }
+}

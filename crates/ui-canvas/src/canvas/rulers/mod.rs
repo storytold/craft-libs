@@ -205,7 +205,9 @@ enum MenuRow {
 ///   on the corner and the menu's Reset Zero Point put the zero point back at the document's origin, one edit through the zero bind. The arrow keys move the focused corner. [`origin_locked`](Rulers::origin_locked)
 ///   turns the drag and the reset off.
 /// - A secondary click on a strip or the corner, or the Menu key or Shift+F10 on the focused corner, opens the units
-///   menu when [`units`](Rulers::units) lists units, and reports [`RulersOutput::context`] either way. The menu's rows are also the [`RulerCommands`].
+///   menu when [`units`](Rulers::units) lists units, and reports [`RulersOutput::context`] either way;
+///   [`corner_menu`](Rulers::corner_menu) `false` leaves the corner out. [`arrow_pointer`](Rulers::arrow_pointer)
+///   keeps the default arrow over the strips and the corner. The menu's rows are also the [`RulerCommands`].
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(canvas_control, content_painter, overlay)]
 pub struct Rulers<'a> {
@@ -225,6 +227,15 @@ pub struct Rulers<'a> {
     /// no menu.
     #[prop]
     units: Option<&'a [UnitKind]>,
+    /// Whether a secondary click on the corner, or the Menu key or Shift+F10 on the focused corner, opens the units
+    /// menu and reports [`RulersOutput::context`]. On by default; off, a secondary click on the corner opens nothing
+    /// and the strips keep their menu.
+    #[prop]
+    corner_menu: bool,
+    /// Whether the pointer stays the default arrow over the strips and the corner. Off by default: a resize pointer
+    /// across each strip and cross hairs over the corner.
+    #[prop]
+    arrow_pointer: bool,
     /// The face; unset, the scope's component set picks it ([`RulerFace::of`]).
     #[style_key]
     #[prop]
@@ -248,6 +259,8 @@ impl<'a> Rulers<'a> {
             interactive: true,
             margins: RulerMargins::default(),
             units: None,
+            corner_menu: true,
+            arrow_pointer: false,
             face: None,
             space: None,
             snap: None,
@@ -413,7 +426,7 @@ impl Component for Rulers<'_> {
             let declared = cx.part(part.part(), strip).priority(handle).pointer_only("the New Guide... command places a guide by number");
             if self.interactive {
                 let declared = declared.sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK);
-                if let Some(space) = space {
+                if let Some(space) = space.filter(|_| !self.arrow_pointer) {
                     declared.cursor(resize_cursor(&space.view, motion_across(part.guide_along())));
                 }
             }
@@ -428,6 +441,8 @@ impl Component for Rulers<'_> {
             let declared = declared.sense(sense);
             if self.origin_locked {
                 declared.pointer_only("the zero point is locked");
+            } else if self.arrow_pointer {
+                declared.focusable();
             } else {
                 declared.cursor(CursorIcon::Crosshair).focusable();
             }
@@ -487,8 +502,10 @@ impl Component for Rulers<'_> {
             cx.set(round_zero(Point::new(zero.x + f64::from(direction.x) * step, zero.y + f64::from(direction.y) * step)));
         }
 
+        // Without the corner's menu the corner still senses the secondary click, so it reaches nothing beneath.
         let opened = [RulerPart::Horizontal, RulerPart::Vertical, RulerPart::Corner]
             .into_iter()
+            .filter(|&part| part != RulerPart::Corner || self.corner_menu)
             .find_map(|part| context_menu(cx, part.part()).map(|at| (part, at)));
         if let Some((part, at)) = opened.filter(|_| self.interactive) {
             self.context = Some(part);
