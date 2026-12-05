@@ -874,9 +874,10 @@ The crop frame's pure geometry: the box, where a press lands on it, what each ge
   - `pub fn fitted(&self, canvas: Size, angle: f64) -> Option<CropBox>`. The largest frame with this one's proportions that fits a canvas of `canvas` at `angle` degrees, centred on the canvas. `None` when a size or the angle is not a positive finite number.
 - `craft_behavior::geometry::crop::CropGuide`: `pub enum CropGuide { Thirds, Grid, Diagonal, Triangle, GoldenRatio, GoldenSpiral }`. The composition guide drawn inside a crop frame, in Photoshop's menu order.
   - `pub const ALL: [CropGuide; 6]`. Every guide, in the order `next` cycles through.
-  - `pub fn orientations(self) -> u8`. How many distinct orientations `next_orientation` steps through: the Triangle's diagonal runs either way, the Golden Spiral winds into any of the four corners; the others are symmetric.
-  - `pub fn next(self) -> Self`. The next guide (O); the orientation starts over at 0.
-  - `pub fn next_orientation(self, orientation: u8) -> u8`. The guide's next orientation (Shift+O) after `orientation`; a symmetric guide stays at 0 and a stray value comes back in range.
+  - `pub fn orientations(self) -> u8`. How many distinct orientations `next_orientation` steps through: the Triangle's diagonal runs either way, the Golden Spiral starts in any of the four corners and winds either way round; the others are symmetric.
+  - `pub const ORIENTATIONS: u8`. How many values the orientation counter takes.
+  - `pub fn next(self) -> Self`. The next guide (O); the orientation counter is the caller's and stays as it is.
+  - `pub fn next_orientation(self, orientation: u8) -> u8`. The shared orientation counter after Shift+O on this guide: Triangle and Golden Spiral count it on, wrapping after [`ORIENTATIONS`] values; a symmetric guide leaves it as it is.
   - `pub fn guides(self, orientation: u8, w: f64, h: f64, grid_step: f64, grid_max: usize) -> Vec<Vec<Point>>`. The guide's polylines for a frame `w` x `h` screen points, in its unit square (0..1 along its top edge, 0..1 down its left edge), so one geometry maps onto an upright or a turned frame.
 - `craft_behavior::geometry::crop::GuideShow`: `pub enum GuideShow { Auto, Always, Never }`. When the guide shows.
   - `pub const ALL: [GuideShow; 3]`. Every rule, in menu order.
@@ -1073,7 +1074,7 @@ Box geometry of transform boxes: where the box goes when a part of it is dragged
 - `craft_behavior::geometry::snap::SnapKinds`: `pub struct SnapKinds`. A set of [`SnapKind`]s, a bit per kind: the kind filter a gesture passes to its snapping.
   - `pub const ALL: SnapKinds`. Every kind.
   - `pub const fn only(kind: SnapKind) -> Self`. The set of `kind` alone.
-  - `pub fn without(self, kind: SnapKind) -> Self`. This set without `kind`.
+  - `pub const fn without(self, kind: SnapKind) -> Self`. This set without `kind`; `const`, so a tool's rules can name their set (`SnapKinds::ALL.without(..)`).
   - `pub fn contains(self, kind: SnapKind) -> bool`. Whether `kind` is in this set.
 - `craft_behavior::geometry::snap::SnapLine`: `pub struct SnapLine { pub along: Axis, pub position: f64, pub kind: SnapKind, pub span: Option<(f64, f64)> }`. The line the UI draws for a snap that happened.
 - `craft_behavior::geometry::snap::SnapOptions`: `pub struct SnapOptions { pub on: bool, pub guides: bool, pub grid: bool, pub layers: bool, pub document_bounds: bool, pub selection: bool, pub smart_guides: bool, pub suspend: SnapSuspend }`. View › Snap To and View › Show › Smart Guides, as the app stores them.
@@ -2676,7 +2677,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn dragging<P: Send + Sync + 'static>(&self) -> Option<(Arc<P>, Pos2)>`. The active drag payload of type `P` and the pointer position in this component's egui layer space (8.3), from any viewport.
   - `fn drop_target<P: Send + Sync + 'static, T: DropTarget<P>>(&mut self, target: &T) -> Option<T::Drop>`. Registers `target` over this component's rect for this pass, in `update`.
   - `fn window_drop_target<P: Send + Sync + 'static, T: WindowDropTarget<P>>(&mut self, target: &T) -> Option<T::Drop>`. Registers `target` over the whole window of the running viewport for this pass, in `update`; a target over a component beats it wherever that accepts.
-  - `fn drag_ended<P: Clone + Send + Sync + 'static>(&self) -> Option<DragEnd<P>>`. How the drag of this component's payload ended, in the pass the release is reported: the operation (`None` when no target took the drop), the release point in this component's layer space and the payload. `None` while dragging and when the drag was cancelled.
+  - `fn drag_ended<P: Clone + Send + Sync + 'static>(&self) -> Option<DragEnd<P>>`. How the drag of this component's payload ended, in the pass the release is reported: the operation (`None` when no target took the drop), the release point in this component's layer space and the payload. The end of the last drag is still reported in the frame after it, even when a new drag started in that frame. Returns `None` when there is no reported end or when the drag was canceled.
   - `fn scroll_moved(&self, key: PartKey) -> Option<Range<f64>>`. The visible range the scroll part `key` moved to this pass (thumb or end drag, page press, or an AccessKit click on the track, which pages toward the track's centre).
 - `craft_ui::contract::Politeness`: re-export of `craft_ui::runtime::access::Politeness`.
 - `craft_ui::contract::Popup`: `pub struct Popup`. The open state of a container's layer that has an opener and no binding, driven from the opener's side.
@@ -2837,6 +2838,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::bind_tracked`: re-export of `craft_ui::bind_tracked` (defined outside these crates).
 - `craft_ui::contract::clicked`: `pub fn clicked(response: &Response) -> bool`. Whether `response` reports a click, by pointer or by keyboard activation.
 - `craft_ui::contract::item_node`: `pub fn item_node<K: std::hash::Hash>(id: Id, key: &K) -> Id`. The access node of the item `key` of the members collection `id` (a tab strip, a swatch table): the sub-node of its item part, which [`focused_node`](crate::runtime::access::focused_node) reports while the item is the lead of the focused collection.
+- `craft_ui::contract::item_node_in`: `pub fn item_node_in<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id`. The access node of the item `key` of the members collection `id`, as [`item_node`].
 - `craft_ui::contract::item_part_open`: `pub fn item_part_open(ctx: &Context, item: Id, part: impl Into<craft_behavior::PartRef>) -> bool`. Whether a menu or popover hung from the part `part` of the item `item` (`ItemCx::part_opener`) is open: an item keeps such a part shown while its menu is.
 - `craft_ui::contract::keep_inside`: `pub fn keep_inside(rect: Rect, bounds: Rect) -> Rect`. `rect` moved, at its size, the least distance that puts it inside `bounds`: the one keep rule for a layer's bounds, whether the user moves the layer or the host places it, and the window's under the default [`DragBounds::Inside`](crate::contract::overlay::DragBounds::Inside).
 - `craft_ui::contract::lead_position`: `pub fn lead_position(ctx: &Context, collection: Id) -> Option<usize>`. The position in display order of the collection lead of collection `collection` after its last item step, `None` while it has none.
@@ -3634,6 +3636,7 @@ Per-pass and per-frame services and the one egui adapter.
   - `pub fn rect(self) -> Rect`. The clip rect.
 - `craft_ui::runtime::InstallError`: re-export of `craft_ui::runtime::install::InstallError`.
 - `craft_ui::runtime::InstallSpec`: re-export of `craft_ui::runtime::install::InstallSpec`.
+- `craft_ui::runtime::LinkOpener`: re-export of `craft_ui::runtime::install::LinkOpener`.
 - `craft_ui::runtime::RecordShift`: re-export of `craft_ui::runtime::egui::RecordShift` (defined outside these crates).
 - `craft_ui::runtime::Shift`: `pub trait Shift`. A value a record holds, at the place a replay adds the record (`RecordShift`): rects and points move with the record, clip rects (`Clip`) go through the replay's clip, and everything else stays.
   - `fn shifted(&self, by: &RecordShift) -> Self`. `self` at the place `by` names.
@@ -4374,8 +4377,9 @@ Decision records and findings.
 `runtime::install`: adds the runtime plugin once and sets the egui options the runtime owns.
 
 - `craft_ui::runtime::install::InstallError`: `pub enum InstallError { AlreadyInstalled, DuplicateStyle(DuplicateStyle), Commands(commands::CommandDefError), DuringPass }`. Why `install` refused a spec.
-- `craft_ui::runtime::install::InstallSpec`: `pub struct InstallSpec { pub shell_info: ShellInfo, pub window_system: Arc<dyn WindowSystem>, pub placement: Option<Arc<Mutex<Store>>>, pub frame_layers: Option<fn(&Context)>, pub looks: StyleReplacements, pub frame: Option<Decision>, pub system: SystemReader, pub wheel: WheelModifiers, pub app_id: String, pub pen: Option<PenSource>, pub stories: bool, pub clipboard: Option<craft_platform::clipboard::Clipboard>, pub jobs: Option<Arc<dyn Jobs>> }`. What `install` takes.
+- `craft_ui::runtime::install::InstallSpec`: `pub struct InstallSpec { pub shell_info: ShellInfo, pub window_system: Arc<dyn WindowSystem>, pub placement: Option<Arc<Mutex<Store>>>, pub frame_layers: Option<fn(&Context)>, pub looks: StyleReplacements, pub frame: Option<Decision>, pub system: SystemReader, pub wheel: WheelModifiers, pub app_id: String, pub pen: Option<PenSource>, pub stories: bool, pub clipboard: Option<craft_platform::clipboard::Clipboard>, pub jobs: Option<Arc<dyn Jobs>>, pub windowless_root: bool, pub links: Option<LinkOpener> }`. What `install` takes.
   - `pub fn new(shell_info: ShellInfo, window_system: Arc<dyn WindowSystem>) -> Self`. A spec for `shell_info` and `window_system`, with no ghost-layer painter.
+  - `pub fn open_links(mut self, opener: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static) -> Self`. Opens the URLs a pass asks for with `opener` on a native build, for example `craft_platform::open::open_external`.
   - `pub fn jobs(mut self, jobs: Arc<dyn Jobs>) -> Self`. Runs the context's background work on `jobs` while no host is installed.
   - `pub fn clipboard(mut self, clipboard: craft_platform::clipboard::Clipboard) -> Self`. Installs the host's clipboard (system, browser event, memory) in place of the runtime's own.
   - `pub fn stories(mut self) -> Self`. Loads the stories' command sets too, for an install that shows stories.
@@ -4387,6 +4391,7 @@ Decision records and findings.
   - `pub fn app_id(mut self, id: impl Into<String>) -> Self`. Sets the app id every OS window carries (dock icon, Wayland compositor rules).
   - `pub fn pen(mut self, source: PenSource) -> Self`. Sets the tablet source the pointer feed reads.
   - `pub fn frame_layers(mut self, painter: Option<fn(&Context)>) -> Self`. Sets the end hook's ghost-layer painter.
+- `craft_ui::runtime::install::LinkOpener`: `pub type LinkOpener = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>`. Opens one URL with the system's handler; an error says why it could not.
 - `craft_ui::runtime::install::WheelModifiers`: `pub struct WheelModifiers { pub zoom: egui::Modifiers, pub sideways: egui::Modifiers }`. The modifiers the mouse wheel zooms and scrolls sideways with.
   - `pub const fn new(zoom: egui::Modifiers, sideways: egui::Modifiers) -> Self`. The wheel zooms with `zoom` held and scrolls sideways with `sideways` held.
 - `craft_ui::runtime::install::install`: `pub fn install(ctx: &Context, spec: InstallSpec) -> Result<(), InstallError>`. Adds the runtime plugin to `ctx` and sets the egui options the runtime owns: the interface scale is the app's (`RootEnv::scale`), quit is a command that goes through the close guard, and the wheel's modifiers are the spec's.
@@ -4725,6 +4730,7 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts>`. `viewport`'s window facts, once it has reported its inner rect.
   - `pub fn key_window(&self) -> ViewportId`. The window that has the keys: the one the platform reports focused, else the main window.
   - `pub fn typing(&self) -> bool`. Whether a text field has the keys in [`key_window`], as its last pass ended: the focused stop types text, or egui focus is on a text edit the app drew itself.
+  - `pub fn key_equivalent_window(&self) -> ViewportId`. The window a native menu's key equivalent goes to as a key press: the [`key_window`], except a tool window ([`WindowSpec::tool`](super::WindowSpec::tool)) where no text field has the keys ([`typing`]).
   - `pub fn monitors(&self) -> Vec<Monitor>`. The connected monitors, in desktop pixels; none where the platform does not list them.
   - `pub fn monitor_of(&self, viewport: ViewportId) -> Option<Monitor>`. The monitor `viewport`'s window lies on: the one its top-left corner is on, the rule its scale ([`WindowFacts::scale`]) falls back to. `None` before the window has reported its rect, or where the platform lists no monitor under the corner.
   - `pub fn set_outer(&self, viewport: ViewportId, outer: Rect) -> bool`. Places `viewport`'s outer rect at `outer`: its position, and the inner size that leaves the window's decoration as it is.

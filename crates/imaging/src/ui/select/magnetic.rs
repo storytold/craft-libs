@@ -489,7 +489,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         let badge = match &tool.outline {
             Some(o) => o.operation.badge(),
             None if cx.mods.cmd => None,
-            None => SelectionOperation::resolve(tool.bar, cx.mods, self.probe.has_selection()).badge(),
+            None => SelectionOperation::hover_badge(tool.bar, cx.mods, self.probe.has_selection()),
         };
         PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, ToolIcon::MagneticLasso.icon(), badge).into()
     }
