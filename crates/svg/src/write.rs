@@ -40,13 +40,16 @@ pub struct Scene {
     pub elements: Vec<Element>,
 }
 
-/// Structured SVG elements supported by the path-document writer.
+/// Structured SVG elements supported by the path-document writer. An `Image`'s `href` is its
+/// URL, usually a `data:` URL that embeds the picture (SVG 2's `href`, so the document needs no
+/// xlink namespace); it is escaped like every attribute value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Element {
     Group { attributes: Vec<Attribute>, children: Vec<Element> },
     Path { attributes: Vec<Attribute>, path: BezPath },
     Rect { attributes: Vec<Attribute>, x: f64, y: f64, width: f64, height: f64 },
     Text { attributes: Vec<Attribute>, x: f64, y: f64, text: String },
+    Image { attributes: Vec<Attribute>, x: f64, y: f64, width: f64, height: f64, href: String },
     Title(String),
     Style(String),
     NestedSvg { attributes: Vec<Attribute>, children: Vec<Element> },
@@ -172,6 +175,17 @@ fn write_elements(writer: &mut SvgWriter, elements: &[Element], depth: usize) {
                 attrs.extend(attributes.iter().cloned());
                 write_attributes(writer.tag("rect"), &attrs).empty();
             }
+            Element::Image { attributes, x, y, width, height, href } => {
+                let mut attrs = vec![
+                    Attribute::number("x", *x),
+                    Attribute::number("y", *y),
+                    Attribute::number("width", *width),
+                    Attribute::number("height", *height),
+                    Attribute::text("href", href.as_str()),
+                ];
+                attrs.extend(attributes.iter().cloned());
+                write_attributes(writer.tag("image"), &attrs).empty();
+            }
             Element::Text { attributes, x, y, text } => {
                 let mut attrs = vec![Attribute::number("x", *x), Attribute::number("y", *y)];
                 attrs.extend(attributes.iter().cloned());
@@ -229,12 +243,22 @@ pub fn path_data(path: &BezPath) -> String {
 /// Path data with `decimals` decimals per coordinate, written compactly: `M1.00 2.00L3.50 2.00Z`.
 /// Coordinates that are not finite are written as zero.
 pub fn path_data_fixed(path: &BezPath, decimals: usize) -> String {
+    path_data_with_format(path, |value| num(value, decimals))
+}
+
+/// Compact absolute path commands with caller-owned coordinate formatting.
+///
+/// The formatter is called once per coordinate, in path order. It must produce a valid SVG
+/// number (including handling nonfinite inputs); it controls rounding and negative zero.
+/// Command letters and separators are shared, while the application's precision policy stays
+/// with the caller. No intermediate geometry or coordinate collection is allocated.
+pub fn path_data_with_format<T: Display>(path: &BezPath, mut format: impl FnMut(f64) -> T) -> String {
     let mut d = String::new();
     let mut command = |letter: char, points: &[Point]| {
         d.push(letter);
         for (i, p) in points.iter().enumerate() {
             let sep = if i == 0 { "" } else { " " };
-            let _ = write!(d, "{sep}{} {}", num(p.x, decimals), num(p.y, decimals));
+            let _ = write!(d, "{sep}{} {}", format(p.x), format(p.y));
         }
     };
     for el in path.elements() {
@@ -401,11 +425,57 @@ mod tests {
     }
 
     #[test]
+    fn custom_path_format_keeps_commands_and_coordinate_order() {
+        let mut path = BezPath::new();
+        path.move_to((1.0, 2.0));
+        path.line_to((3.0, 4.0));
+        path.quad_to((5.0, 6.0), (7.0, 8.0));
+        path.curve_to((9.0, 10.0), (11.0, 12.0), (13.0, 14.0));
+        path.close_path();
+        let mut seen = Vec::new();
+        let output = path_data_with_format(&path, |v| {
+            seen.push(v);
+            v
+        });
+        assert_eq!(output, "M1 2L3 4Q5 6 7 8C9 10 11 12 13 14Z");
+        assert_eq!(seen, (1..=14).map(f64::from).collect::<Vec<_>>());
+        assert_eq!(BezPath::from_svg(&output).unwrap(), path);
+        assert_eq!(path_data_with_format(&BezPath::new(), |_: f64| -> String { panic!("empty path") }), "");
+    }
+
+    #[test]
     fn scene_can_keep_fixed_view_box_without_changing_default_output() {
         let scene = Scene { width_mm: 100.0, height_mm: 150.0, view_box: [0.0, 0.0, 100.0, 150.0], elements: vec![] };
         assert!(scene.write().contains("viewBox=\"0 0 100 150\""));
         assert!(scene.write_fixed_view_box().contains("viewBox=\"0.000 0.000 100.000 150.000\""));
         assert_eq!(Attribute::translate_scale_fixed(6.0, 46.0, 0.5, -0.5).value, Value::Text("translate(6.000 46.000) scale(0.5000 -0.5000)".into()));
+    }
+
+    #[test]
+    fn scene_images_are_placed_and_their_url_cannot_add_markup() {
+        let image = |href: &str| Element::Image {
+            attributes: vec![Attribute::text("preserveAspectRatio", "none")],
+            x: 1.0,
+            y: 2.0,
+            width: 30.0,
+            height: 20.0,
+            href: href.into(),
+        };
+        let scene = Scene {
+            width_mm: 100.0,
+            height_mm: 150.0,
+            view_box: [0.0, 0.0, 100.0, 150.0],
+            elements: vec![image("data:image/png;base64,iVBORw0KGgo="), image("x\"/><script>alert(1)</script><image href=\"")],
+        };
+        let svg = scene.write();
+        assert!(
+            svg.contains(
+                r#"<image x="1.000" y="2.000" width="30.000" height="20.000" href="data:image/png;base64,iVBORw0KGgo=" preserveAspectRatio="none"/>"#
+            ),
+            "{svg}"
+        );
+        assert!(!svg.contains("<script"), "a URL stays inside its attribute: {svg}");
+        assert_eq!(svg.matches("<image").count(), 2, "{svg}");
     }
 
     #[test]
