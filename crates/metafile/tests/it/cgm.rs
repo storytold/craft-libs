@@ -439,13 +439,82 @@ fn alpha_color_models_read_four_components() {
     // COLOUR MODEL 6 is RGB-alpha: a transparent red cell, then an opaque blue one.
     let data = [be(&[0, 0, 200, 100, 200, 0, 2, 1, 8, 1]), vec![255, 0, 0, 0, 0, 0, 255, 255]].concat();
     let c = read(&cgm(&[el(1, 19, &be(&[6]))], &[extent(), direct()], &[el(4, 9, &data)]));
-    let [Item::Bitmap { rgba, .. }] = &c.picture.items[..] else { panic!("one bitmap: {:?}", c.picture.items) };
+    let [Item::Path { .. }, Item::Bitmap { rgba, .. }] = &c.picture.items[..] else { panic!("a background and a bitmap: {:?}", c.picture.items) };
     assert_eq!(rgba, &[255, 0, 0, 0, 0, 0, 255, 255]);
-    assert!(!c.notes.cie_colors && c.notes.alpha_opaque, "{:?}", c.notes);
-    // A direct line color takes four components too, and the line after it is still read.
-    let c = read(&cgm(&[el(1, 19, &be(&[8]))], &[extent(), direct()], &[el(5, 4, &[0, 255, 0, 255]), el(4, 1, &be(&[0, 0, 100, 100]))]));
-    let [Item::Path { stroke: Some((color, _)), .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
-    assert_eq!(*color, [0, 255, 0, 255]);
+    assert!(!c.notes.cie_colors, "{:?}", c.notes);
+    // A direct line color takes four components too, keeps its alpha, and the line after it is
+    // still read.
+    let c = read(&cgm(&[el(1, 19, &be(&[8]))], &[extent(), direct()], &[el(5, 4, &[0, 255, 0, 128]), el(4, 1, &be(&[0, 0, 100, 100]))]));
+    let [Item::Path { .. }, Item::Path { stroke: Some((color, _)), .. }] = &c.picture.items[..] else {
+        panic!("a background and a line: {:?}", c.picture.items)
+    };
+    assert_eq!(*color, [0, 255, 0, 128]);
+}
+
+#[test]
+fn alpha_color_models_keep_alpha_in_the_background_and_the_color_table() {
+    // RGB-alpha: a translucent background, then table entry 2 drawn as an indexed line color.
+    let model = el(1, 19, &be(&[6]));
+    let table = el(5, 34, &[2, 0, 0, 255, 64]);
+    let c = read(&cgm(
+        std::slice::from_ref(&model),
+        &[extent(), el(2, 7, &[10, 20, 30, 40])],
+        &[table.clone(), el(5, 4, &[2]), el(4, 1, &be(&[0, 0, 100, 100]))],
+    ));
+    let [Item::Path { fill: Some(bg), .. }, Item::Path { stroke: Some((line, _)), .. }] = &c.picture.items[..] else {
+        panic!("a background and a line: {:?}", c.picture.items)
+    };
+    assert_eq!(*bg, [10, 20, 30, 40]);
+    assert_eq!(*line, [0, 0, 255, 64]);
+    // A white background is drawn too, under the translucent colors.
+    let c = read(&cgm(std::slice::from_ref(&model), &[extent(), el(2, 7, &[255, 255, 255, 255])], &[]));
+    let [Item::Path { fill: Some(bg), .. }] = &c.picture.items[..] else { panic!("a background: {:?}", c.picture.items) };
+    assert_eq!(*bg, [255, 255, 255, 255]);
+    // An indexed cell array takes the alpha of its table entries; the default ones are opaque.
+    // Without BACKGROUND COLOUR the default opaque white is drawn first.
+    let data = [be(&[0, 0, 200, 100, 200, 0, 2, 1, 8, 1]), vec![2, 1]].concat();
+    let c = read(&cgm(&[model], &[extent()], &[table, el(4, 9, &data)]));
+    let [Item::Path { fill: Some([255, 255, 255, 255]), .. }, Item::Bitmap { rgba, .. }] = &c.picture.items[..] else {
+        panic!("a background and a bitmap: {:?}", c.picture.items)
+    };
+    assert_eq!(rgba, &[0, 0, 255, 64, 0, 0, 0, 255]);
+}
+
+#[test]
+fn text_in_an_unsupported_character_set_is_noted() {
+    // ASCII's 94-character G-set, Latin-1's 96-character G-set, UTF-8, and a 94-character
+    // multibyte set.
+    let list = el(1, 14, &[be(&[0]), s("B"), be(&[1]), s("A"), be(&[4]), s("/I"), be(&[2]), s("A")].concat());
+    // CHARACTER SET INDEX and ALTERNATE CHARACTER SET INDEX, then one string.
+    let text = |index: i16, alternate: i16, string: Vec<u8>| {
+        let sets = [el(5, 19, &be(&[index])), el(5, 20, &be(&[alternate])), el(4, 4, &[be(&[100, 200, 1]), string].concat())];
+        let c = read(&cgm(std::slice::from_ref(&list), &[extent()], &sets));
+        let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
+        (t.text.clone(), c.notes.unsupported_char_set)
+    };
+    let note = |index: i16, alternate: i16, string: Vec<u8>| text(index, alternate, string).1;
+    assert_eq!(text(1, 2, vec![1, 0xE9]), ("é".to_string(), false));
+    assert_eq!(text(2, 2, vec![1, 0xE9]), ("é".to_string(), false));
+    // The multibyte set is read as Latin-1.
+    assert_eq!(text(4, 2, s("a")), ("a".to_string(), true));
+    // Bytes from 0x80 and spaces are not in the selected set, so they are no note.
+    assert_eq!(text(4, 2, vec![3, 0xE9, 0x20, 0xE9]), ("é é".to_string(), false));
+    // An index the list does not hold is noted.
+    assert!(note(9, 2, s("a")));
+    assert!(note(1, 9, vec![1, 0xE9]));
+    // Bytes from 0x80 in an alternate set that is not Latin-1 are noted: the multibyte set, and
+    // ASCII, the default alternate set here.
+    assert!(note(1, 4, vec![1, 0xE9]));
+    assert!(note(1, 1, vec![1, 0xE9]));
+    assert!(!note(1, 4, s("a")));
+    // Listing the set without selecting it is no note.
+    let c = read(&cgm(std::slice::from_ref(&list), &[extent()], &[el(4, 4, &[be(&[100, 200, 1]), s("a")].concat())]));
+    assert!(!c.notes.unsupported_char_set);
+    // SHIFT OUT, an escape sequence and a single shift are not decoded, so they are noted even
+    // with Latin-1 as the alternate set.
+    assert!(note(1, 2, vec![2, 0x0E, 0x69]));
+    assert!(note(1, 2, vec![4, 0x1B, 0x28, 0x30, 0x61]));
+    assert!(note(1, 2, vec![2, 0x8E, 0x69]));
 }
 
 #[test]

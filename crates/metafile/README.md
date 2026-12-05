@@ -158,7 +158,8 @@ default table are white, black, red, green, blue, yellow, cyan and magenta.
 `Cgm::notes` reports hatch, pattern and interpolated fills drawn in their fill color, a second
 picture that was not read, CIE colors read as RGB, text paths other than right, restricted text
 not fitted to its box, character spacing not applied, text cut at the character limit (`text_cut`),
-and the drawing elements left out because their parameters are cut short, describe no shape, or
+text in a character set other than ASCII, Latin-1, UTF-8 and UTF-16, or with SHIFT OUT or an
+escape sequence, read as Latin-1 (`unsupported_char_set`), and the drawing elements left out because their parameters are cut short, describe no shape, or
 overflow a stroke width or dash length.
 `Picture::skipped_records` counts the primitives not played (B-splines, hyperbolic and parabolic
 arcs, symbols, tiles, GDPs and segment copies), `truncated` a file cut short or past a limit, and
