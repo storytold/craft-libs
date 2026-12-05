@@ -58,6 +58,40 @@ fn a_stacks_width_role_holds_it_at_that_width_with_narrow_and_wide_content() {
     assert!((wide.width() - narrow.width()).abs() < 0.5, "a long paragraph does not widen the stack past the role: {wide:?} against {narrow:?}");
 }
 
+/// A stack given a width role measures a wrapping row at that width, so a row that holds the stack takes every line the
+/// wrapping row breaks onto: the last button lies inside the outer row (a Color Picker's swatch view left its last row of
+/// swatches below the dialog).
+#[trial]
+fn a_stacks_width_role_measures_a_wrapping_row_at_that_width() {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (first, last) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+        let shown = Row::new().show(ui, |ui, _| {
+            let _ = Stack::new().width(LeastWidth::SideMenu).show(ui, |ui, _| {
+                Row::new().wrap(true).show(ui, |ui, _| {
+                    for at in 0..40 {
+                        let rect = Button::new(format!("Item {at}")).id_salt(at).show(ui).rect;
+                        if at == 0 {
+                            first.set(rect);
+                        }
+                        last.set(rect);
+                    }
+                });
+            });
+            let _ = Button::new("Side").id_salt("side").show(ui);
+        });
+        if !ui.is_sizing_pass() {
+            out.set((shown.output.rect, first.get(), last.get()));
+        }
+    });
+    fixture.room(Vec2::new(1600.0, 900.0)).settle();
+    let (row, first, last) = seen.get();
+    let dump = format!("row {row:?}, first {first:?}, last {last:?}");
+    assert!(last.top() >= first.bottom(), "the buttons wrap onto more than one line: {dump}");
+    assert!(last.bottom() <= row.bottom() + 0.5, "the outer row takes the last line: {dump}");
+}
+
 /// In a row beside a page that fills, a full-height side menu keeps its least width: the row places its children by
 /// their measure, and that measure held only the menu's content (a File page's rail came out at its widest name).
 #[trial]

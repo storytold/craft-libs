@@ -14,7 +14,7 @@ use craft_ui::contract::{Bind, EditResponse, Role, ShowContainer as _};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog, dialog_id};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, Scale};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 
@@ -507,6 +507,58 @@ fn the_color_picker_dialogs_swatch_view_marks_the_current_colour_and_a_pick_is_a
     assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatches", serde_json::json!(true)), Ok(()));
     fixture.idle(4);
     assert!(fixture.texts().iter().any(|run| run.text == "No swatches"), "an empty library shows the notice");
+}
+
+/// A library with more swatches than one row of the dialog holds wraps them into rows inside the dialog, at interface
+/// scales 1 and 2: the dialog is as wide as it is for a short library and stays inside the window, every swatch lies
+/// inside the dialog, and a click on the last swatch picks it.
+#[trial]
+fn the_color_picker_dialogs_swatch_view_wraps_a_long_library_inside_the_dialog() {
+    const COUNT: u16 = 120;
+    let swatches: Vec<(Label, Srgba)> = (0..COUNT)
+        .map(|i| {
+            let t = f32::from(i) / f32::from(COUNT);
+            (Label::from(format!("Swatch {i}")), Srgba::rgb(t, 0.5, 1.0 - t))
+        })
+        .collect();
+    let last = swatches.last().map(|(_, color)| *color).expect("a swatch");
+    let id = dialog_id(("color-picker", "fill"));
+    let room = vec2(900.0, 1000.0);
+    for scale in [1.0, 2.0] {
+        let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&dialogs);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(room).scale(Scale::new(scale));
+        let libraries = vec![PickerLibrary::new("Few", vec![(Label::from("Red"), SWATCH_RED)]), PickerLibrary::new("Many", swatches.clone())];
+        let dialog = ColorPickerDialog::new("fill", "Fill", SWATCH_RED).swatch_view(PickerSwatches::new(libraries, "No swatches"));
+        dialogs.borrow_mut().open(dialog);
+        fixture.idle(6);
+        let ctx = fixture.ctx().clone();
+        assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatches", serde_json::json!(true)), Ok(()));
+        fixture.idle(6);
+        let few = fixture.by_role(Role::DIALOG).first().expect("the dialog").rect;
+        assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "library", serde_json::json!(1)), Ok(()));
+        fixture.idle(30);
+        let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog").rect;
+        assert!(near(dialog.width(), few.width()), "scale {scale}: a long library keeps the dialog's width: {dialog:?} against {few:?}");
+        assert!(
+            Rect::from_min_size(egui::Pos2::ZERO, room).expand(SLACK).contains_rect(dialog),
+            "scale {scale}: the dialog {dialog:?} stays inside the window"
+        );
+        let table = fixture.by_role(Role::LIST_BOX).first().expect("the swatch table").rect;
+        assert!(dialog.expand(SLACK).contains_rect(table), "scale {scale}: the swatch table {table:?} lies inside the dialog {dialog:?}");
+        let first = fixture.by_label("Swatch 0").expect("the first swatch").rect;
+        let end = fixture.by_label(&format!("Swatch {}", COUNT - 1)).expect("the last swatch");
+        assert!(dialog.expand(SLACK).contains_rect(end.rect), "scale {scale}: the last swatch {:?} lies inside the dialog {dialog:?}", end.rect);
+        assert!(end.rect.top() > first.bottom(), "scale {scale}: the swatches wrap into more than one row");
+        let end = fixture.visible(&end).expect("the last swatch can be seen");
+        fixture.click(&end).idle(4);
+        assert_eq!(
+            swatch_answer(&dialogs, &fixture),
+            Some((last.to_hex(), Some(PickedSwatch::new(1, usize::from(COUNT - 1))))),
+            "scale {scale}: a click on the last swatch picks it"
+        );
+    }
 }
 
 const SWATCH_RED: Srgba = Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
