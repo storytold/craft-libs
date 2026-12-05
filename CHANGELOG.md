@@ -16,6 +16,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
   and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
 
+### craft-vdb
+
+- New crate: OpenVDB (`.vdb`) sparse volumes. Reads file versions 222 to 224 and writes 224:
+  `float` and `vec3s` grids of the standard 5-4-3 tree, uncompressed or zip, full or half floats,
+  every per-node inactive-value encoding, tiles at all levels, instanced grids and
+  scale-and-translate transforms. Blosc chunks, other value types and rotated or frustum
+  transforms are reported per grid as unsupported. Input is bounded by `Limits`.
+
 ### StencilCraft document model
 
 - Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs

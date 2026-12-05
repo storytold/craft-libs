@@ -1,0 +1,16 @@
+[package]
+name = "craft-vdb"
+description = "Clean-room OpenVDB sparse volume reader and writer: float and Vec3f grids of the standard 5-4-3 tree, uncompressed or zip, half-float storage, bounded on hostile input."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# zlib streams of zip-compressed grids (MIT OR Zlib OR Apache-2.0), the workspace's pure-Rust inflate/deflate.
+miniz_oxide = { workspace = true }
+thiserror = { workspace = true }
