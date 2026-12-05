@@ -663,6 +663,9 @@ impl SnapTargets {
         // An equal gap counts only where the box lands with both axes snapped: the other axis's snap can move it off
         // the run. One that no longer holds falls back to the edge or centre snap, which may undo another, so twice.
         for _ in 0..2 {
+            if picks.iter().all(|p| p.2.is_none()) {
+                break;
+            }
             let landed = rect + delta_of(&picks);
             let gaps = self.equal_gaps(landed);
             let mut changed = false;
