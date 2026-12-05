@@ -11,7 +11,7 @@ use craft_ui::bars::{Bar, BarKind};
 use craft_ui::choice::SwatchImage;
 use craft_ui::contract::{Entry, ShowContainer as _};
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
 use craft_ui::testing::{Fixture, Room, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Shape, TextureId};
@@ -81,6 +81,15 @@ fn an_out_of_range_keystroke_while_typing_is_reported_apart_from_the_commit() {
         assert_eq!(host.live.len(), 1, "{label}: \"150\" typed without a commit is reported once: {:?}", host.live);
         assert_eq!(host.live[0].typed, 150.0, "{label}: the report names the number as typed");
         assert_eq!(host.live[0].range, range, "{label}: the report names the range the keystroke left");
+        // The host's own value is already the range's end this pass, and `kept` names that end rather than the value
+        // the host held before: a host that holds back an out-of-range keystroke keeps its own last in-range value.
+        let held = match label {
+            "Opacity" => host.values.opacity,
+            "Flow" => host.values.flow,
+            _ => host.values.smoothing.amount,
+        };
+        assert_eq!(held, 1.0, "{label}: the Update this pass carries is the clamped range end, not 0.5");
+        assert_eq!(host.live[0].kept, 100.0, "{label}: kept is the range's end, not the previous in-range value");
         assert!(host.alerts.is_empty(), "{label}: a keystroke while typing is not a commit alert: {:?}", host.alerts);
         assert!(!host.edits.is_empty(), "{label}: the in-range prefixes are still edits");
     }
@@ -127,6 +136,27 @@ fn a_scrub_over_an_open_out_of_range_draft_reports_no_stale_keystroke() {
     assert_eq!(host.live, typed, "no scrub pass re-reports the draft the press closed: {:?}", host.live);
     assert_eq!(host.alerts.len(), 1, "the press that begins the scrub commits the open draft, and reports it as a commit: {:?}", host.alerts);
     assert_eq!(host.alerts[0].typed, 150.0, "that commit names the draft it closed");
+}
+
+/// A draft that does not apply as typed stays out of the live report: the expression "150+50" waits for its commit,
+/// so the pass that steps the field reports its own value and never the expression's number (photocraft#17612).
+#[trial]
+fn an_expression_draft_untouched_by_a_step_reports_nothing() {
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("150+50");
+    fixture.settle();
+    assert_eq!(host.borrow().values.opacity, 0.5, "\"150+50\" applies on its commit only");
+    assert!(host.borrow().live.is_empty(), "an expression draft reports nothing: {:?}", host.borrow().live);
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.frame(vec![moved(field.center())]);
+    fixture.frame(vec![wheel_lines(1.0)]).settle();
+    let host = host.borrow();
+    assert_eq!(host.values.opacity, 0.51, "the wheel steps the field's own value under the open draft");
+    assert!(host.live.is_empty(), "the step's pass names the step, not the open expression: {:?}", host.live);
+    assert!(host.alerts.is_empty(), "and it commits nothing: {:?}", host.alerts);
 }
 
 /// The members each tool disables, the smoothing options that wait for an amount, one terminating event per field

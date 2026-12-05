@@ -296,7 +296,8 @@ impl<'a, M: Value> PaintBar<'a, M> {
         // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
         let sized = eraser != EraserMode::Block;
         let soft = eraser == EraserMode::Brush;
-        let mut pass = Pass { values, edits: EditEvents::new(), eraser_edit: None, out_of_range: None, live_out_of_range: None, load: false, clean: false };
+        let mut pass =
+            Pass { values, edits: EditEvents::new(), eraser_edit: None, out_of_range: None, live_out_of_range: None, load: false, clean: false };
         let shown = Row::new().gap(Gap::Item).show(ui, |ui, cx| {
             if tool == PaintTool::MixerBrush {
                 pass.mixer_load(ui, &words);
