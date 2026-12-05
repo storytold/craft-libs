@@ -1036,21 +1036,24 @@ fn estimate_for(index: &Index, request: &Request, budget: Option<(u64, u64)>) ->
 /// The chunks are read on the calling thread, in pieces of chunks that follow each other in the
 /// file, and decompressed on worker threads ([`Request::workers`]) while the next piece is read.
 /// Each time a piece has been read, and while waiting, the calling thread hands every band that
-/// is next in file order to `sink`. No third piece is read before the first one is delivered,
-/// so the first bands arrive after the first few hundred kilobytes (or two larger chunks) have
-/// been read, not after the whole request, and `sink` needs to be neither `Send` nor `Sync`.
+/// is next in file order to `sink`. Once two chunks per worker have been read, no further piece
+/// is read before the first one is delivered, so the first bands arrive after the first few
+/// hundred kilobytes (or two larger chunks per worker) have been read, not after the whole
+/// request, and `sink` needs to be neither `Send` nor `Sync`.
 ///
 /// Memory is bounded. Each chunk's decoded bytes are estimated from the headers as its
 /// decompressed block plus 4 bytes per pixel for each requested slot of its part (see
 /// [`Stats::in_flight`]). The next piece is read only while fewer than two chunks per worker are
 /// in flight (read and not yet delivered) or everything before the last piece has been
-/// delivered, so every worker has a chunk to decode and the next one waiting, and while the decoded bytes in flight and their compressed bytes stay within
-/// 64 MiB, or, if that is more, within two of the request's largest chunks per worker but no
-/// more than the bytes the request delivers. So a read on many threads holds more: for a
-/// 1920 × 1080 part of 32 channels read whole on 16 workers, up to about 265 MB (PIZ) instead of
-/// about 25 MB. A chunk whose estimate alone is over 64 MiB is decoded alone,
-/// once everything before it has been delivered, and nothing is read while it is in flight, so
-/// however many workers run, at most one such chunk is held at a time. A block may take no more
+/// delivered, so every worker has a chunk to decode and the next one waiting, and while the
+/// decoded bytes in flight and their compressed bytes stay within 64 MiB, or, if that is more,
+/// within two of the request's largest chunks per worker but no more than the bytes the request
+/// delivers. So a read on many threads holds more: for a 1920 × 1080 part of 32 channels read
+/// whole on 16 workers, up to about 265 MB of decoded bytes in flight (PIZ) instead of about
+/// 25 MB, and about twice that with the decompressors' scratch ([`Index::estimate`]). A chunk
+/// whose estimate alone is over 64 MiB is decoded alone, once everything before it has been
+/// delivered, and nothing is read while it is in flight, so however many workers run, at most
+/// one such chunk is held at a time. A block may take no more
 /// than [`Request::max_block_bytes`] (by default 256 MiB, or [`Request::max_bytes`] if that is
 /// more); a needed chunk over it is refused ([`Error::LimitExceeded`]) before anything is read.
 /// For one big chunk the real peak is several times its block: its compressed bytes in the
@@ -1208,8 +1211,10 @@ fn read_into<R: Read + Seek + ?Sized, E>(
         let (mut in_flight, mut held) = (0u64, 0u64);
         // While a chunk before this one is in flight, it is a chunk decoded alone.
         let mut alone_until = 0usize;
-        // The chunks of the first piece, once a second one has been read: no third piece is read
-        // before they are delivered, so the first bands come after two pieces at most.
+        // The chunks of the first piece: once a second piece has been read and two chunks per
+        // worker are in flight, no further piece is read before they are delivered, so the first
+        // bands come early also on many threads. (Large chunks fill a piece each: there, two per
+        // worker are read first, so every worker has one from the start.)
         let mut first_piece: Option<usize> = None;
         let mut pieces = 0usize;
         // The sequence number of the first chunk of the piece read last.
@@ -1243,7 +1248,7 @@ fn read_into<R: Read + Seek + ?Sized, E>(
             while order.next < submitted
                 && (alone
                     || order.next < alone_until
-                    || first_piece.is_some_and(|end| pieces >= 2 && order.next < end)
+                    || first_piece.is_some_and(|end| pieces >= 2 && submitted >= window.chunks && order.next < end)
                     || (submitted - order.next >= window.chunks && order.next < last_piece)
                     || in_flight.saturating_add(cost) > window.bytes
                     || held.saturating_add(bytes) > window.bytes)
