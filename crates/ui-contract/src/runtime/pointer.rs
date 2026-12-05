@@ -72,6 +72,9 @@ pub struct PointerFrame {
     pub time: f64,
     /// The device.
     pub kind: PointerKind,
+    /// The device identified by the platform. `None` is unknown: in particular, the legacy
+    /// mouse fallback in `kind` does not prove a mouse when a tablet hook is unavailable.
+    pub verified_kind: Option<PointerKind>,
     /// Pressure and tilt of the current contact.
     pub sample: Option<PointerSample>,
     /// The two-finger gesture.
@@ -399,6 +402,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         multi_tap: tap,
         time: read.time,
         kind: read.kind,
+        verified_kind: read.verified_kind,
         sample: read.sample,
         multi_touch: read.multi_touch.map(|(translation, zoom, rotation, center)| MultiTouch::new(translation, zoom, rotation, center)),
         scroll,
@@ -611,6 +615,7 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
         multi_tap: None,
         time: 0.0,
         kind: PointerKind::Mouse,
+        verified_kind: None,
         sample: None,
         multi_touch: None,
         scroll: Vec2::ZERO,

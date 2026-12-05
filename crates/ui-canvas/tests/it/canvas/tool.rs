@@ -960,6 +960,8 @@ fn a_held_space_ends_when_the_injected_input_is_cancelled() {
 struct PenProbe {
     pressures: Vec<f32>,
     kinds: Vec<PointerKind>,
+    verified_kinds: Vec<Option<PointerKind>>,
+    released_kind: Option<Option<PointerKind>>,
     clicks: Vec<u32>,
 }
 
@@ -968,15 +970,19 @@ impl CanvasTool for PenProbe {
         self.clicks.push(pointer.clicks);
         self.pressures.push(pointer.sample.pressure);
         self.kinds.push(pointer.kind);
+        self.verified_kinds.push(pointer.verified_kind);
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) {
         self.pressures.push(pointer.sample.pressure);
         self.kinds.push(pointer.kind);
+        self.verified_kinds.push(pointer.verified_kind);
     }
 
-    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+    fn release(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) {
+        self.released_kind = Some(pointer.verified_kind);
+    }
 
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
 
@@ -1051,6 +1057,52 @@ fn an_injected_pen_reading_reaches_the_tool() {
     assert!(pressures.len() == 2 && (pressures[0] - 0.3).abs() < 1e-4 && (pressures[1] - 0.7).abs() < 1e-4, "{pressures:?}");
     let kinds = probe.borrow().kinds.clone();
     assert_eq!(kinds, [PointerKind::Pen, PointerKind::Pen], "the press and the drag of a pen reach the tool as a pen's");
+    assert_eq!(probe.borrow().verified_kinds, [Some(PointerKind::Pen), Some(PointerKind::Pen)]);
+}
+
+#[trial]
+fn an_unclassified_mouse_fallback_remains_unknown_at_the_tool() {
+    let probe = Rc::new(RefCell::new(PenProbe::default()));
+    let (mut fixture, _) = probe_fixture(&probe);
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at + BY)]);
+    fixture.frame(vec![pointer::release(at + BY)]).settle();
+    let probe = probe.borrow();
+    assert!(!probe.kinds.is_empty());
+    assert!(probe.kinds.iter().all(|kind| *kind == PointerKind::Mouse));
+    assert!(probe.verified_kinds.iter().all(Option::is_none));
+    assert_eq!(probe.released_kind, Some(None));
+}
+
+#[trial]
+fn a_platform_verified_mouse_reaches_the_tool_press_drag_and_release() {
+    use craft_ui::runtime::pen::PenSource;
+    use craft_ui::testing::{Frames, install_spec};
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).expect("the runtime installs once");
+    let probe = RefCell::new(PenProbe::default());
+    let at = Cell::new(Pos2::ZERO);
+    let mut show = |ui: &mut egui::Ui| {
+        let room = ui.available_rect_before_wrap();
+        let shown = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *probe.borrow_mut());
+            }
+        });
+        at.set(shown.output.response.rect.center());
+    };
+    frames.idle(3, &mut show);
+    let at = at.get();
+    for events in [vec![pointer::moved(at), pointer::press(at)], vec![pointer::moved(at + BY)], vec![pointer::release(at + BY)]] {
+        source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+        frames.frame(events, &mut show);
+    }
+    let probe = probe.borrow();
+    assert!(!probe.verified_kinds.is_empty());
+    assert!(probe.verified_kinds.iter().all(|kind| *kind == Some(PointerKind::Mouse)));
+    assert_eq!(probe.released_kind, Some(Some(PointerKind::Mouse)));
 }
 
 /// A pass whose only news is a key or a modifier change hovers a still pointer and drags a still press once, in the
