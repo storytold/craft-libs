@@ -418,7 +418,7 @@ impl Header {
             let x = rect.min.x.clamp(view.min.x, view.max.x);
             Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, view.max.x), rect.y_range())
         };
-        let help = pcx.words::<HeaderWords>().tip.clone();
+        let words = pcx.words::<HeaderWords>();
         for (at, (spec, width)) in self.specs.iter().zip(widths).enumerate() {
             let (rect, rest) = flow.take_start(width);
             flow = rest;
@@ -432,7 +432,11 @@ impl Header {
             }
             let part = pcx.part(HEADER.at(hash), shown(rect)).sense(sense);
             let part = if hosted { part } else { part.focusable() };
-            part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer().tooltip(spec.tip.clone().unwrap_or_else(|| help.clone()));
+            let part = part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer();
+            // The default tooltip names only what this cell does: a hosted cell neither sorts nor moves.
+            if let Some(tip) = spec.tip.clone().or_else(|| words.tip(spec.sortable && !hosted, spec.movable && !hosted, spec.resizable)) {
+                part.tooltip(tip);
+            }
             if spec.resizable {
                 let edge = if rtl {
                     Rect::from_min_size(rect.min, Vec2::new(grip, rect.height()))
@@ -621,7 +625,7 @@ impl Header {
                 }
             }
             if cx.part(HEADER.at(hash)).hovered && crate::runtime::pointer::frame_raw(&ctx).release == Some(PointerButton::Secondary) {
-                self.ask_menu(&ctx, Some(key.clone()), ctx.pointer_latest_pos().unwrap_or(rect.left_bottom()));
+                self.ask_menu(&ctx, Some(key.clone()), crate::runtime::pointer::frame_raw(&ctx).pos.unwrap_or(rect.left_bottom()));
             }
             if movable && primary && matches!(phase, PressPhase::DragStart { .. }) {
                 cx.start_drag(ColumnDrag { table: id, key: key.clone() }, DragPreview::None);
@@ -668,7 +672,7 @@ impl Header {
             && cx.part(ROOM).hovered
             && crate::runtime::pointer::frame_raw(&ctx).release == Some(PointerButton::Secondary)
         {
-            self.ask_menu(&ctx, None, ctx.pointer_latest_pos().unwrap_or(room.left_bottom()));
+            self.ask_menu(&ctx, None, crate::runtime::pointer::frame_raw(&ctx).pos.unwrap_or(room.left_bottom()));
         }
         self.column_drop(cx, id, rtl);
         self.keyboard_resize(cx);

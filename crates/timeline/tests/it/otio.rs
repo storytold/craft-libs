@@ -4,7 +4,8 @@
 use super::support;
 
 use craft_timeline::interchange::{
-    ClipId, Generator, ItemId, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaRef, Param, ParamValue, Project, TrackKind, TransitionAlign,
+    AudioChannels, ClipId, Generator, ItemId, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaRef, Param, ParamValue, Project, TrackKind,
+    TransitionAlign,
 };
 use craft_timeline::{ExportOptions, Format, detect_text as detect};
 use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick};
@@ -201,6 +202,7 @@ fn project() -> (Project, ItemId) {
         n.speed = 1.5;
         q.video_tracks[1].locked = true;
         q.audio_tracks[1].ext = Some(r#"{"volume_db":-3.0}"#.into());
+        q.audio_tracks[1].channels = AudioChannels::Surround71;
         q.markers.push(Marker {
             url: String::new(),
             author: "Editor 日本語".into(),
@@ -240,6 +242,7 @@ fn lossless_roundtrip_with_application_metadata() {
     );
     assert!(qs.video_tracks[1].locked);
     assert_eq!(qs.audio_tracks[1].ext.as_deref(), Some(r#"{"volume_db":-3.0}"#));
+    assert_eq!(qs.audio_tracks[1].channels, AudioChannels::Surround71);
     // clip-level fields restored exactly
     let (qa, pa) = (&qs.video_tracks[0].items[0], &ps.video_tracks[0].items[0]);
     assert_eq!(format!("{:?}", qa.effects), format!("{:?}", pa.effects)); // NaN auto points compare unequal

@@ -6,7 +6,7 @@
 mod work_area;
 
 #[cfg(feature = "ui")]
-pub use work_area::{TASKBAR, WindowState, fits, visible_part};
+pub use work_area::{TASKBAR, WindowState, fits, visible_part, visible_part_on_monitors};
 
 #[cfg(target_os = "linux")]
 mod icon_theme;

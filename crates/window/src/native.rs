@@ -71,6 +71,12 @@ pub trait Hits: Send + Sync {
 
     /// A caption button's pointer event, from any thread the window procedure runs on.
     fn caption(&self, event: CaptionEvent);
+
+    /// The colour, as red, green and blue, that fills the window's own surface when its size changes, before the
+    /// app's next frame reaches the new area; `None` leaves the surface as it is.
+    fn background(&self) -> Option<[u8; 3]> {
+        None
+    }
 }
 
 /// The `WM_NCHITTEST` result for `zone`, or `None` for the default hit test. Only the maximize button is the

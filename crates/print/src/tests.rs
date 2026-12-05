@@ -55,7 +55,7 @@ fn print_jobs_reach_lp_on_stdin_never_through_a_shared_temp_folder() {
     let auto = if cfg!(target_os = "macos") { " -o AP_D_InputSlot=" } else { "" };
     assert_eq!(
         args.unwrap(),
-        format!("-n 1 -t memo.pdf -o collate=true -o fit-to-page=false{auto}"),
+        format!("-n 1 -t memo.pdf -o collate=true -o fit-to-page=false -o print-scaling=none{auto}"),
         "no file argument: lp reads the job from stdin"
     );
     assert!(stdin.unwrap() == pdf, "lp receives the whole job on stdin");
@@ -152,10 +152,10 @@ fn a_job_naming_no_tray_asks_macos_for_auto_select() {
         let job = Job { options: options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Job::default() };
         spool::lp_args_for(&job, apple).join(" ")
     };
-    assert_eq!(args(&[], true), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false {auto}"));
+    assert_eq!(args(&[], true), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false -o print-scaling=none {auto}"));
     assert!(args(&[("EFMediaType", "Heavy1")], true).ends_with(&format!("-o EFMediaType=Heavy1 {auto}")), "other options are not a tray");
     // A tray the job names is the tray: CUPS would prefer it to Auto Select anyway.
-    assert!(args(&[("InputSlot", "Tray3")], true).ends_with("-o fit-to-page=false -o InputSlot=Tray3"));
+    assert!(args(&[("InputSlot", "Tray3")], true).ends_with("-o fit-to-page=false -o print-scaling=none -o InputSlot=Tray3"));
     assert!(!args(&[("inputslot", "Tray3")], true).contains("AP_D_InputSlot"), "CUPS option names ignore case");
     assert_eq!(args(&[("AP_D_InputSlot", "Tray3")], true).matches("AP_D_InputSlot").count(), 1, "the caller's own is not doubled");
     // Auto Select is no tray at all, and neither is a value lp can't be given.
@@ -213,6 +213,7 @@ fn macos_offers_auto_select_where_the_driver_would_pick_its_default_tray() {
 pub(crate) mod lpstat_limits {
     use super::*;
     use craft_ui::testing::trial;
+    use std::cell::Cell;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -222,16 +223,25 @@ pub(crate) mod lpstat_limits {
         c
     }
 
-    /// Discovery that hangs only loses the driverless printers; the queues are listed.
+    /// Discovery that hangs only loses the driverless printers; the queues are listed. The limits
+    /// are kept on a clock that moves 10 ms at each check on a command, so the hanging discovery
+    /// is stopped at its 30th check however slowly the checks run, and its late answer is never
+    /// read.
     #[trial]
     fn discovery_that_hangs_keeps_the_queues() {
         let mut queues =
             sh("printf 'printer Office_Laser is idle.  enabled since Mon\\n\\tDescription: Office\\nsystem default destination: Office_Laser\\n'");
-        let started = Instant::now();
-        let found = printers_via(&mut queues, Duration::from_secs(5), &mut sh("sleep 30"), Duration::from_millis(300));
-        assert_eq!(found.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Office_Laser"]);
+        let now = Cell::new(Instant::now());
+        let pause = || {
+            // The queue listing needs real time to finish between checks.
+            std::thread::sleep(Duration::from_millis(10));
+            now.set(now.get() + Duration::from_millis(10));
+        };
+        let clock = Clock { now: &|| now.get(), pause: &pause };
+        let mut hangs = sh("sleep 30; echo Late_Printer");
+        let found = printers_via(&mut queues, Duration::from_secs(5), &mut hangs, Duration::from_millis(300), &clock);
+        assert_eq!(found.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Office_Laser"], "the late answer is not waited for");
         assert!(found[0].default);
-        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     }
 }
 /// Driver settings `len` bytes long whose header says `size` + `extra`, filled with `fill`.
@@ -431,4 +441,18 @@ fn driver_settings_reach_only_the_windows_job() {
     assert_eq!(moved[7], "driver-settings=Office (east) (another printer: not used)");
     let none = spool::windows_preview(&job, None);
     assert_eq!(none[7], "driver-settings=Office (east) (no default printer: not used)");
+}
+
+/// Exact-size keeps legacy CUPS compatibility and overrides default IPP scaling; shrink-to-fit is unchanged.
+#[trial]
+fn each_scaling_reaches_cups_as_exactly_these_options() {
+    let args = |scaling: Scaling, apple: bool| spool::lp_args_for(&Job { scaling, ..Job::default() }, apple).join(" ");
+    for (apple, auto) in [(false, ""), (true, " -o AP_D_InputSlot=")] {
+        assert_eq!(args(Scaling::Exact, apple), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false -o print-scaling=none{auto}"));
+        assert_eq!(args(Scaling::ShrinkToFit, apple), format!("-n 1 -t Craft -o collate=true -o print-scaling=auto-fit{auto}"));
+    }
+    // A job asks for one scaling only: CUPS keeps the last of a repeated option.
+    for scaling in [Scaling::Exact, Scaling::ShrinkToFit] {
+        assert_eq!(lp_args(&Job { scaling, ..Job::default() }).iter().filter(|a| a.starts_with("print-scaling=")).count(), 1);
+    }
 }
