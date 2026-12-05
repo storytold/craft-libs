@@ -73,9 +73,9 @@ fn second_pass_beats_one_pass_given_more_bits() {
     let frames = clip();
     let (_, _, stats) = encode(config(Pass::First), &frames);
     let (two, two_recon, _) = encode(config(Pass::Second(stats.unwrap())), &frames);
-    // One pass aimed a fifth higher, so that it ends up with at least as many bits.
+    // One pass aimed a third higher, so that it ends up with at least as many bits.
     let mut more = config(Pass::Single);
-    more.rate = RateControl::Vbr { target_kbps: 1800, max_kbps: 2700 };
+    more.rate = RateControl::Vbr { target_kbps: 2000, max_kbps: 3000 };
     let (one, one_recon, _) = encode(more, &frames);
     let (one_kbps, two_kbps) = (kbps(&one), kbps(&two));
     let (one_psnr, two_psnr) = (clip_psnr(&one_recon, &frames), clip_psnr(&two_recon, &frames));

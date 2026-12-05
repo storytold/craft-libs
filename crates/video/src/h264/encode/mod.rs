@@ -42,6 +42,7 @@ mod tables;
 mod transform;
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 pub use ratecontrol::{FrameStat, PassStats};
 
@@ -477,6 +478,8 @@ struct Input<P> {
     fields: Option<[Frame<P>; 2]>,
     pts: i64,
     display: u64,
+    /// The frame at half resolution, and its complexity against the frame before it (which decides scene cuts).
+    lowres: Arc<LowRes>,
     cplx: Complexity,
     /// Adaptive quantisation offsets per macroblock of the frame and of each field (empty when AQ is off).
     aq: Vec<f32>,
@@ -516,7 +519,10 @@ struct Core<P> {
     rc: ratecontrol::RateControl,
     record_pass1: bool,
     pending: VecDeque<Input<P>>,
-    prev_lowres: Option<LowRes>,
+    prev_lowres: Option<Arc<LowRes>>,
+    /// The half-resolution pictures of the last two reference frames in coding order (the later last): rate control
+    /// measures a P or B-frame against the frames it is predicted from.
+    ref_lowres: Vec<Arc<LowRes>>,
     display_count: u64,
     last_idr: u64,
     idr_count: u32,
@@ -786,6 +792,7 @@ impl<P: Pixel> Core<P> {
             record_pass1,
             pending: VecDeque::new(),
             prev_lowres: None,
+            ref_lowres: Vec::new(),
             display_count: 0,
             last_idr: 0,
             idr_count: 0,
@@ -876,7 +883,7 @@ impl<P: Pixel> Core<P> {
         let prev = self.prev_lowres.take();
         let analyse = || {
             let lowres = LowRes::new(&src, shift);
-            let cplx = lookahead::complexity(&lowres, prev.as_ref());
+            let cplx = lookahead::complexity(&lowres, &prev.iter().map(|p| p.as_ref()).collect::<Vec<_>>());
             let combed = if fields.is_some() { lookahead::combed_blocks(&src, w, h, shift) } else { (0, 0) };
             (lowres, cplx, combed)
         };
@@ -897,14 +904,15 @@ impl<P: Pixel> Core<P> {
         let ((lowres, cplx, combed), (aq, faq)) = self.pool.install(|| rayon::join(analyse, aq_of));
         #[cfg(not(feature = "threads"))]
         let ((lowres, cplx, combed), (aq, faq)) = (analyse(), aq_of());
-        self.prev_lowres = Some(lowres);
+        let lowres = Arc::new(lowres);
+        self.prev_lowres = Some(Arc::clone(&lowres));
         let display = self.display_count;
         self.display_count += 1;
         self.display_pts.push_back(pts);
         if self.all_pts.len() < 2 {
             self.all_pts.push(pts);
         }
-        let input = Input { frame: src, fields, pts, display, cplx, aq, faq, combed };
+        let input = Input { frame: src, fields, pts, display, lowres, cplx, aq, faq, combed };
         let since = display - self.last_idr;
         let fps = self.cfg.fps_num as f64 / self.cfg.fps_den as f64;
         let min_gap = (fps / 2.0).max(1.0) as u64;
@@ -1226,13 +1234,28 @@ impl<P: Pixel> Core<P> {
         (st, l0, l1)
     }
 
-    /// The frame's quantiser from rate control: (QP as planned, QPY, complexity).
+    /// The frame's quantiser from rate control: (QP as planned, QPY, complexity). A P frame's complexity is measured
+    /// against the reference frame before it and a B-frame's against the two around it, the frames they are predicted
+    /// from: against the frame shown just before, a frame that repeats it (a 29.97 or 23.976 picture sequence shown at
+    /// 59.94) looked free while its P frame costs what three frames of motion cost, and the rate model, taught a P frame
+    /// a hundred times dearer than it expected, coded the clip at a quarter of its bit rate.
     fn frame_rate(&mut self, st: SliceType, input: &Input<P>, queued: usize) -> (f64, i32, f64) {
+        let refs: Vec<&LowRes> = match st {
+            SliceType::I => Vec::new(),
+            SliceType::P => self.ref_lowres.last().map(|r| r.as_ref()).into_iter().collect(),
+            SliceType::B => self.ref_lowres.iter().map(|r| r.as_ref()).collect(),
+        };
+        let inter = if refs.is_empty() {
+            input.cplx.inter
+        } else {
+            let cur = &input.lowres;
+            self.pool.install(|| lookahead::complexity(cur, &refs)).inter
+        };
         let cplx = match st {
             SliceType::I => input.cplx.intra,
-            _ => input.cplx.inter,
+            _ => inter,
         } as f64;
-        let qpf = self.rc.frame_qp(st, cplx, input.cplx.inter as f64, self.coded_count as usize + queued);
+        let qpf = self.rc.frame_qp(st, input.cplx.intra as f64, inter as f64, self.coded_count as usize + queued);
         // Rate control works in QPY; the slice encoders in QP' = QPY + QpBdOffset (0..=51 + offset).
         let qpy = qpf.round().clamp(f64::from(-self.depth.qp_offset), 51.0) as i32;
         (qpf, qpy, cplx)
@@ -1286,6 +1309,7 @@ impl<P: Pixel> Core<P> {
     fn plan_frame(&mut self, input: &Input<P>, st: SliceType, idr: bool, fields: bool, queued: usize) -> FrameJob {
         if idr {
             self.start_idr();
+            self.ref_lowres.clear();
         }
         if self.fparams.is_some() {
             self.prepare_refs(fields);
@@ -1302,6 +1326,10 @@ impl<P: Pixel> Core<P> {
         let reference = st != SliceType::B;
         if reference {
             self.ref_frames = self.ref_frames.wrapping_add(1);
+            if self.ref_lowres.len() >= 2 {
+                self.ref_lowres.remove(0);
+            }
+            self.ref_lowres.push(Arc::clone(&input.lowres));
         }
         FrameJob { pts: input.pts, st, idr, qpf, qpy, cplx, reference, pair: self.ref_frames, poc, fields }
     }

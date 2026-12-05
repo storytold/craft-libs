@@ -57,7 +57,9 @@ fn block_rows<F: Fn(usize) -> (u64, u64) + Sync + Send>(rows: usize, f: F) -> (u
     }
 }
 
-pub fn complexity(cur: &LowRes, prev: Option<&LowRes>) -> Complexity {
+/// The frame's complexity against the frames it is predicted from: per 8x8 low-resolution block the cheaper of its
+/// intra cost and its best inter cost against any of `refs` (the intra cost alone without references).
+pub fn complexity(cur: &LowRes, refs: &[&LowRes]) -> Complexity {
     let bw = cur.w / 8;
     let bh = cur.h / 8;
     let (intra, inter) = block_rows(bh, |by| {
@@ -92,7 +94,8 @@ pub fn complexity(cur: &LowRes, prev: Option<&LowRes>) -> Complexity {
             }
             let intra_c = best as u64 + 16;
             ci += intra_c;
-            if let Some(p) = prev {
+            let mut block_inter = intra_c;
+            for p in refs {
                 // small diamond search on SAD, then SATD of the best
                 let mut bmv = (0i32, 0i32);
                 let cost_at = |mx: i32, my: i32| -> u32 {
@@ -120,10 +123,9 @@ pub fn complexity(cur: &LowRes, prev: Option<&LowRes>) -> Complexity {
                 let x = (x0 as i32 + bmv.0) as usize;
                 let y = (y0 as i32 + bmv.1) as usize;
                 let inter_c = satd(&cur.data[base..], cur.w, &p.data[y * p.w + x..], p.w, 8, 8) as u64 + 8;
-                cp += inter_c.min(intra_c);
-            } else {
-                cp += intra_c;
+                block_inter = block_inter.min(inter_c);
             }
+            cp += block_inter;
         }
         (ci, cp)
     });

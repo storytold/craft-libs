@@ -40,6 +40,13 @@ const QCOMP2: f64 = 0.8;
 /// The first pass's correction horizon once it has settled (its first second converges like a single pass), and how far
 /// its quantiser may move from one segment to the next, in QP.
 const FIRST_PASS_HORIZON: f64 = 2.0;
+
+/// One-pass B-frames are measured against the two references around them, which makes them look cheaper than against
+/// the frame shown before them (as `TYPE_FACTOR` was set for): their quantiser is a tenth coarser for it.
+const ABR_B_FACTOR: f64 = 1.1;
+
+/// A B-frame whose inter complexity is below this share of its intra complexity nearly repeats one of its references.
+const NEAR_REPEAT: f64 = 0.1;
 const FIRST_PASS_STEP: f64 = 2.0;
 
 /// The rate model's coefficients (bits ≈ coef · cplx / qscale) per frame type before a frame of the type is coded,
@@ -278,6 +285,10 @@ pub struct RateControl {
     /// The first pass's P-frame QP for the current segment, and how many more reference frames it covers.
     seg_qp: Option<f64>,
     seg_left: u32,
+    /// The QPs of the last two reference frames (older first) as P-frame QPs (an I frame's by the I/P ratio coarser),
+    /// and how many reference frames have been coded.
+    ref_peq: [f64; 2],
+    refs_n: u32,
 }
 
 impl RateControl {
@@ -312,6 +323,8 @@ impl RateControl {
             first_pass: false,
             seg_qp: None,
             seg_left: 0,
+            ref_peq: [0.0; 2],
+            refs_n: 0,
         }
     }
 
@@ -392,12 +405,12 @@ impl RateControl {
         RcKind::TwoPass(Box::new(TwoPass { kbps, plan, bits1, q1, mean_bits1, suffix, fit: [0.0; 5], inflight: std::collections::VecDeque::new() }))
     }
 
-    /// Choose the frame QP (fractional) for frame `index` (coding order) of `t`. `cplx` is its lookahead complexity
-    /// for the rate model (intra for an I frame, inter otherwise); `inter` its inter complexity, which a first-pass
-    /// segment's quantiser follows.
-    pub fn frame_qp(&mut self, t: SliceType, cplx: f64, inter: f64, index_in_coding_order: usize) -> f64 {
+    /// Choose the frame QP (fractional) for frame `index` (coding order) of `t` with lookahead complexities `intra` and
+    /// `inter` (against the frames it is predicted from; an I frame's against the frame before it). The rate model
+    /// follows the intra one for an I frame and the inter one otherwise; a first-pass segment's quantiser the inter one.
+    pub fn frame_qp(&mut self, t: SliceType, intra: f64, inter: f64, index_in_coding_order: usize) -> f64 {
         let ti = type_idx(t);
-        let cplx = cplx.max(1.0);
+        let cplx = if t == SliceType::I { intra } else { inter }.max(1.0);
         let qp = match &self.kind {
             RcKind::Qp(q) => {
                 let q = *q as f64;
@@ -446,7 +459,12 @@ impl RateControl {
                 let overflow = (1.0 + (self.total_bits - expected) / abr_buffer).clamp(0.5, 2.0);
                 rf *= overflow;
                 if !self.first_pass {
-                    qscale2qp(rf * cplx.powf(1.0 - QCOMP) * type_factor(t))
+                    let qp = qscale2qp(rf * cplx.powf(1.0 - QCOMP) * type_factor(t) * if t == SliceType::B { ABR_B_FACTOR } else { 1.0 });
+                    // A B-frame that nearly repeats a reference costs next to nothing coded no finer than its references,
+                    // but by its complexity was coded up to 13 QP finer, at many times its share of bits correcting
+                    // them: it is held to the mean QP of the two references around it, the P/B ratio coarser.
+                    let near_repeat = t == SliceType::B && self.refs_n >= 2 && inter < NEAR_REPEAT * intra;
+                    if near_repeat { qp.max(0.5 * (self.ref_peq[0] + self.ref_peq[1]) + type_offset(t)) } else { qp }
                 } else {
                     let seg = match self.seg_qp {
                         Some(qp) if t == SliceType::B || (t == SliceType::P && self.seg_left > 0 && settled) => {
@@ -506,6 +524,10 @@ impl RateControl {
     pub fn update(&mut self, t: SliceType, qp: f64, cplx: f64, bits: u64) {
         let ti = type_idx(t);
         let cplx = cplx.max(1.0);
+        if t != SliceType::B {
+            self.ref_peq = [self.ref_peq[1], qp - type_offset(t)];
+            self.refs_n = self.refs_n.saturating_add(1);
+        }
         // 1-pass ABR: what the model expected a frame of this type to cost before this one was measured
         let c0 = self.prior.map_or(cplx, |p| p.1);
         let guess = self.type_term(ti, c0);

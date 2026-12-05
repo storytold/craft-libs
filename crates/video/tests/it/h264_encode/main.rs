@@ -9,6 +9,7 @@ mod ffmpeg_oracle;
 mod high10_oracle;
 mod interlaced;
 mod pinned_decisions;
+mod repeated_frames;
 mod semi_planar_oracle;
 mod thread_count;
 mod two_pass;
