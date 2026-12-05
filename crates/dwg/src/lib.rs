@@ -1835,6 +1835,7 @@ mod native {
                 None => proxy_classes(&mut doc, classes.as_deref()),
             };
             other_layout_owners(&mut doc);
+            paper_layout_names(&mut doc);
             table_style_rows(&mut doc, true);
             field_formats(&mut doc, &legacy);
             margin_error = table_style_row_margins(&mut doc).err();
@@ -1935,6 +1936,26 @@ mod native {
             if others.contains(&c.owner_handle) {
                 c.entity_mode = Some(0);
             }
+        }
+    }
+
+    /// DWG stores every paper block with the bare name, and readers assign the inactive
+    /// suffixes on opening. Keeping a DXF suffix breaks AutoCAD's later layout switches
+    /// (#3451). Save the active handle before the names become equal so writer lookups
+    /// keep the same active layout. Entity owners must already be fixed by handle.
+    fn paper_layout_names(doc: &mut acadrust::CadDocument) {
+        let active = doc
+            .block_records
+            .iter()
+            .find(|b| b.handle == doc.header.paper_space_block_handle && b.is_paper_space())
+            .or_else(|| doc.block_records.get("*Paper_Space"))
+            .or_else(|| doc.block_records.iter().find(|b| b.is_paper_space()))
+            .map(|b| b.handle);
+        if let Some(active) = active {
+            doc.header.paper_space_block_handle = active;
+        }
+        for block in doc.block_records.iter_mut().filter(|b| b.is_paper_space()) {
+            block.name = "*Paper_Space".into();
         }
     }
 
@@ -2904,6 +2925,89 @@ mod tests {
         assert!(is_dwg(b"AC1032\0\0\0\0"));
         assert!(!is_dwg(b"  0\r\nSECTION"));
         assert_eq!(version(b"AC1018xxxx").as_deref(), Some("AC1018"));
+    }
+
+    /// DWG stores every paper block under the bare name. AutoCAD assigns the inactive
+    /// suffixes itself; stored suffixes break switching after the first change (#3451).
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn paper_layouts_store_bare_names_and_keep_their_entities() {
+        use acadrust::entities::{EntityType, Line};
+        use acadrust::io::dwg::dwg_stream_readers::{handle_reader, object_reader};
+        use acadrust::objects::ObjectType;
+        use acadrust::types::DxfVersion;
+
+        for active in [0, 2] {
+            let mut source = acadrust::CadDocument::new();
+            source.add_layout("Layout2").unwrap();
+            source.add_layout("Layout3").unwrap();
+            let blocks: Vec<_> = source.block_records.iter().filter(|b| b.is_paper_space()).map(|b| b.handle).collect();
+            let active_block = blocks[active];
+            let mut lines = Vec::new();
+            for i in 1..=3 {
+                let line = Line::from_coords(i as f64, 0.0, 0.0, i as f64, 1.0, 0.0);
+                let handle = source.add_entity_to_layout(EntityType::Line(line), &format!("Layout{i}")).unwrap();
+                lines.push((handle, blocks[i - 1]));
+            }
+            let mut dxf = Vec::new();
+            acadrust::DxfWriter::new(&source).write_to_writer(&mut dxf).unwrap();
+            if active != 0 {
+                // Change the active block in the DXF, leaving every layout's handles and
+                // entities intact. DXF identifies the current paper block by its bare name.
+                let text = String::from_utf8(dxf).unwrap();
+                dxf = text
+                    .lines()
+                    .map(|line| match line {
+                        "*Paper_Space" => "*Paper_Space1",
+                        "*Paper_Space1" => "*Paper_Space",
+                        _ => line,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .into_bytes();
+            }
+            let parsed = acadrust::DxfReader::from_reader(std::io::Cursor::new(dxf.clone())).unwrap().read().unwrap();
+            for (line, owner) in &lines {
+                assert_eq!(parsed.get_entity(*line).unwrap().common().owner_handle, *owner, "DXF active {active}");
+            }
+            for (version, code) in [(DxfVersion::AC1018, "AC1018"), (DxfVersion::AC1032, "AC1032")] {
+                let dwg = dxf_to_dwg_as(&dxf, code).unwrap();
+                let mut reader = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg));
+                let header = reader.read_file_header().unwrap();
+                let handles = handle_reader::read_handles(&reader.get_section_buffer("AcDb:Handles", &header).unwrap()).unwrap();
+                let objects = reader.get_section_buffer("AcDb:AcDbObjects", &header).unwrap();
+                let records = object_reader::DwgObjectReader::new(objects, version, handles).unwrap();
+                for block in &blocks {
+                    let offset = usize::try_from(records.offset_for(block.value()).unwrap()).unwrap();
+                    let (kind, mut record) = records.read_record_at(offset).unwrap();
+                    assert_eq!(kind, object_reader::common::OBJ_BLOCK_HEADER);
+                    records.read_common_non_entity_data(&mut record, kind);
+                    let data = object_reader::tables::read_block_header(&mut record, records.version());
+                    assert_eq!(data.name, "*Paper_Space", "{code} active {active}, block {block:?}");
+                    let offset = usize::try_from(records.offset_for(data.block_entity_handle).unwrap()).unwrap();
+                    let (kind, mut record) = records.read_record_at(offset).unwrap();
+                    assert_eq!(kind, object_reader::common::OBJ_BLOCK);
+                    records.read_common_entity_data(&mut record, kind);
+                    assert_eq!(record.read_variable_text(), "*Paper_Space");
+                }
+                let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+                assert_eq!(back.header.paper_space_block_handle, active_block);
+                assert_eq!(back.block_records.iter().filter(|b| b.is_paper_space()).count(), 3);
+                for (line, owner) in &lines {
+                    assert_eq!(back.get_entity(*line).unwrap().common().owner_handle, *owner);
+                }
+                for layout in source.objects.values().filter_map(|o| match o {
+                    ObjectType::Layout(l) => Some(l),
+                    _ => None,
+                }) {
+                    assert!(
+                        back.objects
+                            .values()
+                            .any(|o| matches!(o, ObjectType::Layout(l) if l.name == layout.name && l.block_record == layout.block_record))
+                    );
+                }
+            }
+        }
     }
 
     /// A DXF with ROMANS as `$TEXTSTYLE` gives a DWG whose current text style is ROMANS, not
