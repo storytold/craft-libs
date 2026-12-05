@@ -15,7 +15,7 @@ pub type Migration = fn(Value) -> Result<Value, String>;
 /// edit a shipped one.
 pub const MIGRATIONS: &[Migration] = &[
     v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8, v8_to_v9, v9_to_v10, v10_to_v11, v11_to_v12, v12_to_v13, v13_to_v14,
-    v14_to_v15, v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19, v19_to_v20, v20_to_v21, v21_to_v22,
+    v14_to_v15, v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19, v19_to_v20, v20_to_v21, v21_to_v22, v22_to_v23,
 ];
 
 /// The schema version this build writes (and the newest it reads).
@@ -288,6 +288,13 @@ fn v21_to_v22(doc: Value) -> Result<Value, String> {
     Ok(doc)
 }
 
+/// v22 → v23: generated media (`Project::generated`: the recipes of ComfyUI clips, keyed by item
+/// id). Existing data needs no change; older builds must refuse such projects instead of silently
+/// dropping the recipes when saving.
+fn v22_to_v23(doc: Value) -> Result<Value, String> {
+    Ok(doc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,6 +423,25 @@ mod tests {
         let (file, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
         assert_eq!(version, 22);
         assert_eq!(file.project["items"]["1"]["kind"]["Sequence"]["tracks"][0]["channels"], "Surround71");
+    }
+    /// Schema 23 (generated media): a v22 project upgrades with its data untouched, and a v23
+    /// project with `generated` recipes is read rather than refused as too new.
+    #[test]
+    fn v22_upgrades_and_v23_generated_media_is_read() {
+        let raw = json!({"exposure": 0.5});
+        let item = json!({"Media": {"interpret": {"raw": raw}}});
+        let v22 = json!({"format": FORMAT_ID, "schema_version": 22, "project": {"items": {"1": {"kind": item}}, "root": {}}});
+        let up = migrate_with(MIGRATIONS, v22.clone(), 22).unwrap();
+        assert_eq!(up["schema_version"], 23);
+        assert_eq!(up["project"], v22["project"]);
+        let recipe = json!({"provider": "comfyui", "recipe": {"workflow": {"9": {"class_type": "SaveImage", "inputs": {}}}}, "last_run": null});
+        let mut v23 = up;
+        v23["project"]["generated"] = json!({"1": recipe});
+        let bytes = serde_json::to_vec(&v23).unwrap();
+        let (file, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
+        assert_eq!(version, 23);
+        assert_eq!(file.project["generated"]["1"], recipe);
+        assert_eq!(file.project["items"]["1"]["kind"]["Media"]["interpret"]["raw"], raw);
     }
     #[test]
     fn rejects_wrong_future_and_damaged_envelopes() {
