@@ -168,6 +168,33 @@ fn changing_the_edit_target_drops_the_typed_value_and_starts_from_the_new_values
     assert_eq!((values[0].get(), values[1].get()), (same(20.0, 10.0), same(13.0, 30.0)), "the new target keeps its own height");
 }
 
+/// Selecting an already linked target records its link state without equalizing its different or mixed values.
+#[trial]
+fn changing_the_edit_target_records_an_equal_link_without_editing_values() {
+    for parts in [same(30.0, 60.0), [Mixed::Same(Some(30.0)), Mixed::Mixed]] {
+        let target = Rc::new(Cell::new(0));
+        let values = Rc::new([Cell::new(same(20.0, 10.0)), Cell::new(parts)]);
+        let events = Rc::new(RefCell::new(Vec::<EditEvent<Parts>>::new()));
+        let (shown_target, shown, seen) = (target.clone(), values.clone(), events.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let mut parts = shown[current].get();
+            let out =
+                LinkedFields::new("Size", Bind::bound(&mut parts), Bind::given(current == 1)).mode(LinkMode::Equal).edit_target(current).show(ui);
+            shown[current].set(parts);
+            seen.borrow_mut().extend(out.events.iter().cloned());
+        });
+        fixture.settle();
+        events.borrow_mut().clear();
+
+        target.set(1);
+        fixture.idle(3).settle();
+        assert!(events.borrow().is_empty(), "selecting a linked target emits no edit");
+        assert_eq!(values[1].get(), parts, "the linked target keeps its own values");
+        assert_eq!(values[0].get(), same(20.0, 10.0));
+    }
+}
+
 fn numbers(parts: Parts) -> [f64; 2] {
     parts.map(|part| match part {
         Mixed::Same(Some(value)) => value,

@@ -82,6 +82,8 @@ pub struct LinkedFieldsStyle {
 /// from them, and the link state of the last passes, to see the link turn on.
 #[derive(Clone, Default)]
 struct Memo<const N: usize> {
+    /// The target whose gesture and link history this memo holds.
+    edit_target: Option<egui::IdSalt>,
     base: Option<Parts<N>>,
     /// The link state the last pass ended with, as the link child showed it.
     seen: Option<bool>,
@@ -214,6 +216,7 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
     /// ([`NumberField::edit_target`]). Changing the key discards a value typed into a field and not yet committed,
     /// with its editor Undo/Redo and input-method composition, even when the new target has the same values, so a
     /// later Enter or blur does not commit it to the new target. The next edit is built from the new target's values.
+    /// The new target's link state is recorded without treating it as a toggle click.
     /// The fields keep their identity and focus.
     #[must_use]
     pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
@@ -383,10 +386,15 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let target_changed = cx.recall::<Memo<N>>().edit_target != self.edit_target;
+        if target_changed {
+            // The new target starts with no link history, so its link state is not read as a toggle.
+            *cx.memory::<Memo<N>>() = Memo { edit_target: self.edit_target, ..Memo::default() };
+        }
         let shown = cx.value().copied();
         let running = cx.gesture().is_some();
         let memo = cx.memory::<Memo<N>>();
-        if !running {
+        if target_changed || !running {
             memo.base = Some(shown_of(shown.as_ref()));
         }
         let was = std::mem::replace(&mut memo.before, memo.seen);
