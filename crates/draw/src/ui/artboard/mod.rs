@@ -19,6 +19,8 @@ mod background;
 pub(crate) mod bar;
 pub(crate) mod overlay;
 pub(crate) mod properties;
+#[cfg(test)]
+pub(crate) mod smart_guides_tests;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 mod tool;
