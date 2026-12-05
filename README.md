@@ -222,6 +222,11 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   corrections for drivers that crash; the next adapter and then a software one when a device fails
   to open; a capability report; device-loss and error recording without panics; and what to reopen
   after a loss. Settings pages and the window stay in each app.
+- [`craft-gpu-filters`](crates/gpu-filters/README.md): the `craft.filters` GPU provider. It runs a
+  Gaussian blur, per-channel lookup tables on straight colour and premultiplied source-over with an
+  opacity on premultiplied RGBA8 images, through the `craft-gpu` job registry on the null context
+  or as wgpu compute passes on a device, with the same filters on the CPU as the reference and
+  stated tolerances between the two. Layer stacks and effect settings stay in each app.
 - [`craft-gridcraft-format`](crates/gridcraft-format/README.md): GridCraft's native JSON workbook
   (`.json`, `.scjson`): the extensions, the reader, the pretty writer, and newer entries kept
   unread and written back into a list. The workbook model and what follows a read stay in GridCraft.
