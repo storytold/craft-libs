@@ -7,7 +7,7 @@
 //! shape, a [`Click`](ShapeDragEvent::Click) opens [`CreateShapeDialog`] for the kinds it
 //! [supports](CreateShapeDialog::supports).
 
-mod dialog;
+pub(crate) mod dialog;
 mod tool;
 mod words;
 

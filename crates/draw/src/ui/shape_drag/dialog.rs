@@ -837,7 +837,7 @@ fn star_body(
 }
 
 #[cfg(test)]
-mod star_dialog_tests {
+pub(crate) mod star_dialog_tests {
     use super::*;
     use craft_ui::testing::trial;
     fn options(at: Point, outer: f64, inner: f64, points: u32) -> CreateShapeOptions {
