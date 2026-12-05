@@ -25,6 +25,8 @@ pub(crate) mod stories;
 
 /// The face over the whole button.
 const FACE: PartKey = PartKey::new("face");
+/// Tool slots reveal their flyout after 150 ms; other popup holds keep the shared default.
+const TOOL_HOLD: f64 = 0.15;
 /// The corner mark: a press on it opens the flyout at once, and releasing over a row picks it.
 const MARK: PartKey = PartKey::new("mark");
 /// The tear-off bar's one part, over the whole bar.
@@ -372,7 +374,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let mut open = false;
         if self.has_flyout() {
             let menu = cx.popup("menu");
-            menu.trigger(Trigger::Hold, cx);
+            menu.trigger_hold(TOOL_HOLD, cx);
             menu.trigger(Trigger::Context, cx);
             let away = match cx.press().phase {
                 PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
