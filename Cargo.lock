@@ -1927,6 +1927,7 @@ dependencies = [
  "craft-suite-account",
  "craft-svg",
  "craft-table",
+ "craft-tablet",
  "craft-tar",
  "craft-tcraft",
  "craft-text",
@@ -3412,6 +3413,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
@@ -3448,6 +3450,7 @@ dependencies = [
  "craft-quit",
  "craft-theme",
  "craft-ui",
+ "craft-ui-test-kit",
  "craft-window",
  "egui",
  "objc2 0.6.5",
@@ -4377,6 +4380,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-tablet"
+version = "0.1.0"
+dependencies = [
+ "x11rb",
+]
+
+[[package]]
 name = "craft-tar"
 version = "0.1.0"
 dependencies = [
@@ -4628,6 +4638,7 @@ dependencies = [
  "fontique",
  "image",
  "inventory",
+ "kurbo",
  "libtest-mimic",
  "log",
  "proc-macro2",
@@ -4642,6 +4653,7 @@ dependencies = [
  "typeid",
  "wasm-bindgen-futures",
  "web-time",
+ "write-fonts 0.54.1",
 ]
 
 [[package]]
@@ -12022,6 +12034,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12325,8 +12343,6 @@ dependencies = [
 [[package]]
 name = "skrifa"
 version = "0.44.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
 dependencies = [
  "bytemuck",
  "read-fonts 0.41.0",
@@ -13699,8 +13715,10 @@ version = "1.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "97277d36b9c3ace13e58fa6e753f8b0bbbf302a18dd193240d70f9e29681059a"
 dependencies = [
+ "getrandom 0.4.3",
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 

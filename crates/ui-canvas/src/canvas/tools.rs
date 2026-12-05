@@ -6,7 +6,7 @@
 //! the app copies it into its own view (through a [`ZoomAnimation`](super::ZoomAnimation) when the response says the
 //! change eases).
 
-use super::navigate::{BirdsEyeView, FlickPan, NavigationOptions, pan};
+use super::navigate::{BirdsEyeView, FlickPan, NavigationOptions, PanRest, pan, whole_device_pixels};
 use super::readout::angle_row;
 use super::rotate::ViewTurn;
 use super::zoom_motion::{HoldZoom, ZoomDrag};
@@ -414,12 +414,23 @@ pub struct HandTool {
     lent: bool,
     /// The press's scroll-all-windows choice, reported with every pan of the gesture and of its glide.
     scroll_all: bool,
+    /// The part of a device pixel the glide's steps have not moved yet.
+    rest: PanRest,
 }
 
 impl HandTool {
     /// A Hand tool under `options`.
     pub fn new(options: NavigationOptions) -> Self {
-        Self { options, start: None, last: Pos2::ZERO, flick: FlickPan::default(), birds_eye: None, lent: false, scroll_all: false }
+        Self {
+            options,
+            start: None,
+            last: Pos2::ZERO,
+            flick: FlickPan::default(),
+            birds_eye: None,
+            lent: false,
+            scroll_all: false,
+            rest: PanRest::default(),
+        }
     }
 
     /// The captured overview while H was held before the primary mouse press.
@@ -445,12 +456,19 @@ impl HandTool {
         self.flick.gliding()
     }
 
-    /// The view after this pass's step of a glide at `now` from `view`.
-    fn glide(&mut self, view: &CanvasView, now: f64) -> Option<CanvasView> {
+    /// The view after this pass's step of a glide at `now` from `view`, moved by whole device pixels at
+    /// `pixels_per_point`.
+    fn glide(&mut self, view: &CanvasView, now: f64, pixels_per_point: f32) -> Option<CanvasView> {
         let step = self.flick.advance(now)?;
         let mut next = *view;
-        pan(&mut next, step);
+        self.rest.pan(&mut next, step, pixels_per_point);
         Some(next)
+    }
+
+    /// The drag's `offset` from its press, in whole device pixels of the canvas's space: the picture moves by whole
+    /// device pixels and stays within half a pixel of the pointer.
+    fn drag_offset(offset: egui::Vec2, cx: &ToolContext<'_>) -> egui::Vec2 {
+        cx.space().map_or(offset, |space| whole_device_pixels(offset, space.pixels_per_point))
     }
 }
 
@@ -468,8 +486,8 @@ impl CanvasTool for HandTool {
             return;
         }
         let Some(space) = cx.space() else { return };
-        // The glide steps from the view it set, not the shown one, so steps under half a device pixel add up.
-        if let Some(view) = self.glide(&space.target(), cx.time) {
+        // The glide steps from the view it set, not the shown one, so the parts of a device pixel it keeps add up.
+        if let Some(view) = self.glide(&space.target(), cx.time, space.pixels_per_point) {
             cx.pan_view(view, self.scroll_all);
         }
         if self.flick.gliding() {
@@ -510,7 +528,7 @@ impl CanvasTool for HandTool {
         let delta = pointer.pos - self.last;
         self.last = pointer.pos;
         let mut next = view;
-        pan(&mut next, pointer.pos - from);
+        pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
         cx.pan_view(next, self.scroll_all);
         self.flick.drag(pointer.time, delta);
         if delta != egui::Vec2::ZERO {
@@ -527,10 +545,11 @@ impl CanvasTool for HandTool {
         }
         let Some((view, from)) = self.start.take() else { return };
         let mut next = view;
-        pan(&mut next, pointer.pos - from);
+        pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
         // Letting go while the pointer still moves starts the glide, whose first step is this pass's.
         self.flick.release(pointer.time, self.options.flick_panning);
-        if let Some(view) = self.glide(&next, pointer.time) {
+        let pixels_per_point = cx.space().map_or(0.0, |space| space.pixels_per_point);
+        if let Some(view) = self.glide(&next, pointer.time, pixels_per_point) {
             next = view;
         }
         if self.flick.gliding() {

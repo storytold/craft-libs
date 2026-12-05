@@ -277,18 +277,26 @@ fn token_conflict() -> AutomationError {
     AutomationError::BadRequest("use either a control token or a control token file, not both".into())
 }
 
-/// The most a Windows token file read takes: a token, its newline and room for stray whitespace.
-#[cfg(windows)]
+/// The most a token file read takes: a token, its newline and room for stray whitespace.
 const TOKEN_FILE_MAX_BYTES: u64 = 4096;
 
-/// Validates what was opened, not just the name: the file must be a regular file that no other
-/// local principal can read, so a group- or world-readable token is refused rather than trusted.
-fn read_token_file(path: &Path) -> Result<String, AutomationError> {
+/// Validates what was opened, not just the name: the file must be a regular file of at most
+/// 4096 bytes that no other local principal can read, so a group- or world-readable token is
+/// refused rather than trusted. Anything but a regular file is refused before it is opened (a FIFO
+/// would block the open).
+pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
     let io = |e: std::io::Error| AutomationError::Io(format!("{}: {e}", path.display()));
+    let not_regular = || AutomationError::Io(format!("{}: control token file is not a regular file", path.display()));
+    if !std::fs::metadata(path).map_err(io)?.is_file() {
+        return Err(not_regular());
+    }
     let file = std::fs::File::open(path).map_err(io)?;
     let meta = file.metadata().map_err(io)?;
     if !meta.is_file() {
-        return Err(AutomationError::Io(format!("{}: control token file is not a regular file", path.display())));
+        return Err(not_regular());
+    }
+    if meta.len() > TOKEN_FILE_MAX_BYTES {
+        return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())));
     }
     #[cfg(unix)]
     {
@@ -319,7 +327,15 @@ fn read_token_file(path: &Path) -> Result<String, AutomationError> {
         String::from_utf8(bytes).map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?
     };
     #[cfg(not(windows))]
-    let token = std::io::read_to_string(&file).map_err(io)?;
+    let token = {
+        use std::io::Read as _;
+        // The file can grow after the size check; the read stops one byte past the limit.
+        let token = std::io::read_to_string((&file).take(TOKEN_FILE_MAX_BYTES + 1)).map_err(io)?;
+        if token.len() as u64 > TOKEN_FILE_MAX_BYTES {
+            return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())));
+        }
+        token
+    };
     let token = token.trim().to_owned();
     validate_token(&token)?;
     Ok(token)
