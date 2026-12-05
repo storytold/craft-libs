@@ -218,7 +218,9 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         enabled: resolved.enabled,
         read_only: resolved.read_only,
         focusable,
-        clickable: resolved.enabled && input.sense.contains(Sense::CLICK),
+        // A component kept enabled for another action (a split button's independent menu) offers no Click while its
+        // bound command is unavailable: the click would run nothing.
+        clickable: resolved.enabled && resolved.command_enabled() && input.sense.contains(Sense::CLICK),
         context_menu: crate::runtime::egui::access::offers_context_menu(ctx, id),
         keeps_name: resolved.keeps_name,
         scrolls: input.scrolls,
