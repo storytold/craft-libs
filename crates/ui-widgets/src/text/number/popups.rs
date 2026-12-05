@@ -89,22 +89,30 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if let Some(edit) = edit {
             if self.popup_slider_escape_undoes_step {
                 let session = cx.memory::<SliderStep<V>>();
-                // A drag reads the field when it begins; it may finish passes later, after the field took its values.
-                if edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
-                    session.gesture_from = Some(held.clone());
-                }
-                // The value before the slider's last finished step: a drag's start, or the value an arrow stepped from.
-                let stepped_from = edit.events.iter().rev().find_map(|event| match event {
-                    EditEvent::Commit { before: Mixed::Same(before), .. } => Some((*before, session.gesture_from.take())),
-                    EditEvent::Set { before: Mixed::Same(before), .. } => Some((*before, None)),
-                    _ => None,
-                });
-                if let Some((before, from)) = stepped_from {
-                    // The field's value at the step's start: one with no number (a blank, a name) comes back as it was,
-                    // not as the slider's stand-in number.
-                    let from = from.unwrap_or_else(|| held.clone());
-                    let no_number = from.as_ref().is_some_and(|value| value.number().is_none());
-                    session.before = Some(if no_number { from } else { Some(V::of_number(before)) });
+                // The events in order, with the field's value as each one finds it: the pass-start value until the first
+                // step lands, then that step's number. So of several steps in one pass only the first can start from a
+                // value with no number (a blank, a name); the later ones start from the number before them.
+                let mut current = held.clone();
+                for event in &edit.events {
+                    match event {
+                        // A drag reads the field when it begins; it may finish passes later, after the field took its values.
+                        EditEvent::Begin { .. } => session.gesture_from = Some(current.clone()),
+                        EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. } => {
+                            let from = match event {
+                                EditEvent::Commit { .. } => session.gesture_from.take().unwrap_or_else(|| current.clone()),
+                                _ => current.clone(),
+                            };
+                            // A value with no number comes back as it was, not as the slider's stand-in number.
+                            let no_number = from.as_ref().is_some_and(|value| value.number().is_none());
+                            if no_number {
+                                session.before = Some(from);
+                            } else if let Mixed::Same(before) = before {
+                                session.before = Some(Some(V::of_number(*before)));
+                            }
+                            current = Some(V::of_number(*after));
+                        }
+                        _ => {}
+                    }
                 }
             }
             cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = V::of_number(rule.settle(*value * scale) / scale));
