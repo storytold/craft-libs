@@ -81,7 +81,14 @@ fn one_line_chars(place: ControlPlace, look: RibbonLook) -> usize {
 /// The label and icon looks of the instance's variant: the variant's text colours at the control's icon side.
 pub(super) fn ink(cx: &StyleCx<'_>) -> (TextLook, IconLook) {
     let color = cx.variant_look().text;
-    (TextLook::new(TypeRole::Label, color.clone()), IconLook::new(super::small_icon(cx, cx.control().icon), color))
+    // A ghost button's label reads as secondary where the app asks for it (`AfterInk::Muted`) and the muted ink passes text contrast.
+    let label = if cx.variant == Variant::GHOST && cx.after_ink_is_muted() {
+        let muted = cx.color(cx.tokens.color.text.muted);
+        Stateful::new(muted).off(States::new(muted, muted, muted, color.off.disabled))
+    } else {
+        color.clone()
+    };
+    (TextLook::new(TypeRole::Label, label), IconLook::new(super::small_icon(cx, cx.control().icon), color))
 }
 
 /// How a button lays out its icon and label.
