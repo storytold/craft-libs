@@ -326,6 +326,7 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         r.read_blocks(&mut sc, body, &rels, &mut blocks, r.chunks.depth);
         r.flush_pending(&mut sc, &mut blocks);
         r.doc.body = blocks;
+        r.finish_field_links(craft_wordmodel::StoryRef::Body);
         unstyle_toc_links(&mut r.doc);
         toc_control_to_toc(&mut r.doc.body);
         toc_field_to_heading(&mut r.doc.body);
@@ -376,6 +377,9 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
     link_text_boxes(&mut r.doc, links);
     if r.shape_ids {
         keep_glued_ids(&mut r.doc, &r.glued);
+    }
+    for part in r.doc.parts.keys().copied().collect::<Vec<_>>() {
+        r.finish_field_links(craft_wordmodel::StoryRef::Part(part));
     }
     let (left, bytes, graphic, elements) = (r.chunks.left, r.chunks.bytes, r.chunks.graphic, pkg.elements_left());
     let mut doc = r.doc;

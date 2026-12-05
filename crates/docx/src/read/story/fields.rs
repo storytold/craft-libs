@@ -25,7 +25,109 @@ fn is_range_instr(instr: &str) -> bool {
     crate::read::is_toc(instr) || instr.trim_start().get(..5).is_some_and(|k| k.eq_ignore_ascii_case("ADDIN"))
 }
 
+/// Give the content control markers of `p` the formatting reading `p` gives them: the
+/// block-level control starts opening it that of the first character after them
+/// (`read_block_sdt`), each control end that of the character before it, and all of them the
+/// paragraph mark's when it holds nothing else.
+fn control_markers_like_their_neighbours(p: &mut craft_wordmodel::Paragraph) {
+    let width = craft_wordmodel::para::OBJ.len_utf8();
+    let markers: Vec<(usize, bool)> = p
+        .objects_with_offsets()
+        .filter_map(|(at, o)| match o {
+            InlineObject::ControlStart { control } if control.block => Some((at, true)),
+            InlineObject::ControlEnd => Some((at, false)),
+            _ => None,
+        })
+        .collect();
+    let lead = markers.iter().enumerate().take_while(|(i, (at, start))| *start && *at == i * width).count() * width;
+    let mut tail = p.len();
+    for (at, start) in markers.iter().rev() {
+        if *start || at + width != tail || *at < lead {
+            break;
+        }
+        tail = *at;
+    }
+    let first = if lead < tail { p.props_of_char(lead).clone() } else { p.mark.clone() };
+    let _ = p.format(0, lead, &|c| *c = first.clone());
+    for (at, _) in markers.iter().filter(|(_, start)| !start) {
+        let before = if *at == 0 { p.mark.clone() } else { p.props_of_char(at - 1).clone() };
+        let _ = p.format(*at, at + width, &|c| *c = before.clone());
+    }
+}
+
 impl Reader<'_> {
+    /// Turn each `HYPERLINK` range field of a story (one whose result ran over a paragraph mark:
+    /// [`Self::spill_fields`]) into its link on the text between its ends, as `end_field` does
+    /// within one paragraph. Only a field with both ends becomes a link: a field left open at the
+    /// end of its story makes no field (ECMA-376 Part 1 §17.16.18), and the model pairs a range
+    /// field's ends only within one block list, so an end in another table cell closes nothing.
+    pub(in crate::read) fn finish_field_links(&mut self, story: craft_wordmodel::StoryRef) {
+        let (mut markers, mut touched) = (Vec::new(), Vec::new());
+        // Later starts first: an inner hyperlink owns its text before an outer link fills gaps.
+        for field in self.doc.field_ranges(story).into_iter().rev() {
+            let Some(target) = hyperlink_target(&field.instr) else { continue };
+            // Empty ranges must keep their code (including the empty-link case in #3287).
+            let paths = self.doc.paths_between(&field.start, &field.end);
+            let nonempty = paths.iter().any(|path| {
+                self.doc.para(story, path).is_some_and(|p| {
+                    let from = if *path == field.start.path { field.start.off + craft_wordmodel::para::OBJ.len_utf8() } else { 0 };
+                    let to = if *path == field.end.path { field.end.off } else { p.len() };
+                    p.text.get(from..to).is_some_and(|text| text.chars().any(|c| c != craft_wordmodel::para::OBJ))
+                        || p.objects_with_offsets().any(|(off, o)| off >= from && off < to && !o.is_marker())
+                })
+            });
+            if !nonempty {
+                continue;
+            }
+            let link = |props: &mut CharProps| {
+                props.link.get_or_insert_with(|| target.clone());
+            };
+            for path in paths {
+                if let Ok(p) = self.doc.para_mut(story, &path) {
+                    let from = if path == field.start.path { field.start.off } else { 0 };
+                    let to = if path == field.end.path { field.end.off } else { p.len() };
+                    // Importing a link must not change the paragraph mark's own formatting, nor an
+                    // inline content control's start: a link is written inside a control, never
+                    // round its start, so the start reads back without it.
+                    let starts: Vec<usize> = p
+                        .objects_with_offsets()
+                        .filter(|(at, o)| (from..to).contains(at) && matches!(o, InlineObject::ControlStart { control } if !control.block))
+                        .map(|(at, _)| at)
+                        .collect();
+                    let mut at = from;
+                    for start in starts {
+                        let _ = p.format(at, start, &link);
+                        at = start + craft_wordmodel::para::OBJ.len_utf8();
+                    }
+                    let _ = p.format(at, to, &link);
+                }
+                touched.push(path);
+            }
+            markers.push((field.start.path, field.start.off));
+            markers.push((field.end.path, field.end.off));
+        }
+        // Remove only paired hyperlink boundaries, after all ranges have used their offsets.
+        markers.sort();
+        for (path, off) in markers.into_iter().rev() {
+            if let Ok(p) = self.doc.para_mut(story, &path) {
+                // Deleting a paragraph's last character gives its mark that character's
+                // formatting; a link's start or end leaving its paragraph empty must not.
+                let mark = p.mark.clone();
+                let _ = p.delete(off, off + craft_wordmodel::para::OBJ.len_utf8());
+                p.mark = mark;
+            }
+        }
+        // Content control markers took their formatting from the characters beside them when
+        // they were read, before the links were made: a link's start or end among them.
+        touched.sort();
+        touched.dedup();
+        for path in touched {
+            if let Ok(p) = self.doc.para_mut(story, &path) {
+                control_markers_like_their_neighbours(p);
+            }
+        }
+    }
+
     // ---- fields ----
 
     pub(super) fn begin_field(&mut self, sc: &mut StoryCtx, props: CharProps, instr: String, locked: bool, dirty: bool, form: String) {
@@ -158,19 +260,40 @@ impl Reader<'_> {
         self.emit_obj(sc, pb, obj, &props);
     }
 
-    /// At a paragraph end, open fields can't keep buffering: emit them (empty result) and
-    /// let the rest of their result flow as ordinary text.
+    /// At a paragraph end, open fields can't keep buffering. A complex field ends at its end
+    /// character, not at a paragraph mark (ECMA-376 Part 1 §17.16.18), so a field in its result
+    /// becomes a range field here, its result flowing on as content up to its end; a `HYPERLINK`
+    /// field's link waits for that end ([`Self::finish_field_links`]). A field still in its code,
+    /// nested in another field's code or holding a legacy form's definition is emitted empty,
+    /// and the rest of its result flows on as ordinary text.
     pub(super) fn spill_fields(&mut self, sc: &mut StoryCtx, pb: &mut PB) {
+        let mut in_instr = false;
         for f in sc.fields.iter_mut() {
+            let nested_in_instr = in_instr;
+            in_instr |= f.phase == Phase::Instr;
             if f.spilled || f.range {
                 continue;
             }
-            f.spilled = true;
-            let form = std::mem::take(&mut f.form);
-            pb.push_obj(
-                InlineObject::Field { instr: f.instr.trim().to_string(), result: String::new(), locked: f.locked, dirty: f.dirty, code: false, form },
-                &f.props,
-            );
+            if f.phase == Phase::Result && !nested_in_instr && f.form.is_empty() {
+                f.range = true;
+                pb.push_obj(InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty }, &f.props);
+            } else {
+                // Incomplete codes and legacy form definitions keep the existing fallback;
+                // the range representation has no place to keep a form's `ffData` yet.
+                f.spilled = true;
+                let form = std::mem::take(&mut f.form);
+                pb.push_obj(
+                    InlineObject::Field {
+                        instr: f.instr.trim().to_string(),
+                        result: String::new(),
+                        locked: f.locked,
+                        dirty: f.dirty,
+                        code: false,
+                        form,
+                    },
+                    &f.props,
+                );
+            }
             for (it, p) in f.buf.drain(..) {
                 match it {
                     Item::Text(t) => pb.push_text(&t, &p),
