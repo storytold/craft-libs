@@ -88,6 +88,19 @@ fn thumb_row_invalid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     levels(data.bind("over", Mixed::each([150.0, 160.0, 190.0, 220.0])).check(refuse_over)).label("Levels").show(ui).into()
 }
 
+/// A row whose second thumb is locked, its value driven by an input elsewhere: it draws as the others and shows its
+/// value on hover, and a press or a key moves only the unlocked thumbs.
+#[story(ThumbRow<'static, 4>, covers = [], drive = Drive::Never)]
+fn thumb_row_locked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let thumbs = [
+        Thumb::new("Black").face(gray(20)),
+        Thumb::new("Shadows").face(gray(90)).locked(true),
+        Thumb::new("Highlights").face(gray(170)),
+        Thumb::new("White").face(gray(240)),
+    ];
+    ThumbRow::new(data.bind("locked", Mixed::each([20.0, 80.0, 170.0, 230.0])), LEVELS).step(1.0).thumbs(thumbs).label("Levels").show(ui).into()
+}
+
 #[story(ThumbRow<'static, 4>, covers = [], drive = Drive::Never)]
 fn thumb_row_track_face(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     levels(data.bind("levels", Mixed::each([30.0, 60.0, 190.0, 220.0])))

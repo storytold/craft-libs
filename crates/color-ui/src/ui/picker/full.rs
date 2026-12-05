@@ -18,8 +18,9 @@ use super::{Collected, ColorPicker, ColorPickerWords, Pass, PickedColor};
 use crate::ui::{AreaMode, AreaShape, CompareSwatch};
 
 /// Two columns that never stack: the two halves of the picker, the right half (compare block and actions over the two
-/// field groups), and each field group (the radio cell, then the channel's letter, field and unit).
-const TWO_COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Content];
+/// field groups), each field group (the radio cell, then the channel's letter, field and unit), and the dialog's Color
+/// Swatches view (the swatches, then the buttons' cell).
+pub(crate) const TWO_COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Content];
 
 /// The models the picker shows and the area modes it offers.
 #[derive(Clone, Copy)]
@@ -91,10 +92,14 @@ impl<'a> Body<'a> {
             Mixed::Same(current) => Mixed::Same(current.color),
             Mixed::Mixed => Mixed::Mixed,
         };
-        let shown = CompareSwatch::new(words.new_color.as_str().to_owned(), pass.shows(pass.shown.color), current).warnings(&self.warnings).show(ui);
+        let shown = CompareSwatch::new(words.new_color.as_str().to_owned(), pass.shows(pass.shown.color), current)
+            .warnings(&self.warnings)
+            .no_current(self.no_current)
+            .show(ui);
         if shown.restore
             && let Mixed::Same(current) = pass.compare
         {
+            got.restored = true;
             got.clicks.push(current);
         }
         if let Some(warning) = shown.warning.and_then(|at| self.warnings.get(at)) {
@@ -148,7 +153,7 @@ impl<'a> Body<'a> {
             }
             let letter = words.grid_label.fill(&[("label", channel.label)]);
             let letter: &str = &letter;
-            let rule = ChannelRule::of(channel);
+            let rule = ChannelRule::in_model(model, channel);
             let value = f64::from(values.values[i]);
             // The unit is the field's kind (typed units, decimals) and its text stands after the field.
             let (kind, unit) = match ChannelUnit::of(channel.unit) {
@@ -165,6 +170,7 @@ impl<'a> Body<'a> {
                 let edit = Field::new(name.clone()).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
                     let field = NumberField::new(name.clone(), Bind::given(pass.shows(Some(value))))
                         .range(rule.range.clone())
+                        .round_trip_f32(rule.round_trip_f32)
                         .step(rule.step)
                         .snap_typed(true)
                         .commit_decimals(usize::from(rule.decimals))

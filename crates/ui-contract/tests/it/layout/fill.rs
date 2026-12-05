@@ -311,6 +311,54 @@ fn fill_children_measure_once_per_sweep() {
     }
 }
 
+/// The rects of the two `Stretch`es that fill a 400-wide row after a probe 40 wide, with `weights` (`None` sets no
+/// weight), and the settled fixture; `asked` counts their measures.
+fn weighted(weights: [Option<f32>; 2], asked: Rc<[Asked; 2]>) -> ([Rect; 2], Fixture) {
+    let seen = Rc::new([RefCell::new(Seen::default()), RefCell::new(Seen::default())]);
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let fixed = RefCell::new(Seen::default());
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+            Probe::new(&fixed).size(Vec2::new(40.0, LINE)).id_salt("fixed").show(ui);
+            for ((seen, asked), (weight, salt)) in shown.iter().zip(asked.iter()).zip(weights.into_iter().zip(LEAVES)) {
+                let leaf = Stretch::new(seen, asked).sizing(Sizing::FillWidth).id_salt(salt);
+                let leaf = if let Some(weight) = weight { leaf.fill_weight(weight) } else { leaf };
+                leaf.show(ui);
+            }
+        });
+    });
+    fixture.room(Vec2::new(400.0, 100.0)).settle();
+    let rects = [seen[0].borrow().rect, seen[1].borrow().rect];
+    (rects, fixture)
+}
+
+#[trial]
+fn children_that_fill_share_the_room_by_their_weights() {
+    let fresh = || Rc::new([Asked::default(), Asked::default()]);
+    let ([even_a, even_b], _) = weighted([None, None], fresh());
+    let even = even_a.width() + even_b.width();
+    assert!((even_a.width() - even_b.width()).abs() < 1.0, "unweighted children share equally: {even_a:?}, {even_b:?}");
+
+    let asked = fresh();
+    let ([a, b], mut fixture) = weighted([Some(55.0), Some(45.0)], Rc::clone(&asked));
+    let dump = format!("{a:?}, {b:?}");
+    assert!((a.width() - b.width() * 55.0 / 45.0).abs() < 1.0, "weights 55 and 45 split the room 55 : 45: {dump}");
+    assert!((a.width() + b.width() - even).abs() < 1.0, "weighted children share the same room the unweighted ones do: {dump}");
+    assert!(a.max.x <= b.min.x + 0.5, "the second follows the first: {dump}");
+    for asked in asked.iter() {
+        asked.ideal.set(0);
+        asked.min.set(0);
+    }
+    fixture.idle(3);
+    assert!(asked.iter().all(|asked| asked.ideal.get() == 0 && asked.min.get() == 0), "a settled weighted row measures nothing again");
+
+    for weights in [[Some(0.0), Some(f32::NAN)], [Some(-3.0), Some(f32::INFINITY)], [Some(2.0), Some(2.0)]] {
+        let ([a, b], _) = weighted(weights, fresh());
+        let dump = format!("{weights:?}: {a:?}, {b:?} against {even_a:?}, {even_b:?}");
+        assert!((a.width() - even_a.width()).abs() < 1.0 && (b.width() - even_b.width()).abs() < 1.0, "the equal split: {dump}");
+    }
+}
+
 /// What fills the start of the `content_row` rig.
 #[derive(Clone, Copy, Debug)]
 enum First {
@@ -361,4 +409,24 @@ fn a_fill_child_of_a_content_sized_row_takes_its_measured_width_and_the_next_mem
     }
     let [_, leaf, _] = content_row(First::Held);
     assert!(leaf.width() >= IDEAL - 0.5, "the held leaf shows at least its ideal: {leaf:?}");
+}
+
+/// A reveal of a rect a scroll body's view already shows moves nothing, so it asks for no second pass: a part that
+/// asks every frame must not make every frame run twice (egui's "request_discard has been called N frames in a row").
+#[trial]
+fn a_reveal_of_a_rect_in_a_scroll_bodys_view_runs_no_second_pass() {
+    let owner = egui::Id::unique("revealed body");
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut egui::Ui| {
+        let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical());
+        Slab::new(props).id(owner).show(ui, |ui, _| {
+            Block::new(Vec2::new(40.0, 600.0)).show(ui);
+        });
+    };
+    frames.idle(4, &mut show);
+    let idle = frames.frame(vec![], &mut show);
+    for _ in 0..3 {
+        craft_ui::testing::contract::queue_reveal(&frames.ctx, owner, Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(20.0, 20.0)));
+        assert_eq!(frames.frame(vec![], &mut show), idle, "a reveal of a rect in view runs no extra pass");
+    }
 }

@@ -13,16 +13,22 @@ pub(crate) const EDGE_REVEAL_STRIP: f32 = 8.0;
 ///
 /// - `hidden`: the user hid every panel, tool and bar in normal mode (Tab); the window then behaves as in body-only
 ///   mode, and Tab shows them again.
+/// - `chrome`: in standard screen mode the user hid the editor's chrome (Tab): the bars and rails built to hide with it
+///   go, the title and status slots stay, and Tab shows them again. The window does not become body-only.
 /// - `panels_hidden`: the panels are hidden and the tools and bars stay (Shift+Tab).
 /// - `tab`: in body-only mode, Tab shows the slots built to reveal until the next Tab.
 /// - `edges`: in body-only mode the pointer at the top, start or end edge shows the slots of that edge.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Reveal {
     hidden: bool,
+    chrome: bool,
     panels_hidden: bool,
     tab: bool,
     edges: [bool; 3],
     shown: Vec<(RevealEdge, Rect)>,
+    /// The edge a reveal request pinned, with the pointer the pinning pass saw: the pin holds while the pointer stays
+    /// the same.
+    pinned: Option<(RevealEdge, Option<Option<Pos2>>)>,
 }
 
 /// What the reveal depends on in this pass.
@@ -75,29 +81,53 @@ const EDGES: [RevealEdge; 3] = [RevealEdge::Top, RevealEdge::Start, RevealEdge::
 
 impl Reveal {
     /// Applies the toggles the window's shell took from the frame state in this pass. `host_only` says the screen mode
-    /// shows the body only; `allow_reveal` is off for a presentation.
-    pub(crate) fn apply(&mut self, toggles: &[ChromeToggle], host_only: bool, allow_reveal: bool) {
+    /// shows the body only; `allow_reveal` is off for a presentation; `standard` says the screen mode is Standard,
+    /// where Tab hides the editor's chrome bars and rails while the window keeps its title and status slots.
+    pub(crate) fn apply(&mut self, toggles: &[ChromeToggle], host_only: bool, allow_reveal: bool, standard: bool) {
         for toggle in toggles {
-            self.toggle(*toggle, host_only, allow_reveal);
+            self.toggle(*toggle, host_only, allow_reveal, standard);
         }
     }
 
-    fn toggle(&mut self, toggle: ChromeToggle, host_only: bool, allow_reveal: bool) {
+    fn toggle(&mut self, toggle: ChromeToggle, host_only: bool, allow_reveal: bool, standard: bool) {
         match toggle {
             ChromeToggle::Panels if host_only => {
                 if allow_reveal {
                     self.tab = !self.tab;
+                    self.pinned = None;
                     if self.tab {
                         self.edges = [false; 3];
                     }
                 }
+            }
+            ChromeToggle::Panels if standard => {
+                self.chrome = !(self.chrome || self.panels_hidden);
+                self.panels_hidden = false;
+                self.end_reveal();
             }
             ChromeToggle::Panels => {
                 self.hidden = !(self.hidden || self.panels_hidden);
                 self.panels_hidden = false;
                 self.end_reveal();
             }
-            ChromeToggle::PanelsKeepTools if !host_only && !self.hidden => self.panels_hidden = !self.panels_hidden,
+            ChromeToggle::PanelsKeepTools if !host_only && !(self.hidden || self.chrome) => self.panels_hidden = !self.panels_hidden,
+            ChromeToggle::ShowPanels => {
+                if self.hidden || self.chrome || self.panels_hidden {
+                    self.hidden = false;
+                    self.chrome = false;
+                    self.panels_hidden = false;
+                    self.end_reveal();
+                }
+            }
+            ChromeToggle::Reveal(Some(edge)) if allow_reveal && !self.tab && (self.only(host_only) || self.chrome || self.panels_hidden()) => {
+                self.edges = [false; 3];
+                self.edges[at(edge)] = true;
+                self.pinned = Some((edge, None));
+            }
+            ChromeToggle::Reveal(None) => {
+                self.edges = [false; 3];
+                self.pinned = None;
+            }
             _ => {}
         }
     }
@@ -105,6 +135,7 @@ impl Reveal {
     /// Ends the Tab and edge reveal and the user's hiding: every screen-mode change does.
     pub(crate) fn clear(&mut self) {
         self.hidden = false;
+        self.chrome = false;
         self.panels_hidden = false;
         self.end_reveal();
     }
@@ -112,6 +143,7 @@ impl Reveal {
     fn end_reveal(&mut self) {
         self.tab = false;
         self.edges = [false; 3];
+        self.pinned = None;
     }
 
     /// Whether the window shows the body only: the screen mode says so or the user hid the chrome.
@@ -129,27 +161,66 @@ impl Reveal {
         self.tab
     }
 
+    /// Whether the user hid every panel, tool and bar.
+    pub(crate) fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Whether the user hid the editor's chrome bars and rails with Tab in standard screen mode; the window's title
+    /// and status slots, and everything of the body that is not a bar, stay.
+    pub(crate) fn chrome_hidden(&self) -> bool {
+        self.chrome
+    }
+
+    /// The edge whose reveal is on, when one is.
+    pub(crate) fn revealed_edge(&self) -> Option<RevealEdge> {
+        EDGES.into_iter().find(|edge| self.edges[at(*edge)])
+    }
+
     /// Whether the edge reveal of `edge` is on.
     pub(crate) fn edge(&self, edge: RevealEdge) -> bool {
         self.edges[at(edge)]
     }
 
-    /// Updates the reveal at the start of a pass. A held button or an open popup freezes the edge reveal: it neither
-    /// starts nor ends.
+    /// Updates the reveal at the start of a pass. A held button or an open popup freezes the edge reveal and a pinned
+    /// edge: they neither start nor end. Hidden panels reveal from the start and end strips as body-only mode does; the
+    /// top strip is body-only mode's alone.
     pub(crate) fn track(&mut self, mode: Tracking, aim: Aim) {
-        if !mode.only || !mode.allow_reveal {
+        if !mode.allow_reveal || !(mode.only || self.panels_hidden()) {
             self.end_reveal();
             return;
         }
-        if self.tab || !mode.edge_reveal {
+        if self.tab || (!mode.edge_reveal && self.pinned.is_none()) {
             self.edges = [false; 3];
             return;
         }
         if aim.frozen {
             return;
         }
+        // The pin holds while the pointer is where the pinning pass saw it (a request carries no pointer, so the first
+        // pass records it); a move or a leave hands the edge back to the strips.
+        if let Some((edge, seen)) = self.pinned {
+            match seen {
+                None => self.pinned = Some((edge, Some(aim.pointer))),
+                Some(held) if held != aim.pointer => self.pinned = None,
+                Some(_) => {}
+            }
+        }
+        if let Some((edge, _)) = self.pinned {
+            self.edges = [false; 3];
+            self.edges[at(edge)] = true;
+            return;
+        }
+        if !mode.edge_reveal {
+            self.edges = [false; 3];
+            return;
+        }
         let pointer = aim.pointer.filter(|point| aim.window.contains(*point));
         for edge in EDGES {
+            if !mode.only && edge == RevealEdge::Top {
+                self.edges[at(edge)] = false;
+                continue;
+            }
             let in_zone = pointer.is_some_and(|point| strip(aim.window, edge, aim.rtl).contains(point));
             let over_slot =
                 self.edges[at(edge)] && pointer.is_some_and(|point| self.shown.iter().any(|(shown, rect)| *shown == edge && rect.contains(point)));

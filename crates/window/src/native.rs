@@ -1,5 +1,6 @@
 //! `NativeWindow`: the operating system's window behind an app window, for what egui has no command for: the
-//! Windows hit test of an app-drawn frame (snap layouts, native move and resize) and a window's opacity.
+//! Windows hit test of an app-drawn frame (snap layouts, native move and resize), keeping an app-drawn frame's window
+//! borderless on Windows, and a window's opacity.
 //!
 //! The hit test is answered by [`Hits`], which the app side implements from the exclusive parts of its last pass.
 //! The pure part (which zone is which `WM_NCHITTEST` value) is here and runs everywhere; the Win32 calls are in
@@ -71,6 +72,12 @@ pub trait Hits: Send + Sync {
 
     /// A caption button's pointer event, from any thread the window procedure runs on.
     fn caption(&self, event: CaptionEvent);
+
+    /// The colour, as red, green and blue, that fills the window's own surface when its size changes, before the
+    /// app's next frame reaches the new area; `None` leaves the surface as it is.
+    fn background(&self) -> Option<[u8; 3]> {
+        None
+    }
 }
 
 /// The `WM_NCHITTEST` result for `zone`, or `None` for the default hit test. Only the maximize button is the
@@ -132,6 +139,18 @@ impl NativeWindow {
         Some(NativeWindow { hwnd: crate::win32::Hwnd::new(win32.hwnd.get()) })
     }
 
+    /// The Win32 `HWND` value of the window, which a driver dialog takes as its owner; `None` on other platforms.
+    pub fn raw_handle(&self) -> Option<std::num::NonZeroIsize> {
+        #[cfg(windows)]
+        {
+            std::num::NonZeroIsize::new(self.hwnd.raw())
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
     /// Sets the window's opacity, 1 being opaque. Returns whether the platform applied it: a layered window on
     /// Windows, `NSWindow.alphaValue` on macOS, nothing elsewhere.
     pub fn set_opacity(&self, opacity: f32) -> bool {
@@ -143,6 +162,23 @@ impl NativeWindow {
         #[cfg(not(windows))]
         {
             crate::mac::set_opacity(&self.title, opacity)
+        }
+    }
+
+    /// Keeps an undecorated window (one the app draws the frame of) borderless: on Windows, takes off the caption and
+    /// border styles winit gives it, which some systems still reserve for the window surface so the content draws
+    /// offset from the pointer, and keeps a maximize of it clear of the taskbar unless the window is in full screen
+    /// (`fullscreen`), which covers the whole monitor. winit puts the styles back when it changes the window's flags,
+    /// so a caller calls this each pass. Returns whether it changed the window: never on other platforms.
+    pub fn keep_borderless(&self, fullscreen: bool) -> bool {
+        #[cfg(windows)]
+        {
+            crate::win32::keep_borderless(self.hwnd, fullscreen)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = fullscreen;
+            false
         }
     }
 
@@ -158,5 +194,21 @@ impl NativeWindow {
             let _ = hits;
             false
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::num::NonZeroIsize;
+
+    /// A driver dialog takes the main window's handle as its owner: a window with a Win32 handle gives that value,
+    /// a null handle gives none, so no dialog is owned by a window that is not there.
+    #[test]
+    fn a_window_gives_its_win32_handle_and_a_null_handle_gives_none() {
+        let window = NativeWindow { hwnd: crate::win32::Hwnd::new(0x1a2b) };
+        assert_eq!(window.raw_handle(), NonZeroIsize::new(0x1a2b));
+        let null = NativeWindow { hwnd: crate::win32::Hwnd::new(0) };
+        assert_eq!(null.raw_handle(), None);
     }
 }

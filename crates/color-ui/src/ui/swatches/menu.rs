@@ -1,5 +1,7 @@
 //! The Swatches panel menu, its commands and file import and export, and the edits the panel's events make.
 
+use std::collections::HashSet;
+
 use craft_behavior::EditEvent;
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
@@ -9,7 +11,7 @@ use craft_ui::menu::PanelRow;
 use craft_ui::patterns::presets::{PresetCommands, PresetEvent, PresetExport, PresetFileRequest, PresetFiles, PresetFooterEvent};
 use craft_ui::runtime::commands::{CommandRef, CommandState};
 
-use super::library::{find_swatch, free_name, group_of, group_rename, reorder_edits, swatch_rename, swatches_full, unique_group_name};
+use super::library::{RowIndex, free_name, group_of, group_rename, reorder_edits, swatch_rename, swatches_full, unique_group_name};
 use super::{MAX_GROUPS, SwatchEdit, SwatchKey, SwatchesState, SwatchesWords};
 use crate::palette::{SwatchColor, SwatchFormat, SwatchGroup, SwatchReport};
 
@@ -49,6 +51,9 @@ pub enum SwatchesCommand {
     /// Write the swatches to a Photoshop swatch file.
     #[command(label = "Export Swatches…")]
     Export,
+    /// Write the swatches as an ACT colour table.
+    #[command(label = "Export Swatches as ACT…")]
+    ExportAct,
     /// Write the swatches to an exchange file with their groups.
     #[command(label = "Export Swatches for Exchange…")]
     ExportExchange,
@@ -59,12 +64,13 @@ pub enum SwatchesCommand {
 
 impl SwatchesCommand {
     /// Every command, in menu order.
-    pub const ALL: [SwatchesCommand; 7] = [
+    pub const ALL: [SwatchesCommand; 8] = [
         SwatchesCommand::NewSwatch,
         SwatchesCommand::NewGroup,
         SwatchesCommand::Import,
         SwatchesCommand::Replace,
         SwatchesCommand::Export,
+        SwatchesCommand::ExportAct,
         SwatchesCommand::ExportExchange,
         SwatchesCommand::Reset,
     ];
@@ -89,7 +95,7 @@ pub struct SwatchesMenuOutput {
 pub struct SwatchesMenu;
 
 impl SwatchesMenu {
-    /// The rows: New Swatch…, New Swatch Group…, a separator, Import, Replace, Export and Export for Exchange, a
+    /// The rows: New Swatch…, New Swatch Group…, a separator, Import, Replace, Export, Export as ACT and Export for Exchange, a
     /// separator, Reset Swatches.
     pub fn rows() -> Vec<PanelRow> {
         let row = |command: SwatchesCommand| PanelRow::Command(CommandRef::from(command));
@@ -100,19 +106,20 @@ impl SwatchesMenu {
             row(SwatchesCommand::Import),
             row(SwatchesCommand::Replace),
             row(SwatchesCommand::Export),
+            row(SwatchesCommand::ExportAct),
             row(SwatchesCommand::ExportExchange),
             PanelRow::Separator,
             row(SwatchesCommand::Reset),
         ]
     }
 
-    /// The state of each command: both exports are disabled while the groups hold no swatch.
+    /// The state of each command: all exports are disabled while the groups hold no swatch.
     pub fn states(groups: &[SwatchGroup]) -> Vec<(SwatchesCommand, CommandState)> {
         let exports = groups.iter().any(|group| !group.entries.is_empty());
         SwatchesCommand::ALL
             .into_iter()
             .map(|command| {
-                let enabled = !matches!(command, SwatchesCommand::Export | SwatchesCommand::ExportExchange) || exports;
+                let enabled = !matches!(command, SwatchesCommand::Export | SwatchesCommand::ExportAct | SwatchesCommand::ExportExchange) || exports;
                 (command, CommandState::new().enabled(enabled))
             })
             .collect()
@@ -120,7 +127,7 @@ impl SwatchesMenu {
 
     /// Carries out `command`. New Swatch reports the foreground added to the selected swatch's (or group's) group, as
     /// the footer's New does, and the panel selects it and opens its name for editing in its next pass; New Swatch
-    /// Group and Reset Swatches report their edits. Import, Replace and the two exports give the file request for the
+    /// Group and Reset Swatches report their edits. Import, Replace and the three exports give the file request for the
     /// host.
     pub fn run_command(
         groups: &[SwatchGroup],
@@ -139,6 +146,7 @@ impl SwatchesMenu {
             SwatchesCommand::Import => output.file = import().request(PresetCommands::Load, None),
             SwatchesCommand::Replace => output.file = import().request(PresetCommands::Replace, None),
             SwatchesCommand::Export => Self::export(groups, state, SwatchFormat::Aco, words, &mut output),
+            SwatchesCommand::ExportAct => Self::export(groups, state, SwatchFormat::Act, words, &mut output),
             SwatchesCommand::ExportExchange => Self::export(groups, state, SwatchFormat::Ase, words, &mut output),
         }
         output
@@ -165,13 +173,13 @@ fn new_swatch_edit(groups: &[SwatchGroup], st: &mut SwatchesState, foreground: S
     if swatches_full(groups) {
         return None;
     }
-    let group = st.selected.as_ref().and_then(|key| group_of(groups, key)).and_then(|index| groups.get(index)).map(|g| g.name.clone());
+    let group = st.selection.lead.as_ref().and_then(|key| group_of(groups, key)).and_then(|index| groups.get(index)).map(|g| g.name.clone());
     let color = SwatchColor::Rgb(foreground.to_rgb_array().map(|v| v.clamp(0.0, 1.0)));
     let name = free_name(groups, words.swatch_n.as_str());
     let key = SwatchKey::Swatch(name.clone());
-    st.selected = Some(key.clone());
+    st.selection = craft_behavior::Selection::single(key.clone());
     st.rename = Some(key);
-    Some(SwatchEdit::Add { group, name, color })
+    Some(SwatchEdit::add(group, name, color))
 }
 
 /// An empty group under a unique name, opened for renaming. `None` when the library holds the most groups.
@@ -185,71 +193,80 @@ fn new_group_edit(groups: &[SwatchGroup], st: &mut SwatchesState, words: &Swatch
 }
 
 /// The edit that deletes the row `key` names, when the library has it.
-fn delete_edit(groups: &[SwatchGroup], key: &SwatchKey) -> Option<SwatchEdit> {
-    match key {
-        SwatchKey::Swatch(name) => find_swatch(groups, name).map(|_| SwatchEdit::Delete { swatch: name.clone() }),
-        SwatchKey::Group(name) => groups.iter().any(|g| g.name == *name).then(|| SwatchEdit::DeleteGroup { group: name.clone() }),
-    }
+fn delete_edit(rows: &RowIndex<'_>, key: &SwatchKey) -> Option<SwatchEdit> {
+    rows.has(key).then(|| match key {
+        SwatchKey::Swatch(name) => SwatchEdit::Delete { swatch: name.clone() },
+        SwatchKey::Group(name) => SwatchEdit::DeleteGroup { group: name.clone() },
+    })
 }
 
-/// The edits one event of the browser makes over `groups`, in order; selection and rename requests go to `st`.
+/// The edits one event of the browser makes over the groups of `rows`, in order; selection and rename requests go to
+/// `st`.
 pub(super) fn event_edits(
-    groups: &[SwatchGroup],
+    rows: &RowIndex<'_>,
     st: &mut SwatchesState,
     event: PresetEvent<SwatchKey>,
     foreground: Srgba,
     words: &SwatchesWords,
 ) -> Vec<SwatchEdit> {
+    let groups = rows.groups();
     match event {
-        PresetEvent::Select { key: SwatchKey::Swatch(name), .. } => {
-            st.selected = Some(SwatchKey::Swatch(name));
-            Vec::new()
-        }
-        PresetEvent::Select { key, .. } | PresetEvent::Activate { key, .. } => {
-            st.selected = Some(key).filter(|k| matches!(k, SwatchKey::Swatch(_)));
-            Vec::new()
-        }
         PresetEvent::Rename { key: SwatchKey::Swatch(old), text, .. } => {
-            let Some(name) = find_swatch(groups, &old).and_then(|at| swatch_rename(groups, at, &text)).filter(|name| *name != old) else {
+            let Some(name) = rows.swatch(&old).and_then(|at| swatch_rename(groups, at, &text)).filter(|name| *name != old) else {
                 return Vec::new();
             };
-            if st.selected == Some(SwatchKey::Swatch(old.clone())) {
-                st.selected = Some(SwatchKey::Swatch(name.clone()));
-            }
+            let (old_key, new_key) = (SwatchKey::Swatch(old.clone()), SwatchKey::Swatch(name.clone()));
+            let swap = |key: &mut SwatchKey| {
+                if *key == old_key {
+                    *key = new_key.clone();
+                }
+            };
+            let selection = &mut st.selection;
+            selection.items.iter_mut().chain(selection.lead.iter_mut()).chain(selection.anchor.iter_mut()).for_each(swap);
             vec![SwatchEdit::Rename { swatch: old, name }]
         }
         PresetEvent::Rename { key: SwatchKey::Group(old), text, .. } => {
-            let Some(name) = groups.iter().position(|g| g.name == old).and_then(|i| group_rename(groups, i, &text)).filter(|name| *name != old)
-            else {
+            let Some(name) = rows.group(&old).and_then(|i| group_rename(groups, i, &text)).filter(|name| *name != old) else {
                 return Vec::new();
             };
             vec![SwatchEdit::RenameGroup { group: old, name }]
         }
-        PresetEvent::Delete(key) => delete_edit(groups, &key).into_iter().collect(),
+        PresetEvent::Delete(key) => delete_edit(rows, &key).into_iter().collect(),
         PresetEvent::MoveTo { key: SwatchKey::Swatch(name), group: SwatchKey::Group(to), .. } => {
-            let (Some(_), Some(target)) = (find_swatch(groups, &name), groups.iter().find(|g| g.name == to)) else {
+            let (Some(_), Some(target)) = (rows.swatch(&name), rows.group(&to).and_then(|i| groups.get(i))) else {
                 return Vec::new();
             };
             vec![SwatchEdit::MoveTo { swatch: name, group: to.clone(), at: target.entries.len() }]
         }
         PresetEvent::Reorder(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => reorder_edits(groups, &after),
-        PresetEvent::Footer(footer) => footer_edits(groups, st, footer, foreground, words),
+        PresetEvent::Footer(footer) => footer_edits(rows, st, footer, foreground, words),
         _ => Vec::new(),
     }
 }
 
 /// The edit a footer button makes.
 fn footer_edits(
-    groups: &[SwatchGroup],
+    rows: &RowIndex<'_>,
     st: &mut SwatchesState,
     event: PresetFooterEvent<SwatchKey>,
     foreground: Srgba,
     words: &SwatchesWords,
 ) -> Vec<SwatchEdit> {
+    let groups = rows.groups();
     match event {
         PresetFooterEvent::New => new_swatch_edit(groups, st, foreground, words).into_iter().collect(),
         PresetFooterEvent::NewGroup => new_group_edit(groups, st, words).into_iter().collect(),
-        PresetFooterEvent::Delete => st.selected.clone().and_then(|key| delete_edit(groups, &key)).into_iter().collect(),
+        PresetFooterEvent::Delete => {
+            // A swatch of a selected group goes with the group: deleting it after the group would find nothing.
+            let chosen: HashSet<&str> =
+                st.selection.items.iter().filter_map(|key| if let SwatchKey::Group(name) = key { Some(name.as_str()) } else { None }).collect();
+            let with_group = |key: &SwatchKey| {
+                matches!(key, SwatchKey::Swatch(_))
+                    && !chosen.is_empty()
+                    && rows.group_of(key).and_then(|i| groups.get(i)).is_some_and(|g| chosen.contains(g.name.as_str()))
+            };
+            st.selection.items.iter().filter(|key| !with_group(key)).filter_map(|key| delete_edit(rows, key)).collect()
+        }
         _ => Vec::new(),
     }
 }
