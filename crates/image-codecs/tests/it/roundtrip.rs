@@ -176,6 +176,29 @@ mod qoi {
     }
 
     #[test]
+    fn linear_grayscale_qoi_expands_channels_without_changing_transfer() {
+        use craft_image_codecs::cicp::Cicp;
+
+        let linear = Cicp { primaries: 2, transfer: Cicp::TRANSFER_LINEAR, matrix: 0, full_range: true };
+        for (src, dst, pixels) in [
+            (ChannelLayout::Gray, ChannelLayout::Rgb, &[128, 128, 128][..]),
+            (ChannelLayout::GrayA, ChannelLayout::Rgba, &[128, 128, 128, 127][..]),
+        ] {
+            let input = [128, 127];
+            let mut image = Image::from_u8(1, 1, src, input[..src.channels()].to_vec()).unwrap();
+            image.cicp = Some(linear);
+            let back = decode(&encode(&image, Format::Qoi, &EncodeOptions::default()).unwrap()).unwrap();
+            assert_eq!(back.cicp, Some(linear));
+            assert_eq!(back.layout(), dst);
+            assert_eq!(back.data(), pixels);
+
+            image.icc = Some(sample_icc(3000));
+            let back = decode(&encode(&image, Format::Qoi, &EncodeOptions::default()).unwrap()).unwrap();
+            assert_eq!(back.cicp, None, "a source profile takes precedence");
+        }
+    }
+
+    #[test]
     fn qoi_flag_respects_colour_metadata_precedence() {
         use craft_image_codecs::cicp::Cicp;
 

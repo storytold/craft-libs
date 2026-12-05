@@ -376,11 +376,17 @@ pub(crate) fn encode(f: Format, src: &Image, plan: Plan, opts: &EncodeOptions) -
         let mut cursor = Cursor::new(Vec::new());
         image::write_buffer_with_format(&mut cursor, img.data(), img.width(), img.height(), color, fmt).map_err(|e| CodecError::encode(f, e))?;
         let mut bytes = cursor.into_inner();
-        // An ICC profile takes precedence over CICP. Only describe
-        // samples as linear when their effective metadata says so.
+        // QOI expands grayscale by replicating its samples into RGB, which does not
+        // change their transfer. The layout conversion drops CICP, so use the source
+        // signal for that case. Its ICC profile still takes precedence.
+        let cicp = match src.layout() {
+            ChannelLayout::Gray | ChannelLayout::GrayA => src.cicp,
+            _ => img.cicp,
+        };
         if f == Format::Qoi
+            && src.icc.is_none()
             && img.icc.is_none()
-            && img.cicp.is_some_and(|c| c.transfer == crate::cicp::Cicp::TRANSFER_LINEAR && c.matrix == 0 && c.full_range)
+            && cicp.is_some_and(|c| c.transfer == crate::cicp::Cicp::TRANSFER_LINEAR && c.matrix == 0 && c.full_range)
         {
             let colorspace = bytes.get_mut(13).ok_or_else(|| CodecError::encode(f, "missing QOI colour-space field"))?;
             *colorspace = 1;
