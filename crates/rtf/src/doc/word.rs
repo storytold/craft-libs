@@ -305,7 +305,10 @@ impl Reader {
                     self.st.fmt.link = link.as_deref().and_then(model::kept_link);
                 }
             }
-            _ => {}
+            // The paragraph frame words are many; they have a method of their own.
+            _ => {
+                self.frame_word(w, p);
+            }
         }
     }
 
