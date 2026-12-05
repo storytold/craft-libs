@@ -165,8 +165,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             },
             None => stage.session::<Scrolled>(sub(id, "scroll")).clone(),
         };
-        (self.offset, self.offset_x) = if self.scrolls { (scrolled.y, scrolled.x) } else { (0.0, 0.0) };
-        self.anchor = scrolled.anchor.filter(|_| self.scrolls);
+        // A collection in a view's body (a canvas's node graph) never scrolls: the view pans what it shows, and the
+        // body it paints at its own origin (wires, captions) could not follow an offset.
+        let scrolls = self.scrolls && !self.in_view;
+        (self.offset, self.offset_x) = if scrolls { (scrolled.y, scrolled.x) } else { (0.0, 0.0) };
+        self.anchor = scrolled.anchor.filter(|_| scrolls);
         self.anchor_at_read = self.anchor;
         self.offset_at_read = self.offset;
         self.offset_x_at_read = self.offset_x;
@@ -259,7 +262,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.edge_parts(comp, pcx);
         self.row_parts(pcx);
         self.notch = comp.items().wheel_notch(pcx.tokens.typography.body.line_height);
-        if !self.scrolls {
+        if !self.scrolls || self.in_view {
             return;
         }
         let view = self.below_header(pcx.content_rect);
@@ -310,7 +313,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let swallowed = self.scrolls && self.middle_scroll(comp, cx);
         self.offset = self.offset.clamp(0.0, self.max_offset(view));
         let header_held = self.header_step(cx);
-        self.offset_x = self.offset_x.clamp(0.0, f64::from((self.content.x - rect.width()).max(0.0)));
+        self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
         self.open_lead(comp);
         self.follow_lead_source(comp);
         // A lead set in place (from the selection, `open_lead`, a row that left) has not rested yet: a lead that comes
@@ -391,7 +394,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             });
         }
         if let Some(at) = self.page_reveal.take().filter(|&at| layout.shown(at)) {
-            cx.core.reveal = Some(self.screen(&layout, rect, at, ScrollPos::default(), rtl));
+            // A row shown through a view's transform reveals where it shows.
+            let row = self.screen(&layout, rect, at, ScrollPos::default(), rtl);
+            cx.core.reveal = Some(self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max))));
         }
     }
 
@@ -901,7 +906,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             && self.scrolls
             && let Some(by) = self.header.reveal_x(part, cx.core.flow.is_rtl())
         {
-            let max = f64::from((self.content.x - self.rows_rect(cx).width()).max(0.0));
+            let max = self.max_offset_x(self.rows_rect(cx).width());
             self.offset_x = (self.offset_x + by).clamp(0.0, max);
             crate::runtime::egui::repaint::request(&cx.core.ctx);
         }
