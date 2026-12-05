@@ -31,7 +31,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height.
     pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && self.content.y > view.height()
+        self.scrolls && !self.in_view && self.content.y > view.height()
     }
 
     /// The rows' rect `view` less the scroll bar's track while the bar shows.
@@ -47,8 +47,14 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         }
     }
 
+    /// How far the rows scroll down in a view `view` high: nowhere in a view's body, which pans them instead.
     pub(super) fn max_offset(&self, view: f32) -> f64 {
-        f64::from((self.content.y - view).max(0.0))
+        if self.in_view { 0.0 } else { f64::from((self.content.y - view).max(0.0)) }
+    }
+
+    /// How far the rows scroll sideways in a view `view` wide: nowhere in a view's body, as `max_offset`.
+    pub(super) fn max_offset_x(&self, view: f32) -> f64 {
+        if self.in_view { 0.0 } else { f64::from((self.content.x - view).max(0.0)) }
     }
 
     pub(super) fn page_rows(&self, layout: &C::ItemLayout, view: f32) -> usize {
