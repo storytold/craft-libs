@@ -67,7 +67,7 @@ pub const MAX_OUTBOX: usize = 1_024;
 
 impl Notifier {
     /// Sends one JSON-RPC message. Never waits: an error when the add-in has exited, or has
-    /// [`MAX_OUTBOX`] messages it hasn't read.
+    /// the maximum number of queued messages it has not yet read.
     pub fn send(&self, msg: &Json) -> Result<(), String> {
         let mut bytes = serde_json::to_vec(msg).map_err(|e| format!("encoding a message: {e}"))?;
         bytes.push(b'\n');
