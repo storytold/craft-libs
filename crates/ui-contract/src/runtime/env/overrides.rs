@@ -91,7 +91,11 @@ impl ThemeScope {
 
 impl PartialEq for ThemeScope {
     fn eq(&self, other: &Self) -> bool {
-        same_def(&self.theme, &other.theme) && self.mode == other.mode && self.contrast == other.contrast && self.density == other.density
+        same_def(&self.theme, &other.theme)
+            && self.accent == other.accent
+            && self.mode == other.mode
+            && self.contrast == other.contrast
+            && self.density == other.density
     }
 }
 
@@ -99,6 +103,7 @@ impl std::fmt::Debug for ThemeScope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ThemeScope")
             .field("theme", &self.theme.as_ref().map(|def| &def.id))
+            .field("accent", &self.accent)
             .field("mode", &self.mode)
             .field("contrast", &self.contrast)
             .field("density", &self.density)

@@ -237,7 +237,11 @@ impl UpdatePromptDialog {
     /// Shows `app`'s icon, developer and accent; the updater passes the app it was made for. Without it the
     /// dialog shows the host's app as the suite lists it.
     pub fn set_app(&mut self, app: &'static App) {
-        self.app = Some(app);
+        if self.app != Some(app) {
+            self.app = Some(app);
+            // The icon may come from the new app.
+            self.icon = IconCell::new();
+        }
     }
 
     /// Whether Update and Restart was picked since the last call. The dialog stays open on that pick, so the
@@ -409,9 +413,11 @@ pub struct UpdateCheckDialog {
     running_version: String,
     status: Status,
     available: Option<Release>,
-    /// Whether this install can update itself: what the app set, else craft-update's detection for the host's
-    /// app, made on the first pass.
+    /// Whether this install can update itself, as the app set it.
     self_updating: Option<bool>,
+    /// craft-update's detection of the same for the shown app, made on the first pass that needs it; used when the
+    /// app set nothing.
+    detected: Option<bool>,
     /// Whether the available release has a file this install can update from
     /// ([`self_update::release_installs`]), as of the last pass.
     release_installs: bool,
@@ -437,6 +443,7 @@ impl UpdateCheckDialog {
             status: Status::Checking,
             available: None,
             self_updating: None,
+            detected: None,
             release_installs: true,
             installing: false,
             message: None,
@@ -452,7 +459,12 @@ impl UpdateCheckDialog {
     /// Shows `app`'s icon, developer and accent; `Updater::run` passes its app each pass. Without it the dialog
     /// shows the host's app as the suite lists it.
     pub fn set_app(&mut self, app: &'static App) {
-        self.app = Some(app);
+        if self.app != Some(app) {
+            self.app = Some(app);
+            // A pass drawn before the updater's first call decoded the host's icon and detected for the host's app.
+            self.icon = IconCell::new();
+            self.detected = None;
+        }
     }
 
     /// Shows these words instead of the scope's [`UpdateWords`] (an app passes its translated words).
@@ -544,7 +556,10 @@ impl UpdateCheckDialog {
         let words = self.words.clone().unwrap_or_else(|| env.words::<UpdateWords>());
         let ok = env.words::<CommonWords>().ok.clone();
         let subject = Subject::of(&env, self.app);
-        let self_updating = *self.self_updating.get_or_insert_with(|| subject.app.is_some_and(self_update::is_self_updating));
+        let self_updating = match self.self_updating {
+            Some(given) => given,
+            None => *self.detected.get_or_insert_with(|| subject.app.is_some_and(self_update::is_self_updating)),
+        };
         self.release_installs = match (subject.app, self.shown_release()) {
             (Some(app), Some(release)) => self_update::release_installs(app, release),
             _ => true,
@@ -663,7 +678,7 @@ impl StackDialog for UpdateCheckDialog {
     /// Answers as pressing the chosen button would. A dialog not yet drawn and not told by
     /// [`with_self_updating`](UpdateCheckDialog::with_self_updating) answers as an install that cannot update itself.
     fn confirm(&mut self, _: &Context) -> Option<CheckChoice> {
-        let offered = self.offered(self.self_updating.unwrap_or(false) && self.release_installs);
+        let offered = self.offered(self.self_updating.or(self.detected).unwrap_or(false) && self.release_installs);
         let choice = self.chosen.unwrap_or(offered.first()?.0);
         (offered.iter().any(|(offered, _)| *offered == choice) && self.answerable(choice)).then_some(choice)
     }

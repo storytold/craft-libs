@@ -472,3 +472,27 @@ fn the_updaters_prompt_shows_the_apps_icon_and_accent() {
     assert!(chip, "the Update chip follows the name");
     assert!(red > plain_red, "the accent fills the default button and the chip: {red} red fills against {plain_red}");
 }
+
+/// A check dialog the app opens and draws before its updater's first run (an iconless host, so it shows the
+/// initial) takes the updater's icon on the run after: the first pass's decoded icon is not kept.
+#[trial]
+fn a_check_dialog_drawn_before_the_updater_runs_takes_its_icon() {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([183, 2, 40, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap_or_else(|error| panic!("the icon encodes: {error}"));
+    let icon: &'static [u8] = Box::leak(png.into_boxed_slice());
+    let branded: &'static craft_update::app::App =
+        Box::leak(Box::new(craft_update::app::App { icon_png: Some(icon), ..craft_update::suite::PDFCRAFT }));
+    let mut dialog = UpdateCheckDialog::new("0.23.0");
+    dialog.set_status(Status::UpToDate);
+    let mut dialogs = DialogHost::new();
+    dialogs.open(dialog);
+    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
+    let (mut fixture, dialogs) = rig_for(dialogs, host);
+    assert!(fixture.texts().iter().any(|t| t.text == "P"), "before the updater runs: the initial");
+    let mut u = Updater::new(branded, "0.23.0").with_pins_path(no_pins());
+    u.run(&mut dialogs.borrow_mut(), true);
+    fixture.idle(3);
+    assert!(!fixture.texts().iter().any(|t| t.text == "P"), "after it runs: the updater's icon");
+}
