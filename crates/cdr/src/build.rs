@@ -8,7 +8,7 @@ use crate::geometry;
 use crate::inline;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
-use crate::model::{Blend, Color, Drawing, Flags, Geometry, Guideline, Layer, LayerKind, Matrix, Object, Outline, Page, Pt, Shape};
+use crate::model::{Blend, Color, Drawing, Flags, Geometry, Guideline, Layer, LayerKind, LeftOut, Matrix, Object, Outline, Page, Pt, Shape};
 use crate::records::{self, Loda};
 use crate::riff::{Chunk, Index, push};
 use crate::styles::Styles;
@@ -18,6 +18,8 @@ use crate::{Error, Warning};
 const RECTANGLE: u32 = 1;
 const ELLIPSE: u32 = 2;
 const CURVE: u32 = 3;
+const TEXT: u32 = 4;
+const BITMAP: u32 = 5;
 const POLYGON: u32 = 0x14;
 const GUIDELINE: u32 = 0x16;
 const PATH: u32 = 0x25;
@@ -64,6 +66,11 @@ struct Ctx<'a, 'b> {
     /// The matrices the `trfd` chunks of clipped groups' objects hold, by chunk; `None` for one
     /// that can't be read.
     trfds: HashMap<*const Chunk, Option<Matrix>>,
+    /// What the read left out, counted.
+    left_out: LeftOut,
+    /// The objects the read has not mapped so far, of every kind and for every reason; a
+    /// guideline is not one.
+    dropped: usize,
 }
 
 /// A chunk an object list keeps for itself.
@@ -126,6 +133,8 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         clip_cut: false,
         own: HashMap::new(),
         trfds: HashMap::new(),
+        left_out: LeftOut::default(),
+        dropped: 0,
     };
     // The `spnd` id is a u16 in files of 16-bit fields (R46).
     let spnd = |b: &[u8]| if p.short { Rd::new(b).u16().map(u32::from) } else { Rd::new(b).u32() };
@@ -165,7 +174,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
     if pages.is_empty() && !master.is_empty() {
         pages.push(Page { size: None, layers: std::mem::take(&mut master) });
     }
-    Ok(Drawing { version, page_size, pages, master, guides, warnings: std::mem::take(cx.warn) })
+    Ok(Drawing { version, page_size, pages, master, guides, warnings: std::mem::take(cx.warn), left_out: cx.left_out })
 }
 
 #[derive(Default)]
@@ -505,6 +514,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 // Linked groups (brush strokes, blends, contours) place their objects with a
                 // matrix of their own, which this reader doesn't apply: they are left out.
                 push(self.warn, Warning::UnsupportedObjects);
+                self.left_out.linked_groups += 1;
+                self.dropped += 1;
             } else if c.id == crate::riff::LIST && !c.is_list(b"lgob") {
                 // Other lists under a layer are looked through (R22).
                 let guides_from = guides.len();
@@ -584,11 +595,15 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let ix = self.ix;
         let Some(loda) = self.own(list, Own::Loda)?.and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn)) else {
             push(self.warn, Warning::Damaged);
+            self.dropped += 1;
             return None;
         };
         // Guidelines count toward the objects a read maps.
         if !self.budget.take_object() {
             push(self.warn, Warning::TooDeep);
+            if loda.kind != GUIDELINE {
+                self.dropped += 1;
+            }
             return None;
         }
         let flags = self.own(list, Own::Flags)?.and_then(|c| flgs_bytes(ix, c)).map_or(Flags::default(), flag_bits);
@@ -645,22 +660,27 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// `container` and the objects of the clipped group `id`, which keep their own transforms.
     /// A group that isn't there is damage; one already being read, past the depth limit or past
     /// the chunks clipped groups may walk is left out with the limit warning, the guidelines it
-    /// holds included. Either way the container stays, as a plain shape.
+    /// holds included. Either way the container stays, as a plain shape, and counts as a container
+    /// that lost what it clips; so does one whose clipped group's objects were all left out. The
+    /// objects of a group left out at a limit count only with that container.
     fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>) -> Object {
         let Some(&group) = self.clips.get(&id) else {
             push(self.warn, Warning::Damaged);
+            self.left_out.emptied_clips += 1;
             return Object::Shape(container);
         };
         if self.open_clips.contains(&id) || self.open_clips.len() >= MAX_CLIP_DEPTH {
             push(self.warn, Warning::TooDeep);
+            self.left_out.emptied_clips += 1;
             return Object::Shape(container);
         }
         self.open_clips.push(id);
-        let (ix, mark) = (self.ix, guides.len());
+        let (ix, mark, counted, dropped) = (self.ix, guides.len(), self.left_out, self.dropped);
         let objects = self.objects(ix.children(group), guides);
         self.open_clips.pop();
         if std::mem::take(&mut self.clip_cut) {
             guides.truncate(mark);
+            self.left_out = LeftOut { emptied_clips: counted.emptied_clips + 1, ..counted };
             return Object::Shape(container);
         }
         // The clipped group's own flags hide or lock the objects it holds; it and the container
@@ -669,6 +689,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         hide_guides(guides, mark, flags);
         hide_guides(guides, mark, container.flags);
         if objects.is_empty() {
+            if self.dropped > dropped {
+                self.left_out.emptied_clips += 1;
+            }
             return Object::Shape(container);
         }
         let mut objects = objects;
@@ -756,7 +779,17 @@ impl<'a, 'b> Ctx<'a, 'b> {
         Some(Object::Shape(Box::new(shape)))
     }
 
+    /// The shape of an object; `None`, counted as an object not mapped, for an object whose shape
+    /// is not read.
     fn geometry(&mut self, loda: &Loda) -> Option<Geometry> {
+        let g = self.shape_of(loda);
+        if g.is_none() {
+            self.dropped += 1;
+        }
+        g
+    }
+
+    fn shape_of(&mut self, loda: &Loda) -> Option<Geometry> {
         let coords = loda.arg(ARG_COORDS);
         // Version 3 counts the first object types from 0, one below the later numbers (R32).
         let kind = if self.p.types_from_zero && loda.kind <= 4 { loda.kind + 1 } else { loda.kind };
@@ -777,8 +810,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
                     return None;
                 }
             },
-            _ => {
+            other => {
                 push(self.warn, Warning::UnsupportedObjects);
+                let count = match other {
+                    TEXT => &mut self.left_out.text,
+                    BITMAP => &mut self.left_out.bitmaps,
+                    _ => &mut self.left_out.other,
+                };
+                *count += 1;
                 return None;
             }
         };
@@ -906,6 +945,8 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
         };
         assert_eq!(cx.outline(1).map(|o| o.dashes.len()), Some(3));
         for _ in 0..3 {

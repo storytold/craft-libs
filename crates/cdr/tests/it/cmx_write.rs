@@ -17,7 +17,7 @@ fn layer(name: &str, objects: Vec<Object>) -> Layer {
 }
 
 fn drawing(pages: Vec<Page>) -> Drawing {
-    Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: Vec::new() }
+    Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: Vec::new(), left_out: Default::default() }
 }
 
 fn square(x: f64, y: f64, side: f64) -> Geometry {

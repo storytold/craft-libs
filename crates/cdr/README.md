@@ -33,7 +33,9 @@ Text, bitmaps, linked groups (blends, contours, brush strokes), B-spline curves,
 pattern, texture and PostScript fills, outline arrowheads, lenses, transparency other than uniform
 transparency of version 13 and later, and merge modes without a VectorCraft blend mode are not
 read; the drawing's
-`warnings` name each kind it held. Drawings of versions after 27 are refused, and so are packages
+`warnings` name each kind it held. Its `left_out` counts the text, bitmaps, linked groups and
+objects of other types left out, and the clipping containers that read as plain shapes because
+nothing they clip was read. Drawings of versions after 27 are refused, and so are packages
 that are encrypted, ZIP64 archives or split across files.
 
 VectorCraft reads a uniform transparency's stored value as the transparency in percent (0 opaque,
