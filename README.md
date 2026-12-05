@@ -357,6 +357,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   paper sizes and page setup, page ranges and numbering; with `ui`, the page view, thumbnails, Page
   Setup, margin handles, header and footer zones, text selection, reading view, page list and
   document tables. The document, its layout and rendering stay in each app.
+- [`craft-plugin-abi`](crates/plugin-abi/README.md): "craft-abi 1" for WebAssembly plugins: the manifest, permission names, host call numbers and the install-time policy gate that checks a package before any guest code runs. No engine. Builds for `wasm32`.
+- [`craft-plugin-sdk`](crates/plugin-sdk/README.md) and [`craft-plugin-sdk-macros`](crates/plugin-sdk-macros/README.md): the guest SDK for "craft-abi 1" plugins. Host calls, handler types, panel trees, and `#[craft_plugin]`, which checks `craft.toml` at compile time and emits the wasm exports. Builds for `wasm32`. Sets `unsafe_code = "deny"` with two explicit allows.
 - [`craft-pcraft-format`](crates/pcraft-format/README.md): the envelope of PhotoCraft's `.pcraft`
   bundle: `Manifest<D>` with the document as a type parameter, `TileRef`, the entry paths, the
   manifest decode limits and the migration runner. The document model stays in PhotoCraft.
