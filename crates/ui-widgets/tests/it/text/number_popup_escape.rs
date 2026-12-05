@@ -233,3 +233,116 @@ fn escape_in_the_same_pass_as_a_step_undoes_it() {
     assert!(!slider_open(&fixture), "Escape closed the slider");
     assert_eq!(now(&value), 41.0, "Escape undid the step from its own pass");
 }
+
+/// One thing done to a [`Level`] field during a case.
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    /// A Right press on the open slider, in its own pass.
+    Right,
+    /// A Right press and Escape that land in one pass.
+    RightThenEscape,
+    Escape,
+    /// The field's range becomes 0 to this, the slider still open.
+    Narrow(f64),
+    /// The caller turns `popup_slider_escape_undoes_step` on or off, the slider still open.
+    Undoes(bool),
+}
+
+/// What the field holds after a case.
+#[derive(Clone, Copy, Debug)]
+enum Expect {
+    /// The value from before the step.
+    Start,
+    /// The value the step left.
+    Stepped,
+    /// A number inside the field's range of 0 to this.
+    Within(f64),
+}
+
+/// One row of the table: its name, the field's start value, whether the option starts on, what happens after the
+/// slider opens, and what the field holds at the end.
+type Case = (&'static str, Option<f64>, bool, &'static [Act], Expect);
+
+/// A Level field over 0 to 100 whose range, option and value the case can change while its slider is open.
+struct Level {
+    fixture: Fixture,
+    value: Rc<Cell<Option<f64>>>,
+    high: Rc<Cell<f64>>,
+    undoes: Rc<Cell<bool>>,
+}
+
+impl Level {
+    fn new(start: Option<f64>, undoes: bool) -> Self {
+        let value = Rc::new(Cell::new(start));
+        let high = Rc::new(Cell::new(100.0));
+        let undoes = Rc::new(Cell::new(undoes));
+        let (held, top, option) = (Rc::clone(&value), Rc::clone(&high), Rc::clone(&undoes));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Level", Bind::bound(&mut now)).range(0.0..=top.get()).step(1.0).popup_slider(0.0..=100.0);
+            let field = if option.get() { field.popup_slider_escape_undoes_step() } else { field };
+            field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        Level { fixture, value, high, undoes }
+    }
+
+    fn act(&mut self, act: Act) {
+        match act {
+            Act::Right => self.fixture.key(Key::ArrowRight, Modifiers::NONE).settle(),
+            Act::RightThenEscape => {
+                self.fixture.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE), key_press(Key::Escape, Modifiers::NONE)]).settle()
+            }
+            Act::Escape => self.fixture.key(Key::Escape, Modifiers::NONE).settle(),
+            Act::Narrow(high) => {
+                self.high.set(high);
+                self.fixture.settle()
+            }
+            Act::Undoes(on) => {
+                self.undoes.set(on);
+                self.fixture.settle()
+            }
+        };
+    }
+}
+
+/// Every way an Escape restore can go: one path applies the field's current range, keeps a blank blank, and runs only
+/// while the option is on, so turning it off mid-session drops the saved value.
+#[trial]
+fn escape_restore_table() {
+    use Act::*;
+    let cases: &[Case] = &[
+        ("Escape after a step", Some(41.0), true, &[Right, Escape], Expect::Start),
+        ("Escape in the pass of the step", Some(41.0), true, &[RightThenEscape], Expect::Start),
+        ("the range narrows before Escape", Some(41.0), true, &[Right, Narrow(10.0), Escape], Expect::Within(10.0)),
+        ("the option turns off before Escape", Some(41.0), true, &[Right, Undoes(false), Escape], Expect::Stepped),
+        ("the option turns off and on again before Escape", Some(41.0), true, &[Right, Undoes(false), Undoes(true), Escape], Expect::Stepped),
+        ("a blank saved value, the range narrowed", None, true, &[Right, Narrow(10.0), Escape], Expect::Start),
+        ("the option off from the start", Some(41.0), false, &[Right, Escape], Expect::Stepped),
+    ];
+    let mut failed = Vec::new();
+    for (name, start, undoes, acts, expect) in cases {
+        let mut level = Level::new(*start, *undoes);
+        open(&mut level.fixture);
+        let mut stepped = None;
+        for act in acts.iter() {
+            level.act(*act);
+            if matches!(act, Right) {
+                stepped = level.value.get();
+                assert!(stepped.is_some() && stepped != *start, "{name}: Right stepped the value from {start:?} to {stepped:?}");
+            }
+        }
+        assert!(!slider_open(&level.fixture), "{name}: Escape closed the slider");
+        let now = level.value.get();
+        let held = match *expect {
+            Expect::Start => now == *start,
+            Expect::Stepped => now == stepped,
+            Expect::Within(high) => now.is_some_and(|now| (0.0..=high).contains(&now)),
+        };
+        if !held {
+            failed.push(format!("{name}: expected {expect:?} (start {start:?}, stepped {stepped:?}), got {now:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "Escape restored the wrong value:\n{}", failed.join("\n"));
+}
