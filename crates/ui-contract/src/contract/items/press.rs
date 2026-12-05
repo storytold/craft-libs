@@ -42,7 +42,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// A press on a row selects it; a double press activates it; a right press asks for its menu.
+    /// A press on a row selects it; a double press activates it; a right press asks for its menu. The release of a
+    /// press that began outside the collection and ended over a row picks that row too: the press that opened the
+    /// popup the rows sit in, which this collection never saw, so a list held open by a field's button is chosen
+    /// without a second press.
     #[expect(
         clippy::cognitive_complexity,
         reason = "one match over the press kinds (select, activate, menu), each arm short; splitting it only moves the match"
@@ -74,6 +77,25 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 .is_some_and(|at| !self.source.enabled(at) || (self.source.is_section(at) && !self.source.section_stop(at)))
         {
             cx.keep_open();
+        }
+        // The release of a press that began outside the collection and ended over a row: the press that opened the
+        // popup the collection sits in (a dropdown's field holds it; the list under it only ever reads it). The
+        // collection's own press machine never saw that press, so none of the click paths below run for it here —
+        // the row under the release takes the pick and the activation a click on it would make, and the layer it is
+        // in closes on that activation. A press that began on the collection reports a phase of its own, and a
+        // normal click takes the paths below; an `ActivateOn::DoubleClick` collection still needs its two clicks.
+        if matches!(props.activate, ActivateOn::Click)
+            && cx.core.activation.as_ref().is_some_and(|activation| !activation.by_key)
+            && !cx.core.press.phase.is_press()
+            && let Some(pos) = crate::runtime::pointer::frame_raw(&ctx).pos
+            && let Some(at) = layout
+                .hit(local(pos), offset)
+                .filter(|&at| self.source.enabled(at) && layout.shown(at) && !(self.source.is_section(at) && !self.source.section_stop(at)))
+        {
+            self.click_pick(comp, at, click_mods.shift, click_mods.cmd, click_mods);
+            self.move_lead(at, LeadSource::Pointer);
+            self.activation_clicks = 1;
+            self.events.push(CollectionEvent::Activate(self.source.key(at)));
         }
         self.pressed = match cx.core.press.phase {
             PressPhase::Down { start, .. } | PressPhase::Held { start, .. }
