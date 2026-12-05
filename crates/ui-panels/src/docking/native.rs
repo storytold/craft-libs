@@ -149,6 +149,24 @@ pub fn reported<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: Viewpor
     (!settled).then(|| Action::set_native(panel.clone(), Some(next)))
 }
 
+/// The action that records the place a drop in the main window moves the native window `window` to: `rect`, the
+/// window's rect in the main window's points the drop marked, at its place on the desktop, the window keeping its own
+/// size. An open window stays at its recorded placement ([`opening`]), so a move of its rect alone would leave it where
+/// it was. `None` for a window with no recorded placement, which opens at its rect ([`restore`]), and while the main
+/// window has not reported its place.
+#[doc(hidden)]
+pub fn dropped<P: Clone>(ctx: &Context, window: &Floating<P>, rect: Rect) -> Option<Action<P>> {
+    let panel = window.panels().next()?;
+    let mut next = window.native.clone()?;
+    let main = WindowHost::of(ctx).facts(ViewportId::ROOT)?;
+    let at = rect.min + main.inner.min.to_vec2();
+    next.normal.pos = at.into();
+    next.position_px = Some([(at.x * next.scale).round() as i32, (at.y * next.scale).round() as i32]);
+    next.maximized = false;
+    next.fullscreen = false;
+    Some(Action::set_native(panel.clone(), Some(next)))
+}
+
 /// Sends the native window shown in `viewport`, which the dock model records at `recorded` (its outer top-left
 /// corner and inner size), to `rect` where it differs by more than rounding: the place the dock gives a window it
 /// sizes itself (a column with steps). The window's next report is that place, which [`reported`] records.
