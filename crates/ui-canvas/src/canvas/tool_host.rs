@@ -93,13 +93,13 @@ use super::navigate::Autoscroll;
 use super::readout::shown as readouts_shown;
 use super::tool::{CanvasTool, DragRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
 use super::zoom_motion::{self, Steer};
-use super::{CanvasSpace, Snap, ToolPass, context_click};
-use crate::canvas_controls::paint_lines;
-use crate::canvas_controls::{SmartGuides, SmartLine};
+use super::{CanvasSpace, Snap, ToolPass, ViewTarget, context_click};
+use crate::canvas_controls::{Measure, SmartGuides, SmartLine};
+use crate::canvas_controls::{paint_lines, paint_measures};
 use crate::contract::{Component, Meta as _, Tooltip, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
-use crate::runtime::commands;
+use crate::runtime::commands::{self, FirePhase, FireSource};
 use crate::runtime::edit::next_gesture_id;
 use crate::runtime::env::{AppValues, Env, EnvValue, EnvView, Label};
 use crate::runtime::memory::{global, with_session};
@@ -292,6 +292,8 @@ pub struct ToolHostResponse {
     pub view: Option<CanvasView>,
     /// The snap lines of this pass from `snap_rect` and `add_snapped`.
     pub snapped: Vec<SnapLine>,
+    /// The distances of this pass from `add_measures`, painted with the snapped lines.
+    pub measures: Vec<Measure>,
     /// Where the app opens its canvas menu: a secondary press on the background the running tool did not take, a
     /// secondary click with the momentary Hand (its secondary drag pans), or the Menu key or Shift+F10.
     pub context: Option<ContextRequest>,
@@ -479,6 +481,26 @@ fn held_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, ho
     })
 }
 
+/// Ends a key's held command once neither the board nor the key that started it holds it down. While the board holds
+/// it, notes the board's key as that key, so a keymap change during the hold does not end it. A hold the board never
+/// named falls back to the command's bound keys.
+fn release_when_up(ctx: &Context, at: Id, around: &commands::CommandChain, down: &[Key], momentary: &mut Momentary) {
+    let Some(held) = momentary.key_held() else {
+        return;
+    };
+    if let Some(key) = commands::held_down(ctx, at, around, &held) {
+        momentary.note_key(key);
+        return;
+    }
+    let up = match momentary.held_key() {
+        Some(key) => !down.contains(&key),
+        None => !commands::bindings(ctx, &commands::CommandRef::from(held)).iter().any(|binding| down.contains(&binding.trigger.chord.key)),
+    };
+    if up {
+        momentary.fired(held, FirePhase::Release);
+    }
+}
+
 /// Space for canvas controls, sampled from the same real and injected held keys as `ToolContext::held`.
 pub(super) fn space_held(ctx: &Context) -> bool {
     keys::held(ctx).contains(&Key::Space)
@@ -608,8 +630,9 @@ impl<'m> ToolHost<'m> {
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
                 for (command, event) in fired {
-                    momentary.fired(command, event.phase);
+                    momentary.fired_by(command, event.phase, event.source == FireSource::Key);
                 }
+                release_when_up(&ctx, pass.id, env.view().command_chain(), &down, momentary);
                 let injected = held_momentary(&ctx, pass.id, env.view().command_chain(), &holds, input.mods);
                 momentary.tool_holding(injected, navigates, input.mods, state.gesture.is_some())
             }
@@ -650,6 +673,7 @@ impl<'m> ToolHost<'m> {
             stand_ins: momentary_tool.is_none(),
             momentary: momentary_tool,
             space,
+            view_target: pass.scroll_bounds,
             canvas: pass.id,
             kind: input.kind,
             slop: input.slop,
@@ -764,9 +788,10 @@ impl<'m> ToolHost<'m> {
         tooltip::at_pointer(ui, pass.id, state.tip.as_ref(), tip_at, phase.is_press() || state.gesture.is_some());
         response.tip = state.tip.as_ref().map(|tip| tip.spec().text.clone());
         if pass.snap.as_ref().is_some_and(|snap| snap.options().smart_guides) {
-            paint_smart_lines(ui, &env, space, &requests.snapped, smart_guide_color);
+            paint_smart_lines(ui, &env, space, &requests.snapped, &requests.measures, smart_guide_color);
         }
         response.snapped = requests.snapped;
+        response.measures = requests.measures;
         let cx = context();
         // A disabled host delivers no key, so it holds none from the app.
         state.claims = if disabled { ToolClaims::NONE } else { effective.claims() };
@@ -891,6 +916,11 @@ impl<'m> ToolHost<'m> {
         with_session(ctx, state_id(canvas), |state: &mut HostState| state.gesture.is_some())
     }
 
+    /// Whether the active tool gesture owns the view's wheel navigation.
+    pub(crate) fn freezes_wheel(ctx: &Context, canvas: Id) -> bool {
+        with_session(ctx, state_id(canvas), |state: &mut HostState| state.gesture.is_some() && state.claims.freeze_wheel)
+    }
+
     /// Whether a control the body of the canvas `canvas` shows (a canvas control, a box, a handle set) has a gesture
     /// in progress: a drag of one of them, not the tool's (that is [`in_gesture`](Self::in_gesture)). It reads the
     /// controls' own gesture records in the viewport the canvas last ran in; false before the canvas's first pass.
@@ -993,17 +1023,19 @@ fn host_style<'a>(ui: &'a Ui, env: &'a Env) -> StyleCx<'a> {
     .surface_ink(env.ink)
 }
 
-/// Paints the smart kinds of the snap `lines` over the canvas through the smart guides' one line loop, in `color` or
-/// the theme's smart guide colour. `SmartGuides` itself paints only inside a canvas body, which the host is not in.
-fn paint_smart_lines(ui: &Ui, env: &Env, space: Option<CanvasSpace>, lines: &[SnapLine], color: Option<DataColor>) {
+/// Paints the smart kinds of the snap `lines` and the `measures` over the canvas through the smart guides' own loops, in
+/// `color` or the theme's smart guide colour. `SmartGuides` itself paints only inside a canvas body, which the host is
+/// not in.
+fn paint_smart_lines(ui: &Ui, env: &Env, space: Option<CanvasSpace>, lines: &[SnapLine], measures: &[Measure], color: Option<DataColor>) {
     let Some(space) = space else { return };
     let smart: Vec<SmartLine> = lines.iter().filter(|line| line.kind.is_smart()).map(|line| SmartLine::of(line, space.view.visible())).collect();
-    if smart.is_empty() {
+    if smart.is_empty() && measures.is_empty() {
         return;
     }
     let content = ContentPainterCx::new(ui.painter().clone(), env, env.ink);
     let style = resolve_style(&host_style(ui, env), SmartGuides::new(&[], &[]).style_key(), ui.ctx(), <SmartGuides<'static> as Component>::style);
     paint_lines(&content, &space.view, &smart, &style, color);
+    paint_measures(&content, &space, measures, &style, color, &env.units());
 }
 
 /// The hover sample of the pass: the pointer's latest position with the pen's reading.
@@ -1071,6 +1103,7 @@ struct Run<'a, 't> {
     /// The momentary set: its tool in `momentary` runs in place of the selected one.
     set: Option<&'a mut Momentary>,
     space: Option<CanvasSpace>,
+    view_target: Option<ViewTarget>,
     /// The canvas's id: the source of the drag sessions its tool starts.
     canvas: Id,
     /// The device kind of the pass's pointer.
@@ -1119,6 +1152,7 @@ struct Run<'a, 't> {
 impl<'a, 't: 'a> Run<'a, 't> {
     fn context(&self, pointer: Option<ToolPointer>) -> ToolContext<'a> {
         let cx = ToolContext::new(self.rect, self.space)
+            .view_target(self.view_target)
             .pointer_motion(pointer::with_pass_pointer(self.ctx, |pass| pass.moved))
             .pointer(pointer)
             .mods(self.mods)
@@ -1169,6 +1203,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.requests.hud = asked.hud.or(self.requests.hud.take());
         self.requests.tip = asked.tip.or(self.requests.tip.take());
         self.requests.snapped.extend(asked.snapped);
+        self.requests.measures.extend(asked.measures);
         self.requests.urls.extend(asked.urls);
         self.requests.pan = asked.pan.or(self.requests.pan);
         if let Some(request) = asked.drag {

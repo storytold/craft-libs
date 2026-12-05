@@ -1311,6 +1311,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         self.content_cells
     }
 
+    /// Thumbnail cards take their size from the zoom, not from their tiles: the grid asks for its card columns.
+    fn width_from_items(&self) -> bool {
+        self.content_cells
+    }
+
     /// The caption place, the detail line, the card look, the picture edge, the actions' place and whether checks show, which `dress`
     /// gives every tile.
     fn dress_inputs(&self) -> u64 {
@@ -1333,10 +1338,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     /// The width of the requested card columns, their gaps and the content inset.
-    fn ideal_width(&self, item: Option<Vec2>, rows: usize, cx: &StyleCx<'_>) -> f32 {
+    fn ideal_width(&self, item: Option<Vec2>, line: f32, cx: &StyleCx<'_>) -> f32 {
         // Content cells take their side from their tiles: with no tiles there is no card to ask room for, and the empty
         // text decides the width.
-        if self.content_cells && rows == 0 {
+        if self.content_cells && line == 0.0 {
             return 0.0;
         }
         let style = GridSizes::of(cx, self);
