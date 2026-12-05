@@ -8,8 +8,9 @@ rust-version.workspace = true
 description = "Components of the craft UI library: buttons, choices, fields, lists, menus, pickers, tabs, tables and bars"
 
 [lib]
-# Every test lives in the `it` integration binary.
-test = false
+# Every pre-existing test lives in the `it` integration binary. The ported `font_box`, `ribbon`,
+# `slider` and `status_bar` modules keep their unit tests in `src`, so the lib test target stays on.
+test = true
 
 [lints]
 workspace = true

@@ -22,6 +22,7 @@ pub mod choice;
 pub mod controls;
 pub mod display;
 pub mod edit;
+pub mod font_box;
 pub mod form;
 pub mod graph;
 pub mod layout_components;
@@ -30,6 +31,9 @@ pub mod menu;
 pub mod notices;
 pub mod pickers;
 pub mod popover;
+pub mod ribbon;
+pub mod slider;
+pub mod status_bar;
 #[cfg(feature = "suite")]
 #[doc(hidden)]
 pub mod story_kit;
