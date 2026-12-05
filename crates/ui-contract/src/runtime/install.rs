@@ -49,6 +49,9 @@ pub struct InstallSpec {
     /// Where the context's background work (document faces, texture loads) runs while no host is installed; none
     /// runs it on `craft_host::default_jobs()`. A host's jobs come first.
     pub jobs: Option<Arc<dyn Jobs>>,
+    /// Whether the app runs eframe's windowless root (`RootViewportMode::Windowless`): the root has no OS window, and
+    /// every window the app shows, its documents included, is a child. See `docs/craft-framework.md` 2.2.
+    pub windowless_root: bool,
 }
 
 /// The modifiers the mouse wheel zooms and scrolls sideways with.
@@ -91,6 +94,7 @@ impl InstallSpec {
             stories: false,
             clipboard: None,
             jobs: None,
+            windowless_root: false,
         }
     }
 
@@ -139,6 +143,15 @@ impl InstallSpec {
     /// Sets the root window's decided frame (`craft_window::policy::decide_for`).
     pub fn frame(mut self, decision: Decision) -> Self {
         self.frame = Some(decision);
+        self
+    }
+
+    /// Declares that the app runs a windowless root (`RootViewportMode::Windowless`). The runtime then sends what is
+    /// asked of the root window (focus, window commands, copies, URLs) to the document window that has the focus,
+    /// leaves the root out of the focus and placement it follows, and asks the root to close when the last document
+    /// window goes.
+    pub fn windowless_root(mut self) -> Self {
+        self.windowless_root = true;
         self
     }
 
@@ -224,6 +237,9 @@ pub fn install(ctx: &Context, spec: InstallSpec) -> Result<(), InstallError> {
     pen::install(ctx, spec.pen);
     env::install_jobs(ctx, spec.jobs);
     clipboard::install(ctx, spec.clipboard);
+    if spec.windowless_root {
+        crate::runtime::egui::root::declare(ctx);
+    }
     windows::install(ctx, with_browser_caps(spec.shell_info), spec.window_system, spec.placement, spec.frame, spec.app_id);
     frame::set_frame_layers(ctx, spec.frame_layers);
     frame::seed_hooked_passes(ctx);
