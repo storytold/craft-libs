@@ -1031,11 +1031,15 @@ impl Player {
     }
 
     fn begin_body(&mut self) {
-        let Some((map, w, h)) = Map::new(&self.st, self.abstract_side).or_else(|| {
-            let mut st = self.st.clone();
-            st.vdc_extent = None;
-            Map::new(&st, self.abstract_side)
-        }) else {
+        // An extent that maps to no frame is replaced by the default one, for the clip too.
+        let mapped = Map::new(&self.st, self.abstract_side).or_else(|| {
+            let fallback = Map::new(&State { vdc_extent: None, ..self.st.clone() }, self.abstract_side);
+            if fallback.is_some() {
+                self.st.vdc_extent = None;
+            }
+            fallback
+        });
+        let Some((map, w, h)) = mapped else {
             self.cut(TruncationReason::OpcodeLimitExceeded);
             return;
         };
@@ -1048,12 +1052,10 @@ impl Player {
         self.pic.width = w;
         self.pic.height = h;
         self.in_picture = true;
-        // A colored background fills the picture, and so does any background of the alpha models,
-        // which translucent colors are drawn over. TRANSPARENCY applies to auxiliary colors only.
-        // The default background is opaque white.
-        if let Some(bg) = self.st.background.or(self.st.alpha.then_some([255, 255, 255, 255]))
-            && (bg != [255, 255, 255, 255] || self.st.alpha)
-        {
+        // BACKGROUND COLOUR fills the picture. In the alpha models, which translucent colors are
+        // drawn over, the default opaque white does too. TRANSPARENCY applies to auxiliary colors
+        // only.
+        if let Some(bg) = self.st.background.or(self.st.alpha.then_some([255, 255, 255, 255])) {
             let segs = vec![Seg::Move(0.0, 0.0), Seg::Line(w, 0.0), Seg::Line(w, h), Seg::Line(0.0, h), Seg::Close];
             self.push(Item::Path { segs, fill: Some(bg), stroke: None, line: LineStyle::default(), even_odd: true, region: None, clips: Vec::new() });
         }
@@ -1381,6 +1383,10 @@ impl Player {
         }
         if id != 6 {
             self.flush_text();
+            // Text past a limit ends the picture before this primitive.
+            if self.pic.truncated {
+                return;
+            }
         }
         if self.draw(id, params).is_none() {
             self.notes.damaged_elements = self.notes.damaged_elements.saturating_add(1);
@@ -2141,6 +2147,28 @@ mod tests {
                 assert_eq!(player.kept, MAX_BYTES - room);
             }
         }
+    }
+
+    #[test]
+    fn a_primitive_after_text_past_the_byte_budget_is_not_drawn() {
+        let line: Vec<u8> = [0i16, 0, 10, 10].iter().flat_map(|w| w.to_be_bytes()).collect();
+        let player = |kept: usize, text: bool| {
+            let mut player = Player::new(576.0);
+            player.st.fonts = Arc::new(vec!["F".repeat(4096)]);
+            player.begin_body();
+            player.kept = kept;
+            if text {
+                player.text = Some(player.pending_text([0.0, 0.0], "a".to_string(), &player.st));
+            }
+            player.primitive(1, &line);
+            player
+        };
+        let room = player(0, false).kept + ITEM_RESERVE;
+        assert_eq!(player(MAX_BYTES - room, false).pic.items.len(), 1, "room for the line alone");
+        // Room for the line but not for the text before it.
+        let p = player(MAX_BYTES - room, true);
+        assert!(p.pic.truncated);
+        assert!(p.pic.items.is_empty(), "{:?}", p.pic.items);
     }
 
     #[test]

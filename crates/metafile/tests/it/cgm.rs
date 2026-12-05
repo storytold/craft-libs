@@ -713,6 +713,22 @@ fn transparency_leaves_the_background_drawn() {
 }
 
 #[test]
+fn a_degenerate_extent_clips_to_the_default_frame() {
+    let c = read(&cgm(&[], &[el(2, 6, &be(&[10, 10, 10, 20]))], &[el(4, 1, &be(&[0, 0, 100, 100]))]));
+    let [Item::Path { region, .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
+    assert!(region.as_ref().is_some_and(|r| r.iter().all(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0) && !r.is_empty()), "{region:?}");
+}
+
+#[test]
+fn an_explicit_white_background_is_drawn() {
+    let c = read(&cgm(&[], &[extent(), el(2, 7, &[255, 255, 255])], &[]));
+    let [Item::Path { fill, .. }] = &c.picture.items[..] else { panic!("the background: {:?}", c.picture.items) };
+    assert_eq!(*fill, Some([255, 255, 255, 255]));
+    // Without BACKGROUND COLOUR nothing is drawn.
+    assert!(read(&cgm(&[], &[extent()], &[])).picture.items.is_empty());
+}
+
+#[test]
 fn a_font_list_keeps_its_first_256_names() {
     let names: Vec<u8> = (0..300).flat_map(|i| s(&format!("F{i}"))).collect();
     let text = |font: i16| [el(5, 10, &be(&[font])), el(4, 4, &[be(&[100, 100, 1]), s("x")].concat())];
