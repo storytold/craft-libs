@@ -2,6 +2,8 @@
 
 pub(crate) mod blend_rows;
 pub(crate) mod comps;
+#[path = "../../src/ui/filter/kind_button_look_tests.rs"]
+mod kind_button_look_tests;
 pub(crate) mod options;
 pub(crate) mod panel_drag_menu;
 pub(crate) mod panel_eye;
