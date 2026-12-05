@@ -255,7 +255,7 @@ pub(crate) struct Frame {
 
 /// Parses a WMF (placeable or plain) or EMF file.
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
-    dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
+    let _budget = dib::BudgetGuard::start(dib::MAX_DECODE_PIXELS);
     parse_nested(bytes, 0)
 }
 
@@ -277,21 +277,23 @@ pub fn parse_with(bytes: &[u8], substitute: std::rc::Rc<Substitute>) -> Result<P
     parse(bytes)
 }
 
-/// The image files inside a metafile that this build can't decode, each once, in drawing order.
+/// The image files inside a metafile that this build can't decode, each once, in the order the
+/// file declares them.
 pub fn undecodable_images(bytes: &[u8]) -> Vec<Vec<u8>> {
-    let found = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Vec<u8>>::new()));
+    type Found = (Vec<Vec<u8>>, std::collections::HashSet<Vec<u8>>);
+    let found = std::rc::Rc::new(std::cell::RefCell::new(Found::default()));
     let sink = found.clone();
     let _ = parse_with(
         bytes,
         std::rc::Rc::new(move |img: &[u8]| {
-            let mut v = sink.borrow_mut();
-            if !v.iter().any(|x| x == img) {
-                v.push(img.to_vec());
+            let (list, seen) = &mut *sink.borrow_mut();
+            if seen.insert(img.to_vec()) {
+                list.push(img.to_vec());
             }
             None
         }),
     );
-    found.take()
+    found.take().0
 }
 
 /// [`parse`] for a metafile inside the one being parsed: it draws on the same budgets.

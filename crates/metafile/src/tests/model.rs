@@ -554,10 +554,11 @@ fn a_turned_bitmap_keeps_its_pixels_and_carries_the_turn() {
 #[test]
 fn compressed_bitmaps_share_one_decode_budget_per_file() {
     let small = png(3, 1, [0, 0, 0, 255]);
-    crate::dib::set_decode_budget(7);
+    let budget = crate::dib::BudgetGuard::start(7);
     assert!(crate::dib::decode_compressed(&small).is_some());
     assert!(crate::dib::decode_compressed(&small).is_some());
     assert!(crate::dib::decode_compressed(&small).is_none(), "one pixel left: the third image is not decoded");
+    drop(budget);
     // Every parse starts with the whole budget again.
     let p = parse_emf(&[stretch_dibits(3, 1, 5, &small)]);
     assert_eq!(p.items.len(), 1);
@@ -628,14 +629,22 @@ fn truncated_and_mutated_files_with_these_records_never_panic() {
 
 #[test]
 fn an_image_this_build_cannot_decode_is_listed_and_drawn_from_the_callers_copy() {
-    // WebP has no decoder in this crate; only its signature matters here.
-    let webp = b"RIFF\x0c\0\0\0WEBPVP8 \0\0\0\0".to_vec();
-    let obj = cat(vec![h32(0xDBC0_1002), h32(1), h32(0), h32(0), h32(0), h32(0), h32(1), webp.clone()]);
+    // A format with no decoder in this build; other crates in one build can switch WebP or TIFF
+    // on in `image`. Only the signature matters here.
+    let Some(img) =
+        [(image::ImageFormat::WebP, b"RIFF\x0c\0\0\0WEBPVP8 \0\0\0\0".to_vec()), (image::ImageFormat::Tiff, b"II*\0\x08\0\0\0\0\0".to_vec())]
+            .into_iter()
+            .find(|(f, _)| !f.reading_enabled())
+            .map(|(_, b)| b)
+    else {
+        return;
+    };
+    let obj = cat(vec![h32(0xDBC0_1002), h32(1), h32(0), h32(0), h32(0), h32(0), h32(1), img.clone()]);
     let draw = prec(0x401A, 2, &cat(vec![h32(0), h32(2), f32s(&[0.0, 0.0, 2.0, 2.0]), f32s(&[0.0, 0.0, 40.0, 20.0])]));
     let file = emf(&[plus_comment(&[plus_header(false), prec(0x4008, 0x0500 | 2, &obj), draw])], [0; 4], [0; 4]);
     let bitmaps = |p: &Picture| p.items.iter().filter(|i| matches!(i, Item::Bitmap { .. })).count();
     assert_eq!(bitmaps(&parse(&file).unwrap()), 0);
-    assert_eq!(crate::undecodable_images(&file), vec![webp]);
+    assert_eq!(crate::undecodable_images(&file), vec![img]);
 
     let copy = |rgba: Vec<u8>| {
         crate::parse_with(&file, std::rc::Rc::new(move |_: &[u8]| Some(crate::Decoded { width: 2, height: 2, rgba: rgba.clone() }))).unwrap()

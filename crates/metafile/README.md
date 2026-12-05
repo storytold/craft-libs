@@ -14,6 +14,9 @@ Windows metafiles for the Craft apps: one reader for WMF, EMF and EMF+, and writ
   itself, such as a browser build, turns default features off to leave it out.
 - `undecodable_images` lists the image files inside a metafile that this build can't decode (TIFF
   without `tiff`, WebP), and `parse_with` draws the bitmaps a host decoded for them in their place.
+  Cargo builds one `image` for the whole dependency graph: when another crate in it turns on
+  `image`'s `tiff` or `webp` feature, those files decode here too and are not listed, so a host
+  that relies on leaving a decoder out checks its whole graph.
 
 The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
 (PNG, JPEG, GIF, BMP and, with `tiff`, TIFF decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`

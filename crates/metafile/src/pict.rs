@@ -1456,7 +1456,7 @@ fn qt_image(d: &[u8]) -> Option<([u8; 4], Affine, Rect, &[u8])> {
 
 /// Read a QuickDraw picture.
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
-    crate::dib::set_decode_budget(crate::dib::MAX_DECODE_PIXELS);
+    let _budget = crate::dib::BudgetGuard::start(crate::dib::MAX_DECODE_PIXELS);
     parse_nested(bytes)
 }
 
