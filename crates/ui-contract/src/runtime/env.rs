@@ -81,8 +81,8 @@ pub(crate) struct FooterSlotOf {
 }
 
 /// The flow facts of the body around a memoized view that its content is laid out by: whether that body is a
-/// content-sized or a given column, the axes it sizes from its content, the axis it shares among the children that fill
-/// it, whether the view runs in a least measure, the
+/// content-sized or a given column, the axes it sizes from its content, the axis the view tells about when its content
+/// fills it (`Scoped::view_fill_axis`), whether the view runs in a least measure, the
 /// axes a scrolling body leaves unbounded, whether it fills a beside label's cell, whether its leaves fit the view's
 /// room (`Scoped::view_fits`), and where the view stands in that body's flow: whether it starts the flow, after a rule
 /// or not (`layout::flow_start`), and the gap a `Stack` body leaves before it (`Scoped::flow_gap`). A measuring run of a
@@ -216,7 +216,8 @@ pub struct Scoped {
     pub(crate) fill_share: Option<f32>,
     /// The memoized view whose content the scope's direct children run in, with the axis the body around that view
     /// shares (its `fill_body`'s): a child given that axis to fill tells the view (`layout::fill_size`), which then is
-    /// a child that fills that body (`contract::lazy`).
+    /// a child that fills that body (`contract::lazy`). A view nested directly in such a view's content keeps the axis
+    /// and passes a fill of its own content on (`layout::pass_view_fill`).
     pub(crate) fill_view: Option<(Id, craft_behavior::Axis)>,
     /// The memoized view and measuring axis its direct content reports filling, independently of shared layout.
     pub(crate) content_fill_view: Option<(Id, craft_behavior::Axis)>,
@@ -579,17 +580,21 @@ impl Scoped {
     ///
     /// In a body that shares an axis among the children that fill it (`fill_body`), a direct child of the content
     /// given that axis to fill tells the view `view` (`fill_view`): the view is then one of the children that fill the
-    /// body, given its share as its room, as the child shown without the view would be. A view that is a unit of a
+    /// body, given its share as its room, as the child shown without the view would be. A view that is a direct child of
+    /// another view's content (`fill_view` set here) keeps that view's axis: a direct child of its own content given the
+    /// axis to fill tells it, and it tells the view around it (`layout::pass_view_fill`). A view that is a unit of a
     /// shrinking `Row` that does not share its width sizes from its content along x, as the row counted it: a child
     /// that fills there takes its measured width, not the row's flow region a view the row does not narrow is shown in.
     ///
-    /// `fills` is the body's measuring axis for separate content-fill bookkeeping (`layout::view_fill_axis`).
+    /// `content_fills` is the body's measuring axis for separate content-fill bookkeeping (`layout::view_fill_axis`).
     /// `flow` is the flow the content's direct children go on with (`view_flow`, from `layout::open_view_flow`): they
     /// keep the gap a `Stack` body around the view leaves before it.
-    pub(crate) fn start_view_room(&mut self, view: Id, flow: Option<Id>, fills: Option<craft_behavior::Axis>) {
+    pub(crate) fn start_view_room(&mut self, view: Id, flow: Option<Id>, content_fills: Option<craft_behavior::Axis>) {
         let fits = self.view_fits();
         let row_unit = matches!(self.shrink, Some(Shrink::Count(_) | Shrink::Least(_) | Shrink::Apply(_)));
         let shares = self.shares();
+        let share = self.fill_share;
+        let fills = self.view_fill_axis();
         let gap = self.flow_gap();
         let (content_column, given_column, egui_cell) = (self.content_column, self.given_column, self.egui_cell);
         // The view stands on the line of the row around it only to fill it, as a levelled unit does: a fill-width row in
@@ -601,8 +606,15 @@ impl Scoped {
         self.row_line = line;
         self.view_flow = flow;
         self.stack_gap = flow.zip(gap);
-        self.fill_view = shares.map(|axis| (view, axis));
-        self.content_fill_view = fills.map(|axis| (view, axis));
+        self.fill_view = fills.map(|axis| (view, axis));
+        self.content_fill_view = content_fills.map(|axis| (view, axis));
+        // The content's children that fill the shared axis split the view's share as the body's children do: each
+        // takes the body's share of one weight times its own weight, and the view takes their sum with the rest of its
+        // content (`layout::view_fixed`).
+        if let Some(axis) = shares.filter(|axis| fills == Some(*axis)) {
+            self.fill_body = Some((view, axis));
+            self.fill_share = share;
+        }
         if fits {
             self.shrink = Some(Shrink::Fit);
         }
@@ -631,6 +643,16 @@ impl Scoped {
         match self.fill_body {
             Some((_, axis)) => Some(axis),
             None => None,
+        }
+    }
+
+    /// The axis a memoized view shown in flow here tells about when its content fills it: the one the enclosing body
+    /// shares (`shares`), else the one the view whose content the scope's direct children run in passes on
+    /// (`fill_view`).
+    pub(crate) const fn view_fill_axis(&self) -> Option<craft_behavior::Axis> {
+        match (self.fill_body, self.fill_view) {
+            (Some((_, axis)), _) | (None, Some((_, axis))) => Some(axis),
+            (None, None) => None,
         }
     }
 
@@ -690,7 +712,7 @@ impl Scoped {
             content_column: self.content_column,
             given_column: self.given_column,
             content: self.content,
-            shares: self.shares(),
+            shares: self.view_fill_axis(),
             least: self.least,
             unbounded: self.unbounded,
             cell_fills: self.cell_fills,
