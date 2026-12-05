@@ -587,7 +587,7 @@ impl CanvasTool for EdgeMeasured {
 fn slanted_in(shape: &egui::Shape, color: egui::Color32, legs: &mut Vec<[Pos2; 2]>) {
     match shape {
         egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| slanted_in(shape, color, legs)),
-        egui::Shape::LineSegment { points, stroke } if stroke.color == color && (points[1] - points[0]).min_elem().abs() > 0.5 => {
+        egui::Shape::LineSegment { points, stroke } if stroke.color == color && (points[1] - points[0]).abs().min_elem() > 0.5 => {
             legs.push(*points);
         }
         _ => {}
