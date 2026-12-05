@@ -8,7 +8,7 @@ use crate::canvas::canvas_space;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{Input, Metrics};
 use egui::Response;
@@ -43,12 +43,16 @@ pub struct StraightLinePreview {
     /// A filled disc in the line colour at `from`, twice the thick stroke wide: the brush end of the smoothing string.
     #[prop(flag)]
     dot: bool,
+    /// The line in this colour and without the halo: the brush leash, in the user's Brush Leash colour. Without one
+    /// the line is the overlay stroke over its halo.
+    #[prop]
+    color: Option<DataColor>,
 }
 
 impl StraightLinePreview {
     /// A line named `label` from `from` to `to` (document units).
     pub fn new(label: impl Into<Label>, from: Point, to: Point) -> Self {
-        StraightLinePreview { common: Common::new(), from, to, dot: false }.label(label)
+        StraightLinePreview { common: Common::new(), from, to, dot: false, color: None }.label(label)
     }
 }
 
@@ -80,10 +84,20 @@ impl Component for StraightLinePreview {
         }
         let ends = PaintShape::Path(vec![start, end]);
         let draw = ui.draw();
-        draw.stroke(&ends, StrokeWidth::Thick, cx.style.halo);
-        draw.stroke(&ends, StrokeWidth::Thin, cx.style.line);
-        if self.dot {
-            draw.fill(&PaintShape::Circle(start, cx.style.dot), cx.style.line);
+        match self.color {
+            Some(color) => {
+                draw.stroke(&ends, StrokeWidth::Thin, color);
+                if self.dot {
+                    draw.data_fill(&PaintShape::Circle(start, cx.style.dot), color);
+                }
+            }
+            None => {
+                draw.stroke(&ends, StrokeWidth::Thick, cx.style.halo);
+                draw.stroke(&ends, StrokeWidth::Thin, cx.style.line);
+                if self.dot {
+                    draw.fill(&PaintShape::Circle(start, cx.style.dot), cx.style.line);
+                }
+            }
         }
     }
 

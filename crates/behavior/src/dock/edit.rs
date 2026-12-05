@@ -282,7 +282,11 @@ impl<P: Clone + Eq + Hash> Layout<P> {
 /// A column without its sizes: its groups and their state, and whether it is collapsed.
 fn column_shape<P: Clone>(column: &Column<P>) -> Column<P> {
     Column {
-        groups: column.groups.iter().map(|g| Group { height: None, flyout_width: None, flyout_offset: None, ..g.clone() }).collect(),
+        groups: column
+            .groups
+            .iter()
+            .map(|g| Group { height: None, flyout_height: None, flyout_width: None, flyout_offset: None, ..g.clone() })
+            .collect(),
         width: None,
         iconic: column.iconic,
         iconic_width: None,
@@ -449,8 +453,9 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 return Err(DockError::MissingPanel);
             }
             let taken = column.groups.remove(group);
+            let part = !column.groups.is_empty();
             let id = self.drop_if_empty(&place);
-            return Ok(Moving { id, ..Moving::taken(taken, source) });
+            return Ok(Moving { id, part, ..Moving::taken(taken, source) });
         };
         if let Some(Node::Stack { entries }) = self.node_of_mut(&place)
             && entries.len() > 1
@@ -478,14 +483,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 if columns.is_empty() {
                     self.take_node(&path);
                 }
-                Ok(Moving { column: taken, id: None })
+                Ok(Moving { column: taken, id: None, part: false })
             }
             Some(PanelPlace::Floating { window, .. }) => {
                 if window >= self.floating.len() {
                     return Err(DockError::MissingPanel);
                 }
                 let taken = self.floating.remove(window);
-                Ok(Moving { column: Column { width: Some(taken.rect.width()), ..taken.column }, id: Some(taken.id) })
+                Ok(Moving { column: Column { width: Some(taken.rect.width()), ..taken.column }, id: Some(taken.id), part: false })
             }
             Some(PanelPlace::Node(_)) | None => Err(DockError::InvalidPlacement),
         }
@@ -500,7 +505,8 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     }
 
     /// Insert groups taken by [`Self::take_unit`] (or a new single-panel group). A new column, docked or floating,
-    /// keeps the moving column's state; groups that join a column take that column's.
+    /// keeps the moving column's state, expanded when they are part of a collapsed column; groups that join a column
+    /// take that column's.
     /// `canvas` is the protected-panel test an outer edge drop narrows by ([`Self::edge_path`]).
     pub(super) fn insert_moving(&mut self, moving: Moving<P>, to: Target<P>, canvas: &dyn Fn(&P) -> bool) -> Result<(), DockError> {
         let mut moving = moving;
@@ -517,7 +523,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                     Some(id) => id,
                     None => self.fresh_window_id(),
                 };
-                let window = Floating::new(id, Column { width: None, ..moving.column }, rect);
+                let window = Floating::new(id, moving.into_window_column(), rect);
                 let edge = edge.filter(|_| window.column.iconic);
                 self.floating.push(Floating { edge, ..window });
                 Ok(())
@@ -578,7 +584,17 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                             moving.column.groups.iter_mut().for_each(|group| group.height = height);
                         }
                         let index = place.group_index().ok_or(DockError::InvalidPlacement)?;
-                        let groups = &mut self.column_mut(&place).ok_or(DockError::MissingTarget)?.groups;
+                        let column = self.column_mut(&place).ok_or(DockError::MissingTarget)?;
+                        // Groups shown at a width of their own, in a floating window or an expanded column, keep it
+                        // as the flyout width of the collapsed column they join.
+                        if column.iconic
+                            && !moving.column.iconic
+                            && let Some(width) = moving.column.width
+                        {
+                            let flyout = (column.width != Some(width)).then_some(width);
+                            moving.column.groups.iter_mut().for_each(|group| group.flyout_width = flyout);
+                        }
+                        let groups = &mut column.groups;
                         let index = (index + usize::from(below)).min(groups.len());
                         groups.splice(index..index, moving.column.groups);
                         Ok(())

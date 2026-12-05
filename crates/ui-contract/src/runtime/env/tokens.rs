@@ -4,7 +4,7 @@ use super::root::{ResolvedRoot, RootEnv};
 use crate::runtime::egui::pass;
 use crate::runtime::pass_state;
 use crate::style::UiTokens;
-use craft_theme::{AppId, AppSizes, Appearance, Contrast, Mode, Rgba, SUITE_DEFAULT, Size, TextSize, ThemeDef, ThemeId, builtins};
+use craft_theme::{AccentSeeds, AppId, AppSizes, Appearance, Contrast, Mode, SUITE_DEFAULT, Size, TextSize, ThemeDef, ThemeId, builtins};
 use egui::Context;
 use std::sync::Arc;
 
@@ -112,7 +112,7 @@ fn resolve_inputs(inputs: &TokenInputs) -> Arc<UiTokens> {
             .find_map(|id| themes.iter().find(|theme| theme.id.as_str() == id))
             .unwrap_or(&themes[0]),
     };
-    let accented = inputs.accent.map(|seed| theme.with_accent(seed));
+    let accented = inputs.accent.map(|seeds| theme.with_accents(seeds));
     Arc::new(UiTokens::of_theme(accented.as_ref().unwrap_or(theme), appearance, inputs.app.as_ref(), &inputs.sizes))
 }
 
@@ -123,7 +123,7 @@ pub(crate) struct TokenInputs {
     pub(super) theme: ThemeId,
     pub(super) theme_def: Option<Arc<ThemeDef>>,
     /// The user's accent over the theme.
-    pub(super) accent: Option<Rgba>,
+    pub(super) accent: Option<AccentSeeds>,
     pub(super) mode: Mode,
     pub(super) contrast: Contrast,
     pub(super) density: Size,

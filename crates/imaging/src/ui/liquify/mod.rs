@@ -698,7 +698,8 @@ impl Edit {
         let cursor = self.cursor_options;
         let LiquifyView { canvas, canvas_id, .. } = state;
         if let (Some(ctx), Some(id)) = (ctx, *canvas_id) {
-            match self.settings.tool {
+            // These tools request no URLs, so the cancel response has nothing to open.
+            let _ = match self.settings.tool {
                 LiquifyTool::Hand => ToolHost::new().cancel(ctx, id, &mut canvas.hand, reason),
                 LiquifyTool::Zoom => ToolHost::new().cancel(ctx, id, &mut canvas.zoom, reason),
                 _ => ToolHost::new().cancel(ctx, id, &mut canvas.tool(&mut self.settings, &cursor), reason),
