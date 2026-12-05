@@ -18,7 +18,7 @@ pub struct Limits {
     /// Chunks in the index, nested ones included, and the entries and styles of the style table;
     /// in a `.cmx` file, its chunks, table entries and page instructions.
     pub chunks: usize,
-    /// Objects mapped (shapes, groups and guidelines).
+    /// Objects mapped (shapes, images, groups and guidelines).
     pub objects: usize,
     /// Points of all curves together.
     pub coordinates: usize,
@@ -32,6 +32,18 @@ pub struct Limits {
     /// `trfd` runs once per read and counts every chunk it looks at. Past them a container's group
     /// is left out, with a warning.
     pub clipped_chunks: usize,
+    /// Bytes of one bitmap's decoded pixels and transparency mask: 3 a pixel for RGB, indexed
+    /// and L\*a\*b\*, 4 for CMYK, 1 for grayscale, 1 bit for 1-bit bitmaps, and 1 more for a mask.
+    /// A bigger bitmap is left out, with the [`Warning::TooDeep`] warning.
+    ///
+    /// [`Warning::TooDeep`]: crate::Warning::TooDeep
+    pub image_bytes: usize,
+    /// Bytes of all bitmaps' decoded pixels and transparency masks together, counted as
+    /// `image_bytes` counts them, each bitmap once however many objects show it. Past them a
+    /// bitmap is left out, with the [`Warning::TooDeep`] warning.
+    ///
+    /// [`Warning::TooDeep`]: crate::Warning::TooDeep
+    pub bitmap_bytes: usize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -52,6 +64,8 @@ impl Default for Limits {
             arguments: 64,
             dashes: 16_000_000,
             clipped_chunks: 2_000_000,
+            image_bytes: 320 * MIB,
+            bitmap_bytes: 512 * MIB,
         }
     }
 
@@ -69,6 +83,8 @@ impl Default for Limits {
             arguments: 64,
             dashes: 8_000_000,
             clipped_chunks: 2_000_000,
+            image_bytes: 160 << 20,
+            bitmap_bytes: 256 << 20,
         }
     }
 }
@@ -83,13 +99,29 @@ pub(crate) struct Budget {
     coordinates: usize,
     dashes: usize,
     clipped_chunks: usize,
+    bitmap_bytes: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
     refused: bool,
 }
 
 impl Budget {
     pub(crate) fn new(limits: Limits) -> Self {
-        Budget { limits, inflated: 0, chunks: 0, objects: 0, coordinates: 0, dashes: 0, clipped_chunks: 0, refused: false }
+        Budget { limits, inflated: 0, chunks: 0, objects: 0, coordinates: 0, dashes: 0, clipped_chunks: 0, bitmap_bytes: 0, refused: false }
+    }
+
+    /// A bitmap that decodes to `bytes` bytes, or `false` when it is bigger than one bitmap may
+    /// be or past the bytes the read's bitmaps may take (nothing is taken then).
+    pub(crate) fn take_bitmap(&mut self, bytes: usize) -> bool {
+        if bytes > self.limits.image_bytes {
+            return false;
+        }
+        match self.bitmap_bytes.checked_add(bytes).filter(|&t| t <= self.limits.bitmap_bytes) {
+            Some(t) => {
+                self.bitmap_bytes = t;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether a request for coordinates was refused since the last call, which tells a shape

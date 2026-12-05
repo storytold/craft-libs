@@ -1,6 +1,8 @@
 //! What a drawing reads as. Lengths are in points (1/72 inch), from the centre of the page, with y
 //! pointing up, as the file stores them.
 
+use std::sync::Arc;
+
 /// A point in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pt {
@@ -163,9 +165,70 @@ impl Shape {
     }
 }
 
+/// The pixels of a bitmap, row after row from the top, each row left to right.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pixels {
+    /// Red, green and blue, 3 bytes a pixel. Bitmaps of indexed colors read as their palette's
+    /// colors.
+    Rgb(Vec<u8>),
+    /// Cyan, magenta, yellow and black, 4 bytes a pixel, 0 no ink and 255 full ink.
+    Cmyk(Vec<u8>),
+    /// 1 byte a pixel, 0 black and 255 white.
+    Gray(Vec<u8>),
+    /// 1 bit a pixel, the most significant bit first, each row `width.div_ceil(8)` bytes: 0 a
+    /// black (foreground) pixel and 1 a white (background) pixel. [`Image::mono`] gives the
+    /// colors they show.
+    Mono(Vec<u8>),
+    /// CIE L\*a\*b\*, 3 bytes a pixel: L\* from 0 to 100 as 0 to 255, then a\* and b\* plus 128.
+    Lab(Vec<u8>),
+}
+
+/// A bitmap's pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Raster {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Pixels,
+    /// 1 byte a pixel, in the order of `pixels`: 0 clear, 255 opaque. `None` for an opaque
+    /// bitmap.
+    pub alpha: Option<Vec<u8>>,
+}
+
+/// A bitmap placed in the drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    /// Shared by every object that shows the same bitmap.
+    pub raster: Arc<Raster>,
+    /// Places the bitmap: pixel space, with (0, 0) at the top left corner of the first pixel and
+    /// (`width`, `height`) at the bottom right corner of the last, to the drawing.
+    pub matrix: Matrix,
+    /// The fill and outline the object carries, read as a shape's are. They are not drawn around
+    /// the bitmap; on a 1-bit bitmap they give [`Image::mono`].
+    pub fill: Option<Color>,
+    pub outline: Option<Outline>,
+    /// The colors of a 1-bit bitmap's pixels on this object (R79); `None` for other color models.
+    pub mono: Option<Mono>,
+    /// 1 opaque, 0 clear.
+    pub opacity: f32,
+    pub blend: Blend,
+    pub flags: Flags,
+}
+
+/// The colors of a 1-bit bitmap's pixels (R79): the object's outline color for the black
+/// (foreground) pixels and its fill for the white (background) pixels. `None` leaves those pixels
+/// clear. Black and white are the defaults only for an object that carries no fill, no outline and
+/// no style; otherwise the colors are the fill and outline the object resolves to, and a color it
+/// resolves to none of is `None`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mono {
+    pub foreground: Option<Color>,
+    pub background: Option<Color>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Object {
     Shape(Box<Shape>),
+    Image(Box<Image>),
     Group {
         objects: Vec<Object>,
         flags: Flags,
@@ -217,7 +280,8 @@ pub struct Page {
 /// What was left out or changed while reading. Each kind is listed once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// Text, bitmaps, splines and other objects not read yet.
+    /// Text, splines, bitmaps before version 6 or in color models not read, and other objects not
+    /// read yet.
     UnsupportedObjects,
     /// Fountain, pattern, texture and PostScript fills.
     UnsupportedFills,
