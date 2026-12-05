@@ -101,7 +101,10 @@ fn parse_required(variable: &str, value: Option<&OsStr>) -> Result<bool, Require
 /// `required_var` is `1`. A value of `required_var` that [`required`] rejects fails the test with
 /// the reason and the error. The caller returns from the test itself:
 /// `if !skip(reason, var) { return; }`.
-/// Optional skips ignore stderr write failures.
+///
+/// The `SKIPPED:` line is written to the process's standard error, not through `eprint!`, so the
+/// test harness does not capture it: it shows in a default run of a passing test, and
+/// `--show-output` does not list it under the test's name. A failed write of the line is ignored.
 #[allow(clippy::panic)]
 pub fn skip(reason: &str, required_var: &str) -> bool {
     match required(required_var) {
@@ -227,7 +230,10 @@ mod tests {
             return;
         };
         match case.to_str() {
-            Some("skip-without-tail") => assert!(!skip("probe absent", REQUIRED_VAR)),
+            Some("skip-without-tail") => {
+                assert!(!skip("probe absent", REQUIRED_VAR));
+                println!("returned from skip");
+            }
             Some("skip") => {
                 assert!(!skip("probe absent", REQUIRED_VAR));
                 eprintln!("returned from skip");
@@ -402,7 +408,9 @@ mod tests {
             .stderr(full)
             .output()
             .unwrap();
-        assert!(output.status.success(), "optional skip failed: {:?}, stdout={}", output.status, String::from_utf8_lossy(&output.stdout));
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "optional skip failed: {:?}, stdout={out}", output.status);
+        assert!(out.contains("returned from skip\n"), "the child case did not run: stdout={out}");
     }
 
     #[test]

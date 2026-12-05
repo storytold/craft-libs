@@ -443,8 +443,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   the test as a configuration error. Its `corpus` module (the `corpus` feature) checks a corpus folder
   against a pinned SHA-256 list. Its `oracle` module finds external programs such as ffmpeg and qpdf for
   tests and reads their version under a byte limit and a timeout. Its `fixtures` module (native targets
-  only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp` module makes a new test folder, private to the user on
-  Unix, that is removed with its contents when dropped (best effort). Not published.
+  only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp`
+  module makes a new test folder, private to the user on Unix, that is removed with its contents when
+  dropped (best effort). Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer. Its `hyphen` module finds
   hyphenation points, with a bundled US English dictionary and patterns and optional hypher patterns
   for 47 more languages (one cargo feature each). With `ui`, the canvas text editor, Character and

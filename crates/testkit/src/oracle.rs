@@ -4,43 +4,42 @@
 //!
 //! 1. The file that an explicit-path variable names: `CRAFT_<PROGRAM>` for [`find`] (for example
 //!    `CRAFT_FFMPEG`), or the variable the caller passes to [`find_with`]. An empty value counts as
-//!    unset. When the value fails the candidate check below, or on Unix the OS refuses to start it
-//!    for lack of execute permission, the lookup returns [`OracleError::InvalidExplicitPath`]. Any other
-//!    failure to start it, such as a missing script interpreter, returns [`OracleError::Start`].
-//!    Neither error leads to a search of `PATH` or the install folders.
+//!    unset. When the value is not a file the OS can start, the lookup returns
+//!    [`OracleError::InvalidExplicitPath`] and does not search further.
 //! 2. Each directory on `PATH`, in order. Empty entries are skipped, and a relative entry is
 //!    resolved against the current directory at the time of the lookup. On Windows the search tries
-//!    `<name>.exe`, then each `.com`, `.exe`, `.bat` or `.cmd` suffix that `PATHEXT` lists, in its
-//!    order, first as `PATHEXT` spells it and then in lowercase. Elsewhere it tries the bare name, then `<name>.exe`. A name that already has an extension is
+//!    `<name>` with each supported suffix in `PATHEXT` order, first in lowercase and then with
+//!    the suffix's original spelling when it differs. Suffixes are deduplicated without regard
+//!    to ASCII case; empty entries and unsupported suffixes are skipped. An unset or
+//!    empty `PATHEXT` uses `.COM;.EXE;.BAT;.CMD`.
+//!    Elsewhere it tries the bare name, then `<name>.exe`. A name that already has an extension is
 //!    tried as it is.
 //! 3. The install folders [`known_dirs`] lists.
 //!
 //! Windows drive-relative paths use the captured current directory on the same drive, or that
 //! drive's current directory otherwise. Returned executable paths are absolute.
 //!
-//! A file passes the candidate check when it is, on Windows, one whose extension is `.com`, `.exe`, `.bat` or `.cmd`
-//! in any case, and on Unix one the current process has permission to execute. On Windows a file
-//! whose extension is not `.exe` does not count when a file, folder or link with `.exe` appended to
-//! its whole name exists beside it, such as `tool.com.exe` beside `tool.com`, because `Command::new` would start
-//! that file instead. The search skips any other file and goes on.
+//! A file the OS can start is, on Windows, one whose extension is `.com`, `.exe`, `.bat` or `.cmd`
+//! in any case, and on Unix one the current process has permission to execute. The search skips
+//! any other file and goes on.
+//! On Windows the search also skips a non-`.exe` path with an appended `.exe` sibling. An explicit
+//! path with that ambiguity returns [`OracleError::InvalidExplicitPath`].
 //! If a Unix permission query is unavailable, the lookup attempts to start the candidate. An
 //! execution permission denial continues the search, or rejects an explicit path. Other failures
 //! to start return [`OracleError::Start`].
 //!
 //! The program found is run once with its version argument. [`Oracle::version`] is the first
 //! non-blank line of its standard output, or of its standard error when standard output is blank.
-//! A failed exit with no non-blank version line returns [`OracleError::Failed`]. A failed exit
-//! that prints a version is accepted. The run is bounded by [`ProbeLimits`]: each output stream may
+//! The exit status is not checked. The run is bounded by [`ProbeLimits`]: each output stream may
 //! hold at most `max_output_bytes`, and the child is killed and reaped when it passes `timeout` or
 //! the byte limit. On Unix the child runs in its own process group, and the whole group is killed,
 //! so a process it started that holds the output pipes ends too. On Windows the child and its
 //! descendants run in a Job Object and are stopped together. Each run goes through the crate's
 //! process runner. A successful lookup is cached for the process under every input it read (the
 //! program, the version argument, the explicit variable and its value, `PATH`, `PATHEXT`, the
-//! current directory, the install folders and the limits).
+//! current directory, the install folders and the limits). A failed lookup is not cached.
 //! After one probe succeeds, concurrent and later lookups with the same cache key reuse its
-//! result. Callers already waiting on a probe share its failure. A lookup that starts after the
-//! failed probe returned probes again, even while those callers still hold their cache leases.
+//! result. A failed probe can be retried by a waiting or later lookup.
 //!
 //! No function here panics. [`require_oracle!`](crate::require_oracle), [`require_ffmpeg!`](crate::require_ffmpeg)
 //! and [`require_ffprobe!`](crate::require_ffprobe) expand in the calling test. A missing program
@@ -61,7 +60,6 @@ use std::time::{Duration, Instant};
 use crate::process::{self, Observed, RunError, RunLimits};
 
 const UNIX_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/opt/local/bin", "/snap/bin"];
-const WINDOWS_DIRS: &[&str] = &[r"C:\ffmpeg\bin", r"C:\Program Files\ffmpeg\bin", r"C:\ProgramData\chocolatey\bin"];
 
 /// The `PATHEXT` suffixes that `std::process::Command` can start on Windows.
 const WINDOWS_SUFFIXES: &[&str] = &[".com", ".exe", ".bat", ".cmd"];
@@ -71,10 +69,8 @@ const WINDOWS_SUFFIXES: &[&str] = &[".com", ".exe", ".bat", ".cmd"];
 pub struct ProbeLimits {
     /// The most bytes the child may write to standard output, and separately to standard error.
     pub max_output_bytes: usize,
-    /// How long the probe waits for pipe-reader slots held by other runs, and then, separately,
-    /// how long the child may run before it is killed. Each wait uses the full value, and a failed
-    /// probe can wait up to 2 more seconds for its pipe readers after the kill. A timeout too long to add to the current time, such as `Duration::MAX`, returns
-    /// [`OracleError::InvalidTimeout`].
+    /// How long the child may run before it is killed. A timeout too long to add to the current
+    /// time, such as `Duration::MAX`, returns [`OracleError::InvalidTimeout`].
     pub timeout: Duration,
 }
 
@@ -117,21 +113,9 @@ impl Oracle {
     }
 
     /// A new [`Command`] for the program's path. The caller adds the arguments.
-    /// On Windows, if the path no longer passes the candidate check, the returned command
-    /// fails to start with [`io::ErrorKind::InvalidInput`]. This includes a `.com`, `.bat` or
-    /// `.cmd` path beside which an entry with `.exe` appended has appeared. The check runs when
-    /// `command` is called, not when the command starts.
-    pub fn command(&self) -> Command {
-        self.checked_command().unwrap_or_else(|_| Command::new("\0"))
-    }
-
-    /// A new [`Command`] for the program's path, or an [`io::ErrorKind::InvalidInput`] error when,
-    /// on Windows, the path no longer passes the candidate check.
-    fn checked_command(&self) -> io::Result<Command> {
-        if cfg!(windows) && !startable(&self.path, true) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the path no longer passes the Windows candidate check"));
-        }
-        Ok(Command::new(&self.path))
+    /// On Windows an ambiguous `.exe` sibling returns [`OracleError::AmbiguousPath`].
+    pub fn command(&self) -> Result<Command, OracleError> {
+        command_for_path(&self.path)
     }
 }
 
@@ -143,24 +127,25 @@ pub enum OracleError {
     InvalidName { program: String },
     /// The probe's timeout is too long to set a deadline from the current time.
     InvalidTimeout { timeout: Duration },
+    /// The version argument contains NUL.
+    InvalidVersionArg { version_arg: String },
     /// The variable name is empty or contains `=` or NUL, so the environment cannot be read for it.
     InvalidVariable { variable: String },
     /// No file with the program's name was found. The `require_*` macros skip on this error.
     Missing { program: String },
-    /// The explicit-path variable is set, but its value fails the candidate check or the OS denies
-    /// permission to execute it. Other failures to start it return [`OracleError::Start`].
+    /// The explicit-path variable is set, but its value is not a file the OS can start.
     InvalidExplicitPath { variable: String, path: PathBuf },
+    /// Windows would try an appended `.exe` sibling before the selected path.
+    AmbiguousPath { path: PathBuf },
     /// The program was found but could not be started.
     Start { path: PathBuf, source: io::Error },
-    /// The program ran past the probe's timeout and was killed, or the probe waited that long for
-    /// pipe-reader slots held by other runs and did not start the program.
+    /// The program ran past the probe's timeout and was killed.
     Timeout { path: PathBuf, timeout: Duration },
     /// The program wrote more than the probe's byte limit to one stream and was killed.
     OutputLimit { path: PathBuf, limit: usize },
     /// The program's output or exit status could not be read.
     Read { path: PathBuf, source: io::Error },
-    /// The program exited with a failure status without a non-blank version line, or a format
-    /// listing exited with a failure status.
+    /// The program exited with a failure status where success was required.
     Failed { path: PathBuf, status: ExitStatus },
 }
 
@@ -169,27 +154,6 @@ impl OracleError {
     pub fn is_missing(&self) -> bool {
         matches!(self, Self::Missing { .. })
     }
-
-    fn duplicate(&self) -> Self {
-        let copy_io = |source: &io::Error| {
-            source.raw_os_error().map(io::Error::from_raw_os_error).unwrap_or_else(|| io::Error::new(source.kind(), source.to_string()))
-        };
-        match self {
-            Self::InvalidName { program } => Self::InvalidName { program: program.clone() },
-            Self::InvalidTimeout { timeout } => Self::InvalidTimeout { timeout: *timeout },
-            Self::InvalidVariable { variable } => Self::InvalidVariable { variable: variable.clone() },
-            Self::Missing { program } => Self::Missing { program: program.clone() },
-            Self::InvalidExplicitPath { variable, path } => Self::InvalidExplicitPath { variable: variable.clone(), path: path.clone() },
-            Self::Start { path, source } if candidate_rejected(source) => {
-                Self::Start { path: path.clone(), source: io::Error::new(io::ErrorKind::InvalidInput, CandidateRejected) }
-            }
-            Self::Start { path, source } => Self::Start { path: path.clone(), source: copy_io(source) },
-            Self::Timeout { path, timeout } => Self::Timeout { path: path.clone(), timeout: *timeout },
-            Self::OutputLimit { path, limit } => Self::OutputLimit { path: path.clone(), limit: *limit },
-            Self::Read { path, source } => Self::Read { path: path.clone(), source: copy_io(source) },
-            Self::Failed { path, status } => Self::Failed { path: path.clone(), status: *status },
-        }
-    }
 }
 
 impl fmt::Display for OracleError {
@@ -197,13 +161,15 @@ impl fmt::Display for OracleError {
         match self {
             Self::InvalidName { program } => write!(f, "{program:?} is not a program name"),
             Self::InvalidTimeout { timeout } => write!(f, "a probe timeout of {timeout:?} is too long to set a deadline"),
+            Self::InvalidVersionArg { version_arg } => write!(f, "a probe version argument of {version_arg:?} contains NUL"),
             Self::InvalidVariable { variable } => write!(f, "{variable:?} is not an environment variable name"),
             Self::Missing { program } => {
                 write!(f, "`{program}` was not found on PATH or in the known install folders ({})", install_hint(program))
             }
             Self::InvalidExplicitPath { variable, path } => write!(f, "{variable} is set but `{}` is not a file the OS can start", path.display()),
+            Self::AmbiguousPath { path } => write!(f, "`{}` has an ambiguous .exe sibling", path.display()),
             Self::Start { path, source } => write!(f, "could not start `{}`: {source}", path.display()),
-            Self::Timeout { path, timeout } => write!(f, "the probe of `{}` did not finish within {timeout:?}", path.display()),
+            Self::Timeout { path, timeout } => write!(f, "`{}` did not finish within {timeout:?} and was killed", path.display()),
             Self::OutputLimit { path, limit } => write!(f, "`{}` wrote more than {limit} bytes to one stream and was killed", path.display()),
             Self::Read { path, source } => write!(f, "could not read the output of `{}`: {source}", path.display()),
             Self::Failed { path, status } => write!(f, "`{}` exited with {status}", path.display()),
@@ -238,9 +204,18 @@ pub fn explicit_var(program: &str) -> String {
 }
 
 /// The install folders searched after `PATH` on this platform.
+/// On Windows, `ProgramW6432`, or `ProgramFiles` when it is unset, supplies the base for
+/// `ffmpeg/bin`. An empty or non-absolute base supplies no fallback folder.
 pub fn known_dirs() -> Vec<PathBuf> {
-    let dirs = if cfg!(windows) { WINDOWS_DIRS } else { UNIX_DIRS };
-    dirs.iter().map(PathBuf::from).collect()
+    if cfg!(windows) {
+        windows_known_dirs(std::env::var_os("ProgramW6432").as_deref(), std::env::var_os("ProgramFiles").as_deref())
+    } else {
+        UNIX_DIRS.iter().map(PathBuf::from).collect()
+    }
+}
+
+fn windows_known_dirs(program_w6432: Option<&OsStr>, program_files: Option<&OsStr>) -> Vec<PathBuf> {
+    program_w6432.or(program_files).map(Path::new).filter(|base| base.is_absolute()).map(|base| base.join("ffmpeg").join("bin")).into_iter().collect()
 }
 
 /// Find `program`, reading its explicit path from `CRAFT_<PROGRAM>`, with [`ProbeLimits::VERSION`].
@@ -311,12 +286,9 @@ pub fn ffprobe() -> Result<Oracle, OracleError> {
 /// comma-separated name such as `mov,mp4,m4a` matches each of its parts. A run that cannot start,
 /// passes `limits` or exits with a failure status is an error, not an unsupported format.
 pub fn ffmpeg_supports_format(ff: &Oracle, format_name: &str, limits: ProbeLimits) -> Result<bool, OracleError> {
-    if Instant::now().checked_add(limits.timeout).is_none() {
-        return Err(OracleError::InvalidTimeout { timeout: limits.timeout });
-    }
-    let mut cmd = ff.checked_command().map_err(|source| OracleError::Start { path: ff.path().to_path_buf(), source })?;
+    let mut cmd = ff.command()?;
     cmd.args(["-hide_banner", "-formats"]);
-    let out = probe(cmd, ff.path(), limits, cfg!(windows))?;
+    let out = probe(cmd, ff.path(), limits)?;
     if !out.status.success() {
         return Err(OracleError::Failed { path: ff.path().to_path_buf(), status: out.status });
     }
@@ -493,14 +465,13 @@ impl Key {
 }
 
 type CacheKey = (Key, PathBuf);
-type ProbeSlot = Arc<Mutex<Option<Result<Oracle, OracleError>>>>;
+type ProbeSlot = Arc<Mutex<Option<Oracle>>>;
 type OracleCache = Mutex<HashMap<CacheKey, CacheEntry>>;
 
 #[derive(Default)]
 struct CacheEntry {
     value: ProbeSlot,
     users: usize,
-    succeeded: bool,
 }
 
 struct CacheLease {
@@ -513,7 +484,7 @@ impl Drop for CacheLease {
         let mut cache = cache().lock().unwrap_or_else(PoisonError::into_inner);
         let Some(entry) = cache.get_mut(&self.key).filter(|entry| Arc::ptr_eq(&entry.value, &self.value)) else { return };
         entry.users = entry.users.saturating_sub(1);
-        if entry.users == 0 && !entry.succeeded {
+        if entry.users == 0 && entry.value.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
             cache.remove(&self.key);
         }
     }
@@ -526,15 +497,14 @@ fn cache() -> &'static OracleCache {
 
 /// Find, probe and cache one program. The cache lock is not held while the program runs.
 fn lookup(s: &Search<'_>, version_arg: &str, limits: ProbeLimits) -> Result<Oracle, OracleError> {
-    lookup_with_probe(s, version_arg, limits, |path| {
-        let mut cmd = Command::new(path);
+    lookup_with_probe(s, version_arg, limits, |path, dir| {
+        let mut cmd = command_for_path(path)?;
         cmd.arg(version_arg);
-        let out = probe(cmd, path, limits, s.windows)?;
-        let version = version_line(&out.stdout, &out.stderr);
-        if !out.status.success() && version.is_empty() {
-            return Err(OracleError::Failed { path: path.to_owned(), status: out.status });
+        if let Some(cwd) = dir {
+            cmd.current_dir(cwd);
         }
-        Ok(Oracle { program: s.program.to_owned(), path: path.to_owned(), version })
+        let out = probe(cmd, path, limits)?;
+        Ok(Oracle { program: s.program.to_owned(), path: path.to_owned(), version: version_line(&out.stdout, &out.stderr) })
     })
 }
 
@@ -542,21 +512,35 @@ fn lookup_with_probe(
     s: &Search<'_>,
     version_arg: &str,
     limits: ProbeLimits,
-    mut probe: impl FnMut(&Path) -> Result<Oracle, OracleError>,
+    mut probe: impl FnMut(&Path, Option<&Path>) -> Result<Oracle, OracleError>,
 ) -> Result<Oracle, OracleError> {
-    // An invalid timeout is a configuration error even when no candidate exists. The runner sets
-    // the probe's own deadline after the spawn.
+    // Checked before the search, so a missing program cannot turn an invalid timeout or version
+    // argument into a skip.
     if Instant::now().checked_add(limits.timeout).is_none() {
         return Err(OracleError::InvalidTimeout { timeout: limits.timeout });
+    }
+    if version_arg.contains('\0') {
+        return Err(OracleError::InvalidVersionArg { version_arg: version_arg.to_owned() });
     }
     let mut denied = HashSet::new();
     loop {
         let path = if denied.is_empty() { locate(s)? } else { locate_if(s, |path| !denied.contains(path))? };
-        let key = (Key::new(s, version_arg, limits), path.clone());
-        match cached_probe(key, || {}, || probe(&path)) {
-            // A candidate that fails the check again when it starts is treated as one that failed
-            // it during the search.
-            Err(OracleError::Start { source, .. }) if retry_denied_probe(&source) || candidate_rejected(&source) => {
+        // The directory is decided once, so the probe runs where the cache key says it ran. Without
+        // a usable captured directory the probe inherits one the key cannot record, so its result
+        // is not cached. A start that fails because the directory stopped being usable meanwhile
+        // falls back to that uncached probe.
+        let result = match probe_dir(s) {
+            Some(dir) => {
+                let key = (Key::new(s, version_arg, limits), path.clone());
+                match cached_probe(key, || {}, || probe(&path, Some(dir))) {
+                    Err(OracleError::Start { .. }) if probe_dir(s).is_none() || searchable(dir).is_none() => probe(&path, None),
+                    result => result,
+                }
+            }
+            None => probe(&path, None),
+        };
+        match result {
+            Err(OracleError::Start { source, .. }) if retry_denied_probe(&source) => {
                 if let Some(explicit) = s.explicit.filter(|value| !value.is_empty()) {
                     return Err(OracleError::InvalidExplicitPath { variable: s.explicit_label.to_owned(), path: PathBuf::from(explicit) });
                 }
@@ -567,22 +551,39 @@ fn lookup_with_probe(
     }
 }
 
-fn cached_probe(key: CacheKey, ready: impl FnOnce(), probe: impl FnOnce() -> Result<Oracle, OracleError>) -> Result<Oracle, OracleError> {
-    cached_probe_inner(
-        key,
-        ready,
-        probe,
-        #[cfg(test)]
-        || {},
-    )
+/// The captured current directory when it is still a directory the process can enter. Otherwise
+/// the probe inherits the process's current directory. On Unix a child started in `cwd` also needs
+/// search permission on it, checked for the effective user.
+fn probe_dir<'a>(s: &Search<'a>) -> Option<&'a Path> {
+    s.cwd.filter(|cwd| cwd.is_dir() && searchable(cwd) != Some(false))
 }
 
-fn cached_probe_inner(
-    key: CacheKey,
-    ready: impl FnOnce(),
-    probe: impl FnOnce() -> Result<Oracle, OracleError>,
-    #[cfg(test)] published: impl FnOnce(),
-) -> Result<Oracle, OracleError> {
+/// Whether the effective user may search `dir`, or `None` when the platform cannot check it. A
+/// probe that fails to start in an unchecked directory falls back to the inherited directory.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
+fn searchable(dir: &Path) -> Option<bool> {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    Some(accessat(CWD, dir, Access::EXEC_OK, AtFlags::EACCESS).is_ok())
+}
+
+/// rustix does not offer `AT_EACCESS` on Android, so the check uses the real ids. When they differ
+/// from the effective ids, the result is unknown.
+#[cfg(target_os = "android")]
+fn searchable(dir: &Path) -> Option<bool> {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    use rustix::process::{getegid, geteuid, getgid, getuid};
+    if getuid() != geteuid() || getgid() != getegid() {
+        return None;
+    }
+    Some(accessat(CWD, dir, Access::EXEC_OK, AtFlags::empty()).is_ok())
+}
+
+#[cfg(any(not(unix), target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))]
+fn searchable(_: &Path) -> Option<bool> {
+    None
+}
+
+fn cached_probe(key: CacheKey, ready: impl FnOnce(), probe: impl FnOnce() -> Result<Oracle, OracleError>) -> Result<Oracle, OracleError> {
     let value = {
         let mut cache = cache().lock().unwrap_or_else(PoisonError::into_inner);
         let entry = cache.entry(key.clone()).or_default();
@@ -593,32 +594,11 @@ fn cached_probe_inner(
     ready();
     let mut slot = lease.value.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(hit) = slot.as_ref() {
-        return match hit {
-            Ok(oracle) => Ok(oracle.clone()),
-            Err(error) => Err(error.duplicate()),
-        };
+        return Ok(hit.clone());
     }
-    let result = probe();
-    // Nested locks always take the slot before the cache map.
-    {
-        let mut cache = cache().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = cache.get_mut(&lease.key).filter(|entry| Arc::ptr_eq(&entry.value, &lease.value)) {
-            if result.is_ok() {
-                entry.succeeded = true;
-            } else {
-                cache.remove(&lease.key);
-            }
-        }
-    }
-    *slot = Some(match &result {
-        Ok(oracle) => Ok(oracle.clone()),
-        Err(error) => Err(error.duplicate()),
-    });
-    drop(slot);
-    // The test callback runs after waiters can read the result and before the lease is dropped.
-    #[cfg(test)]
-    published();
-    result
+    let oracle = probe()?;
+    *slot = Some(oracle.clone());
+    Ok(oracle)
 }
 
 /// Whether `name` can name an environment variable. `std::env::var_os` reads an empty name, or one
@@ -667,22 +647,20 @@ fn candidate_names(program: &str, windows: bool, pathext: Option<&OsStr>) -> Vec
     if !windows {
         return vec![program.to_owned(), format!("{program}.exe")];
     }
-    // A suffix is tried as `PATHEXT` spells it and then in lowercase, so a folder with
-    // case-sensitive names finds `tool.CMD` as well as `tool.cmd`.
-    let mut suffixes = vec![".exe".to_owned()];
-    for ext in pathext.map(OsStr::to_string_lossy).unwrap_or_default().split(';') {
+    let pathext = pathext.filter(|value| !value.is_empty()).map(OsStr::to_string_lossy).unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+    let mut names = Vec::new();
+    let mut seen = HashSet::new();
+    for ext in pathext.split(';') {
         let ext = ext.trim();
         let lower = ext.to_ascii_lowercase();
-        if !WINDOWS_SUFFIXES.contains(&lower.as_str()) {
-            continue;
-        }
-        for spelling in [ext.to_owned(), lower] {
-            if !suffixes.contains(&spelling) {
-                suffixes.push(spelling);
+        if WINDOWS_SUFFIXES.contains(&lower.as_str()) && seen.insert(lower.clone()) {
+            names.push(format!("{program}{lower}"));
+            if ext != lower {
+                names.push(format!("{program}{ext}"));
             }
         }
     }
-    suffixes.iter().map(|ext| format!("{program}{ext}")).collect()
+    names
 }
 
 /// Whether the OS can start the file at `p`: on Windows a file whose extension, in any case, is one of
@@ -693,40 +671,63 @@ fn startable(p: &Path, windows: bool) -> bool {
     }
     if windows {
         let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()));
-        return ext.is_some_and(|e| WINDOWS_SUFFIXES.contains(&e.as_str()) && (e == ".exe" || std::fs::symlink_metadata(exe_sibling(p)).is_err()));
+        return ext.is_some_and(|e| WINDOWS_SUFFIXES.contains(&e.as_str())) && !windows_path_ambiguous(p, path_entry_exists);
     }
     executable(p)
 }
 
-/// `p` with `.exe` appended. On Windows `Command::new` tries to start that path in place of `p` when
-/// any entry exists there (a file, a folder or a link) and `p` does not end in `.exe`.
-fn exe_sibling(p: &Path) -> PathBuf {
-    let mut name = p.as_os_str().to_owned();
-    name.push(".exe");
-    PathBuf::from(name)
+fn path_entry_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
 }
 
-#[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita"))))]
+fn windows_path_ambiguous(path: &Path, exists: impl FnOnce(&Path) -> bool) -> bool {
+    if path.extension().is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("exe")) {
+        return false;
+    }
+    let mut sibling = path.as_os_str().to_os_string();
+    sibling.push(".exe");
+    exists(Path::new(&sibling))
+}
+
+fn command_for_path(path: &Path) -> Result<Command, OracleError> {
+    if cfg!(windows) && windows_path_ambiguous(path, path_entry_exists) {
+        return Err(OracleError::AmbiguousPath { path: path.to_path_buf() });
+    }
+    Ok(Command::new(path))
+}
+
+#[cfg(all(unix, not(any(target_os = "android", target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
 fn executable(p: &Path) -> bool {
     execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::EACCESS))
 }
 
-#[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita"))))]
+/// rustix does not offer `AT_EACCESS` on Android, so the check uses the real ids. When they differ
+/// from the effective ids, the file is accepted and the launch probe decides.
+#[cfg(target_os = "android")]
+fn executable(p: &Path) -> bool {
+    use rustix::process::{getegid, geteuid, getgid, getuid};
+    if getuid() != geteuid() || getgid() != getegid() {
+        return true;
+    }
+    execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::empty()))
+}
+
+/// On ESP-IDF, Horizon, Redox and Vita, the launch probe checks whether a regular file can execute.
+#[cfg(any(target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))]
+fn executable(_: &Path) -> bool {
+    true
+}
+
+#[cfg(all(unix, not(any(target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
 fn execute_permission(result: rustix::io::Result<()>) -> bool {
     !matches!(result, Err(rustix::io::Errno::ACCESS | rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR))
 }
 
-#[cfg(unix)]
 fn retry_denied_probe(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::PermissionDenied
 }
 
 #[cfg(not(unix))]
-fn retry_denied_probe(_: &io::Error) -> bool {
-    false
-}
-
-#[cfg(not(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita")))))]
 fn executable(_: &Path) -> bool {
     true
 }
@@ -768,36 +769,10 @@ fn version_line(stdout: &[u8], stderr: &[u8]) -> String {
     stdout.lines().chain(stderr.lines()).map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_owned()
 }
 
-/// Run `cmd` through the crate's process runner under `limits`, with errors that name `path`. With
-/// `windows` set, `path` passes the Windows candidate check again after the runner's wait for reader
-/// slots and right before the start, so an entry with `.exe` appended that appeared during the
-/// wait fails the run with [`io::ErrorKind::InvalidInput`] and is not started in its place.
-fn probe(cmd: Command, path: &Path, limits: ProbeLimits, windows: bool) -> Result<Output, OracleError> {
+/// Run `cmd` through the crate's process runner under `limits`, with errors that name `path`.
+fn probe(cmd: Command, path: &Path, limits: ProbeLimits) -> Result<Output, OracleError> {
     let run_limits = RunLimits { max_output_bytes: limits.max_output_bytes, timeout: Some(limits.timeout) };
-    let check = || {
-        if windows && !startable(path, true) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, CandidateRejected));
-        }
-        Ok(())
-    };
-    process::run_checked(cmd, run_limits, &mut Observed::default(), check).map_err(|e| probe_error(path, e))
-}
-
-/// The error inside a [`probe`] start failure when the path failed the Windows candidate check.
-#[derive(Debug)]
-struct CandidateRejected;
-
-impl fmt::Display for CandidateRejected {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the path no longer passes the Windows candidate check")
-    }
-}
-
-impl std::error::Error for CandidateRejected {}
-
-/// Whether a start failure is a [`probe`]'s rejection of its candidate, not the OS refusing it.
-fn candidate_rejected(source: &io::Error) -> bool {
-    source.get_ref().is_some_and(|inner| inner.is::<CandidateRejected>())
+    process::run(cmd, run_limits, &mut Observed::default()).map_err(|e| probe_error(path, e))
 }
 
 fn probe_error(path: &Path, e: RunError) -> OracleError {
@@ -808,6 +783,7 @@ fn probe_error(path: &Path, e: RunError) -> OracleError {
         RunError::Timeout(timeout) => OracleError::Timeout { path, timeout },
         RunError::OutputLimit { limit, .. } => OracleError::OutputLimit { path, limit },
         RunError::Read(source) => OracleError::Read { path, source },
+        error @ RunError::Unreaped { .. } => OracleError::Read { path, source: io::Error::other(error) },
     }
 }
 
@@ -815,6 +791,40 @@ fn probe_error(path: &Path, e: RunError) -> OracleError {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn windows_paths_with_appended_exe_siblings_are_ambiguous() {
+        for name in ["tool", "tool.cmd", "tool.CMD", "tool.bat", "tool.com", "tool.v2"] {
+            let path = Path::new(name);
+            let sibling = PathBuf::from(format!("{name}.exe"));
+            assert!(windows_path_ambiguous(path, |candidate| candidate == sibling), "{name}");
+            assert!(!windows_path_ambiguous(path, |_| false), "{name}");
+        }
+        for name in ["tool.exe", "tool.EXE", "tool.ExE"] {
+            assert!(!windows_path_ambiguous(Path::new(name), |_| true), "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_skips_ambiguous_paths_and_refuses_ambiguous_commands() {
+        let first = Scratch::new("ambiguous-path");
+        let second = Scratch::new("unambiguous-path");
+        let path = std::env::join_paths([first.path(), second.path()]).unwrap();
+        for name in ["tool.cmd", "tool.bat", "tool.com"] {
+            let selected = first.file(name);
+            let usable = second.file(name);
+            let oracle = Oracle { program: name.into(), path: selected.clone(), version: String::new() };
+            assert_eq!(oracle.command().unwrap().get_program(), selected.as_os_str());
+            first.file(&format!("{name}.exe"));
+            assert!(matches!(oracle.command(), Err(OracleError::AmbiguousPath { path }) if path == selected));
+            let input = Search { windows: true, ..search(name, None, Some(&path), &[]) };
+            assert_eq!(locate(&input).unwrap(), usable);
+            let explicit = Search { windows: true, ..search(name, Some(selected.as_os_str()), None, &[]) };
+            assert!(matches!(lookup(&explicit, "--version", ProbeLimits::VERSION), Err(OracleError::InvalidExplicitPath { .. })));
+            assert!(matches!(command_for_path(&selected), Err(OracleError::AmbiguousPath { .. })));
+        }
+    }
 
     #[test]
     fn concurrent_cache_misses_share_one_successful_probe() {
@@ -874,169 +884,7 @@ mod tests {
         assert_eq!(cached_probe(key, || {}, || Err(OracleError::Missing { program: "tool".into() })).unwrap(), expected);
     }
 
-    #[test]
-    fn a_shared_failed_probe_keeps_a_rejected_candidate_for_the_waiting_caller() {
-        let folder = Scratch::new("shared-rejected-probe");
-        let input = search("tool", None, None, &[]);
-        let key = (Key::new(&input, "--version", ProbeLimits::VERSION), folder.path().join("tool"));
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let leased = std::sync::Barrier::new(2);
-        std::thread::scope(|scope| {
-            let first = scope.spawn(|| {
-                cached_probe(
-                    key.clone(),
-                    || {},
-                    || {
-                        started_tx.send(()).unwrap();
-                        leased.wait();
-                        Err(OracleError::Start { path: key.1.clone(), source: io::Error::new(io::ErrorKind::InvalidInput, CandidateRejected) })
-                    },
-                )
-            });
-            started_rx.recv().unwrap();
-            let second = scope.spawn(|| {
-                cached_probe(
-                    key.clone(),
-                    || {
-                        leased.wait();
-                    },
-                    || Err(OracleError::Missing { program: "tool".into() }),
-                )
-            });
-            for result in [first.join().unwrap(), second.join().unwrap()] {
-                let Err(OracleError::Start { source, .. }) = result else { panic!("expected the shared probe failure") };
-                assert!(candidate_rejected(&source));
-            }
-        });
-    }
-
-    #[test]
-    fn concurrent_cache_misses_share_one_failed_probe_and_later_retry() {
-        let folder = Scratch::new("shared-failed-probe");
-        let input = search("tool", None, None, &[]);
-        let key = (Key::new(&input, "--version", ProbeLimits::VERSION), folder.path().join("tool"));
-        let calls = AtomicUsize::new(0);
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let leased = std::sync::Barrier::new(2);
-        let release_second = std::sync::Barrier::new(2);
-        let expected = Oracle { program: "tool".into(), path: key.1.clone(), version: "retry succeeded".into() };
-        std::thread::scope(|scope| {
-            let first = scope.spawn(|| {
-                cached_probe(
-                    key.clone(),
-                    || {},
-                    || {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        started_tx.send(()).unwrap();
-                        leased.wait();
-                        Err(OracleError::Start { path: key.1.clone(), source: io::Error::new(io::ErrorKind::PermissionDenied, "probe denied") })
-                    },
-                )
-            });
-            started_rx.recv().unwrap();
-            let second = scope.spawn(|| {
-                cached_probe(
-                    key.clone(),
-                    || {
-                        leased.wait();
-                        release_second.wait();
-                    },
-                    || {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        Err(OracleError::Missing { program: "tool".into() })
-                    },
-                )
-            });
-            let first = first.join().unwrap();
-            let retry = cached_probe(
-                key.clone(),
-                || {},
-                || {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(expected.clone())
-                },
-            );
-            release_second.wait();
-            for result in [first, second.join().unwrap()] {
-                let Err(OracleError::Start { path, source }) = result else { panic!("expected the shared probe failure") };
-                assert_eq!(path, key.1);
-                assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
-                assert_eq!(source.to_string(), "probe denied");
-            }
-            assert_eq!(retry.unwrap(), expected);
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
-        });
-        let result = cached_probe(
-            key,
-            || {},
-            || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(expected.clone())
-            },
-        );
-        assert_eq!(result.unwrap(), expected);
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn failed_probe_waiter_retries_before_probing_thread_returns() {
-        let folder = Scratch::new("immediate-failed-probe-retry");
-        let input = search("tool", None, None, &[]);
-        let key = (Key::new(&input, "--version", ProbeLimits::VERSION), folder.path().join("tool"));
-        let calls = AtomicUsize::new(0);
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let leased = std::sync::Barrier::new(2);
-        let (retried_tx, retried_rx) = std::sync::mpsc::channel();
-        let expected = Oracle { program: "tool".into(), path: key.1.clone(), version: "retry succeeded".into() };
-        std::thread::scope(|scope| {
-            let first = scope.spawn(|| {
-                cached_probe_inner(
-                    key.clone(),
-                    || {},
-                    || {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        started_tx.send(()).unwrap();
-                        leased.wait();
-                        Err(OracleError::Missing { program: "shared failure".into() })
-                    },
-                    move || retried_rx.recv().unwrap(),
-                )
-            });
-            started_rx.recv().unwrap();
-            let second = scope.spawn(|| {
-                let failure = cached_probe(
-                    key.clone(),
-                    || {
-                        leased.wait();
-                    },
-                    || {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        Err(OracleError::Missing { program: "unexpected probe".into() })
-                    },
-                );
-                let retry = cached_probe(
-                    key.clone(),
-                    || {},
-                    || {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        Ok(expected.clone())
-                    },
-                );
-                retried_tx.send(()).unwrap();
-                (failure, retry)
-            });
-            let (failure, retry) = second.join().unwrap();
-            for result in [first.join().unwrap(), failure] {
-                assert!(matches!(result, Err(OracleError::Missing { ref program }) if program == "shared failure"), "{result:?}");
-            }
-            assert_eq!(retry.unwrap(), expected);
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
-        });
-        let cached = cached_probe(key, || {}, || panic!("the successful retry must remain cached"));
-        assert_eq!(cached.unwrap(), expected);
-    }
-
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita"))))]
+    #[cfg(all(unix, not(any(target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
     #[test]
     fn an_unavailable_permission_query_does_not_report_a_missing_program() {
         use rustix::io::Errno;
@@ -1048,17 +896,15 @@ mod tests {
         assert!(!execute_permission(Err(Errno::NOTDIR)));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_probe_permission_denial_continues_the_path_search() {
         let first = Scratch::new("denied-probe");
         let second = Scratch::new("usable-probe");
-        let name = "tool";
-        let denied = first.file(name);
-        let usable = second.file(name);
+        let denied = first.file("tool");
+        let usable = second.file("tool");
         let path = std::env::join_paths([first.path(), second.path()]).unwrap();
-        let input = search(name, None, Some(&path), &[]);
-        let probe = |path: &Path| {
+        let input = search("tool", None, Some(&path), &[]);
+        let probe = |path: &Path, _: Option<&Path>| {
             if path == denied {
                 Err(OracleError::Start { path: path.to_owned(), source: io::Error::from(io::ErrorKind::PermissionDenied) })
             } else {
@@ -1066,12 +912,105 @@ mod tests {
             }
         };
         assert_eq!(lookup_with_probe(&input, "--version", ProbeLimits::VERSION, probe).unwrap().path(), usable);
-        let explicit = search(name, Some(denied.as_os_str()), None, &[]);
+        let explicit = search("tool", Some(denied.as_os_str()), None, &[]);
         assert!(matches!(lookup_with_probe(&explicit, "--version", ProbeLimits::VERSION, probe), Err(OracleError::InvalidExplicitPath { .. })));
-        let other = lookup_with_probe(&input, "--other", ProbeLimits::VERSION, |path| {
+        let other = lookup_with_probe(&input, "--other", ProbeLimits::VERSION, |path, _| {
             Err(OracleError::Start { path: path.to_owned(), source: io::Error::other("not a permission denial") })
         });
         assert!(matches!(other, Err(OracleError::Start { path, .. }) if path == denied));
+    }
+
+    #[test]
+    fn a_probe_without_a_captured_directory_is_not_cached() {
+        let dir = Scratch::new("uncached-cwd");
+        let tool = dir.file("tool");
+        let path = dir.path().as_os_str().to_owned();
+        let probes = AtomicUsize::new(0);
+        let probe = |path: &Path, _: Option<&Path>| {
+            probes.fetch_add(1, Ordering::Relaxed);
+            Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: "v".into() })
+        };
+        let unknown = search("tool", None, Some(&path), &[]);
+        for _ in 0..2 {
+            assert_eq!(lookup_with_probe(&unknown, "--version", ProbeLimits::VERSION, probe).unwrap().path(), tool);
+        }
+        assert_eq!(probes.load(Ordering::Relaxed), 2, "a result probed in an unrecorded directory must not be reused");
+        let known = Search { cwd: Some(dir.path()), ..search("tool", None, Some(&path), &[]) };
+        for _ in 0..2 {
+            assert_eq!(lookup_with_probe(&known, "--version", ProbeLimits::VERSION, probe).unwrap().path(), tool);
+        }
+        assert_eq!(probes.load(Ordering::Relaxed), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_version_probe_runs_in_the_captured_directory() {
+        let bin = Scratch::new("probe-cwd-bin");
+        let work = Scratch::new("probe-cwd-work");
+        script(bin.path(), "tool", "pwd -P");
+        let path = bin.path().as_os_str().to_owned();
+        let input = Search { cwd: Some(work.path()), ..search("tool", None, Some(&path), &[]) };
+        let found = lookup(&input, "--version", ProbeLimits::VERSION).unwrap();
+        assert_eq!(Path::new(found.version()), work.path().canonicalize().unwrap());
+    }
+
+    #[test]
+    fn the_cached_probe_runs_in_the_directory_its_key_records() {
+        let dir = Scratch::new("probe-dir-once");
+        let tool = dir.file("tool");
+        let path = dir.path().as_os_str().to_owned();
+        let input = Search { cwd: Some(dir.path()), ..search("tool", None, Some(&path), &[]) };
+        let seen = Mutex::new(Vec::new());
+        let found = lookup_with_probe(&input, "--dir-once", ProbeLimits::VERSION, |path, cwd| {
+            seen.lock().unwrap().push(cwd.map(Path::to_path_buf));
+            Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: "v".into() })
+        });
+        assert_eq!(found.unwrap().path(), tool);
+        assert_eq!(*seen.lock().unwrap(), vec![Some(dir.path().to_path_buf())]);
+    }
+
+    #[test]
+    fn a_directory_removed_before_the_start_falls_back_uncached() {
+        let bin = Scratch::new("probe-gone-bin");
+        let work = Scratch::new("probe-gone-work");
+        bin.file("tool");
+        let path = bin.path().as_os_str().to_owned();
+        let input = Search { cwd: Some(work.path()), ..search("tool", None, Some(&path), &[]) };
+        let probe = |path: &Path, cwd: Option<&Path>| match cwd {
+            Some(cwd) => {
+                std::fs::remove_dir(cwd).unwrap();
+                Err(OracleError::Start { path: path.to_owned(), source: io::Error::from(io::ErrorKind::NotFound) })
+            }
+            None => Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: "inherited".into() }),
+        };
+        assert_eq!(lookup_with_probe(&input, "--gone", ProbeLimits::VERSION, probe).unwrap().version(), "inherited");
+        std::fs::create_dir(work.path()).unwrap();
+        let again = lookup_with_probe(&input, "--gone", ProbeLimits::VERSION, |path, cwd| {
+            Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: format!("{}", cwd.is_some()) })
+        });
+        assert_eq!(again.unwrap().version(), "true", "the inherited-directory result must not be cached under the captured key");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_captured_directory_without_search_permission_is_not_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = Scratch::new("probe-noexec-bin");
+        let work = Scratch::new("probe-noexec-work");
+        let tool = script(bin.path(), "tool", "echo ok");
+        std::fs::set_permissions(work.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::metadata(work.path().join("x")).err().map(|e| e.kind()) != Some(io::ErrorKind::PermissionDenied) {
+            // A privileged user can still enter the directory, so the fixture tests nothing.
+            std::fs::set_permissions(work.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let path = bin.path().as_os_str().to_owned();
+        let input = Search { cwd: Some(work.path()), ..search("tool", None, Some(&path), &[]) };
+        let found = lookup(&input, "--noexec", ProbeLimits::VERSION);
+        std::fs::set_permissions(work.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let found = found.unwrap();
+        assert_eq!(found.path(), tool);
+        assert_eq!(found.version(), "ok");
     }
 
     /// A new folder under the system temporary folder, removed with its contents on drop.
@@ -1119,7 +1058,8 @@ mod tests {
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let shell = if cfg!(target_os = "android") { "/system/bin/sh" } else { "/bin/sh" };
+        std::fs::write(&p, format!("#!{shell}\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
@@ -1162,6 +1102,30 @@ mod tests {
         assert!(locate(&search("ffmpeg-does-not-exist", None, None, &dirs)).unwrap_err().is_missing());
     }
 
+    #[test]
+    fn windows_known_dirs_prefer_program_w6432() {
+        let native = Path::new(if cfg!(windows) { r"D:\Native Apps" } else { "/native-apps" });
+        let other = Path::new(if cfg!(windows) { r"D:\Other Apps" } else { "/other-apps" });
+        assert_eq!(windows_known_dirs(Some(native.as_os_str()), Some(other.as_os_str())), [native.join("ffmpeg").join("bin")]);
+        assert_eq!(windows_known_dirs(Some(native.as_os_str()), None), [native.join("ffmpeg").join("bin")]);
+    }
+
+    #[test]
+    fn windows_known_dirs_use_program_files_when_program_w6432_is_unset() {
+        let base = Path::new(if cfg!(windows) { r"D:\Apps" } else { "/apps" });
+        assert_eq!(windows_known_dirs(None, Some(base.as_os_str())), [base.join("ffmpeg").join("bin")]);
+    }
+
+    #[test]
+    fn windows_known_dirs_omit_missing_empty_and_relative_bases() {
+        assert!(windows_known_dirs(None, None).is_empty());
+        let base = OsStr::new(if cfg!(windows) { r"D:\Apps" } else { "/apps" });
+        for invalid in ["", "relative/apps", r"D:Apps", r"\Apps"] {
+            assert!(windows_known_dirs(None, Some(OsStr::new(invalid))).is_empty(), "{invalid:?}");
+            assert!(windows_known_dirs(Some(OsStr::new(invalid)), Some(base)).is_empty(), "{invalid:?}");
+        }
+    }
+
     const FORMATS_WITH_APV: &str =
         "File formats:\n D  mov             QuickTime / MOV\n DE apv             APV raw bitstream\n D  mp4             MP4 (MPEG-4 Part 14)\n";
     const FORMATS_WITHOUT_APV: &str =
@@ -1182,7 +1146,7 @@ mod tests {
         assert_eq!(ffmpeg_version_in(""), None);
         assert_eq!(ffmpeg_version_in("ffprobe version 6.1"), None);
         assert_eq!(ffmpeg_version_in("ffmpeg version "), None);
-        assert_eq!(ffmpeg_version_in("ffmpeg version-check failed"), None);
+        assert_eq!(ffmpeg_version_in("ffmpeg versioning unavailable"), None);
     }
 
     /// A stand-in ffmpeg answers the format query the way its listing says.
@@ -1326,65 +1290,64 @@ mod tests {
     }
 
     #[test]
-    fn windows_exe_and_pathext_order_is_honored() {
+    fn windows_pathext_order_and_case_are_honored() {
         let pathext = OsStr::new(".COM;.EXE;.BAT;.CMD;.VBS;.cmd;;");
         assert_eq!(
             candidate_names("ffmpeg", true, Some(pathext)),
-            ["ffmpeg.exe", "ffmpeg.COM", "ffmpeg.com", "ffmpeg.EXE", "ffmpeg.BAT", "ffmpeg.bat", "ffmpeg.CMD", "ffmpeg.cmd"]
+            ["ffmpeg.com", "ffmpeg.COM", "ffmpeg.exe", "ffmpeg.EXE", "ffmpeg.bat", "ffmpeg.BAT", "ffmpeg.cmd", "ffmpeg.CMD"]
         );
-        assert_eq!(candidate_names("ffmpeg", true, None), ["ffmpeg.exe"]);
+        assert_eq!(candidate_names("ffmpeg", true, None), candidate_names("ffmpeg", true, Some(pathext)));
+        assert_eq!(candidate_names("ffmpeg", true, Some(OsStr::new(""))), candidate_names("ffmpeg", true, None));
+        assert_eq!(
+            candidate_names("ffmpeg", true, Some(OsStr::new(";.CMD;;.cmd;.BAT;.EXE;.COM;.bat;"))),
+            ["ffmpeg.cmd", "ffmpeg.CMD", "ffmpeg.bat", "ffmpeg.BAT", "ffmpeg.exe", "ffmpeg.EXE", "ffmpeg.com", "ffmpeg.COM"]
+        );
+        assert_eq!(candidate_names("ffmpeg", true, Some(OsStr::new(" .eXe ;.EXE;.cmd;.CMD"))), ["ffmpeg.exe", "ffmpeg.eXe", "ffmpeg.cmd"]);
+        assert!(candidate_names("ffmpeg", true, Some(OsStr::new(";.VBS;;"))).is_empty());
         assert_eq!(candidate_names("ffmpeg.exe", true, Some(pathext)), ["ffmpeg.exe"]);
         assert_eq!(candidate_names("ffmpeg", false, Some(pathext)), ["ffmpeg", "ffmpeg.exe"]);
         let d = Scratch::new("pathext");
-        // The fixture spells the suffix as `PATHEXT` does, so the path found matches it on a file
-        // system that ignores case too.
-        let cmd = d.file("tool.CMD");
+        let cmd = d.file("tool.cmd");
         let mut s = search("tool", None, Some(d.path().as_os_str()), &[]);
         s.windows = true;
         s.pathext = Some(pathext);
         assert_eq!(locate(&s).unwrap(), cmd);
+        #[cfg(windows)]
+        let cmd = {
+            std::fs::remove_file(&cmd).unwrap();
+            let upper = d.file("tool.CMD");
+            assert_eq!(locate(&s).unwrap().canonicalize().unwrap(), upper.canonicalize().unwrap());
+            upper
+        };
         let exe = d.file("tool.exe");
         assert_eq!(locate(&s).unwrap(), exe);
-    }
-
-    /// In a folder with case-sensitive names, a `PATHEXT` suffix in uppercase finds a file whose
-    /// name has the suffix in uppercase, and still finds one in lowercase.
-    #[cfg(unix)]
-    #[test]
-    fn a_pathext_suffix_keeps_its_spelling_in_a_case_sensitive_folder() {
-        let upper = Scratch::new("pathext-upper");
-        let lower = Scratch::new("pathext-lower");
-        let pathext = OsStr::new(".CMD");
-        let cmd = upper.file("tool.CMD");
-        let mut s = search("tool", None, Some(upper.path().as_os_str()), &[]);
-        s.windows = true;
-        s.pathext = Some(pathext);
-        assert_eq!(locate(&s).unwrap(), cmd, "tool.CMD was missed");
-        // In a folder that ignores case, `tool.CMD` already names a lowercase file.
-        if !upper.path().join("tool.cmd").exists() {
-            let lowercase = lower.file("tool.cmd");
-            s.path_list = Some(lower.path().as_os_str());
-            assert_eq!(locate(&s).unwrap(), lowercase);
-        }
+        let com = d.file("tool.com");
+        assert_eq!(locate(&s).unwrap(), com);
+        std::fs::remove_file(&com).unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        let upper_exe = d.file("tool.EXE");
+        assert_eq!(locate(&s).unwrap().canonicalize().unwrap(), upper_exe.canonicalize().unwrap());
+        s.pathext = Some(OsStr::new(".CMD;.COM;.EXE"));
+        assert_eq!(locate(&s).unwrap().canonicalize().unwrap(), cmd.canonicalize().unwrap());
     }
 
     /// A file without an execute bit is skipped on the search path and refused as an explicit path.
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita"))))]
+    #[cfg(unix)]
     #[test]
     fn a_file_without_an_execute_bit_is_skipped() {
         use std::os::unix::fs::PermissionsExt;
         let a = Scratch::new("noexec-a");
         let b = Scratch::new("noexec-b");
-        let data = a.file("ffmpeg");
+        let data = script(a.path(), "ffmpeg", "printf 'first\\n'");
         std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let exe = b.file("ffmpeg");
+        let exe = script(b.path(), "ffmpeg", "printf 'second\\n'");
         let path = std::env::join_paths([a.path(), b.path()]).unwrap();
-        assert_eq!(locate(&search("ffmpeg", None, Some(&path), &[])).unwrap(), exe);
-        let found = locate(&search("ffmpeg", Some(data.as_os_str()), None, &[]));
+        assert_eq!(find_in("ffmpeg", "--version", None, Some(&path), &[], ProbeLimits::default()).unwrap().path(), exe);
+        let found = find_in("ffmpeg", "--version", Some(data.as_os_str()), None, &[], ProbeLimits::default());
         assert!(matches!(found, Err(OracleError::InvalidExplicitPath { .. })), "{found:?}");
     }
 
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita"))))]
+    #[cfg(unix)]
     #[test]
     fn path_lookup_uses_the_current_process_execute_permission() {
         use std::os::unix::fs::PermissionsExt;
@@ -1395,20 +1358,19 @@ mod tests {
         let path = std::env::join_paths([first.path(), second.path()]).unwrap();
         for mode in [0o601, 0o610] {
             std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(mode)).unwrap();
-            let mut busy = 0;
             let can_start = loop {
                 match Command::new(&candidate).output() {
                     Ok(_) => break true,
-                    Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && busy < 1000 => busy += 1,
+                    Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => std::thread::yield_now(),
                     Err(error) if error.kind() == io::ErrorKind::PermissionDenied => break false,
                     Err(error) => panic!("could not start {}: {error}", candidate.display()),
                 }
             };
             let found = find_in("qpdf", "--version", None, Some(&path), &[], ProbeLimits::default()).unwrap();
             assert_eq!(found.path(), if can_start { candidate.as_path() } else { usable.as_path() });
-            let explicit = locate(&search("qpdf", Some(candidate.as_os_str()), None, &[]));
+            let explicit = find_in("qpdf", "--version", Some(candidate.as_os_str()), None, &[], ProbeLimits::default());
             if can_start {
-                assert_eq!(explicit.unwrap(), candidate);
+                assert_eq!(explicit.unwrap().path(), candidate);
             } else {
                 assert!(matches!(explicit, Err(OracleError::InvalidExplicitPath { .. })), "{explicit:?}");
             }
@@ -1436,81 +1398,6 @@ mod tests {
         assert!(matches!(locate(&s), Err(OracleError::InvalidExplicitPath { .. })));
         s.explicit = Some(upper.as_os_str());
         assert_eq!(locate(&s).unwrap(), upper);
-    }
-
-    /// On Windows `tool.com` is not found or accepted while `tool.com.exe` is beside it, since
-    /// `Command::new` would start `tool.com.exe`.
-    #[test]
-    fn windows_skips_a_file_shadowed_by_its_exe_sibling() {
-        let a = Scratch::new("winshadow-a");
-        let b = Scratch::new("winshadow-b");
-        let com = a.file("tool.com");
-        a.file("tool.com.exe");
-        let exe = b.file("tool.exe");
-        let path = std::env::join_paths([a.path(), b.path()]).unwrap();
-        let pathext = OsStr::new(".COM;.EXE");
-        let mut s = search("tool", None, Some(&path), &[]);
-        s.windows = true;
-        s.pathext = Some(pathext);
-        assert_eq!(locate(&s).unwrap(), exe, "tool.com beside tool.com.exe was found");
-        s.path_list = None;
-        s.explicit = Some(com.as_os_str());
-        assert!(matches!(locate(&s), Err(OracleError::InvalidExplicitPath { .. })), "tool.com beside tool.com.exe was accepted");
-        let cmd = a.file("tool.cmd");
-        std::fs::create_dir(a.path().join("tool.cmd.exe")).unwrap();
-        s.explicit = Some(cmd.as_os_str());
-        assert!(matches!(locate(&s), Err(OracleError::InvalidExplicitPath { .. })), "tool.cmd beside a tool.cmd.exe folder was accepted");
-    }
-
-    /// A probe checks its candidate again right before the start, after any wait for reader slots,
-    /// and refuses one that an `.exe` sibling now shadows without starting either file.
-    #[test]
-    fn a_probe_rejects_a_candidate_shadowed_when_it_starts() {
-        let d = Scratch::new("probe-shadow");
-        let cmd = d.file("tool.cmd");
-        d.file("tool.cmd.exe");
-        let got = probe(Command::new(&cmd), &cmd, ProbeLimits::VERSION, true);
-        assert!(matches!(got, Err(OracleError::Start { ref source, .. }) if candidate_rejected(source)), "{got:?}");
-    }
-
-    /// A candidate the probe rejects when it starts is an invalid explicit path, and on the search
-    /// path it is skipped like one that failed the check during the search.
-    #[test]
-    fn a_candidate_rejected_at_the_start_is_handled_like_one_rejected_in_the_search() {
-        let a = Scratch::new("start-reject-a");
-        let b = Scratch::new("start-reject-b");
-        let first = a.file("tool.exe");
-        let second = b.file("tool.exe");
-        let rejected =
-            |path: &Path| OracleError::Start { path: path.to_owned(), source: io::Error::new(io::ErrorKind::InvalidInput, CandidateRejected) };
-        let mut s = search("tool", Some(first.as_os_str()), None, &[]);
-        s.windows = true;
-        let got = lookup_with_probe(&s, "--version", ProbeLimits::VERSION, |path| Err(rejected(path)));
-        assert!(matches!(got, Err(OracleError::InvalidExplicitPath { .. })), "{got:?}");
-        let path = std::env::join_paths([a.path(), b.path()]).unwrap();
-        s.explicit = None;
-        s.path_list = Some(&path);
-        let got = lookup_with_probe(&s, "--version", ProbeLimits::VERSION, |path| {
-            if path == first {
-                Err(rejected(path))
-            } else {
-                Ok(Oracle { program: "tool".to_owned(), path: path.to_owned(), version: "tool 1".to_owned() })
-            }
-        });
-        assert_eq!(got.unwrap().path(), second);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_command_rejects_an_exe_sibling_added_after_discovery() {
-        let d = Scratch::new("winshadow-command");
-        let tool = d.path().join("tool.cmd");
-        std::fs::write(&tool, "@echo tool 1.0\r\n").unwrap();
-        let oracle = find_in("tool", "--version", Some(tool.as_os_str()), None, &[], ProbeLimits::VERSION).unwrap();
-        std::fs::copy(std::env::current_exe().unwrap(), exe_sibling(&tool)).unwrap();
-        assert_eq!(oracle.command().arg("--list").output().unwrap_err().kind(), io::ErrorKind::InvalidInput);
-        let got = ffmpeg_supports_format(&oracle, "mov", ProbeLimits::LISTING);
-        assert!(matches!(got, Err(OracleError::Start { ref source, .. }) if source.kind() == io::ErrorKind::InvalidInput), "{got:?}");
     }
 
     #[test]
@@ -1565,28 +1452,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn failed_version_probe_without_a_version_is_not_cached() {
-        for output in ["", "printf ' \\n'; printf '\\t\\n' >&2;"] {
-            let d = Scratch::new("failed-version");
-            let tool = script(d.path(), "tool", &format!("if [ ! -e \"$0.ready\" ]; then : > \"$0.ready\"; {output} exit 3; fi\necho 'tool 1.0'"));
-            let got = find_on(d.path(), "tool", "-v", ProbeLimits::VERSION);
-            assert!(matches!(got, Err(OracleError::Failed { ref path, status }) if *path == tool && status.code() == Some(3)), "{got:?}");
-            assert_eq!(find_on(d.path(), "tool", "-v", ProbeLimits::VERSION).unwrap().version(), "tool 1.0");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn failed_version_probe_with_a_version_is_accepted() {
-        for stream in ["", ">&2"] {
-            let d = Scratch::new("nonzero-version");
-            script(d.path(), "tool", &format!("echo 'tool 1.0' {stream}; exit 3"));
-            assert_eq!(find_on(d.path(), "tool", "-v", ProbeLimits::VERSION).unwrap().version(), "tool 1.0");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn version_output_over_limit_returns_error() {
         let d = Scratch::new("flood");
         script(d.path(), "tool", "exec yes");
@@ -1637,11 +1502,22 @@ mod tests {
         assert!(matches!(got, Err(OracleError::InvalidTimeout { timeout: Duration::MAX })), "{got:?}");
     }
 
-    /// The timeout is checked before the search, so a lookup with nothing to find still reports it.
+    /// An invalid timeout is reported even when the program is not found, so it cannot become a skip.
     #[test]
-    fn an_invalid_timeout_is_an_error_when_no_candidate_exists() {
+    fn an_invalid_timeout_is_reported_before_the_search() {
+        let d = Scratch::new("no-deadline-missing");
         let limits = ProbeLimits { max_output_bytes: 1024, timeout: Duration::MAX };
-        let got = find_in("craft-testkit-no-such-tool", "-v", None, None, &[], limits);
+        let got = find_in("tool", "-v", None, Some(d.path().as_os_str()), &[], limits);
         assert!(matches!(got, Err(OracleError::InvalidTimeout { timeout: Duration::MAX })), "{got:?}");
+    }
+
+    #[test]
+    fn a_nul_version_argument_is_reported_before_the_search() {
+        let d = Scratch::new("nul-version-missing");
+        let got = find_in("tool", "--version\0extra", None, Some(d.path().as_os_str()), &[], ProbeLimits::VERSION);
+        let error = got.unwrap_err();
+        assert!(matches!(&error, OracleError::InvalidVersionArg { version_arg } if version_arg == "--version\0extra"), "{error:?}");
+        assert_eq!(error.to_string(), "a probe version argument of \"--version\\0extra\" contains NUL");
+        assert!(matches!(outcome(Err(error), "CRAFT_TEST_ORACLES_REQUIRED"), Err(Outcome::Fail(_))));
     }
 }
