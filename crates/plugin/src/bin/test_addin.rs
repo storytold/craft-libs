@@ -61,6 +61,8 @@ fn main() {
                 "host": std::env::var("CRAFT_HOST").ok(),
                 "dir": std::env::var("CRAFT_PLUGIN_DIR").ok(),
                 "extra": std::env::var("CRAFT_PLUGIN_TEST_EXTRA").ok(),
+                "host_only_marker": std::env::var_os("CRAFT_PLUGIN_TEST_HOST_ONLY").is_some(),
+                "has_path": std::env::var_os("PATH").is_some(),
                 "cwd": std::env::current_dir().ok().map(|p| p.display().to_string()),
             })),
             "ask" => Ok(ask(&mut lines, &mut out, &params)),

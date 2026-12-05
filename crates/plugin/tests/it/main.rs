@@ -62,6 +62,27 @@ fn the_add_in_runs_in_its_folder_and_knows_its_host() {
 }
 
 #[test]
+fn the_add_in_gets_only_selected_environment() {
+    // Set a marker on a nested test process without mutating this process's environment.
+    const HOST_ONLY: &str = "CRAFT_PLUGIN_TEST_HOST_ONLY";
+    if std::env::var_os(HOST_ONLY).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "the_add_in_gets_only_selected_environment"])
+            .env(HOST_ONLY, "test marker")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let mut c = start("it.selected_env");
+    let env = c.request("env", Json::Null, LONG).unwrap();
+    assert_eq!(env["host_only_marker"], false);
+    assert_eq!(env["has_path"], std::env::var_os("PATH").is_some());
+    assert_eq!(env["extra"], "yes");
+    c.shutdown();
+}
+
+#[test]
 fn a_missing_program_is_an_error() {
     let run = RunSpec { command: "./no-such-add-in".into(), args: vec![] };
     let dir = std::env::temp_dir();

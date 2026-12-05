@@ -202,9 +202,14 @@ mod native {
             // into the folder.
             let dir = &std::path::absolute(dir).map_err(|e| format!("can't find the add-in's folder {}: {e}", dir.display()))?;
             let program = if run.command.contains('/') || run.command.contains('\\') { dir.join(&run.command) } else { run.command.clone().into() };
+            // Keep normal runtime paths but do not pass the host process's arbitrary environment.
+            let runtime_env = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR"];
+            let runtime_env = runtime_env.into_iter().filter_map(|key| std::env::var_os(key).map(|value| (key, value)));
             let mut child = Command::new(&program)
                 .args(&run.args)
                 .current_dir(dir)
+                .env_clear()
+                .envs(runtime_env)
                 .envs(env.iter().map(|(k, v)| (k, v)))
                 .env("CRAFT_PLUGIN_DIR", dir)
                 .env("CRAFT_HOST", host_id)
