@@ -367,6 +367,106 @@ fn a_double_press_on_a_ruler_places_a_guide_at_once() {
     assert_eq!(guides.borrow().len(), 1, "a press and drag out of a strip adds exactly one guide: {:?}", guides.borrow());
 }
 
+/// The long level lines `shapes` paints: each one's screen row, width and colour.
+fn level_lines(shapes: &[egui::Shape]) -> Vec<(f32, f32, egui::Color32)> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::LineSegment { points: [a, b], stroke } if (a.y - b.y).abs() < 0.5 && (a.x - b.x).abs() > 100.0 => {
+                Some((a.y, (a.x - b.x).abs(), stroke.color))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The lines among `lines` within a pixel of the screen row `y`.
+fn lines_at(lines: &[(f32, f32, egui::Color32)], y: f32) -> Vec<(f32, egui::Color32)> {
+    lines.iter().filter(|(row, ..)| (row - y).abs() <= 1.0).map(|&(_, width, color)| (width, color)).collect()
+}
+
+fn brightness(color: egui::Color32) -> u32 {
+    u32::from(color.r()) + u32::from(color.g()) + u32::from(color.b())
+}
+
+// While a guide is dragged out of a ruler, the guide itself does not follow the pointer: a line darker than the guides
+// does, as wide as a guide. The released guide takes the guide colour and is not selected. Moving that guide leaves it
+// drawn at its old place until the release, with the dark line at the pointer.
+#[trial]
+fn a_dragged_guide_is_a_dark_line_at_the_pointer_and_a_new_guide_is_not_selected() {
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(Vec::new()));
+    let selected: Shared<Vec<GuideKey>> = Rc::default();
+    let (shown, picked) = (Rc::clone(&guides), Rc::clone(&selected));
+    let snap = Snap::new(Arc::new(SnapTargets::new()), SnapOptions::default());
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let mut fixture = ToolFixture::with_rulers("Document", Recorder::default(), view_at(1.0), snap, zero, move |ui, cx| {
+        let mut list = shown.borrow_mut();
+        let current = picked.borrow().clone();
+        let built = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *list)).interactive(true).selected_guides(&current);
+        if let Some(select) = built.show_at(ui, cx.rect).select {
+            *picked.borrow_mut() = select.into_iter().collect();
+        }
+    });
+    fixture.fixture().room(Vec2::new(700.0, 500.0)).settle();
+    let rect = fixture.canvas().rect;
+    let (x, from, to) = (rect.center().x, rect.min.y + 4.0, rect.center().y);
+
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, from))]);
+    fixture.fixture().frame(vec![pointer::press(pos2(x, from))]);
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, to - 20.0))]);
+    let dragging = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, to))]));
+    fixture.fixture().frame(vec![pointer::release(pos2(x, to))]);
+    fixture.fixture().frame(Vec::new());
+    assert_eq!(guides.borrow().len(), 1, "the release adds the guide: {:?}", guides.borrow());
+    assert!(selected.borrow().is_empty(), "the new guide is not selected: {:?}", selected.borrow());
+    let placed = level_lines(&fixture.fixture().frame_shapes());
+    let Some(&(guide_width, guide_color)) = lines_at(&placed, to).first() else { panic!("the guide is drawn where it was released: {placed:?}") };
+    let live = lines_at(&dragging, to);
+    assert!(
+        matches!(live.as_slice(), [(width, color)] if brightness(*color) < brightness(guide_color) && *width >= guide_width - 1.0),
+        "during the drag one line follows the pointer, as wide as the guide and darker than its {guide_color:?}: {live:?}"
+    );
+
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, to))]);
+    fixture.fixture().frame(vec![pointer::press(pos2(x, to))]);
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, to + 20.0))]);
+    let moving = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, to + 40.0))]));
+    let (old, new) = (lines_at(&moving, to), lines_at(&moving, to + 40.0));
+    assert!(
+        matches!(old.as_slice(), [(_, color)] if brightness(*color) > brightness(live[0].1)),
+        "while moving, the guide stays drawn at its old place: {old:?}"
+    );
+    assert!(matches!(new.as_slice(), [(_, color)] if *color == live[0].1), "and the dark line is at the pointer: {new:?}");
+    fixture.fixture().frame(vec![pointer::release(pos2(x, to + 40.0))]);
+    fixture.fixture().frame(Vec::new());
+    let moved = level_lines(&fixture.fixture().frame_shapes());
+    assert!(lines_at(&moved, to).is_empty() && !lines_at(&moved, to + 40.0).is_empty(), "the release moves the guide: {moved:?}");
+}
+
+// A guide moved past its bounds onto the pasteboard keeps its edit at the bounds' edge, but the dark line stays at the
+// pointer, beyond that edge, as it does for a guide dragged out of a ruler.
+#[trial]
+fn a_guide_dragged_past_its_bounds_has_the_dark_line_at_the_pointer_beyond_the_edge() {
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::X, 200.0)]));
+    let mut fixture = ruled(1.0, &guides);
+    let (x, edge) = (450.0, BOUNDS.max_y() as f32);
+    let past = edge + 40.0;
+    assert!(fixture.canvas().rect.contains(pos2(x, past)), "the pointer stays on the pasteboard, inside the canvas");
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, 200.0))]);
+    fixture.fixture().frame(vec![pointer::press(pos2(x, 200.0))]);
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, 300.0))]);
+    let dragging = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, past))]));
+    let kept = guides.borrow()[0].position;
+    assert!(kept <= f64::from(edge), "the edit keeps the guide inside the bounds: {kept}");
+    let Some(&(_, guide_color)) = lines_at(&dragging, 200.0).first() else { panic!("the guide stays at its old place: {dragging:?}") };
+    let dark: Vec<f32> = dragging.iter().filter(|(_, _, color)| brightness(*color) < brightness(guide_color)).map(|&(row, ..)| row).collect();
+    assert!(
+        matches!(dark.as_slice(), [row] if (row - past).abs() <= 1.0 && *row > edge),
+        "the dark line is at the pointer, past the edge at {edge}: {dragging:?}"
+    );
+    fixture.fixture().frame(vec![pointer::release(pos2(x, past))]);
+}
+
 // Delete on a focused guide removes it, and the focus the removal hands to the next guide selects nothing: no guide is
 // selected after a delete, as in Photoshop.
 #[trial]
