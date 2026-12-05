@@ -315,6 +315,34 @@ impl Layer {
             Layer::Silhouette => ".on, .on * { visibility: hidden }",
         })
     }
+    /// `style_sheet` when `svg` may match any class selector this layer hides; `None` when none of those classes can
+    /// match, saving CSS parsing and selector matching in `usvg`.
+    fn style_sheet_for(self, svg: &[u8]) -> Option<&'static str> {
+        match self {
+            Layer::Run { class: Class::Ink, .. }
+                if !svg_may_match_class(svg, b"accent") && !svg_may_match_class(svg, b"fixed") && !svg_may_match_class(svg, b"off") =>
+            {
+                None
+            }
+            Layer::Silhouette if !svg_may_match_class(svg, b"on") => None,
+            _ => self.style_sheet(),
+        }
+    }
+}
+
+/// Conservative class-token check on raw SVG bytes: returns `true` when `class` appears bounded by ASCII whitespace
+/// or quotes, when character references (`&`) are present, or when the payload is UTF-16 (BOM) or SVGZ so
+/// non-UTF-8/entity documents are never skipped.
+fn svg_may_match_class(svg: &[u8], class: &[u8]) -> bool {
+    if svg.starts_with(&[0xfe, 0xff]) || svg.starts_with(&[0xff, 0xfe]) || svg.starts_with(&[0x1f, 0x8b]) || svg.contains(&b'&') {
+        return true;
+    }
+    let is_delim = |byte: u8| byte.is_ascii_whitespace() || matches!(byte, b'"' | b'\'');
+    svg.windows(class.len()).enumerate().any(|(start, window)| {
+        window == class
+            && start.checked_sub(1).and_then(|i| svg.get(i)).is_some_and(|&b| is_delim(b))
+            && svg.get(start + class.len()).is_some_and(|&b| is_delim(b))
+    })
 }
 
 /// The `layer` of `entry` at `px` x `px` physical pixels, in white or, for a [`Class::Fixed`] run, as drawn. A catalog entry
@@ -333,9 +361,11 @@ pub(crate) fn rasterise_entry(entry: Entry, set: IconSet, px: u32, stroke_px: f3
                 }
                 Layer::Silhouette => None,
             };
+            let doc = run.as_deref().unwrap_or(svg);
+            let style = layer.style_sheet_for(doc);
             let drawn = match (&run, layer) {
                 (None, Layer::Run { .. }) => Err("unknown icon run".to_owned()),
-                _ => draw(run.as_deref().unwrap_or(svg), layer.style_sheet(), own, px, stroke_px, mirrored),
+                _ => draw(doc, style, own, px, stroke_px, mirrored),
             };
             image(drawn, px, matches!(layer, Layer::Run { class: Class::Fixed, .. }), || format!("app icon {name}"))
         }
@@ -406,4 +436,138 @@ fn scale_stroke_widths(svg: &str, factor: f32) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod trials {
+    use super::{
+        APPS, AppIcons, Class, ColorImage, Entry, IconSet, Layer, PoisonError, app_icon, draw, image, lookup, rasterise_entry, register_app_icons,
+        runs_of,
+    };
+    use crate::testing::trial;
+    use std::sync::LazyLock;
+
+    const PLAIN_WITH_SUBSTRINGS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 24 24"><polygon points="4,4 20,4 12,20" fill="none" stroke="black" stroke-width="2" stroke-linejoin="round" stroke-dashoffset="2"/><rect class="on-off accent-two" x="6" y="10" width="12" height="8" fill="black"/></svg>"#;
+    const MULTI_CLASS_VISIBILITY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="2" width="6" height="6" fill="black"/><circle class="foo on bar" cx="18" cy="6" r="3" fill="black"/><circle class="foo off bar" cx="18" cy="18" r="3" fill="black"/></svg>"#;
+    const LAYERED_CLASSES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="8" width="6" height="8" fill="black"/><rect class="accent" x="10" y="8" width="4" height="8" fill="black"/><rect class="fixed" x="16" y="8" width="6" height="8" fill="#d02020"/></svg>"##;
+    const ENTITY_CLASSES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="2" width="4" height="4" fill="black"/><rect class="&#111;n" x="16" y="2" width="4" height="4" fill="black"/><rect class="&#111;ff" x="2" y="16" width="4" height="4" fill="black"/><rect class="acc&#101;nt" x="10" y="16" width="4" height="4" fill="black"/><rect class="fi&#120;ed" x="16" y="16" width="4" height="4" fill="#d02020"/></svg>"##;
+    const STROKED_PLAIN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 24 24"><path d="M4 12 H20" fill="none" stroke="black" stroke-width="2" stroke-linejoin="round" stroke-dashoffset="1"/></svg>"#;
+
+    const PLAIN_NAME: &str = concat!("zz_svg_set_", "plain_substrings");
+    const VIS_NAME: &str = concat!("zz_svg_set_", "multi_visibility");
+    const LAYERED_NAME: &str = concat!("zz_svg_set_", "layered");
+    const ENTITY_NAME: &str = concat!("zz_svg_set_", "entities");
+    const STROKED_NAME: &str = concat!("zz_svg_set_", "stroked_plain");
+    const UTF16_LE_NAME: &str = concat!("zz_svg_set_", "utf16_le");
+    const UTF16_BE_NAME: &str = concat!("zz_svg_set_", "utf16_be");
+
+    fn utf16_bytes(svg: &str, big_endian: bool) -> &'static [u8] {
+        let mut out = Vec::with_capacity(2 + svg.len() * 2);
+        out.extend_from_slice(if big_endian { &[0xfe, 0xff] } else { &[0xff, 0xfe] });
+        for unit in svg.encode_utf16() {
+            out.extend_from_slice(&if big_endian { unit.to_be_bytes() } else { unit.to_le_bytes() });
+        }
+        Box::leak(out.into_boxed_slice())
+    }
+
+    static TEST_SET: AppIcons = AppIcons::new(
+        "zz-svg-set-stylesheet-omission",
+        None,
+        &[(PLAIN_NAME, PLAIN_WITH_SUBSTRINGS), (VIS_NAME, MULTI_CLASS_VISIBILITY), (LAYERED_NAME, LAYERED_CLASSES), (ENTITY_NAME, ENTITY_CLASSES)],
+    );
+    static STROKED_SET: AppIcons = AppIcons::new("zz-svg-set-stroked", Some(2.0), &[(STROKED_NAME, STROKED_PLAIN)]);
+    static UTF16_SET: LazyLock<AppIcons> = LazyLock::new(|| {
+        const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"2\" width=\"6\" height=\"6\" fill=\"black\"/><rect class=\"on\" x=\"16\" y=\"2\" width=\"6\" height=\"6\" fill=\"black\"/><rect class=\"fixed\" x=\"10\" y=\"14\" width=\"8\" height=\"8\" fill=\"#d02020\"/></svg>";
+        let icons: &'static [(&'static str, &'static [u8])] =
+            Box::leak(Box::new([(UTF16_LE_NAME, utf16_bytes(SVG, false)), (UTF16_BE_NAME, utf16_bytes(SVG, true))]));
+        AppIcons::new("zz-svg-set-utf16", None, icons)
+    });
+
+    fn texel_alpha(image: &ColorImage, x: usize, y: usize) -> u8 {
+        image.pixels[y * 24 + x].a()
+    }
+
+    #[trial]
+    fn style_sheet_for_skips_plain_svg_substrings_and_keeps_class_tokens_entities_and_utf16() {
+        let ink = Layer::Run { run: 0, class: Class::Ink };
+        assert_eq!(ink.style_sheet_for(PLAIN_WITH_SUBSTRINGS), None);
+        assert_eq!(Layer::Silhouette.style_sheet_for(PLAIN_WITH_SUBSTRINGS), None);
+
+        assert!(Layer::Silhouette.style_sheet_for(b"<svg><path class=\"on\"/></svg>").is_some());
+        assert!(Layer::Silhouette.style_sheet_for(b"<svg><path class='on'/></svg>").is_some());
+        assert!(Layer::Silhouette.style_sheet_for(MULTI_CLASS_VISIBILITY).is_some());
+        assert!(ink.style_sheet_for(MULTI_CLASS_VISIBILITY).is_some());
+        assert!(ink.style_sheet_for(b"<svg><path class=\"accent\"/></svg>").is_some());
+        assert!(ink.style_sheet_for(b"<svg><path class=\"fixed\"/></svg>").is_some());
+
+        assert!(ink.style_sheet_for(b"<svg><path class=\"acc&#101;nt\"/></svg>").is_some());
+        assert!(ink.style_sheet_for(b"<svg><path class=\"fi&#120;ed\"/></svg>").is_some());
+        assert!(Layer::Silhouette.style_sheet_for(b"<svg><path class=\"&#111;n\"/></svg>").is_some());
+        assert!(ink.style_sheet_for(&[0xff, 0xfe, 0x3c, 0x00]).is_some());
+        assert!(Layer::Silhouette.style_sheet_for(&[0xfe, 0xff, 0x00, 0x3c]).is_some());
+        assert!(ink.style_sheet_for(&[0x1f, 0x8b, 0x08, 0x00]).is_some());
+    }
+
+    #[trial]
+    fn rasterise_entry_matches_unconditional_stylesheet_pixels() {
+        register_app_icons(&TEST_SET);
+        register_app_icons(&STROKED_SET);
+        register_app_icons(&UTF16_SET);
+
+        for name in [PLAIN_NAME, STROKED_NAME, VIS_NAME, LAYERED_NAME, ENTITY_NAME, UTF16_LE_NAME, UTF16_BE_NAME] {
+            let Some(entry) = lookup(name) else {
+                assert!(lookup(name).is_some(), "missing test icon {name}");
+                return;
+            };
+            let Entry::App { set: s, icon } = entry else {
+                assert!(matches!(entry, Entry::App { .. }), "expected app entry for {name}");
+                return;
+            };
+            let (_, svg, own) = app_icon(s, icon);
+            let mut layers = vec![Layer::Silhouette];
+            layers.extend(runs_of(entry).iter().map(|&(run, class)| Layer::Run { run, class }));
+
+            for layer in layers {
+                let run_doc = match layer {
+                    Layer::Run { run, .. } => {
+                        let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
+                        registry.runs[s][icon].documents.get(usize::from(run)).cloned()
+                    }
+                    Layer::Silhouette => None,
+                };
+                let doc = run_doc.as_deref().unwrap_or(svg);
+                if matches!(name, PLAIN_NAME | STROKED_NAME) {
+                    assert_eq!(layer.style_sheet_for(doc), None, "{name} {layer:?} should omit stylesheet");
+                }
+                for mirrored in [false, true] {
+                    let actual = rasterise_entry(entry, IconSet::Lucide, 24, 1.5, mirrored, layer);
+                    let expected = image(
+                        draw(doc, layer.style_sheet(), own, 24, 1.5, mirrored),
+                        24,
+                        matches!(layer, Layer::Run { class: Class::Fixed, .. }),
+                        || format!("test {name}"),
+                    );
+                    assert_eq!(actual, expected, "{name} {layer:?} mirrored={mirrored} pixel mismatch when style sheet omitted");
+                }
+            }
+        }
+
+        // Verify class-based hiding still holds when the stylesheet is retained.
+        if let Some(vis) = lookup(VIS_NAME) {
+            let sil = rasterise_entry(vis, IconSet::Lucide, 24, 1.5, false, Layer::Silhouette);
+            assert!(texel_alpha(&sil, 4, 4) > 0 && texel_alpha(&sil, 18, 6) == 0 && texel_alpha(&sil, 18, 18) > 0);
+            let ink = rasterise_entry(vis, IconSet::Lucide, 24, 1.5, false, Layer::Run { run: 0, class: Class::Ink });
+            assert!(texel_alpha(&ink, 4, 4) > 0 && texel_alpha(&ink, 18, 6) > 0 && texel_alpha(&ink, 18, 18) == 0);
+        }
+        if let Some(entity) = lookup(ENTITY_NAME) {
+            let sil = rasterise_entry(entity, IconSet::Lucide, 24, 1.5, false, Layer::Silhouette);
+            assert!(texel_alpha(&sil, 4, 4) > 0 && texel_alpha(&sil, 18, 4) == 0 && texel_alpha(&sil, 4, 18) > 0);
+        }
+        for name in [UTF16_LE_NAME, UTF16_BE_NAME] {
+            if let Some(utf16) = lookup(name) {
+                let sil = rasterise_entry(utf16, IconSet::Lucide, 24, 1.5, false, Layer::Silhouette);
+                assert!(texel_alpha(&sil, 4, 4) > 0 && texel_alpha(&sil, 18, 4) == 0 && texel_alpha(&sil, 14, 18) > 0);
+            }
+        }
+    }
 }
