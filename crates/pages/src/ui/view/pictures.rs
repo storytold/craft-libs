@@ -15,9 +15,12 @@ use craft_ui::primitives::textures::{
 use craft_ui::style::{ComponentStyle, DataColor, StyleCx};
 use egui::{Context, Id, Rect, Response, Vec2, pos2};
 
-/// The options of the page view's picture stores: textures up to the context's side, kept as pages are.
+/// The options of the page view's picture stores: textures up to the context's side, kept as pages are,
+/// capped to a single background lane so zoom/scroll bursts do not multiply worker render arenas.
 pub(super) fn picture_options(ctx: &Context) -> ThumbnailOptions {
-    ThumbnailOptions::new().max_side(texture_side(ctx)).store(TextureStoreOptions::pages())
+    let options = ThumbnailOptions::new();
+    let lanes = options.lanes.min(1);
+    options.lanes(lanes).max_side(texture_side(ctx)).store(TextureStoreOptions::pages())
 }
 
 /// The page view's two picture stores, the one place their keys are made: the page store, of each page's own
@@ -25,7 +28,11 @@ pub(super) fn picture_options(ctx: &Context) -> ThumbnailOptions {
 /// a page's two regions never share a key). `owner` is the page view's body; the pass asks the page store for the
 /// pages' states and `PagePictures` paints from both.
 pub(super) fn page_stores(ctx: &Context, owner: Id, options: ThumbnailOptions) -> (Thumbnails<usize>, Thumbnails<usize>) {
-    (Thumbnails::in_context(ctx, owner.with("pictures"), options.clone()), Thumbnails::in_context(ctx, owner.with("detail"), options))
+    let detail_lanes = options.lanes.min(1);
+    (
+        Thumbnails::in_context(ctx, owner.with("pictures"), options.clone()),
+        Thumbnails::in_context(ctx, owner.with("detail"), options.lanes(detail_lanes)),
+    )
 }
 
 /// Productivity inter-page gap as a multiple of `space.gap.section`: 18 pt in Compact (Word's gap) and 24 pt in
@@ -286,5 +293,15 @@ impl Detail {
         let request = ThumbRequest::for_cell(longest as f32 / ppp, ppp).region(part);
         let at = |f: egui::Pos2| pos2(page.min.x + f.x * page.width(), page.min.y + f.y * page.height());
         Some(Detail { request, rect: Rect::from_min_max(at(part.min), at(part.max)) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn picture_options_caps_lanes_at_one() {
+        let ctx = egui::Context::default();
+        let options = super::picture_options(&ctx);
+        assert!(options.lanes <= 1, "expected at most 1 page raster lane, got {}", options.lanes);
     }
 }
