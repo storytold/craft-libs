@@ -6,6 +6,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-layers
 
+- No Thumbnails: a pixel layer's row shows a brush glyph where its picture was, a video layer's a play mark,
+  so every layer row keeps a glyph of its kind (photocraft#20345).
 - `ThumbBadge::Video`: a film-strip badge in a video layer's thumbnail corner, so a blank video layer is told
   from an empty pixel layer. The row's description names the layer a video layer (photocraft#20359).
 - A frame row's shape cell shows its picture (grey until it comes) with the frame badge in the corner; an empty

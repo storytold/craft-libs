@@ -12,6 +12,7 @@ pub(crate) mod panel_frame_cells;
 pub(crate) mod panel_input;
 pub(crate) mod panel_lock;
 pub(crate) mod panel_memo;
+pub(crate) mod panel_no_thumbnails;
 pub(crate) mod panel_order;
 pub(crate) mod panel_reveal;
 pub(crate) mod panel_rows;

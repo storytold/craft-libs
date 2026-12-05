@@ -447,6 +447,14 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         if tiled {
             row = row.thumb_height(size);
         }
+        // No Thumbnails: every layer keeps a glyph of its kind where its picture was, a pixel layer a brush and a video
+        // layer a play mark (photocraft#20345). A clipped row shows it right of its clip arrow.
+        let glyph = match glyph {
+            None if size == ThumbSize::None && info.kind == LayerKind::Pixel => {
+                Some(IconId::new(if info.thumb_badge == Some(ThumbBadge::Video) { "play" } else { "brush" }))
+            }
+            glyph => glyph,
+        };
         if let Some(icon) = glyph {
             row = row.icon(IconSpec::svg(icon));
         }
