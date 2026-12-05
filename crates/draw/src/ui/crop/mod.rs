@@ -17,7 +17,7 @@ pub(crate) mod perspective_crop;
 mod perspective_tool;
 pub(crate) mod preset_list;
 mod session;
-mod size_cells;
+pub(crate) mod size_cells;
 pub(crate) mod tool;
 mod words;
 
