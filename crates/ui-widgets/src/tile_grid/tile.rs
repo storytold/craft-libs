@@ -161,6 +161,8 @@ struct Sizes {
     dot: f32,
     range_bar: f32,
     face: f32,
+    /// The side of an icon face that `Tile::large_icon` asks for: the large thumbnail step.
+    face_large: f32,
     /// The lines the caption keeps for the name, and their height.
     name_lines: u8,
     name_line: f32,
@@ -268,6 +270,7 @@ impl Sizes {
             dot: tokens.size.handle.md,
             range_bar: tokens.size.handle.sm,
             face: tokens.size.icon.lg,
+            face_large: tokens.size.thumb.lg,
             name_lines,
             name_line,
             detail_line: line,
@@ -498,6 +501,10 @@ pub struct Tile<'a> {
     /// The stars, 0 to 5; a tile without a rating has no stars.
     #[prop]
     rating: Option<u8>,
+    /// The icon face is drawn at the large thumbnail step instead of the toolbar icon size, so a grid of icons shows
+    /// previews that fill their cells.
+    #[prop(flag)]
+    large_icon: bool,
     /// A pick or reject flag.
     #[prop]
     flag: Option<TileFlag>,
@@ -603,6 +610,7 @@ impl<'a> Tile<'a> {
             accessible_name: None,
             rating: None,
             flag: None,
+            large_icon: false,
             label_color: None,
             label_name: None,
             status: TileStatus::Normal,
@@ -1085,7 +1093,7 @@ impl Component for Tile<'_> {
         let side = match (self.icon.is_some() || self.glyph.is_some(), cx.proposal) {
             (true, _) if !self.card => {
                 let zoom = clean_zoom(self.icon_zoom, 1.0);
-                cx.style.face.side * zoom
+                (if self.large_icon { cx.style.sizes.face_large } else { cx.style.face.side }) * zoom
             }
             (_, Proposal::Min) => sizes.thumbs[0],
             (_, _) => sizes.thumbs[1],
@@ -1293,7 +1301,8 @@ impl Component for Tile<'_> {
                 let paper = if !self.flat_thumbnail && self.action_place != TileActionPlace::Band { self.paper } else { None };
                 let zoom = clean_zoom(self.icon_zoom, if paper.is_some() && style.sizes.card { 2.0 } else { 1.0 });
                 let max_side = picture.width().min(picture.height()).max(0.0);
-                let side = (style.face.side * zoom).min(max_side);
+                let face_side = if self.large_icon { style.sizes.face_large } else { style.face.side };
+                let side = (face_side * zoom).min(max_side);
                 let icon = Rect::from_center_size(picture.center(), Vec2::splat(side));
                 let color = match (face.color, paper) {
                     (Some(color), _) => color,
