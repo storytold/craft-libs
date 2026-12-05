@@ -23,7 +23,7 @@ use crate::BlendMode;
 ///
 /// Reference: <https://www.w3.org/TR/compositing-1/#blendingcolorburn>
 #[inline]
-pub fn color_burn(cb: f32, cs: f32) -> f32 {
+fn color_burn(cb: f32, cs: f32) -> f32 {
     if cb >= 1.0 {
         1.0
     } else if cs <= 0.0 {
@@ -38,7 +38,7 @@ pub fn color_burn(cb: f32, cs: f32) -> f32 {
 ///
 /// Reference: <https://www.w3.org/TR/compositing-1/#blendingcolordodge>
 #[inline]
-pub fn color_dodge(cb: f32, cs: f32) -> f32 {
+fn color_dodge(cb: f32, cs: f32) -> f32 {
     if cb <= 0.0 {
         0.0
     } else if cs >= 1.0 {
@@ -58,7 +58,7 @@ pub fn color_dodge(cb: f32, cs: f32) -> f32 {
 ///   <https://registry.khronos.org/OpenGL/extensions/NV/NV_blend_equation_advanced.txt>
 /// - Paint.NET Blend Modes (`Color Burn`): <https://www.getpaint.net/doc/latest/BlendModes.html>
 #[inline]
-pub fn classic_color_burn(cb: f32, cs: f32) -> f32 {
+fn classic_color_burn(cb: f32, cs: f32) -> f32 {
     if cs <= 0.0 { 0.0 } else { (1.0 - (1.0 - cb) / cs).max(0.0) }
 }
 
@@ -72,7 +72,7 @@ pub fn classic_color_burn(cb: f32, cs: f32) -> f32 {
 ///   <https://registry.khronos.org/OpenGL/extensions/NV/NV_blend_equation_advanced.txt>
 /// - Paint.NET Blend Modes (`Color Dodge`): <https://www.getpaint.net/doc/latest/BlendModes.html>
 #[inline]
-pub fn classic_color_dodge(cb: f32, cs: f32) -> f32 {
+fn classic_color_dodge(cb: f32, cs: f32) -> f32 {
     if cs >= 1.0 { 1.0 } else { (cb / (1.0 - cs)).min(1.0) }
 }
 
@@ -81,7 +81,7 @@ pub fn classic_color_dodge(cb: f32, cs: f32) -> f32 {
 ///
 /// Reference: <https://www.w3.org/TR/compositing-1/#blendinghardlight>
 #[inline]
-pub fn hard_light(cb: f32, cs: f32) -> f32 {
+fn hard_light(cb: f32, cs: f32) -> f32 {
     if cs <= 0.5 {
         cb * 2.0 * cs
     } else {
@@ -99,7 +99,7 @@ pub fn hard_light(cb: f32, cs: f32) -> f32 {
 /// - <https://www.w3.org/TR/compositing-1/#blendingsoftlight>
 /// - <https://www.adobe.com/content/dam/acom/en/devnet/pdf/pdf_reference_archive/blend_modes.pdf>
 #[inline]
-pub fn soft_light(cb: f32, cs: f32) -> f32 {
+fn soft_light(cb: f32, cs: f32) -> f32 {
     if cs <= 0.5 {
         2.0 * cb * cs + cb * cb * (1.0 - 2.0 * cs)
     } else {
@@ -118,7 +118,7 @@ pub fn soft_light(cb: f32, cs: f32) -> f32 {
 /// Reference: Khronos `GL_NV_blend_equation_advanced`, Table X.2 (`VIVIDLIGHT_NV`):
 /// <https://registry.khronos.org/OpenGL/extensions/NV/NV_blend_equation_advanced.txt>
 #[inline]
-pub fn vivid_light(cb: f32, cs: f32) -> f32 {
+fn vivid_light(cb: f32, cs: f32) -> f32 {
     if cs <= 0.0 {
         0.0
     } else if cs < 0.5 {
@@ -139,7 +139,7 @@ pub fn vivid_light(cb: f32, cs: f32) -> f32 {
 /// - Adobe Blending Modes (`Pin Light`):
 ///   <https://helpx.adobe.com/photoshop/using/blending-modes.html>
 #[inline]
-pub fn pin_light(cb: f32, cs: f32) -> f32 {
+fn pin_light(cb: f32, cs: f32) -> f32 {
     if cs <= 0.5 { cb.min(2.0 * cs) } else { cb.max(2.0 * cs - 1.0) }
 }
 
@@ -152,7 +152,7 @@ pub fn pin_light(cb: f32, cs: f32) -> f32 {
 /// - Khronos `VG_KHR_advanced_blending`, Table 14 (`VG_BLEND_HARDMIX_KHR`):
 ///   <https://registry.khronos.org/OpenVG/extensions/KHR/advanced_blending.txt>
 #[inline]
-pub fn hard_mix(cb: f32, cs: f32) -> f32 {
+fn hard_mix(cb: f32, cs: f32) -> f32 {
     if cb + cs < 1.0 { 0.0 } else { 1.0 }
 }
 
@@ -163,7 +163,7 @@ pub fn hard_mix(cb: f32, cs: f32) -> f32 {
 /// Reference: Adobe Blending Modes (`Divide`):
 /// <https://helpx.adobe.com/photoshop/using/blending-modes.html>
 #[inline]
-pub fn divide(cb: f32, cs: f32, hi: f32) -> f32 {
+fn divide(cb: f32, cs: f32, hi: f32) -> f32 {
     if cs <= 0.0 { if cb <= 0.0 { 0.0 } else { 1.0 } } else { (cb / cs).min(hi) }
 }
 
@@ -174,7 +174,7 @@ pub fn divide(cb: f32, cs: f32, hi: f32) -> f32 {
 /// - <http://www.pegtop.net/delphi/articles/blendmodes/>
 /// - <https://www.getpaint.net/doc/latest/BlendModes.html>
 #[inline]
-pub fn reflect(cb: f32, cs: f32) -> f32 {
+fn reflect(cb: f32, cs: f32) -> f32 {
     if cs >= 1.0 { 1.0 } else { (cb * cb / (1.0 - cs)).min(1.0) }
 }
 
@@ -184,7 +184,7 @@ pub fn reflect(cb: f32, cs: f32) -> f32 {
 /// - <http://www.pegtop.net/delphi/articles/blendmodes/>
 /// - <https://www.getpaint.net/doc/latest/BlendModes.html>
 #[inline]
-pub fn glow(cb: f32, cs: f32) -> f32 {
+fn glow(cb: f32, cs: f32) -> f32 {
     reflect(cs, cb)
 }
 
@@ -194,7 +194,7 @@ pub fn glow(cb: f32, cs: f32) -> f32 {
 /// - <http://www.pegtop.net/delphi/articles/blendmodes/>
 /// - <https://www.getpaint.net/doc/latest/BlendModes.html>
 #[inline]
-pub fn negation(cb: f32, cs: f32) -> f32 {
+fn negation(cb: f32, cs: f32) -> f32 {
     1.0 - (1.0 - cb - cs).abs()
 }
 
@@ -202,7 +202,7 @@ pub fn negation(cb: f32, cs: f32) -> f32 {
 ///
 /// Reference: <https://www.getpaint.net/doc/latest/BlendModes.html>
 #[inline]
-pub fn xor(cb: f32, cs: f32) -> f32 {
+fn xor(cb: f32, cs: f32) -> f32 {
     let b = (cb.clamp(0.0, 1.0) * 255.0).round() as u8;
     let s = (cs.clamp(0.0, 1.0) * 255.0).round() as u8;
     f32::from(b ^ s) / 255.0
@@ -214,7 +214,7 @@ pub fn xor(cb: f32, cs: f32) -> f32 {
 /// Non-separable modes require all three RGB channels (use [`blend_rgb`] or [`blend_rgb_hdr`]);
 /// if passed here they return `cs`.
 #[inline]
-pub fn blend_channel(mode: BlendMode, cb: f32, cs: f32, hi: f32) -> f32 {
+pub(crate) fn blend_channel(mode: BlendMode, cb: f32, cs: f32, hi: f32) -> f32 {
     match mode {
         BlendMode::Normal => cs,
         BlendMode::Darken => cb.min(cs),
@@ -246,19 +246,13 @@ pub fn blend_channel(mode: BlendMode, cb: f32, cs: f32, hi: f32) -> f32 {
     }
 }
 
-/// Single-channel separable blend for 32-bit float HDR surfaces (`hi = f32::MAX`).
-#[inline]
-pub fn blend_channel_hdr(mode: BlendMode, cb: f32, cs: f32) -> f32 {
-    blend_channel(mode, cb, cs, f32::MAX)
-}
-
 // ---- Non-separable color helpers (W3C Compositing and Blending Level 1, §10.2) ----
 
 /// W3C non-separable `Lum(C) = 0.3 * C_red + 0.59 * C_green + 0.11 * C_blue`.
 ///
 /// Reference: <https://www.w3.org/TR/compositing-1/#blendingnonseparable>
 #[inline]
-pub fn lum(c: [f32; 3]) -> f32 {
+fn lum(c: [f32; 3]) -> f32 {
     0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
 }
 
@@ -266,7 +260,7 @@ pub fn lum(c: [f32; 3]) -> f32 {
 ///
 /// Reference: <https://www.w3.org/TR/compositing-1/#blendingnonseparable>
 #[inline]
-pub fn sat(c: [f32; 3]) -> f32 {
+fn sat(c: [f32; 3]) -> f32 {
     c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
 }
 
@@ -278,7 +272,7 @@ pub fn sat(c: [f32; 3]) -> f32 {
 /// scale expression as `l` approaches the boundary.
 ///
 /// Reference: <https://www.w3.org/TR/compositing-1/#blendingnonseparable>
-pub fn clip_color(c: [f32; 3], top: f32) -> [f32; 3] {
+fn clip_color(c: [f32; 3], top: f32) -> [f32; 3] {
     let l = lum(c);
     let n = c[0].min(c[1]).min(c[2]);
     let x = c[0].max(c[1]).max(c[2]);
@@ -301,7 +295,7 @@ pub fn clip_color(c: [f32; 3], top: f32) -> [f32; 3] {
 /// W3C non-separable `SetLum(C, l)` clipped to `[0.0, top]`.
 ///
 /// Reference: <https://www.w3.org/TR/compositing-1/#blendingnonseparable>
-pub fn set_lum(c: [f32; 3], l: f32, top: f32) -> [f32; 3] {
+fn set_lum(c: [f32; 3], l: f32, top: f32) -> [f32; 3] {
     let d = l - lum(c);
     clip_color([c[0] + d, c[1] + d, c[2] + d], top)
 }
@@ -309,7 +303,7 @@ pub fn set_lum(c: [f32; 3], l: f32, top: f32) -> [f32; 3] {
 /// W3C non-separable `SetSat(C, s)`.
 ///
 /// Reference: <https://www.w3.org/TR/compositing-1/#blendingnonseparable>
-pub fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
+fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
     let mut idx = [0usize, 1, 2];
     if c[idx[0]] > c[idx[1]] {
         idx.swap(0, 1);
@@ -332,13 +326,13 @@ pub fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
 
 /// Blends an RGB triple `B(Cb, Cs)` for SDR `[0.0, 1.0]` surfaces.
 #[inline]
-pub fn blend_rgb(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
+pub(crate) fn blend_rgb(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
     blend_rgb_within(mode, cb, cs, 1.0, 1.0)
 }
 
 /// Blends an RGB triple `B(Cb, Cs)` for 32-bit float HDR surfaces (`top = f32::MAX`, `hi = f32::MAX`).
 #[inline]
-pub fn blend_rgb_hdr(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
+pub(crate) fn blend_rgb_hdr(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
     blend_rgb_within(mode, cb, cs, f32::MAX, f32::MAX)
 }
 
@@ -349,7 +343,7 @@ pub fn blend_rgb_hdr(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
 /// - `DarkerColor`, `LighterColor`: compares the sum of all RGB channel values (`R + G + B`) and
 ///   selects the whole pixel with the lower or higher total, per Adobe's Blending Modes reference:
 ///   <https://helpx.adobe.com/photoshop/using/blending-modes.html>
-pub fn blend_rgb_within(mode: BlendMode, cb: [f32; 3], cs: [f32; 3], top: f32, hi: f32) -> [f32; 3] {
+fn blend_rgb_within(mode: BlendMode, cb: [f32; 3], cs: [f32; 3], top: f32, hi: f32) -> [f32; 3] {
     match mode {
         BlendMode::Hue => set_lum(set_sat(cs, sat(cb)), lum(cb), top),
         BlendMode::Saturation => set_lum(set_sat(cb, sat(cs)), lum(cb), top),

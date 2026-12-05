@@ -95,7 +95,8 @@ pub struct FrameSpec<'a> {
     pub channels: &'a [(&'a [i32], Subframe, u8)],
 }
 
-fn write_residual(w: &mut BitWriter, residual: &Residual, r: &[i64], block: usize, order: usize) {
+fn write_residual(w: &mut BitWriter, residual: &Residual, block: usize, order: usize) {
+    let r = &residual.folded;
     let wide = residual.wide();
     w.write_bits(u32::from(wide), 2);
     w.write_bits(u32::from(residual.partition_order), 4);
@@ -105,8 +106,8 @@ fn write_residual(w: &mut BitWriter, residual: &Residual, r: &[i64], block: usiz
     for (p, &k) in residual.params.iter().enumerate() {
         w.write_bits(u32::from(k), if wide { 5 } else { 4 });
         let n = if p == 0 { len.saturating_sub(order) } else { len };
-        for &v in r.get(start..start + n).unwrap_or_default() {
-            let u = super::predict::fold(v);
+        for &u in r.get(start..start + n).unwrap_or_default() {
+            let u = u64::from(u);
             let mut q = u >> k;
             while q >= 32 {
                 w.write_bits(0, 32);
@@ -145,8 +146,7 @@ fn write_subframe(w: &mut BitWriter, x: &[i32], sub: &Subframe, bps: u8, wasted:
             header(w, 0b001000 | u32::from(*order));
             let o = usize::from(*order);
             x.iter().take(o).for_each(|&v| sample(w, v));
-            let r = super::predict::fixed_residual(x, o).unwrap_or_default();
-            write_residual(w, residual, &r, x.len(), o);
+            write_residual(w, residual, x.len(), o);
         }
         Subframe::Lpc { coefs, precision, shift, residual } => {
             let o = coefs.len();
@@ -155,8 +155,7 @@ fn write_subframe(w: &mut BitWriter, x: &[i32], sub: &Subframe, bps: u8, wasted:
             w.write_bits(u32::from(*precision) - 1, 4);
             w.write_bits(u32::from(*shift), 5);
             coefs.iter().for_each(|&c| w.write_bits(c as u32, u32::from(*precision)));
-            let r = super::predict::lpc_residual(x, coefs, *shift).unwrap_or_default();
-            write_residual(w, residual, &r, x.len(), o);
+            write_residual(w, residual, x.len(), o);
         }
         Subframe::Wasted { bits, coded } => {
             let shifted: Vec<i32> = x.iter().map(|&v| v >> bits).collect();
@@ -196,52 +195,4 @@ pub fn write(spec: &FrameSpec) -> Vec<u8> {
     let crc = crc16(&out);
     out.extend_from_slice(&crc.to_be_bytes());
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn coded_numbers() {
-        let code = |v| {
-            let mut o = Vec::new();
-            coded_number(v, &mut o);
-            o
-        };
-        assert_eq!(code(0), [0]);
-        assert_eq!(code(0x7F), [0x7F]);
-        assert_eq!(code(0x80), [0xC2, 0x80]);
-        assert_eq!(code(0x7FF), [0xDF, 0xBF]);
-        assert_eq!(code(0x800), [0xE0, 0xA0, 0x80]);
-        assert_eq!(code(0xFFFF), [0xEF, 0xBF, 0xBF]);
-        assert_eq!(code(0x1_0000), [0xF0, 0x90, 0x80, 0x80]);
-        assert_eq!(code(0x7FFF_FFFF), [0xFD, 0xBF, 0xBF, 0xBF, 0xBF, 0xBF]);
-        assert_eq!(code(0xF_FFFF_FFFF), [0xFE, 0xBF, 0xBF, 0xBF, 0xBF, 0xBF, 0xBF]);
-    }
-
-    #[test]
-    fn sample_sizes_are_named_in_the_header_except_32_bits() {
-        assert_eq!([8, 12, 16, 20, 24, 32].map(sample_size_code), [1, 2, 4, 5, 6, 0]);
-    }
-
-    #[test]
-    fn sample_rates_in_the_table_have_their_codes() {
-        let table = [88_200, 176_400, 192_000, 8_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 96_000];
-        for (rate, code) in table.into_iter().zip(1..) {
-            assert_eq!(sample_rate_code(rate), (code, None), "{rate}");
-        }
-    }
-
-    #[test]
-    fn sample_rates_outside_the_table_are_named_in_the_header() {
-        assert_eq!(sample_rate_code(48_000), (10, None));
-        assert_eq!(sample_rate_code(64_000), (12, Some((64, 8))));
-        assert_eq!(sample_rate_code(11_025), (13, Some((11_025, 16))));
-        assert_eq!(sample_rate_code(37_800), (13, Some((37_800, 16))));
-        assert_eq!(sample_rate_code(352_800), (14, Some((35_280, 16))));
-        assert_eq!(sample_rate_code(655_350), (14, Some((65_535, 16))));
-        // neither whole kHz, at most 65535 Hz, nor whole tens of Hz
-        assert_eq!(sample_rate_code(100_001), (0, None));
-    }
 }

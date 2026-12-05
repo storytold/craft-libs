@@ -10,8 +10,12 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon"]
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rayon = { workspace = true }
+rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

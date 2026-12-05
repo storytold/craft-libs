@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use craft_blitter::{AlphaMode, BlendMode, CompositeOp, blit_rgba8, blit_rgba8_atop};
+use craft_blitter::{BlendMode, BlitOptions, CompositeOp, blit_rgba8};
 
 fn crc32(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
@@ -143,19 +143,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     for (filename, mode) in samples {
         let mut out = backdrop.clone();
-        blit_rgba8(&mut out, &source, mode, 1.0);
+        blit_rgba8(&mut out, &source, BlitOptions::new(mode, 1.0));
         write_png(&out_dir.join(filename), w, h, &out)?;
     }
 
     let mut atop = backdrop.clone();
-    blit_rgba8_atop(&mut atop, &source, BlendMode::Multiply, 0.75);
+    blit_rgba8(&mut atop, &source, BlitOptions::new(BlendMode::Multiply, 0.75).with_op(CompositeOp::SourceAtop));
     write_png(&out_dir.join("11_multiply_atop.png"), w, h, &atop)?;
 
     let mut par_out = backdrop.clone();
-    blit_rgba8(&mut par_out, &source, BlendMode::Normal, 1.0);
-    let mut serial_out = backdrop;
-    craft_blitter::fixed::blit_rgba8_fixed(&mut serial_out, &source, BlendMode::Normal, 1.0, AlphaMode::Straight, CompositeOp::SourceOver);
-    assert_eq!(par_out, serial_out);
+    blit_rgba8(&mut par_out, &source, BlitOptions::new(BlendMode::Normal, 1.0));
+    let mut row_out = backdrop;
+    let row_bytes = w as usize * 4;
+    for (dst_row, src_row) in row_out.chunks_exact_mut(row_bytes).zip(source.chunks_exact(row_bytes)) {
+        blit_rgba8(dst_row, src_row, BlitOptions::new(BlendMode::Normal, 1.0));
+    }
+    assert_eq!(par_out, row_out);
 
     Ok(())
 }

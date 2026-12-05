@@ -21,14 +21,15 @@
 use crate::BlendMode;
 
 /// Number of `RGBA32F` pixels processed per SoA vector chunk (`8 * f32 = 256 bits`).
-pub const LANES: usize = 8;
+const LANES: usize = 8;
 
-/// Minimum pixel count before native entry points split work across Rayon (`4096` pixels).
-pub const PAR_THRESHOLD: usize = 4096;
+/// Minimum pixel count before `parallel` entry points split work across Rayon (`4096` pixels).
+#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+pub(crate) const PAR_THRESHOLD: usize = 4096;
 
 /// Stack conversion from Array-of-Structures (`[[f32; 4]; 8]`) to Structure-of-Arrays (`[f32; 8]` x 4).
 #[inline(always)]
-pub fn transpose_from_aos(p: &[[f32; 4]; LANES]) -> ([f32; LANES], [f32; LANES], [f32; LANES], [f32; LANES]) {
+fn transpose_from_aos(p: &[[f32; 4]; LANES]) -> ([f32; LANES], [f32; LANES], [f32; LANES], [f32; LANES]) {
     let r = std::array::from_fn(|i| p[i][0]);
     let g = std::array::from_fn(|i| p[i][1]);
     let b = std::array::from_fn(|i| p[i][2]);
@@ -36,35 +37,22 @@ pub fn transpose_from_aos(p: &[[f32; 4]; LANES]) -> ([f32; LANES], [f32; LANES],
     (r, g, b, a)
 }
 
-/// Stack conversion from Structure-of-Arrays (`[f32; 8]` x 4) to Array-of-Structures (`[[f32; 4]; 8]`).
-#[inline(always)]
-pub fn transpose_to_aos(r: [f32; LANES], g: [f32; LANES], b: [f32; LANES], a: [f32; LANES]) -> [[f32; 4]; LANES] {
-    std::array::from_fn(|i| [r[i], g[i], b[i], a[i]])
-}
-
 /// Vectorized straight-alpha `Normal` `source-over` blend over an 8-pixel block (`W3C` §5 / §9.1.2).
 #[inline]
-#[allow(clippy::needless_range_loop)]
-pub fn normal_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
+fn normal_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
     let (b0, b1, b2, ab) = transpose_from_aos(b);
     let (s0, s1, s2, s3) = transpose_from_aos(s);
-    let mut as_ = [0.0f32; LANES];
-    let mut ao = [0.0f32; LANES];
-    let mut kb = [0.0f32; LANES];
-    let mut inv = [0.0f32; LANES];
-    for i in 0..LANES {
-        as_[i] = s3[i] * opacity;
-        kb[i] = ab[i] * (1.0 - as_[i]);
-        ao[i] = as_[i] + kb[i];
-        inv[i] = if ao[i] > 0.0 { 1.0 / ao[i] } else { 0.0 };
-    }
-    for i in 0..LANES {
+    let as_: [f32; LANES] = std::array::from_fn(|i| s3[i] * opacity);
+    let kb: [f32; LANES] = std::array::from_fn(|i| ab[i] * (1.0 - as_[i]));
+    let ao: [f32; LANES] = std::array::from_fn(|i| as_[i] + kb[i]);
+    let inv: [f32; LANES] = std::array::from_fn(|i| if ao[i] > 0.0 { 1.0 / ao[i] } else { 0.0 });
+    for (i, dst) in b.iter_mut().enumerate() {
         let mix =
             [(kb[i] * b0[i] + as_[i] * s0[i]) * inv[i], (kb[i] * b1[i] + as_[i] * s1[i]) * inv[i], (kb[i] * b2[i] + as_[i] * s2[i]) * inv[i], ao[i]];
         let keep = (s3[i].is_nan() || s3[i] <= 0.0) | (as_[i].is_nan() || as_[i] <= 0.0);
         let gone = ao[i].is_nan() || ao[i] <= 0.0;
-        b[i] = if keep {
-            b[i]
+        *dst = if keep {
+            *dst
         } else if gone {
             [0.0; 4]
         } else {
@@ -76,35 +64,25 @@ pub fn normal_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f
 /// Vectorized straight-alpha `source-over` separable blend over an 8-pixel block (`W3C` §10):
 /// `Co = ((1 - as) * ab * Cb + (1 - ab) * as * Cs + as * ab * B(Cb, Cs)) / ao`.
 #[inline(always)]
-#[allow(clippy::needless_range_loop)]
-pub fn separable_blend_lanes<F>(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32, blend_fn: F)
+fn separable_blend_lanes<F>(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32, blend_fn: F)
 where
     F: Fn([f32; LANES], [f32; LANES]) -> [f32; LANES],
 {
     let (b0, b1, b2, ab) = transpose_from_aos(b);
     let (s0, s1, s2, s3) = transpose_from_aos(s);
 
-    let mut as_ = [0.0f32; LANES];
-    let mut ao = [0.0f32; LANES];
-    let mut wb = [0.0f32; LANES];
-    let mut ws = [0.0f32; LANES];
-    let mut wbs = [0.0f32; LANES];
-    let mut inv = [0.0f32; LANES];
-
-    for i in 0..LANES {
-        as_[i] = s3[i] * opacity;
-        wb[i] = (1.0 - as_[i]) * ab[i];
-        ws[i] = (1.0 - ab[i]) * as_[i];
-        wbs[i] = as_[i] * ab[i];
-        ao[i] = as_[i] + wb[i];
-        inv[i] = if ao[i] > 0.0 { 1.0 / ao[i] } else { 0.0 };
-    }
+    let as_: [f32; LANES] = std::array::from_fn(|i| s3[i] * opacity);
+    let wb: [f32; LANES] = std::array::from_fn(|i| (1.0 - as_[i]) * ab[i]);
+    let ws: [f32; LANES] = std::array::from_fn(|i| (1.0 - ab[i]) * as_[i]);
+    let wbs: [f32; LANES] = std::array::from_fn(|i| as_[i] * ab[i]);
+    let ao: [f32; LANES] = std::array::from_fn(|i| as_[i] + wb[i]);
+    let inv: [f32; LANES] = std::array::from_fn(|i| if ao[i] > 0.0 { 1.0 / ao[i] } else { 0.0 });
 
     let br = blend_fn(b0, s0);
     let bg = blend_fn(b1, s1);
     let bb = blend_fn(b2, s2);
 
-    for i in 0..LANES {
+    for (i, dst) in b.iter_mut().enumerate() {
         let mix = [
             (wb[i] * b0[i] + ws[i] * s0[i] + wbs[i] * br[i]) * inv[i],
             (wb[i] * b1[i] + ws[i] * s1[i] + wbs[i] * bg[i]) * inv[i],
@@ -113,8 +91,8 @@ where
         ];
         let keep = (s3[i].is_nan() || s3[i] <= 0.0) | (as_[i].is_nan() || as_[i] <= 0.0);
         let gone = ao[i].is_nan() || ao[i] <= 0.0;
-        b[i] = if keep {
-            b[i]
+        *dst = if keep {
+            *dst
         } else if gone {
             [0.0; 4]
         } else {
@@ -125,19 +103,19 @@ where
 
 /// Vectorized `Multiply` blend over 8 pixels (`W3C` §10.1.2).
 #[inline]
-pub fn multiply_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
+fn multiply_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
     separable_blend_lanes(b, s, opacity, |cb, cs| std::array::from_fn(|i| cb[i] * cs[i]));
 }
 
 /// Vectorized `Screen` blend over 8 pixels (`W3C` §10.1.3).
 #[inline]
-pub fn screen_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
+fn screen_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
     separable_blend_lanes(b, s, opacity, |cb, cs| std::array::from_fn(|i| cb[i] + cs[i] - cb[i] * cs[i]));
 }
 
 /// Vectorized `LinearDodge` (Add) blend over 8 pixels (`Khronos` `LINEARDODGE_NV` / `PLUS_NV`).
 #[inline]
-pub fn add_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32, hdr: bool) {
+fn add_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32, hdr: bool) {
     if hdr {
         separable_blend_lanes(b, s, opacity, |cb, cs| std::array::from_fn(|i| (cb[i] + cs[i]).min(f32::MAX)));
     } else {
@@ -147,43 +125,43 @@ pub fn add_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32,
 
 /// Vectorized `Darken` blend over 8 pixels (`W3C` §10.1.5).
 #[inline]
-pub fn darken_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
+fn darken_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
     separable_blend_lanes(b, s, opacity, |cb, cs| std::array::from_fn(|i| cb[i].min(cs[i])));
 }
 
 /// Vectorized `Lighten` blend over 8 pixels (`W3C` §10.1.6).
 #[inline]
-pub fn lighten_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
+fn lighten_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
     separable_blend_lanes(b, s, opacity, |cb, cs| std::array::from_fn(|i| cb[i].max(cs[i])));
 }
 
 /// Vectorized `Difference` blend over 8 pixels (`W3C` §10.1.11).
 #[inline]
-pub fn difference_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
+fn difference_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
     separable_blend_lanes(b, s, opacity, |cb, cs| std::array::from_fn(|i| (cb[i] - cs[i]).abs()));
 }
 
 /// Vectorized `LinearBurn` blend over 8 pixels (`Khronos` `LINEARBURN_NV`).
 #[inline]
-pub fn linear_burn_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
+fn linear_burn_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
     separable_blend_lanes(b, s, opacity, |cb, cs| std::array::from_fn(|i| (cb[i] + cs[i] - 1.0).max(0.0)));
 }
 
 /// Vectorized `Exclusion` blend over 8 pixels (`W3C` §10.1.12).
 #[inline]
-pub fn exclusion_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
+fn exclusion_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
     separable_blend_lanes(b, s, opacity, |cb, cs| std::array::from_fn(|i| cb[i] + cs[i] - 2.0 * cb[i] * cs[i]));
 }
 
 /// Vectorized `Subtract` blend over 8 pixels (`Khronos` `MINUS_CLAMPED_NV`).
 #[inline]
-pub fn subtract_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
+fn subtract_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], opacity: f32) {
     separable_blend_lanes(b, s, opacity, |cb, cs| std::array::from_fn(|i| (cb[i] - cs[i]).max(0.0)));
 }
 
 /// Returns `true` if `mode` has a branchless 8-lane SoA kernel in this module.
 #[inline]
-pub const fn supports_lanes(mode: BlendMode) -> bool {
+const fn supports_lanes(mode: BlendMode) -> bool {
     matches!(
         mode,
         BlendMode::Normal
@@ -201,7 +179,7 @@ pub const fn supports_lanes(mode: BlendMode) -> bool {
 
 /// Dispatches an 8-pixel block for supported separable modes, returning `false` otherwise.
 #[inline]
-pub fn blend_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], mode: BlendMode, opacity: f32, hdr: bool) -> bool {
+fn blend_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], mode: BlendMode, opacity: f32, hdr: bool) -> bool {
     match mode {
         BlendMode::Normal => normal_lanes(b, s, opacity),
         BlendMode::Multiply => multiply_lanes(b, s, opacity),
@@ -221,7 +199,7 @@ pub fn blend_lanes(b: &mut [[f32; 4]; LANES], s: &[[f32; 4]; LANES], mode: Blend
 /// Serial 8-lane vectorized span runner with scalar remainder tail.
 ///
 /// Returns `false` without mutating `dst` if `mode` is not handled by [`blend_lanes`].
-pub fn composite_separable_rgb_span_serial(dst: &mut [[f32; 4]], src: &[[f32; 4]], mode: BlendMode, opacity: f32, hdr: bool) -> bool {
+pub(crate) fn composite_separable_rgb_span_serial(dst: &mut [[f32; 4]], src: &[[f32; 4]], mode: BlendMode, opacity: f32, hdr: bool) -> bool {
     if !supports_lanes(mode) {
         return false;
     }
@@ -245,27 +223,65 @@ pub fn composite_separable_rgb_span_serial(dst: &mut [[f32; 4]], src: &[[f32; 4]
     true
 }
 
-/// Vectorized span runner with Rayon parallelization above [`PAR_THRESHOLD`] on native targets.
-pub fn composite_separable_rgb_span(dst: &mut [[f32; 4]], src: &[[f32; 4]], mode: BlendMode, opacity: f32, hdr: bool) -> bool {
-    if !supports_lanes(mode) {
-        return false;
-    }
-    if opacity.is_nan() || opacity <= 0.0 {
-        return true;
-    }
-    let opacity = opacity.min(1.0);
-    let n = dst.len().min(src.len());
-    let dst = &mut dst[..n];
-    let src = &src[..n];
+#[cfg(test)]
+mod tests {
+    use super::{composite_separable_rgb_span_serial, supports_lanes};
+    use crate::float::blit_rgba32f_scalar;
+    use crate::{BlendMode, BlitOptions, blit_rgba32f};
 
-    #[cfg(not(target_arch = "wasm32"))]
-    if dst.len() >= PAR_THRESHOLD {
-        use rayon::prelude::*;
-        dst.par_chunks_mut(PAR_THRESHOLD).zip(src.par_chunks(PAR_THRESHOLD)).for_each(|(d_chunk, s_chunk)| {
-            composite_separable_rgb_span_serial(d_chunk, s_chunk, mode, opacity, hdr);
-        });
-        return true;
+    fn assert_bits_eq_span(a: &[[f32; 4]], b: &[[f32; 4]], ctx: &str) {
+        assert_eq!(a.len(), b.len(), "{ctx}: length mismatch");
+        for (i, (pa, pb)) in a.iter().zip(b).enumerate() {
+            for c in 0..4 {
+                assert_eq!(pa[c].to_bits(), pb[c].to_bits(), "{ctx} pixel {i} ch {c}: {pa:?} != {pb:?}");
+            }
+        }
     }
 
-    composite_separable_rgb_span_serial(dst, src, mode, opacity, hdr)
+    #[test]
+    fn simd_lanes_and_parallel_spans_are_bit_identical_to_scalar_fallback() {
+        let lengths = [0usize, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 4095, 4096, 4097, 5000];
+
+        for &len in &lengths {
+            let base_dst: Vec<[f32; 4]> = (0..len)
+                .map(|i| match i % 5 {
+                    0 => [0.0, 0.0, 0.0, 0.0],
+                    1 => [0.25, 0.5, 0.75, 1.0],
+                    2 => [0.8, 0.1, 0.4, 0.4],
+                    3 => [1.5, 0.2, 2.25, 0.85],
+                    _ => [0.1, 0.9, 0.3, -0.0],
+                })
+                .collect();
+            let src: Vec<[f32; 4]> = (0..len)
+                .map(|i| match i % 6 {
+                    0 => [0.9, 0.2, 0.5, 0.0],
+                    1 => [0.6, 0.3, 0.8, 1.0],
+                    2 => [0.15, 0.85, 0.35, 0.55],
+                    3 => [2.0, 0.5, 1.25, 0.7],
+                    4 => [0.4, 0.4, 0.4, f32::NAN],
+                    _ => [0.7, 0.2, 0.1, -0.25],
+                })
+                .collect();
+
+            for mode in BlendMode::ALL {
+                for hdr in [false, true] {
+                    for opacity in [0.0f32, 0.37, 1.0] {
+                        let opts = BlitOptions::new(mode, opacity).with_hdr(hdr);
+                        let mut scalar = base_dst.clone();
+                        blit_rgba32f_scalar(&mut scalar, &src, opts);
+
+                        if supports_lanes(mode) {
+                            let mut simd_serial = base_dst.clone();
+                            assert!(composite_separable_rgb_span_serial(&mut simd_serial, &src, mode, opacity, hdr));
+                            assert_bits_eq_span(&simd_serial, &scalar, &format!("serial {mode:?} len={len} hdr={hdr} op={opacity}"));
+                        }
+
+                        let mut public_out = base_dst.clone();
+                        blit_rgba32f(&mut public_out, &src, opts);
+                        assert_bits_eq_span(&public_out, &scalar, &format!("public {mode:?} len={len} hdr={hdr} op={opacity}"));
+                    }
+                }
+            }
+        }
+    }
 }

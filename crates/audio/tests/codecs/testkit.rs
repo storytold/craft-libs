@@ -3,20 +3,20 @@
 //! `CRAFT_MEDIA_REQUIRE_ORACLES=1`; fixtures go to `$CRAFT_MEDIA_FIXTURES_DIR` or
 //! `target/fixtures`, never committed.
 
-use crate::common;
+use super::common;
 use std::path::{Path, PathBuf};
 
 /// `let ff = require_ffmpeg!();`: the ffmpeg path, or return from the test after printing
 /// `SKIPPED` (a failure with `CRAFT_MEDIA_REQUIRE_ORACLES=1`).
 macro_rules! require_ffmpeg {
     () => {
-        match $crate::testkit::ffmpeg_or_skip(concat!(module_path!(), ":", line!())) {
+        match $crate::integration::codecs::testkit::ffmpeg_or_skip(concat!(module_path!(), ":", line!())) {
             Some(p) => p,
             None => return,
         }
     };
     ($ret:expr) => {
-        match $crate::testkit::ffmpeg_or_skip(concat!(module_path!(), ":", line!())) {
+        match $crate::integration::codecs::testkit::ffmpeg_or_skip(concat!(module_path!(), ":", line!())) {
             Some(p) => p,
             None => return $ret,
         }
@@ -38,6 +38,15 @@ pub fn fixtures_dir(sub: &str) -> PathBuf {
     d
 }
 
+pub mod oracle {
+    use std::path::PathBuf;
+
+    /// A tool by name, silently.
+    pub fn find_tool(name: &str) -> Option<PathBuf> {
+        crate::integration::codecs::common::tool(name)
+    }
+}
+
 pub mod fixtures {
     use super::*;
 
@@ -57,5 +66,10 @@ pub mod fixtures {
         }
         std::fs::rename(&tmp, out).ok()?;
         Some(out.to_path_buf())
+    }
+
+    /// Run a fixture generator; FilmCraft's version also reports it to `cargo xtask fixtures`.
+    pub fn generate_and_report<T>(_name: &str, _outputs: &[PathBuf], generate: impl FnOnce() -> Option<T>) -> Option<T> {
+        generate()
     }
 }

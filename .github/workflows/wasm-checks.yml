@@ -1,0 +1,98 @@
+﻿name: WASM checks
+
+# Consolidated wasm32-unknown-unknown checks for crates that promise web compilation but are not
+# already covered by Workspace's WASM job. Running them together shares one target directory and
+# one rust-cache entry instead of spinning up 7 separate uncached runners on every Cargo.lock edit.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/ai-core/**'
+      - 'crates/atomic/**'
+      - 'crates/doc/**'
+      - 'crates/ecproj-format/**'
+      - 'crates/font-catalog/**'
+      - 'crates/font-store/**'
+      - 'crates/jpeg/**'
+      - 'crates/pcraft-format/**'
+      - 'crates/vectorcraft-format/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/wasm-checks.yml'
+  pull_request:
+    paths:
+      - 'crates/ai-core/**'
+      - 'crates/atomic/**'
+      - 'crates/doc/**'
+      - 'crates/ecproj-format/**'
+      - 'crates/font-catalog/**'
+      - 'crates/font-store/**'
+      - 'crates/jpeg/**'
+      - 'crates/pcraft-format/**'
+      - 'crates/vectorcraft-format/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/wasm-checks.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasm-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wasm-stable:
+    name: Crates WASM (stable)
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: step-security/rust-cache@v2.9.2
+        with:
+          key: wasm-checks-stable
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check crates individually (default features, avoid cross-crate unification)
+        run: |
+          cargo check --target wasm32-unknown-unknown --locked -p craft-ai-core
+          cargo check --target wasm32-unknown-unknown --locked -p craft-ecproj-format
+          cargo check --target wasm32-unknown-unknown --locked -p craft-font-store
+          cargo check --target wasm32-unknown-unknown --locked -p craft-jpeg
+      - name: Check craft-doc (all features)
+        run: cargo check -p craft-doc --all-features --locked --target wasm32-unknown-unknown
+
+  wasm-msrv:
+    name: Format crates WASM (1.95)
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: "1.95"
+          targets: wasm32-unknown-unknown
+      - uses: step-security/rust-cache@v2.9.2
+        with:
+          key: wasm-checks-msrv
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check format crates individually (1.95, preserve per-crate flate2 features)
+        run: |
+          cargo check --target wasm32-unknown-unknown --locked -p craft-pcraft-format
+          cargo check --target wasm32-unknown-unknown --locked -p craft-vectorcraft-format

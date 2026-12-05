@@ -1,14 +1,20 @@
 # craft-blitter
 
 CPU raster blending and Porter-Duff compositing for the Craft apps. It provides in-place slice
-blitting and single-pixel compositing across `RGBA8` (`&mut [u8]`), `RGBA16` (`&mut [u16]`), and
-`RGBA32F` (`&mut [[f32; 4]]`). No `unsafe`, no panics on malformed or mismatched slices, zero heap
+blitting (`blit_rgba8`, `blit_rgba16`, `blit_rgba32f`) and single-pixel compositing (`composite`)
+configured via `BlitOptions`. No `unsafe`, no panics on malformed or mismatched slices, zero heap
 allocations on serial paths (and on parallel paths once Rayon's global thread pool is initialized),
 and it builds for `wasm32-unknown-unknown`.
 
 ```toml
 craft-blitter = { git = "https://github.com/storytold/craft-libs", rev = "<commit>" }
 ```
+
+## Features
+
+- **`parallel`** (enabled by default): splits slices of `>= 4096` pixels across Rayon on native
+  targets (`cfg(not(target_arch = "wasm32"))`). Callers that already tile across their own thread
+  pools can disable Rayon with `default-features = false`.
 
 ## Who uses it
 
@@ -25,6 +31,9 @@ document rendering, layer previews, export flattening, and tile compositing:
 `egui`'s painter only draws GPU vertex-tinted premultiplied `Normal` UI primitives; it does not
 composite document raster tiles across 32 blend modes or `RGBA8` / `RGBA16` / `RGBA32F` buffers.
 `craft-blitter` provides the shared CPU raster kernel layer below each app's document compositor.
+Existing in-repo separable blend helpers (`crates/prepress/src/flatten/compose.rs` and
+`crates/affinity/src/overlay.rs`) are left untouched here and planned to migrate onto
+`craft-blitter` in a follow-up PR.
 
 ## Blend modes and specification sources
 
@@ -79,9 +88,10 @@ Every blend mode in `BlendMode` is implemented solely from published specificati
 
 - **`div255(x)`**: `((x + 128) * 257) >> 16`, which equals exact nearest-integer `round(x / 255) = (x + 127) / 255` for every integer `x` in `0..=65535` (255 is odd, so half-way ties never exist).
 - **`div65535(x)`**: `(((x + 32768) * 65537) >> 32) as u32`, which equals exact nearest-integer `round(x / 65535) = (x + 32767) / 65535` for every integer `x` in `0..=65535^2`.
+- **`Exclusion` (`2 * cb * cs / MAX`)**: `2 * cb * cs` reaches `2 * MAX^2`, outside the exact domains of `div255` and `div65535`, so `Exclusion` uses direct nearest-integer division `(2 * cb * cs + 127) / 255` and `(2 * cb * cs + 32767) / 65535`.
 - **General integer ratios** (`num / denom`): rounded half-up via `(num + denom / 2) / denom`.
 - **Float-to-integer quantization** (`SoftLight`, `Reflect`, `Glow`, and `Hue` / `Saturation` / `Color` / `Luminosity` in `fixed.rs`, plus `opacity`): clamped to `[0.0, 1.0]` and quantized half-up via `(v * MAX + 0.5) as u8` / `as u16`.
-- **SIMD chunking vs scalar fallback**: `craft-blitter` obeys the workspace `#![forbid(unsafe_code)]` rule on stable Rust. `simd.rs` transposes 8-pixel blocks (`slice::as_chunks::<8>()`) into branchless `[f32; 8]` Structure-of-Arrays arrays on the stack for LLVM auto-vectorization (`SSE`/`AVX`, `NEON`, `wasm32` `simd128`), using the exact same IEEE-754 expression tree as `float::composite_f32` (no FMA fusion). `float::blit_rgba32f_scalar` exposes the pure scalar fallback directly, and `tests/slice_blitting.rs` verifies `to_bits()` bit-identity between the two across chunk boundaries.
+- **SIMD chunking vs scalar fallback**: `craft-blitter` obeys the workspace `#![forbid(unsafe_code)]` rule on stable Rust. `simd.rs` transposes 8-pixel blocks (`slice::as_chunks::<8>()`) into branchless `[f32; 8]` Structure-of-Arrays arrays on the stack for LLVM auto-vectorization (`SSE`/`AVX`, `NEON`, `wasm32` `simd128`), using the exact same IEEE-754 expression tree as scalar `composite` (no FMA fusion). Internal unit tests verify `to_bits()` bit-identity between the chunked SoA path and the pure scalar fallback across chunk boundaries.
 
 ## Boundaries
 
@@ -90,15 +100,15 @@ Every blend mode in `BlendMode` is implemented solely from published specificati
 
 ## Testing
 
-- `cargo test -p craft-blitter --locked`:
-  - `tests/blend_modes.rs`: analytical checks for all 32 modes against the published W3C, ISO 32000, Khronos, Adobe, Pegtop, and Paint.NET equations.
-  - `tests/fixed_point.rs`: exhaustive `div255` (`0..=65535`), `div65535` boundary checks, exhaustive 65,536-pair `(cb, cs)` verification of all 26 separable `RGBA8` kernels (`<= 1` LSB), and sampled `RGBA16` / non-separable RGB checks.
-  - `tests/slice_blitting.rs`: `to_bits()` bit-identity between `simd` 8-lane spans, parallel `blit_rgba32f`, and `float::blit_rgba32f_scalar` across span lengths `0..=5000`; `SourceOver` and `SourceAtop` in straight and premultiplied alpha; mismatched/empty/`NaN` inputs.
-  - `tests/proptests.rs`: property tests across all 32 `BlendMode` variants, both `AlphaMode`s, and both `CompositeOp`s.
-- `cargo test --manifest-path crates/blitter/alloc-check/Cargo.toml --locked -- --test-threads=1`:
-  - Runs a `#[global_allocator]` counting allocator asserting `0` heap allocations across cold serial blits (all 32 modes, all depths) and steady-state parallel blits (`>= 4096` pixels).
-
-`.github/workflows/blitter.yml` runs `rustfmt`, `clippy`, the crate tests, the counting-allocator harness, and `wasm32-unknown-unknown` compilation on Linux and Windows.
+- `cargo test -p craft-blitter --locked` (and `--no-default-features` for serial-only builds without Rayon):
+  - Unit tests in `src/fixed.rs`: exhaustive `div255` (`0..=65535`), `div65535` boundary checks, exhaustive 65,536-pair `u8` `Exclusion` exact match (`(cb + cs) - (2 * cb * cs + 127) / 255`) and `u16` `Exclusion` exact match, exhaustive 65,536-pair verification of all 26 separable `RGBA8` kernels (`<= 1` LSB), and sampled `RGBA16` / non-separable RGB checks.
+  - Unit tests in `src/simd.rs`: `to_bits()` bit-identity between `simd` 8-lane spans, parallel `blit_rgba32f`, and `float::blit_rgba32f_scalar` across span lengths `0..=5000`.
+  - Integration suite (`tests/it/main.rs`):
+    - `blend_modes`: analytical checks for all 32 modes against the published W3C, ISO 32000, Khronos, Adobe, Pegtop, and Paint.NET equations via `composite`.
+    - `fixed_point`: public-API `blit_rgba8` exhaustive 65,536-pair `Exclusion` exact check and `blit_rgba16` `Exclusion` check.
+    - `slice_blitting`: `SourceOver` and `SourceAtop` in straight and premultiplied alpha, `BlitOptions` defaults/builders, `composite` vs `blit_rgba32f` parity, and mismatched/empty/`NaN` inputs.
+    - `proptests`: property tests across all 32 `BlendMode` variants, both `AlphaMode`s, and both `CompositeOp`s.
+- `cargo check -p craft-blitter --target wasm32-unknown-unknown` (and `--no-default-features`).
 
 ## Provenance
 

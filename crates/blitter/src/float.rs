@@ -13,7 +13,7 @@
 //! - **Khronos `GL_NV_blend_equation_advanced`** (Table X.1):
 //!   <https://registry.khronos.org/OpenGL/extensions/NV/NV_blend_equation_advanced.txt>
 
-use crate::{AlphaMode, BlendMode, CompositeOp};
+use crate::{AlphaMode, BlendMode, BlitOptions, CompositeOp};
 
 #[inline(always)]
 fn non_positive(x: f32) -> bool {
@@ -24,7 +24,7 @@ fn non_positive(x: f32) -> bool {
 ///
 /// Non-positive or `NaN` effective source alpha leaves `backdrop` unchanged.
 #[inline]
-pub fn composite_normal_f32(backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+fn composite_normal_f32(backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
     if non_positive(source[3]) {
         return backdrop;
     }
@@ -49,7 +49,7 @@ pub fn composite_normal_f32(backdrop: [f32; 4], source: [f32; 4], opacity: f32) 
 /// Uses the exact same operation order (`wb`, `ws`, `wbs`, `ao = as + wb`, `* (1.0 / ao)`) as
 /// [`crate::simd::separable_blend_lanes`] so the vectorized and scalar paths agree bit-for-bit.
 #[inline]
-pub fn composite_f32(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32, hdr: bool) -> [f32; 4] {
+pub(crate) fn composite_f32(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32, hdr: bool) -> [f32; 4] {
     if mode == BlendMode::Normal {
         return composite_normal_f32(backdrop, source, opacity);
     }
@@ -78,7 +78,7 @@ pub fn composite_f32(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opac
 /// Straight-alpha `source-atop` compositing with `mode` (`W3C` §9.1.6 + §10; `(X, Y, Z) = (1, 0, 1)`):
 /// for `ab > 0`, `ao = ab` and `Co = (1 - as) * Cb + as * B(Cb, Cs)`.
 #[inline]
-pub fn composite_atop_f32(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32, hdr: bool) -> [f32; 4] {
+fn composite_atop_f32(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32, hdr: bool) -> [f32; 4] {
     if non_positive(backdrop[3]) || non_positive(source[3]) {
         return backdrop;
     }
@@ -96,7 +96,7 @@ pub fn composite_atop_f32(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4],
 /// Premultiplied-alpha `Normal` `source-over` compositing (`W3C` §5):
 /// `co = cs * opacity + cb * (1 - as * opacity)`, `ao = as * opacity + ab * (1 - as * opacity)`.
 #[inline]
-pub fn composite_premultiplied_f32(backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+fn composite_premultiplied_f32(backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
     if non_positive(source[3]) {
         return backdrop;
     }
@@ -113,47 +113,109 @@ pub fn composite_premultiplied_f32(backdrop: [f32; 4], source: [f32; 4], opacity
     ]
 }
 
+#[inline]
+fn composite_premul_pixel(backdrop: [f32; 4], source: [f32; 4], mode: BlendMode, opacity: f32, hdr: bool, op: CompositeOp) -> [f32; 4] {
+    if non_positive(source[3]) {
+        return backdrop;
+    }
+    let ab = backdrop[3];
+    if op == CompositeOp::SourceAtop && non_positive(ab) {
+        return backdrop;
+    }
+
+    if mode == BlendMode::Normal {
+        return match op {
+            CompositeOp::SourceOver => composite_premultiplied_f32(backdrop, source, opacity),
+            CompositeOp::SourceAtop => {
+                // W3C SVG Compositing (`src-atop`): Dca' = Sca * Da + Dca * (1 - Sa), Da' = Da.
+                let sa = source[3] * opacity;
+                if non_positive(sa) {
+                    return backdrop;
+                }
+                let factor = 1.0 - sa;
+                let s_scale = opacity * ab;
+                [
+                    source[0] * s_scale + backdrop[0] * factor,
+                    source[1] * s_scale + backdrop[1] * factor,
+                    source[2] * s_scale + backdrop[2] * factor,
+                    ab,
+                ]
+            }
+        };
+    }
+
+    let inv_sa = 1.0 / source[3];
+    let s_straight = [source[0] * inv_sa, source[1] * inv_sa, source[2] * inv_sa, source[3]];
+    let d_straight = if ab > 0.0 {
+        let inv_ab = 1.0 / ab;
+        [backdrop[0] * inv_ab, backdrop[1] * inv_ab, backdrop[2] * inv_ab, ab]
+    } else {
+        [0.0; 4]
+    };
+
+    let res = match op {
+        CompositeOp::SourceOver => composite_f32(mode, d_straight, s_straight, opacity, hdr),
+        CompositeOp::SourceAtop => composite_atop_f32(mode, d_straight, s_straight, opacity, hdr),
+    };
+    let ao = res[3];
+    [res[0] * ao, res[1] * ao, res[2] * ao, ao]
+}
+
+/// Single-pixel `RGBA32F` compositing honoring [`BlitOptions`] (`opacity`, `alpha_mode`, `op`, `hdr`).
+#[inline]
+pub(crate) fn composite_pixel(backdrop: [f32; 4], source: [f32; 4], opts: BlitOptions) -> [f32; 4] {
+    if non_positive(opts.opacity) {
+        return backdrop;
+    }
+    let opacity = opts.opacity.min(1.0);
+    match opts.alpha_mode {
+        AlphaMode::Straight => match opts.op {
+            CompositeOp::SourceOver => composite_f32(opts.mode, backdrop, source, opacity, opts.hdr),
+            CompositeOp::SourceAtop => composite_atop_f32(opts.mode, backdrop, source, opacity, opts.hdr),
+        },
+        AlphaMode::Premultiplied => composite_premul_pixel(backdrop, source, opts.mode, opacity, opts.hdr, opts.op),
+    }
+}
+
 /// Pure scalar `RGBA32F` slice blitter (reference fallback for [`crate::simd`]).
-///
-/// Exposed so callers and tests can run the scalar fallback and the 8-lane chunked SoA path on
-/// identical inputs and verify bit-identical results.
-pub fn blit_rgba32f_scalar(dst: &mut [[f32; 4]], src: &[[f32; 4]], mode: BlendMode, opacity: f32, hdr: bool, alpha_mode: AlphaMode, op: CompositeOp) {
-    if non_positive(opacity) || dst.is_empty() || src.is_empty() {
+#[cfg(test)]
+pub(crate) fn blit_rgba32f_scalar(dst: &mut [[f32; 4]], src: &[[f32; 4]], opts: BlitOptions) {
+    if non_positive(opts.opacity) || dst.is_empty() || src.is_empty() {
         return;
     }
-    let opacity = opacity.min(1.0);
+    let opacity = opts.opacity.min(1.0);
     let n = dst.len().min(src.len());
     let dst = &mut dst[..n];
     let src = &src[..n];
 
-    match alpha_mode {
-        AlphaMode::Straight => blit_rgba32f_straight_scalar(dst, src, mode, opacity, hdr, op),
-        AlphaMode::Premultiplied => blit_rgba32f_premul_scalar(dst, src, mode, opacity, hdr, op),
+    match opts.alpha_mode {
+        AlphaMode::Straight => blit_rgba32f_straight_scalar(dst, src, opts.mode, opacity, opts.hdr, opts.op),
+        AlphaMode::Premultiplied => blit_rgba32f_premul_scalar(dst, src, opts.mode, opacity, opts.hdr, opts.op),
     }
 }
 
 /// Serial `RGBA32F` slice blitter: dispatches supported straight-alpha `SourceOver` modes through
 /// [`crate::simd::composite_separable_rgb_span_serial`] and all other combinations through
-/// [`blit_rgba32f_scalar`].
-pub fn blit_rgba32f_serial(dst: &mut [[f32; 4]], src: &[[f32; 4]], mode: BlendMode, opacity: f32, hdr: bool, alpha_mode: AlphaMode, op: CompositeOp) {
-    if non_positive(opacity) || dst.is_empty() || src.is_empty() {
+/// the scalar path.
+pub(crate) fn blit_rgba32f_serial(dst: &mut [[f32; 4]], src: &[[f32; 4]], opts: BlitOptions) {
+    if non_positive(opts.opacity) || dst.is_empty() || src.is_empty() {
         return;
     }
-    let opacity = opacity.min(1.0);
+    let opacity = opts.opacity.min(1.0);
     let n = dst.len().min(src.len());
     let dst = &mut dst[..n];
     let src = &src[..n];
 
-    if alpha_mode == AlphaMode::Straight
-        && op == CompositeOp::SourceOver
-        && crate::simd::composite_separable_rgb_span_serial(dst, src, mode, opacity, hdr)
+    if opts.alpha_mode == AlphaMode::Straight
+        && opts.op == CompositeOp::SourceOver
+        && crate::simd::composite_separable_rgb_span_serial(dst, src, opts.mode, opacity, opts.hdr)
     {
         return;
     }
 
-    match alpha_mode {
-        AlphaMode::Straight => blit_rgba32f_straight_scalar(dst, src, mode, opacity, hdr, op),
-        AlphaMode::Premultiplied => blit_rgba32f_premul_scalar(dst, src, mode, opacity, hdr, op),
+    match opts.alpha_mode {
+        AlphaMode::Straight => blit_rgba32f_straight_scalar(dst, src, opts.mode, opacity, opts.hdr, opts.op),
+        AlphaMode::Premultiplied => blit_rgba32f_premul_scalar(dst, src, opts.mode, opacity, opts.hdr, opts.op),
     }
 }
 
@@ -179,62 +241,7 @@ fn blit_rgba32f_straight_scalar(dst: &mut [[f32; 4]], src: &[[f32; 4]], mode: Bl
 }
 
 fn blit_rgba32f_premul_scalar(dst: &mut [[f32; 4]], src: &[[f32; 4]], mode: BlendMode, opacity: f32, hdr: bool, op: CompositeOp) {
-    if mode == BlendMode::Normal {
-        blit_rgba32f_premul_normal(dst, src, opacity, op);
-        return;
-    }
-
     for (d, s) in dst.iter_mut().zip(src) {
-        if non_positive(s[3]) {
-            continue;
-        }
-        let ab = d[3];
-        if op == CompositeOp::SourceAtop && non_positive(ab) {
-            continue;
-        }
-        let inv_sa = 1.0 / s[3];
-        let s_straight = [s[0] * inv_sa, s[1] * inv_sa, s[2] * inv_sa, s[3]];
-        let d_straight = if ab > 0.0 {
-            let inv_ab = 1.0 / ab;
-            [d[0] * inv_ab, d[1] * inv_ab, d[2] * inv_ab, ab]
-        } else {
-            [0.0; 4]
-        };
-
-        let res = match op {
-            CompositeOp::SourceOver => composite_f32(mode, d_straight, s_straight, opacity, hdr),
-            CompositeOp::SourceAtop => composite_atop_f32(mode, d_straight, s_straight, opacity, hdr),
-        };
-        let ao = res[3];
-        *d = [res[0] * ao, res[1] * ao, res[2] * ao, ao];
-    }
-}
-
-fn blit_rgba32f_premul_normal(dst: &mut [[f32; 4]], src: &[[f32; 4]], opacity: f32, op: CompositeOp) {
-    match op {
-        CompositeOp::SourceOver => {
-            for (d, s) in dst.iter_mut().zip(src) {
-                if non_positive(s[3]) {
-                    continue;
-                }
-                *d = composite_premultiplied_f32(*d, *s, opacity);
-            }
-        }
-        CompositeOp::SourceAtop => {
-            // W3C SVG Compositing (`src-atop`): Dca' = Sca * Da + Dca * (1 - Sa), Da' = Da.
-            for (d, s) in dst.iter_mut().zip(src) {
-                let da = d[3];
-                if non_positive(da) || non_positive(s[3]) {
-                    continue;
-                }
-                let sa = s[3] * opacity;
-                if non_positive(sa) {
-                    continue;
-                }
-                let factor = 1.0 - sa;
-                let s_scale = opacity * da;
-                *d = [s[0] * s_scale + d[0] * factor, s[1] * s_scale + d[1] * factor, s[2] * s_scale + d[2] * factor, da];
-            }
-        }
+        *d = composite_premul_pixel(*d, *s, mode, opacity, hdr, op);
     }
 }

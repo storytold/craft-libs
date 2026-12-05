@@ -8,10 +8,10 @@
 //! - Straight (unassociated) and premultiplied (associated) alpha conventions ([`AlphaMode`]).
 //! - Porter-Duff `source-over` and `source-atop` compositing operators ([`CompositeOp`]).
 //! - Fixed-point integer fast paths for `RGBA8` and `RGBA16` with deterministic nearest-integer
-//!   rounding ([`div255`], [`div65535`]).
+//!   rounding.
 //! - Safe 8-pixel Structure-of-Arrays (SoA) chunked auto-vectorization (`slice::as_chunks::<8>()`)
-//!   with an exact IEEE-754 scalar fallback (`float::blit_rgba32f_scalar`) and native Rayon
-//!   parallelization above [`simd::PAR_THRESHOLD`].
+//!   with an exact IEEE-754 scalar fallback and optional Rayon parallelization (default-on
+//!   `parallel` feature).
 //! - `#![forbid(unsafe_code)]`, zero panics on malformed or mismatched slices, zero heap
 //!   allocations on serial paths (and on parallel paths once Rayon's global pool is initialized),
 //!   and `wasm32-unknown-unknown` support.
@@ -22,17 +22,10 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-pub mod blend;
-pub mod fixed;
-pub mod float;
-pub mod simd;
-
-pub use blend::{
-    blend_channel, blend_channel_hdr, blend_rgb, blend_rgb_hdr, blend_rgb_within, classic_color_burn, classic_color_dodge, clip_color, color_burn,
-    color_dodge, divide, glow, hard_light, hard_mix, lum, negation, pin_light, reflect, sat, set_lum, set_sat, soft_light, vivid_light, xor,
-};
-pub use fixed::{div255, div65535, lerp255, lerp65535};
-pub use float::{composite_atop_f32, composite_f32, composite_normal_f32, composite_premultiplied_f32};
+mod blend;
+mod fixed;
+mod float;
+mod simd;
 
 /// Separable and non-separable color blend modes.
 ///
@@ -217,27 +210,64 @@ pub enum CompositeOp {
     SourceAtop,
 }
 
-// ---- Public Slice Blitting APIs ----
+// ---- Public Slice & Pixel Blitting APIs ----
 
-/// Blits a straight-alpha `RGBA8` source slice over `dst` (`SourceOver`) using integer arithmetic.
-pub fn blit_rgba8(dst: &mut [u8], src: &[u8], mode: BlendMode, opacity: f32) {
-    blit_rgba8_opts(dst, src, mode, opacity, AlphaMode::Straight, CompositeOp::SourceOver);
+/// Configuration for [`blit_rgba8`], [`blit_rgba16`], [`blit_rgba32f`], and [`composite`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BlitOptions {
+    /// Color blend mode (default: [`BlendMode::Normal`]).
+    pub mode: BlendMode,
+    /// Layer opacity in `[0.0, 1.0]` (`NaN` or `<= 0.0` is a no-op; default: `1.0`).
+    pub opacity: f32,
+    /// Alpha storage convention of both `dst` and `src` (default: [`AlphaMode::Straight`]).
+    pub alpha_mode: AlphaMode,
+    /// Porter-Duff compositing operator (default: [`CompositeOp::SourceOver`]).
+    pub op: CompositeOp,
+    /// When `true` on `RGBA32F` surfaces, unbounded modes (`LinearDodge`, `Divide`, and
+    /// non-separable W3C modes) do not clamp positive channel values at `1.0` (default: `false`).
+    pub hdr: bool,
 }
 
-/// Blits a straight-alpha `RGBA8` source slice onto `dst` with `SourceAtop` (preserving `dst` alpha).
-pub fn blit_rgba8_atop(dst: &mut [u8], src: &[u8], mode: BlendMode, opacity: f32) {
-    blit_rgba8_opts(dst, src, mode, opacity, AlphaMode::Straight, CompositeOp::SourceAtop);
+impl Default for BlitOptions {
+    #[inline]
+    fn default() -> Self {
+        Self::new(BlendMode::Normal, 1.0)
+    }
 }
 
-/// Blits a premultiplied-alpha `RGBA8` source slice over `dst` (`Normal`, `SourceOver`).
-pub fn blit_rgba8_premultiplied(dst: &mut [u8], src: &[u8], opacity: f32) {
-    blit_rgba8_opts(dst, src, BlendMode::Normal, opacity, AlphaMode::Premultiplied, CompositeOp::SourceOver);
+impl BlitOptions {
+    /// Creates options for straight-alpha `SourceOver` SDR compositing with `mode` and `opacity`.
+    #[inline]
+    pub const fn new(mode: BlendMode, opacity: f32) -> Self {
+        Self { mode, opacity, alpha_mode: AlphaMode::Straight, op: CompositeOp::SourceOver, hdr: false }
+    }
+
+    /// Sets the [`AlphaMode`] convention.
+    #[inline]
+    pub const fn with_alpha_mode(mut self, alpha_mode: AlphaMode) -> Self {
+        self.alpha_mode = alpha_mode;
+        self
+    }
+
+    /// Sets the [`CompositeOp`] operator.
+    #[inline]
+    pub const fn with_op(mut self, op: CompositeOp) -> Self {
+        self.op = op;
+        self
+    }
+
+    /// Enables or disables unbounded HDR handling for `RGBA32F` paths.
+    #[inline]
+    pub const fn with_hdr(mut self, hdr: bool) -> Self {
+        self.hdr = hdr;
+        self
+    }
 }
 
-/// Blits an `RGBA8` source slice into `dst` with explicit [`AlphaMode`] and [`CompositeOp`].
+/// Blits an `RGBA8` source slice into `dst` according to `opts` using fixed-point integer math.
 ///
 /// Clamps to `min(dst.len() / 4, src.len() / 4)` whole pixels without panicking.
-pub fn blit_rgba8_opts(dst: &mut [u8], src: &[u8], mode: BlendMode, opacity: f32, alpha_mode: AlphaMode, op: CompositeOp) {
+pub fn blit_rgba8(dst: &mut [u8], src: &[u8], opts: BlitOptions) {
     let num_pixels = (dst.len() / 4).min(src.len() / 4);
     if num_pixels == 0 {
         return;
@@ -246,38 +276,23 @@ pub fn blit_rgba8_opts(dst: &mut [u8], src: &[u8], mode: BlendMode, opacity: f32
     let dst_slice = &mut dst[..total_bytes];
     let src_slice = &src[..total_bytes];
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
     if num_pixels >= simd::PAR_THRESHOLD {
-        use rayon::prelude::*;
+        use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice, ParallelSliceMut};
         const CHUNK_BYTES: usize = simd::PAR_THRESHOLD * 4;
         dst_slice.par_chunks_mut(CHUNK_BYTES).zip(src_slice.par_chunks(CHUNK_BYTES)).for_each(|(d, s)| {
-            fixed::blit_rgba8_fixed(d, s, mode, opacity, alpha_mode, op);
+            fixed::blit_rgba8_fixed(d, s, opts);
         });
         return;
     }
 
-    fixed::blit_rgba8_fixed(dst_slice, src_slice, mode, opacity, alpha_mode, op);
+    fixed::blit_rgba8_fixed(dst_slice, src_slice, opts);
 }
 
-/// Blits a straight-alpha `RGBA16` source slice over `dst` (`SourceOver`) using integer arithmetic.
-pub fn blit_rgba16(dst: &mut [u16], src: &[u16], mode: BlendMode, opacity: f32) {
-    blit_rgba16_opts(dst, src, mode, opacity, AlphaMode::Straight, CompositeOp::SourceOver);
-}
-
-/// Blits a straight-alpha `RGBA16` source slice onto `dst` with `SourceAtop` (preserving `dst` alpha).
-pub fn blit_rgba16_atop(dst: &mut [u16], src: &[u16], mode: BlendMode, opacity: f32) {
-    blit_rgba16_opts(dst, src, mode, opacity, AlphaMode::Straight, CompositeOp::SourceAtop);
-}
-
-/// Blits a premultiplied-alpha `RGBA16` source slice over `dst` (`Normal`, `SourceOver`).
-pub fn blit_rgba16_premultiplied(dst: &mut [u16], src: &[u16], opacity: f32) {
-    blit_rgba16_opts(dst, src, BlendMode::Normal, opacity, AlphaMode::Premultiplied, CompositeOp::SourceOver);
-}
-
-/// Blits an `RGBA16` source slice into `dst` with explicit [`AlphaMode`] and [`CompositeOp`].
+/// Blits an `RGBA16` source slice into `dst` according to `opts` using fixed-point integer math.
 ///
 /// Clamps to `min(dst.len() / 4, src.len() / 4)` whole pixels without panicking.
-pub fn blit_rgba16_opts(dst: &mut [u16], src: &[u16], mode: BlendMode, opacity: f32, alpha_mode: AlphaMode, op: CompositeOp) {
+pub fn blit_rgba16(dst: &mut [u16], src: &[u16], opts: BlitOptions) {
     let num_pixels = (dst.len() / 4).min(src.len() / 4);
     if num_pixels == 0 {
         return;
@@ -286,39 +301,21 @@ pub fn blit_rgba16_opts(dst: &mut [u16], src: &[u16], mode: BlendMode, opacity: 
     let dst_slice = &mut dst[..total_words];
     let src_slice = &src[..total_words];
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
     if num_pixels >= simd::PAR_THRESHOLD {
-        use rayon::prelude::*;
+        use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice, ParallelSliceMut};
         const CHUNK_WORDS: usize = simd::PAR_THRESHOLD * 4;
         dst_slice.par_chunks_mut(CHUNK_WORDS).zip(src_slice.par_chunks(CHUNK_WORDS)).for_each(|(d, s)| {
-            fixed::blit_rgba16_fixed(d, s, mode, opacity, alpha_mode, op);
+            fixed::blit_rgba16_fixed(d, s, opts);
         });
         return;
     }
 
-    fixed::blit_rgba16_fixed(dst_slice, src_slice, mode, opacity, alpha_mode, op);
+    fixed::blit_rgba16_fixed(dst_slice, src_slice, opts);
 }
 
-/// Blits a straight-alpha `RGBA32F` source slice over `dst` (`SourceOver`).
-///
-/// When `hdr` is `true`, modes that support unbounded light (`LinearDodge`, `Divide`, and the
-/// non-separable W3C modes) do not clamp positive channel values at `1.0`.
-pub fn blit_rgba32f(dst: &mut [[f32; 4]], src: &[[f32; 4]], mode: BlendMode, opacity: f32, hdr: bool) {
-    blit_rgba32f_opts(dst, src, mode, opacity, hdr, AlphaMode::Straight, CompositeOp::SourceOver);
-}
-
-/// Blits a straight-alpha `RGBA32F` source slice onto `dst` with `SourceAtop` (preserving `dst` alpha).
-pub fn blit_rgba32f_atop(dst: &mut [[f32; 4]], src: &[[f32; 4]], mode: BlendMode, opacity: f32, hdr: bool) {
-    blit_rgba32f_opts(dst, src, mode, opacity, hdr, AlphaMode::Straight, CompositeOp::SourceAtop);
-}
-
-/// Blits a premultiplied-alpha `RGBA32F` source slice over `dst` (`Normal`, `SourceOver`).
-pub fn blit_rgba32f_premultiplied(dst: &mut [[f32; 4]], src: &[[f32; 4]], opacity: f32) {
-    blit_rgba32f_opts(dst, src, BlendMode::Normal, opacity, false, AlphaMode::Premultiplied, CompositeOp::SourceOver);
-}
-
-/// Blits an `RGBA32F` source slice into `dst` with explicit `hdr`, [`AlphaMode`], and [`CompositeOp`].
-pub fn blit_rgba32f_opts(dst: &mut [[f32; 4]], src: &[[f32; 4]], mode: BlendMode, opacity: f32, hdr: bool, alpha_mode: AlphaMode, op: CompositeOp) {
+/// Blits an `RGBA32F` source slice into `dst` according to `opts`.
+pub fn blit_rgba32f(dst: &mut [[f32; 4]], src: &[[f32; 4]], opts: BlitOptions) {
     let n = dst.len().min(src.len());
     if n == 0 {
         return;
@@ -326,34 +323,20 @@ pub fn blit_rgba32f_opts(dst: &mut [[f32; 4]], src: &[[f32; 4]], mode: BlendMode
     let dst_slice = &mut dst[..n];
     let src_slice = &src[..n];
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
     if n >= simd::PAR_THRESHOLD {
-        use rayon::prelude::*;
+        use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice, ParallelSliceMut};
         dst_slice.par_chunks_mut(simd::PAR_THRESHOLD).zip(src_slice.par_chunks(simd::PAR_THRESHOLD)).for_each(|(d, s)| {
-            float::blit_rgba32f_serial(d, s, mode, opacity, hdr, alpha_mode, op);
+            float::blit_rgba32f_serial(d, s, opts);
         });
         return;
     }
 
-    float::blit_rgba32f_serial(dst_slice, src_slice, mode, opacity, hdr, alpha_mode, op);
+    float::blit_rgba32f_serial(dst_slice, src_slice, opts);
 }
 
-// ---- Single-Pixel Compositing Helpers ----
-
-/// Straight-alpha `source-over` compositing for a single SDR `RGBA32F` pixel (`W3C` §10).
+/// Composites a single `RGBA32F` `source` pixel over `backdrop` according to `opts`.
 #[inline]
-pub fn composite(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
-    composite_f32(mode, backdrop, source, opacity, false)
-}
-
-/// Straight-alpha `source-atop` compositing for a single SDR `RGBA32F` pixel (`W3C` §9.1.6 + §10).
-#[inline]
-pub fn composite_atop(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
-    composite_atop_f32(mode, backdrop, source, opacity, false)
-}
-
-/// Straight-alpha `Normal` `source-over` compositing for a single `RGBA32F` pixel.
-#[inline]
-pub fn composite_normal_rgb(backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
-    composite_normal_f32(backdrop, source, opacity)
+pub fn composite(backdrop: [f32; 4], source: [f32; 4], opts: BlitOptions) -> [f32; 4] {
+    float::composite_pixel(backdrop, source, opts)
 }
