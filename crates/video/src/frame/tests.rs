@@ -88,6 +88,30 @@ fn h264_picture(y_len: usize) -> crate::h264::decode::Picture {
     }
 }
 
+#[cfg(feature = "cinepak-decode")]
+#[test]
+fn cinepak_color_frames_keep_their_yuv_planes() {
+    let mut c = crate::cinepak::Frame::new(2, 2, true).unwrap();
+    c.y = vec![1, 2, 3, 4];
+    c.u = Some(vec![5]);
+    c.v = Some(vec![6]);
+    let f = VideoFrame::try_from(c).unwrap();
+    assert_eq!((f.family(), f.subsampling(), f.bit_depth()), (ColorFamily::YCbCr, Subsampling::S420, 8));
+    assert_eq!(f.color, ColorTags { matrix: 6, full_range: false, ..ColorTags::UNSPECIFIED });
+    assert_eq!(f.plane(0).unwrap().samples(), &Samples::U8(vec![1, 2, 3, 4]));
+    assert_eq!(f.plane(1).unwrap().samples(), &Samples::U8(vec![5]));
+    assert_eq!(f.plane(2).unwrap().samples(), &Samples::U8(vec![6]));
+    assert!(f.alpha().is_none() && f.pts.is_none());
+}
+
+#[cfg(feature = "cinepak-decode")]
+#[test]
+fn a_cinepak_frame_with_the_wrong_size_is_an_error() {
+    let mut c = crate::cinepak::Frame::new(2, 2, false).unwrap();
+    c.y.pop();
+    assert!(VideoFrame::try_from(c).is_err());
+}
+
 #[cfg(feature = "h264-decode")]
 #[test]
 fn h264_picture_converts() {
