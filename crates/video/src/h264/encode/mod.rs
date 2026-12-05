@@ -714,7 +714,7 @@ impl<P: Pixel> Core<P> {
                 rd: false,
                 rdoq: cabac,
                 chroma_qp_offset: 0,
-                decimate: true,
+                decimate: !cabac,
                 adaptive_t8: high,
                 always_intra: false,
                 cavlc_clamp: !cabac,
@@ -738,7 +738,7 @@ impl<P: Pixel> Core<P> {
                 rd: true,
                 rdoq: cabac,
                 chroma_qp_offset: 0,
-                decimate: true,
+                decimate: !cabac,
                 adaptive_t8: high,
                 always_intra: true,
                 cavlc_clamp: !cabac,
@@ -2725,6 +2725,54 @@ mod tests {
             gap(&with),
             gap(&without)
         );
+    }
+
+    /// Picture `t` of a still gradient with faint texture that changes in every picture: a few levels of checkerboard
+    /// in a different 8x8 block of each macroblock, enough for an inter block to code one or two small levels.
+    fn faint_changes(w: usize, h: usize, t: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let y = (0..w * h)
+            .map(|i| {
+                let (x, yy) = (i % w, i / w);
+                let quadrant = ((x / 8) % 2) + 2 * ((yy / 8) % 2);
+                let faint = if quadrant == t % 4 && (x + yy) % 2 == 0 { 3 } else { 0 };
+                (60 + x + yy / 2 + faint) as u8
+            })
+            .collect();
+        (y, vec![128; w * h / 4], vec![128; w * h / 4])
+    }
+
+    /// Luma squared error of the predicted pictures of [`faint_changes`] coded at QP 22 (one I picture, then P
+    /// pictures), with coefficient decimation as `decimate` says.
+    fn faint_error(decimate: bool) -> u64 {
+        let (w, h) = (64usize, 64usize);
+        let mut cfg = EncoderConfig::new(w as u32, h as u32, 30, 1);
+        cfg.rate = RateControl::Qp(22);
+        cfg.bframes = 0;
+        cfg.threads = 1;
+        cfg.scenecut = false;
+        let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
+        core.params.decimate = decimate;
+        core.set_recon_capture(true);
+        let frames: Vec<_> = (0..8).map(|t| faint_changes(w, h, t)).collect();
+        for (t, (y, u, v)) in frames.iter().enumerate() {
+            core.try_encode(Source::Eight(&YuvFrame { y, u, v, y_stride: w, uv_stride: w / 2 }), t as i64).unwrap();
+        }
+        core.flush();
+        core.take_recon()
+            .iter()
+            .filter(|r| r.pts > 0)
+            .map(|r| r.y.iter().zip(&frames[r.pts as usize].0).map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2)).sum::<u64>())
+            .sum()
+    }
+
+    /// Balanced keeps the small levels its rate-distortion optimised quantiser chose: faint texture that changes from
+    /// picture to picture is coded, where decimating inter blocks of a few scattered levels left the previous picture's.
+    #[test]
+    fn faint_changes_are_coded_not_decimated() {
+        let core = Core::<u8>::new_with_extra_motion_search_starts(EncoderConfig::new(64, 64, 30, 1), true).unwrap();
+        assert!(core.params.rdoq && !core.params.decimate, "Balanced quantises rate-distortion optimised and keeps what it chose");
+        let (kept, decimated) = (faint_error(false), faint_error(true));
+        assert!(kept * 10 < decimated * 9, "squared error of the P pictures: {kept} kept, {decimated} decimated");
     }
 
     /// A recycled `MbInfo` buffer must come back as all-default entries, whatever the previous picture left in it.

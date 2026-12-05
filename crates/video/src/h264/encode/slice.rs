@@ -47,6 +47,9 @@ pub struct EncParams {
     /// slices, the best kept by rate-distortion cost.
     pub rdoq: bool,
     pub chroma_qp_offset: i32,
+    /// Zero the inter blocks (luma 8x8 quadrants, chroma AC) whose levels are a few scattered ones. Only with deadzone
+    /// quantisation: the rate-distortion optimised quantiser already drops what does not pay for its bits, and zeroing
+    /// what it kept on top lost texture that VMAF counts.
     pub decimate: bool,
     /// Adaptive 4x4/8x8 transform decision for inter macroblocks.
     pub adaptive_t8: bool,
