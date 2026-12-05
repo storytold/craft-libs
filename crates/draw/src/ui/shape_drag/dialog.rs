@@ -492,7 +492,9 @@ fn body(
     match answer(values, words, numbers) {
         Ok(shape) => {
             *latest.borrow_mut() = Some(remembered(values, &shape));
-            true
+            // A size typed past its range and clamped in this pass keeps the dialog open with its range alert, as
+            // when the size was committed before OK (#4162).
+            typed.is_none()
         }
         Err(message) => {
             if !message.is_empty() {
