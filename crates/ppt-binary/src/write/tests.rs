@@ -161,9 +161,20 @@ fn what_the_file_cannot_hold_is_named() {
     let mut ink = shape(1020, [0.0, 0.0, 10.0, 10.0]);
     ink.kind = ShapeKind::Ink { strokes: vec![] };
     s.shapes.push(ink);
+    let mut button = shape(1021, [20.0, 20.0, 10.0, 10.0]);
+    button.click = Some(craft_pptx::text::Hyperlink {
+        action: craft_pptx::text::Action::NextSlide,
+        tooltip: String::new(),
+        highlight_click: false,
+        sound: None,
+        stop_sound: false,
+        zoom_return: None,
+    });
+    s.shapes.push(button);
     let written = s.shapes.len();
     let (bytes, lost) = crate::export_report(&p).unwrap();
     assert!(lost.iter().any(|l| l.contains("ink")), "{lost:?}");
+    assert!(lost.iter().any(|l| l.contains("links")), "{lost:?}");
     let back = read(&bytes);
     assert!(back.slides[0].shapes.len() < written);
     let (_, clean) = crate::export_report(&deck()).unwrap();

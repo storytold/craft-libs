@@ -220,6 +220,12 @@ impl<'p> Drawing<'p> {
     fn record(&mut self, w: &mut Writer, sh: &Shape, child: Option<()>, depth: usize) -> Option<Vec<u8>> {
         let in_group = child.is_some();
         let x = self.xfrm_of(sh)?;
+        // InteractiveInfo atoms aren't written yet.
+        let run_link =
+            |t: &craft_pptx::TextBody| t.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.props.link.is_some() || r.props.hover.is_some());
+        if sh.click.is_some() || sh.hover.is_some() || sh.text.as_ref().is_some_and(run_link) {
+            w.lose("links and click actions");
+        }
         match &sh.kind {
             ShapeKind::Group { children, child: space } => {
                 if depth >= MAX_GROUP_DEPTH {

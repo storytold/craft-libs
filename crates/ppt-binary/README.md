@@ -25,7 +25,7 @@ assert!(craft_ppt_binary::import(b"not a .ppt", &craft_pptx::Plain).is_err());
   fields, numbering, headers and footers, notes, and hidden slides.
 - `export(&presentation)` writes a `.ppt` file, and `export_report` also names what the file
   couldn't keep (once each): slide transitions and animations, tables, charts, audio and video,
-  ink, freeform geometry (written as its box), shapes on layouts, and pictures in formats the
+  ink, links and click actions, freeform geometry (written as its box), shapes on layouts, and pictures in formats the
   file can't hold (GIF, WebP, SVG). The file is written as one edit: masters with their colour
   scheme, text styles, background and shapes; slides with their shapes, groups, rotation and
   flips, fills (solid, gradient, picture), lines, shadows, pictures (PNG, JPEG, TIFF, BMP, EMF
