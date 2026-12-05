@@ -137,6 +137,15 @@ fn answer(window: &w::HWND, message: co::WM, wparam: usize, lparam: isize) -> Op
     let key = Hwnd::of(window).0;
     let hits = routed(|routed| routed.get(&key).map(|held| held.hits.clone()))?;
     match message {
+        // A window that grows shows its own surface in the new area until the app's next frame reaches it: black, or
+        // a frame Windows painted there earlier. Filling it now, before that frame, shows the app's background
+        // instead.
+        co::WM::SIZE => {
+            if let Some(color) = hits.background() {
+                fill(window, color);
+            }
+            None
+        }
         co::WM::NCHITTEST => {
             let zone = hits.zone_at(client_of(window, lparam)?);
             hit_code(zone).and_then(|code| isize::try_from(code).ok())
@@ -188,6 +197,15 @@ fn answer(window: &w::HWND, message: co::WM, wparam: usize, lparam: isize) -> Op
             Some(0)
         }
         _ => None,
+    }
+}
+
+/// Fills the window's client area, the whole window under an app-drawn frame, with `color` (red, green, blue).
+fn fill(window: &w::HWND, [r, g, b]: [u8; 3]) {
+    let (Ok(rect), Ok(hdc)) = (window.GetClientRect(), window.GetDC()) else { return };
+    if let Ok(brush) = w::HBRUSH::CreateSolidBrush(w::COLORREF::from_rgb(r, g, b)) {
+        // A failed fill leaves the surface as it was, which is what the window showed before.
+        let _ = hdc.FillRect(rect, &brush);
     }
 }
 

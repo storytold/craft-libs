@@ -856,7 +856,7 @@ pub(super) fn apply(event: CardEvent, state: &mut CommentsPanelState, edits: &mu
         CardEvent::Mark { thread, marked } => edits.push(CommentEdit::Mark { thread, marked }),
         CardEvent::Resolve { thread, resolved } => edits.push(CommentEdit::Resolve { thread, resolved }),
         // Index 0 deletes the whole thread.
-        CardEvent::Delete { thread } => edits.push(CommentEdit::Delete { thread, index: 0 }),
+        CardEvent::Delete { thread } => delete(state, edits, thread, 0),
         CardEvent::EditText(text) => {
             if let Some((_, _, draft)) = state.editing.as_mut() {
                 *draft = text;
@@ -890,6 +890,16 @@ pub(super) fn apply(event: CardEvent, state: &mut CommentsPanelState, edits: &mu
     }
 }
 
+/// Asks the app to delete message `index` of `thread` (0: the whole thread). An edit of that message, or of one after
+/// it, ends: once the host drops the message its index would name another message (the next reply), whose text the
+/// stale draft would cover and a Save would replace.
+fn delete(state: &mut CommentsPanelState, edits: &mut Vec<CommentEdit>, thread: ThreadId, index: usize) {
+    if state.editing.as_ref().is_some_and(|(editing, edited, _)| *editing == thread && *edited >= index) {
+        state.editing = None;
+    }
+    edits.push(CommentEdit::Delete { thread, index });
+}
+
 /// Applies the row of a card's menu that ran; a host row goes to `host` with the value of `rows` at its index.
 fn apply_menu<H: Value>(
     action: CardMenu,
@@ -908,7 +918,7 @@ fn apply_menu<H: Value>(
         }
         CardMenu::Status(status) => edits.push(CommentEdit::SetStatus { thread: id, status }),
         CardMenu::Copy => edits.push(CommentEdit::CopyText { thread: id, index }),
-        CardMenu::Delete => edits.push(CommentEdit::Delete { thread: id, index }),
+        CardMenu::Delete => delete(state, edits, id, index),
         CardMenu::Host(at) => {
             if let Some(value) = rows.get(at).and_then(Entry::value) {
                 *host = Some((id, index, value.clone()));

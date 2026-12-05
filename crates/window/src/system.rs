@@ -34,6 +34,27 @@ impl HeldButtons {
     }
 }
 
+/// The buttons down from the state of the physical left, right, middle and two extra buttons, in that order. With
+/// `swapped`, the right button is the primary one and the left button the secondary one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn physical_buttons(physical: [bool; 5], swapped: bool) -> HeldButtons {
+    let [left, right, middle, extra1, extra2] = physical;
+    let (primary, secondary) = if swapped { (right, left) } else { (left, right) };
+    let mut held = HeldButtons::NONE;
+    for (down, button) in [
+        (primary, HeldButtons::PRIMARY),
+        (secondary, HeldButtons::SECONDARY),
+        (middle, HeldButtons::MIDDLE),
+        (extra1, HeldButtons::EXTRA1),
+        (extra2, HeldButtons::EXTRA2),
+    ] {
+        if down {
+            held.insert(button);
+        }
+    }
+    held
+}
+
 /// OS services the multi-window driver reads. Every method runs in the UI's `set_input`, outside every egui lock.
 pub trait WindowSystem: Send + Sync {
     /// The system pointer in desktop points, or `None` where the platform does not tell (Wayland, the web).
@@ -123,13 +144,21 @@ impl WindowSystem for SystemWindows {
         }
     }
 
-    /// AppKit's `pressedMouseButtons` has one bit per button in the order of [`HeldButtons`]'s constants.
+    /// AppKit's `pressedMouseButtons` has one bit per button in the order of [`HeldButtons`]'s constants. Windows tells
+    /// each physical button's state through `GetAsyncKeyState`, and `SM_SWAPBUTTON` says whether the left and right
+    /// buttons are swapped.
     fn buttons_held(&self) -> Option<HeldButtons> {
         #[cfg(all(feature = "appkit", target_os = "macos"))]
         {
             Some(HeldButtons((objc2_app_kit::NSEvent::pressedMouseButtons() & 0x1f) as u8))
         }
-        #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+        #[cfg(windows)]
+        {
+            use winsafe::{GetAsyncKeyState, GetSystemMetrics, co};
+            let physical = [co::VK::LBUTTON, co::VK::RBUTTON, co::VK::MBUTTON, co::VK::XBUTTON1, co::VK::XBUTTON2].map(GetAsyncKeyState);
+            Some(physical_buttons(physical, GetSystemMetrics(co::SM::SWAPBUTTON) != 0))
+        }
+        #[cfg(not(any(all(feature = "appkit", target_os = "macos"), windows)))]
         {
             None
         }
@@ -265,5 +294,26 @@ impl WindowSystem for FakeSystem {
 
     fn monitors(&self) -> Vec<Monitor> {
         self.with(|state| state.monitors.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeldButtons, physical_buttons};
+
+    #[test]
+    fn physical_buttons_map_to_held_buttons_and_follow_the_swap_setting() {
+        assert_eq!(physical_buttons([false; 5], false), HeldButtons::NONE);
+        assert_eq!(physical_buttons([true, false, false, false, false], false), HeldButtons::PRIMARY);
+        assert_eq!(physical_buttons([false, true, false, false, false], false), HeldButtons::SECONDARY);
+        assert_eq!(physical_buttons([true, false, false, false, false], true), HeldButtons::SECONDARY);
+        assert_eq!(physical_buttons([false, true, false, false, false], true), HeldButtons::PRIMARY);
+        let all = physical_buttons([true; 5], false);
+        for button in [HeldButtons::PRIMARY, HeldButtons::SECONDARY, HeldButtons::MIDDLE, HeldButtons::EXTRA1, HeldButtons::EXTRA2] {
+            assert!(all.contains(button));
+        }
+        assert_eq!(physical_buttons([false, false, true, false, false], true), HeldButtons::MIDDLE);
+        assert_eq!(physical_buttons([false, false, false, true, false], false), HeldButtons::EXTRA1);
+        assert_eq!(physical_buttons([false, false, false, false, true], false), HeldButtons::EXTRA2);
     }
 }

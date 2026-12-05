@@ -241,6 +241,14 @@ fn font_picker_filter_chips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show_with(ui, data, demo("Hack", FontPickerSettings::default(), filters), &catalog(), &extras)
 }
 
+/// The `Toolbar` filter row with the host's scripts: the Script select before Clear All.
+#[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
+fn font_picker_toolbar_scripts(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let scripts = [FontScript::Latin, FontScript::Devanagari, FontScript::Gujarati, FontScript::Tamil];
+    let extras = Extras { scripts: &scripts, ..Extras::default() };
+    show_with(ui, data, demo("Inter", FontPickerSettings::default(), FontFilters::default()), &catalog(), &extras)
+}
+
 /// The "≈ family ✕" chip while Show Similar Fonts is on, and the Show Similar part on each row.
 #[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
 fn font_picker_filter_chips_similar(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

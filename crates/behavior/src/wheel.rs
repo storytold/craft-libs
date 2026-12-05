@@ -72,6 +72,9 @@ pub struct Wheel {
     /// scroll speed. It travels with the zoom share, so a taker can count the notches or lines of a Ctrl+wheel that
     /// zooms without the zoom speed; zero for a native pinch and for a wheel without the modifier.
     pub zoom_lines: Vec2,
+    /// A zoom-modifier wheel event in this share was finer than a whole line, or was folded into a pinch before
+    /// the pass's events were summed. It travels with the zoom share; summed shares keep it if either had it.
+    pub zoom_fine: bool,
     /// The running gesture's `zoom_lines` gathered so far, this share included, for the taker that owns the gesture;
     /// another taker's share gathers only itself, as with `gathered`.
     pub zoom_gathered: Vec2,
@@ -253,6 +256,7 @@ impl Wheel {
             lines: Vec2::ZERO,
             zoom: 1.0,
             zoom_lines: Vec2::ZERO,
+            zoom_fine: false,
             zoom_gathered: Vec2::ZERO,
             mods,
             unit,
@@ -285,6 +289,13 @@ impl Wheel {
     #[must_use]
     pub const fn zoom_lines(mut self, lines: Vec2) -> Self {
         self.zoom_lines = lines;
+        self
+    }
+
+    /// The same gesture with whether a zoom-modifier wheel event was fine or folded into a pinch (`Wheel::zoom_fine`).
+    #[must_use]
+    pub const fn zoom_fine(mut self, fine: bool) -> Self {
+        self.zoom_fine = fine;
         self
     }
 
@@ -620,10 +631,12 @@ fn for_field(wheel: &Wheel) -> bool {
     !(mods.alt || mods.cmd || mods.ctrl) && (wheel.scroll.y != 0.0 || (mods.shift && wheel.scroll.x != 0.0))
 }
 
-/// Whether `wheel` carries a pinch, a touch zoom, a rotation or a two-finger pan: the zoom share's values.
+/// Whether `wheel` carries a pinch, fine zoom motion, a touch zoom, a rotation or a two-finger pan: the zoom share's
+/// values, including fine motion whose deltas canceled.
 fn pinches(wheel: &Wheel) -> bool {
     wheel.zoom != 1.0
         || wheel.zoom_lines != Vec2::ZERO
+        || wheel.zoom_fine
         || wheel.touch_zoom != 1.0
         || wheel.rotation != 0.0
         || wheel.touch_rotation != 0.0
@@ -636,6 +649,7 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
     Wheel {
         zoom: 1.0,
         zoom_lines: Vec2::ZERO,
+        zoom_fine: false,
         zoom_gathered: Vec2::ZERO,
         touch_zoom: 1.0,
         rotation: 0.0,
@@ -817,6 +831,7 @@ fn split_at<O: Copy + PartialEq>(
                 share.scroll += part.scroll;
                 share.zoom *= part.zoom;
                 share.zoom_lines += part.zoom_lines;
+                share.zoom_fine |= part.zoom_fine;
                 share.touch_zoom *= part.touch_zoom;
                 share.rotation += part.rotation;
                 share.touch_rotation += part.touch_rotation;

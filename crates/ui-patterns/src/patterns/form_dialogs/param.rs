@@ -7,11 +7,12 @@ mod parse;
 use super::fields::{DialogFields, FieldValue};
 use crate::contract::Tooltip;
 use crate::patterns::blend_keys::BlendKeyEntry;
+use crate::primitives::IconSpec;
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathKind};
 use crate::text::StepArrows;
 use crate::value_drag::SliderScale;
-use craft_behavior::{CancelReason, EditEvent, EditEvents, GestureId, GesturePhase, NumberCodec};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, GestureId, GesturePhase, IconId, NumberCodec};
 use craft_host::PickRequest;
 use craft_theme::Srgba;
 use egui::{Response, Ui};
@@ -585,6 +586,15 @@ impl NumberUnit {
     }
 }
 
+/// The option of a choice row that picks a colour, the key the colour is kept under and the picker's title
+/// ([`Param::option_picks_color`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PicksColor {
+    pub(crate) option: String,
+    pub(crate) key: String,
+    pub(crate) title: Label,
+}
+
 /// Options a row may carry beyond its kind.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RowOptions {
@@ -597,6 +607,7 @@ pub(crate) struct RowOptions {
     eyedropper_armed: bool,
     full_width: bool,
     hide_caption: bool,
+    pub(crate) caption_icon: Option<IconId>,
     /// The row or section stands beside the one before it ([`Param::beside`]).
     beside: bool,
     /// The field pairs with the next one in its section ([`Param::beside_next`]).
@@ -627,10 +638,14 @@ pub(crate) struct RowOptions {
     disabled_reasons: Vec<(String, Label)>,
     /// The description of an option of a choice or radio row, by option id ([`Param::option_description`]).
     option_descriptions: Vec<(String, Label)>,
+    /// The icon of a choice row's option, by option id ([`Param::option_icon`]).
+    option_icons: Vec<(String, IconSpec<'static>)>,
     /// The row's select has a search field.
     searchable: bool,
     /// The indexes of the options a choice row draws a separator before ([`Param::separated_at`]).
     separated_at: Vec<usize>,
+    /// The option of a choice row that picks a colour ([`Param::option_picks_color`]).
+    picks_color: Option<PicksColor>,
     /// The keys a change of the row's value removes ([`Param::resets`]).
     resets: Vec<String>,
     on_change: Option<ChangeHook>,
@@ -846,7 +861,10 @@ impl Param {
 
     /// Whether an external field names this row or one of its editable companions.
     pub(crate) fn owns_field(&self, key: &str) -> bool {
-        self.key == key || self.unit_key() == Some(key) || matches!(&self.kind, ParamKind::Custom(row) if row.has_companion(key))
+        self.key == key
+            || self.unit_key() == Some(key)
+            || self.picked_color_key() == Some(key)
+            || matches!(&self.kind, ParamKind::Custom(row) if row.has_companion(key))
     }
 
     /// A row with the field `key`, the `label` and the control `kind`.
@@ -934,7 +952,14 @@ impl Param {
     /// Shows `text` as the description of the option `id` of a choice or radio row.
     #[must_use]
     pub fn option_description(mut self, id: impl Into<String>, text: impl Into<Label>) -> Self {
-        keyed_text(&mut self.options.get_or_insert_default().option_descriptions, id.into(), text.into());
+        keyed_value(&mut self.options.get_or_insert_default().option_descriptions, id.into(), text.into());
+        self
+    }
+
+    /// Shows `icon` before the label of the choice option `id`. The icon does not change the option's stored value.
+    #[must_use]
+    pub fn option_icon(mut self, id: impl Into<String>, icon: impl Into<IconSpec<'static>>) -> Self {
+        keyed_value(&mut self.options.get_or_insert_default().option_icons, id.into(), icon.into());
         self
     }
 
@@ -947,13 +972,39 @@ impl Param {
         if !options.disabled_options.contains(&id) {
             options.disabled_options.push(id.clone());
         }
-        keyed_text(&mut options.disabled_reasons, id, reason.into());
+        keyed_value(&mut options.disabled_reasons, id, reason.into());
         self
+    }
+
+    /// Makes the option `id` of a choice row pick a colour, as a "Color…" entry does: every committed pick of it, also
+    /// while it is the chosen option, chooses it and asks the host for its colour picker titled `title`, open at the
+    /// colour held under `key` (black while none is). The host answers by writing the picked colour under `key`, which
+    /// needs no row of its own: the dialog shows no swatch for it, automation sets it as `[r, g, b]` while this row
+    /// takes input, and a remembering dialog keeps it with the choice. Choosing the option through automation asks for
+    /// no picker. A row has one such option; a second call replaces the first.
+    #[must_use]
+    pub fn option_picks_color(mut self, id: impl Into<String>, key: impl Into<String>, title: impl Into<Label>) -> Self {
+        self.options.get_or_insert_default().picks_color = Some(PicksColor { option: id.into(), key: key.into(), title: title.into() });
+        self
+    }
+
+    /// The colour option of a choice row, while it has one ([`option_picks_color`](Param::option_picks_color)).
+    pub(crate) fn picks_color(&self) -> Option<&PicksColor> {
+        self.options.as_deref()?.picks_color.as_ref()
+    }
+
+    /// The key the row's colour option keeps its colour under, while it has one.
+    pub(crate) fn picked_color_key(&self) -> Option<&str> {
+        self.picks_color().map(|picks| picks.key.as_str())
     }
 
     /// The description of the option `id` of a choice or radio row ([`option_description`](Param::option_description)).
     pub(crate) fn option_description_text(&self, id: &str) -> Option<&Label> {
         self.options.as_deref()?.option_descriptions.iter().find(|(held, _)| held == id).map(|(_, text)| text)
+    }
+
+    pub(crate) fn icon_of_option(&self, id: &str) -> Option<&IconSpec<'static>> {
+        self.options.as_deref()?.option_icons.iter().find(|(held, _)| held == id).map(|(_, icon)| icon)
     }
 
     /// Why the option `id` is disabled, while it is ([`disabled_option`](Param::disabled_option)).
@@ -1200,6 +1251,13 @@ impl Param {
     #[must_use]
     pub fn marks_labelled<L: Into<Label>>(mut self, marks: impl IntoIterator<Item = (f64, L)>) -> Self {
         self.options.get_or_insert_default().marks = marks.into_iter().map(|(at, label)| (at, label.into())).collect();
+        self
+    }
+
+    /// Draws a decorative icon before the visible field caption. The caption still names the control.
+    #[must_use]
+    pub fn caption_icon(mut self, icon: IconId) -> Self {
+        self.options.get_or_insert_default().caption_icon = Some(icon);
         self
     }
 
@@ -1578,6 +1636,9 @@ impl Param {
         if self.key == key {
             return self.kind.fits(value) && self.option_allowed(value);
         }
+        if self.picked_color_key() == Some(key) {
+            return matches!(value, FieldValue::Color(_));
+        }
         if let ParamKind::Custom(row) = &self.kind {
             return row.has_companion(key);
         }
@@ -1778,7 +1839,8 @@ pub fn encode(component: f32) -> u8 {
 }
 
 /// Writes `color` into the colour parameter `key` of `params`, or into a key no parameter has when a
-/// [`Param::custom`] row can have asked for it; other keys are ignored. A row with opacity takes the color's RGB and
+/// [`Param::custom`] row or a choice row's colour option ([`Param::option_picks_color`]) can have asked for it; other
+/// keys are ignored. A row with opacity takes the color's RGB and
 /// keeps its opacity, or takes the row's starting opacity when it had no color; `color`'s alpha is not read.
 pub fn set_color_field(params: &[Param], fields: &mut DialogFields, key: &str, color: Srgba) {
     let row = params.iter().find(|param| param.key == key);
@@ -1790,7 +1852,8 @@ pub fn set_color_field(params: &[Param], fields: &mut DialogFields, key: &str, c
     }
     let colour_row = row.is_some_and(|param| matches!(param.kind, ParamKind::Color { .. }));
     let custom_request = params.iter().any(|param| matches!(param.kind, ParamKind::Custom(_))) && row.is_none();
-    if colour_row || custom_request {
+    let option_request = params.iter().any(|param| param.picked_color_key() == Some(key));
+    if colour_row || custom_request || option_request {
         fields.set(key, FieldValue::Color(color.to_rgb_array()));
     }
 }
@@ -1811,10 +1874,10 @@ pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &Dialo
         .collect()
 }
 
-/// Sets `text` as the one text of `id` in `texts`.
-fn keyed_text(texts: &mut Vec<(String, Label)>, id: String, text: Label) {
-    texts.retain(|(held, _)| *held != id);
-    texts.push((id, text));
+/// Replaces the decoration stored for the option `id`.
+fn keyed_value<T>(values: &mut Vec<(String, T)>, id: String, value: T) {
+    values.retain(|(held, _)| *held != id);
+    values.push((id, value));
 }
 
 /// Fills the keys `params` have defaults for and `fields` lack, and takes the opening snapshot.
