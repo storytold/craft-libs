@@ -322,7 +322,7 @@ fn a_waiter_is_answered_by_the_pass_that_ran_its_step() {
 /// frame answers it.
 #[trial]
 fn input_taken_before_the_frame_is_answered_by_that_frame() {
-    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply, ReplySender};
     use craft_automation::synthetic::is_input_method;
 
     let (transport, requests) = std::sync::mpsc::channel();
@@ -337,7 +337,7 @@ fn input_taken_before_the_frame_is_answered_by_that_frame() {
     for (turn, dy) in [40, -40, 40].into_iter().enumerate() {
         // The client sends the next turn once it has read the reply to the one before.
         let (mut sent, _) = ControlRequest::new("ui.wheel", json!({"x": 30, "y": 20, "dy": dy}));
-        sent.reply = replies.clone();
+        sent.reply = ReplySender::new(replies.clone());
         transport.send(sent).expect("sent");
         // Before the frame, as eframe's `App::raw_input_hook` runs.
         let req = channel.borrow_mut().next_request_if(is_input_method).expect("the turn is taken before the frame");
