@@ -853,9 +853,16 @@ fn flush_store(ctx: &Context) {
     };
     let generation = pending.generation;
     let write = move || craft_window::restore::write_pending(&pending).map(|()| generation);
+    // A later pass learns how the write ended, or starts it again when its thread could not start, idle or not.
     match std::thread::Builder::new().name("craft-placement-save".into()).spawn(write) {
-        Ok(saving) => shared(ctx, |shared| shared.saving = Some(saving)),
-        Err(error) => log::warn!("window placement not saved: {error}"),
+        Ok(saving) => {
+            shared(ctx, |shared| shared.saving = Some(saving));
+            repaint::request_after(ctx, ViewportId::ROOT, SAVE_POLL_SECONDS);
+        }
+        Err(error) => {
+            log::warn!("window placement not saved: {error}");
+            repaint::request_after(ctx, ViewportId::ROOT, FLUSH_SECONDS);
+        }
     }
 }
 

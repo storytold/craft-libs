@@ -241,13 +241,17 @@ fn a_changed_placement_reaches_its_file_off_the_pass() {
 
 /// An idle app runs no pass on its own, so a placement that has to wait for the write interval (or for the write in
 /// flight) would stay unsaved until the next input, and an exit before it would lose it: the app asks for the pass that
-/// writes it. A store with no file has nothing to write and asks for no such pass.
+/// writes it, and once the write has started, for the pass that learns how it ended. Through the interval, the write
+/// and past it, every frame that ends with the placement unsaved has asked for a pass. A store with no file has nothing
+/// to write and asks for no such pass.
 #[trial]
 fn an_unsaved_placement_asks_for_the_pass_that_writes_it() {
     let dir = std::env::temp_dir().join(format!("craft-placement-idle-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let next_pass = |store: Store| {
-        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).placement(Arc::new(Mutex::new(store))));
+    let second = std::time::Duration::from_secs(1);
+    let frames = |store: Store, count: usize| {
+        let store = Arc::new(Mutex::new(store));
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).placement(store.clone()));
         let (min, size) = (Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
         windows.root_info(ViewportInfo {
             inner_rect: Some(Rect::from_min_size(min, size)),
@@ -255,12 +259,17 @@ fn an_unsaved_placement_asks_for_the_pass_that_writes_it() {
             native_pixels_per_point: Some(1.0),
             ..ViewportInfo::default()
         });
-        (0..30).map(|_| windows.frame(vec![], vec![], |_| {}).root_repaint).last().unwrap_or_default()
+        let mut asked = std::time::Duration::MAX;
+        for frame in 0..count {
+            asked = windows.frame(vec![], vec![], |_| {}).root_repaint;
+            let unsaved = store.lock().unwrap().path().is_some() && store.lock().unwrap().is_dirty();
+            assert!(!unsaved || asked <= second, "frame {frame} ends with the placement unsaved and asks for no pass (next pass in {asked:?})");
+        }
+        asked
     };
-    let on_file = next_pass(Store::at(&dir.join(craft_window::restore::FILE_NAME)));
-    let in_memory = next_pass(Store::in_memory());
-    assert!(on_file <= std::time::Duration::from_secs(1), "the unsaved placement asks for a pass within the write interval");
-    assert!(on_file < in_memory, "only the unsaved placement asks for that pass");
+    // 90 frames run past the write interval, so the pass that starts the write is among them.
+    frames(Store::at(&dir.join(craft_window::restore::FILE_NAME)), 90);
+    assert!(frames(Store::in_memory(), 30) > second, "a store with no file asks for no pass to write it");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
