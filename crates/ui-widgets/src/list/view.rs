@@ -355,10 +355,18 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         cx: &StyleCx<'_>,
     ) -> SpanLayout {
         let layout = self.item_layout(source, room.x, cx);
-        // A tree's groups open and close down one column, so only rows without any flow.
-        let grouped = || (0..source.len()).any(|at| source.depth(at) > 0 || source.has_children(at));
+        // A tree's groups open and close down one column, and section headings head the rows under them, so only rows
+        // without any flow.
+        let grouped = || (0..source.len()).any(|at| source.depth(at) > 0 || source.has_children(at) || source.is_section(at));
         match self.flow {
-            Some((cell, gap)) if !grouped() => layout.flow(cell, gap, room.y),
+            Some((cell, gap)) if !grouped() => {
+                // A list capped at `max_rows` shows that many rows, whatever its room: its columns are no taller.
+                let layout = layout.flow(cell, gap, room.y);
+                match self.items.max_rows {
+                    Some(rows) => layout.flow_rows(usize::from(rows)),
+                    None => layout,
+                }
+            }
             _ => layout,
         }
     }
