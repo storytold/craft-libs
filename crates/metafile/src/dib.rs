@@ -153,7 +153,8 @@ fn substitute(bytes: &[u8]) -> Option<Rgba> {
     let hook = SUBSTITUTE.with(|s| s.borrow().clone())?;
     let d = hook(bytes)?;
     let (w, h) = (d.width as usize, d.height as usize);
-    if w == 0 || h == 0 || w.checked_mul(h)? > MAX_PIXELS || d.rgba.len() != w.checked_mul(h)?.checked_mul(4)? {
+    let side = MAX_COMPRESSED_SIDE as usize;
+    if w == 0 || h == 0 || w > side || h > side || w.checked_mul(h)? > MAX_PIXELS || d.rgba.len() != w.checked_mul(h)?.checked_mul(4)? {
         return None;
     }
     let left = DECODE_LEFT.with(std::cell::Cell::get).checked_sub((w * h) as u64)?;
@@ -190,9 +191,20 @@ thread_local! {
     static DECODE_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_DECODE_PIXELS) };
 }
 
-/// Starts a file's decode budget (`MAX_DECODE_PIXELS` for every parse outside the tests).
-pub(crate) fn set_decode_budget(pixels: u64) {
-    DECODE_LEFT.with(|d| d.set(pixels));
+/// A parse's own decode budget (`MAX_DECODE_PIXELS` outside the tests); the one it replaced (a parse a hook started inside another) comes
+/// back when it ends.
+pub(crate) struct BudgetGuard(u64);
+
+impl BudgetGuard {
+    pub(crate) fn start(pixels: u64) -> Self {
+        BudgetGuard(DECODE_LEFT.with(|d| d.replace(pixels)))
+    }
+}
+
+impl Drop for BudgetGuard {
+    fn drop(&mut self) {
+        DECODE_LEFT.with(|d| d.set(self.0));
+    }
 }
 
 /// Largest side of a JPEG or PNG image.
