@@ -225,6 +225,16 @@ fn a_box_between_two_objects_snaps_to_the_middle() {
 }
 
 #[test]
+fn an_equal_gap_the_other_axis_snaps_away_from_does_not_pull() {
+    // B's left edge at 219 snaps to C's right edge 220, which leaves B beside the column instead of under C: the equal
+    // gap at 410 no longer holds where B lands, so its top stays.
+    let (offset, _) = column().snap_rect(Rect::new(219.0, 415.0, 369.0, 495.0), SNAP_PX);
+    assert_eq!(offset, Vec2::new(1.0, 0.0));
+    let landed = Rect::new(219.0, 415.0, 369.0, 495.0) + offset;
+    assert!(column().equal_gaps(landed).is_empty());
+}
+
+#[test]
 fn a_nearer_edge_or_centre_wins_over_equal_spacing() {
     // B's top at 404: the document's centre line 400 is 4 away, the equal gap 410 is 6 away.
     let (offset, lines) = column().snap_rect(b_at_top(404.0), SNAP_PX);

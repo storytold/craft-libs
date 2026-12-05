@@ -612,21 +612,23 @@ impl SnapTargets {
     }
 
     fn snap_rect_anchors(&self, rect: Rect, tolerance: f64, kinds: SnapKinds, centres: bool, alongs: &[Axis]) -> (Vec2, Vec<SnapLine>) {
-        let mut delta = Vec2::ZERO;
-        let mut lines = Vec::new();
-        // The centre guides, drawn once both axes have snapped: their end is the box's centre where it lands.
-        let mut centre_hits = Vec::new();
         let rect = rect.abs();
-        for &along in alongs {
-            let (lo, hi, other) = match along {
-                Axis::Y => (rect.x0, rect.x1, (rect.y0, rect.y1)),
-                Axis::X => (rect.y0, rect.y1, (rect.x0, rect.x1)),
-            };
+        let across = |along: Axis| match along {
+            Axis::Y => (rect.x0, rect.x1, (rect.y0, rect.y1)),
+            Axis::X => (rect.y0, rect.y1, (rect.x0, rect.x1)),
+        };
+        let anchors_of = |along: Axis| {
+            let (lo, hi, _) = across(along);
             // Edges before the centre, so an edge wins a tie.
             let all = [lo, hi, (lo + hi) / 2.0];
-            let anchors = if centres { &all[..] } else { &all[..2] };
+            if centres { all.to_vec() } else { all[..2].to_vec() }
+        };
+        // Per axis: the nearest edge or centre target's offset, and an equal-gap offset where that pulls nearer.
+        let mut picks: Vec<(Axis, Option<f64>, Option<f64>)> = Vec::new();
+        for &along in alongs {
+            let (_, _, other) = across(along);
             let mut best: Option<f64> = None;
-            for &anchor in anchors {
+            for anchor in anchors_of(along) {
                 if let Some(t) = self.nearest_within(along, anchor, Some(other), tolerance, kinds) {
                     let d = t.position - anchor;
                     if best.is_none_or(|b| d.abs() < b.abs() - TIE) {
@@ -635,20 +637,53 @@ impl SnapTargets {
                 }
             }
             // Equal spacing pulls a little further than an edge, and an edge or centre as near or nearer wins.
+            let mut gap: Option<f64> = None;
             if self.equal_gap_pull && kinds.contains(SnapKind::LayerEdge) {
                 let reach = tolerance * EQUAL_GAP_PX / SNAP_PX;
                 for d in self.equal_gap_offsets(&rect, across_axis(along)) {
-                    if d.abs() <= reach && best.is_none_or(|b| d.abs() < b.abs() - TIE) {
-                        best = Some(d);
+                    let nearest = gap.or(best);
+                    if d.abs() <= reach && nearest.is_none_or(|b| d.abs() < b.abs() - TIE) {
+                        gap = Some(d);
                     }
                 }
             }
-            let Some(d) = best else { continue };
-            match along {
-                Axis::Y => delta.x = d,
-                Axis::X => delta.y = d,
+            picks.push((along, best, gap));
+        }
+        let delta_of = |picks: &[(Axis, Option<f64>, Option<f64>)]| {
+            let mut delta = Vec2::ZERO;
+            for &(along, best, gap) in picks {
+                let d = gap.or(best).unwrap_or(0.0);
+                match along {
+                    Axis::Y => delta.x = d,
+                    Axis::X => delta.y = d,
+                }
             }
-            for (i, &anchor) in anchors.iter().enumerate() {
+            delta
+        };
+        // An equal gap counts only where the box lands with both axes snapped: the other axis's snap can move it off
+        // the run. One that no longer holds falls back to the edge or centre snap, which may undo another, so twice.
+        for _ in 0..2 {
+            let landed = rect + delta_of(&picks);
+            let gaps = self.equal_gaps(landed);
+            let mut changed = false;
+            for pick in &mut picks {
+                if pick.2.is_some() && !gaps.iter().any(|g| g.along == across_axis(pick.0)) {
+                    pick.2 = None;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let delta = delta_of(&picks);
+        let mut lines = Vec::new();
+        // The centre guides, drawn once both axes have snapped: their end is the box's centre where it lands.
+        let mut centre_hits = Vec::new();
+        for &(along, best, gap) in &picks {
+            let Some(d) = gap.or(best) else { continue };
+            let (_, _, other) = across(along);
+            for (i, anchor) in anchors_of(along).into_iter().enumerate() {
                 let moved = anchor + d;
                 let hit = self
                     .targets
