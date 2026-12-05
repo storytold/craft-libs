@@ -234,6 +234,21 @@ fn a_double_press_on_the_label_leaves_its_second_press_to_the_pasteboard_name() 
     assert_eq!(selects, 1, "only the first press of the double click is the overlay's: {events:?}");
 }
 
+/// A drag on the label is no click: a second label drag right after it moves the board again instead of being taken
+/// for the second press of a double click.
+#[trial]
+fn a_second_label_drag_right_after_the_first_moves_the_board_again() {
+    let mut rig = overlay();
+    let id = rig.id.get().expect("the overlay's id");
+    let by = Vec2::new(30.0, 20.0);
+    for _ in 0..2 {
+        let label = rig.fixture.fixture().part_rect(id, craft_behavior::PartKey::new("label").at(0)).expect("a label area");
+        rig.fixture.press_at(label.center()).move_to(label.center() + by).release_at(label.center() + by);
+        let events: Vec<ArtboardEvent> = rig.log.borrow_mut().drain(..).collect();
+        assert!(moved_by(&events).is_some(), "each label drag moves the board: {events:?}");
+    }
+}
+
 /// A label drag whose label hides before the release (the board renamed to nothing, as zooming out hides it) still
 /// ends: the release reaches the held label and commits the move.
 #[trial]
