@@ -113,7 +113,8 @@ impl GradientOverlay<'_> {
             value.line = turned(value.line, degrees);
         }
         if value != *shown {
-            self.report.turned = turn.is_some();
+            // A read-only or disabled overlay refuses the Set, so no turn reaches the host.
+            self.report.turned = turn.is_some() && !cx.resolved.read_only && cx.resolved.enabled;
             cx.set(value);
             if let Some(selected) = selection_of(part) {
                 self.select(cx, Some(selected));

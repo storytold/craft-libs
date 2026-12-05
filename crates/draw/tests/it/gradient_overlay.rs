@@ -1,6 +1,6 @@
 //! `GradientOverlay` and the gradient line geometry, through the public API.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::CanvasView;
@@ -10,7 +10,7 @@ use craft_draw::ui::gradient::GradientOverlay;
 use craft_draw::ui::gradient::gradient_line::{GradientLine, LineGradient};
 use craft_theme::Srgba;
 use craft_ui::canvas::Canvas;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 
@@ -31,8 +31,10 @@ struct Shown {
     selected: Rc<RefCell<Option<StopRef>>>,
     /// How many color requests the overlay made.
     requested: Rc<RefCell<usize>>,
-    /// How many edits the overlay ended (a `Set` or a `Commit`), and how many of them it reported as a turn.
+    /// How many edits the overlay ended (a `Set` or a `Commit`), and how many passes it reported a turn.
     ended: Rc<RefCell<(usize, usize)>>,
+    /// The host's read-only switch for the overlay.
+    read_only: Rc<Cell<bool>>,
 }
 
 fn shown() -> Shown {
@@ -45,29 +47,30 @@ fn shown_with(arrows_turn: bool) -> Shown {
     let selected = Rc::new(RefCell::new(None));
     let requested = Rc::new(RefCell::new(0));
     let ended = Rc::new(RefCell::new((0, 0)));
+    let read_only = Rc::new(Cell::new(false));
     let (held, chosen, asked, edits) = (Rc::clone(&value), Rc::clone(&selected), Rc::clone(&requested), Rc::clone(&ended));
+    let locked = Rc::clone(&read_only);
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
         let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
         Canvas::new("Document").view(view).show(ui, |ui, body| {
             let mut value = held.borrow_mut();
             let mut selection = chosen.borrow_mut();
-            let mut overlay = GradientOverlay::new("Gradient", Bind::bound(&mut *value)).shared_selection(Bind::bound(&mut *selection));
+            let mut overlay =
+                GradientOverlay::new("Gradient", Bind::bound(&mut *value)).shared_selection(Bind::bound(&mut *selection)).read_only(locked.get());
             if arrows_turn {
                 overlay = overlay.arrows_turn();
             }
             let out = overlay.show_at(ui, body.rect);
             *asked.borrow_mut() += usize::from(out.color_requested.is_some());
-            if out.edit.events.committed().is_some() {
-                let mut edits = edits.borrow_mut();
-                edits.0 += 1;
-                edits.1 += usize::from(out.turned);
-            }
+            let mut edits = edits.borrow_mut();
+            edits.0 += usize::from(out.edit.events.committed().is_some());
+            edits.1 += usize::from(out.turned);
             out
         });
     });
     fixture.settle();
-    Shown { fixture, value, selected, requested, ended }
+    Shown { fixture, value, selected, requested, ended, read_only }
 }
 
 /// The pointer drifting while the second press of a double click on a stop is held asks for its color and moves
@@ -165,6 +168,19 @@ fn under_arrows_turn_a_picked_stop_turns_with_the_line() {
     assert_eq!(after.stops, before.stops, "the stop stays where it was on the line");
     assert_eq!(*s.selected.borrow(), Some(StopRef::Color(1)));
     assert_eq!(*s.ended.borrow(), (1, 1));
+}
+
+/// A host that makes the focused overlay read-only in the pass of a Right gets no turn reported: the turn's `Set` is
+/// refused.
+#[trial]
+fn under_arrows_turn_a_refused_turn_is_not_reported() {
+    let mut s = shown_with(true);
+    focus_line(&mut s);
+    s.read_only.set(true);
+    let (before, after) = press(&mut s, Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(after, before, "a read-only overlay turns nothing");
+    let (edits, turns) = *s.ended.borrow();
+    assert!(turns <= edits, "every reported turn is an edit that reached the host: {turns} turns, {edits} edits");
 }
 
 /// Without `arrows_turn`, Right moves the picked part and turns nothing.
