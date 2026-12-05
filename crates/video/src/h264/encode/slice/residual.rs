@@ -264,8 +264,8 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     /// Code the residual of the inter candidate of macroblock (`mx`, `my`) that the decision keeps, or that
     /// rate-distortion costs compare. With [`EncParams::rd_t8`](super::EncParams::rd_t8) it is coded with both
     /// transform sizes and the one of lower squared error plus lambda times its CABAC-estimated bits kept: on 1080p at
-    /// 8 and 25 Mbit/s that measured 0.05 to 0.09 dB and 0.15 VMAF more than the Hadamard costs' choice, at a tenth
-    /// of the speed of Balanced.
+    /// 8 and 25 Mbit/s that measured 0.05 to 0.09 dB and 0.15 VMAF more than the Hadamard costs' choice, for a tenth
+    /// of Balanced's speed.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn code_inter_rd(&self, mx: usize, my: usize, src: &Src<P>, py: &[P; 256], pu: &[P; 64], pv: &[P; 64], qp: u8, c: &mut Cand<P>) {
         if !(self.f.p.rd_t8 && self.f.p.t8x8 && self.f.p.adaptive_t8) {

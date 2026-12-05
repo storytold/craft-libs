@@ -2573,17 +2573,26 @@ mod tests {
         (y, c(0), c(1))
     }
 
+    /// A clip: picture `t` of a `w` x `h` clip as planar 4:2:0.
+    type Clip = fn(usize, usize, usize) -> (Vec<u8>, Vec<u8>, Vec<u8>);
+
     /// SSD + lambda * bits over `n` pictures (an I and P/B ones) of [`camera`] at QP 30, with the encoder tuning
     /// `tune` changes.
     fn picture_cost(n: usize, tune: impl Fn(&mut EncParams)) -> f64 {
+        picture_cost_with(camera, n, |_| {}, tune)
+    }
+
+    /// [`picture_cost`] of the clip `clip` with the configuration changed by `setup`.
+    fn picture_cost_with(clip: Clip, n: usize, setup: impl Fn(&mut EncoderConfig), tune: impl Fn(&mut EncParams)) -> f64 {
         let (w, h) = (128usize, 96usize);
         let mut cfg = EncoderConfig::new(w as u32, h as u32, 30, 1);
         cfg.rate = RateControl::Qp(30);
         cfg.threads = 1;
+        setup(&mut cfg);
         let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
         tune(&mut core.params);
         core.set_recon_capture(true);
-        let frames: Vec<_> = (0..n).map(|t| camera(w, h, t)).collect();
+        let frames: Vec<_> = (0..n).map(|t| clip(w, h, t)).collect();
         let mut bits = 0usize;
         for (t, (y, u, v)) in frames.iter().enumerate() {
             let f = YuvFrame { y, u, v, y_stride: w, uv_stride: w / 2 };
@@ -2606,12 +2615,24 @@ mod tests {
         assert!(on < off * 0.98, "with {on:.0}, without {off:.0}");
     }
 
+    /// Quality codes the P partitions whose search costs come close to the lowest and keeps the one of lowest
+    /// rate-distortion cost (against P_Skip and intra too): P pictures of 8x8 tiles moving apart cost less in squared
+    /// error plus lambda times bits than with the choice by search costs.
+    #[test]
+    fn p_partitions_by_rate_distortion_lower_the_coded_cost() {
+        let quality = |c: &mut EncoderConfig| {
+            c.preset = Preset::Quality;
+            c.bframes = 0;
+        };
+        let (on, off) = (picture_cost_with(tiles, 8, quality, |p| p.rd = true), picture_cost_with(tiles, 8, quality, |p| p.rd = false));
+        assert!(on < off * 0.99, "with {on:.0}, without {off:.0}");
+    }
+
     /// Inter macroblocks coded with both transform sizes, the one of lower rate-distortion cost kept, cost less in
     /// squared error plus lambda times bits than with the size the Hadamard costs of the residual pick.
     #[test]
     fn transform_size_by_rate_distortion_lowers_the_coded_cost() {
         let (on, off) = (picture_cost(8, |p| p.rd_t8 = true), picture_cost(8, |p| p.rd_t8 = false));
-        eprintln!("with {on:.0}, without {off:.0}");
         assert!(on < off * 0.995, "with {on:.0}, without {off:.0}");
     }
 

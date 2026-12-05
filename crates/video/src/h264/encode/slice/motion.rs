@@ -4,6 +4,10 @@ use super::{
 };
 use crate::h264::encode::picture::McBlock;
 
+/// How far above the lowest search cost a P partition's may be for Quality to code it and compare rate-distortion costs
+/// (numerator, denominator): an eighth. Every partition searched measured no more on 1080p at 8 Mbit/s.
+const P_RD_MARGIN: (u64, u64) = (1, 8);
+
 fn search_starts(seed: Mv, neighbour: Mv, candidates: &[Mv]) -> ([Mv; 5], usize) {
     let mut starts = [Mv::ZERO; 5];
     starts[0] = seed;
@@ -323,6 +327,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let mut best_part = Part::P16x16;
         let mut best = s16;
         let mut best_cost = s16.cost as u64 + (lam >> 8) as u64;
+        let mut tried = vec![(Part::P16x16, s16, best_cost)];
         if f.p.partitions {
             let big = s16.cost as u64 > (256 * 4) << f.p.depth.shift;
             if big {
@@ -336,6 +341,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                         _ => 3,
                     };
                     let c = s.cost as u64 + ((lam * extra) >> 8) as u64;
+                    tried.push((part, s, c));
                     if c < best_cost {
                         best_cost = c;
                         best_part = part;
@@ -343,6 +349,9 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                     }
                 }
             }
+        }
+        if f.p.rd {
+            return self.p_rd_choice(&MbCtx { mx, my, qp, av, e, src }, &tried, best_cost, skip_mv, skip_pred.as_ref());
         }
         let (best_mvs, best_mvps) = (best.mvs, best.mvps);
         let mut best_refs = best.refs;
@@ -370,10 +379,10 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         }
         ci.code.mvd = mvds;
         Self::cand_inter_info(&mut ci, best_part, [best_refs, [-1; 4]], [best_mvs, [Mv::ZERO; 4]], mvds);
-        // The residual decides a P_Skip and the RD comparisons; otherwise it only matters when the
-        // inter candidate is kept, so it is coded after an intra candidate had its chance.
+        // The residual decides a P_Skip; otherwise it only matters when the inter candidate is kept, so it is coded
+        // after an intra candidate had its chance.
         let skip_candidate = best_part == Part::P16x16 && best_mvs[0] == skip_mv && best_refs[0] == 0 && skip_ok;
-        let coded_now = skip_candidate || f.p.rd;
+        let coded_now = skip_candidate;
         if coded_now {
             self.code_inter_rd(mx, my, src, &py_, &pu, &pv, qp, &mut ci);
         }
@@ -388,31 +397,90 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let need_intra = f.p.always_intra || best_cost > (((256 * 3) << f.p.depth.shift) + 16 * lam as u64 / 256) * 2;
         if need_intra {
             let ic = self.analyse_intra(&MbCtx { mx, my, qp, av, e, src }, best_cost);
-            if f.p.rd {
-                if self.rd_cost(mx, my, &ic, src, qp) < self.rd_cost(mx, my, &ci, src, qp) {
-                    return ic;
-                }
-            } else if ic.cost < best_cost {
+            if ic.cost < best_cost {
                 return ic;
             }
         }
         if !coded_now {
             self.code_inter_rd(mx, my, src, &py_, &pu, &pv, qp, &mut ci);
         }
-        if f.p.rd && skip_ok && ci.code.cbp != 0 {
-            // RD check against P_Skip
-            if let Some((y, u, v)) = skip_pred {
-                let mut sc = Cand::new();
-                sc.code.kind = MbKind::PSkip;
-                Self::cand_inter_info(&mut sc, Part::P16x16, [[0; 4], [-1; 4]], [[skip_mv; 4], [Mv::ZERO; 4]], [[Mv::ZERO; 4]; 2]);
-                sc.ry = y;
-                sc.ru = u;
-                sc.rv = v;
-                if self.rd_cost(mx, my, &sc, src, qp) < self.rd_cost(mx, my, &ci, src, qp) {
-                    return sc;
-                }
-            }
-        }
         ci
+    }
+
+    /// The prediction of the list 0 candidate of partition `part` with the search result `res`, and the candidate
+    /// (its vectors, differences and references; no residual yet).
+    #[allow(clippy::type_complexity)]
+    fn p_inter_cand(&self, mx: usize, my: usize, part: Part, res: &PartResult) -> (Box<Cand<P>>, Box<([P; 256], [P; 64], [P; 64])>) {
+        let f = self.f;
+        let mut refs = res.refs;
+        refs[part.count()..].fill(-1);
+        let mut c = Cand::new();
+        c.code.kind = MbKind::PInter;
+        c.code.part = part;
+        let mut pred = Box::new(([P::default(); 256], [P::default(); 64], [P::default(); 64]));
+        let mut mvds = [[Mv::ZERO; 4]; 2];
+        for p in 0..part.count() {
+            if let Some(&rp) = f.l0.get(refs[p].max(0) as usize) {
+                let (y, u, v) = &mut *pred;
+                self.pred_block(rp, (mx * 16, my * 16), part.rect(p), res.mvs[p], PredOut { y, u, v });
+            }
+            mvds[0][p] = Mv::new(res.mvs[p].x as i32 - res.mvps[p].x as i32, res.mvs[p].y as i32 - res.mvps[p].y as i32);
+        }
+        c.code.mvd = mvds;
+        Self::cand_inter_info(&mut c, part, [refs, [-1; 4]], [res.mvs, [Mv::ZERO; 4]], mvds);
+        (c, pred)
+    }
+
+    /// The rate-distortion choice of a P macroblock (Quality): each searched partition whose search cost is within
+    /// [`P_RD_MARGIN`] of the lowest, coded (with both transform sizes, see [`Self::code_inter_rd`]), P_Skip and,
+    /// when the inter costs say it may pay, the best intra candidate: the lowest squared error plus lambda times
+    /// CABAC-estimated bits is kept.
+    fn p_rd_choice(
+        &self,
+        m: &MbCtx<'_, P>,
+        tried: &[(Part, PartResult, u64)],
+        best_cost: u64,
+        skip_mv: Mv,
+        skip_pred: Option<&([P; 256], [P; 64], [P; 64])>,
+    ) -> Box<Cand<P>> {
+        let f = self.f;
+        let MbCtx { mx, my, qp, src, .. } = *m;
+        let margin = best_cost.saturating_add(best_cost.saturating_mul(P_RD_MARGIN.0) / P_RD_MARGIN.1);
+        let mut best: Option<(u64, Box<Cand<P>>)> = None;
+        let offer = |best: &mut Option<(u64, Box<Cand<P>>)>, j: u64, c: Box<Cand<P>>| {
+            if best.as_ref().is_none_or(|b| j < b.0) {
+                *best = Some((j, c));
+            }
+        };
+        for (part, res, cost) in tried {
+            if *cost > margin {
+                continue;
+            }
+            let (mut c, pred) = self.p_inter_cand(mx, my, *part, res);
+            self.code_inter_rd(mx, my, src, &pred.0, &pred.1, &pred.2, qp, &mut c);
+            // the skip vector on the first reference without a residual is what P_Skip codes for less
+            if *part == Part::P16x16 && res.refs[0] == 0 && res.mvs[0] == skip_mv && skip_pred.is_some() && c.code.cbp == 0 {
+                continue;
+            }
+            offer(&mut best, self.rd_cost(mx, my, &c, src, qp), c);
+        }
+        if let Some((y, u, v)) = skip_pred {
+            let mut sc = Cand::new();
+            sc.code.kind = MbKind::PSkip;
+            Self::cand_inter_info(&mut sc, Part::P16x16, [[0; 4], [-1; 4]], [[skip_mv; 4], [Mv::ZERO; 4]], [[Mv::ZERO; 4]; 2]);
+            sc.ry = *y;
+            sc.ru = *u;
+            sc.rv = *v;
+            offer(&mut best, self.rd_cost(mx, my, &sc, src, qp), sc);
+        }
+        let lam = f.lam.sad[qp as usize];
+        if f.p.always_intra || best_cost > (((256 * 3) << f.p.depth.shift) + 16 * lam as u64 / 256) * 2 || best.is_none() {
+            let ic = self.analyse_intra(m, best_cost);
+            offer(&mut best, self.rd_cost(mx, my, &ic, src, qp), ic);
+        }
+        match best {
+            Some((_, c)) => c,
+            None => self.analyse_intra(m, u64::MAX),
+        }
     }
 }
