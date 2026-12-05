@@ -473,3 +473,77 @@ fn a_tone_zone_drag_moves_exposure_from_where_it_started() {
     let moved = exposure(&host);
     assert!((moved - 3.0).abs() < 0.01, "the drag counts from the press, a rerun pass inside a frame included: {moved}");
 }
+
+#[trial]
+fn a_long_filmstrip_scrolls_inside_the_workspace() {
+    let mut reference = None;
+    for count in [2, 12, 64] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+        let room = Vec2::new(1100.0, 600.0);
+        fixture.room(room);
+        let name = |at: usize| format!("RAW-{at:02}");
+        let items = (0..count)
+            .map(|at| {
+                let mut item = RawFilmItem::new(name(at));
+                let size = [Vec2::new(150.0, 100.0), Vec2::new(100.0, 150.0), Vec2::splat(100.0)][at % 3];
+                item.picture = Some(egui::load::SizedTexture::new(egui::TextureId::User(at as u64 + 1), size));
+                item
+            })
+            .collect();
+        let workspace = RawDevelopWorkspace::new(open(RawTarget::OpenRaw).filmstrip(items, 0));
+        host.borrow_mut().open(HostedWorkspace::new(workspace, Source::new()));
+        fixture.idle(12);
+
+        let canvas = fixture.by_role(Role::CANVAS)[0].rect;
+        let done = fixture.by_label("Done").expect("Done").rect;
+        let accept = fixture.by_label("Open").expect("Open").rect;
+        let cancel = fixture.by_label("Cancel").expect("Cancel").rect;
+        let room_rect = Rect::from_min_size(pos2(0.0, 0.0), room);
+        assert!([canvas, done, accept, cancel].into_iter().all(|rect| room_rect.contains_rect(rect)));
+        let geometry = [canvas, done, accept, cancel];
+        assert_eq!(*reference.get_or_insert(geometry), geometry, "room allocated at {count} photos");
+        let first = fixture.by_label(&name(0)).expect("first photo");
+        let strip = fixture.by_role(Role::LIST_BOX).into_iter().find(|target| target.rect.contains(first.center())).expect("filmstrip list").rect;
+        let viewport = strip.intersect(room_rect);
+        let mut seen = vec![false; count];
+        for _ in 0..count {
+            for (at, reached) in seen.iter_mut().enumerate() {
+                if let Some(tile) = fixture.by_label(&name(at)) {
+                    *reached |= viewport.expand(0.5).contains_rect(tile.rect);
+                }
+            }
+            if seen.iter().all(|seen| *seen) {
+                break;
+            }
+            fixture.frame(vec![pointer::moved(first.center()), pointer::wheel(-250.0)]).idle(8);
+        }
+
+        assert!(seen.iter().all(|seen| *seen), "fully reachable tiles in {count}: {seen:?}");
+        let set_current = |at| {
+            let settings = RawDevelopSettings::default();
+            host.borrow_mut().get_mut::<Hosted>().unwrap().workspace_mut().show_item(at, settings.clone(), settings, None);
+        };
+        let last = fixture.by_label(&name(count - 1)).expect("last after scrolling");
+        set_current(0);
+        fixture.idle(8);
+        assert_eq!(fixture.by_label(&name(count - 1)).unwrap().rect, last.rect, "offset survives idle passes");
+        let events = host.borrow_mut().get_mut::<Hosted>().unwrap().take_events();
+        assert!(events.iter().all(|e| !matches!(e, RawDevelopEvent::Show(_))), "wheel selected a photo");
+        fixture.click(&last).idle(4);
+        let events = host.borrow_mut().get_mut::<Hosted>().unwrap().take_events();
+        assert!(events.contains(&RawDevelopEvent::Show(count - 1)), "select last: {events:?}");
+        set_current(count - 1);
+        fixture.idle(4);
+        fixture.key(Key::Home, Modifiers::NONE).idle(4);
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        let first_again = fixture.by_label(&name(0)).expect("Home reveals first");
+        assert!(viewport.expand(0.5).contains_rect(first_again.rect));
+        assert!(host.borrow_mut().get_mut::<Hosted>().unwrap().take_events().contains(&RawDevelopEvent::Show(0)), "Home then Enter activates first");
+        set_current(0);
+        fixture.idle(4);
+        set_current(count - 1);
+        fixture.idle(8);
+        assert!(fixture.by_label(&name(count - 1)).is_some_and(|tile| viewport.expand(0.5).contains_rect(tile.rect)), "active photo revealed");
+    }
+}
