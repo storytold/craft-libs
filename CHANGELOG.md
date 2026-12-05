@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-checkpoint
+
+- New crate: float32 tensors of PyTorch zip checkpoints, from LightCraft's weight reader, on
+  `craft-zip`.
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
