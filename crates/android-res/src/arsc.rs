@@ -153,7 +153,7 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
         q.push(format!("mcc{mcc}"));
     }
     if let Some(mnc) = get16(6).filter(|&v| v != 0) {
-        q.push(format!("mnc{}", if mnc == u16::MAX { 0 } else { mnc }));
+        q.push(format!("mnc{}", mnc));
     }
     let locale = locale_qualifier(r, off, size, get8);
     if !locale.is_empty() {
@@ -719,6 +719,17 @@ mod tests {
         let (q, l) = config_qualifiers(&Reader::new(&cfg), 0);
         assert_eq!(q, "es-rMX-land");
         assert_eq!(l, "es-rMX");
+    }
+
+    #[test]
+    fn zero_mnc_stored_as_max_is_not_rewritten() {
+        let mut cfg = vec![0u8; 64];
+        cfg[0] = 64;
+        cfg[4..6].copy_from_slice(&310u16.to_le_bytes());
+        cfg[6..8].copy_from_slice(&u16::MAX.to_le_bytes());
+        let (q, _) = config_qualifiers(&Reader::new(&cfg), 0);
+        assert!(q.split('-').any(|p| p == "mnc65535"), "got {q}");
+        assert!(!q.split('-').any(|p| p == "mnc0"), "got {q}");
     }
 
     fn le_u16(v: &mut Vec<u8>, x: u16) {
