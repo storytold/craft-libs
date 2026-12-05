@@ -720,14 +720,18 @@ pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
         return desktop.and_then(|desktop| WindowHost::of(ctx).desktop_in(viewport, desktop));
     }
     // An OS file drag has no button of its own.
-    let own = release_of(&pointer::frame_raw(ctx), (!os).then_some(button)).0;
+    let own = release_of(ctx, &pointer::frame_raw(ctx), (!os).then_some(button)).0;
     if os { dropped_at.or_else(|| os_files_pointer(ctx, pass::current_viewport(ctx), own)) } else { own }
 }
 
 /// Where `button` went up in the pass and the modifiers its release carried: its last release in the pass, so a release
-/// of another button in the same pass does not move or change a drop. Without one, or without a button, the pass's
-/// pick place and modifiers (`PointerFrame::pick_pos`, `PointerFrame::pick_mods`).
-fn release_of(raw: &pointer::PointerFrame, button: Option<PointerButton>) -> (Option<Pos2>, Mods) {
+/// of another button in the same pass does not move or change a drop. When `button` is down again at the end of the
+/// pass, the drag runs on: the pass's pointer and modifiers. Without a release, or without a button, the pass's pick
+/// place and modifiers (`PointerFrame::pick_pos`, `PointerFrame::pick_mods`).
+fn release_of(ctx: &Context, raw: &pointer::PointerFrame, button: Option<PointerButton>) -> (Option<Pos2>, Mods) {
+    if button.is_some_and(|button| button_held(ctx, button)) {
+        return (raw.pos, raw.mods);
+    }
     match raw.releases.iter().rev().find(|released| Some(released.button) == button) {
         Some(released) => (Some(released.pos), released.mods),
         None => (raw.pick_pos, raw.pick_mods),
@@ -859,7 +863,7 @@ pub fn drop_modifiers(ctx: &Context) -> Mods {
     });
     match session {
         Some((Some(mods), _)) => mods,
-        Some((None, button)) => release_of(&pointer::frame(ctx), button).1,
+        Some((None, button)) => release_of(ctx, &pointer::frame(ctx), button).1,
         None => pointer::frame(ctx).pick_mods,
     }
 }
@@ -1096,7 +1100,7 @@ pub(crate) fn end_pass(ctx: &Context) {
     let foreign_target = is_source && !held && (elsewhere || foreign_winner(ctx, viewport));
     let raw = pointer::frame_raw(ctx);
     let button = board(ctx, |board| board.session.as_ref().and_then(|session| (!session.os).then_some(session.button)));
-    let (release_pos, release_mods) = release_of(&raw, button);
+    let (release_pos, release_mods) = release_of(ctx, &raw, button);
     let release = if held { raw.pos } else { release_pos.or(raw.pos) };
     let take_local = is_source && !held && !foreign_target && !os && winner.is_some();
     let local_delivery = is_source

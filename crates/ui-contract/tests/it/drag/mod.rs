@@ -443,6 +443,40 @@ fn a_refusal_is_not_reported_when_the_drag_button_goes_down_again_before_another
     assert_eq!(seen.borrow().refused, [None]);
 }
 
+/// The drag button going up over a slot and down again outside it, with another button going up in the same pass,
+/// leaves the drag running at the pointer: the slot does not stay marked and the drop takes the pass's own modifiers.
+#[trial]
+fn a_drag_pressed_again_outside_a_slot_does_not_keep_the_slot_marked() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    let to = SLOT.center();
+    let away = Pos2::new(120.0, 200.0);
+    assert!(!SLOT.contains(away));
+    drag_chip_to(&mut frames, to, &mut show);
+    frames.idle(1, &mut show);
+    assert!(drag::mark(&frames.ctx).is_some(), "the slot marks the drag over it");
+    let other = egui::PointerButton::Extra1;
+    frames.frame(vec![egui::Event::PointerButton { pos: to, button: other, pressed: true, modifiers: egui::Modifiers::NONE }], &mut show);
+    frames.frame(
+        vec![
+            egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::ALT },
+            moved(away),
+            press(away),
+            egui::Event::PointerButton { pos: away, button: other, pressed: false, modifiers: egui::Modifiers::ALT },
+        ],
+        &mut show,
+    );
+    assert!(drag::mark(&frames.ctx).is_none(), "the slot is not marked while the drag button is down outside it");
+    assert!(!drag::drop_modifiers(&frames.ctx).alt, "the drop takes the pass's modifiers, not a release's");
+    frames.idle(1, &mut show);
+    assert!(drag::mark(&frames.ctx).is_none(), "the slot stays unmarked in the next pass");
+    assert!(seen.borrow().dropped.is_empty(), "nothing drops while the drag button is down");
+}
+
 /// The bounds of the text shapes among `shapes`.
 fn texts(shapes: &[Shape]) -> Vec<Rect> {
     shapes.iter().filter(|shape| matches!(shape, Shape::Text(_))).map(Shape::visual_bounding_rect).collect()
