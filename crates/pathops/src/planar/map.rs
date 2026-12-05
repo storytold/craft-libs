@@ -42,6 +42,18 @@ pub(crate) fn map(shapes: &[Shape], cover: bool) -> Option<Map> {
 
 /// [`map`] whose faces and pieces are refit to `precision`, and whose slivers thinner than it are dropped.
 pub(super) fn map_with(shapes: &[Shape], cover: bool, precision: f64) -> Option<Map> {
+    map_within(shapes, cover, precision, usize::MAX).ok().flatten()
+}
+
+/// [`map_with`], or [`TooManyPieces`] when the sweep cuts the paths into more than `max_edges` pieces
+/// or the inputs exceed the sweep's work budget.
+pub(super) fn map_within(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize) -> Result<Option<Map>, TooManyPieces> {
+    let mut capped = false;
+    let map = map_capped(shapes, cover, precision, max_edges, &mut capped);
+    if capped { Err(TooManyPieces) } else { Ok(map) }
+}
+
+fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, capped: &mut bool) -> Option<Map> {
     let mut inputs: Vec<(BezPath, usize)> = Vec::new();
     for (i, s) in shapes.iter().enumerate() {
         let mut bp = BezPath::new();
@@ -66,10 +78,11 @@ pub(super) fn map_with(shapes: &[Shape], cover: bool, precision: f64) -> Option<
     snap_horizontals(&mut inputs.iter_mut().map(|p| &mut p.0).collect::<Vec<_>>(), eps);
     // Counted on the snapped geometry, which is what the sweep sees: snapping can bring boxes into contact.
     if !crate::budget::sweep_fits(inputs.iter().map(|p| &p.0)) {
+        *capped = true;
         return None;
     }
     let tidy = Tidy::keeping(precision, inputs.iter().map(|p| &p.0));
-    let (points, edges) = sweep_graph(&inputs, eps, precision)?;
+    let (points, edges) = sweep_graph(&inputs, eps, precision, max_edges, capped)?;
     let nv = points.len();
 
     // Half-edges leaving each vertex, sorted by direction; walking a face, the next half-edge is
@@ -188,11 +201,18 @@ pub(super) fn map_with(shapes: &[Shape], cover: bool, precision: f64) -> Option<
     Some(Map { edges, around, slot_of, faces, face_index, slivers, holes, face_holes, tidy, anchors, snap })
 }
 
-fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64) -> Option<(Vec<Point>, Vec<Edge>)> {
+fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges: usize, capped: &mut bool) -> Option<(Vec<Point>, Vec<Edge>)> {
     // The sweep can panic on rare near-degenerate input; that must never take the app down.
     let sweep =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<Crossings>::from_paths(inputs.iter().map(|(p, i)| (p, *i)), eps)));
     let top = sweep.ok()?.ok()?;
+    // What is built from here on takes time and memory in proportion to the pieces the sweep cut
+    // the paths into, and paths that cross many times are cut into far more pieces than they have
+    // segments.
+    if top.segment_indices().nth(max_edges).is_some() {
+        *capped = true;
+        return None;
+    }
     // The planar graph: vertices are the sweep's points, edges its segments. Points closer than
     // the sweep's tolerance are one vertex (it can put a corner that lies on another path's edge
     // a rounding error away from where it cuts that edge).
@@ -305,6 +325,7 @@ fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64) -> Option<
         // Every edge at a vertex starts or ends exactly on it, so faces meeting there share its
         // coordinates: merging them (a union) then cancels their common edge, which it can't when
         // each face carries its own rounding of the corner (#893).
+        let pinned = [segs.first().map_or(kurbo::Vec2::ZERO, |s| p0 - s.c.p0), segs.last().map_or(kurbo::Vec2::ZERO, |s| p1 - s.c.p3)];
         pin_ends(&mut segs, p0, p1);
         if sources.is_empty() {
             sources = mid(&segs).map(|m| outlines.sources_at(m)).unwrap_or_default();
@@ -330,7 +351,7 @@ fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64) -> Option<
             continue;
         }
         between.entry(key).or_default().push(edges.len());
-        edges.push(Edge { segs, ends, source, sources });
+        edges.push(Edge { segs, ends, source, sources, pinned });
     }
     Some((points, edges))
 }
@@ -425,9 +446,17 @@ impl Map {
 /// Faces and edges of `shapes`, and the pieces of the open paths (those with no closed subpath)
 /// that lie under another path in front of them, whose edges are that path's: under a closed
 /// path's outline, or along an open path in front.
-pub(super) fn build(shapes: &[Shape], precision: f64) -> Option<(Vec<Region>, Vec<Shape>, Vec<Shape>)> {
-    let m = map_with(shapes, false, precision)?;
-    let Map { edges, around, faces, holes, face_holes, tidy, anchors, snap, .. } = &m;
+/// This returns [`TooManyPieces`] when the sweep cuts the paths into more than
+/// [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces or the inputs exceed the sweep's work budget.
+pub(super) fn build(shapes: &[Shape], precision: f64) -> Result<Option<Built>, TooManyPieces> {
+    Ok(map_within(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES)?.and_then(|m| build_from(&m, shapes, precision)))
+}
+
+/// Faces, edges and the open paths' pieces under another path, as [`build`] gives them.
+pub(super) type Built = (Vec<Region>, Vec<Shape>, Vec<Shape>);
+
+fn build_from(m: &Map, shapes: &[Shape], precision: f64) -> Option<Built> {
+    let Map { edges, around, faces, holes, face_holes, tidy, anchors, snap, .. } = m;
     let snap = *snap;
     let fills: Vec<Fill> = shapes.iter().map(Fill::new).collect();
     let subpath = |cycle: &[usize]| {

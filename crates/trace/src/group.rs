@@ -471,7 +471,9 @@ mod tests {
             let want = parents_by_pairs(&paths, 200, 200, stacked);
             let pairs = BOX_TESTS.with(std::cell::Cell::get);
             assert_eq!(found, want, "stacked {stacked}");
-            assert!(want.iter().skip(1).all(Option::is_some), "stacked {stacked}: {want:?}");
+            // Each disc lies inside the one below it, the smallest that holds it.
+            let chain: Vec<Option<usize>> = (0..paths.len()).map(|i| i.checked_sub(1)).collect();
+            assert_eq!(want, chain, "stacked {stacked}");
             assert!(tests <= pairs, "stacked {stacked}: {tests} box tests, {pairs} by pairs");
         }
     }

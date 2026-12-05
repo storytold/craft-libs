@@ -8,12 +8,16 @@
 //! in and rebuilds the table, which has one entry per chunk.
 //!
 //! The list reads and writes as one flat sequence of anchors, as a `Vec<Anchor>` does.
+//!
+//! The list also keeps the box round its anchors' points and handles ([`Anchors::control_bounds`])
+//! once it has been measured, until the list changes.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::{Index, IndexMut, RangeBounds};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use kurbo::Rect;
 use serde::{Deserialize, Serialize};
 
 use crate::path::Anchor;
@@ -40,12 +44,49 @@ pub struct Anchors {
     ends: Vec<usize>,
     /// The number of anchors.
     len: usize,
+    /// The box round every anchor's point and handles, once measured; emptied by every change.
+    control: OnceLock<Rect>,
+}
+
+thread_local! {
+    /// [`measured_control_anchors`] of this thread.
+    static MEASURED_CONTROL_ANCHORS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many anchors [`Anchors::control_bounds`] has read on this thread.
+pub fn measured_control_anchors() -> u64 {
+    MEASURED_CONTROL_ANCHORS.get()
 }
 
 impl Anchors {
     /// An empty list.
     pub const fn new() -> Self {
-        Self { chunks: Vec::new(), ends: Vec::new(), len: 0 }
+        Self { chunks: Vec::new(), ends: Vec::new(), len: 0, control: OnceLock::new() }
+    }
+
+    /// The box round every anchor's point and handles, or `None` when the list is empty. The list
+    /// reads its anchors for it once, and again only after it has changed.
+    pub fn control_bounds(&self) -> Option<Rect> {
+        if self.len == 0 {
+            return None;
+        }
+        Some(*self.control.get_or_init(|| {
+            MEASURED_CONTROL_ANCHORS.set(MEASURED_CONTROL_ANCHORS.get().saturating_add(self.len as u64));
+            let mut r: Option<Rect> = None;
+            for c in &self.chunks {
+                for a in c.iter() {
+                    for p in [a.p, a.h_in, a.h_out] {
+                        r = Some(r.map_or(Rect::from_points(p, p), |r| r.union_pt(p)));
+                    }
+                }
+            }
+            r.unwrap_or_default()
+        }))
+    }
+
+    /// Forget the measured [`Self::control_bounds`]: every change calls it.
+    fn changed(&mut self) {
+        self.control.take();
     }
 
     /// The number of anchors.
@@ -85,6 +126,7 @@ impl Anchors {
         if i >= self.len {
             return None;
         }
+        self.changed();
         let (c, o) = self.locate(i);
         Arc::make_mut(self.chunks.get_mut(c)?).get_mut(o)
     }
@@ -101,11 +143,13 @@ impl Anchors {
 
     /// The first anchor to change.
     pub fn first_mut(&mut self) -> Option<&mut Anchor> {
+        self.changed();
         Arc::make_mut(self.chunks.first_mut()?).first_mut()
     }
 
     /// The last anchor to change.
     pub fn last_mut(&mut self) -> Option<&mut Anchor> {
+        self.changed();
         Arc::make_mut(self.chunks.last_mut()?).last_mut()
     }
 
@@ -118,6 +162,7 @@ impl Anchors {
     /// The anchors in order, to change. Each chunk is copied, when another list shares it, as the
     /// iterator reaches it.
     pub fn iter_mut(&mut self) -> IterMut<'_> {
+        self.changed();
         let chunk: fn(&mut Arc<Vec<Anchor>>) -> std::slice::IterMut<'_, Anchor> = |c| Arc::make_mut(c).iter_mut();
         self.chunks.iter_mut().flat_map(chunk)
     }
@@ -177,6 +222,7 @@ impl Anchors {
 
     /// Rebuild `ends` and `len` after the chunks changed, dropping empty chunks.
     fn reindex(&mut self) {
+        self.changed();
         self.chunks.retain(|c| !c.is_empty());
         self.len = self.chunks.iter().map(|c| c.len()).sum();
         let n = self.chunks.len();
@@ -193,6 +239,7 @@ impl Anchors {
 
     /// Add `a` at the end.
     pub fn push(&mut self, a: Anchor) {
+        self.changed();
         match self.chunks.last_mut() {
             Some(last) if last.len() < CHUNK => Arc::make_mut(last).push(a),
             _ => {
@@ -210,6 +257,7 @@ impl Anchors {
 
     /// Remove the last anchor.
     pub fn pop(&mut self) -> Option<Anchor> {
+        self.changed();
         let last = self.chunks.last_mut()?;
         let a = Arc::make_mut(last).pop();
         if last.is_empty() {
@@ -489,6 +537,7 @@ impl Index<usize> for Anchors {
 impl IndexMut<usize> for Anchors {
     /// Anchor `i` to change ([`Anchors::get_mut`]). Panics past the end, as indexing a slice does.
     fn index_mut(&mut self, i: usize) -> &mut Anchor {
+        self.changed();
         let (c, o) = self.locate(i);
         &mut Arc::make_mut(&mut self.chunks[c])[o]
     }
@@ -501,7 +550,7 @@ impl From<Vec<Anchor>> for Anchors {
         }
         let len = v.len();
         let chunks = if len <= CHUNK { vec![Arc::new(v)] } else { v.chunks(CHUNK).map(|c| Arc::new(c.to_vec())).collect() };
-        Self { chunks, ends: Vec::new(), len }
+        Self { chunks, ends: Vec::new(), len, control: OnceLock::new() }
     }
 }
 
@@ -725,6 +774,8 @@ mod tests {
                 }
             }
             assert_eq!(a.len(), v.len(), "step {step}");
+            // The box kept from the step before is measured again after the edit.
+            assert_eq!(a.control_bounds(), Anchors::from(v.clone()).control_bounds(), "step {step}");
             if step % 50 == 0 {
                 assert_eq!(a, v, "step {step}");
                 for i in 0..v.len() {
@@ -735,6 +786,60 @@ mod tests {
         assert_eq!(a, v);
         assert_eq!(a.iter().rev().copied().collect::<Vec<_>>(), v.iter().rev().copied().collect::<Vec<_>>());
         assert_eq!(a.get(v.len()), None);
+    }
+
+    /// The box of every anchor of `v` with its handles, measured anchor by anchor.
+    fn box_of(v: &[Anchor]) -> Option<Rect> {
+        let mut it = v.iter().flat_map(|a| [a.p, a.h_in, a.h_out]);
+        let first = it.next()?;
+        Some(it.fold(Rect::from_points(first, first), |r, p| r.union_pt(p)))
+    }
+
+    #[test]
+    fn control_bounds_read_the_anchors_once_until_they_change() {
+        let n = 1000;
+        let mut a = Anchors::from(line(n));
+        let read = measured_control_anchors;
+        let before = read();
+        assert_eq!(a.control_bounds(), box_of(&line(n)));
+        assert_eq!(read() - before, n as u64, "the first call reads every anchor");
+        let copy = a.clone();
+        for _ in 0..5 {
+            assert_eq!(a.control_bounds(), box_of(&line(n)));
+            assert_eq!(copy.control_bounds(), box_of(&line(n)));
+        }
+        assert_eq!(read() - before, n as u64, "later calls, and a copy's, read no anchor");
+        // Every change measures again, and only the list that changed.
+        let far = Point::new(-50.0, 900.0);
+        type Edit = fn(&mut Anchors, Point);
+        let edits: [(&str, Edit); 11] = [
+            ("get_mut", |a, p| a.get_mut(3).into_iter().for_each(|x| x.h_out = p)),
+            ("index_mut", |a, p| a[4].h_in = p),
+            ("first_mut", |a, p| a.first_mut().into_iter().for_each(|x| x.p = p)),
+            ("last_mut", |a, p| a.last_mut().into_iter().for_each(|x| x.p = p)),
+            ("iter_mut", |a, p| a.iter_mut().take(1).for_each(|x| x.p = p)),
+            ("push", |a, p| a.push(Anchor::corner(p))),
+            ("insert", |a, p| a.insert(1, Anchor::corner(p))),
+            ("pop", |a, _| {
+                let _ = a.pop();
+            }),
+            ("remove", |a, _| {
+                let _ = a.try_remove(0);
+            }),
+            ("truncate", |a, _| a.truncate(10)),
+            ("reverse", |a, _| a.reverse()),
+        ];
+        for (k, (what, edit)) in edits.iter().enumerate() {
+            let p = Point::new(far.x - k as f64, far.y + k as f64);
+            assert!(a.control_bounds().is_some());
+            edit(&mut a, p);
+            let r = read();
+            assert_eq!(a.control_bounds(), box_of(&a.to_vec()), "after {what}");
+            assert_eq!(read() - r, a.len() as u64, "after {what}: measured again");
+        }
+        assert_eq!(copy.control_bounds(), box_of(&line(n)), "the copy keeps its box");
+        a.clear();
+        assert_eq!(a.control_bounds(), None);
     }
 
     #[test]
@@ -786,5 +891,28 @@ mod tests {
         moved.insert(0, Anchor::corner(Point::ZERO));
         moved.remove(0);
         assert_eq!(before.pairs_not_shared(&moved).count(), 10_000);
+    }
+
+    /// The table bytes are what the chunk table and the running totals have reserved, which is at
+    /// least what they hold. A short list has no running totals; a list split unevenly by an insert
+    /// has both, and spare capacity in either table counts.
+    #[test]
+    fn table_bytes_count_the_chunk_table_and_the_running_totals() {
+        let (chunk, total) = (size_of::<Arc<Vec<Anchor>>>(), size_of::<usize>());
+        let reserved = |a: &Anchors| {
+            let held = a.chunks.len() * chunk + a.ends.len() * total;
+            let reserved = a.chunks.capacity() * chunk + a.ends.capacity() * total;
+            assert!(held <= reserved);
+            a.table_bytes() == reserved
+        };
+        let short = Anchors::from(line(5));
+        assert!(short.ends.is_empty() && reserved(&short), "{}", short.table_bytes());
+        let mut uneven = Anchors::from(line(CHUNK));
+        uneven.insert(10, Anchor::corner(Point::ZERO));
+        assert!(uneven.chunks.len() == 2 && uneven.ends.len() == 2, "{:?}", uneven.ends);
+        uneven.chunks.reserve(8);
+        uneven.ends.reserve(8);
+        assert!(uneven.chunks.capacity() > uneven.chunks.len() && uneven.ends.capacity() > uneven.ends.len());
+        assert!(reserved(&uneven), "{}", uneven.table_bytes());
     }
 }

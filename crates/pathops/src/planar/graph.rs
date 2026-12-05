@@ -59,6 +59,8 @@ pub(super) struct Edge {
     pub(super) source: usize,
     /// Every input it lies on, back to front (`source` last).
     pub(super) sources: Vec<usize>,
+    /// How far [`pin_ends`] moved the start and the end of `segs` from where the sweep put them.
+    pub(super) pinned: [kurbo::Vec2; 2],
 }
 
 /// `segs` (a chain) moved to start at `a` and end at `b`, the handles next to each moving with it.
@@ -107,33 +109,66 @@ pub(super) fn origin(edges: &[Edge], h: usize) -> Option<usize> {
     edges.get(h / 2).map(|e| e.ends[h % 2])
 }
 
+/// The segments of half-edge `h` in its direction as the sweep placed them, before [`pin_ends`]
+/// moved their ends onto the vertices.
+fn swept_seg_iter(edges: &[Edge], h: usize) -> impl Iterator<Item = Seg> + '_ {
+    let edge = edges.get(h / 2);
+    let segs = edge.map(|e| e.segs.as_slice()).unwrap_or_default();
+    let [d0, d3] = edge.map_or([kurbo::Vec2::ZERO; 2], |e| e.pinned);
+    let forward = h.is_multiple_of(2);
+    (0..segs.len()).filter_map(move |k| {
+        let i = if forward { k } else { segs.len() - 1 - k };
+        let mut s = *segs.get(i)?;
+        if i == 0 {
+            s.c.p0 -= d0;
+            s.c.p1 -= d0;
+        }
+        if i + 1 == segs.len() {
+            s.c.p3 -= d3;
+            s.c.p2 -= d3;
+        }
+        Some(if forward { s } else { Seg { c: CubicBez::new(s.c.p3, s.c.p2, s.c.p1, s.c.p0), line: s.line } })
+    })
+}
+
 /// Where half-edge `h` (leaving `v`) first gets `r` away from it, as an angle around `v`.
 ///
 /// Edges that only meet at `v` cross a circle around it in the order they leave `v` in, however
 /// they start out (tangent curves, or the sweep's short straight stubs at a vertex).
+///
+/// The edge is measured where the sweep placed it, before [`pin_ends`] moved its ends onto the
+/// vertices, so two copies of one curve that the sweep set a few `eps` apart keep the sweep's
+/// order around `v`. The point at distance `r` is found on the curve itself by bisection: a
+/// flattened curve can be off by more than the gap between the two copies.
 pub(super) fn leaving_angle(edges: &[Edge], h: usize, v: Point, r: f64) -> f64 {
+    /// Parameter steps per segment in the search for the first point at distance `r`.
+    const STEPS: u32 = 32;
     let first = half_seg_iter(edges, h).next();
-    let mut prev = first.map_or(v, |s| s.c.p0);
     let mut hit: Option<Point> = None;
     // One segment at a time, stopping at the first that gets r away: an edge can run on for
-    // thousands of segments (a traced outline between two crossings), all of which flattening
-    // the whole edge to this tolerance would visit, at every vertex.
-    for s in half_seg_iter(edges, h) {
-        let path = [kurbo::PathEl::MoveTo(s.c.p0), kurbo::PathEl::CurveTo(s.c.p1, s.c.p2, s.c.p3)];
-        kurbo::flatten(path, (r * 1e-4).max(1e-12), |el| {
-            if let (None, kurbo::PathEl::LineTo(p)) = (hit, el) {
-                if p.distance(v) >= r {
-                    // The point on prev → p at distance r (prev is closer).
-                    let (d, f) = (p - prev, prev - v);
-                    let (a, b, c) = (d.hypot2(), 2.0 * f.dot(d), f.hypot2() - r * r);
-                    let t = if a > 0.0 { ((-b + (b * b - 4.0 * a * c).max(0.0).sqrt()) / (2.0 * a)).clamp(0.0, 1.0) } else { 1.0 };
-                    hit = Some(prev + d * t);
-                }
-                prev = p;
+    // thousands of segments (a traced outline between two crossings).
+    'segs: for s in swept_seg_iter(edges, h) {
+        let mut lo = 0.0;
+        for k in 0..=STEPS {
+            let t = f64::from(k) / f64::from(STEPS);
+            if s.c.eval(t).distance(v) < r {
+                lo = t;
+                continue;
             }
-        });
-        if hit.is_some() {
-            break;
+            let mut hi = t;
+            while hi > 0.0 {
+                let mid = 0.5 * (lo + hi);
+                if mid <= lo || mid >= hi {
+                    break;
+                }
+                if s.c.eval(mid).distance(v) < r {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            hit = Some(s.c.eval(hi));
+            break 'segs;
         }
     }
     // An edge too short to reach r (it can't, r is at most half of every chord) leaves along its

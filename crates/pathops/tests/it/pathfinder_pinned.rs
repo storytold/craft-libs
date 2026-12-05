@@ -1,9 +1,12 @@
 //! The exact output of every Pathfinder operation, pinned so that work on the windings and the
 //! coverage tests can't change it: overlapping ellipses, rectangles and stars (even-odd and
-//! non-zero, repeated keys for Merge) at a few counts.
+//! non-zero, repeated keys for Merge) at a few counts. The filled regions of Unite, Minus Front,
+//! Minus Back, Intersect and Exclude on the same inputs are also checked point by point against the
+//! inputs' own coverage, so the pins do not rest on the sweep that computed them alone.
 
 use craft_geom::{FillRule, PathData, Point, Rect, SubPath, shapes};
 use craft_pathops::{PathfinderOp, Shape, pathfinder};
+use kurbo::{BezPath, Shape as _};
 
 fn shapes_of(n: usize, seed: u64) -> Vec<Shape> {
     let mut r = seed | 1;
@@ -78,46 +81,104 @@ fn every_pathfinder_operation_is_pinned() {
     assert_eq!(got, PINNED);
 }
 
-/// Computed with the dense windings (main at b08482d6).
+/// Whether an operation's output covers a point, from which inputs cover it.
+type CoverRule = fn(&[bool]) -> bool;
+
+/// Shapes as kurbo paths with their fill rules.
+type Filled = Vec<(BezPath, FillRule)>;
+
+fn inside(path: &BezPath, rule: FillRule, p: kurbo::Point) -> bool {
+    let w = path.winding(p);
+    match rule {
+        FillRule::NonZero => w != 0,
+        FillRule::EvenOdd => w % 2 != 0,
+    }
+}
+
+#[test]
+fn the_pinned_inputs_fill_what_their_coverage_says() {
+    use PathfinderOp::*;
+    // Which inputs cover a point decides whether each operation's output covers it.
+    let rules: [(PathfinderOp, CoverRule); 5] = [
+        (Unite, |m| m.iter().any(|&c| c)),
+        (MinusFront, |m| m[0] && !m[1..].iter().any(|&c| c)),
+        (MinusBack, |m| m[m.len() - 1] && !m[..m.len() - 1].iter().any(|&c| c)),
+        (Intersect, |m| m.iter().all(|&c| c)),
+        (Exclude, |m| m.iter().filter(|&&c| c).count() % 2 == 1),
+    ];
+    for (n, seed) in [(2, 3), (5, 7), (12, 11), (30, 13)] {
+        let input = shapes_of(n, seed);
+        let paths: Filled = input.iter().map(|s| (s.path.to_bezpath(), s.rule)).collect();
+        let cover = |p: kurbo::Point| paths.iter().map(|(b, r)| inside(b, *r, p)).collect::<Vec<bool>>();
+        let outputs: Vec<(PathfinderOp, CoverRule, Filled)> =
+            rules.iter().map(|&(op, rule)| (op, rule, pathfinder(op, &input).iter().map(|s| (s.path.to_bezpath(), s.rule)).collect())).collect();
+        let (mut checked, mut filled) = (0, 0);
+        // A grid whose pitch shares no factor with the inputs' coordinates; points within 0.25 pt
+        // of an input edge are skipped, since the output's edge may sit there within the precision.
+        for i in 0..200 {
+            for j in 0..160 {
+                let p = kurbo::Point::new(-60.0 + f64::from(i) * 1.37, -60.0 + f64::from(j) * 1.37);
+                let m = cover(p);
+                let near_edge = [(0.25, 0.25), (-0.25, 0.25), (0.25, -0.25), (-0.25, -0.25)]
+                    .iter()
+                    .any(|&(dx, dy)| cover(kurbo::Point::new(p.x + dx, p.y + dy)) != m);
+                if near_edge {
+                    continue;
+                }
+                checked += 1;
+                for (op, rule, out) in &outputs {
+                    let got = out.iter().any(|(b, r)| inside(b, *r, p));
+                    assert_eq!(got, rule(&m), "{op:?} n={n} at {p:?}, covered by {m:?}");
+                    filled += usize::from(got);
+                }
+            }
+        }
+        assert!(checked > 10_000 && filled > 1_000, "n={n}: {checked} points, {filled} filled");
+    }
+}
+
+/// Computed with the sweep of craft-libs 610c86792a, which places output curves closer to their
+/// inputs than the one before (craft-libs#721): every output keeps its shapes, subpaths and
+/// anchors, and its area and length agree with the earlier pins to 1e-6 relative.
 const PINNED: [u64; 40] = [
-    0x5e62_baae_d8b4_dba5,
-    0x2bbc_e138_a97c_5a28,
-    0xce78_992e_750b_1092,
-    0x30cf_cc0b_861c_48b4,
-    0xe6e4_2a29_1e16_5e86,
-    0x390b_0633_5066_6292,
-    0x06b7_3884_f961_c343,
-    0x06b7_3884_f961_c343,
-    0x0384_d599_5a03_dafd,
-    0x3dcd_029a_dd3f_fa38,
-    0x8249_71f8_fda4_2bb6,
-    0xe7f2_8633_cef9_a76c,
+    0x955c_8b2d_f025_1d4a,
+    0x7f0e_0ba6_f322_01d3,
+    0xe7b6_dfcc_7d22_84b0,
+    0xe65f_7d83_0896_6cb0,
+    0xf077_5d80_f61c_2011,
+    0x9e74_9802_4395_ea61,
+    0x58d2_be7a_b723_a56e,
+    0x58d2_be7a_b723_a56e,
+    0x5959_96b9_2bf6_4d87,
+    0xc194_6236_14c2_0591,
+    0xb633_97b1_90e6_a7f8,
+    0x3a40_3bb7_87e3_a9d2,
     0x1a11_084e_721e_ac3b,
     0xcbf2_9ce4_8422_2325,
-    0xa786_d973_a0d7_ca2a,
-    0x389b_c89a_0ccf_578f,
-    0xff9d_cf53_d872_681e,
-    0xff9d_cf53_d872_681e,
+    0x5302_5520_518c_4b14,
+    0x6ab1_e2ae_913c_fd02,
+    0x1d33_b251_5b9e_6034,
+    0x1d33_b251_5b9e_6034,
     0xcbf2_9ce4_8422_2325,
-    0x6be3_02a6_d9c9_e80e,
-    0x3525_cabe_b235_aaef,
-    0xf969_aa07_a44d_1770,
-    0xed13_60c7_0aaa_7854,
+    0x2c80_b697_1843_0971,
+    0x2a36_ff1a_6452_6645,
+    0xcc2d_7af8_e01f_e960,
+    0x3d9f_67a5_a5bd_ee09,
     0xcbf2_9ce4_8422_2325,
-    0x6550_a381_db6b_a35f,
-    0x1ba9_6dfb_89ea_ac78,
-    0x1344_b467_dd20_5f02,
-    0x948f_e2a1_d657_0d4c,
-    0x49a4_5c3c_2d96_14af,
-    0x16a7_ce9e_4a3c_0974,
-    0x0b12_c643_a446_da04,
+    0x3396_f715_a71b_b1e2,
+    0xd1bd_dbfc_4e57_80ac,
+    0x15a1_d47a_be5a_dc72,
+    0x2548_d208_a79c_4974,
+    0x2088_06d5_a0a5_d65e,
+    0x597f_2517_c677_5429,
+    0x25d0_bc2c_70e1_c3a4,
     0xcbf2_9ce4_8422_2325,
     0xeb6a_6614_cea5_a508,
     0xcbf2_9ce4_8422_2325,
-    0xb9c4_2803_7db9_bd4f,
-    0x34b6_90d5_e443_b799,
-    0xdfaf_ecbd_2d58_3227,
-    0x6d5e_6e8d_b05b_8688,
+    0x81f7_7a26_7885_0bc5,
+    0xfb2d_d20c_1930_44c7,
+    0xcd17_209c_b57f_208d,
+    0x8fc2_2057_7075_76b4,
     0x59dc_9268_a73f_e92e,
-    0x5a83_5cbd_1f8c_5143,
+    0x5454_509c_877a_852b,
 ];

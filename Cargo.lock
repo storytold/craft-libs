@@ -1763,6 +1763,7 @@ dependencies = [
  "craft-color-ui",
  "craft-control",
  "craft-control-protocol",
+ "craft-crop-geom",
  "craft-crs",
  "craft-crw",
  "craft-csv",
@@ -1874,6 +1875,7 @@ dependencies = [
  "craft-ora",
  "craft-pages",
  "craft-palette",
+ "craft-pathops",
  "craft-pbr",
  "craft-pcap",
  "craft-pcraft-bundle",
@@ -1938,6 +1940,7 @@ dependencies = [
  "craft-tiff",
  "craft-time",
  "craft-timeline",
+ "craft-trace",
  "craft-tracked",
  "craft-ui",
  "craft-update",
@@ -2918,7 +2921,6 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]

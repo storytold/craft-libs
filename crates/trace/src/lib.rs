@@ -48,6 +48,7 @@
 //! left out stays a hole.
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 mod centerline;
 mod contour;
@@ -89,7 +90,7 @@ use layers::parallel_map_at_most;
 #[cfg(test)]
 pub(crate) use layers::shift_probe;
 pub use params::{Method, Mode, PRESET_NAMES, Palette, TraceParams, enhanced_preset, preset, presets};
-pub use pipeline::{TraceResult, TracedPath, trace, trace_watched, trace_within};
+pub use pipeline::{TraceResult, TraceSteps, TracedPath, trace, trace_watched, trace_within};
 #[cfg(test)]
 use pipeline::{clear_background, label_extents};
 #[cfg(test)]

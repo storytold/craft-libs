@@ -106,4 +106,15 @@ mod tests {
         assert_eq!(tangent(&c[0], 1.0), Vec2::new(0.0, 1.0));
         assert_eq!(unit(Vec2::ZERO), Vec2::new(1.0, 0.0));
     }
+
+    /// A quadratic whose three points coincide has no length; one whose middle point lies off its
+    /// coinciding ends has length.
+    #[test]
+    fn a_quad_has_length_unless_its_points_coincide() {
+        use kurbo::{Point, QuadBez};
+        let (p, q) = (Point::new(3.0, 4.0), Point::new(9.0, -2.0));
+        assert!(!has_length(&PathSeg::Quad(QuadBez::new(p, p, p))));
+        assert!(has_length(&PathSeg::Quad(QuadBez::new(p, q, p))));
+        assert!(has_length(&PathSeg::Quad(QuadBez::new(p, p, q))));
+    }
 }

@@ -821,9 +821,17 @@ fn a_library_of_many_repeated_swatches_is_read_once_per_color() {
         })
         .collect();
     let params = TraceParams { mode: Mode::Color, palette: Palette::DocumentLibrary, swatches, colors: 2, ..TraceParams::default() };
-    let start = std::time::Instant::now();
+    let distinct = 50_000;
+    let count = params.swatches.len();
+    quantize::LIBRARY_COMPARISONS.with(|n| n.set(0));
+    quantize::SWATCH_LOOKUPS.with(|n| n.set(0));
     let q = quantize(&img, &params);
-    assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
+    // Each swatch is looked up once to drop the repeats. The two colors of the picture are each
+    // compared with every distinct swatch once, and the image's few bins with the two swatches kept.
+    let lookups = quantize::SWATCH_LOOKUPS.with(|n| n.get());
+    assert!(lookups > 0 && lookups <= count, "{lookups} lookups for {count} swatches");
+    let comparisons = quantize::LIBRARY_COMPARISONS.with(|n| n.get());
+    assert!(comparisons > 0 && comparisons <= 2 * distinct + 1_000, "{comparisons} comparisons for {distinct} distinct swatches");
     assert_eq!(q.labels.len(), 2);
 }
 
@@ -904,11 +912,11 @@ fn snap_curves_to_lines_straightens_near_lines() {
 
 #[test]
 fn presets_resolve() {
-    assert_eq!(presets().len(), 15);
-    for n in PRESET_NAMES {
-        assert!(preset(n).is_some(), "{n}");
-    }
-    assert!(preset("[Default]").is_some());
+    // Every name resolves: `presets` leaves out a name `preset` does not know.
+    assert_eq!(PRESET_NAMES.len(), 15);
+    assert_eq!(presets().len(), PRESET_NAMES.len());
+    assert_eq!(preset("[Default]"), preset("Default"));
+    assert_eq!(preset(" Line Art "), preset("line art"));
     assert_eq!(preset("16 colors").unwrap().colors, 16);
     assert_eq!(preset("Shades of Gray").unwrap().mode, Mode::Grayscale);
     assert_eq!(preset("flat logo").unwrap().mode, Mode::Logo);
@@ -1076,6 +1084,52 @@ fn a_watched_trace_counts_its_layers_and_stops_when_told() {
     // Stopped before the layers, and after the first.
     assert!(matches!(trace_watched(&img, &p, usize::MAX, &|_, _| false), Err(TraceError::Cancelled)));
     assert!(matches!(trace_watched(&img, &p, usize::MAX, &|done, _| done == 0), Err(TraceError::Cancelled)));
+}
+
+/// A trace made a part at a time finds its layers in the first part and traces one layer a part
+/// after it (all of them in the second part for Overlapping with Fills, which stacks them), and
+/// gives what one call gives, Auto Grouping, Logo mode and the anchor budget included.
+#[test]
+fn a_trace_made_a_part_at_a_time_matches_one_made_at_once() {
+    fn parts(img: &Raster, p: &TraceParams, max: usize) -> (usize, Result<TraceResult, TraceError>) {
+        let mut s = TraceSteps::new(std::sync::Arc::new(img.clone()), p.clone(), max);
+        let mut n = 0;
+        loop {
+            n += 1;
+            assert!(n < 1000, "the parts never end");
+            match s.step() {
+                Ok(None) => {}
+                Ok(Some(r)) => return (n, Ok(r)),
+                Err(e) => return (n, Err(e)),
+            }
+        }
+    }
+    let img = stripes(120, 8);
+    let overlapping =
+        TraceParams { mode: Mode::Color, colors: 16, noise: 1, method: Method::Overlapping, auto_grouping: true, ..TraceParams::default() };
+    // Overlapping with Fills traces its layers together: one part finds them, the next traces them.
+    for (p, layered) in [
+        (TraceParams { mode: Mode::Color, colors: 16, noise: 1, ..TraceParams::default() }, true),
+        (TraceParams { strokes: true, ..overlapping.clone() }, true),
+        (overlapping, false),
+    ] {
+        let at_once = trace_within(&img, &p, usize::MAX).unwrap();
+        let (n, made) = parts(&img, &p, usize::MAX);
+        assert_eq!(made.unwrap(), at_once, "{p:?}");
+        assert!(at_once.palette.len() > 1, "{} colors", at_once.palette.len());
+        assert!(if layered { n > 2 } else { n == 2 }, "{n} parts for {} colors, {p:?}", at_once.palette.len());
+    }
+    let logo = TraceParams { mode: Mode::Logo, ..TraceParams::default() };
+    let round = disc(64, 32.0, 32.0, 20.0);
+    let (n, made) = parts(&round, &logo, usize::MAX);
+    assert_eq!((n, made.unwrap()), (1, trace_within(&round, &logo, usize::MAX).unwrap()), "Logo mode is one part");
+    let p = TraceParams { mode: Mode::Color, colors: 16, noise: 1, ..TraceParams::default() };
+    let anchors = trace(&img, &p).anchor_count();
+    assert!(matches!(parts(&img, &p, anchors / 2).1, Err(TraceError::TooComplex { max }) if max == anchors / 2));
+    assert_eq!(parts(&img, &p, anchors).1.unwrap(), trace(&img, &p));
+    let mut done = TraceSteps::new(std::sync::Arc::new(Raster::from_fn(0, 0, |_, _| WHITE)), p, usize::MAX);
+    assert_eq!(done.step().unwrap(), Some(TraceResult::default()), "an empty image");
+    assert_eq!(done.step().unwrap(), None, "nothing after the result");
 }
 
 /// Layers traced in parallel come out in the same order every time: bottom (largest) first.

@@ -13,7 +13,6 @@ workspace = true
 [dependencies]
 kurbo = { workspace = true, features = ["serde"] }
 serde = { workspace = true }
-thiserror = { workspace = true }
 
 [dev-dependencies]
 craft-testkit = { workspace = true, features = ["geom"] }

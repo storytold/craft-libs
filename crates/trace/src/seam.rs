@@ -311,7 +311,7 @@ mod tests {
         assert!(keys(seam).iter().all(|k| lower.contains(k) && upper.contains(k)));
         assert!(seam.path.anchor_count() <= res.anchor_count());
         for a in seam.path.subpaths.iter().flat_map(|sp| &sp.anchors) {
-            assert!((a.p.x - 10.4).abs() < 0.5, "{a:?}");
+            assert!((a.p.x - 10.4).abs() < 0.05, "{a:?}");
         }
         let ys: Vec<f64> = seam.path.subpaths.iter().flat_map(|sp| sp.anchors.iter().map(|a| a.p.y)).collect();
         assert_eq!((ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max)), (0.0, 16.0));

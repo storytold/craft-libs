@@ -189,7 +189,13 @@ mod tests {
         }
         let (r, step) = resample_closed(&pts, 0.12).expect("resample");
         let s0 = smooth_closed(&r, 0.18 / step);
-        let _ = restore_corners(&r, &s0, step, &RestoreParams { min_turn: 30.0, ..RestoreParams::default() });
+        // The bend at (20, 0) is a candidate (turn 10), and only the minimum turn decides it.
+        let bend = |min_turn: f64| {
+            let (out, forced) = restore_corners(&r, &s0, step, &RestoreParams { turn: 10.0, min_turn, ..RestoreParams::default() });
+            forced.iter().map(|&i| out[i].distance(Point::new(20.0, 0.0))).fold(f64::MAX, f64::min)
+        };
+        assert!(bend(30.0) > 1.0, "a 20 degree bend under a 30 degree minimum: {} px from a corner", bend(30.0));
+        assert!(bend(10.0) < 0.1, "under a 10 degree minimum it is one: {} px off", bend(10.0));
     }
 
     #[test]

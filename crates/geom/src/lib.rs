@@ -7,11 +7,13 @@
 //! Coordinates are document points (1/72 in), y pointing down.
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod anchors;
 pub mod arc;
 pub mod bez;
 pub mod corners;
+pub mod curvature;
 pub mod hit;
 pub mod path;
 pub mod projective;

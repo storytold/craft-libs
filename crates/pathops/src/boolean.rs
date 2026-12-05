@@ -21,7 +21,7 @@ thread_local! {
     /// The contour passes made over an arrangement on this thread, each of which walks all of it.
     pub(crate) static CONTOUR_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The sweeps [`normalize_bez`] made on this thread.
-    static NORMALIZE_SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static NORMALIZE_SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The input curves [`exact_merge`] tested on this thread.
     static EXACT_MERGE_CURVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1469,8 +1469,10 @@ mod tests {
         assert_eq!(try_area(&square(1e14, 1e14, 100.0), FillRule::NonZero), Err(PathOpsError::Degenerate));
     }
 
-    /// #5478: the sweep of a triangle against an operand that crosses itself gives faces windings
-    /// that don't add up to the operands' areas; resolving the operands first gives ones that do.
+    /// #5478: the sweep of a triangle against an operand that crosses itself gave faces windings
+    /// that didn't add up to the operands' areas. The sweep now gives that input windings that add
+    /// up, and a winding off by one face's worth is still caught. Resolving the operands first
+    /// gives windings that add up as well.
     #[test]
     fn wrong_windings_are_caught_and_resolving_the_operands_fixes_them() {
         let poly = |pts: &[(f64, f64)]| {
@@ -1484,7 +1486,9 @@ mod tests {
         let a = poly(&[(3.0, 1.0), (3.0, 3.0), (0.0, 1.0)]);
         let b = poly(&[(3.0, 0.0), (0.0, 2.0), (3.0, 2.0), (0.0, 0.0), (0.0, 1.0)]);
         let arr = Arrangement::new(vec![(a.clone(), FillRule::NonZero), (b.clone(), FillRule::NonZero)]).unwrap();
-        assert!(!arrangement_adds_up(&arr, [&a, &b]), "the sweep's windings are off");
+        assert!(arrangement_adds_up(&arr, [&a, &b]));
+        // Every face of the triangle counted twice is off by the triangle's area.
+        assert_eq!(windings_add_up(&arr.top, |w: &Multi| 2 * w.get(0), &a), Some(false));
         let (ra, rb) = (resolved(&a, FillRule::NonZero).unwrap(), resolved(&b, FillRule::NonZero).unwrap());
         let arr = Arrangement::new(vec![(ra.clone(), FillRule::NonZero), (rb.clone(), FillRule::NonZero)]).unwrap();
         assert!(arrangement_adds_up(&arr, [&ra, &rb]));

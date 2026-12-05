@@ -191,16 +191,30 @@ mod tests {
     #[test]
     fn same_bytes_for_every_pair_of_grey_levels() {
         // Every pixel next to every possible neighbour, one table for all of them (the picture
-        // tests above run the three rounds).
+        // tests above run the three rounds). Each pair is one row of a 2-pixel-wide image for the
+        // pass along rows, and one column of a 2-pixel-high image for the pass along columns, so
+        // one pass checks all 65,536 pairs.
         let weights = weight_table();
-        for p in 0..=255u8 {
-            for q in 0..=255u8 {
-                // Grey, and a mixed pair, along a row (2x1) and along a column (1x2).
-                for src in [[p, p, p, 255, q, q, q, 255], [p, q, p ^ q, 255, q, p, q ^ 0x5a, 255]] {
-                    assert_eq!(pass(&src, 2, 1, true, &weights), reference(&src, 2, 1, true), "{p} {q}");
-                    assert_eq!(pass(&src, 1, 2, false, &weights), reference(&src, 1, 2, false), "{p} {q}");
-                }
+        let pairs: Vec<(u8, u8)> = (0..=255u8).flat_map(|p| (0..=255u8).map(move |q| (p, q))).collect();
+        let n = pairs.len();
+        // The pair of pixel `i` in the output of the pass along rows (`true`) or columns.
+        let pair_of = |along_rows: bool, i: usize| pairs.get(if along_rows { i / 2 } else { i % n }).copied();
+        let first_difference = |along_rows: bool, fast: &[u8], slow: &[u8]| {
+            if fast.len() != slow.len() {
+                return Some(format!("lengths {} and {}", fast.len(), slow.len()));
             }
+            fast.chunks(4).zip(slow.chunks(4)).position(|(a, b)| a != b).map(|i| format!("pair {:?}", pair_of(along_rows, i)))
+        };
+        // Gray, and a mixed pair: the two pixels made from levels `p` and `q`.
+        type Kind = fn(u8, u8) -> [[u8; 4]; 2];
+        let kinds: [Kind; 2] = [|p, q| [[p, p, p, 255], [q, q, q, 255]], |p, q| [[p, q, p ^ q, 255], [q, p, q ^ 0x5a, 255]]];
+        for (k, kind) in kinds.into_iter().enumerate() {
+            let rows: Vec<u8> = pairs.iter().flat_map(|&(p, q)| kind(p, q).into_iter().flatten()).collect();
+            let columns: Vec<u8> = (0..2).flat_map(|side| pairs.iter().flat_map(move |&(p, q)| kind(p, q)[side])).collect();
+            let fast = pass(&rows, 2, n, true, &weights);
+            assert_eq!(first_difference(true, &fast, &reference(&rows, 2, n, true)), None, "kind {k}, along rows");
+            let fast = pass(&columns, n, 2, false, &weights);
+            assert_eq!(first_difference(false, &fast, &reference(&columns, n, 2, false)), None, "kind {k}, along columns");
         }
     }
 

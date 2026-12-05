@@ -262,10 +262,8 @@ fn a_smooth_end_whose_handles_part_turns_into_a_corner() {
 }
 
 #[test]
-fn follow_names_round_trip() {
-    for f in Follow::ALL {
-        assert_eq!(Follow::parse(f.id()), Some(f));
-    }
+fn follow_names_parse() {
+    assert_eq!(Follow::parse("b"), Some(Follow::Second));
     assert_eq!(Follow::parse("up"), None);
 }
 

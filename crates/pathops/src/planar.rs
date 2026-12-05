@@ -37,14 +37,14 @@ pub use adjacency::{Adjacency, MapEdge, MapFace, MapOutline, adjacency};
 pub(crate) use graph::pin_ends;
 #[cfg(test)]
 use index::{Crossings, RectIndex, reference_budget, segment_footprint, work_done};
-pub use live_paint::{find_gaps, live_paint, live_paint_with_gaps};
+pub use live_paint::{find_gaps, live_paint, live_paint_with_gaps, try_live_paint, try_live_paint_with_gaps};
 pub use map::interior_point;
 pub(crate) use map::{Map, Rest, map};
 pub use shape_builder::{
-    BuilderArrangement, SHAPE_BUILDER_MAX_GAP, SHAPE_BUILDER_MAX_SEGMENTS, cut_out, encloses_area, has_open_path, run_around, shape_builder,
-    shape_builder_with_gap,
+    BuilderArrangement, SHAPE_BUILDER_MAX_GAP, SHAPE_BUILDER_MAX_MAP_EDGES, SHAPE_BUILDER_MAX_SEGMENTS, TooManyPieces, cut_out, encloses_area,
+    has_open_path, run_around, shape_builder, shape_builder_with_gap,
 };
-pub(crate) use shape_builder::{builder, gap_inputs};
+pub(crate) use shape_builder::{builder_capped, gap_inputs};
 
 #[cfg(test)]
 mod tests;

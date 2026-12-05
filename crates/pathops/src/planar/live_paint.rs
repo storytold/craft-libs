@@ -6,26 +6,72 @@ use super::*;
 /// Faces are the bounded areas the paths enclose, holes included, each with the inputs whose fill
 /// covers it (ascending; empty for an area only enclosed by paths). Edges are the paths split
 /// wherever they meet another path, keyed by the input they came from (the front-most where
-/// inputs share one). Empty when the paths can't be swept (non-finite or too degenerate).
+/// inputs share one). Empty when the paths can't be swept (non-finite or too degenerate), or when
+/// the sweep cuts them into more than [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces or the inputs exceed
+/// the sweep's work budget ([`try_live_paint`] reports either limit).
 pub fn live_paint(shapes: &[Shape]) -> (Vec<Region>, Vec<Shape>) {
-    build(shapes, DEFAULT_PRECISION).map(|(faces, edges, _)| (faces, edges)).unwrap_or_default()
+    try_live_paint(shapes).unwrap_or_default()
 }
+
+/// [`live_paint`], or [`TooManyPieces`] when the sweep cuts the paths into more than
+/// [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces or the inputs exceed the sweep's work budget.
+/// No faces or edges are built in either case.
+pub fn try_live_paint(shapes: &[Shape]) -> Result<(Vec<Region>, Vec<Shape>), TooManyPieces> {
+    Ok(build(shapes, DEFAULT_PRECISION)?.map(|(faces, edges, _)| (faces, edges)).unwrap_or_default())
+}
+
+/// Faces, edges and gaps, as [`live_paint_with_gaps`] gives them.
+type WithGaps = (Vec<Region>, Vec<Shape>, Vec<[Point; 2]>);
+
+type Capped<T> = Result<T, TooManyPieces>;
+
+type CappedWithGaps = (Capped<Vec<Region>>, Capped<Vec<Shape>>, Vec<[Point; 2]>);
 
 /// [`live_paint`] with Gap Detection: the faces are those of `shapes` with a line across each gap
 /// [`find_gaps`] finds up to `max_gap`, so paint stops at the gaps, and the edges are those of
 /// `shapes` alone (the lines add none). Also returns the gaps.
 pub fn live_paint_with_gaps(shapes: &[Shape], max_gap: f64) -> (Vec<Region>, Vec<Shape>, Vec<[Point; 2]>) {
+    let (faces, edges, gaps) = faces_and_edges_with_gaps(shapes, max_gap);
+    (faces.unwrap_or_default(), edges.unwrap_or_default(), gaps)
+}
+
+/// [`live_paint_with_gaps`], or [`TooManyPieces`] when the sweep cuts the paths, or the paths with
+/// the lines across their gaps, into more than [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces, or either
+/// set of paths exceeds the sweep's work budget.
+pub fn try_live_paint_with_gaps(shapes: &[Shape], max_gap: f64) -> Result<WithGaps, TooManyPieces> {
     let gaps = find_gaps(shapes, max_gap);
+    let Some(closed) = with_gap_lines(shapes, &gaps) else {
+        let (faces, edges) = try_live_paint(shapes)?;
+        return Ok((faces, edges, gaps));
+    };
+    let (faces, _) = try_live_paint(&closed)?;
+    let (_, edges) = try_live_paint(shapes)?;
+    Ok((faces, edges, gaps))
+}
+
+/// The faces and the edges of [`live_paint_with_gaps`], each built on its own, and the gaps.
+fn faces_and_edges_with_gaps(shapes: &[Shape], max_gap: f64) -> CappedWithGaps {
+    let gaps = find_gaps(shapes, max_gap);
+    let Some(closed) = with_gap_lines(shapes, &gaps) else {
+        return match try_live_paint(shapes) {
+            Ok((faces, edges)) => (Ok(faces), Ok(edges), gaps),
+            Err(e) => (Err(e), Err(e), gaps),
+        };
+    };
+    let faces = try_live_paint(&closed).map(|(faces, _)| faces);
+    let edges = try_live_paint(shapes).map(|(_, edges)| edges);
+    (faces, edges, gaps)
+}
+
+/// `shapes` with a line across each of `gaps`, or `None` when there are none.
+fn with_gap_lines(shapes: &[Shape], gaps: &[[Point; 2]]) -> Option<Vec<Shape>> {
     if gaps.is_empty() {
-        let (faces, edges) = live_paint(shapes);
-        return (faces, edges, gaps);
+        return None;
     }
     let mut closed = shapes.to_vec();
     let lines = PathData::new(gaps.iter().map(|g| SubPath::polyline(g, false)).collect());
     closed.push(Shape::new(lines, FillRule::NonZero, u64::MAX));
-    let (faces, _) = live_paint(&closed);
-    let (_, edges) = live_paint(shapes);
-    (faces, edges, gaps)
+    Some(closed)
 }
 
 /// How many times longer than a gap the way between its two ends along the paths must be for it to
