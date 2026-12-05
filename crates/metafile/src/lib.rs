@@ -255,8 +255,46 @@ pub(crate) struct Frame {
 
 /// Parses a WMF (placeable or plain) or EMF file.
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
-    dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
+    let _budget = dib::BudgetGuard::start(dib::MAX_DECODE_PIXELS);
     parse_nested(bytes, 0)
+}
+
+/// A bitmap a caller decoded for an image file inside a metafile: RGBA8 rows top-down, straight alpha.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decoded {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Decodes an image file this build has no decoder for (TIFF without the `tiff` feature, WebP).
+pub type Substitute = dyn Fn(&[u8]) -> Option<Decoded>;
+
+/// [`parse`], asking `substitute` for every image file inside (EMF+ images, nested ones too) that
+/// this build can't decode. A host that converts such pictures itself hands its copies back here.
+/// A [`parse`] made from inside `substitute` doesn't call it, so it can't recurse.
+pub fn parse_with(bytes: &[u8], substitute: std::rc::Rc<Substitute>) -> Result<Picture, Error> {
+    let _guard = dib::HookGuard::set(substitute);
+    parse(bytes)
+}
+
+/// The image files inside a metafile that this build can't decode, each once, in the order the
+/// file declares them.
+pub fn undecodable_images(bytes: &[u8]) -> Vec<Vec<u8>> {
+    type Found = (Vec<Vec<u8>>, std::collections::HashSet<Vec<u8>>);
+    let found = std::rc::Rc::new(std::cell::RefCell::new(Found::default()));
+    let sink = found.clone();
+    let _ = parse_with(
+        bytes,
+        std::rc::Rc::new(move |img: &[u8]| {
+            let (list, seen) = &mut *sink.borrow_mut();
+            if seen.insert(img.to_vec()) {
+                list.push(img.to_vec());
+            }
+            None
+        }),
+    );
+    found.take().0
 }
 
 /// [`parse`] for a metafile inside the one being parsed: it draws on the same budgets.

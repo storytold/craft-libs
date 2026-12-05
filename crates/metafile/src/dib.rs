@@ -123,6 +123,9 @@ pub(crate) fn compressed_size(bytes: &[u8]) -> Option<(usize, usize)> {
 /// RGBA. The size comes from the file's header first, so an image over the side or pixel cap is
 /// refused before any pixel is decoded, and the decoder's own allocations are capped too.
 pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
+    if image::guess_format(bytes).is_ok_and(|f| !f.reading_enabled()) {
+        return substitute(bytes);
+    }
     let reader = || {
         let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
         let mut limits = image::Limits::default();
@@ -145,6 +148,43 @@ pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
     Some(Rgba { w, h, px: img.into_raw() })
 }
 
+/// The caller's bitmap for an image file this build has no decoder for, held to the same caps.
+fn substitute(bytes: &[u8]) -> Option<Rgba> {
+    // Out while it runs: a `parse` inside the hook doesn't call it again.
+    let hook = SUBSTITUTE.with(|s| s.borrow_mut().take())?;
+    let _back = HookGuard(Some(hook.clone()));
+    let d = hook(bytes)?;
+    let (w, h) = (d.width as usize, d.height as usize);
+    let side = MAX_COMPRESSED_SIDE as usize;
+    if w == 0 || h == 0 || w > side || h > side || w.checked_mul(h)? > MAX_PIXELS || d.rgba.len() != w.checked_mul(h)?.checked_mul(4)? {
+        return None;
+    }
+    let left = DECODE_LEFT.with(std::cell::Cell::get).checked_sub((w * h) as u64)?;
+    DECODE_LEFT.with(|c| c.set(left));
+    Some(Rgba { w, h, px: d.rgba })
+}
+
+thread_local! {
+    /// The hook [`crate::parse_with`] set for the parse running on this thread.
+    static SUBSTITUTE: std::cell::RefCell<Option<std::rc::Rc<crate::Substitute>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Puts back the hook that was set before, when a [`crate::parse_with`] call ends.
+pub(crate) struct HookGuard(Option<std::rc::Rc<crate::Substitute>>);
+
+impl HookGuard {
+    pub(crate) fn set(hook: std::rc::Rc<crate::Substitute>) -> Self {
+        Self(SUBSTITUTE.with(|s| s.replace(Some(hook))))
+    }
+}
+
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        SUBSTITUTE.with(|s| *s.borrow_mut() = prev);
+    }
+}
+
 /// Pixels that the JPEG and PNG images of one file (nested metafiles included) may decode to.
 pub(crate) const MAX_DECODE_PIXELS: u64 = 1 << 28;
 
@@ -153,9 +193,20 @@ thread_local! {
     static DECODE_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_DECODE_PIXELS) };
 }
 
-/// Starts a file's decode budget (`MAX_DECODE_PIXELS` for every parse outside the tests).
-pub(crate) fn set_decode_budget(pixels: u64) {
-    DECODE_LEFT.with(|d| d.set(pixels));
+/// A parse's own decode budget (`MAX_DECODE_PIXELS` outside the tests); the one it replaced (a parse a hook started inside another) comes
+/// back when it ends.
+pub(crate) struct BudgetGuard(u64);
+
+impl BudgetGuard {
+    pub(crate) fn start(pixels: u64) -> Self {
+        BudgetGuard(DECODE_LEFT.with(|d| d.replace(pixels)))
+    }
+}
+
+impl Drop for BudgetGuard {
+    fn drop(&mut self) {
+        DECODE_LEFT.with(|d| d.set(self.0));
+    }
 }
 
 /// Largest side of a JPEG or PNG image.
