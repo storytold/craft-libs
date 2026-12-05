@@ -660,6 +660,37 @@ fn drag(frames: &mut Frames, from: Pos2, to: Pos2, show: &mut impl FnMut(&mut Ui
     frames.idle(1, &mut *show);
 }
 
+/// A strip that passes its empty room to what lies beneath (a title bar's move band) keeps its tabs: a click on a tab
+/// still shows it and a drag of a tab still reorders the strip.
+#[trial]
+fn a_strip_that_passes_its_empty_room_still_shows_and_reorders_its_tabs() {
+    use craft_ui::contract::ReorderRule;
+    let seen = RefCell::new(Vec::new());
+    let keys = [0_usize, 1, 2];
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let source = keyed(&keys, |key: &usize| *key);
+        let strip = TabStrip::new("Documents").shown(0).reorder(ReorderRule::new()).passes_empty_room();
+        let out = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        seen.borrow_mut().extend(out.response.events);
+    };
+    frames.idle(2, &mut show);
+    let tree = frames.tree();
+    let (one, two, three) = (tab_rect(&tree, "One"), tab_rect(&tree, "Two"), tab_rect(&tree, "Three"));
+    frames.frame(vec![moved(two.center())], &mut show);
+    frames.frame(vec![press(two.center())], &mut show);
+    frames.frame(vec![release(two.center())], &mut show);
+    frames.idle(1, &mut show);
+    let shown = seen
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } if keys.last() == Some(&1)));
+    assert!(shown, "a click on a tab shows it: {:?}", seen.borrow());
+    seen.borrow_mut().clear();
+    drag(&mut frames, three.center(), Pos2::new(one.left() + 2.0, one.center().y), &mut show);
+    assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Reorder(_))), "a drag of a tab reorders: {:?}", seen.borrow());
+}
+
 /// A document tab that does not move keeps its place: a drag of it reorders nothing, a drag of another tab past it
 /// reorders nothing, and a drag of another tab that leaves it where it is still reorders.
 #[trial]
