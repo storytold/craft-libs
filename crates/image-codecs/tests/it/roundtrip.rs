@@ -142,6 +142,35 @@ mod dds {
 }
 mod qoi {
     cases!(Format::Qoi);
+
+    /// Borrowed input must produce the same bytes as the previous DynamicImage writer.
+    #[test]
+    fn encoded_bytes_match_dynamic_image() {
+        for layout in [ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            for (width, height) in [(1, 1), (63, 1), (64, 2), (37, 23)] {
+                for varied in [false, true] {
+                    let mut img = Image::new(width, height, layout, SampleType::U8).unwrap();
+                    for (i, value) in img.data_mut().iter_mut().enumerate() {
+                        *value = if varied { (i.wrapping_mul(73) ^ (i / 7)) as u8 } else { 127 };
+                    }
+                    let original = img.clone();
+                    let dynamic = if layout == ChannelLayout::Rgb {
+                        image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(width, height, img.data().to_vec()).unwrap())
+                    } else {
+                        image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(width, height, img.data().to_vec()).unwrap())
+                    };
+                    let mut expected = std::io::Cursor::new(Vec::new());
+                    dynamic.write_to(&mut expected, image::ImageFormat::Qoi).unwrap();
+                    assert_eq!(
+                        encode(&img, Format::Qoi, &EncodeOptions::default()).unwrap(),
+                        expected.into_inner(),
+                        "{layout:?} {width}x{height} varied={varied}"
+                    );
+                    assert_eq!(img, original, "encoding must not alter the source");
+                }
+            }
+        }
+    }
 }
 mod exr {
     cases!(Format::OpenExr);
@@ -173,17 +202,26 @@ fn hdr_values_survive_float_formats() {
     }
 }
 
+/// Raw and RLE rows keep bright floats within RGBE shared-exponent precision.
 #[test]
 fn hdr_format_keeps_bright_values_approximately() {
-    let vals: Vec<f32> = (0..16 * 8 * 3).map(|i| 0.01 + i as f32 * 0.25).collect();
-    let img = Image::from_f32(16, 8, ChannelLayout::Rgb, &vals).unwrap();
-    let back = decode(&encode(&img, Format::Hdr, &EncodeOptions::default()).unwrap()).unwrap();
-    // RGBE shares one exponent per pixel: error is relative to the brightest channel.
-    let got = back.to_f32_samples().unwrap();
-    for (pa, pb) in vals.chunks(3).zip(got.chunks(3)) {
-        let m = pa.iter().copied().fold(0.0, f32::max);
-        for (a, b) in pa.iter().zip(pb) {
-            assert!((a - b).abs() <= m * 0.01, "{a} vs {b}");
+    for width in [7, 8, 9, 16] {
+        let vals: Vec<f32> = (0..width * 8 * 3).map(|i| 0.01 + i as f32 * 0.25).collect();
+        let img = Image::from_f32(width, 8, ChannelLayout::Rgb, &vals).unwrap();
+        let encoded = encode(&img, Format::Hdr, &EncodeOptions::default()).unwrap();
+        let dynamic = image::DynamicImage::ImageRgb32F(image::Rgb32FImage::from_raw(width, 8, vals.clone()).unwrap());
+        let mut previous = std::io::Cursor::new(Vec::new());
+        dynamic.write_to(&mut previous, image::ImageFormat::Hdr).unwrap();
+        assert_eq!(encoded, previous.into_inner(), "HDR width {width}");
+        let back = decode(&encoded).unwrap();
+        // RGBE shares one exponent per pixel: error is relative to the brightest channel.
+        let got = back.to_f32_samples().unwrap();
+        assert_eq!(got.len(), vals.len());
+        for (pa, pb) in vals.chunks(3).zip(got.chunks(3)) {
+            let m = pa.iter().copied().fold(0.0, f32::max);
+            for (a, b) in pa.iter().zip(pb) {
+                assert!((a - b).abs() <= m * 0.01, "{a} vs {b}");
+            }
         }
     }
 }
@@ -197,6 +235,45 @@ fn f16_exr_is_bit_exact() {
         let opts = EncodeOptions { exr_compression: comp, ..Default::default() };
         let back = decode(&encode(&img, Format::OpenExr, &opts).unwrap()).unwrap();
         assert_eq!(back.to_f16_samples().unwrap(), vals, "{comp:?}");
+    }
+}
+
+/// EXR channel planes preserve native float bits and channel order for all supported lossless compressions.
+#[cfg(feature = "exr")]
+#[test]
+fn exr_float_channels_keep_native_bits() {
+    use ::exr::prelude::Compression;
+
+    let half_bits: [u16; 11] = [0, 0x8000, 1, 0x03ff, 0x0400, 0x3c00, 0xc000, 0x7bff, 0x7c00, 0xfc00, 0x7e31];
+    let float_bits: [u32; 11] = [0, 0x80000000, 1, 0x007fffff, 0x00800000, 0x3f800000, 0xc0000000, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc12345];
+    for layout in [ChannelLayout::Gray, ChannelLayout::GrayA, ChannelLayout::Rgb, ChannelLayout::Rgba] {
+        for sample in [SampleType::F16, SampleType::F32] {
+            let mut bytes = Vec::new();
+            for i in 0..7 * 3 * layout.channels() {
+                match sample {
+                    SampleType::F16 => bytes.extend_from_slice(&half_bits[i % half_bits.len()].to_ne_bytes()),
+                    SampleType::F32 => bytes.extend_from_slice(&float_bits[i % float_bits.len()].to_ne_bytes()),
+                    _ => unreachable!(),
+                }
+            }
+            let image = Image::from_raw(7, 3, layout, sample, bytes).unwrap();
+            for compression in [ExrCompression::None, ExrCompression::Rle, ExrCompression::Zip1, ExrCompression::Zip16, ExrCompression::Piz] {
+                let options = EncodeOptions { exr_compression: compression, ..Default::default() };
+                let encoded = encode(&image, Format::OpenExr, &options).unwrap();
+                let metadata = ::exr::meta::MetaData::read_from_buffered(std::io::Cursor::new(&encoded), false).unwrap();
+                let expected = match compression {
+                    ExrCompression::None => Compression::Uncompressed,
+                    ExrCompression::Rle => Compression::RLE,
+                    ExrCompression::Zip1 => Compression::ZIP1,
+                    ExrCompression::Zip16 => Compression::ZIP16,
+                    ExrCompression::Piz => Compression::PIZ,
+                };
+                assert_eq!(metadata.headers.first().unwrap().compression, expected, "{layout:?}/{sample:?}/{compression:?}");
+                let decoded = decode(&encoded).unwrap();
+                assert_eq!((decoded.width(), decoded.height(), decoded.layout(), decoded.sample_type()), (7, 3, layout, sample));
+                assert_eq!(decoded.data(), image.data(), "{layout:?}/{sample:?}/{compression:?}");
+            }
+        }
     }
 }
 

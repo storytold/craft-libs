@@ -59,6 +59,55 @@ const SNAP: f32 = 0.5;
 /// The room a filling field is shown in.
 const ROOM: Vec2 = Vec2::new(320.0, 240.0);
 
+/// A field reused for a second object with the same text drops the first object's unfinished draft when its edit
+/// target changes, so leaving the field commits nothing; without an edit target the draft stays and commits there.
+#[trial]
+fn changing_a_multiline_edit_target_retires_its_draft_without_moving_focus() {
+    for configured in [true, false] {
+        let active = Rc::new(Cell::new(0usize));
+        let values = Rc::new(RefCell::new(["starting note".to_owned(), "starting note".to_owned()]));
+        let id = Rc::new(Cell::new(Id::NULL));
+        let (shown_target, shown_values, shown_id) = (active.clone(), values.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let target = shown_target.get();
+            let mut values = shown_values.borrow_mut();
+            let field = TextField::new("Note", Bind::given(values[target].clone())).lines(3);
+            let field = if configured { field.edit_target(target) } else { field };
+            let out = field.show(ui);
+            shown_id.set(out.response.id);
+            if let Some(value) = out.events.committed() {
+                values[target] = value.clone();
+            }
+            TextField::new("Other", Bind::given(String::new())).id_salt("other").show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Note").expect("the note field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("unfinished note").settle();
+        let focus = fixture.focused_stop().expect("the note has focus");
+        assert!(fixture.texts().iter().any(|text| text.text == "unfinished note"));
+        assert_eq!(&*values.borrow(), &["starting note", "starting note"]);
+
+        active.set(1);
+        fixture.settle();
+        assert_eq!(fixture.focused_stop(), Some(focus), "switching edit targets keeps keyboard focus");
+        let retained = fixture.texts().iter().any(|text| text.text == "unfinished note");
+        assert_eq!(retained, !configured, "the previous TextField target's draft still shows");
+        if configured {
+            assert_eq!(fixture.tree().value(id.get()), Some("starting note"), "the field's node reads the new target's text");
+        }
+        let other = fixture.by_label("Other").expect("the other field");
+        fixture.click(&other).settle();
+        if configured {
+            assert_eq!(&*values.borrow(), &["starting note", "starting note"]);
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("new note").settle();
+            fixture.click(&other).settle();
+            assert_eq!(&*values.borrow(), &["starting note", "new note"]);
+        } else {
+            assert_eq!(&*values.borrow(), &["starting note", "unfinished note"]);
+        }
+    }
+}
+
 /// Where a field's text is painted, found by a piece of it no label holds: the whole text, scrolled past the field's
 /// edges when it is taller.
 fn run_with(fixture: &Fixture, piece: &str) -> Rect {
