@@ -704,7 +704,8 @@ fn digests_cover_the_sample_times() {
     let mut moved = IDENTITY;
     moved[12] = 1.0;
     let at = |times: Vec<f64>| {
-        let bytes = write_animated(&scene, &Animated { times, transforms: vec![(0, vec![IDENTITY, moved])], ..Animated::default() }, &limits).unwrap();
+        let bytes =
+            write_animated(&scene, &Animated { times, transforms: vec![(0, vec![IDENTITY, moved])], ..Animated::default() }, &limits).unwrap();
         object_digests(&bytes, top_object(&bytes))
     };
     assert_eq!(at(vec![0.0, 1.0]), at(vec![0.0, 1.0]));
