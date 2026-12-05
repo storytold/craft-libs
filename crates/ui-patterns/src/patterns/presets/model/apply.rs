@@ -79,7 +79,9 @@ fn gone_rows(rows: &[PresetRow<Key>], keys: &[Key]) -> Vec<bool> {
         // A key leaves the set at its first row, so a later row with the same key is not marked for it. A row already
         // marked has its children marked with it.
         if unresolved.remove(&Compared(&row.key)) && !gone[at] {
-            gone[at..children_end(rows, at)].fill(true);
+            let end = children_end(rows, at);
+            looked_up(end - at);
+            gone[at..end].fill(true);
         }
     }
     gone

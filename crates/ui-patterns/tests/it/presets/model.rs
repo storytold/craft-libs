@@ -220,6 +220,47 @@ fn a_reorder_of_many_presets_bounds_row_visits_and_key_comparisons() {
     assert_eq!(item_ids(&lib, &many), stayed.chain(moved.iter().copied()).collect::<Vec<_>>());
 }
 
+/// Moving a chain of selected folders with many presets keeps descendant row visits proportional to the rows.
+#[trial]
+fn a_reorder_of_nested_folders_bounds_descendant_row_visits() {
+    use craft_ui::patterns::presets::take_reorder_lookups;
+    const FOLDERS: usize = 64;
+    const PRESETS: usize = 128;
+    let mut groups = Vec::new();
+    for n in (0..FOLDERS).rev() {
+        let items: Vec<_> =
+            (0..PRESETS).map(|p| serde_json::json!({ "id": n * PRESETS + p + 1, "name": format!("P{n}_{p}"), "value": p as u32 })).collect();
+        groups = vec![serde_json::json!({ "name": format!("Folder{n}"), "items": items, "groups": groups })];
+    }
+    groups.insert(0, serde_json::json!({ "name": "Target", "items": [], "groups": [] }));
+    let saved = serde_json::json!({
+        "root": { "name": "", "items": [], "groups": groups },
+        "nesting": FOLDERS,
+        "next_id": FOLDERS * PRESETS + 1
+    });
+    let mut lib: PresetLibrary<u32> = serde_json::from_value(saved).unwrap();
+    let root = GroupPath::root();
+    let target = root.child("Target");
+    let mut source = root.clone();
+    let mut keys: Vec<Key> = Vec::new();
+    for n in 0..FOLDERS {
+        source = source.child(format!("Folder{n}"));
+        keys.push(PresetKey::Group(source.clone()));
+    }
+    let rows = lib.rows().len();
+    take_reorder_lookups();
+    let changes = lib.reorder_into(&keys, &target, usize::MAX).unwrap();
+    let lookups = take_reorder_lookups();
+    assert!(lookups <= 16 * rows, "{lookups} row visits and key comparisons for {} keys in {rows} rows", keys.len());
+    assert!(lib.group(&root.child("Folder0")).is_none());
+    assert_eq!(lib.rows().len(), rows);
+    let deepest = (0..FOLDERS).fold(target.clone(), |path, n| path.child(format!("Folder{n}")));
+    assert_eq!(lib.group(&deepest).unwrap().items.len(), PRESETS);
+    assert_eq!(changes.len(), 2);
+    assert!(matches!(&changes[0], PresetChange::GroupMoved { from, to, .. } if *from == root.child("Folder0") && *to == target.child("Folder0")));
+    assert_eq!(changes[1], PresetChange::Reordered(target));
+}
+
 /// Moving one preset from each sibling folder keeps source lookups proportional to the rows.
 #[trial]
 fn a_reorder_from_many_folders_bounds_source_lookups() {
