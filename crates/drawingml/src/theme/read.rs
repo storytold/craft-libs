@@ -39,8 +39,9 @@ pub fn read_theme(src: &mut dyn Source, root: &El) -> Theme {
                 let rgb = match c.base {
                     ColorBase::Rgb { rgb } => rgb,
                     ColorBase::System { name, last } => {
+                        let rgb = crate::color::system_color(&name, last);
                         t.sys_colors.push(SysColor { slot, name, last });
-                        last
+                        rgb
                     }
                     ColorBase::Preset { name } => crate::color::preset(&name).unwrap_or(Rgba::BLACK),
                     ColorBase::Scheme { .. } => continue,
