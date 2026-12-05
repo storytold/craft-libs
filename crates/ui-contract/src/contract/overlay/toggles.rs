@@ -142,6 +142,12 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
     }
     for toggle in &mut toggles {
         toggle.open = toggle.handle(owner).is_open_in(core);
+        // The part shows its popup open (`Flags::OPEN`, drawn pressed), whether it paints itself or as a face.
+        if toggle.open
+            && let Some(result) = core.results.get_mut(&(toggle.part.key, toggle.part.index))
+        {
+            result.flags |= crate::style::Flags::OPEN;
+        }
     }
     core.toggles = toggles;
 }

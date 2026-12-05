@@ -597,8 +597,9 @@ fn an_edited_object_that_encrypt_names_is_encrypted() {
 #[test]
 fn a_crypt_filter_selected_by_reference_is_used() {
     for alg in [Algorithm::Aes128, Algorithm::Aes256] {
+        let protected = protect(alg, "", "owner", -1);
         for form in 0.. {
-            let mut doc = Document::open(Arc::new(protect(alg, "", "owner", -1))).unwrap();
+            let mut doc = Document::open(Arc::new(protected.clone())).unwrap();
             let Some(selected) = selector(&mut doc, form, "StdCF") else { break };
             select(&mut doc, selected);
             let saved = write_incremental(&doc, &SaveOptions::default()).unwrap();
@@ -689,7 +690,7 @@ fn an_identity_crypt_filter_selected_by_reference_leaves_a_stream_alone() {
 fn protecting_drops_a_crypt_filter_selected_by_reference() {
     let protected = |doc: &mut Document| {
         doc.set_encryption(&NewEncryption {
-            algorithm: Algorithm::Aes256,
+            algorithm: Algorithm::Aes128,
             user_password: "",
             owner_password: "owner",
             permissions: -1,
@@ -1310,14 +1311,15 @@ fn selectors_that_lead_to_selectors_load_at_once() {
         top = stream_of(&mut doc, vec![Object::Ref(a), first.clone(), second.clone(), Object::Ref(b)]);
     }
     let saved = write_incremental(&doc, &SaveOptions::default()).unwrap();
-    let (done, finished) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let doc = Document::open(Arc::new(saved)).unwrap();
-        let _ = done.send(doc.get(top).as_dict().is_some());
-    });
-    // With the budget it takes milliseconds, and without it longer than anyone would wait, so a
-    // margin this wide can't fail on a busy machine.
-    assert_eq!(finished.recv_timeout(std::time::Duration::from_secs(120)), Ok(true), "loading must not fan out");
+    let doc = Document::open(Arc::new(saved)).unwrap();
+    // The one read follows no more references than its budget allows; one that fans out is past
+    // this limit long before its end.
+    let budget = crate::cos::MAX_FOLLOWED as usize;
+    crate::cos::ALL_FOLLOWED.set(0);
+    crate::cos::ALL_FOLLOWED_LIMIT.set(budget);
+    assert!(doc.get(top).as_dict().is_some(), "loading must not fan out");
+    crate::cos::ALL_FOLLOWED_LIMIT.set(usize::MAX);
+    assert!(crate::cos::ALL_FOLLOWED.get() <= budget);
 }
 
 /// An R6 file of the fixture's page, its `/Encrypt` given `cf` as `/CF` and `selectors` (`/StmF`,
