@@ -172,12 +172,11 @@ impl Stored {
         match self {
             Stored::Rgb555 { alpha } => {
                 let v = u16::from_le_bytes([b(0), b(1)]);
-                let five = |s: u16| {
-                    let c = ((v >> s) & 31) as u8;
-                    (c << 3) | (c >> 2)
-                };
+                // Scale each 5-bit channel across 0..=255, as other readers (Pillow) do. Repeating
+                // the top bits instead reads one lower for 15 of the 32 values.
+                let eight = |s: u16| (((v >> s) & 31) * 255 / 31) as u8;
                 let a = if !alpha || v & 0x8000 != 0 { 255 } else { 0 };
-                [five(10), five(5), five(0), a]
+                [eight(10), eight(5), eight(0), a]
             }
             Stored::Bgr24 => [b(2), b(1), b(0), 255],
             Stored::Bgra32 => [b(2), b(1), b(0), b(3)],
