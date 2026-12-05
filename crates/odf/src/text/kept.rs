@@ -930,6 +930,28 @@ pub(super) fn sequences(xml: &str) -> BTreeSet<String> {
 /// written from the model instead.
 pub(super) type Needed = (BTreeMap<String, Arc<str>>, BTreeMap<String, Arc<str>>, BTreeMap<String, Arc<str>>);
 
+/// Whether the paragraph `xml` (markup kept as read) starts a page by its own style or one it is
+/// based on (`fo:break-before="page"`, the nearest style that says): the break is its element's,
+/// not the one before's (a break after that).
+pub(super) fn breaks_before(defs: &BTreeMap<String, Arc<str>>, xml: &str) -> bool {
+    let Some(name) = xml.trim_start().split('>').next().and_then(|head| raw_attr(head, "text:style-name")) else { return false };
+    let mut name = attr_text(name).into_owned();
+    // A style's chain of parents is as long as the file's styles are deep; the bound is for a
+    // hostile file that makes it loop.
+    for step in 0..64 {
+        // A paragraph's own style may be an automatic one; a parent never is (ODF 1.3 §19.510).
+        let keys = [(step == 0).then(|| format!("auto:{name}")), Some(format!("common:{name}"))];
+        let Some(def) = keys.into_iter().flatten().find_map(|k| defs.get(&k)) else { return false };
+        let own = def.find("<style:paragraph-properties").and_then(|at| def.get(at..)).and_then(|t| t.split('>').next());
+        if let Some(v) = own.and_then(|tag| raw_attr(tag, "fo:break-before")) {
+            return v == "page";
+        }
+        let Some(parent) = def.split('>').next().and_then(|t| raw_attr(t, "style:parent-style-name")) else { return false };
+        name = attr_text(parent).into_owned();
+    }
+    false
+}
+
 pub(super) fn needed(defs: &BTreeMap<String, Arc<str>>, start: BTreeSet<String>, masters: bool) -> Option<Needed> {
     let (mut auto, mut common, mut fonts) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let mut todo: Vec<String> = start.into_iter().collect();
@@ -1015,5 +1037,41 @@ mod tests {
         let d: BTreeMap<String, Arc<str>> =
             [("auto:A".to_string(), Arc::from(r#"<style:style style:name="A" style:parent-style-name="A"/>"#))].into();
         assert_eq!(needed(&d, ["A".to_string()].into(), false).unwrap().0.len(), 1);
+    }
+
+    #[test]
+    fn a_page_break_is_the_paragraphs_when_its_style_says_so() {
+        let mut defs: BTreeMap<String, Arc<str>> = BTreeMap::new();
+        let mut style = |name: &str, parent: &str, rule: Option<(&str, &str)>| {
+            let props = rule.map(|(k, v)| format!(r#"<style:paragraph-properties {k}="{v}"/>"#)).unwrap_or_default();
+            defs.insert(
+                format!("auto:{name}"),
+                Arc::from(format!(
+                    r#"<style:style style:name="{name}" style:family="paragraph" style:parent-style-name="{parent}">{props}</style:style>"#
+                )),
+            );
+        };
+        style("Br", "Base", Some(("fo:break-before", "page")));
+        style("Child", "Br", None);
+        style("Off", "Br", Some(("fo:break-before", "auto")));
+        style("After", "Base", Some(("fo:break-after", "page")));
+        // A parent is a common style: an automatic style of the same name is not it.
+        style("P", "Shared", None);
+        style("Shared", "Base", Some(("fo:break-before", "auto")));
+        style("Tmp", "Base", Some(("fo:break-before", "page")));
+        let common = defs.remove("auto:Tmp").unwrap();
+        defs.insert("common:Shared".to_string(), common);
+        // `Br` is the parent of two styles, so it is a common style (a paragraph may still name it).
+        let br = defs.remove("auto:Br").unwrap();
+        defs.insert("common:Br".to_string(), br);
+        let para = |name: &str| format!(r#"<text:p text:style-name="{name}">x</text:p>"#);
+        assert!(breaks_before(&defs, &para("Br")));
+        assert!(breaks_before(&defs, &para("Child")), "found in the style it derives from");
+        assert!(!breaks_before(&defs, &para("Off")), "cancelled by a style in between");
+        // A break after the paragraph before is not this one's; nor is a style nobody defines, nor none.
+        assert!(!breaks_before(&defs, &para("After")));
+        assert!(!breaks_before(&defs, &para("Unknown")));
+        assert!(!breaks_before(&defs, "<text:p>x</text:p>"));
+        assert!(breaks_before(&defs, &para("P")), "the parent is the common style, not the automatic style of its name");
     }
 }
