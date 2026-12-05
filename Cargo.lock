@@ -3972,6 +3972,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-proof-ui"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui_kittest",
+]
+
+[[package]]
 name = "craft-proto"
 version = "0.1.0"
 dependencies = [
