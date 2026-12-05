@@ -5,7 +5,7 @@
 //! [`import`] reads a presentation leniently into a [`craft_pptx::Presentation`]: unknown records
 //! are skipped, damaged ones are left out, and every size, count and depth is bounded. The caller's
 //! [`Defaults`] supply each master's layouts and placeholders, which the file's masters then
-//! place and style. There is no `.ppt` writer.
+//! place and style. [`export`] writes a presentation back as a PowerPoint 97-2003 file.
 //!
 //! PowerPoint 95 files (a different record framing, learned from files PowerPoint 95 wrote) read
 //! as far as their slide size, masters with their colour schemes, backgrounds, placeholder boxes
@@ -30,9 +30,11 @@ mod geom;
 mod ppt95;
 mod record;
 mod text;
+mod write;
 
 use craft_cfb::{CompoundFile, Error as CfbError};
 use craft_pptx::{Defaults, Presentation};
+pub use write::{WriteError, export, export_report};
 
 /// Name of the stream holding the presentation.
 const DOCUMENT_STREAM: &str = "PowerPoint Document";
