@@ -506,6 +506,9 @@ pub struct TextBlock {
     pub outline_ref: Option<u32>,
     /// The slide list's outline block this text was read from.
     pub outline_index: Option<usize>,
+    /// The shape's own PowerPoint 2000 paragraph formatting (its `___PPT9` tag), for text that is
+    /// not outline text.
+    pub numbering: Option<Vec<Pf9>>,
 }
 
 /// Read a text block from a run of records starting at its `TextHeaderAtom` (inside a client text
