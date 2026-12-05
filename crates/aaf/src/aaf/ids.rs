@@ -195,6 +195,7 @@ pub(crate) mod pid {
     pub const QUANTIZATION_BITS: u16 = 0x3D01;
     pub const LOCKED: u16 = 0x3D02;
     pub const AUDIO_SAMPLING_RATE: u16 = 0x3D03;
+    pub const SOUND_COMPRESSION: u16 = 0x3D06;
     pub const CHANNELS: u16 = 0x3D07;
     pub const AVERAGE_BPS: u16 = 0x3D09;
     pub const BLOCK_ALIGN: u16 = 0x3D0A;
@@ -229,7 +230,8 @@ pub(crate) mod def {
     pub const SMPTE_VIDEO_WIPE: Auid = guid(0x0C3BEA43, 0xFC05, 0x11D2, AV);
     pub const MONO_AUDIO_DISSOLVE: Auid = guid(0x0C3BEA44, 0xFC05, 0x11D2, AV);
     const AG: [u8; 8] = [0x8A, 0x38, 0x00, 0x50, 0x04, 0x0E, 0xF7, 0xD2];
-    pub const MONO_AUDIO_GAIN: Auid = guid(0x9D2EA893, 0x0968, 0x11D3, AG);
+    pub const MONO_AUDIO_PAN: Auid = guid(0x9D2EA893, 0x0968, 0x11D3, AG);
+    pub const MONO_AUDIO_GAIN: Auid = guid(0x9D2EA894, 0x0968, 0x11D3, AG);
     const PD: [u8; 8] = [0x8A, 0x4C, 0x00, 0x50, 0x04, 0x0E, 0xF7, 0xD2];
     pub const PARAM_LEVEL: Auid = guid(0xE4962320, 0x2267, 0x11D3, PD);
     pub const PARAM_AMPLITUDE: Auid = guid(0xE4962321, 0x2267, 0x11D3, PD);

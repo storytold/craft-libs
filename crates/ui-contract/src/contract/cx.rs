@@ -22,14 +22,14 @@ pub(crate) use body::{BodyOwner, RegionShare};
 pub use context::{Activation, Cx, CxCore};
 pub(crate) use context::{RecordedText, Under, child_env};
 pub use edit::Edit;
-pub(crate) use edit::gesture_key;
+pub(crate) use edit::{ValueCx, gesture_key};
 pub use focus::Focus;
 pub use item::{ItemCx, ItemOpener};
 pub use measure::MeasureCx;
 pub(crate) use parts::{Decls, PartExtras, PartKeys, Toggle};
 pub use parts::{PartBuilder, PartsCx};
-pub use pointer::Pointer;
 pub(crate) use pointer::write_cursor;
+pub use pointer::{DragEnd, Pointer};
 #[doc(hidden)]
 pub use scroll::THUMB;
 pub(crate) use scroll::{ScrollDecl, scroll_moves};

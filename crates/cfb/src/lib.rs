@@ -13,6 +13,8 @@
 //! - [`CompoundFile::open`] parses a file held in memory (no copies of large streams; every chain
 //!   is bounds- and cycle-checked, so damaged files give errors, never panics or endless loops).
 //!   [`Limits`] caps the stream size and the number of directory entries.
+//! - [`CompoundFile::open_reader`] indexes a seekable input. [`CompoundFile::copy_stream_range`]
+//!   copies a selected range without buffering its payload.
 //! - [`Writer`] builds a tree of storages and streams and lays it out in one pass
 //!   ([`Writer::finish`]): stream sectors, mini stream, mini FAT, directory, FAT and DIFAT.
 //!   [`write_streams`] is the one-call form for a list of `(path, bytes)`.
@@ -21,6 +23,7 @@
 //!
 //! No dependencies beyond `std`, no `unsafe`, nothing platform-specific.
 
+mod input;
 mod read;
 mod scan;
 mod write;
@@ -57,6 +60,8 @@ pub const MAX_NAME_LEN: usize = 31;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
+    /// An underlying reader or output sink failed.
+    Io(String),
     /// Not a compound file (bad signature or byte order mark).
     NotCfb,
     /// Structurally invalid or truncated.
@@ -72,6 +77,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::Io(s) => write!(f, "I/O error: {s}"),
             Error::NotCfb => f.write_str("not a compound file"),
             Error::Invalid(s) => write!(f, "invalid compound file: {s}"),
             Error::NotFound(s) => write!(f, "no entry {s:?}"),

@@ -6,8 +6,9 @@ use crate::contract::{Bind, Props as _, Show as _};
 use crate::notices::Notice;
 use crate::primitives::{FakeThumbSource, ThumbnailOptions, Thumbnails};
 use crate::runtime::env::Label;
-use crate::shell::{RecentFile, RecentList, RecentSort, RecentView, ScreenModeCommands, Template, ThumbKey};
+use crate::shell::{RecentFile, RecentList, RecentRemove, RecentRows, RecentSort, RecentView, ScreenModeCommands, Template, ThumbKey};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
+use crate::text::TextField;
 use craft_behavior::IconId;
 use craft_theme::variant::Tone;
 use egui::Ui;
@@ -178,6 +179,15 @@ fn start_screen_list_sorted_by_name(ui: &mut Ui, data: &mut StoryData) -> StoryO
     screen(ui, data, choice, &picture_files(), &[], &picture_templates(), Extras { source: Some(&source), ..Extras::default() })
 }
 
+/// A template with a description: its card carries the info mark, whose tooltip is the description.
+#[story(StartScreen<'static>, covers = [], drive = Drive::Never)]
+fn start_screen_template_description(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let source = picture_source();
+    let mut templates = picture_templates();
+    templates[0] = templates[0].clone().description("A portrait page for letters and printed handouts.");
+    screen(ui, data, Choice::default(), &picture_files(), &[], &templates, Extras { source: Some(&source), ..Extras::default() })
+}
+
 #[story(StartScreen<'static>, covers = [], drive = Drive::Never)]
 fn start_screen_without_files(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let extras = Extras { drop_hint: Some("Drop a file here or click to open one"), ..Extras::default() };
@@ -193,6 +203,23 @@ fn start_screen_greeting(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .now(NOW)
         .layout(StartLayout::Greeting)
         .title("Good afternoon")
+        .more_templates("More templates")
+        .show(ui)
+        .into()
+}
+
+/// The greeting page with a heading over its templates and one over its recent files.
+#[story(StartScreen<'static>, covers = [], drive = Drive::Never)]
+fn start_screen_greeting_headings(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let (files, templates) = (plain_files(), plain_templates());
+    let (mut view, mut sort) = (RecentView::default(), RecentSort::default());
+    StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files)
+        .templates(&templates)
+        .now(NOW)
+        .layout(StartLayout::Greeting)
+        .title("Good afternoon")
+        .templates_title("Start something new")
+        .recent_title("Recent files")
         .more_templates("More templates")
         .show(ui)
         .into()
@@ -250,6 +277,45 @@ fn start_screen_column_without_files(ui: &mut Ui, _: &mut StoryData) -> StoryOut
 fn recent_list(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let files = plain_files();
     RecentList::new(&files).now(Some(NOW)).empty("No recent files").show(ui).into()
+}
+
+/// A host-supplied section title and a search field in the section's trailing header region.
+#[story(RecentList<'static>, covers = [], drive = Drive::Never)]
+fn recent_list_with_header_controls(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let files = plain_files();
+    let (query, query_at) = data.value_at("query", String::new());
+    let folded = query.trim().to_lowercase();
+    let files: Vec<RecentFile> = files.into_iter().filter(|file| file.name.to_lowercase().contains(&folded)).collect();
+    RecentList::new(&files)
+        .heading("Presentations")
+        .controls(|ui, _| {
+            let _ = TextField::search("Search for a file", query_at.bind(query)).show(ui);
+        })
+        .now(Some(NOW))
+        .show(ui)
+        .into()
+}
+
+/// `RecentRemove::Always`: every row shows its remove button, not only the hovered or selected one.
+#[story(RecentList<'static>, covers = [], drive = Drive::Never)]
+fn recent_list_remove_always(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let files = plain_files();
+    RecentList::new(&files).now(Some(NOW)).remove(RecentRemove::Always).show(ui).into()
+}
+
+/// `RecentRows::OneLine`: one row per file, the name in the accent ink and the folder after it on the same line.
+#[story(RecentList<'static>, covers = [], drive = Drive::Never)]
+fn recent_list_one_line(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let files = plain_files();
+    RecentList::new(&files).heading("Recent Files").rows(RecentRows::OneLine).icon(IconId::new("clock")).show(ui).into()
+}
+
+/// `RecentList::heading_sections`: the list as a page's own section, its heading in the heading strength with no
+/// rule above it.
+#[story(RecentList<'static>, covers = [], drive = Drive::Never)]
+fn recent_list_heading_sections(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let files = plain_files();
+    RecentList::new(&files).heading("Presentations").heading_sections().now(Some(NOW)).show(ui).into()
 }
 
 /// No recent files: the muted line under the heading, at the reading start.
