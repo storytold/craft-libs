@@ -438,6 +438,55 @@ fn recovery_checks_an_unchanged_token_file_once() {
     assert_eq!(link.token_checks(), 1, "a changed token file is checked once");
 }
 
+/// Recovery does not check an unchanged refused token file again at each retry, and publishes nothing for it; a
+/// fixed file is checked and published at the next check.
+#[trial]
+fn recovery_checks_an_unchanged_refused_token_file_once() {
+    let dir = temp_dir("link-recovery-refused");
+    let host = host();
+    let mut link =
+        AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO).refused_recheck_after(Duration::from_secs(24 * 3600));
+    assert!(link.sync(Some(&on(0)), &host).requests.is_some());
+    let port = link.status().port.expect("listening");
+    let token_file = dir.path().join(TOKEN_FILE);
+    let token = std::fs::read_to_string(&token_file).unwrap();
+    std::fs::remove_file(&token_file).unwrap();
+    write_private(&token_file, b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n");
+    for _ in 0..3 {
+        let _ = std::fs::remove_file(dir.path().join(CONNECTION_FILE));
+        link.sync(Some(&on(0)), &host);
+        assert!(matches!(link.status().problem, Some(LinkProblem::Publish(_))), "{:?}", link.status());
+        assert_eq!(read_connection(dir.path()).unwrap(), None);
+    }
+    assert_eq!(link.token_checks(), 1, "an unchanged refused token file is checked once");
+
+    std::fs::remove_file(&token_file).unwrap();
+    write_private(&token_file, token.as_bytes());
+    link.sync(Some(&on(0)), &host);
+    assert_eq!(link.status().problem, None);
+    assert_eq!(read_connection(dir.path()).unwrap().expect("republished").port, port);
+    assert_eq!(link.token_checks(), 2, "the fixed file is checked");
+}
+
+/// Once the refusal's recheck time has passed, recovery checks an unchanged refused token file again, so a fix that
+/// leaves the file's stamp as it was (a Windows access list) is seen.
+#[trial]
+fn recovery_checks_an_unchanged_refused_token_file_again_after_the_recheck_time() {
+    let dir = temp_dir("link-recovery-recheck");
+    let host = host();
+    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO).refused_recheck_after(Duration::ZERO);
+    assert!(link.sync(Some(&on(0)), &host).requests.is_some());
+    let token_file = dir.path().join(TOKEN_FILE);
+    std::fs::remove_file(&token_file).unwrap();
+    write_private(&token_file, b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n");
+    for _ in 0..3 {
+        let _ = std::fs::remove_file(dir.path().join(CONNECTION_FILE));
+        link.sync(Some(&on(0)), &host);
+        assert!(matches!(link.status().problem, Some(LinkProblem::Publish(_))), "{:?}", link.status());
+    }
+    assert_eq!(link.token_checks(), 3, "each check after the recheck time checks the file");
+}
+
 /// A settings change that keeps the server running still runs a due connection check, so a removed connection file is
 /// published again without waiting for a later redraw.
 #[trial]

@@ -22,6 +22,11 @@ use crate::server::{self, Listening};
 /// freeing a taken port is enough. A refused token file is not tried again: see [`AgentLink::sync`].
 pub const RETRY: Duration = Duration::from_secs(5);
 
+/// How long recovery keeps the refusal of an unchanged token file before checking it again. A
+/// change to the file's size, time, mode, attributes or contents is checked at once; a change to a
+/// Windows access list alone is seen at this later check.
+const REFUSED_RECHECK: Duration = Duration::from_secs(60);
+
 /// Why agents cannot connect, or what the app could not apply. `Display` is the English sentence
 /// for logs and `ui.inspect`; the Agents page shows its own words.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,6 +145,16 @@ pub struct AgentLink {
     /// contents differ, so the UI thread does not start `whoami` and PowerShell every [`RETRY`].
     /// On Windows a change to the file's access list alone is checked at the next start.
     token_verified: Option<TokenStamp>,
+    /// The token file as the last recovery check that refused it found it, the refusal, and when
+    /// that check ran; recovery checks that unchanged file again after [`REFUSED_RECHECK`]. Kept apart from
+    /// [`Self::token_verified`], so a refused file is never published. The later check sees a
+    /// change to a Windows access list alone. On Unix a file open to group or others has no stamp
+    /// (see [`stamped`]), so recovery checks it at each retry; that check reads the file's mode and
+    /// starts no process. A check that failed for a passing reason (`whoami` did not run) holds the
+    /// refusal for at most [`REFUSED_RECHECK`] as well.
+    token_refused: Option<(TokenStamp, String, Instant)>,
+    /// [`REFUSED_RECHECK`], or a test's replacement.
+    refused_recheck: Duration,
     /// How many times recovery checked the token file's permissions, for tests.
     token_checks: u32,
     /// When [`Self::sync`] next checks that the connection file still exists while the server runs.
@@ -167,6 +182,8 @@ impl AgentLink {
             retry: RETRY,
             checked_token: None,
             token_verified: None,
+            token_refused: None,
+            refused_recheck: REFUSED_RECHECK,
             token_checks: 0,
             check_at: None,
             status: AgentLinkStatus::default(),
@@ -192,6 +209,13 @@ impl AgentLink {
     #[doc(hidden)]
     pub fn retry_after(mut self, delay: Duration) -> Self {
         self.retry = delay;
+        self
+    }
+
+    /// [`REFUSED_RECHECK`] replaced by `delay`, so a test sees an unchanged refused file checked again.
+    #[doc(hidden)]
+    pub fn refused_recheck_after(mut self, delay: Duration) -> Self {
+        self.refused_recheck = delay;
         self
     }
 
@@ -304,6 +328,7 @@ impl AgentLink {
         let connection = Connection::new(running.server.addr.port(), token_file, self.app.clone());
         write_connection(dir, &connection).map_err(|e| LinkProblem::Publish(e.to_string()))?;
         self.checked_token = None;
+        self.token_refused = None;
         // A start that read the token file checked it; recovery checks it again only once it changes.
         self.token_verified = checked.filter(|stamp| String::from_utf8_lossy(&stamp.bytes).trim().to_ascii_lowercase() == running.token);
         Ok((running, requests))
@@ -331,14 +356,27 @@ impl AgentLink {
             Ok(None) => {
                 let token_file = running.dir.join(TOKEN_FILE);
                 let found = token_stamp(&token_file);
-                let verdict = match (&found, &self.token_verified) {
-                    (Some(found), Some(checked)) if found == checked => Ok(()),
+                let recheck = self.refused_recheck;
+                let refused = self
+                    .token_refused
+                    .as_ref()
+                    .filter(|(stamp, _, at)| found.as_ref() == Some(stamp) && now.saturating_duration_since(*at) < recheck);
+                let verdict = match (&found, &self.token_verified, refused) {
+                    (Some(found), Some(checked), _) if found == checked => Ok(()),
+                    // The same refused file: the refusal stands until the file changes or REFUSED_RECHECK passes.
+                    (_, _, Some((_, refusal, _))) => Err(refusal.clone()),
                     _ => {
                         self.token_checks += 1;
                         let (verdict, stamp) = stamped(&token_file, || check_token(&token_file, &running.token));
-                        // Only a file that passed is remembered: one refused is checked again, so fixing it is seen.
                         // Recovery creates no file, so a stamp with nothing found before the check is not kept.
-                        self.token_verified = stamp.filter(|_| verdict.is_ok() && found.is_some());
+                        // The stamp must also match the file found before the check: one that went and came back
+                        // during the check was not the file checked.
+                        let stamp = stamp.filter(|stamp| found.as_ref() == Some(stamp));
+                        self.token_verified = stamp.clone().filter(|_| verdict.is_ok());
+                        self.token_refused = match (&verdict, stamp) {
+                            (Err(refusal), Some(stamp)) => Some((stamp, refusal.clone(), now)),
+                            _ => None,
+                        };
                         verdict
                     }
                 };
