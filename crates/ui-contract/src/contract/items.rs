@@ -28,6 +28,7 @@ fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body
         aligns: Vec::new(),
         pressed: None,
         menu_open: false,
+        view: egui::Rect::EVERYTHING,
     };
     let installed = Env::install_for(ui, Env::of(ui).derive_local(|scoped| scoped.item_facts = Some(Arc::new(facts))));
     let shown = body(ui, id);

@@ -12,7 +12,7 @@ use crate::runtime::focus::{self};
 use crate::runtime::{inspect, keys, pass_state};
 use crate::style::Flags;
 use craft_behavior::{PartRef, Sense};
-use egui::Id;
+use egui::{Id, Rect};
 
 /// What step 16 reads that the pass computed before: the part declarations, the sense and the container facts.
 pub(crate) struct ReportIn<'a> {
@@ -211,16 +211,9 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         component: facts.name,
         state: live_state.as_ref().map(Label::as_str),
         role,
-        rect: crate::runtime::egui::areas::out_of_sublayer(
-            ctx,
-            core.response.layer_id,
-            // The part of its rect that shows: clipped by the view, but not grown by what it paints outside its rect
-            // (`paint_outset`, a graph node's ports), so a node's bounds are its card.
-            match core.rect.intersect(core.visible) {
-                shown if core.env.facts_of(id).is_some() && shown.is_positive() => shown,
-                _ => core.rect,
-            },
-        ),
+        // The part of its rect that its collection's view shows, never grown by what it paints outside its rect
+        // (`paint_outset`, a graph node's ports), so a node's bounds are its card.
+        rect: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, item_share(core, id, core.rect)),
         label: resolved.label,
         automation_key: resolved.automation_key.filter(|_| !access.key_moved),
         names_nothing: access.value.is_none() && carried.as_deref() == Some(resolved.label),
@@ -333,6 +326,16 @@ pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &[SubNode], 
     }
 }
 
+/// The share of `rect` that the collection showing the item `id` shows in its view (`ItemFacts::view`), for the item's
+/// node and its parts' nodes: the whole of `rect` outside a collection's run, or where the view shows none of it (a
+/// lead row kept built out of view). The view is the collection's own, not the clip of the code around it, so the
+/// bounds move with the collection and a replay at a moved place reports what a run there does.
+fn item_share(core: &CxCore<'_>, id: Id, rect: Rect) -> Rect {
+    let Some(facts) = core.env.facts_of(id) else { return rect };
+    let shown = rect.intersect(facts.view);
+    if shown.is_positive() { shown } else { rect }
+}
+
 fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&FaceRecord>, parent: Id) {
     let key = (node.part.key, node.part.index);
     let result = core.results.get(&key);
@@ -343,14 +346,8 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
     if node.key.is_none() {
         node.key = node.key_part.as_deref().zip(core.resolved.automation_key).map(|(part, owner)| access::part_key(owner, part));
     }
-    let rect = result.map_or(core.rect, |result| result.rect);
     // An item row's part reports the share of it the view shows.
-    let rect = if core.env.facts_of(core.id).is_some() {
-        let visible = rect.intersect(core.visible);
-        if visible.is_positive() { visible } else { rect }
-    } else {
-        rect
-    };
+    let rect = item_share(core, core.id, result.map_or(core.rect, |result| result.rect));
     let body = declared.is_some_and(|(decl, _)| decl.body);
     node.ltr_axis |= body && core.body_document;
     let rect = if body {

@@ -254,6 +254,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             aligns: self.header.aligns(),
             pressed: None,
             menu_open: false,
+            view: egui::Rect::EVERYTHING,
         };
         let env = Env::install_for(
             ui,
