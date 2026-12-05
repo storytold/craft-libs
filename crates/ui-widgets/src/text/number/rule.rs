@@ -154,7 +154,7 @@ pub(super) struct Ruled<V> {
     /// Typed text applies on commit only (`NumberField::applies_on_commit`).
     pub(super) on_commit: bool,
     /// The text a focused step put in the draft and the stored number it stands for: that text reads as that number,
-    /// without the rounding or snapping of typed text (`SteppedDraft`).
+    /// without the rounding or snapping of typed text, while the number is in the range (`SteppedDraft`).
     pub(super) stepped: Option<(String, f64)>,
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
@@ -287,8 +287,10 @@ impl<V: NumberValue> Codec for Ruled<V> {
         if let Some(name) = self.name_of(text) {
             return Ok((name, ParseNote::default()));
         }
+        // A range that changed since the step no longer holds the stepped number: the text reads as typed text then.
         if let Some((stepped, number)) = &self.stepped
             && stepped == text
+            && (self.rule.low..=self.rule.high).contains(&(number * self.scale))
         {
             return Ok((V::of_number(*number), ParseNote::default()));
         }
