@@ -9,7 +9,9 @@
 //!    part never reaches the tool. One pass carries one phase; a click inside one pass reaches the tool as `press` then
 //!    `release`, and a press that moved past slop before it came up as `press`, `drag` and `release`: the tool decides
 //!    a drag from whether `drag` was called.
-//! 2. `takes(button, mods)` decides whether a button starts a gesture. A middle-button pan belongs to the canvas.
+//! 2. `takes(button, mods)` decides whether a button starts a gesture. On a canvas with a view a middle-button pan
+//!    belongs to the canvas; on a canvas without one the middle press is a tool press, and the canvas's wheel share
+//!    reaches [`CanvasTool::wheel`] before the pointer events.
 //! 3. Escape during a drag arrives as a cancelled press ([`PressCancel`]) and calls `cancel` once.
 //! 4. Keys the canvas holds as intents (arrows, Enter, Escape) go to `key` while the canvas has focus; a text part
 //!    inside the canvas takes its own keys before they are routed here. Enter and Escape carry Alt and Shift
@@ -91,13 +93,13 @@ use super::navigate::Autoscroll;
 use super::readout::shown as readouts_shown;
 use super::tool::{CanvasTool, DragRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
 use super::zoom_motion::{self, Steer};
-use super::{CanvasSpace, Snap, ToolPass, context_click};
-use crate::canvas_controls::paint_lines;
-use crate::canvas_controls::{SmartGuides, SmartLine};
+use super::{CanvasSpace, Snap, ToolPass, ViewTarget, context_click};
+use crate::canvas_controls::{Measure, SmartGuides, SmartLine};
+use crate::canvas_controls::{paint_lines, paint_measures};
 use crate::contract::{Component, Meta as _, Tooltip, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
-use crate::runtime::commands;
+use crate::runtime::commands::{self, FirePhase, FireSource};
 use crate::runtime::edit::next_gesture_id;
 use crate::runtime::env::{AppValues, Env, EnvValue, EnvView, Label};
 use crate::runtime::memory::{global, with_session};
@@ -117,6 +119,7 @@ use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Variant;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportId};
 use std::cell::RefCell;
+use std::ops::Range;
 
 /// A pointer event or held key from automation, handed to the window host's injected input with
 /// [`ToolHost::inject`] and delivered one step per pass in the order injected, as the pointer and the keyboard would
@@ -290,11 +293,17 @@ pub struct ToolHostResponse {
     pub view: Option<CanvasView>,
     /// The snap lines of this pass from `snap_rect` and `add_snapped`.
     pub snapped: Vec<SnapLine>,
+    /// The distances of this pass from `add_measures`, painted with the snapped lines.
+    pub measures: Vec<Measure>,
     /// Where the app opens its canvas menu: a secondary press on the background the running tool did not take, a
     /// secondary click with the momentary Hand (its secondary drag pans), or the Menu key or Shift+F10.
     pub context: Option<ContextRequest>,
     /// The document distance the view centre moved this pass from a `pan_view`, after the Overscroll clamp.
     pub pan: Option<ViewPan>,
+    /// A valid discrete click of the selected Zoom tool, even when its view is at its limit.
+    /// Its direction includes Alt. Not a wheel, command, drag, continuous hold, momentary/stand-in
+    /// tool, or a tool the app marked temporary at the press.
+    pub zoom_step: Option<ViewZoomStep>,
     /// The text of the tip the tool asked for at the pointer ([`ToolContext::tip`]) while it stands: the host shows it
     /// after the tooltip delay; this is the data for automation.
     pub tip: Option<Label>,
@@ -346,6 +355,16 @@ impl ViewPan {
     }
 }
 
+/// A valid discrete click of the selected Zoom tool, from [`ToolHostResponse::zoom_step`].
+/// A source view at its limit stays unchanged but still reports the direction: peers step from
+/// their own zooms, ranges and centres. This receipt does not select or synchronize peers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ViewZoomStep {
+    /// The resolved direction: true steps out, false steps in.
+    pub out: bool,
+}
+
 /// A key whose hold at a press makes the host run a stand-in tool, from [`ToolHost::stand_in`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -365,6 +384,8 @@ struct Active {
     dragged: bool,
     /// The stand-in the gesture runs with, latched at the press until the gesture ends; `None` is the selected tool.
     stand_in: Option<StandInKey>,
+    /// The app supplied a temporary selected tool at the press (for example a held tool letter).
+    temporary_tool: bool,
     /// The tool handed the gesture's content to a drag session ([`ToolContext::start_drag`]): the host starts one per
     /// gesture and ends it with the gesture.
     started: bool,
@@ -404,31 +425,49 @@ struct HostState {
     /// The tip the tool's last hover asked for: the tool answers again only when the pointer moves, so it stands
     /// while the pointer rests, until a press, a gesture or the pointer leaving drops it.
     tip: Option<Tooltip>,
-    /// The box the running gesture's last press or drag asked for (its hud, its readout): a pass with neither, where
-    /// the pointer rested or something else repainted, shows it again, so the box does not blink out between moves.
+    /// The box the running gesture's last press or drag asked for (its hud, its readout) and the lines and measures
+    /// it marked: a pass with neither, where the pointer rested or something else repainted, shows them again, so they
+    /// do not blink out between moves.
     gesture_box: Option<GestureBox>,
     /// A press ran since the last hover: the next resting pass hovers at the pointer even when it did not move, so the
     /// tool answers again for where the pointer rests and the tip the press dropped comes back.
     rehover: bool,
 }
 
-/// The rows a gesture's press or drag asked to show beside the pointer.
+/// The rows a gesture's press or drag asked to show beside the pointer, and the snap lines and measures it marked.
 #[derive(Clone, Debug, Default)]
 struct GestureBox {
     hud: Option<Vec<(Label, String)>>,
     readout: Option<Vec<(Label, String)>>,
+    snapped: Vec<SnapLine>,
+    measures: Vec<Measure>,
 }
 
 /// The gesture's box stands between its moves: a pass whose press or drag `answered` keeps what it asked for, one with
-/// neither shows the last box again. The box ends with the gesture.
-fn keep_gesture_box(state: &mut HostState, requests: &mut ToolRequests, answered: bool) {
+/// neither shows the last box again. The lines and measures in `lines` (the last press or drag call's, see
+/// [`Run::mark_gesture_lines`]) stand the same way. All of it ends with the gesture.
+fn keep_gesture_box(state: &mut HostState, requests: &mut ToolRequests, answered: bool, lines: Option<GestureLines>) {
     if state.gesture.is_none() {
         state.gesture_box = None;
-    } else if answered || requests.hud.is_some() || requests.readout.is_some() {
-        state.gesture_box = Some(GestureBox { hud: requests.hud.clone(), readout: requests.readout.clone() });
-    } else if let Some(shown) = state.gesture_box.clone() {
-        requests.hud = shown.hud;
-        requests.readout = shown.readout;
+        return;
+    }
+    let shown = state.gesture_box.get_or_insert_default();
+    if answered || requests.hud.is_some() || requests.readout.is_some() {
+        shown.hud.clone_from(&requests.hud);
+        shown.readout.clone_from(&requests.readout);
+    } else {
+        requests.hud.clone_from(&shown.hud);
+        requests.readout.clone_from(&shown.readout);
+    }
+    match lines {
+        Some(GestureLines { snapped, measures }) => {
+            shown.snapped = requests.snapped.get(snapped).unwrap_or_default().to_vec();
+            shown.measures = requests.measures.get(measures).unwrap_or_default().to_vec();
+        }
+        None => {
+            requests.snapped.extend_from_slice(&shown.snapped);
+            requests.measures.extend_from_slice(&shown.measures);
+        }
     }
 }
 
@@ -459,6 +498,26 @@ fn held_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, ho
     holds.iter().find_map(|key| {
         [mods, Mods::NONE].into_iter().find_map(|mods| commands::bound_around::<MomentaryCommands>(ctx, canvas, around, &Chord::new(mods, *key)))
     })
+}
+
+/// Ends a key's held command once neither the board nor the key that started it holds it down. While the board holds
+/// it, notes the board's key as that key, so a keymap change during the hold does not end it. A hold the board never
+/// named falls back to the command's bound keys.
+fn release_when_up(ctx: &Context, at: Id, around: &commands::CommandChain, down: &[Key], momentary: &mut Momentary) {
+    let Some(held) = momentary.key_held() else {
+        return;
+    };
+    if let Some(key) = commands::held_down(ctx, at, around, &held) {
+        momentary.note_key(key);
+        return;
+    }
+    let up = match momentary.held_key() {
+        Some(key) => !down.contains(&key),
+        None => !commands::bindings(ctx, &commands::CommandRef::from(held)).iter().any(|binding| down.contains(&binding.trigger.chord.key)),
+    };
+    if up {
+        momentary.fired(held, FirePhase::Release);
+    }
 }
 
 /// Space for canvas controls, sampled from the same real and injected held keys as `ToolContext::held`.
@@ -492,6 +551,7 @@ pub fn tool_pass(env: &EnvView<'_>) -> Option<ToolPass> {
 #[derive(Default)]
 pub struct ToolHost<'m> {
     disabled: bool,
+    temporary_tool: bool,
     momentary: Option<&'m mut Momentary>,
     navigates: bool,
     command_stand_in: Option<&'m mut (dyn CanvasTool + 'm)>,
@@ -510,6 +570,15 @@ impl<'m> ToolHost<'m> {
     #[must_use]
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.disabled = !enabled;
+        self
+    }
+
+    /// The app supplied a temporary tool (for example from its spring-loaded tool selection).
+    /// This semantic origin is latched with a press; no key polling or release-time reread is
+    /// needed. It only suppresses selected Zoom click receipts, not the tool's behavior.
+    #[must_use]
+    pub fn temporary_tool(mut self, temporary: bool) -> Self {
+        self.temporary_tool = temporary;
         self
     }
 
@@ -561,7 +630,7 @@ impl<'m> ToolHost<'m> {
     /// measuring run, so the host and what the app does with its response never run in one.
     pub fn run(self, ui: &Ui, pass: &ToolPass, tool: &mut dyn CanvasTool) -> ToolHostResponse {
         let ctx = ui.ctx().clone();
-        let ToolHost { disabled, mut momentary, navigates, mut command_stand_in, mut alt_stand_in, smart_guide_color } = self;
+        let ToolHost { disabled, temporary_tool, mut momentary, navigates, mut command_stand_in, mut alt_stand_in, smart_guide_color } = self;
         let env = Env::of(ui);
         let key = state_id(pass.id);
         let mut state = with_session(&ctx, key, |slot: &mut HostState| slot.clone());
@@ -580,8 +649,9 @@ impl<'m> ToolHost<'m> {
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
                 for (command, event) in fired {
-                    momentary.fired(command, event.phase);
+                    momentary.fired_by(command, event.phase, event.source == FireSource::Key);
                 }
+                release_when_up(&ctx, pass.id, env.view().command_chain(), &down, momentary);
                 let injected = held_momentary(&ctx, pass.id, env.view().command_chain(), &holds, input.mods);
                 momentary.tool_holding(injected, navigates, input.mods, state.gesture.is_some())
             }
@@ -614,6 +684,7 @@ impl<'m> ToolHost<'m> {
         };
         let mut run = Run {
             selected: &mut *tool,
+            temporary_tool,
             set: momentary.as_deref_mut(),
             command: command_stand_in.as_deref_mut(),
             alt: alt_stand_in.as_deref_mut(),
@@ -621,6 +692,7 @@ impl<'m> ToolHost<'m> {
             stand_ins: momentary_tool.is_none(),
             momentary: momentary_tool,
             space,
+            view_target: pass.scroll_bounds,
             canvas: pass.id,
             kind: input.kind,
             slop: input.slop,
@@ -642,6 +714,7 @@ impl<'m> ToolHost<'m> {
             ended_session: false,
             hovered: false,
             answered: false,
+            gesture_lines: None,
         };
         run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
         run.hover_scrolls = run.pick_as(None).autoscrolls_on_hover();
@@ -651,13 +724,22 @@ impl<'m> ToolHost<'m> {
             run.cancel(CancelReason::Dismissed);
             run.state.spent |= pass.press.phase.is_press();
         } else {
+            // A canvas without a view hands its wheel share to the tool, before the pointer events of the pass. The
+            // canvas took the share, so nothing else reads it: a tool that answers false leaves it unused.
+            if let Some(wheel) = pass.wheel {
+                let pointer = wheel.at.unwrap_or_else(|| rect.center());
+                run.call(None, |tool, cx| {
+                    cx.invert_wheel_zoom = pass.navigation.invert_wheel_zoom;
+                    tool.wheel(&wheel, pointer, cx)
+                });
+            }
             run.phase(&pass.press, &input);
             run.hover_outside(pass.id, &pass.press, &input);
             run.keys(&ctx, pass.id, env.direction.is_rtl());
             run.menu_key();
         }
-        let Run { mut response, mut requests, momentary: momentary_tool, hovered, answered, .. } = run;
-        keep_gesture_box(&mut state, &mut requests, answered);
+        let Run { mut response, mut requests, momentary: momentary_tool, hovered, answered, gesture_lines, .. } = run;
+        keep_gesture_box(&mut state, &mut requests, answered, gesture_lines);
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
             let step = frame_step(input.time - state.time.unwrap_or(input.time));
@@ -726,9 +808,10 @@ impl<'m> ToolHost<'m> {
         tooltip::at_pointer(ui, pass.id, state.tip.as_ref(), tip_at, phase.is_press() || state.gesture.is_some());
         response.tip = state.tip.as_ref().map(|tip| tip.spec().text.clone());
         if pass.snap.as_ref().is_some_and(|snap| snap.options().smart_guides) {
-            paint_smart_lines(ui, &env, space, &requests.snapped, smart_guide_color);
+            paint_smart_lines(ui, &env, space, &requests.snapped, &requests.measures, smart_guide_color);
         }
         response.snapped = requests.snapped;
+        response.measures = requests.measures;
         let cx = context();
         // A disabled host delivers no key, so it holds none from the app.
         state.claims = if disabled { ToolClaims::NONE } else { effective.claims() };
@@ -853,6 +936,11 @@ impl<'m> ToolHost<'m> {
         with_session(ctx, state_id(canvas), |state: &mut HostState| state.gesture.is_some())
     }
 
+    /// Whether the active tool gesture owns the view's wheel navigation.
+    pub(crate) fn freezes_wheel(ctx: &Context, canvas: Id) -> bool {
+        with_session(ctx, state_id(canvas), |state: &mut HostState| state.gesture.is_some() && state.claims.freeze_wheel)
+    }
+
     /// Whether a control the body of the canvas `canvas` shows (a canvas control, a box, a handle set) has a gesture
     /// in progress: a drag of one of them, not the tool's (that is [`in_gesture`](Self::in_gesture)). It reads the
     /// controls' own gesture records in the viewport the canvas last ran in; false before the canvas's first pass.
@@ -955,17 +1043,19 @@ fn host_style<'a>(ui: &'a Ui, env: &'a Env) -> StyleCx<'a> {
     .surface_ink(env.ink)
 }
 
-/// Paints the smart kinds of the snap `lines` over the canvas through the smart guides' one line loop, in `color` or
-/// the theme's smart guide colour. `SmartGuides` itself paints only inside a canvas body, which the host is not in.
-fn paint_smart_lines(ui: &Ui, env: &Env, space: Option<CanvasSpace>, lines: &[SnapLine], color: Option<DataColor>) {
+/// Paints the smart kinds of the snap `lines` and the `measures` over the canvas through the smart guides' own loops, in
+/// `color` or the theme's smart guide colour. `SmartGuides` itself paints only inside a canvas body, which the host is
+/// not in.
+fn paint_smart_lines(ui: &Ui, env: &Env, space: Option<CanvasSpace>, lines: &[SnapLine], measures: &[Measure], color: Option<DataColor>) {
     let Some(space) = space else { return };
     let smart: Vec<SmartLine> = lines.iter().filter(|line| line.kind.is_smart()).map(|line| SmartLine::of(line, space.view.visible())).collect();
-    if smart.is_empty() {
+    if smart.is_empty() && measures.is_empty() {
         return;
     }
     let content = ContentPainterCx::new(ui.painter().clone(), env, env.ink);
     let style = resolve_style(&host_style(ui, env), SmartGuides::new(&[], &[]).style_key(), ui.ctx(), <SmartGuides<'static> as Component>::style);
     paint_lines(&content, &space.view, &smart, &style, color);
+    paint_measures(&content, &space, measures, &style, color, &env.units());
 }
 
 /// The hover sample of the pass: the pointer's latest position with the pen's reading.
@@ -1029,9 +1119,11 @@ fn cancel_reason(reason: PressCancel) -> CancelReason {
 struct Run<'a, 't> {
     /// The selected tool.
     selected: &'a mut dyn CanvasTool,
+    temporary_tool: bool,
     /// The momentary set: its tool in `momentary` runs in place of the selected one.
     set: Option<&'a mut Momentary>,
     space: Option<CanvasSpace>,
+    view_target: Option<ViewTarget>,
     /// The canvas's id: the source of the drag sessions its tool starts.
     canvas: Id,
     /// The device kind of the pass's pointer.
@@ -1075,11 +1167,28 @@ struct Run<'a, 't> {
     ended_session: bool,
     /// The tool had a press or a drag call this pass: what it asked to show beside the pointer replaces the gesture's box.
     answered: bool,
+    /// Where the snap lines and measures of the pass's last press or drag call sit in `requests`.
+    gesture_lines: Option<GestureLines>,
+}
+
+/// Removes `range` from `items`; a range that no longer fits (nothing else removes from them) removes nothing.
+fn cut<T>(items: &mut Vec<T>, range: Range<usize>) {
+    if range.start <= range.end && range.end <= items.len() {
+        items.drain(range);
+    }
+}
+
+/// The snap lines and measures one press or drag call added, as ranges of the pass's `requests`.
+#[derive(Clone, Debug)]
+struct GestureLines {
+    snapped: Range<usize>,
+    measures: Range<usize>,
 }
 
 impl<'a, 't: 'a> Run<'a, 't> {
     fn context(&self, pointer: Option<ToolPointer>) -> ToolContext<'a> {
         let cx = ToolContext::new(self.rect, self.space)
+            .view_target(self.view_target)
             .pointer_motion(pointer::with_pass_pointer(self.ctx, |pass| pass.moved))
             .pointer(pointer)
             .mods(self.mods)
@@ -1119,13 +1228,18 @@ impl<'a, 't: 'a> Run<'a, 't> {
     }
 
     /// Takes what a call asked for. A view it set is the view the calls after it in the pass start from.
-    fn absorb(&mut self, mut cx: ToolContext<'_>) {
+    fn absorb(&mut self, mut cx: ToolContext<'_>, selected: bool) {
         let asked = cx.take_requests();
+        let temporary = self.state.gesture.map_or(self.temporary_tool, |active| active.temporary_tool);
+        if selected && !temporary {
+            self.response.zoom_step = asked.zoom_step.or(self.response.zoom_step);
+        }
         self.requests.readout = asked.readout.or(self.requests.readout.take());
         self.requests.repaint |= asked.repaint;
         self.requests.hud = asked.hud.or(self.requests.hud.take());
         self.requests.tip = asked.tip.or(self.requests.tip.take());
         self.requests.snapped.extend(asked.snapped);
+        self.requests.measures.extend(asked.measures);
         self.requests.urls.extend(asked.urls);
         self.requests.pan = asked.pan.or(self.requests.pan);
         if let Some(request) = asked.drag {
@@ -1171,7 +1285,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
     ) -> R {
         let mut cx = self.context(pointer);
         let out = run(self.pick_as(who), &mut cx);
-        self.absorb(cx);
+        self.absorb(cx, who.is_none() && self.momentary.is_none());
         out
     }
 
@@ -1219,7 +1333,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let mut cx = self.context(None);
         let Some(hand) = self.set.as_deref_mut().and_then(Momentary::gliding_hand) else { return };
         hand.each_pass(&mut cx);
-        self.absorb(cx);
+        self.absorb(cx, false);
     }
 
     fn report(&mut self, phase: GesturePhase) {
@@ -1247,14 +1361,19 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.ending = Some(id);
         self.pending_drag = None;
         self.answered = true;
+        self.mark_gesture_lines();
         let mut action = self.call_as(who, Some(pointer), |tool, cx| tool.press(&pointer, cx));
+        self.close_gesture_lines();
         if action == ToolAction::Ignored
             && who.is_none()
             && let Some(key) = self.stand_for(&pointer)
         {
             who = Some(key);
             self.pending_drag = None;
+            // What the tool that ignored the press marked goes with it.
+            self.mark_gesture_lines();
             action = self.call_as(who, Some(pointer), |tool, cx| tool.press(&pointer, cx));
+            self.close_gesture_lines();
         }
         self.ending = None;
         let pending = self.pending_drag.take();
@@ -1264,7 +1383,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 if let Some(request) = pending {
                     self.open_session(request);
                 }
-                self.state.gesture = Some(Active { id, last: pointer, dragged: false, stand_in: who, started });
+                self.state.gesture = Some(Active { id, last: pointer, dragged: false, stand_in: who, temporary_tool: self.temporary_tool, started });
                 if pointer.button == PointerButton::Secondary && who.is_none() && self.momentary == Some(MomentaryTool::Hand) {
                     self.state.secondary = Some(SecondaryPress { mods: pointer.mods, momentary: self.momentary, taken: true });
                 }
@@ -1289,7 +1408,9 @@ impl<'a, 't: 'a> Run<'a, 't> {
         active.last = pointer;
         active.dragged = true;
         self.answered = true;
+        self.mark_gesture_lines();
         self.call(Some(pointer), |tool, cx| tool.drag(&pointer, cx));
+        self.close_gesture_lines();
         self.report(GesturePhase::Update);
         let who = self.state.gesture.and_then(|active| active.stand_in);
         if self.pick_as(who).autoscrolls() {
@@ -1379,11 +1500,36 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
     }
 
+    /// Before a press or drag call: the lines and measures an earlier press or drag call of the pass marked for an
+    /// earlier pointer sample go, so only the latest sample's show (a tool that takes every move gets several drag calls
+    /// in one pass). What other calls marked, `each_pass` among them, stays.
+    fn mark_gesture_lines(&mut self) {
+        if let Some(GestureLines { snapped, measures }) = self.gesture_lines.take() {
+            cut(&mut self.requests.snapped, snapped);
+            cut(&mut self.requests.measures, measures);
+        }
+        let (snapped, measures) = (self.requests.snapped.len(), self.requests.measures.len());
+        self.gesture_lines = Some(GestureLines { snapped: snapped..snapped, measures: measures..measures });
+    }
+
+    /// After a press or drag call: its lines and measures end here, so what a later call of the pass marks (a key) is
+    /// shown in this pass only.
+    fn close_gesture_lines(&mut self) {
+        if let Some(lines) = self.gesture_lines.as_mut() {
+            lines.snapped.end = self.requests.snapped.len();
+            lines.measures.end = self.requests.measures.len();
+        }
+    }
+
     fn end(&mut self, pointer: ToolPointer) {
         if let Some(active) = self.state.gesture.take() {
             self.ending = Some(active.id);
             self.ended_session = active.started;
+            // A release keeps the semantic origin of its press, even after the app restores its selection.
+            let temporary = self.temporary_tool;
+            self.temporary_tool = active.temporary_tool;
             self.call_as(active.stand_in, Some(pointer), |tool, cx| tool.release(&pointer, cx));
+            self.temporary_tool = temporary;
             self.ending = None;
             self.ended_session = false;
             // The readout a drag asked for in this pass goes with the gesture it measured.
