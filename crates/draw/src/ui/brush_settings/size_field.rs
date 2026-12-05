@@ -70,7 +70,9 @@ impl<'a> BrushSizeField<'a> {
             Some(original) => diameter.reset(original.clamp(1.0, max)),
             None => diameter,
         };
-        let field = SliderField::new(label, diameter, 1.0..=max).scale(SliderScale::Log).step(1.0).truncate_typed().unit_kind(UnitKind::Pixels);
+        // A single-size brush has no logarithmic span, even though the row is disabled.
+        let scale = if max > 1.0 { SliderScale::Log } else { SliderScale::Linear };
+        let field = SliderField::new(label, diameter, 1.0..=max).scale(scale).step(1.0).truncate_typed().unit_kind(UnitKind::Pixels);
         // A size-limited but available brush still shows its value while disabled.
         let field = if available { field } else { field.blank_when_disabled() };
         let shown = field.enabled(available && max > 1.0).show(ui);
