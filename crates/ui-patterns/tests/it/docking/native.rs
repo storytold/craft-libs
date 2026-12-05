@@ -2413,3 +2413,44 @@ fn a_native_palettes_tab_dropped_on_free_room_of_the_main_window_moves_its_windo
     );
     assert!((after.size() - before.size()).length() < 1.0, "the window keeps its size: {before:?} -> {after:?}");
 }
+
+/// A native palette's tab dragged out of its window and released over the desktop, away from the main window, floats
+/// the palette where it was let go: its OS window lands under the pointer, outside the main window, at its own size.
+/// The tear-off used to read the pointer in the main window's points and fit the window into the main window, at the
+/// in-app float size.
+#[trial]
+fn a_native_palettes_tab_released_outside_the_main_window_floats_it_under_the_pointer() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, Arc::clone(&system));
+    let palette = dock.palette.expect("the palette has its window");
+    let before = window_rect(&dock, palette);
+    let tab = node_rect(dock.palette_tree.as_ref().expect("the palette's tree"), PALETTE_TITLE, Role::TAB).expect("the palette's tab").center();
+    let start = before.min + tab.to_vec2();
+    let drop_at = Pos2::new(before.center().x, before.max.y + 200.0);
+    assert!(!MAIN_AT.contains(drop_at) && !before.contains(drop_at), "the drop lands on the desktop, outside both windows");
+    let local = |desktop: Pos2| desktop - before.min.to_vec2();
+    system.set_pointer(Some([start.x, start.y]));
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    for events in [vec![moved(tab)], vec![press(tab)]] {
+        dock.frame(events);
+    }
+    let step = (drop_at - start) / 4.0;
+    let mut at = start;
+    for _ in 0..4 {
+        at += step;
+        system.set_pointer(Some([at.x, at.y]));
+        dock.frame(vec![moved(local(at))]);
+    }
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    for events in [vec![release(local(drop_at))], vec![], vec![], vec![], vec![]] {
+        dock.frame(events);
+    }
+    assert!(dock.workspace.layout().floating.iter().any(|window| window.contains(&1)), "the palette still floats");
+    let after = window_rect(&dock, palette);
+    assert!(
+        after.x_range().contains(drop_at.x) && (after.min.y..=after.min.y + ROW_AT.y * 2.0).contains(&drop_at.y),
+        "the pointer is on its title row: {after:?}"
+    );
+    assert!(!MAIN_AT.intersects(after), "the window stays outside the main window: {after:?}");
+    assert!((after.size() - before.size()).length() < 1.0, "the window keeps its size: {before:?} -> {after:?}");
+}
