@@ -134,9 +134,15 @@ impl ArtboardTool {
 }
 
 impl CanvasTool for ArtboardTool {
-    /// Hands the host the overlay's snap lines of this pass.
+    /// Hands the host the overlay's snap lines of this pass and, while a board is drawn, the lines of the board under
+    /// the pointer: every pass, also those where the pointer rests and the host calls no `drag`.
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         cx.add_snapped(std::mem::take(&mut self.overlay_snapped));
+        let (Some(drag), Some(pointer)) = (self.drag.as_ref(), cx.pointer) else { return };
+        let Some(at) = Self::point(&pointer, cx) else { return };
+        if let Some(rect) = Self::drawn(&Drag { at, ..drag.clone() }, cx.slop, pointer.pos) {
+            cx.add_aligned(rect);
+        }
     }
 
     /// The crosshair with the tool's board icon below and right of it, the hotspot on the crosshair's centre; the
@@ -170,7 +176,6 @@ impl CanvasTool for ArtboardTool {
             && let Some(run) = drag.run.as_mut()
         {
             self.events.extend(run.follow(rect).into_iter().map(ArtboardEvent::Draw));
-            cx.add_aligned(rect);
         }
         self.drag = Some(drag);
     }

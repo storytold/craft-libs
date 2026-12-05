@@ -129,13 +129,14 @@ impl Snap {
 
     /// The lines of the edges and centre of `rect` that already sit on a target, `rect` itself staying put: what a box
     /// placed by its own snapping (a drawn board's snapped corners, a board moved by its snapped edges) lines up with.
-    /// None on an axis where the box would still move onto a target, and none when snapping is off or suspended.
+    /// None for an edge near a target but not on it, and none when snapping is off or suspended.
     pub fn aligned(&self, rect: craft_behavior::kurbo::Rect, mods: Mods) -> Vec<SnapLine> {
-        let (offset, lines) = self.rect(rect, mods);
-        // No offset on an axis means an edge or the centre sits on a target there, and the lines of that axis are the
-        // ones at the box's own edges and centre.
-        let still = |along: Axis| if along == Axis::Y { offset.x.abs() < ALIGNED } else { offset.y.abs() < ALIGNED };
-        lines.into_iter().filter(|line| still(line.along)).collect()
+        if self.reach(mods, false).is_none() {
+            return Vec::new();
+        }
+        // A reach of next to nothing: only what sits on a target counts, and the lines' spans run to `rect` itself,
+        // never to a box moved on another axis.
+        self.targets.snap_rect_of(rect, ALIGNED, craft_behavior::geometry::SnapKinds::ALL).1
     }
 
     /// The snapping distance in document units for this pass, or `None` when snapping is off, the canvas has not given

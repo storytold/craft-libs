@@ -163,6 +163,10 @@ fn drawing_a_board_reports_the_lines_it_lines_up_with() {
     assert!(bottom.span.is_none_or(|(a, b)| a <= BOARD_1.x1 && b >= BOARD_2.x0), "{bottom:?}");
     assert!(rig.host.borrow().snapped.iter().all(|line| line.along == Axis::X), "no x lines up: {:?}", rig.host.borrow().snapped);
 
+    // The pointer resting on the held button keeps the lines.
+    rig.fixture.frame(Vec::new());
+    assert!(row_at(&rig.rows(), BOARD_1.y0).is_some(), "the lines stay while the drag rests");
+
     rig.release((799.0, 396.0));
     let drawn = committed_draw(&rig.host.borrow().events).expect("the drag drew a board");
     assert_eq!((drawn.y0, drawn.y1), (BOARD_1.y0, BOARD_1.y1), "both y snapped to Artboard 1's");
@@ -227,4 +231,36 @@ fn a_move_that_lines_up_with_nothing_or_with_smart_guides_off_outlines_nothing()
     rig.hold_drag(grab, &[(grab.0, grab.1 + 30.0), (grab.0, grab.1 + 4.0)]);
     assert!(rig.host.borrow().outlined.is_empty(), "{:?}", rig.host.borrow().outlined);
     rig.release((grab.0, grab.1 + 4.0));
+}
+
+/// A board in line with the moved one but beyond the end of every guide the move reports is not outlined: the outlines
+/// mark the boards the drawn guides reach.
+#[trial]
+fn a_board_no_guide_reaches_is_not_outlined() {
+    // Its top is on the shared top edge, whose guide runs from Artboard 1 to the moved board only.
+    let far = Rect::new(900.0, BOARD_1.y0, 980.0, BOARD_1.y0 + 80.0);
+    let mut items = both_boards();
+    items.push(ArtboardItem::new("Artboard 3", far));
+    let mut rig = Rig::new(items, vec![1], SnapOptions::default());
+    let grab = (BOARD_2.center().x, BOARD_2.center().y);
+    rig.hold_drag(grab, &[(grab.0, grab.1 + 30.0), (grab.0, grab.1 + 4.0)]);
+    let top = row_at(&rig.rows(), BOARD_1.y0).expect("the shared top edge's guide");
+    assert!(top.span.is_some_and(|(_, to)| to < far.x0), "the guide stops short of Artboard 3: {top:?}");
+    let outlined = rig.host.borrow().outlined.clone();
+    assert!(outlined.contains(&BOARD_1), "{outlined:?}");
+    assert!(!outlined.contains(&far), "Artboard 3 lines up but no guide reaches it: {outlined:?}");
+    rig.release((grab.0, grab.1 + 4.0));
+}
+
+/// A board whose centre sits on Artboard 1's centre row but is only near the canvas centre line (x=500): the guide
+/// from Artboard 1's centre ends at the board's centre where it is, not where the near centre line would pull it.
+#[trial]
+fn a_centre_guide_runs_to_the_board_as_drawn() {
+    let mut rig = Rig::new(the_first_board(), vec![0], SnapOptions::default());
+    rig.hold_drag((470.0, 104.0), &[(500.0, 250.0), (540.0, 396.0)]);
+    let centre = row_at(&rig.rows(), BOARD_1.center().y).expect("the centre-to-centre guide");
+    rig.release((540.0, 396.0));
+    let drawn = committed_draw(&rig.host.borrow().events).expect("the drag drew a board");
+    let (_, to) = centre.span.expect("a guide between the two centres");
+    assert!((to - drawn.center().x).abs() < 0.5, "the guide ends at the drawn board's centre {}: {centre:?}", drawn.center().x);
 }

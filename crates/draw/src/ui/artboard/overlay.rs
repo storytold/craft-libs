@@ -375,10 +375,11 @@ fn union(items: &[ArtboardItem], indices: &[usize]) -> DocRect {
     indices.iter().filter_map(|&i| items.get(i)).map(|item| item.rect.abs()).reduce(|a, b| a.union(b)).unwrap_or(DocRect::ZERO)
 }
 
-/// Whether `line` runs through an edge or the centre of `rect` on its axis.
+/// Whether `line` runs through an edge or the centre of `rect` on its axis and reaches `rect` along its span.
 fn lines_up(rect: DocRect, line: &SnapLine) -> bool {
-    let (lo, hi) = if line.along == Axis::Y { (rect.x0, rect.x1) } else { (rect.y0, rect.y1) };
-    [lo, hi, (lo + hi) / 2.0].iter().any(|at| (at - line.position).abs() < 1e-6)
+    let ((lo, hi), (a, b)) = if line.along == Axis::Y { ((rect.x0, rect.x1), (rect.y0, rect.y1)) } else { ((rect.y0, rect.y1), (rect.x0, rect.x1)) };
+    let reached = line.span.is_none_or(|(from, to)| from <= b && a <= to);
+    reached && [lo, hi, (lo + hi) / 2.0].iter().any(|at| (at - line.position).abs() < 1e-6)
 }
 
 /// `rect` with `handle` dragged to the pointer at screen position `pos`, measured from the handle's own point.
