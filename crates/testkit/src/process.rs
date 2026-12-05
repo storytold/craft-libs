@@ -304,14 +304,19 @@ fn wait_for_exit(child: &mut Child, deadline: Option<Instant>) -> Result<ExitSta
 /// The deadline is checked before each look at the child, and the child is reaped only after an
 /// exit is seen before the deadline. An exit first seen after the deadline is a timeout, and the
 /// child's group is killed before the child is reaped.
+///
+/// A sample is past the deadline when it compares greater. `checked_duration_since` does not decide
+/// this: on Windows it returns zero instead of `None` for an instant later than the deadline by up
+/// to the performance counter's resolution.
 fn wait_for_exit_with_clock(child: &mut Child, deadline: Option<Instant>, mut now: impl FnMut() -> Instant) -> Result<ExitStatus, Option<io::Error>> {
     let mut pause = Duration::from_millis(1);
     loop {
-        let left = deadline.map(|deadline| deadline.checked_duration_since(now()));
-        if left == Some(None) {
+        let sample = now();
+        if deadline.is_some_and(|deadline| sample > deadline) {
             kill_and_reap(child);
             return Err(None);
         }
+        let left = deadline.map(|deadline| deadline.saturating_duration_since(sample));
         let exited = child_exited(child).and_then(|exited| {
             if !exited {
                 Ok(None)
@@ -333,7 +338,7 @@ fn wait_for_exit_with_clock(child: &mut Child, deadline: Option<Instant>, mut no
                 return Err(Some(e));
             }
         }
-        std::thread::sleep(left.flatten().map_or(pause, |left| left.min(pause)));
+        std::thread::sleep(left.map_or(pause, |left| left.min(pause)));
         pause = (pause * 2).min(Duration::from_millis(50));
     }
 }
@@ -385,6 +390,34 @@ mod tests {
         let mut clock = [deadline - Duration::from_secs(1), deadline + Duration::from_secs(1)].into_iter();
         let result = wait_for_exit_with_clock(&mut exited_child(), Some(deadline), || clock.next().unwrap_or(deadline + Duration::from_secs(1)));
         assert!(matches!(result, Err(None)), "{result:?}");
+    }
+
+    /// A clock 1 ns past the deadline ends the wait at its first sample, and the running child is
+    /// killed and reaped. On Windows, `checked_duration_since` reports zero time left for such a
+    /// sample instead of `None`, and a wait that relied on it kept looking at the child.
+    #[test]
+    fn a_clock_just_past_the_deadline_ends_the_wait_at_the_first_sample() {
+        #[cfg(unix)]
+        let command = sh("exec sleep 1000");
+        #[cfg(windows)]
+        let command = {
+            let powershell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+            let mut command = Command::new(powershell);
+            command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 1000"]);
+            command
+        };
+        let mut child = spawn(command).unwrap();
+        let deadline = Instant::now();
+        let mut samples = 0;
+        // A second sample means the wait went on past the deadline; it would never end, because the
+        // clock does not move and the child does not exit.
+        let result = wait_for_exit_with_clock(&mut child, Some(deadline), || {
+            samples += 1;
+            assert_eq!(samples, 1, "the wait looked at the child after a sample past the deadline");
+            deadline + Duration::from_nanos(1)
+        });
+        assert!(matches!(result, Err(None)), "{result:?}");
+        assert!(matches!(child_exit(&mut child), Ok(Some(_))), "the child was not killed and reaped");
     }
 
     /// A child that exits after starting a process in its group, with the exit first seen after the
