@@ -86,7 +86,10 @@ impl Opener {
                 .is_some_and(|pos| anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos))));
             let by_pointer = inside
                 && frame.release == Some(PointerButton::Secondary)
-                && frame.pos.is_some_and(|pos| areas::layer_at(&anchor.ctx, pos) == Some(anchor.layer_id));
+                && frame
+                    .pos
+                    .and_then(|pos| areas::layer_at(&anchor.ctx, pos))
+                    .is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id));
             // A root opener opens on the primary press inside it, as a pop-up button does, however long the press is
             // then held; a `Click` opener's release completes the click that press began.
             let primary = pressed_on && frame.press.is_some_and(|press| press.button == PointerButton::Primary);
