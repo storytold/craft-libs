@@ -58,8 +58,9 @@ pub struct ArtboardItem {
     /// The board's fill.
     pub background: ArtboardBackground,
     /// Where the board has content, in document pixels (the app's layer bounds, or finer). Under
-    /// [`ArtboardRules::move_by_label`] a press inside the board but outside these rects hands the drag to the app's
-    /// move tool ([`ArtboardEvent::HandOff`]).
+    /// [`ArtboardRules::move_by_label`] the overlay takes a press only on these rects (inside the board); a press
+    /// inside the board off them reaches the [`ArtboardTool`], which hands the drag to the app's move tool
+    /// ([`ArtboardEvent::HandOff`]).
     pub content: Vec<Rect>,
 }
 
@@ -107,7 +108,8 @@ pub struct ArtboardRules {
     /// The arrow step in document pixels (the app's keyboard increment); Shift ten times.
     pub arrow_step: f64,
     /// A drag on a board's name label moves the board; a press inside a board off its
-    /// [`content`](ArtboardItem::content) reports [`ArtboardEvent::HandOff`] instead of moving it.
+    /// [`content`](ArtboardItem::content) goes to the [`ArtboardTool`], which reports [`ArtboardEvent::HandOff`]
+    /// instead of moving the board.
     pub move_by_label: bool,
 }
 
@@ -220,15 +222,18 @@ pub enum ArtboardEvent {
     },
     /// Illustrator: Esc with no drag: the app returns to its selection tool.
     Leave,
-    /// Under [`ArtboardRules::move_by_label`]: a press inside board `index` off its content. The app makes its move
-    /// tool current, and that tool takes the drag from `at`; the overlay neither selects nor moves the board for the
-    /// rest of the press.
+    /// Under [`ArtboardRules::move_by_label`]: a press of the [`ArtboardTool`] inside board `index` off its content.
+    /// The tool keeps the press open and does nothing more with it: the app makes its move tool current, and that
+    /// tool takes the drag from `at` as a press with `mods`. Neither the tool nor the overlay selects or moves the
+    /// board.
     #[non_exhaustive]
     HandOff {
         /// Index of the pressed board.
         index: usize,
         /// The pressed point, in document space.
         at: Point,
+        /// The modifiers held at the press.
+        mods: Mods,
     },
 }
 

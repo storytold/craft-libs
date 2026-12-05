@@ -32,6 +32,15 @@ const BOARD: PartKey = PartKey::new("board");
 /// The name label of one board under [`ArtboardRules::move_by_label`]: `LABEL.at(index)`, over the `Pasteboard`'s name.
 const LABEL: PartKey = PartKey::new("label");
 
+/// One content rect of one board under [`ArtboardRules::move_by_label`]: `CONTENT.at(content_part(index, k))`, over
+/// the part of [`ArtboardItem::content`]'s rect `k` inside board `index`.
+const CONTENT: PartKey = PartKey::new("content");
+
+/// The index of the part over content rect `k` of board `index`.
+fn content_part(index: usize, k: usize) -> u64 {
+    ((index as u64) << 32) | (k as u64 & 0xffff_ffff)
+}
+
 /// The part of one handle of the active board: `HANDLE.at(i)` with `i` an index into [`HANDLES`].
 const HANDLE: PartKey = PartKey::new("handle");
 
@@ -94,8 +103,10 @@ impl Held {
 ///
 /// - A press in a board selects it; a drag moves it with its contents in whole pixels (the canvas's snapping applies
 ///   to the boards' edges); a locked board selects and never moves. Under [`ArtboardRules::move_by_label`] a press on
-///   a board's name label does the same, and a press inside a board off its content reports `HandOff` instead. The active board's eight handles resize it (Shift
-///   on a corner keeps proportions, also when Shift goes down mid-drag; Alt about the centre).
+///   a board's name label or on its [`content`](ArtboardItem::content) does the same, and a press inside a board off
+///   its content is left to the canvas's tool (the [`ArtboardTool`](super::ArtboardTool) reports `HandOff`). The
+///   active board's eight handles resize it (Shift on a corner keeps proportions, also when Shift goes down mid-drag;
+///   Alt about the centre).
 /// - Under [`ArtboardRules`]: Shift-click toggles a board, Shift-drag inside a board draws a new one, Alt-drag moves a
 ///   copy, a double click reports `OpenOptions`.
 /// - The boards, then the active board's handles, are one Tab stop. On a focused part the arrows move the selected
@@ -137,9 +148,13 @@ impl<'a> ArtboardOverlay<'a> {
         let mut held: Held = cx.press_slot::<Held>().clone().unwrap_or_default();
         let mut live = cx.press_slot::<Held>().is_some();
         let snapping = |mods: Mods| move |along: Axis, position: f64| snap.map_or(position, |snap| snap.apply(along, position, mods));
-        let pressed = (0..self.items.len()).flat_map(|index| [(index, BOARD), (index, LABEL)]);
-        for (index, key) in pressed {
-            let Some(result) = cx.part_if_declared(key.at(index as u64)) else { continue };
+        let items = self.items;
+        let pressed = (0..items.len()).flat_map(|index| {
+            let contents = (0..items[index].content.len()).map(move |k| (index, CONTENT.at(content_part(index, k))));
+            [(index, BOARD.at(index as u64)), (index, LABEL.at(index as u64))].into_iter().chain(contents)
+        });
+        for (index, part) in pressed {
+            let Some(result) = cx.part_if_declared(part) else { continue };
             let press = result.press;
             let item = &self.items[index];
             match press.phase {
@@ -153,8 +168,6 @@ impl<'a> ArtboardOverlay<'a> {
                         held = Held::New { toggle: index, run, start: at };
                     } else if self.rules.open_on_double_click && press.double_pressed() {
                         self.events.push(ArtboardEvent::OpenOptions { index });
-                    } else if self.rules.move_by_label && key == BOARD && !item.content.iter().any(|content| content.abs().contains(at)) {
-                        self.events.push(ArtboardEvent::HandOff { index, at });
                     } else if item.locked {
                         if self.selected != [index] {
                             self.events.push(ArtboardEvent::Select { indices: vec![index], mods });
@@ -378,10 +391,12 @@ impl Component for ArtboardOverlay<'_> {
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
         let view = space.view;
+        // Under `move_by_label` the board itself takes no press: one off its content is the canvas tool's.
+        let board_sense = if self.rules.move_by_label { Sense::HOVER } else { Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS };
         for (index, item) in self.items.iter().enumerate() {
             let part = cx
                 .part(BOARD.at(index as u64), HitShape::Polygon(view.quad(item.rect.abs()).to_vec()))
-                .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+                .sense(board_sense)
                 .priority(HitPriority::new(HitLevel::Body, 0))
                 .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
                 .focusable();
@@ -390,6 +405,20 @@ impl Component for ArtboardOverlay<'_> {
             }
         }
         if self.rules.move_by_label {
+            for (index, item) in self.items.iter().enumerate() {
+                let board = item.rect.abs();
+                for (k, content) in item.content.iter().enumerate() {
+                    let inside = content.abs().intersect(board);
+                    if inside.width() <= 0.0 || inside.height() <= 0.0 {
+                        continue;
+                    }
+                    cx.part(CONTENT.at(content_part(index, k)), HitShape::Polygon(view.quad(inside).to_vec()))
+                        .sense(Sense::DRAG | Sense::CLICK)
+                        .priority(HitPriority::new(HitLevel::Body, 1))
+                        .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
+                        .pointer_only("the board's own stop selects it and the arrows move it");
+                }
+            }
             for (index, item) in self.items.iter().enumerate() {
                 let Some(rect) = label_rect(cx, &view, item) else { continue };
                 cx.part(LABEL.at(index as u64), rect)
