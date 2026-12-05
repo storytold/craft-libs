@@ -65,6 +65,33 @@ fn the_shown_panels_caption_sits_under_the_tabs_and_its_count_names_its_tab() {
     assert!(fixture.by_label("2 replies").is_none(), "Comments' caption goes with it");
 }
 
+// A host that keeps its shown panel when another tab is picked by assistive technology gets the pick and shows its
+// own panel again: the tab row shows the pick in the pass it took it and then the host's panel, not that pass's rows
+// replayed while the row's props stay the same.
+#[trial]
+fn a_pick_the_host_keeps_out_leaves_the_shown_panels_tab_selected() {
+    use craft_ui::testing::focus::AccessActionKind;
+    let picks = Rc::new(Cell::new(0usize));
+    let counted = Rc::clone(&picks);
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Layers"), PanelTitle::new(PanelKey::new(2), "Channels")];
+    let mut fixture = Fixture::new(move |ui| {
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key);
+        let out = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 200.0)), |_, _| ());
+        if out.output.picked.is_some() {
+            counted.set(counted.get() + 1);
+        }
+    });
+    // The rows a replay shows are what this checks, so no audit run stands in for the replays.
+    craft_ui::testing::audit_replays(fixture.ctx(), false);
+    fixture.settle();
+    let Some(channels) = fixture.by_label("Channels") else { panic!("the Channels tab shows") };
+    fixture.access(AccessActionKind::Click, &channels).settle().idle(3);
+    assert!(picks.get() > 0, "the click picks Channels");
+    let selected = |fixture: &Fixture, label: &str| fixture.by_label(label).and_then(|tab| fixture.tree().selected_of(tab.node));
+    assert_eq!(selected(&fixture, "Layers"), Some(true), "the host kept Layers, so its tab is the selected one");
+    assert_ne!(selected(&fixture, "Channels"), Some(true), "the picked tab the host did not show is not selected");
+}
+
 // Beside pill and block tabs (VectorCraft's) and underlined tabs (FilmCraft's) the panel menu button stands in the
 // strip's middle, level with the shown tab's middle; beside plain tabs it keeps to the strip's top.
 #[trial]

@@ -364,7 +364,7 @@ impl Start {
     }
 
     /// Move on after the start-up error wgpu reported (`error`) to the next mode this process has
-    /// not tried ([`next_untried`]); `false` when every mode has failed. The error is certain, so
+    /// not tried (`next_untried`); `false` when every mode has failed. The error is certain, so
     /// the next mode is saved at once.
     pub fn step_down(&mut self, error: &str) -> bool {
         self.failed.push((self.mode, error.to_string()));

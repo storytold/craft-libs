@@ -440,6 +440,13 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 let (label, doc_key) = (cx.core.label_arc(), cx.core.resolved.doc_key);
                 let before = self.selection_at_read.clone();
                 bind.apply(&EditEvent::set(Mixed::Same(before), self.selection.clone(), label, doc_key));
+                // A given selection is the host's to apply: the rows show the change this pass, and the next pass runs
+                // the collection again, so a memoized view around it shows what the host then gives (the change, or
+                // the old selection a host that keeps it gives back) instead of replaying this pass's rows, as a given
+                // value's edit asks (`rerun_after_edit`).
+                if bind.is_given() {
+                    crate::runtime::egui::repaint::request(&cx.core.ctx);
+                }
             }
             None => cx.core.memory.session::<Held<C::Selection>>(sub(id, "selection")).0 = self.selection.clone(),
         }

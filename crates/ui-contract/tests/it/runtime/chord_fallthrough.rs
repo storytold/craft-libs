@@ -189,8 +189,9 @@ fn a_disabled_binding_leaves_its_chord_to_the_next_one() {
     assert_eq!(alt_f7(true, false), (vec![SPELLING.to_owned()], false), "the disabled Move passes Alt+F7 to the app's command");
 }
 
-/// Alt+F7 pressed with the focus on `target`, after which the window shows two more frames: the commands it fired
-/// into the output, and whether a keyboard move began.
+/// Alt+F7 pressed and released with the focus on `target`, after which the window shows two more frames: the commands
+/// it fired into the output, and whether a keyboard move began. The release comes in the frame after the press: a
+/// press of a key still down is a repeat, which fires no shortcut, so a second stroke needs the first one's release.
 fn alt_f7_now(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), log: &RefCell<Vec<PlacementChange>>, target: Option<Id>) -> (Vec<String>, bool) {
     if let Some(target) = target {
         request(&frames.ctx, FocusTarget::Id(target));
@@ -200,6 +201,7 @@ fn alt_f7_now(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), log: &RefCell
     take_output(&frames.ctx);
     log.borrow_mut().clear();
     frames.frame(vec![key_press(Key::F7, Modifiers::ALT)], &mut *show);
+    frames.frame(vec![key_release(Key::F7, Modifiers::ALT)], &mut *show);
     frames.idle(2, &mut *show);
     let fired = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
     let began = log.borrow().iter().any(|change| change.kind == PlacementKind::Keyboard && change.phase == GesturePhase::Begin);
@@ -242,11 +244,12 @@ fn a_published_state_holds_while_its_instance_lives_and_goes_when_it_leaves() {
     shown.set(true);
     frames.idle(4, &mut show);
     let inside = seen.borrow().id;
-    let (fired, _) = alt_f7_now(&mut frames, &mut show, &log, inside);
+    let (fired, began) = alt_f7_now(&mut frames, &mut show, &log, inside);
     if cfg!(target_os = "macos") {
         assert_eq!(fired, vec![SPELLING.to_owned()], "on macOS Alt+F7 is the app's");
     } else {
         assert!(!fired.contains(&SPELLING.to_owned()), "the window shown again has none of the state it left with: its Move takes Alt+F7: {fired:?}");
+        assert!(began, "the window shown again has none of the state it left with: its Move takes Alt+F7 and begins a keyboard move");
     }
 }
 

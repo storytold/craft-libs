@@ -998,7 +998,9 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
             // A stop that keeps the arrows keeps only those pressed with the modifiers it declares (`nudge_mods`): any
             // other arrow is the shortcuts', ahead of the stop, its roving group and the scroll owner (Cmd+Right past
             // a timeline's time area to the app's nudge).
-            let undeclared = is_arrow(press.key) && stop.keys.keep.keeps_arrow(mv) && !stop.keys.keeps_arrow_mods(press.mods);
+            // The arrow key, not its move, decides: on macOS Cmd+Left and Cmd+Right are line moves (Start, End), which
+            // no stop keeps as arrows, yet a divider must still leave them to the shortcuts.
+            let undeclared = is_arrow(press.key) && keeps_arrow_key(stop.keys.keep, press.key) && !stop.keys.keeps_arrow_mods(press.mods);
             // A stop that does not act on its moves leaves a move key a scoped command around it binds to that
             // command, ahead of its roving group and the scroll owner; the document canvas leaves a bound page key.
             if undeclared || (!leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord)) || page_key_runs(ctx, rec, press) {
@@ -1048,6 +1050,17 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         }
         None if stop.role.nudge => nudge_of(press).map_or(PressRoute::Free, PressRoute::Nudge),
         None => PressRoute::Free,
+    }
+}
+
+/// Whether a stop that keeps `keep` keeps the arrow `key` itself, whatever move the key maps to on this platform.
+fn keeps_arrow_key(keep: focus::KeepKeys, key: Key) -> bool {
+    match key {
+        Key::Left => keep.keeps_arrow(craft_behavior::NavMove::Back),
+        Key::Right => keep.keeps_arrow(craft_behavior::NavMove::Forward),
+        Key::Up => keep.keeps_arrow(craft_behavior::NavMove::Up),
+        Key::Down => keep.keeps_arrow(craft_behavior::NavMove::Down),
+        _ => false,
     }
 }
 
