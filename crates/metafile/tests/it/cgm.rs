@@ -344,6 +344,50 @@ fn text_is_set_at_its_character_height_in_the_listed_font() {
 }
 
 #[test]
+fn text_follows_the_orientation_of_the_vdc_extent() {
+    // The default character orientation in the ordinary extent draws upright text; an extent
+    // whose first corner is its top left turns the picture over, and the text with it.
+    let det = |extent: Vec<u8>| {
+        let c = read(&cgm(&[], &[extent], &[el(4, 4, &[be(&[100, 200, 1]), s("A")].concat())]));
+        let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
+        t.transform[0] * t.transform[3] - t.transform[1] * t.transform[2]
+    };
+    assert!(det(extent()) > 0.0);
+    assert!(det(el(2, 6, &be(&[0, 500, 1000, 0]))) < 0.0);
+}
+
+#[test]
+fn appended_text_counts_characters_not_bytes() {
+    // 16,383 two-byte characters in Latin-1 as UTF-8 would be 32,766 bytes: one more character
+    // fits, so "b" is kept and "c" is cut.
+    let text = vec![0xE9u8; 16_383];
+    let string = [
+        vec![255],
+        (0x8000u16 | 8192).to_be_bytes().to_vec(),
+        text[..8192].to_vec(),
+        ((text.len() - 8192) as u16).to_be_bytes().to_vec(),
+        text[8192..].to_vec(),
+    ]
+    .concat();
+    let data = [be(&[100, 200, 0]), string].concat();
+    let mut element = ((4u16 << 12) | (4 << 5) | 31).to_be_bytes().to_vec();
+    element.extend((0x8000u16 | 8192).to_be_bytes());
+    element.extend_from_slice(&data[..8192]);
+    element.extend(((data.len() - 8192) as u16).to_be_bytes());
+    element.extend_from_slice(&data[8192..]);
+    if data.len() % 2 == 1 {
+        element.push(0);
+    }
+    // Latin-1 as the alternate character set, selected for the string.
+    let list = el(1, 14, &[be(&[0]), s("B"), be(&[1]), s("A")].concat());
+    let body = [el(5, 19, &be(&[1])), el(5, 20, &be(&[2])), element, el(4, 6, &[be(&[1]), s("bc")].concat())];
+    let c = read(&cgm(&[list], &[extent()], &body));
+    assert!(c.notes.text_cut);
+    let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
+    assert_eq!(t.text, format!("{}b", "é".repeat(16_383)));
+}
+
+#[test]
 fn text_cut_at_the_character_limit_is_noted() {
     for append in [false, true] {
         for extra in [0, 1] {
@@ -540,13 +584,41 @@ fn cell_arrays_become_bitmaps_packed_or_run_length() {
     let [Item::Bitmap { rgba, .. }] = &items[..] else { panic!("one bitmap") };
     assert_eq!(rgba, &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 255]);
     // Cells that run past the data are left out and counted, and so is an array of more than
-    // 2^24 cells, before its cells are read.
+    // 2^24 cells, before its cells are read. Every row of that array holds one complete run (a
+    // count, a cell and the pad to a word), so the file is large enough for the run-length
+    // allowance to admit it and only the cell limit drops it.
     let short = [be(&[0, 0, 200, 100, 200, 0, 2, 2, 8, 1]), vec![255, 0, 0]].concat();
     let p = read(&cgm(&[], &[extent(), direct()], &[el(4, 9, &short)])).picture;
     assert!(p.items.is_empty() && p.dropped_images == 1);
-    let huge = [be(&[0, 0, 200, 100, 200, 0, 4097, 4096, 8, 0]), be(&[4097]), vec![255, 0, 0]].concat();
+    let row = [be(&[4097]), vec![255, 0, 0, 0]].concat();
+    let huge = [be(&[0, 0, 200, 100, 200, 0, 4097, 4096, 8, 0]), row.repeat(4096)].concat();
     let p = read(&cgm(&[], &[extent(), direct()], &[el(4, 9, &huge)])).picture;
     assert!(p.items.is_empty() && p.dropped_images == 1);
+}
+
+#[test]
+fn cell_rows_start_on_a_word_of_the_file() {
+    // With 8-bit integers the parameters before the rows take 17 bytes: three points, nx, ny,
+    // the local precision and the mode. The row of indexed cells 2 and 3 (red and green) starts
+    // after the pad byte.
+    let narrow = [el(1, 4, &be(&[8]))];
+    let head = [be(&[0, 0, 200, 100, 200, 0]), vec![2, 1, 8], be(&[1])].concat();
+    assert_eq!(head.len(), 17);
+    let red_green = [255, 0, 0, 255, 0, 255, 0, 255];
+    let short = el(4, 9, &[head.clone(), vec![0, 2, 3]].concat());
+    // The same array in two partitions, the first ending after the 17 bytes: its pad byte is the
+    // word boundary, so the row starts at the second partition.
+    let mut parts = ((4u16 << 12) | (9 << 5) | 31).to_be_bytes().to_vec();
+    parts.extend((0x8000u16 | 17).to_be_bytes());
+    parts.extend(&head);
+    parts.push(0);
+    parts.extend(2u16.to_be_bytes());
+    parts.extend([2, 3]);
+    for element in [short, parts] {
+        let items = read(&cgm(&narrow, &[extent()], &[element])).picture.items;
+        let [Item::Bitmap { width: 2, height: 1, rgba, .. }] = &items[..] else { panic!("one bitmap: {items:?}") };
+        assert_eq!(rgba, &red_green);
+    }
 }
 
 /// A run-length cell array of one row of `cells` cells of one color: a few dozen bytes that

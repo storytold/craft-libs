@@ -81,6 +81,10 @@ pub struct Cgm {
 const MAX_ITEMS: usize = 1 << 20;
 /// Most path segments one picture keeps.
 const MAX_SEGS: usize = 1 << 23;
+/// The farthest offset in an element's parameters at which a left-out pad byte is recorded: past
+/// the most bytes a cell array's parameters before its rows take (three points of two 64-bit
+/// coordinates, three 32-bit integers and an enumeration).
+const MAX_PAD_AT: usize = 64;
 /// Most cells one cell array may hold.
 const MAX_CELLS: u64 = 1 << 24;
 /// Bytes of run-length cell arrays a file may decode whatever its size, and the bytes more for
@@ -232,6 +236,9 @@ struct Element<'a> {
     class: u8,
     id: u8,
     params: std::borrow::Cow<'a, [u8]>,
+    /// Offsets in `params`, up to [`MAX_PAD_AT`], where an odd-length partition ended and its pad
+    /// byte was left out.
+    pads: Vec<usize>,
 }
 
 /// Why the walk over a file's elements ended early.
@@ -276,10 +283,11 @@ impl<'a> Elements<'a> {
         let (class, id, len) = ((h >> 12) as u8, ((h >> 5) & 0x7F) as u8, usize::from(h & 0x1F));
         if len < 31 {
             let d = self.data(len).ok_or(Broken::Eof)?;
-            return Ok(Element { class, id, params: std::borrow::Cow::Borrowed(d) });
+            return Ok(Element { class, id, params: std::borrow::Cow::Borrowed(d), pads: Vec::new() });
         }
         // The long form: partitions of up to 32767 bytes, each but the last flagged.
         let mut joined: Vec<u8> = Vec::new();
+        let mut pads = Vec::new();
         let mut first = true;
         loop {
             let w = self.word().ok_or(Broken::Eof)?;
@@ -288,7 +296,7 @@ impl<'a> Elements<'a> {
                 if d.len() > self.max {
                     return Err(Broken::TooLong);
                 }
-                return Ok(Element { class, id, params: std::borrow::Cow::Borrowed(d) });
+                return Ok(Element { class, id, params: std::borrow::Cow::Borrowed(d), pads });
             }
             first = false;
             if joined.len() + d.len() > self.max {
@@ -296,7 +304,11 @@ impl<'a> Elements<'a> {
             }
             joined.extend_from_slice(d);
             if w & 0x8000 == 0 {
-                return Ok(Element { class, id, params: std::borrow::Cow::Owned(joined) });
+                return Ok(Element { class, id, params: std::borrow::Cow::Owned(joined), pads });
+            }
+            // Only the offsets a cell array's parameters can reach are kept.
+            if d.len() % 2 == 1 && joined.len() <= MAX_PAD_AT {
+                pads.push(joined.len());
             }
         }
     }
@@ -876,6 +888,8 @@ fn join_first_run(edges: &mut Path, at: usize, end: Option<usize>) {
 struct PendingText {
     at: [f64; 2],
     text: String,
+    /// The characters in `text`, so an APPEND TEXT does not count them again.
+    chars: usize,
     color: Color,
     rgba: [u8; 4],
     /// The font's index in the font list, and the name it had there.
@@ -944,6 +958,7 @@ impl Player {
     fn pending_text(&self, at: [f64; 2], text: String, st: &State) -> PendingText {
         PendingText {
             at,
+            chars: text.chars().count(),
             text,
             color: st.text_color,
             rgba: st.rgba(st.text_color),
@@ -1014,7 +1029,7 @@ impl Player {
                 let _ = self.set(&mut st, e.class, e.id, params);
                 self.defaults = st;
             }
-            (4, id) if self.in_picture => self.primitive(id, params),
+            (4, id) if self.in_picture => self.primitive(id, params, &e.pads),
             (8, 1) if self.in_picture => self.pic.skipped_records += 1,
             (2 | 3 | 5, _) if self.seen_picture => {
                 if (e.class, e.id) == (3, 10) {
@@ -1376,8 +1391,9 @@ impl Player {
     }
 
     /// Play one primitive. One whose parameters are cut short or don't describe a shape is left
-    /// out and counted in [`CgmNotes::damaged_elements`].
-    fn primitive(&mut self, id: u8, params: &[u8]) {
+    /// out and counted in [`CgmNotes::damaged_elements`]. `pads` are the element's
+    /// [`Element::pads`].
+    fn primitive(&mut self, id: u8, params: &[u8], pads: &[usize]) {
         if self.map.is_none() {
             return;
         }
@@ -1388,12 +1404,12 @@ impl Player {
                 return;
             }
         }
-        if self.draw(id, params).is_none() {
+        if self.draw(id, params, pads).is_none() {
             self.notes.damaged_elements = self.notes.damaged_elements.saturating_add(1);
         }
     }
 
-    fn draw(&mut self, id: u8, params: &[u8]) -> Option<()> {
+    fn draw(&mut self, id: u8, params: &[u8], pads: &[usize]) -> Option<()> {
         let map = self.map?;
         // The state's collections are shared, so the copy is cheap.
         let st = self.st.clone();
@@ -1457,7 +1473,7 @@ impl Player {
             // TEXT, RESTRICTED TEXT, APPEND TEXT
             4..=6 => self.text(id, &mut p, &st)?,
             8 => self.polygon_set(&mut p, &st, map)?,
-            9 => self.cell_array(&mut p, &st, map)?,
+            9 => self.cell_array(&mut p, &st, map, pads)?,
             // RECTANGLE
             11 => {
                 let (a, b) = (p.point(&st)?, p.point(&st)?);
@@ -1758,9 +1774,13 @@ impl Player {
                     || t.char_height != st.char_height
                     || t.expansion != st.expansion
                     || t.spacing != st.spacing;
-                let room = MAX_CHARS.saturating_sub(t.text.chars().count());
-                self.notes.text_cut |= s.chars().count() > room;
-                t.text.extend(s.chars().take(room));
+                let room = MAX_CHARS.saturating_sub(t.chars);
+                let mut added = s.chars();
+                for c in added.by_ref().take(room) {
+                    t.text.push(c);
+                    t.chars += 1;
+                }
+                self.notes.text_cut |= added.next().is_some();
             }
         }
         if last == 1 {
@@ -1832,8 +1852,9 @@ impl Player {
 
     /// CELL ARRAY. One past the item, cell or byte limits, a run-length one that decodes to more
     /// than its share of the file, or whose cells can't be read, is counted in `dropped_images`;
-    /// one without its parameters is `None`.
-    fn cell_array(&mut self, p: &mut Params, st: &State, map: Map) -> Option<()> {
+    /// one without its parameters is `None`. The first row starts on a word of the file: `pads`
+    /// (the element's [`Element::pads`]) turn an offset in the joined parameters into one there.
+    fn cell_array(&mut self, p: &mut Params, st: &State, map: Map, pads: &[usize]) -> Option<()> {
         let (pp, qq, rr) = (p.point(st)?, p.point(st)?, p.point(st)?);
         let (nx, ny, local, mode) = (p.i(st)?, p.i(st)?, p.i(st)?, p.e()?);
         let (nx, ny) = (u32::try_from(nx).ok()?, u32::try_from(ny).ok()?);
@@ -1872,6 +1893,11 @@ impl Player {
                 return Some(());
             }
             self.run_length = total;
+        }
+        // The pad bytes left out before the rows count toward the word boundary.
+        let in_file = p.at + pads.iter().filter(|&&o| o <= p.at).count();
+        if in_file % 2 == 1 {
+            p.at += 1;
         }
         let Some(rgba_px) = cells(p.rest(), st, nx, ny, comps, bits, mode == 1) else {
             self.pic.dropped_images += 1;
@@ -2160,7 +2186,7 @@ mod tests {
             if text {
                 player.text = Some(player.pending_text([0.0, 0.0], "a".to_string(), &player.st));
             }
-            player.primitive(1, &line);
+            player.primitive(1, &line, &[]);
             player
         };
         let room = player(0, false).kept + ITEM_RESERVE;
@@ -2196,7 +2222,7 @@ mod tests {
     }
 
     fn element(class: u8, id: u8, params: Vec<u8>) -> Element<'static> {
-        Element { class, id, params: params.into() }
+        Element { class, id, params: params.into(), pads: Vec::new() }
     }
 
     /// TEXT (4) or APPEND TEXT (6) parameters: a point for the first, the final flag and a string.
@@ -2320,7 +2346,7 @@ mod tests {
                 }
                 let mut params: Vec<u8> = words.iter().flat_map(|v| v.to_be_bytes()).collect();
                 // The complete list fits, including closing segments and visible edges.
-                player.primitive(id, &params);
+                player.primitive(id, &params, &[]);
                 assert!(!player.pic.truncated, "element {id}, counter {counter}");
                 assert_eq!(player.notes.damaged_elements, 0);
 
@@ -2338,7 +2364,7 @@ mod tests {
                     }
                 }
                 params.push(0);
-                let e = Element { class: 4, id, params: params.into() };
+                let e = Element { class: 4, id, params: params.into(), pads: Vec::new() };
                 assert!(player.element(&e) == Flow::Stop, "element {id}, counter {counter}");
                 assert_eq!(player.pic.truncation_reason, Some(TruncationReason::OpcodeLimitExceeded));
             }
