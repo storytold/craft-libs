@@ -1398,6 +1398,39 @@ fn a_group_cut_off_at_the_limit_counts_with_its_container() {
     assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
 }
 
+/// A container whose clipped group, or what that group holds, is past the depth limit reads as a
+/// plain shape and is counted with the limit warning.
+#[test]
+fn a_group_cut_off_at_the_depth_limit_counts_with_its_container() {
+    let v = V(1100);
+    let nested = list(b"grp ", vec![list(b"grp ", vec![list(b"grp ", vec![clip_rect(v, 10.0, &[], [0.0, 0.0])])])]);
+    let file = clip_drawing(1100, vec![(0x77, vec![nested])], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Clip { .. }]));
+    assert_eq!(d.left_out, LeftOut::default());
+    let mut cut = 0;
+    for depth in 1..16 {
+        let Ok(d) = read(&file, Limits { depth, ..Limits::default() }) else { continue };
+        let Some(objects) = d.pages.first().and_then(|p| p.layers.first()).map(|l| &l.objects) else { continue };
+        if let [Object::Shape(_)] = objects.as_slice() {
+            cut += 1;
+            assert!(d.warnings.contains(&Warning::TooDeep), "{depth}: {:?}", d.warnings);
+            assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() }, "{depth}");
+        }
+    }
+    assert!(cut >= 2, "{cut}");
+    // A guideline is not artwork, whatever part of it the limit leaves out.
+    let mut guide = vec![0; 12];
+    guide.extend(90_000_000i32.to_le_bytes());
+    guide.extend([v.coord(36.0), v.coord(0.0)].concat());
+    let only_guide = vec![synth::object(v, 0x16, &[(16000, guide)], None)];
+    let file = clip_drawing(1100, vec![(0x77, only_guide)], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+    for depth in 1..16 {
+        let Ok(d) = read(&file, Limits { depth, ..Limits::default() }) else { continue };
+        assert_eq!(d.left_out, LeftOut::default(), "{depth}");
+    }
+}
+
 /// A guideline is not artwork: a container whose clipped group holds only a guideline is not
 /// counted when the guideline is past the object limit, as it is not when the guideline is read.
 #[test]

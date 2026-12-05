@@ -530,6 +530,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
                     return Vec::new();
                 }
             } else if c.is_list(b"grp ") {
+                // A group past the depth limit leaves out what it holds.
+                if ix.is_cut(c) {
+                    self.dropped += 1;
+                }
                 let own = self.group_placement(c);
                 let flags = state(ix, c);
                 let guides_from = guides.len();
@@ -542,6 +546,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 self.dropped += 1;
             } else if c.id == crate::riff::LIST && !c.is_list(b"lgob") {
                 // Other lists under a layer are looked through (R22).
+                if ix.is_cut(c) {
+                    self.dropped += 1;
+                }
                 let guides_from = guides.len();
                 stack.push(Frame { chunks: ix.children(c), next: 0, objects: Vec::new(), group: false, flags: Flags::default(), guides_from, outer });
             }
@@ -812,7 +819,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// A group that isn't there is damage; one already being read, past the depth limit or past
     /// the chunks clipped groups may walk is left out with the limit warning, the guidelines it
     /// holds included. Either way the container stays, as a plain shape, and counts as a container
-    /// that lost what it clips; so does one whose clipped group's objects were all left out. The
+    /// that lost what it clips; so does one whose clipped group's objects were all left out, a group
+    /// past the depth limit among them, whose unread contents count as left out. The
     /// objects of a group left out at a limit count only with that container.
     fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>) -> Object {
         let Some(&group) = self.clips.get(&id) else {
