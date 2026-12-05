@@ -257,8 +257,7 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
         _ => {}
     }
     if let (Some(w), Some(h)) = (get16(20), get16(22))
-        && w != 0
-        && h != 0
+        && (w != 0 || h != 0)
     {
         q.push(format!("{w}x{h}"));
     }
@@ -719,6 +718,27 @@ mod tests {
         let (q, l) = config_qualifiers(&Reader::new(&cfg), 0);
         assert_eq!(q, "es-rMX-land");
         assert_eq!(l, "es-rMX");
+    }
+
+    #[test]
+    fn screen_size_qualifier_prints_when_only_one_dimension_set() {
+        // AOSP keys the screen-size qualifier off the packed screenSize word, so a
+        // configuration with only one of width/height set is still distinguishable.
+        let mut cfg = vec![0u8; 64];
+        cfg[0] = 64;
+        cfg[20..22].copy_from_slice(&480u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "480x0");
+
+        let mut cfg = vec![0u8; 64];
+        cfg[0] = 64;
+        cfg[22..24].copy_from_slice(&320u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "0x320");
+
+        // Both zero keeps the qualifier absent ("default").
+        let cfg = vec![0u8; 64];
+        let mut cfg = cfg;
+        cfg[0] = 64;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "default");
     }
 
     fn le_u16(v: &mut Vec<u8>, x: u16) {
