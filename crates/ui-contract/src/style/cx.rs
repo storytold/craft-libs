@@ -452,7 +452,7 @@ impl<'a> StyleCx<'a> {
         }
     }
 
-    /// The height of a row of a tree or a plain list at the ambient size: `size.row.tree` at the medium size, grown as a
+    /// The height of a row of a tree at the ambient size: `size.row.tree` at the medium size, grown as a
     /// control's height is; a small collection's row stands a small control high.
     pub fn tree_row_height(&self) -> f32 {
         match self.size {

@@ -449,8 +449,8 @@ fn a_header_field_edits_and_a_header_remove_reports_its_column() {
     assert_eq!(removed, [ColumnEvent::Removed { key: NAME }], "one press reports its column once");
 }
 
-/// The heights of a list's row and a table's row shown together under the app sizes `sizes`.
-fn list_and_table_rows(sizes: &[u8]) -> (f32, f32) {
+/// The heights of a tree's row, a plain list's row and a table's row shown together under the app sizes `sizes`.
+fn tree_list_and_table_rows(sizes: &[u8]) -> (f32, f32, f32) {
     use craft_ui::contract::ShowContainer as _;
     use craft_ui::layout_components::Stack;
     use craft_ui::list::List;
@@ -459,7 +459,8 @@ fn list_and_table_rows(sizes: &[u8]) -> (f32, f32) {
         Stack::new().show(ui, |ui, _| {
             let keys = [0_usize];
             let source = keyed(&keys, |key: &usize| *key);
-            List::new("Effects").show_items(ui, &source, &mut |_, _| ListRow::new("Tree row"));
+            List::new("Effects").tree(true).show_items(ui, &source, &mut |_, _| ListRow::new("Tree row").depth(0));
+            List::new("Recent").show_items(ui, &source, &mut |_, _| ListRow::new("List row"));
             let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0))];
             Table::<usize>::new("Files", columns).show_items(ui, &source, &mut |_, icx| ListRow::new("Table row").cells(icx.cells()));
         });
@@ -468,16 +469,17 @@ fn list_and_table_rows(sizes: &[u8]) -> (f32, f32) {
     root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("valid app sizes"));
     fixture.root(root).room(egui::Vec2::new(300.0, 400.0)).settle();
     let height = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} shows")).rect.height();
-    (height("Tree row"), height("Table row"))
+    (height("Tree row"), height("List row"), height("Table row"))
 }
 
-/// A list's rows (a tree's, a plain list's) take `size.row.tree`, a table's `size.row.item`: an app that sets both
-/// gets each, and one that sets the item rows alone keeps its tree rows as high.
+/// A tree's rows take `size.row.tree`; a plain list's (recent files, a pick list) and a table's take `size.row.item`:
+/// an app that sets both gets each, and one that sets the item rows alone keeps its tree rows as high.
 #[trial]
-fn a_list_row_takes_the_tree_row_height_and_a_table_row_the_item_row_height() {
-    let (tree, table) = list_and_table_rows(br#"{ "all": { "size.row.item": 36, "size.row.tree": 22 } }"#);
+fn a_tree_row_takes_the_tree_row_height_and_a_plain_list_or_table_row_the_item_row_height() {
+    let (tree, list, table) = tree_list_and_table_rows(br#"{ "all": { "size.row.item": 36, "size.row.tree": 22 } }"#);
     assert!(tree < table, "the tree row takes the shorter tree height: {tree} against the table's {table}");
-    let (tree, table) = list_and_table_rows(br#"{ "all": { "size.row.item": 36 } }"#);
+    assert!((list - table).abs() < 0.5, "a plain list's row is as high as a table's: {list} against {table}");
+    let (tree, _, table) = tree_list_and_table_rows(br#"{ "all": { "size.row.item": 36 } }"#);
     assert!((tree - table).abs() < 0.5, "an app that sets only the item rows keeps its tree rows as high: {tree} against {table}");
 }
 
