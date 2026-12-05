@@ -90,7 +90,9 @@ impl Outcome for TypeBarOutput {
 
 /// The options bar of the type tool: the family and style, the size, the anti-aliasing menu, the alignment buttons,
 /// the colour well, Warp Text and the panels button. Show it as children of the app's `Bar::new(label,
-/// BarKind::Options)`. The alignment buttons show the vertical glyphs when `orientation` is `Some(Vertical)`.
+/// BarKind::Options)`. The alignment buttons show the vertical glyphs when `orientation` is `Some(Vertical)`. The size
+/// changes when its typed or stepped text commits (Enter, Tab, a click elsewhere), not on each key; Escape puts the
+/// text back.
 #[must_use = "show the bar with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct TypeBar<'a> {
@@ -193,7 +195,8 @@ impl<'a> TypeBar<'a> {
             let side = mark(GlyphLabel::text("tT"), None, FieldLayout::Inside);
             let size =
                 LengthRow { label: bar_words.size.clone(), side, value: character.size, range: SIZE_RANGE, presets: &size_presets, disabled: None };
-            let (event, _) = lengths.row(ui, size);
+            // The size changes when its typed or stepped text commits, not on each key.
+            let (event, _) = lengths.row_on_commit(ui, size);
             edits.extend(number_change(event, CharacterChange::Size).into_iter().map(|event| event.map(TypeBarChange::Character)));
 
             let method = Field::new(option_words.anti_alias.clone()).side(hidden_side()).show(ui, |ui, _| {

@@ -110,6 +110,9 @@ pub struct TextOptions {
     pub enabled: bool,
     /// The text is a value its arrows step: Alt with Up or Down is a fine move.
     pub steps_value: bool,
+    /// The component steps an unapplied draft itself (`Cx::set_draft`): an Arrow or Page key leaves the draft
+    /// unapplied instead of applying it before the step. Only with `steps_value`.
+    pub steps_draft: bool,
     /// The whole text is selected when the field takes focus, whatever the codec's caret rule says.
     pub select_on_focus: bool,
     /// A layer that opens on the field (`FocusOrigin::Open`) leaves the caret where the codec's rule puts it instead
@@ -199,6 +202,7 @@ impl Default for TextOptions {
             commit_on: &[],
             enabled: true,
             steps_value: false,
+            steps_draft: false,
             select_on_focus: false,
             keep_caret_on_open: false,
             open_at_start: false,
