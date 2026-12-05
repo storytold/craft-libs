@@ -658,9 +658,9 @@ impl Table {
 
 #[cfg(test)]
 thread_local! {
-    /// What a split looks at among its tables' permission markers, and what placing the ones it
-    /// adds costs: counted in test builds only, so that a test can check it grows no faster than
-    /// the tables do.
+    /// Selected marker visits, rekey block/paragraph visits and marker-placement counts.
+    /// Test-only instrumentation, not total split work: sorting and other uncounted operations
+    /// are excluded.
     static SPLIT_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -1101,11 +1101,11 @@ mod tests {
         (starts, ends)
     }
 
-    /// Splitting a table looks at each of its permission markers a bounded number of times, and
-    /// places the ends and starts it adds in one go: with `n` column ranges cut, doubling `n` at
-    /// most doubles the work. Each table keeps a pair for each range.
+    /// Doubling the distinct-id column ranges at most doubles the traversal and placement
+    /// counted by `SPLIT_WORK`, apart from fixed overhead. This excludes sort comparisons and
+    /// does not exercise shared-id head rekeying. Each table keeps a pair for each range.
     #[test]
-    fn splitting_many_column_ranges_takes_work_linear_in_them() {
+    fn splitting_distinct_id_column_ranges_has_linear_counted_work() {
         let work = |n: usize| {
             let mut head = many_ranges(n);
             SPLIT_WORK.with(|w| w.set(0));
@@ -1115,7 +1115,7 @@ mod tests {
             work
         };
         let (small, big) = (work(300), work(600));
-        eprintln!("split work for 300 ranges: {small}, for 600: {big}");
-        assert!(big <= 2 * small + 16, "split work grew faster than the ranges cut: {small} for 300, {big} for 600");
+        eprintln!("counted split work for 300 ranges: {small}, for 600: {big}");
+        assert!(big <= 2 * small + 16, "counted split work grew faster than the ranges cut: {small} for 300, {big} for 600");
     }
 }

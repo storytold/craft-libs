@@ -926,6 +926,15 @@ fn a_column_ranges_markers_after_a_storys_last_table_stay_out_of_it() {
                     r.cols
                 ));
             }
+            if start_outside {
+                let words = range_words(d, r);
+                if r.start.path <= Path::top(1) || r.end.path <= Path::top(1) || !words.is_empty() {
+                    problems.push(format!(
+                        "{place}: endpoints {:?} and {:?} cover {words:?}; want both after the table and no words",
+                        r.start.path, r.end.path
+                    ));
+                }
+            }
         }
         problems
     };
@@ -1325,12 +1334,19 @@ fn splitting_a_table_takes_free_ids_below_the_highest_when_none_is_left_above_it
         blocks: vec![para_block(entry)],
         ..Default::default()
     });
-    let before: BTreeSet<u32> = d.perm_ranges().iter().map(|r| r.id).chain([3, u32::MAX]).collect();
+    let head_before: BTreeMap<String, u32> = d.perm_ranges().into_iter().map(|r| (r.editor, r.id)).collect();
+    let before: BTreeSet<u32> = head_before.values().copied().chain([3, u32::MAX]).collect();
     split(&mut d, 1, 2);
     let mut problems = Vec::new();
-    let fresh: Vec<u32> = d.perm_ranges().iter().map(|r| r.id).filter(|id| !before.contains(id)).collect();
-    if fresh.len() != 2 {
-        problems.push(format!("the split gave the ids {fresh:?} to the second table's ranges; want two no marker had"));
+    let ranges = d.perm_ranges();
+    let head: BTreeMap<_, _> =
+        ranges.iter().filter(|r| r.start.path.cell().is_some_and(|c| c.0 == Path::top(1))).map(|r| (r.editor.clone(), r.id)).collect();
+    let tail: Vec<u32> = ranges.iter().filter(|r| r.start.path.cell().is_some_and(|c| c.0 == Path::top(3))).map(|r| r.id).collect();
+    if head != head_before {
+        problems.push(format!("the first table's ranges have the ids {head:?}; want their original ids {head_before:?}"));
+    }
+    if tail.len() != head_before.len() || tail.iter().any(|id| before.contains(id)) {
+        problems.push(format!("the second table's ranges have the ids {tail:?}; want two no marker had before the split ({before:?})"));
     }
     let want: [(&str, usize, &[&str]); 4] =
         [("first", 1, &["a0", "b0"]), ("second", 1, &["a1", "b1"]), ("first", 3, &["c0", "d0"]), ("second", 3, &["c1", "d1"])];
@@ -1388,6 +1404,11 @@ fn splitting_a_table_keeps_apart_two_ranges_that_share_an_id() {
     }
     let editors: Vec<String> = d.perm_ranges().iter().map(|r| r.editor.clone()).collect();
     assert_eq!(editors, [COLUMNS, "plain"], "the two ranges, as they share their id");
+    let mut plain_words = covered(&file_tokens(&body), PERM, "plain");
+    let plain_before: Vec<_> = d.perm_ranges().iter().filter(|r| r.editor == "plain").map(|r| range_words(&d, r)).collect();
+    assert_eq!(plain_before, [plain_words.clone()], "the ordinary range before the split");
+    // The split's paragraph goes just before c0, the last word the ordinary range covers.
+    plain_words.insert(plain_words.len() - 1, "between".into());
     split(&mut d, 1, 2);
     let mut problems = Vec::new();
     let want = [
@@ -1399,10 +1420,12 @@ fn splitting_a_table_keeps_apart_two_ranges_that_share_an_id() {
             .perm_ranges()
             .iter()
             .filter(|r| r.editor == "plain")
-            .map(|r| (r.start.path.cell().map(|c| c.0), r.end.path.cell().map(|c| c.0)))
+            .map(|r| (r.start.path.cell().map(|c| c.0), r.end.path.cell().map(|c| c.0), range_words(&d, r)))
             .collect();
-        if plain != [(Some(Path::top(1)), Some(Path::top(3)))] {
-            problems.push(format!("{round}: the ordinary range runs from and to the tables {plain:?}; want from the first into the second"));
+        if plain != [(Some(Path::top(1)), Some(Path::top(3)), plain_words.clone())] {
+            problems.push(format!(
+                "{round}: the ordinary range's tables and words are {plain:?}; want from the first into the second, over {plain_words:?}"
+            ));
         }
         let columns: Vec<_> = d.perm_ranges().iter().filter(|r| r.editor == COLUMNS).map(|r| split_range(&d, r)).collect();
         if columns != want {
