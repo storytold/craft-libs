@@ -152,6 +152,34 @@ fn the_size_field_reads_mixed_in_a_272_point_pane() {
     assert!(align.rect.right() <= 218.5, "the alignment menu stays in the panel: {:?}", align.rect);
 }
 
+/// A container measured around the panel and then shown at the measured width, as a pop-out shows its body: the panel's
+/// group spans the room, so the font field that fills it is inside the group and not cut at its edge.
+#[trial]
+fn the_font_field_stays_inside_the_panel_in_a_measured_container() {
+    use craft_behavior::Proposal;
+    use craft_ui::contract::Props as _;
+    use craft_ui::layout_components::Stack;
+    use egui::{Rect, Vec2};
+
+    const WIDTH: f32 = 290.0;
+    const EDGE: f32 = 0.5;
+    let character = CharacterValues { family: Some("Helvetica".to_owned()), size: Some(12.0), ..CharacterValues::default() };
+    let paragraph = ParagraphValues::default();
+    let families = vec!["Helvetica".to_owned()];
+    let mut fixture = Fixture::new(move |ui| {
+        let panel = |ui: &mut egui::Ui| {
+            FormatText::new("Format text", &character, &paragraph, &families).show(ui);
+        };
+        let _ = Stack::new().id_salt("measured").measure_in(ui, Proposal::Width(WIDTH), |ui, _| panel(ui));
+        let room = Rect::from_min_size(ui.max_rect().min, Vec2::new(WIDTH, 2000.0));
+        Stack::new().id_salt("measured").fill_width().show_at(ui, room, |ui, _| panel(ui));
+    });
+    fixture.room(Vec2::new(800.0, 2000.0)).settle();
+    let group = fixture.by_label("Format text").expect("the panel's group is shown").rect;
+    let font = fixture.by_label("Font family").expect("the font field is shown").rect;
+    assert!(group.expand(EDGE).contains_rect(font), "the font field {font:?} is inside the panel {group:?}");
+}
+
 /// The paragraph spacing a host gives: its presets in the field's menu and its range, which a typed value is held to.
 /// The field sits on the line spacing row, centred on it, inside the panel (PdfCraft: 0, 6, 12, 18 and 24 pt, at most
 /// 72 pt).
