@@ -36,6 +36,8 @@ pub enum PenEnd {
     Interrupted,
     /// The draft was discarded back to the run's start.
     Discarded,
+    /// The draft was joined to another open path's end ([`PenEvent::Joined`]).
+    Joined,
 }
 
 /// What the pen reports to the host, drained with [`PenTool::take_events`].
@@ -55,6 +57,11 @@ pub enum PenEvent {
     /// A press on the end point of an open path while no draft is open: the host makes that path's subpath the draft
     /// with the knot of that end last (reversing it for its first knot).
     Resumed(u64, KnotRef),
+    /// A press on the end point of an open path ([`ends`](PenTool::ends)) while a draft is open: the draft's last
+    /// anchor was put on that end point and the draft committed. The host joins the committed draft to that path at
+    /// that end: the two anchors on the point become one, with the draft's in handle and the end's own handle. It
+    /// follows the draft's `Commit` and comes before `Finished(Joined)`.
+    Joined(u64, KnotRef),
 }
 
 /// The host's open draft as [`PenTool::draft`] hands it in, with whose anchors they are to take back.
@@ -112,6 +119,9 @@ pub(super) enum Kind {
     Pull,
     /// A press on the first anchor: the path closes on release; a drag pulls out that anchor's handles.
     Close,
+    /// A press on the end point of an open path while a draft is open: a new last anchor on that point, which joins
+    /// the draft to that path's end on release; a drag pulls out its handles, as with `Pull`.
+    Join(u64, KnotRef),
     /// A press on the last anchor, whose out handle it retracts: a drag sets that handle alone.
     Retract,
     /// ⌥ on one of the last anchor's handles: a drag moves it alone.
@@ -148,7 +158,8 @@ struct Run {
 ///   follows; Space moves the pulled anchor with its handles. A press on the last anchor retracts its out handle and a drag sets it alone; ⌥ on one of its handles
 ///   grabs that handle alone. A press on the first anchor closes the path on release, a drag there pulling out that
 ///   anchor's handles. With no draft, a press on an open path's end point ([`ends`](Self::ends)) reports
-///   [`PenEvent::Resumed`].
+///   [`PenEvent::Resumed`]; with a draft open, it puts the last anchor on that end point and on release joins the
+///   draft to that path ([`PenEvent::Joined`]).
 /// - Keys while a draft is open: Enter and Escape end it open and keep it (a draft of one anchor is discarded, as no
 ///   path has fewer than two anchors); Backspace and Delete remove the last anchor, the only one discarding the
 ///   draft, and the host's Undo does the same through [`remove_last`](Self::remove_last), except on a
@@ -306,7 +317,9 @@ impl PenTool {
         self
     }
 
-    /// The end points of the open paths a press continues: the path's key, the end's knot and its document point.
+    /// The end points of the open paths a press continues, with no draft, or joins the draft to, with one (Pen mode):
+    /// the path's key, the end's knot and its document point. While a draft is open, leave out the ends of the subpath
+    /// the draft is (a resumed one): its first anchor closes it instead.
     pub fn ends(&mut self, ends: &[(u64, KnotRef, Point)]) -> &mut Self {
         self.ends = ends.to_vec();
         self
@@ -349,13 +362,14 @@ impl PenTool {
         self.sensing && self.drag.is_none() && self.closes_at(&self.shown, pointer.pos, &space.view, reach(cx))
     }
 
-    /// Whether a press at the pointer would continue an open path: sensing, no draft, no button down and the pointer
-    /// over an end point of [`ends`](Self::ends).
+    /// Whether a press at the pointer would continue an open path, or join the draft to one: sensing, no button
+    /// down and the pointer over an end point of [`ends`](Self::ends), with no draft or, with the Pen, an open one.
     fn continues(&self, cx: &ToolContext<'_>) -> bool {
         let (Some(space), Some(pointer)) = (cx.space(), cx.pointer) else { return false };
         let reach = reach(cx);
+        let joins = self.mode == PenMode::Pen && !self.shown.closed;
         self.sensing
-            && self.shown.knots.is_empty()
+            && (self.shown.knots.is_empty() || joins)
             && self.drag.is_none()
             && self.ends.iter().any(|(_, _, at)| space.view.to_screen(*at).distance(pointer.pos) <= reach)
     }
@@ -484,11 +498,16 @@ impl PenTool {
             Kind::Close
         } else if n >= 1 && near(draft.knots[n - 1].anchor) {
             Kind::Retract
-        } else if n == 0
-            && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| near(*p))
-        {
-            self.events.push(PenEvent::Resumed(path, knot));
-            return ToolAction::Done;
+        } else if let Some(&(path, knot, p)) = self.ends.iter().find(|(_, _, p)| near(*p)) {
+            if n == 0 {
+                self.events.push(PenEvent::Resumed(path, knot));
+                return ToolAction::Done;
+            }
+            // The anchor goes on the end point itself, not where the canvas snaps the pointer.
+            draft.knots.push(Knot::corner(p));
+            self.change(draft);
+            self.drag = Some(Drag { origin: pos, kind: Kind::Join(path, knot), last: pos, moved: false, in_ctrl: p });
+            return ToolAction::Claimed;
         } else {
             Kind::Pull
         };
@@ -508,7 +527,7 @@ impl PenTool {
                 k.smooth = false;
                 k.in_ctrl
             }
-            Kind::Close | Kind::Grab(_) | Kind::Move(_) => draft.knots[knot].in_ctrl,
+            Kind::Close | Kind::Grab(_) | Kind::Move(_) | Kind::Join(..) => draft.knots[knot].in_ctrl,
         };
         self.change(draft);
         self.drag = Some(Drag { origin: pos, kind, last: pos, moved: false, in_ctrl });
@@ -580,7 +599,7 @@ fn pull(knot: &mut Knot, kind: Kind, to: Point, mods: Mods, in_ctrl: &mut Point)
     let to = if mods.shift { turn_to_45(knot.anchor, to) } else { to };
     let v = to - knot.anchor;
     match kind {
-        Kind::Pull | Kind::Close => {
+        Kind::Pull | Kind::Close | Kind::Join(..) => {
             knot.out_ctrl = knot.anchor + v;
             knot.in_ctrl = if mods.alt { *in_ctrl } else { knot.anchor - v };
             *in_ctrl = knot.in_ctrl;
@@ -633,12 +652,20 @@ impl CanvasTool for PenTool {
             self.track(pointer.pos, to, pointer.mods, &space.view, cx.slop, cx.held(Key::Space));
         }
         let Some(drag) = self.drag.take() else { return };
-        if drag.kind == Kind::Close {
-            let mut draft = self.shown.clone();
-            draft.closed = true;
-            self.change(draft);
-            self.commit();
-            self.finish(PenEnd::Closed);
+        match drag.kind {
+            Kind::Close => {
+                let mut draft = self.shown.clone();
+                draft.closed = true;
+                self.change(draft);
+                self.commit();
+                self.finish(PenEnd::Closed);
+            }
+            Kind::Join(path, knot) => {
+                self.commit();
+                self.events.push(PenEvent::Joined(path, knot));
+                self.finish(PenEnd::Joined);
+            }
+            _ => {}
         }
     }
 
