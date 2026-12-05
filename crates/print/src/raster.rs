@@ -56,19 +56,21 @@ pub fn raster_grid(width: f64, height: f64, dpi: f64, limits: RasterLimits) -> R
     let area = width * height;
     let longest = f64::from(limits.max_side);
     let mut scale = dpi / 72.0;
-    if area > 0.0 {
-        scale = scale.min((limits.max_pixels / area).sqrt());
+    let budget = limits.max_pixels / area;
+    if budget.is_finite() {
+        scale = scale.min(budget.sqrt());
     } else if width > 0.0 && height > 0.0 {
-        // The area underflows to zero; take the square roots one at a time.
-        scale = scale.min(limits.max_pixels.sqrt() / width.sqrt() / height.sqrt());
+        // The area is zero, subnormal or small enough that the budget per square point overflows;
+        // take the square roots one at a time, the longer side first so no step overflows early.
+        scale = scale.min(limits.max_pixels.sqrt() / side.sqrt() / width.min(height).sqrt());
     }
     if side > 0.0 {
         scale = scale.min(longest / side);
     }
     // Step down past any rounding that would put a side over the limit or leave the grid short
-    // of the region.
+    // of the region. A side is at least one pixel, as in the grid returned below.
     let covers = |points: f64, scale: f64| {
-        let pixels = (points * scale).ceil();
+        let pixels = (points * scale).ceil().max(1.0);
         points == 0.0 || (pixels <= longest && pixels / scale >= points)
     };
     while scale > 0.0 && !(covers(width, scale) && covers(height, scale)) {
@@ -154,6 +156,28 @@ pub(crate) mod tests {
         let limits = RasterLimits { max_pixels: 1.0, max_side: 8192 };
         let grid = raster_grid(tiny, tiny, 72.0 * 2.0_f64.powi(610), limits).unwrap();
         assert_eq!(grid.scale, 2.0_f64.powi(600));
+        assert_eq!((grid.width, grid.height), (1, 1));
+    }
+
+    #[trial]
+    fn the_pixel_budget_holds_when_the_budget_per_point_overflows() {
+        // A subnormal area, and a normal area whose budget per square point is past f64::MAX.
+        let cases = [(2.0_f64.powi(-537), 1.0e200, 4.0e6, 100_000), (1.0e-150, 1.0e200, 1.0e10, u32::MAX)];
+        for (side, dpi, max_pixels, max_side) in cases {
+            let limits = RasterLimits { max_pixels, max_side };
+            let grid = raster_grid(side, side, dpi, limits).unwrap();
+            let pixels = (side * grid.scale) * (side * grid.scale);
+            assert!(pixels <= max_pixels * (1.0 + 1e-12), "{side} pt gave {grid:?}");
+            assert!(grid.size().0 >= side, "{side} pt gave {grid:?}");
+        }
+    }
+
+    #[trial]
+    fn a_region_too_small_for_a_pixel_at_the_resolution_is_one_pixel() {
+        let tiny = 2.0_f64.powi(-600);
+        let limits = RasterLimits { max_pixels: 1.0, max_side: 8192 };
+        let grid = raster_grid(tiny, tiny, 72.0 * tiny, limits).unwrap();
+        assert_eq!(grid.scale, tiny);
         assert_eq!((grid.width, grid.height), (1, 1));
     }
 
