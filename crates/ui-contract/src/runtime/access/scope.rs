@@ -756,6 +756,12 @@ pub(crate) fn carried_name(ctx: &Context, container: Id) -> Option<String> {
     store::peek_clone::<String>(ctx, carried_slot(container))
 }
 
+/// `container` shows controls of its own beside its label's one control (its end region's): its node keeps the label
+/// as its name too, so the group of them is named. Called after the label scope closed.
+pub(crate) fn name_the_container(ctx: &Context, container: Id) {
+    let _ = store::take::<String>(ctx, carried_slot(container));
+}
+
 /// The slot of a container's carried label name; it goes with the scope's owner.
 fn carried_slot(container: Id) -> Id {
     sub(container, "carried_name")

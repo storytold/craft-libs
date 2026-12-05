@@ -87,8 +87,33 @@ fn try_copy<T: Clone>(from: &[T], what: &'static str) -> Result<Vec<T>> {
 fn try_name(name: &str) -> Result<String> {
     let mut s = String::new();
     s.try_reserve_exact(name.len()).map_err(|_| oom("names"))?;
+    #[cfg(test)]
+    tests::name_copy()?;
     s.push_str(name);
     Ok(s)
+}
+
+/// Whether an array of `len` entries has one per vertex of a mesh with `n` vertices. A mesh
+/// without vertices has no attributes to pass on to a mesh it is appended to.
+fn per_vertex(len: usize, n: usize) -> bool {
+    n > 0 && len == n
+}
+
+/// The arrays [`Mesh::append`] fills in for one side: computed normals and tangents, the zero
+/// UVs the tangents were computed from, or zero UVs to fill in place.
+#[derive(Default)]
+struct Staged {
+    normals: Option<Vec<Vec3>>,
+    tangents: Option<Vec<Vec4>>,
+    uvs: Option<Vec<Vec2>>,
+    zero_uvs: bool,
+}
+
+/// `len` copies of `value` in a reserved array, or an error naming `what`.
+fn try_filled<T: Clone>(len: usize, value: T, what: &'static str) -> Result<Vec<T>> {
+    let mut v = try_with_capacity(len, what)?;
+    v.resize(len, value);
+    Ok(v)
 }
 
 /// The largest absolute position component and largest absolute UV component must each be
@@ -143,31 +168,131 @@ impl Mesh {
     }
 
     /// The edges wireframes draw: each vertex pair once (smaller index first), leaving out
-    /// polygon diagonals ([`Mesh::diagonals`]) unless only one triangle has the edge (a UV seam
-    /// split it from its twin), per material in `0..materials.len().max(1)`.
+    /// polygon diagonals ([`Mesh::diagonals`]) unless only one triangle has matching endpoint
+    /// positions, UVs and normals in the same polygon, per material in `0..materials.len().max(1)`.
+    /// A polygon is the triangles joined by hidden diagonals at the same end positions, in any
+    /// listing order.
+    /// A diagonal whose end positions more than two triangles mark as hidden (coincident
+    /// polygons) is drawn.
     pub fn wire_edges(&self) -> Vec<Vec<(u32, u32)>> {
         (0..self.materials.len().max(1))
             .map(|m| {
-                // Edge → (real in some triangle, triangles using it), in first-seen order.
-                let mut edges: Vec<((u32, u32), bool, u8)> = Vec::new();
+                if self.diagonals.is_empty() {
+                    let mut seen = std::collections::HashSet::new();
+                    return self
+                        .listed_triangles(m)
+                        .filter_map(|t| self.indices.get(t * 3..t * 3 + 3))
+                        .flat_map(|v| [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])])
+                        .map(|(a, b)| (a.min(b), a.max(b)))
+                        .filter(|edge| seen.insert(*edge))
+                        .collect();
+                }
+                // Each edge stores its visibility and its polygon with the endpoint aliases there, in
+                // first-seen order.
+                type Edge = ((u32, u32), bool, (usize, (u32, u32)));
+                let mut edges: Vec<Edge> = Vec::new();
                 let mut at: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+                let mut aliases = std::collections::HashMap::new();
+                let mut canonical_vertex = |v: u32, polygon: usize| {
+                    #[cfg(test)]
+                    tests::WIRE_ALIAS_LOOKUPS.with(|count| count.set(count.get() + 1));
+                    let (Some(position), Some(uv), Some(normal)) =
+                        (self.positions.get(v as usize), self.uvs.get(v as usize), self.normals.get(v as usize))
+                    else {
+                        return v;
+                    };
+                    let bits = |coordinate: f32| if coordinate == 0.0 { 0 } else { coordinate.to_bits() };
+                    let key = (polygon, position.to_array().map(bits), uv.to_array().map(bits), normal.to_array().map(bits));
+                    *aliases.entry(key).or_insert(v)
+                };
+                let bits = |p: Vec3| p.to_array().map(|c| if c == 0.0 { 0 } else { c.to_bits() });
+                let diagonal_at = |a: u32, b: u32| -> Option<EdgePositions> {
+                    let (a, b) = (bits(*self.positions.get(a as usize)?), bits(*self.positions.get(b as usize)?));
+                    Some((a.min(b), a.max(b)))
+                };
+                // A diagonal at the same positions in more than two triangles (coincident polygons)
+                // cannot be matched to its own polygon, so it stays visible.
+                // Each triangle counts once per position pair.
+                let hidden_diagonals = |t: usize, hidden: u8| {
+                    let mut found: [Option<EdgePositions>; 3] = [None; 3];
+                    if let Some(v) = self.indices.get(t * 3..t * 3 + 3) {
+                        for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
+                            if hidden >> i & 1 != 0
+                                && let Some(diagonal) = diagonal_at(a, b)
+                                && !found.contains(&Some(diagonal))
+                            {
+                                found[i] = Some(diagonal);
+                            }
+                        }
+                    }
+                    found.into_iter().flatten()
+                };
+                let mut diagonal_uses: std::collections::HashMap<EdgePositions, u32> = std::collections::HashMap::new();
                 for t in self.listed_triangles(m) {
+                    for diagonal in hidden_diagonals(t, self.diagonals.get(t).copied().unwrap_or(0) & 7) {
+                        *diagonal_uses.entry(diagonal).or_default() += 1;
+                    }
+                }
+                // Hidden-edge masks after the coincident-polygon fallback, in listing order.
+                let triangles: Vec<(usize, u8)> = self
+                    .listed_triangles(m)
+                    .filter_map(|t| {
+                        let v = self.indices.get(t * 3..t * 3 + 3)?;
+                        let mut hidden = self.diagonals.get(t).copied().unwrap_or(0) & 7;
+                        for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
+                            if hidden >> i & 1 != 0 && diagonal_at(a, b).is_some_and(|diagonal| diagonal_uses.get(&diagonal).is_some_and(|&n| n > 2))
+                            {
+                                hidden &= !(1 << i);
+                            }
+                        }
+                        Some((t, hidden))
+                    })
+                    .collect();
+                // Triangles joined by a hidden diagonal at the same positions form one polygon, in
+                // any listing order (subdivision puts real triangles between a diagonal's halves).
+                let mut parent: Vec<usize> = (0..triangles.len()).collect();
+                let find = |parent: &mut Vec<usize>, mut i: usize| {
+                    while parent[i] != i {
+                        parent[i] = parent[parent[i]];
+                        i = parent[i];
+                    }
+                    i
+                };
+                let mut first_side: std::collections::HashMap<EdgePositions, usize> = std::collections::HashMap::new();
+                for (j, &(t, hidden)) in triangles.iter().enumerate() {
+                    for diagonal in hidden_diagonals(t, hidden) {
+                        let other = *first_side.entry(diagonal).or_insert(j);
+                        let (a, b) = (find(&mut parent, j), find(&mut parent, other));
+                        parent[a.max(b)] = a.min(b);
+                    }
+                }
+                // Incidents count per polygon, since aliases are vertex indices within one polygon.
+                let mut incidents: std::collections::HashMap<(usize, (u32, u32)), u8> = std::collections::HashMap::new();
+                for (j, &(t, hidden)) in triangles.iter().enumerate() {
                     let Some(v) = self.indices.get(t * 3..t * 3 + 3) else { continue };
-                    let hidden = self.diagonals.get(t).copied().unwrap_or(0);
+                    let polygon = find(&mut parent, j);
+                    // A degenerate triangle can map two of its edges to one pair; it counts once.
+                    let mut counted: [Option<(u32, u32)>; 3] = [None; 3];
                     for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
                         let key = (a.min(b), a.max(b));
+                        let (a, b) = (canonical_vertex(a, polygon), canonical_vertex(b, polygon));
+                        let connected = (polygon, (a.min(b), a.max(b)));
+                        if !counted.contains(&Some(connected.1)) {
+                            counted[i] = Some(connected.1);
+                            let n = incidents.entry(connected).or_default();
+                            *n = n.saturating_add(1);
+                        }
                         let real = hidden >> i & 1 == 0;
                         let e = *at.entry(key).or_insert_with(|| {
-                            edges.push((key, false, 0));
+                            edges.push((key, false, connected));
                             edges.len() - 1
                         });
-                        if let Some((_, r, n)) = edges.get_mut(e) {
+                        if let Some((_, r, _)) = edges.get_mut(e) {
                             *r |= real;
-                            *n = n.saturating_add(1);
                         }
                     }
                 }
-                edges.into_iter().filter(|(_, real, n)| *real || *n == 1).map(|(k, ..)| k).collect()
+                edges.into_iter().filter(|(_, real, connected)| *real || incidents.get(connected) == Some(&1)).map(|(k, ..)| k).collect()
             })
             .collect()
     }
@@ -444,8 +569,9 @@ impl Mesh {
     /// vertex each copy was made from, so per-vertex data held outside the mesh can be extended
     /// to match: copy `i` is vertex `old_count + i`.
     ///
-    /// [`Mesh::wire_edges`] matches the two sides of a polygon diagonal by vertex index, so a
-    /// hidden diagonal whose endpoints were split on one side is drawn afterwards.
+    /// [`Mesh::wire_edges`] matches the two sides of a polygon diagonal by endpoint position, UV
+    /// and normal within the same polygon. Tangents are not part of that match, so a hidden
+    /// diagonal whose endpoints were split here stays hidden.
     /// Out-of-range indices, an index buffer length that is not a multiple of 3, or a nonempty
     /// colors array whose length differs from the vertex count leave the topology unchanged, compute
     /// tangents with [`Mesh::compute_tangents`], and return an empty list.
@@ -700,32 +826,258 @@ impl Mesh {
     }
 
     /// Append `other`, offsetting indices; its submeshes keep their material indices shifted by
-    /// this mesh's material count.
-    pub fn append(&mut self, other: &Mesh) {
-        let base = self.positions.len() as u32;
-        let ibase = self.indices.len() as u32;
-        let mbase = self.materials.len();
-        self.positions.extend_from_slice(&other.positions);
-        self.normals.extend_from_slice(&other.normals);
-        self.tangents.extend_from_slice(&other.tangents);
-        self.uvs.extend_from_slice(&other.uvs);
-        if !(self.colors.is_empty() && other.colors.is_empty()) {
-            // Vertices of the side without colors become white.
-            self.colors.resize(base as usize, Vec4::ONE);
-            self.colors.extend(other.colors.iter().copied().chain(std::iter::repeat(Vec4::ONE)).take(other.positions.len()));
+    /// this mesh's material count. Returns an error when an index of either mesh is out of range or
+    /// a rebased index or submesh range would not fit in `u32`. When both sides have vertices and
+    /// only one side has normals, UVs or tangents for every vertex, the other side gets them
+    /// (computed normals and tangents, zero UVs), so the attribute arrays stay as long as the
+    /// positions. A side whose normals are computed also gets its tangents computed when the
+    /// result has tangents. A side with submeshes and no material list gets one unnamed material
+    /// when the other side brings materials or submeshes; otherwise it keeps its implicit
+    /// material 0. The copies and the arrays that grow are reserved before this mesh changes, and a reservation that fails is `OutOfMemory`; computing missing
+    /// normals and tangents ([`Mesh::compute_normals`], [`Mesh::compute_tangents`]) allocates
+    /// without reserving. Every error leaves this mesh's contents unchanged; the capacity of an
+    /// array reserved before a later reservation failed can be larger.
+    ///
+    /// Both index buffers must hold whole triangles, the result at most [`MAX_TRIANGLES`]
+    /// triangles, and each submesh range and material must lie inside its own mesh's indices and
+    /// material list (material 0 when the list is empty). A normal, UV or tangent array must be
+    /// empty or hold one entry per vertex. Diagonal entries of a mesh without triangles are
+    /// dropped. Each call checks every index and submesh of both meshes; to merge many parts in
+    /// time proportional to their total size, use [`Mesh::append_all`].
+    pub fn append(&mut self, other: &Mesh) -> Result<()> {
+        self.append_part(other, true)
+    }
+
+    /// Append each of `parts` in order, as [`Mesh::append`] does. This mesh's indices and
+    /// submeshes are checked once, before the first part; every part is checked in full. On an
+    /// error, the parts before the failing one stay appended and the failing part leaves this
+    /// mesh's contents as they were before it. `parts` is read one part at a time, so a caller
+    /// can produce each part as it goes.
+    pub fn append_all<I>(&mut self, parts: I) -> Result<()>
+    where
+        I: IntoIterator,
+        I::Item: std::borrow::Borrow<Mesh>,
+    {
+        for (i, part) in parts.into_iter().enumerate() {
+            // After a checked append, this mesh holds only checked indices and submeshes.
+            self.append_part(std::borrow::Borrow::borrow(&part), i == 0)?;
         }
-        if !(self.diagonals.is_empty() && other.diagonals.is_empty()) {
+        Ok(())
+    }
+
+    /// [`Mesh::append`], checking this mesh's indices and submeshes only when `check_self` is set.
+    fn append_part(&mut self, other: &Mesh, check_self: bool) -> Result<()> {
+        let too_large = |what| GeomError::Invalid(format!("the appended {what} do not fit in u32"));
+        let vertices = self.positions.len().checked_add(other.positions.len()).ok_or_else(|| too_large("vertices"))?;
+        // The last vertex index is `vertices - 1`.
+        if vertices > 0 && u32::try_from(vertices - 1).is_err() {
+            return Err(too_large("vertices"));
+        }
+        // A partial triangle on either side would take indices from the other.
+        if !self.indices.len().is_multiple_of(3) || !other.indices.len().is_multiple_of(3) {
+            return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
+        }
+        #[cfg(test)]
+        let cap = tests::APPEND_TRIANGLE_CAP.with(|cap| cap.get()).unwrap_or(MAX_TRIANGLES);
+        #[cfg(not(test))]
+        let cap = MAX_TRIANGLES;
+        if self.triangle_count().saturating_add(other.triangle_count()) > cap {
+            return Err(GeomError::Invalid(format!("the appended mesh has more than {cap} triangles")));
+        }
+        for (m, side, limit) in [(&*self, "this mesh", if check_self { usize::MAX } else { 0 }), (other, "the appended mesh", usize::MAX)] {
+            // An index past its own vertices would point into the other side after the append.
+            if let Some(bad) = m.indices.iter().take(limit).find(|&&i| {
+                #[cfg(test)]
+                tests::APPEND_INDICES_SCANNED.with(|count| count.set(count.get() + 1));
+                i as usize >= m.positions.len()
+            }) {
+                return Err(GeomError::Invalid(format!("index {bad} of {side} out of range ({} vertices)", m.positions.len())));
+            }
+            // A range past its own indices would list the other side's triangles after the append.
+            if let Some(s) = m.submeshes.iter().take(limit).find(|s| u64::from(s.start) + u64::from(s.count) > m.indices.len() as u64) {
+                return Err(GeomError::Invalid(format!("submesh {} of {side} is out of range", s.name)));
+            }
+            // A material past its own list would point at the other side's materials after the append.
+            if let Some(s) = m.submeshes.iter().take(limit).find(|s| s.material >= m.materials.len().max(1)) {
+                return Err(GeomError::Invalid(format!("submesh {} of {side} uses material {}, past its material list", s.name, s.material)));
+            }
+            // Only an omitted attribute array is filled in; one of another length is rejected.
+            for (what, len) in [("normals", m.normals.len()), ("UVs", m.uvs.len()), ("tangents", m.tangents.len())] {
+                if len != 0 && len != m.positions.len() {
+                    return Err(GeomError::Invalid(format!("{side} has {len} {what} for {} vertices", m.positions.len())));
+                }
+            }
+        }
+        let ibase = u32::try_from(self.indices.len()).map_err(|_| too_large("indices"))?;
+        let index_count = self.indices.len().checked_add(other.indices.len()).ok_or_else(|| too_large("indices"))?;
+        u32::try_from(index_count).map_err(|_| too_large("indices"))?;
+        // Submeshes of a mesh without a material list use material 0, which gets an unnamed entry
+        // so that it stays apart from the other mesh's materials.
+        // A side that is alone in using materials keeps its implicit material 0.
+        let unnamed = |m: &Mesh| m.materials.is_empty() && !m.submeshes.is_empty();
+        let self_unnamed = unnamed(self) && !(other.materials.is_empty() && other.submeshes.is_empty());
+        let other_unnamed = unnamed(other) && (!self.materials.is_empty() || self_unnamed);
+        let mbase = self.materials.len() + usize::from(self_unnamed);
+        let mut submeshes = try_with_capacity(other.submeshes.len(), "submeshes")?;
+        for s in &other.submeshes {
+            let start = s.start.checked_add(ibase).ok_or_else(|| too_large("submeshes"))?;
+            start.checked_add(s.count).ok_or_else(|| too_large("submeshes"))?;
+            let material = s.material.checked_add(mbase).ok_or_else(|| too_large("submeshes"))?;
+            submeshes.push(SubMesh { name: try_name(&s.name)?, material, start, count: s.count });
+        }
+        let mut names = try_with_capacity(other.materials.len(), "materials")?;
+        for name in &other.materials {
+            names.push(try_name(name)?);
+        }
+
+        let complete = |m: &Mesh| {
+            (
+                per_vertex(m.normals.len(), m.positions.len()),
+                per_vertex(m.uvs.len(), m.positions.len()),
+                per_vertex(m.tangents.len(), m.positions.len()),
+            )
+        };
+        let ((sn, su, st), (on, ou, ot)) = (complete(self), complete(other));
+        let need_tangents = st || ot;
+        let (need_normals, need_uvs) = (sn || on || need_tangents, su || ou || need_tangents);
+        // A side that lacks normals or tangents the result needs gets them computed on a copy of
+        // its vertex arrays, so an error leaves both meshes unchanged; only the computed arrays
+        // are kept. Missing UVs are zero and need no copy.
+        let staged = |m: &Mesh, (has_normals, has_uvs, has_tangents): (bool, bool, bool)| -> Result<Staged> {
+            if self.positions.is_empty() || other.positions.is_empty() {
+                return Ok(Staged::default());
+            }
+            let fill_normals = need_normals && !has_normals;
+            // Tangents kept beside newly computed normals could be parallel to them.
+            let fill_tangents = need_tangents && (!has_tangents || !has_normals);
+            let fill_uvs = need_uvs && !has_uvs;
+            if !fill_normals && !fill_tangents {
+                return Ok(Staged { zero_uvs: fill_uvs, ..Staged::default() });
+            }
+            let mut w = m.vertex_copy()?;
+            if fill_normals {
+                w.compute_normals();
+            }
+            // Tangents are computed from UVs, so missing ones are reserved here, not by
+            // `compute_tangents`.
+            if fill_uvs && fill_tangents {
+                w.uvs = try_filled(w.positions.len(), Vec2::ZERO, "UVs")?;
+            }
+            if fill_tangents {
+                w.compute_tangents();
+            }
+            Ok(Staged {
+                normals: fill_normals.then_some(w.normals),
+                tangents: fill_tangents.then_some(w.tangents),
+                uvs: (fill_uvs && fill_tangents).then_some(w.uvs),
+                zero_uvs: fill_uvs && !fill_tangents,
+            })
+        };
+        let o = other;
+        let mut os = staged(other, (on, ou, ot))?;
+        let mut ss = staged(self, (sn, su, st))?;
+        let base = self.positions.len();
+        let has_colors = !(self.colors.is_empty() && other.colors.is_empty());
+        // Diagonal entries of a side without triangles describe no edge.
+        let has_diagonals = (self.triangle_count() > 0 && !self.diagonals.is_empty()) || (other.triangle_count() > 0 && !other.diagonals.is_empty());
+
+        // Reserve every array before changing any of them: reserving leaves their contents as
+        // they are.
+        let wanted = |on: bool, len: usize| if on { len } else { 0 };
+        let diagonals = wanted(has_diagonals, (ibase as usize / 3 + other.triangle_count()).saturating_sub(self.diagonals.len()));
+        self.diagonals.try_reserve(diagonals).map_err(|_| oom("diagonals"))?;
+        let materials = other.materials.len() + usize::from(self_unnamed) + usize::from(other_unnamed);
+        self.materials.try_reserve(materials).map_err(|_| oom("materials"))?;
+        self.submeshes.try_reserve(submeshes.len()).map_err(|_| oom("submeshes"))?;
+        // Use exact growth when the receiver has staged attribute arrays or needs zero UVs;
+        // otherwise use amortized growth.
+        let exact = ss.normals.is_some() || ss.tangents.is_some() || ss.uvs.is_some() || ss.zero_uvs;
+        fn grow<T>(v: &mut Vec<T>, additional: usize, exact: bool, what: &'static str) -> Result<()> {
+            if exact { v.try_reserve_exact(additional) } else { v.try_reserve(additional) }.map_err(|_| oom(what))
+        }
+        let total = base + o.positions.len();
+        grow(&mut self.positions, o.positions.len(), exact, "positions")?;
+        let normals = ss.normals.as_mut().unwrap_or(&mut self.normals);
+        grow(normals, os.normals.as_deref().unwrap_or(&o.normals).len(), exact, "normals")?;
+        let tangents = ss.tangents.as_mut().unwrap_or(&mut self.tangents);
+        grow(tangents, os.tangents.as_deref().unwrap_or(&o.tangents).len(), exact, "tangents")?;
+        let uvs = ss.uvs.as_mut().unwrap_or(&mut self.uvs);
+        let uv_count =
+            if ss.zero_uvs { base } else { uvs.len() } + if os.zero_uvs { o.positions.len() } else { os.uvs.as_deref().unwrap_or(&o.uvs).len() };
+        grow(uvs, uv_count.saturating_sub(uvs.len()), exact, "UVs")?;
+        let colors = wanted(has_colors, total.saturating_sub(self.colors.len()));
+        grow(&mut self.colors, colors, exact, "colors")?;
+        grow(&mut self.indices, o.indices.len(), exact, "indices")?;
+
+        if let Some(n) = ss.normals.take() {
+            self.normals = n;
+        }
+        if let Some(u) = ss.uvs.take() {
+            self.uvs = u;
+        }
+        if let Some(t) = ss.tangents.take() {
+            self.tangents = t;
+        }
+        if ss.zero_uvs {
+            self.uvs.resize(base, Vec2::ZERO);
+        }
+        self.positions.extend_from_slice(&o.positions);
+        if need_normals {
+            self.normals.extend_from_slice(os.normals.as_deref().unwrap_or(&o.normals));
+        } else {
+            self.normals.clear();
+        }
+        if need_tangents {
+            self.tangents.extend_from_slice(os.tangents.as_deref().unwrap_or(&o.tangents));
+        } else {
+            self.tangents.clear();
+        }
+        if need_uvs {
+            if os.zero_uvs {
+                self.uvs.resize(total, Vec2::ZERO);
+            } else {
+                self.uvs.extend_from_slice(os.uvs.take().as_deref().unwrap_or(&o.uvs));
+            }
+        } else {
+            self.uvs.clear();
+        }
+        if has_colors {
+            // Vertices of the side without colors become white.
+            self.colors.resize(base, Vec4::ONE);
+            self.colors.extend(o.colors.iter().copied().chain(std::iter::repeat(Vec4::ONE)).take(o.positions.len()));
+        }
+        if has_diagonals {
             self.diagonals.resize(ibase as usize / 3, 0);
             self.diagonals.extend(other.diagonals.iter().copied().chain(std::iter::repeat(0)).take(other.triangle_count()));
+        } else {
+            self.diagonals.clear();
         }
-        self.indices.extend(other.indices.iter().map(|i| i + base));
-        self.materials.extend(other.materials.iter().cloned());
-        self.submeshes.extend(other.submeshes.iter().map(|s| SubMesh {
-            name: s.name.clone(),
-            material: s.material + mbase,
-            start: s.start + ibase,
-            count: s.count,
-        }));
+        // `base` exceeds `u32` only when `other` has no vertices, and so no indices to rebase.
+        let rebase = u32::try_from(base).unwrap_or(u32::MAX);
+        self.indices.extend(o.indices.iter().map(|i| i + rebase));
+        if self_unnamed {
+            self.materials.push(String::new());
+        }
+        self.materials.extend(names);
+        if other_unnamed {
+            self.materials.push(String::new());
+        }
+        self.submeshes.extend(submeshes);
+        Ok(())
+    }
+
+    /// A mesh holding reserved copies of this mesh's vertex attributes and indices, and nothing
+    /// else, or `OutOfMemory`.
+    fn vertex_copy(&self) -> Result<Mesh> {
+        Ok(Mesh {
+            positions: try_copy(&self.positions, "positions")?,
+            normals: try_copy(&self.normals, "normals")?,
+            tangents: try_copy(&self.tangents, "tangents")?,
+            uvs: try_copy(&self.uvs, "UVs")?,
+            colors: try_copy(&self.colors, "colors")?,
+            indices: try_copy(&self.indices, "indices")?,
+            ..Mesh::default()
+        })
     }
 
     /// Each triangle split into four at its edge midpoints (shared edges share their midpoint);
@@ -2147,6 +2499,37 @@ mod tests {
 
     use super::*;
 
+    thread_local! {
+        /// Name copies that succeed before the next one fails as out of memory; `None` lets every
+        /// copy succeed.
+        static NAME_COPIES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        /// A smaller triangle cap for [`Mesh::append`] on this thread; `None` keeps [`MAX_TRIANGLES`].
+        pub(super) static APPEND_TRIANGLE_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        pub(super) static APPEND_INDICES_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Endpoint alias lookups [`Mesh::wire_edges`] made on this thread.
+        pub(super) static WIRE_ALIAS_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Let `copies` name copies on this thread succeed and fail the next one, or none with `None`.
+    fn fail_name_copy_after(copies: Option<usize>) {
+        NAME_COPIES_LEFT.with(|left| left.set(copies));
+    }
+
+    /// The out-of-memory error of [`try_name`] when [`fail_name_copy_after`] says this name copy fails.
+    pub(super) fn name_copy() -> Result<()> {
+        NAME_COPIES_LEFT.with(|left| match left.get() {
+            Some(0) => {
+                left.set(None);
+                Err(oom("names"))
+            }
+            Some(k) => {
+                left.set(Some(k - 1));
+                Ok(())
+            }
+            None => Ok(()),
+        })
+    }
+
     #[test]
     fn normalization_preserves_small_coordinates_near_the_center() {
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
@@ -2663,7 +3046,7 @@ mod tests {
         assert_eq!(seam.wire_edges()[0].len(), 6);
         // Appending keeps each side's diagonals on its own triangles.
         let mut a = Mesh::from_parts(m.positions.clone(), None, m.uvs.clone(), vec![0, 1, 2], "A").unwrap();
-        a.append(&m);
+        a.append(&m).unwrap();
         assert_eq!(a.diagonals, vec![0, 0b100, 0b001]);
         assert_eq!(crate::primitives::plane(1.0, 2).wire_edges()[0].len(), 12, "a 2×2 grid of quads has 12 edges");
         // Subdividing hides both halves of the diagonal and nothing else: 16 edges less 2.
@@ -2726,6 +3109,108 @@ mod tests {
         mesh.submeshes[0].count = mesh.indices.len() as u32;
         mesh.diagonals = vec![0b100, 0b001, 0];
         assert_eq!(mesh.wire_edges(), vec![vec![(0, 1), (1, 2), (0, 2), (2, 4), (2, 3), (3, 4), (5, 6), (6, 7), (5, 7)]]);
+    }
+
+    #[test]
+    fn wire_edges_without_diagonals_skip_alias_matching() {
+        let mut m = quad();
+        m.indices.extend_from_slice(&[0, 1, 2]);
+        m.submeshes[0].count += 3;
+        WIRE_ALIAS_LOOKUPS.with(|count| count.set(0));
+        assert_eq!(m.wire_edges(), vec![vec![(0, 1), (1, 2), (0, 2), (2, 3), (0, 3)]]);
+        WIRE_ALIAS_LOOKUPS.with(|count| assert_eq!(count.get(), 0));
+    }
+
+    #[test]
+    fn wire_edges_keep_seams_on_overlapping_polygons() {
+        let mut m = quad();
+        m.diagonals = vec![0b100, 0b001];
+        m.indices[3] = m.duplicate_vertex(0);
+        m.indices[4] = m.duplicate_vertex(2);
+        for v in [4, 5] {
+            m.uvs[v] += Vec2::splat(0.125);
+        }
+        let mut other = m.clone();
+        for (to, from) in [(0, 4), (2, 5), (4, 0), (5, 2)] {
+            other.uvs[to] = m.uvs[from];
+        }
+        m.append(&other).unwrap();
+        m.submeshes[1].material = 0;
+        assert_eq!(m.wire_edges()[0].len(), 12);
+        // Interleaved halves of the two quads cannot be told apart, so their diagonals stay visible.
+        let order = [0, 3, 1, 2];
+        m.indices = order.iter().flat_map(|&t| m.indices[t * 3..t * 3 + 3].to_vec()).collect();
+        m.diagonals = order.iter().map(|&t| m.diagonals[t]).collect();
+        m.submeshes.truncate(1);
+        m.submeshes[0].count = 12;
+        assert_eq!(m.wire_edges()[0].len(), 12);
+    }
+
+    #[test]
+    fn wire_edges_match_aliases_only_within_a_polygon() {
+        let mut mesh = quad();
+        // Vertex 4 copies vertex 0 with another UV, so the quad's diagonal (0, 2) is a seam. A
+        // separate triangle (5, 6, 7) has an edge with the diagonal's positions, UVs and normals.
+        let (p, uv, n) = (mesh.positions.clone(), mesh.uvs.clone(), mesh.normals.clone());
+        mesh.positions.extend([p[0], p[0], p[2], Vec3::Z]);
+        mesh.uvs.extend([Vec2::new(1.5, 0.5), uv[0], uv[2], Vec2::ZERO]);
+        mesh.normals.extend([n[0], n[0], n[2], n[0]]);
+        mesh.indices = vec![0, 1, 2, 4, 2, 3, 5, 6, 7];
+        mesh.submeshes[0].count = mesh.indices.len() as u32;
+        mesh.diagonals = vec![0b100, 0b001, 0];
+        assert_eq!(mesh.wire_edges(), vec![vec![(0, 1), (1, 2), (0, 2), (2, 4), (2, 3), (3, 4), (5, 6), (6, 7), (5, 7)]]);
+    }
+
+    #[test]
+    fn wire_edges_keep_diagonals_across_different_normals() {
+        let mut m = quad();
+        m.diagonals = vec![0b100, 0b001];
+        m.indices[3] = m.duplicate_vertex(0);
+        m.indices[4] = m.duplicate_vertex(2);
+        assert_eq!(m.wire_edges()[0].len(), 4);
+        for v in [4, 5] {
+            m.normals[v] = -m.normals[v];
+        }
+        assert_eq!(m.wire_edges()[0].len(), 6);
+    }
+
+    #[test]
+    fn wire_edges_hide_subdivided_diagonals_with_split_endpoints() {
+        let mut m = quad();
+        m.diagonals = vec![0b100, 0b001];
+        assert_eq!(m.subdivided().wire_edges()[0].len(), 14);
+        m.indices[3] = m.duplicate_vertex(0);
+        m.indices[4] = m.duplicate_vertex(2);
+        let split = m.subdivided();
+        // Real children sit between the halves of each side's diagonal.
+        assert_eq!(split.diagonals, vec![0b100, 0, 0b100, 0, 0b001, 0b001, 0, 0]);
+        assert_eq!(split.wire_edges()[0].len(), 14);
+    }
+
+    #[test]
+    fn wire_edges_count_a_degenerate_triangle_once() {
+        let mut m = quad();
+        // Vertex 2 copies vertex 0, so both hidden edges of the one triangle match (0, 1).
+        m.positions[2] = m.positions[0];
+        m.uvs[2] = m.uvs[0];
+        m.normals[2] = m.normals[0];
+        m.indices = vec![0, 1, 2];
+        m.submeshes[0].count = 3;
+        m.diagonals = vec![0b011];
+        assert_eq!(m.wire_edges(), vec![vec![(0, 1), (1, 2), (0, 2)]]);
+    }
+
+    #[test]
+    fn wire_edges_count_incidents_per_polygon() {
+        // Vertices 4 and 5 copy vertices 0 and 2, so the hidden edge (4, 5) of the first
+        // polygon matches (0, 2) there, and the separate triangle [0, 2, 8] also has (0, 2).
+        let positions = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (1.5, 1.0), (0.0, 0.0), (2.0, 0.0), (1.0, 1.0), (2.0, 1.0), (1.0, -1.0)];
+        let positions: Vec<Vec3> = positions.iter().map(|&(x, y)| Vec3::new(x, y, 0.0)).collect();
+        let uvs = positions.iter().map(|p| p.truncate()).collect();
+        let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 6, 1, 7, 6, 7, 2, 6, 7, 4, 5, 0, 2, 8], "Default").unwrap();
+        m.normals = vec![Vec3::Z; 9];
+        m.diagonals = vec![0b010, 0b110, 0b101, 0b110, 0];
+        assert!(m.wire_edges()[0].contains(&(4, 5)), "{:?}", m.wire_edges());
     }
 
     #[test]
@@ -2986,7 +3471,7 @@ mod tests {
     fn append_offsets_indices_and_materials() {
         let mut a = quad();
         let b = quad();
-        a.append(&b);
+        a.append(&b).unwrap();
         assert_eq!(a.indices[6], 4);
         assert_eq!(a.submeshes[1].material, 1);
         assert_eq!(a.submeshes[1].start, 6);
@@ -2994,14 +3479,288 @@ mod tests {
         // Colors on one side only: the other side's vertices become white.
         let mut red = quad();
         red.colors = vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 4];
-        a.append(&red);
+        a.append(&red).unwrap();
         assert_eq!(a.colors.len(), 12);
         assert_eq!((a.colors[0], a.colors[8]), (Vec4::ONE, Vec4::new(1.0, 0.0, 0.0, 1.0)));
-        a.append(&quad());
+        a.append(&quad()).unwrap();
         assert_eq!(a.colors[15], Vec4::ONE);
         a.validate().unwrap();
         a.colors.pop();
         assert!(a.validate().is_err());
+    }
+
+    #[test]
+    fn append_all_scans_the_receiver_once_and_every_part() {
+        let part = quad();
+        let parts = vec![part.clone(); 128];
+        let mut m = part.clone();
+        APPEND_INDICES_SCANNED.with(|count| count.set(0));
+        m.append_all(&parts).unwrap();
+        assert_eq!(APPEND_INDICES_SCANNED.with(|count| count.get()), part.indices.len() * (parts.len() + 1));
+        m.validate().unwrap();
+
+        let mut broken = m.clone();
+        *broken.indices.last_mut().unwrap() = broken.positions.len() as u32;
+        let before = m.clone();
+        assert!(m.append_all(&[broken]).is_err());
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn append_rejects_a_receiver_with_a_later_invalid_index_or_submesh() {
+        let mut base = quad();
+        base.append(&quad()).unwrap();
+        base.validate().unwrap();
+        let mut bad_index = base.clone();
+        *bad_index.indices.last_mut().unwrap() = bad_index.positions.len() as u32;
+        let mut bad_range = base.clone();
+        bad_range.submeshes.push(SubMesh { name: "late".into(), material: 0, start: 0, count: bad_range.indices.len() as u32 + 3 });
+        let mut bad_material = base.clone();
+        bad_material.submeshes.push(SubMesh { name: "late".into(), material: 99, start: 0, count: 3 });
+        for receiver in [bad_index, bad_range, bad_material] {
+            let mut m = receiver.clone();
+            assert!(m.append(&quad()).is_err());
+            assert_eq!(m, receiver);
+            let mut m = receiver.clone();
+            assert!(m.append_all(&[quad(), quad()]).is_err());
+            assert_eq!(m, receiver);
+        }
+    }
+
+    #[test]
+    fn append_keeps_attributes_aligned() {
+        // A side without normals, UVs and tangents gets them, so every array has one entry per vertex.
+        let mut bare = quad();
+        bare.normals.clear();
+        bare.uvs.clear();
+        bare.tangents.clear();
+        let mut a = quad();
+        a.append(&bare).unwrap();
+        a.validate().unwrap();
+        assert_eq!((a.positions.len(), a.normals.len(), a.uvs.len(), a.tangents.len()), (8, 8, 8, 8));
+        assert_eq!(a.uvs[4..], [Vec2::ZERO; 4]);
+        let mut b = bare.clone();
+        b.append(&quad()).unwrap();
+        b.validate().unwrap();
+        assert_eq!((b.positions.len(), b.normals.len(), b.uvs.len(), b.tangents.len()), (8, 8, 8, 8));
+        // Neither side has any: the result has none either.
+        let mut c = bare.clone();
+        c.append(&bare).unwrap();
+        assert_eq!((c.positions.len(), c.normals.len(), c.uvs.len(), c.tangents.len()), (8, 0, 0, 0));
+        // An index past the other mesh's vertices would point into this one after rebasing.
+        let mut broken = quad();
+        broken.indices[0] = 4;
+        let before = quad();
+        let mut d = quad();
+        assert!(d.append(&broken).is_err());
+        assert_eq!(d, before);
+    }
+
+    #[test]
+    fn append_of_an_empty_mesh_passes_no_attributes_on() {
+        let mut a = quad();
+        a.tangents.clear();
+        let before = a.clone();
+        a.append(&Mesh::default()).unwrap();
+        assert_eq!(a, before);
+        let mut e = Mesh::default();
+        e.append(&before).unwrap();
+        assert_eq!((e.positions.len(), e.normals.len(), e.uvs.len(), e.tangents.len()), (4, 4, 4, 0));
+        for missing_normals in [true, false] {
+            let mut a = quad();
+            if missing_normals {
+                a.normals.clear();
+                a.tangents.fill(Vec4::new(0.0, 0.0, 1.0, -1.0));
+            } else {
+                a.uvs.clear();
+            }
+            let before = a.clone();
+            a.append(&Mesh::default()).unwrap();
+            assert_eq!(a, before);
+            let mut e = Mesh::default();
+            e.append(&before).unwrap();
+            assert_eq!(e, before);
+        }
+    }
+
+    #[test]
+    fn append_keeps_unnamed_materials_apart() {
+        // A submesh may use material 0 of an empty material list.
+        let mut unnamed = quad();
+        unnamed.materials.clear();
+        let mut a = unnamed.clone();
+        a.append(&quad()).unwrap();
+        a.validate().unwrap();
+        assert_eq!(a.materials, vec![String::new(), "Default".to_string()]);
+        assert_eq!((a.submeshes[0].material, a.submeshes[1].material), (0, 1));
+        let mut b = quad();
+        b.append(&unnamed).unwrap();
+        b.validate().unwrap();
+        assert_eq!(b.materials, vec!["Default".to_string(), String::new()]);
+        assert_eq!((b.submeshes[0].material, b.submeshes[1].material), (0, 1));
+    }
+
+    /// A quad whose two triangles are submeshes named `c` and `d`, with materials `a` and `b`.
+    fn named_quad(a: &str, b: &str, c: &str, d: &str) -> Mesh {
+        let mut m = quad();
+        m.materials = vec![a.into(), b.into()];
+        m.submeshes = vec![SubMesh { name: c.into(), material: 1, start: 0, count: 3 }, SubMesh { name: d.into(), material: 0, start: 3, count: 3 }];
+        m
+    }
+
+    #[test]
+    fn append_leaves_the_mesh_unchanged_when_a_name_copy_fails() {
+        let other = named_quad("a", "b", "c", "d");
+        let mut m = quad();
+        let before = m.clone();
+        // The two submesh names are copied first, then the two material names.
+        for copies in 0..4 {
+            fail_name_copy_after(Some(copies));
+            assert_eq!(m.append(&other), Err(GeomError::OutOfMemory("names")), "after {copies} copies");
+            assert_eq!(m, before, "after {copies} copies");
+        }
+        fail_name_copy_after(None);
+        m.append(&other).unwrap();
+        assert_eq!(m.materials, ["Default", "a", "b"]);
+    }
+
+    #[test]
+    fn append_rejects_an_incomplete_triangle_on_either_side() {
+        // Without the check, `[0]` and `[0, 1, 2]` concatenate into a buffer whose first
+        // triangle mixes indices of both meshes.
+        let mut partial = quad();
+        partial.indices = vec![0];
+        partial.submeshes.clear();
+        let before = partial.clone();
+        let mut m = partial.clone();
+        assert!(m.append(&quad()).is_err());
+        assert_eq!(m, before);
+        let mut m = quad();
+        let before = m.clone();
+        assert!(m.append(&partial).is_err());
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn append_rejects_a_result_past_the_triangle_cap() {
+        let mesh = |triangles: usize| Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: [0, 1, 2].repeat(triangles), ..Mesh::default() };
+        APPEND_TRIANGLE_CAP.with(|cap| cap.set(Some(5)));
+        let mut m = mesh(2);
+        let before = m.clone();
+        let cap = GeomError::Invalid("the appended mesh has more than 5 triangles".into());
+        assert_eq!(m.append(&mesh(4)), Err(cap));
+        assert_eq!(m, before);
+        m.append(&mesh(3)).unwrap();
+        assert_eq!(m.triangle_count(), 5);
+        APPEND_TRIANGLE_CAP.with(|cap| cap.set(None));
+    }
+
+    #[test]
+    fn append_rejects_a_submesh_past_its_own_indices() {
+        // A range past the receiver's indices would list the appended triangles too.
+        let mut long = quad();
+        long.submeshes[0].count = 9;
+        let before = long.clone();
+        let mut m = long.clone();
+        assert!(m.append(&quad()).is_err());
+        assert_eq!(m, before);
+        let mut m = quad();
+        let before = m.clone();
+        assert!(m.append(&long).is_err());
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn append_rejects_a_submesh_material_past_its_own_list() {
+        // Material 1 of an empty list would become the appended mesh's first material.
+        let mut past = quad();
+        past.materials.clear();
+        past.submeshes[0].material = 1;
+        let before = past.clone();
+        let mut m = past.clone();
+        assert!(m.append(&quad()).is_err());
+        assert_eq!(m, before);
+        let mut m = quad();
+        let before = m.clone();
+        assert!(m.append(&past).is_err());
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn append_rejects_an_index_past_the_receivers_vertices() {
+        // The index would point at the appended mesh's first vertex after the append.
+        let mut broken = quad();
+        broken.indices[0] = 4;
+        let before = broken.clone();
+        assert!(broken.append(&quad()).is_err());
+        assert_eq!(broken, before);
+    }
+
+    #[test]
+    fn append_rejects_attribute_arrays_of_another_length() {
+        let mut short = quad();
+        short.uvs.pop();
+        let mut m = quad();
+        let before = m.clone();
+        assert!(m.append(&short).is_err());
+        assert_eq!(m, before);
+        let before = short.clone();
+        assert!(short.append(&quad()).is_err());
+        assert_eq!(short, before);
+    }
+
+    #[test]
+    fn append_recomputes_tangents_beside_computed_normals() {
+        // These tangents lie along the normal that append computes for the side.
+        let mut stale = quad();
+        stale.normals.clear();
+        stale.tangents.fill(Vec4::new(0.0, 0.0, 1.0, 1.0));
+        let mut m = quad();
+        m.append(&stale).unwrap();
+        m.validate().unwrap();
+        assert_eq!(m.tangents.len(), 8);
+        for t in &m.tangents[4..] {
+            assert!(t.truncate().dot(m.normals[4]).abs() < 1e-5, "tangent {t}");
+        }
+    }
+
+    #[test]
+    fn append_fills_missing_uvs_without_copying_the_receiver() {
+        let mut m = quad();
+        m.uvs.clear();
+        m.tangents.clear();
+        m.positions.reserve(16);
+        m.indices.reserve(16);
+        let (positions, indices) = (m.positions.as_ptr(), m.indices.as_ptr());
+        let mut other = quad();
+        other.tangents.clear();
+        m.append(&other).unwrap();
+        assert_eq!((m.positions.len(), m.normals.len(), m.uvs.len()), (8, 8, 8));
+        assert_eq!((m.positions.as_ptr(), m.indices.as_ptr()), (positions, indices));
+    }
+
+    #[test]
+    fn append_keeps_an_implicit_material_when_nothing_brings_materials() {
+        let mut unnamed = quad();
+        unnamed.materials.clear();
+        let before = unnamed.clone();
+        unnamed.append(&Mesh::default()).unwrap();
+        assert_eq!(unnamed, before);
+        let mut e = Mesh::default();
+        e.append(&before).unwrap();
+        assert!(e.materials.is_empty());
+    }
+
+    #[test]
+    fn append_ignores_diagonals_of_a_mesh_without_triangles() {
+        let empty = Mesh { diagonals: vec![7], ..Mesh::default() };
+        let mut m = quad();
+        let before = m.clone();
+        m.append(&empty).unwrap();
+        assert_eq!(m, before);
+        let mut e = empty.clone();
+        e.append(&quad()).unwrap();
+        assert!(e.diagonals.is_empty());
     }
 
     #[test]
