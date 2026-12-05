@@ -199,6 +199,21 @@ pub struct Float {
     /// the turned object overhang it (see [`Float::line_pad`]). Cleared by [`Float::set_spin`].
     #[serde(skip_serializing_if = "is_false")]
     pub bare_turn: bool,
+    /// A picture's frame shape when it is not a rectangle (a picture cropped to a shape), kept
+    /// for saving. `None` is a rectangle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture_shape: Option<std::sync::Arc<PictureShape>>,
+}
+
+/// The preset shape a picture is cut to (DrawingML `pic:spPr/a:prstGeom`, ECMA-376 Part 1
+/// §20.1.9.18) and its adjust values (`a:avLst/a:gd` with `fmla="val N"`, §20.1.9.11).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureShape {
+    /// The preset's name (`ST_ShapeType`, such as `roundRect` or `ellipse`).
+    pub preset: String,
+    /// Adjust values by guide name, in file order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adjust: Vec<(String, i64)>,
 }
 
 /// Longest alternative text kept (characters): hostile files and commands are capped.
