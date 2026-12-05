@@ -1956,6 +1956,78 @@ fn a_hollow_bar_series_is_outlined_in_its_line_colour_when_the_chart_varies() {
     assert_eq!(strokes_in(&items, &palette), vec![RED; 3]);
 }
 
+#[test]
+fn a_point_with_only_a_no_fill_leaves_its_bar_or_slice_empty() {
+    // Point 1 is hidden by its own `a:noFill`; the series has no fill of its own.
+    let hide = r#"<c:dPt><c:idx val="1"/><c:spPr><a:noFill/></c:spPr></c:dPt>"#;
+    let s = with_dpts(&ser(0, "S", None, &CATS, &["1", "2", "3"]), hide);
+    let pie = format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#);
+    let slices: Vec<Rgb> = filled(&chart_items(&space(&pie), &theme(), 200.0, 150.0)).iter().map(|f| f.0).collect();
+    assert_eq!(slices, vec![accent(0), accent(2)], "pie");
+    let blue = r#"<c:spPr><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr>"#;
+    let s = with_dpts(&ser(0, "S", None, &CATS, &["1", "2", "3"]).replacen("</c:tx>", &format!("</c:tx>{blue}"), 1), hide);
+    let items = chart_items(&space(&column_chart("", &[s])), &theme(), 300.0, 200.0);
+    let bars: Vec<Rgb> = filled(&items).iter().map(|b| b.0).collect();
+    assert_eq!(bars, vec![Rgb(0, 0, 0xFF); 2], "column");
+    // The hidden bar doesn't take the series' red outline.
+    assert!(strokes_in(&items, &[RED]).is_empty(), "outline");
+    // A pie series' own `a:noFill` leaves every slice empty, though the chart varies.
+    let s = ser(0, "S", None, &CATS, &["1", "2", "3"]).replacen("</c:tx>", "</c:tx><c:spPr><a:noFill/></c:spPr>", 1);
+    let pie = format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#);
+    assert!(filled(&chart_items(&space(&pie), &theme(), 200.0, 150.0)).is_empty(), "pie series");
+}
+
+#[test]
+fn a_hidden_point_keeps_a_line_of_its_own() {
+    // Point 1 has `a:noFill` and its own red line; the series has no line of its own, and in
+    // the second case a line with `a:noFill`.
+    let hide =
+        r#"<c:dPt><c:idx val="1"/><c:spPr><a:noFill/><a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr></c:dPt>"#;
+    let plain = ser(0, "S", Some("0000FF"), &CATS, &["1", "2", "3"]);
+    let no_line = plain.replacen("</a:solidFill></c:spPr>", "</a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>", 1);
+    for (s, what) in [(plain, "no series line"), (no_line, "series line off")] {
+        let s = with_dpts(&s, hide);
+        let bars = chart_items(&space(&column_chart("", std::slice::from_ref(&s))), &theme(), 300.0, 200.0);
+        assert_eq!(strokes_in(&bars, &[RED]), vec![RED], "column, {what}");
+        let pie = format!(r#"<c:pieChart><c:varyColors val="0"/>{s}</c:pieChart>"#);
+        assert_eq!(strokes_in(&chart_items(&space(&pie), &theme(), 200.0, 150.0), &[RED]), vec![RED], "pie, {what}");
+    }
+}
+
+#[test]
+fn an_outline_only_pie_series_outlines_its_slices() {
+    // The series has `a:noFill` and a visible red line: every slice is drawn as an outline in
+    // it, not left out (`bars()` outlines a hollow series the same way).
+    let sp = r#"<c:spPr><a:noFill/><a:ln w="19050"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr>"#;
+    let s = ser(0, "S", None, &CATS, &["1", "2", "3"]).replacen("</c:tx>", &format!("</c:tx>{sp}"), 1);
+    for kind in ["pieChart", "doughnutChart"] {
+        let chart = format!(r#"<c:{kind}><c:varyColors val="1"/>{s}</c:{kind}>"#);
+        let items = chart_items(&space(&chart), &theme(), 200.0, 150.0);
+        assert!(filled(&items).is_empty(), "{kind}: no slice is filled");
+        assert_eq!(strokes_in(&items, &[RED]), vec![RED; 3], "{kind}: each slice outlined");
+    }
+    // A slice hidden by its own `a:noFill` in that series still keeps only a line of its own.
+    let hide = r#"<c:dPt><c:idx val="1"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr></c:dPt>"#;
+    let chart = format!(r#"<c:pieChart><c:varyColors val="1"/>{}</c:pieChart>"#, with_dpts(&s, hide));
+    assert_eq!(strokes_in(&chart_items(&space(&chart), &theme(), 200.0, 150.0), &[RED]), vec![RED; 2], "hidden slice");
+}
+
+#[test]
+fn a_hidden_slices_value_label_is_not_white() {
+    let hide = r#"<c:dPt><c:idx val="1"/><c:spPr><a:noFill/></c:spPr></c:dPt>"#;
+    let s = with_dpts(&ser(0, "S", None, &CATS, &["1", "2", "3"]), hide).replacen("<c:cat>", r#"<c:dLbls><c:showVal val="1"/></c:dLbls><c:cat>"#, 1);
+    let pie = format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#);
+    let items = chart_items(&space(&pie), &theme(), 200.0, 150.0);
+    let colour = |t: &str| {
+        items.iter().find_map(|it| match it {
+            GraphicItem::Text { text, color, .. } if text == t => Some(*color),
+            _ => None,
+        })
+    };
+    assert_eq!(colour("1"), Some(Rgb::WHITE), "a filled slice's label");
+    assert!(colour("2").is_some_and(|c| c != Rgb::WHITE), "the empty slice's label: {:?}", colour("2"));
+}
+
 /// The centre of the text item that reads `text`.
 fn text_centre(items: &[GraphicItem], text: &str) -> Option<(f32, f32)> {
     items.iter().find_map(|it| match it {
