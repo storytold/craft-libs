@@ -7,10 +7,10 @@ use super::convert::{trim_cr, uri_list};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::offer;
 #[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
-use super::types::{BITMAP, PDF, PNG, RGBA8, SVG};
+use super::types::{BITMAP, PDF, PNG, RGBA8, RTF, SVG};
 use super::types::{ClipboardError, ClipboardImage, Flavor};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-use super::types::{HTML, RTF, TEXT, URI_LIST};
+use super::types::{HTML, TEXT, URI_LIST};
 
 /// The slow part of a read, run off the UI thread ([`ClipboardBackend::read_later`]); `None` when it reads nothing.
 pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
@@ -20,9 +20,9 @@ pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
 pub type TryLaterRead = Box<dyn FnOnce() -> Result<Option<Flavor>, ClipboardError> + Send>;
 
 /// [`ClipboardBackend::try_read_later`] for a backend whose bitmap read is slow (a full decode and an RGBA copy), and
-/// whose SVG, PDF and PNG reads wait for the source to send every byte.
+/// whose RTF, SVG, PDF and PNG reads wait for the source to send every byte.
 ///
-/// The formats before the first bitmap or encoded type in `mimes` are read now. When `holds` says the clipboard has
+/// The formats before the first bitmap or encoded type (RTF, SVG, PDF or PNG) in `mimes` are read now. When `holds` says the clipboard has
 /// that type, the returned closure opens a backend with `fresh` and reads `mimes` from that type on, so the transfer
 /// runs on the thread that calls the closure, and returns that read's error. An encoded type the clipboard does not
 /// have is skipped. A bitmap it does not have is still read now, as [`ClipboardBackend::read`] does, and the formats
@@ -39,7 +39,7 @@ pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     let mut start = 0;
     loop {
         let rest = &mimes[start..];
-        let Some(at) = rest.iter().position(|&mime| matches!(mime, BITMAP | RGBA8 | SVG | PDF | PNG)) else {
+        let Some(at) = rest.iter().position(|&mime| matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG)) else {
             return Ok(read_now(backend.read(rest, limit)?));
         };
         if let Some(flavor) = backend.read(&rest[..at], limit)? {
@@ -337,7 +337,7 @@ impl ClipboardBackend for SystemClipboard {
         offer::has(&mut self.offer, mimes)
     }
 
-    // arboard's get_image decodes the whole bitmap and copies it, and an SVG, PDF or PNG read waits for the source
+    // arboard's get_image decodes the whole bitmap and copies it, and an RTF, SVG, PDF or PNG read waits for the source
     // to send all of its bytes, so these are read in the closure. The check opens the handle first, as `read_image` does, so a missing backend answers Unavailable and sets
     // `unreadable`. When the offer lists no bitmap, the bitmap is still tried now, as `read` does, so a bitmap that
     // arboard decodes but the offer misses still pastes, and an empty clipboard gives no closure.

@@ -216,8 +216,8 @@ pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     mimes.iter().any(|&mime| holds(offer, mime, &mut offered))
 }
 
-/// Whether the offer holds `mime`. [`SVG`] and [`PNG`] on Windows, and [`SVG`], [`PDF`] and [`PNG`] on macOS, are
-/// looked up by the one format [`read_encoded`] reads, so a bitmap in another format does not count as PNG, and a
+/// Whether the offer holds `mime`. [`RTF`], [`SVG`] and [`PNG`] on Windows, and [`RTF`], [`SVG`], [`PDF`] and [`PNG`]
+/// on macOS, are looked up by the one format [`read_rtf`] or [`read_encoded`] reads, so a bitmap in another format does not count as PNG, and a
 /// format past the fixed count [`formats`] lists is still found. Any other type is looked up in [`formats`], which
 /// is asked once and kept in `offered` for the next lookup.
 pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Vec<String>>) -> bool {

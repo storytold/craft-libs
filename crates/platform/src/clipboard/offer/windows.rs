@@ -176,12 +176,13 @@ pub(super) fn formats(_state: &mut State) -> Vec<String> {
     names
 }
 
-/// Whether the clipboard holds the registered format [`encoded`] reads `mime` from, asked of that format alone, so a
-/// format past the first [`MAX_FORMATS`] that [`formats`] lists is still found. `None` for any other type.
+/// Whether the clipboard holds the registered format [`encoded`] (or [`rtf`]) reads `mime` from, asked of that format
+/// alone, so a format past the first [`MAX_FORMATS`] that [`formats`] lists is still found. `None` for any other type.
 pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
     let name = match mime {
         SVG => SVG_FORMAT,
         PNG => PNG_FORMAT,
+        RTF => RTF_FORMAT,
         _ => return None,
     };
     let Some(format) = register(name) else { return Some(false) };
