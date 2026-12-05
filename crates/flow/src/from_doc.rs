@@ -515,7 +515,8 @@ fn direct_spacing(p: &craft_wordmodel::props::ParaProps) -> Spacing {
         left: p.indent_left,
         right: p.indent_right,
         first: p.indent_first,
-        ..Default::default()
+        before_auto: p.space_before_auto == Some(true),
+        after_auto: p.space_after_auto == Some(true),
     }
 }
 
