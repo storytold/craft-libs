@@ -166,7 +166,8 @@ pub fn entry_rows<T>(ui: &mut Ui, entries: &[Entry<T>]) -> Option<usize> {
 
 fn entry_row<T>(ui: &mut Ui, entry: &Entry<T>, values: bool, shortcut: Option<&Label>) -> bool {
     if entry.is_separator() {
-        Divider::horizontal().show(ui);
+        let divider = if entry.is_emphasized_separator() { Divider::horizontal_emphasized() } else { Divider::horizontal() };
+        divider.show(ui);
         return false;
     }
     if entry.is_heading() {
