@@ -83,8 +83,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   by more than the shared vertices the remap already duplicated.
 - `Mesh::uv_tiles` returns no tiles for a mesh without one UV per vertex, or with normals, tangents
   or colors that are present but not one per vertex. Before, it listed tiles from the UVs it could
-  read. `Mesh::map_material_uvs` and `map_material_uvs_with` already return an error for such a
-  mesh, so callers that list tiles before a remap now see both agree.
+  read. `Mesh::map_material_uvs` and `map_material_uvs_with` also return an error for such a mesh.
+  A mesh without normals or tangents still lists its tiles, but a remap of it returns an error
+  because `Mesh::validate` fails.
 
 ## v0.1.0 — 2026-10-12
 
