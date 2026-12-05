@@ -7,6 +7,7 @@ mod builder;
 mod corpus;
 mod corpus_atn;
 mod layer_block_order;
+mod library_link;
 mod malformed;
 mod merged_recovery;
 mod proptests;

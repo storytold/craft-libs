@@ -649,9 +649,20 @@ impl LibraryLink {
 /// before anything else is read, or whose linked-file descriptor names no library asset; an error
 /// for an external item that cannot be read as far as that descriptor.
 pub fn library_link(item: &[u8]) -> Result<Option<LibraryLink>> {
-    // Only an external record can hold a link, so another kind is not read further.
+    read_library_link(item, true)
+}
+
+/// The library link of a linked-layer item, given as much of it as its record holds (`complete`
+/// when that is all the length field declares). The one reader behind [`library_link`] and
+/// [`LinkedRecord::library_link`], so both read every record shape alike.
+fn read_library_link(item: &[u8], complete: bool) -> Result<Option<LibraryLink>> {
+    // Only an external record can hold a link, so another kind is not read further. The kind is
+    // read only from bytes inside the declared item, never from padding.
     if item.first_chunk::<4>().is_some_and(|kind| kind != b"liFE") {
         return Ok(None);
+    }
+    if !complete {
+        return Err(PsdError::invalid("a linked-layer record is cut short"));
     }
     let mut r = Reader::new(item);
     linked_item_head(&mut r)?;
@@ -666,11 +677,18 @@ impl LinkedRecord<'_> {
     /// says (which has no [`item`](Self::item)), so a damaged link is not taken for a record
     /// without one.
     pub fn library_link(&self) -> Result<Option<LibraryLink>> {
-        if self.raw.get(8..12).is_some_and(|kind| kind != b"liFE") {
-            return Ok(None);
+        match self.item() {
+            Some(item) => read_library_link(item, true),
+            None => read_library_link(self.held_item(), false),
         }
-        let item = self.item().ok_or_else(|| PsdError::invalid("a linked-layer record is cut short"))?;
-        library_link(item)
+    }
+
+    /// As much of the item as the record holds: up to the length its length field declares, or
+    /// to the end of the data when that runs past it. Empty when the length field is cut short.
+    fn held_item(&self) -> &[u8] {
+        let declared = self.raw.first_chunk::<8>().map_or(0, |len| u64::from_be_bytes(*len));
+        let end = usize::try_from(declared).unwrap_or(usize::MAX).saturating_add(8).min(self.raw.len());
+        self.raw.get(8..end).unwrap_or_default()
     }
 }
 
