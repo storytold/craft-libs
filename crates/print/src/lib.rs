@@ -952,7 +952,22 @@ pub fn submit_cancellable(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize,
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
         let _ = progress;
-        submit_via(std::process::Command::new("lp"), pdf, job, cancel)
+        // macOS: go through Apple's print system, like Preview, so queues that need a sign-in
+        // (PaperCut, Windows print servers) get the credentials saved in the keychain. `lp`
+        // never reads the keychain, and such a job would wait for authentication forever.
+        #[cfg(target_os = "macos")]
+        if job.printer.is_some() {
+            match macos_native::submit(pdf, job, cancel) {
+                Ok(message) => return Ok(message),
+                // Cancelled, or PrintCore took the job and then failed: `lp` must not send it again.
+                Err(macos_native::Failure::Final(e)) => return Err(e),
+                Err(macos_native::Failure::Fallback(e)) => log::warn!("native macOS print submission failed, falling back to lp: {e}"),
+            }
+        }
+        let message = submit_via(std::process::Command::new("lp"), pdf, job, cancel)?;
+        #[cfg(target_os = "macos")]
+        let message = macos_auth::follow_up(message, job);
+        Ok(message)
     }
     #[cfg(windows)]
     {
@@ -1123,4 +1138,232 @@ pub(crate) mod integration;
 fn main() {
     craft_ui::registry!();
     craft_ui::testing::run(module_path!(), env!("CARGO_PKG_NAME"), &craft_ui::testing::Registry::of(&[register]));
+}
+
+/// Queues that need a sign-in (PaperCut, Windows print servers, `AuthInfoRequired`) hold an
+/// `lp` job as `cups-held-for-authentication`: `lp` has no way to show the macOS password
+/// prompt, so the job would wait forever while the app reports success. Spot that and open the
+/// queue's window, where macOS asks for the credentials (and can keep them in the keychain).
+#[cfg(target_os = "macos")]
+mod macos_auth {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    /// The request id `lp` printed (`request id is Office-42 (1 file(s))`).
+    pub(super) fn request_id(message: &str) -> Option<&str> {
+        message.split_once("request id is ").and_then(|(_, rest)| rest.split_whitespace().next())
+    }
+
+    /// Whether the `lpstat -l -o <queue>` listing shows job `id` held for authentication. A job's
+    /// record is its first line (starting with the id) and the indented lines under it.
+    pub(super) fn held_for_auth(listing: &str, id: &str) -> Option<bool> {
+        let mut lines = listing.lines().skip_while(|l| l.split_whitespace().next() != Some(id));
+        lines.next()?;
+        Some(lines.take_while(|l| l.starts_with(char::is_whitespace)).any(|l| l.contains("held-for-authentication")))
+    }
+
+    pub(super) fn follow_up(message: String, job: &super::Job) -> String {
+        let Some(id) = request_id(&message).map(str::to_owned) else { return message };
+        let Some((queue, _)) = id.rsplit_once('-') else { return message };
+        let queue = job.printer.clone().unwrap_or_else(|| queue.to_owned());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let Ok(out) = Command::new("lpstat").args(["-l", "-o", &queue]).output() else { return message };
+            match held_for_auth(&String::from_utf8_lossy(&out.stdout), &id) {
+                Some(true) => {
+                    return if open_queue(&queue) {
+                        format!("{message} — waiting for printer sign-in: click Resume (↻) in the printer queue window and enter your credentials (tick \"Remember in keychain\")")
+                    } else {
+                        format!("{message} — waiting for printer sign-in: open System Settings › Printers & Scanners › {queue} › Printer Queue…, click Resume (↻) and enter your credentials")
+                    };
+                }
+                Some(false) => std::thread::sleep(Duration::from_millis(300)),
+                None => break, // already printed or gone
+            }
+        }
+        message
+    }
+
+    /// Opens the queue's window, or Printers & Scanners settings; false when neither opened.
+    fn open_queue(printer: &str) -> bool {
+        let opened = |target: &str| Command::new("open").arg(target).status().is_ok_and(|s| s.success());
+        let home = std::env::var("HOME").unwrap_or_default();
+        let app = format!("{home}/Library/Printers/{printer}.app");
+        (std::path::Path::new(&app).exists() && opened(&app)) || opened("x-apple.systempreferences:com.apple.Print-Scan-Settings.extension")
+    }
+}
+
+/// Submission through PrintCore (`PMPrinterPrintWithFile`), which attaches keychain credentials
+/// for authenticated queues the way every native macOS app's print dialog does.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_native {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    type CFRef = *const c_void;
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn PMPrinterCreateFromPrinterID(id: CFRef) -> CFRef;
+        fn PMCreateSession(out: *mut CFRef) -> i32;
+        fn PMSessionSetCurrentPMPrinter(session: CFRef, printer: CFRef) -> i32;
+        fn PMCreatePrintSettings(out: *mut CFRef) -> i32;
+        fn PMSessionDefaultPrintSettings(session: CFRef, settings: CFRef) -> i32;
+        fn PMPrintSettingsSetJobName(s: CFRef, name: CFRef) -> i32;
+        fn PMSetCopies(s: CFRef, copies: u32, lock: u8) -> i32;
+        fn PMSetCollate(s: CFRef, collate: u8) -> i32;
+        fn PMPrintSettingsSetValue(s: CFRef, key: CFRef, value: CFRef, locked: u8) -> i32;
+        fn PMPrinterPrintWithFile(p: CFRef, s: CFRef, f: CFRef, mime: CFRef, url: CFRef) -> i32;
+        fn PMRelease(o: CFRef) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithBytes(a: CFRef, b: *const u8, n: isize, enc: u32, bom: u8) -> CFRef;
+        fn CFURLCreateFromFileSystemRepresentation(a: CFRef, b: *const u8, n: isize, dir: u8) -> CFRef;
+        fn CFRelease(o: CFRef);
+    }
+
+    /// How a native submission failed.
+    pub(super) enum Failure {
+        /// Nothing reached PrintCore: `lp` may try.
+        Fallback(String),
+        /// Cancelled, or PrintCore was asked to print and failed: nothing else may send the job.
+        Final(super::Error),
+    }
+
+    /// A Core Foundation object, released on drop. Never null: [`Cf::new`] refuses null.
+    struct Cf(CFRef);
+    impl Cf {
+        fn new(r: CFRef, what: &str) -> Result<Cf, Failure> {
+            if r.is_null() { Err(Failure::Fallback(format!("couldn't create {what}"))) } else { Ok(Cf(r)) }
+        }
+    }
+    impl Drop for Cf {
+        fn drop(&mut self) {
+            unsafe { CFRelease(self.0) }
+        }
+    }
+    /// A PrintCore object, released with `PMRelease` on drop. Never null.
+    struct Pm(CFRef);
+    impl Drop for Pm {
+        fn drop(&mut self) {
+            unsafe { PMRelease(self.0) };
+        }
+    }
+    fn cfstr(s: &str) -> Result<Cf, Failure> {
+        Cf::new(unsafe { CFStringCreateWithBytes(std::ptr::null(), s.as_ptr(), s.len() as isize, 0x0800_0100, 0) }, "a string")
+    }
+    fn check(status: i32, what: &str) -> Result<(), Failure> {
+        if status == 0 { Ok(()) } else { Err(Failure::Fallback(format!("{what} failed ({status})"))) }
+    }
+
+    /// The private job folder, removed however submission ends. Only a folder this call created
+    /// is owned (and removed).
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn create() -> Result<TempDir, Failure> {
+            use std::os::unix::fs::DirBuilderExt;
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            // The per-user $TMPDIR is private to this user on macOS; the folder is owner-only on
+            // top of that. `create` fails on an existing path, so a clash is retried, never shared.
+            for _ in 0..16 {
+                let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+                let path = std::env::temp_dir().join(format!("craft-print-{}-{nanos}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+                match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                    Ok(()) => return Ok(TempDir(path)),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(Failure::Fallback(e.to_string())),
+                }
+            }
+            Err(Failure::Fallback("couldn't create a private print folder".into()))
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub(super) fn submit(pdf: &[u8], job: &super::Job, cancel: &super::Cancel) -> Result<String, Failure> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let printer_name = job.printer.as_deref().ok_or_else(|| Failure::Fallback("no printer".into()))?;
+        // PrintCore takes a file.
+        let dir = TempDir::create()?;
+        let path = dir.0.join("job.pdf");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut f| f.write_all(pdf))
+            .map_err(|e| Failure::Fallback(e.to_string()))?;
+
+        let id = cfstr(printer_name)?;
+        let printer = unsafe { PMPrinterCreateFromPrinterID(id.0) };
+        if printer.is_null() {
+            return Err(Failure::Fallback(format!("unknown printer {printer_name}")));
+        }
+        let printer = Pm(printer);
+        // Settings start from the printer's own defaults (duplex, paper…); the job's choices go on top.
+        let mut session: CFRef = std::ptr::null();
+        check(unsafe { PMCreateSession(&mut session) }, "PMCreateSession")?;
+        if session.is_null() {
+            return Err(Failure::Fallback("PMCreateSession returned no session".into()));
+        }
+        let session = Pm(session);
+        check(unsafe { PMSessionSetCurrentPMPrinter(session.0, printer.0) }, "PMSessionSetCurrentPMPrinter")?;
+        let mut settings: CFRef = std::ptr::null();
+        check(unsafe { PMCreatePrintSettings(&mut settings) }, "PMCreatePrintSettings")?;
+        if settings.is_null() {
+            return Err(Failure::Fallback("PMCreatePrintSettings returned no settings".into()));
+        }
+        let settings = Pm(settings);
+        check(unsafe { PMSessionDefaultPrintSettings(session.0, settings.0) }, "PMSessionDefaultPrintSettings")?;
+        let title = cfstr(&job.title)?;
+        check(unsafe { PMPrintSettingsSetJobName(settings.0, title.0) }, "PMPrintSettingsSetJobName")?;
+        check(unsafe { PMSetCopies(settings.0, job.copies.clamp(1, 999), 0) }, "PMSetCopies")?;
+        check(unsafe { PMSetCollate(settings.0, u8::from(job.collate)) }, "PMSetCollate")?;
+        // The same CUPS options `lp -o` would get; PrintCore passes them on to the job.
+        let args = super::lp_args(job);
+        let mut it = args.iter();
+        while let Some(arg) = it.next() {
+            if arg == "-o"
+                && let Some((k, v)) = it.next().and_then(|o| o.split_once('='))
+            {
+                let (key, value) = (cfstr(k)?, cfstr(v)?);
+                check(unsafe { PMPrintSettingsSetValue(settings.0, key.0, value.0, 0) }, &format!("setting {k}"))?;
+            }
+        }
+        let bytes = path.as_os_str().as_encoded_bytes();
+        let url = Cf::new(unsafe { CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize, 0) }, "the file URL")?;
+        let mime = cfstr("application/pdf")?;
+        // Cancellable until here; from now on the job may reach the spooler.
+        cancel.start_sending().map_err(Failure::Final)?;
+        let status = unsafe { PMPrinterPrintWithFile(printer.0, settings.0, std::ptr::null(), mime.0, url.0) };
+        if status != 0 {
+            return Err(Failure::Final(super::Error::Spool(format!("PMPrinterPrintWithFile failed ({status})"))));
+        }
+        Ok(format!("sent to {printer_name}"))
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_auth_tests {
+    use super::macos_auth::{held_for_auth, request_id};
+    use craft_ui::testing::trial;
+
+    const LISTING: &str = "Office-41               larry            1024   Mon Nov 30 12:47:42 2026\n\tStatus: \n\tAlerts: job-printing\nOffice-42               larry            1024   Mon Nov 30 12:57:39 2026\n\tStatus: \n\tAlerts: cups-held-for-authentication\n";
+
+    #[trial]
+    fn reads_the_request_id() {
+        assert_eq!(request_id("request id is Office-42 (1 file(s))"), Some("Office-42"));
+        assert_eq!(request_id("spooled"), None);
+    }
+
+    #[trial]
+    fn matches_the_submitted_job_only() {
+        assert_eq!(held_for_auth(LISTING, "Office-42"), Some(true));
+        assert_eq!(held_for_auth(LISTING, "Office-41"), Some(false));
+        assert_eq!(held_for_auth(LISTING, "Office-4"), None);
+    }
 }

@@ -212,7 +212,7 @@ the driver's PrintCapabilities); CUPS leaves it unknown. Explicit simplex/duplex
 drops are refused before submission.
 
 Windows dependencies: the maintained [`winprint` fork](https://github.com/storytold/winprint.rs)
-(BSD-3-Clause, pinned to an immutable Git revision, its PDFium-downloading `pdfium` feature off) and `winsafe` (MIT) hold every Win32 and WinRT call, so the crate keeps `unsafe` forbidden;
+(BSD-3-Clause, pinned to an immutable Git revision, its PDFium-downloading `pdfium` feature off) and `winsafe` (MIT) hold every Win32 and WinRT call, so the Windows code needs no `unsafe`. The crate denies `unsafe` everywhere except the macOS PrintCore module (`macos_native`), whose FFI calls are the only `unsafe` code;
 `roxmltree` reads PrintTickets and `miniz_oxide` inflates PDF streams. `winprint` 0.2.1 lists
 reqwest (with rustls) and sigstore crates as non-optional build-dependencies, used only by its
 `pdfium` feature: they compile into its build script on Windows but not into the library. Apps
