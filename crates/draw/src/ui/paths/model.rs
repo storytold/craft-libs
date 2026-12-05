@@ -90,6 +90,15 @@ pub enum PathsEvent<K> {
         /// The row it acts on.
         key: Option<K>,
     },
+    /// A pick in the host's entries of the row menu ([`PathsPanel::row_menu`](super::PathsPanel::row_menu)), with the
+    /// row the menu was opened on.
+    #[non_exhaustive]
+    Menu {
+        /// The row the menu was opened on.
+        key: K,
+        /// The host's command.
+        command: String,
+    },
     /// A footer button was clicked, with the selected rows and the click's modifiers.
     #[non_exhaustive]
     Footer {
@@ -124,6 +133,11 @@ impl<K> PathsEvent<K> {
     /// `command` on the row `key`.
     pub fn command(command: super::PathsCommands, key: Option<K>) -> Self {
         PathsEvent::Command { command, key }
+    }
+
+    /// A pick of the host's `command` in the row menu opened on `key`.
+    pub fn menu(key: K, command: impl Into<String>) -> Self {
+        PathsEvent::Menu { key, command: command.into() }
     }
 
     /// A click on the footer `button` with `rows` selected and `mods` held.
