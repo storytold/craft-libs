@@ -2,13 +2,16 @@
 
 use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
-use craft_ui::contract::{Bind, BodyCx, PlainData, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelKey, PanelSpec, PanelSpecs};
+use craft_ui::buttons::Button;
+use craft_ui::contract::overlay::{OpenFilter, any_open};
+use craft_ui::contract::{Bind, BodyCx, PlainData, Show as _, Tracked};
+use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelDrag, PanelKey, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::drag;
 use craft_ui::runtime::env::{BodyMode, RevealEdge, ShellCx, ShellEntry, WindowKey};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,6 +27,7 @@ const NAVIGATOR: usize = 5;
 /// Records the panels whose bodies ran.
 struct Panels {
     shown: Rc<RefCell<BTreeSet<usize>>>,
+    canvas: Rc<Cell<Option<Rect>>>,
 }
 
 /// Panels named by number; the canvas is protected.
@@ -41,8 +45,11 @@ impl PanelSpecs<usize> for Specs {
 }
 
 impl DockPanels<usize> for Panels {
-    fn body(&mut self, panel: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {
+    fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
         self.shown.borrow_mut().insert(*panel);
+        if *panel == CANVAS {
+            self.canvas.set(Some(ui.max_rect()));
+        }
     }
 }
 
@@ -58,22 +65,30 @@ fn layout() -> Layout<usize> {
 
 /// The panels the area shows under `shell`, with the host keeping the toolbar and the palette when `keeps`.
 fn shown_under(shell: ShellCx, keeps: bool) -> BTreeSet<usize> {
+    layout_under(shell, keeps, false).0
+}
+
+fn layout_under(shell: ShellCx, keeps: bool, overlays: bool) -> (BTreeSet<usize>, Rect) {
     let shown: Rc<RefCell<BTreeSet<usize>>> = Rc::default();
     let seen = Rc::clone(&shown);
+    let canvas = Rc::new(Cell::new(None));
+    let canvas_in_view = Rc::clone(&canvas);
     let mut fixture = Fixture::new(move |ui| {
         seen.borrow_mut().clear();
         let mut workspace = Arc::new(Workspace::new(layout()));
-        let mut panels = Panels { shown: Rc::clone(&seen) };
+        canvas_in_view.set(None);
+        let mut panels = Panels { shown: Rc::clone(&seen), canvas: Rc::clone(&canvas_in_view) };
         let specs = Tracked::new(Specs);
         let keep = Tracked::new(BTreeSet::from([PanelKey::of(&TOOLBAR), PanelKey::of(&PALETTE)]));
-        let mut area = DockArea::new("Hidden dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default());
+        let config = DockConfig::default().overlay_edge_reveals(overlays);
+        let mut area = DockArea::new("Hidden dock", Bind::bound(&mut workspace), &specs, &mut panels, config);
         if keeps {
             area = area.hide(HidePanels::Except(&keep));
         }
         area.show(ui);
     });
     fixture.root_value(ShellEntry(Some(shell))).settle();
-    shown.take()
+    (shown.take(), canvas.get().expect("the protected canvas draws"))
 }
 
 #[trial]
@@ -123,4 +138,113 @@ fn a_revealed_edge_shows_its_dock_alone_under_tab_and_shift_tab() {
         assert_eq!(under(Some(RevealEdge::End)), BTreeSet::from([CANVAS, LAYERS]), "{keys}: the end edge shows the end dock alone");
         assert_eq!(under(None), BTreeSet::from([CANVAS]), "{keys}: with no edge revealed no dock shows");
     }
+}
+
+#[trial]
+fn showing_a_transient_edge_keeps_the_hidden_canvas_allocation() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let standard = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room);
+    let only = ShellCx::detached(WindowKey::main(), BodyMode::Only, room);
+    let chrome = standard.clone().with_chrome_hidden(true);
+    for hidden in [chrome, only] {
+        let (base_panels, base_canvas) = layout_under(hidden.clone(), false, true);
+        assert_eq!(base_panels, BTreeSet::from([CANVAS]));
+        for (side, panel) in [(RevealEdge::Start, TOOLBAR), (RevealEdge::End, LAYERS)] {
+            let visible = hidden.clone().with_edge_reveal(side, true);
+            let (panels, canvas) = layout_under(visible.clone(), false, true);
+            assert_eq!(panels, BTreeSet::from([CANVAS, panel]), "the actual edge panel is drawn");
+            assert_eq!(canvas, base_canvas, "its temporary reveal keeps the protected canvas size and origin");
+            assert_ne!(layout_under(visible, false, false).1, base_canvas, "default docks still reserve space");
+        }
+    }
+
+    let shift = standard.with_panels_hidden(true);
+    let (base_panels, base_canvas) = layout_under(shift.clone(), true, true);
+    assert_eq!(base_panels, BTreeSet::from([CANVAS, TOOLBAR, PALETTE]));
+    let end = shift.with_edge_reveal(RevealEdge::End, true);
+    let (panels, canvas) = layout_under(end, true, true);
+    assert_eq!(panels, BTreeSet::from([CANVAS, TOOLBAR, LAYERS, PALETTE]), "only the transient end dock is added");
+    assert_eq!(canvas, base_canvas, "the original toolbar still reserves the same space");
+}
+
+/// Buttons fill their actual panel bodies, so the same pointer position can hit both layers.
+struct ClickPanels(Rc<RefCell<Vec<usize>>>);
+
+impl DockPanels<usize> for ClickPanels {
+    fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        let name = match *panel {
+            CANVAS => "Canvas action",
+            LAYERS => "Revealed action",
+            _ => return,
+        };
+        let rect = ui.max_rect();
+        if Button::new(name).show_at(ui, rect).clicked() {
+            self.0.borrow_mut().push(*panel);
+        }
+    }
+
+    fn content(&self, _: &usize) -> Option<u64> {
+        Some(0)
+    }
+}
+
+#[trial]
+fn a_revealed_dock_receives_pointer_input_in_front_of_the_canvas() {
+    let width = Vec2::new(780.0, 400.0);
+    let room = Rect::from_min_size(Pos2::ZERO, width);
+    let hidden = ShellCx::detached(WindowKey::main(), BodyMode::Only, room);
+    let revealed = hidden.clone().with_edge_reveal(RevealEdge::End, true);
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&clicks);
+    let workspace = Arc::new(Workspace::new(layout()));
+    let specs = Tracked::new(Specs);
+
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panels = ClickPanels(Rc::clone(&seen));
+        let config = DockConfig::default().overlay_edge_reveals(true);
+        DockArea::new("Reveal test", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, config).show(ui);
+    });
+    fixture.room(width).root_value(ShellEntry(Some(revealed))).settle();
+    let at = fixture.by_label("Revealed action").expect("the overlay's button is visible").center();
+    let canvas = fixture.by_label("Canvas action").expect("the canvas under it is visible");
+    assert!(canvas.rect.contains(at), "the pointer is over both panel bodies");
+    assert!(!any_open(fixture.ctx(), OpenFilter::Keys), "the transient window does not freeze the shell's edge tracking");
+    fixture.click_at(at).settle();
+    assert_eq!(clicks.borrow().as_slice(), &[LAYERS], "the covered canvas does not receive the click");
+
+    fixture.root_value(ShellEntry(Some(hidden))).settle();
+    assert!(fixture.by_label("Revealed action").is_none(), "leaving the edge removes its controls");
+    fixture.click_at(at).settle();
+    assert_eq!(clicks.borrow().as_slice(), &[LAYERS, CANVAS], "the same point reaches the canvas after the reveal ends");
+}
+
+#[trial]
+fn a_tab_drag_into_a_revealed_dock_joins_that_dock() {
+    let size = Vec2::new(780.0, 400.0);
+    let room = Rect::from_min_size(Pos2::ZERO, size);
+    let shell = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room).with_panels_hidden(true).with_edge_reveal(RevealEdge::End, true);
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout()))));
+    let shown = Rc::clone(&workspace);
+    let specs = Tracked::new(Specs);
+    let keep = Tracked::new(BTreeSet::from([PanelKey::of(&TOOLBAR)]));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = shown.borrow_mut();
+        let mut panels = ClickPanels(Rc::clone(&clicks));
+        let config = DockConfig::default().overlay_edge_reveals(true);
+        DockArea::new("Reveal drop", Bind::bound(&mut *workspace), &specs, &mut panels, config).hide(HidePanels::Except(&keep)).show(ui);
+    });
+    fixture.room(size).root_value(ShellEntry(Some(shell))).settle();
+    let from = fixture.by_label("Panel 2").expect("the toolbar tab stayed open").center();
+    let to = fixture.by_label("Panel 3").expect("the Layers tab is revealed").center();
+
+    fixture.drag_hold_at(from, to - from);
+    assert!(drag::active::<PanelDrag>(fixture.ctx()).is_some(), "the real tab drag started");
+    assert!(drag::mark(fixture.ctx()).is_some(), "the revealed layer takes the dock's drop");
+    fixture.release_at(to).settle();
+
+    let workspace = workspace.borrow();
+    let layout = workspace.layout();
+    let target = layout.place(&LAYERS).and_then(|place| layout.group(&place)).expect("Layers is still in a dock group");
+    assert!(target.panels.contains(&TOOLBAR), "the dragged tab joined Layers: {target:?}");
 }
