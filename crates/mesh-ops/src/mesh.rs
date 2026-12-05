@@ -715,7 +715,8 @@ impl Mesh {
     /// UV changes, the tangents of the material's vertices are then computed again from the new
     /// UVs; a map that leaves every UV as it was keeps the stored tangents. Where the new tangent
     /// frames differ between the corners of one vertex (a mirrored UV, for example), the vertex
-    /// is split and the copy is appended to the mesh.
+    /// is split and the copy is appended to the mesh. Callers that keep per-vertex data beside the
+    /// mesh must expect appended vertices and re-indexed triangles of the material.
     ///
     /// Returns an error and leaves the mesh unchanged when [`Mesh::validate`] fails, the vertex
     /// count plus six per material triangle exceeds 2^32, `m` is not a material of the mesh, a
@@ -728,6 +729,9 @@ impl Mesh {
     /// [`Mesh::map_material_uvs`] where `f` also gets the UV centroid of the triangle each corner
     /// belongs to: piecewise maps (UV tiles of different sizes) then place a corner on a tile
     /// border with its own triangle's tile. A vertex whose corners map to different UVs is split.
+    /// Like [`Mesh::map_material_uvs`], it can also append vertices where the recomputed tangent
+    /// frames differ between a vertex's corners, so callers that keep per-vertex data beside the
+    /// mesh must expect new vertices and re-indexed triangles of the material.
     pub fn map_material_uvs_with(&mut self, m: usize, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
         self.remap_material_uvs(m, true, f)
     }

@@ -81,7 +81,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   leaves every UV as it was keeps the stored tangents, and other materials keep theirs. Where the
   new tangent frames differ between the corners of one vertex (a mirrored UV, for example), the
   vertex is split and the copy is appended to the mesh, so the vertex count can grow
-  by more than the shared vertices the remap already duplicated.
+  by more than the shared vertices the remap already duplicated. Callers that keep per-vertex
+  data beside the mesh must expect appended vertices and re-indexed triangles of the material.
 - `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
