@@ -1,10 +1,13 @@
 //! `PresetLibrary::apply`: the browser's Rename, Delete, MoveTo and Reorder events carried out on the library.
 
-use super::library::{GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetKey, PresetLibrary, same_name};
+use super::library::{GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetLibrary};
 use super::{PresetRow, children_end};
 use crate::contract::ReorderMove;
 use crate::patterns::presets::PresetEvent;
 use craft_behavior::EditEvent;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 /// Where moved rows land relative to the row they are placed against.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -15,10 +18,234 @@ enum Place {
 
 /// Rows of `group`'s deepest chain, counting `group` itself.
 fn height<T>(group: &PresetGroup<T>) -> usize {
+    looked_up(1);
     1 + group.groups.iter().map(height).max().unwrap_or(0)
 }
 
 type Key = PresetKey<PresetId>;
+
+#[cfg(feature = "testing")]
+thread_local! {
+    /// Row visits and key comparisons made by this thread's reorders (`take_reorder_lookups`).
+    static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` row visits or key comparisons.
+#[cfg(feature = "testing")]
+fn looked_up(n: usize) {
+    LOOKUPS.with(|count| count.set(count.get() + n));
+}
+
+/// Counts `n` row visits or key comparisons: nothing to count without the `testing` feature.
+#[cfg(not(feature = "testing"))]
+fn looked_up(_: usize) {}
+
+/// The row visits and key comparisons that this thread's reorders made since the last call, with the count started
+/// again: each row scanned, each equality check in the sets of moved keys, and each preset and folder visited to find,
+/// check and take out the moved rows and to adjust the destination slot.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn take_reorder_lookups() -> usize {
+    LOOKUPS.with(|count| count.replace(0))
+}
+
+/// A key whose equality checks are counted (`take_reorder_lookups`).
+struct Compared<K>(K);
+
+impl<K: PartialEq> PartialEq for Compared<K> {
+    fn eq(&self, other: &Self) -> bool {
+        looked_up(1);
+        self.0 == other.0
+    }
+}
+
+impl<K: Eq> Eq for Compared<K> {}
+
+impl<K: Hash> Hash for Compared<K> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+/// The rows of `keys` and the rows inside them, marked in a list as long as `rows`. Keys no row has are skipped.
+fn gone_rows(rows: &[PresetRow<Key>], keys: &[Key]) -> Vec<bool> {
+    let mut unresolved: HashSet<Compared<&Key>> = keys.iter().map(Compared).collect();
+    let mut gone = vec![false; rows.len()];
+    for (at, row) in rows.iter().enumerate() {
+        if unresolved.is_empty() {
+            break;
+        }
+        looked_up(1);
+        // A key leaves the set at its first row, so a later row with the same key is not marked for it. A row already
+        // marked has its children marked with it.
+        if unresolved.remove(&Compared(&row.key)) && !gone[at] {
+            gone[at..children_end(rows, at)].fill(true);
+        }
+    }
+    gone
+}
+
+/// Whether `path` is a group directly inside `parent`.
+fn child_of(path: &GroupPath, parent: &GroupPath) -> bool {
+    path.names().split_last().is_some_and(|(_, held_by)| held_by == parent.names())
+}
+
+/// A source folder, with its positions and whether its names resolve to those positions.
+struct Home {
+    path: GroupPath,
+    indices: Vec<usize>,
+    first_path: bool,
+}
+
+/// Source folders shared by the presets whose first home they are.
+struct Homes {
+    folders: Vec<Home>,
+    presets: HashMap<PresetId, usize>,
+}
+
+impl Homes {
+    fn get(&self, id: &PresetId) -> Option<&Home> {
+        self.presets.get(id).and_then(|&at| self.folders.get(at))
+    }
+}
+
+/// The first home of each preset of `ids`, in the order `PresetLibrary::group_of` searches.
+fn homes<T>(
+    group: &PresetGroup<T>,
+    path: &mut Vec<String>,
+    indices: &mut Vec<usize>,
+    first_path: bool,
+    ids: &HashSet<Compared<PresetId>>,
+    out: &mut Homes,
+) {
+    if out.presets.len() == ids.len() {
+        return;
+    }
+    let mut home = None;
+    for item in &group.items {
+        looked_up(1);
+        if ids.contains(&Compared(item.id)) {
+            if let Entry::Vacant(entry) = out.presets.entry(item.id) {
+                let at = *home.get_or_insert_with(|| {
+                    let at = out.folders.len();
+                    out.folders.push(Home { path: GroupPath::new(path.iter().cloned()), indices: indices.clone(), first_path });
+                    at
+                });
+                entry.insert(at);
+            }
+            if out.presets.len() == ids.len() {
+                return;
+            }
+        }
+    }
+    let mut names = HashSet::new();
+    for (at, child) in group.groups.iter().enumerate() {
+        looked_up(1);
+        let first = names.insert(Compared(child.name.as_str()));
+        path.push(child.name.clone());
+        indices.push(at);
+        homes(child, path, indices, first_path && first, ids, out);
+        indices.pop();
+        path.pop();
+        if out.presets.len() == ids.len() {
+            return;
+        }
+    }
+}
+
+/// A needed folder and its positions through the first matching siblings.
+struct NamedGroup<'a, T> {
+    indices: Vec<usize>,
+    group: &'a PresetGroup<T>,
+}
+
+/// Requested folder names, sharing common prefixes through numbered nodes.
+struct NamePaths<'p> {
+    nodes: Vec<HashMap<Compared<&'p str>, usize>>,
+}
+
+impl<'p> NamePaths<'p> {
+    fn new() -> Self {
+        Self { nodes: vec![HashMap::new()] }
+    }
+
+    fn insert(&mut self, names: &'p [String]) {
+        let mut node = 0;
+        for name in names {
+            let next = self.nodes.len();
+            let child = *self.nodes[node].entry(Compared(name.as_str())).or_insert(next);
+            if child == next {
+                self.nodes.push(HashMap::new());
+            }
+            node = child;
+        }
+    }
+
+    fn get(&self, names: &[String]) -> Option<usize> {
+        names.iter().try_fold(0, |node, name| self.nodes[node].get(&Compared(name.as_str())).copied())
+    }
+}
+
+/// Resolves requested nodes once, skipping unrelated subtrees and later siblings with the same name.
+fn needed_groups<'a, T>(
+    group: &'a PresetGroup<T>,
+    node: usize,
+    indices: &mut Vec<usize>,
+    needed: &NamePaths<'_>,
+    out: &mut HashMap<usize, NamedGroup<'a, T>>,
+) {
+    looked_up(1);
+    out.insert(node, NamedGroup { indices: indices.clone(), group });
+    let mut remaining = needed.nodes[node].len();
+    for (at, child) in group.groups.iter().enumerate() {
+        if remaining == 0 {
+            break;
+        }
+        looked_up(1);
+        if let Some(&next) = needed.nodes[node].get(&Compared(child.name.as_str()))
+            && !out.contains_key(&next)
+        {
+            remaining -= 1;
+            indices.push(at);
+            needed_groups(child, next, indices, needed, out);
+            indices.pop();
+        }
+    }
+}
+
+/// Resolves names through the first matching siblings, counting each folder comparison.
+fn named_indices<T>(mut group: &PresetGroup<T>, path: &GroupPath) -> Result<Vec<usize>, PresetError> {
+    let mut indices = Vec::with_capacity(path.depth());
+    for name in path.names() {
+        let at = group
+            .groups
+            .iter()
+            .position(|child| {
+                looked_up(1);
+                child.name == *name
+            })
+            .ok_or(PresetError::NoGroup)?;
+        indices.push(at);
+        group = group.groups.get(at).ok_or(PresetError::NoGroup)?;
+    }
+    Ok(indices)
+}
+
+/// Follows folder positions without searching siblings.
+fn indexed_group<'a, T>(group: &'a PresetGroup<T>, indices: &[usize]) -> Option<&'a PresetGroup<T>> {
+    indices.iter().try_fold(group, |group, &at| {
+        looked_up(1);
+        group.groups.get(at)
+    })
+}
+
+/// Follows folder positions to change a group without searching siblings.
+fn indexed_group_mut<'a, T>(group: &'a mut PresetGroup<T>, indices: &[usize]) -> Option<&'a mut PresetGroup<T>> {
+    indices.iter().try_fold(group, |group, &at| {
+        looked_up(1);
+        group.groups.get_mut(at)
+    })
+}
 
 impl<T> PresetLibrary<T> {
     /// Carries out one browser event and returns what changed (empty when nothing did):
@@ -69,10 +296,7 @@ impl<T> PresetLibrary<T> {
     pub fn reorder_into(&mut self, keys: &[Key], parent: &GroupPath, to: usize) -> Result<Vec<PresetChange>, PresetError> {
         self.group(parent).ok_or(PresetError::NoGroup)?;
         let rows = self.rows();
-        let mut gone = vec![false; rows.len()];
-        for at in keys.iter().filter_map(|key| rows.iter().position(|row| row.key == *key)) {
-            gone[at..children_end(&rows, at)].fill(true);
-        }
+        let gone = gone_rows(&rows, keys);
         let rest: Vec<&PresetRow<Key>> = rows.iter().zip(&gone).filter(|(_, gone)| !**gone).map(|(row, _)| row).collect();
         let child_of_parent = |key: &Key| match key {
             PresetKey::Item(id) => self.group_of(*id).as_ref() == Some(parent),
@@ -97,13 +321,7 @@ impl<T> PresetLibrary<T> {
     /// ([`PresetError::NameTaken`]); nothing changes then.
     pub fn reorder(&mut self, keys: &[Key], to: usize) -> Result<Vec<PresetChange>, PresetError> {
         let rows = self.rows();
-        let moved: Vec<usize> = keys.iter().filter_map(|key| rows.iter().position(|row| row.key == *key)).collect();
-        let mut gone = vec![false; rows.len()];
-        for &at in &moved {
-            for slot in &mut gone[at..children_end(&rows, at)] {
-                *slot = true;
-            }
-        }
+        let gone = gone_rows(&rows, keys);
         let rest: Vec<&PresetRow<Key>> = rows.iter().zip(&gone).filter(|(_, gone)| !**gone).map(|(row, _)| row).collect();
         let (target, place) = match rest.get(to) {
             Some(row) => (row.key.clone(), Place::Before),
@@ -145,83 +363,202 @@ impl<T> PresetLibrary<T> {
         let nesting_limit = self.nesting + 1;
 
         // The rows moved: a row inside another moved group goes with that group.
-        let mut group_paths: Vec<GroupPath> = Vec::new();
+        let mut group_paths: Vec<&GroupPath> = Vec::new();
+        let mut named_paths: HashSet<Compared<&GroupPath>> = HashSet::new();
+        let mut needed = NamePaths::new();
         for key in items {
             if let PresetKey::Group(path) = key {
-                self.group(path).filter(|_| path.depth() > 0).ok_or(PresetError::NoGroup)?;
-                if !group_paths.contains(path) {
-                    group_paths.push(path.clone());
+                needed.insert(path.names());
+            }
+        }
+        let mut groups_by_path = HashMap::new();
+        if needed.nodes.len() > 1 {
+            needed_groups(&self.root, 0, &mut Vec::new(), &needed, &mut groups_by_path);
+        }
+        for key in items {
+            if let PresetKey::Group(path) = key {
+                looked_up(1);
+                needed.get(path.names()).and_then(|node| groups_by_path.get(&node)).filter(|_| path.depth() > 0).ok_or(PresetError::NoGroup)?;
+                if named_paths.insert(Compared(path)) {
+                    group_paths.push(path);
                 }
             }
         }
-        let inside_moved = |path: &GroupPath| group_paths.iter().any(|g| path.names().starts_with(g.names()) && path != g);
-        let top_paths: Vec<GroupPath> = group_paths.iter().filter(|g| !inside_moved(g)).cloned().collect();
+        // A path is inside a moved group when one of its shorter prefixes is a moved group's path.
+        let moved_names: HashSet<Compared<&[String]>> = group_paths.iter().map(|g| Compared(g.names())).collect();
+        let top_paths: Vec<&GroupPath> =
+            group_paths.iter().copied().filter(|g| !(1..g.depth()).any(|n| moved_names.contains(&Compared(&g.names()[..n])))).collect();
+        let wanted: HashSet<Compared<PresetId>> = items
+            .iter()
+            .filter_map(|key| match key {
+                PresetKey::Item(id) => Some(Compared(*id)),
+                PresetKey::Group(_) => None,
+            })
+            .collect();
+        let mut homes_of = Homes { folders: Vec::new(), presets: HashMap::with_capacity(wanted.len()) };
+        homes(&self.root, &mut Vec::new(), &mut Vec::new(), true, &wanted, &mut homes_of);
         let mut preset_ids: Vec<PresetId> = Vec::new();
+        let mut taken_ids: HashSet<Compared<PresetId>> = HashSet::new();
         for key in items {
             if let PresetKey::Item(id) = key {
-                let from = self.group_of(*id).ok_or(PresetError::NoPreset)?;
-                let goes_with_group = top_paths.iter().any(|g| from.names().starts_with(g.names()));
-                if !goes_with_group && !preset_ids.contains(id) {
+                let from = &homes_of.get(id).ok_or(PresetError::NoPreset)?.path;
+                // A preset goes with its group when the group or one of the groups holding it is moved.
+                let goes_with_group = (1..=from.depth()).any(|n| moved_names.contains(&Compared(&from.names()[..n])));
+                if !goes_with_group && taken_ids.insert(Compared(*id)) {
                     preset_ids.push(*id);
                 }
             }
         }
 
         // Refuse before changing anything.
-        let dest_group = self.group(&dest).ok_or(PresetError::NoGroup)?;
-        for (n, path) in top_paths.iter().enumerate() {
+        let dest_indices = named_indices(&self.root, &dest)?;
+        let dest_group = indexed_group(&self.root, &dest_indices).ok_or(PresetError::NoGroup)?;
+        let moving_out: HashSet<&str> = top_paths.iter().filter(|p| child_of(p, &dest)).map(|p| p.name()).collect();
+        let staying: HashSet<String> = if top_paths.is_empty() {
+            HashSet::new()
+        } else {
+            looked_up(dest_group.groups.len());
+            dest_group.groups.iter().filter(|g| !moving_out.contains(g.name.as_str())).map(|g| g.name.to_lowercase()).collect()
+        };
+        let mut new_names: HashSet<String> = HashSet::new();
+        for path in &top_paths {
             if dest.names().starts_with(path.names()) {
                 return Err(PresetError::TooDeep);
             }
-            let source = self.group(path).ok_or(PresetError::NoGroup)?;
-            let new_deepest = dest.depth() + height(source);
-            let old_deepest = path.depth() + height(source) - 1;
+            looked_up(1);
+            let source = needed.get(path.names()).and_then(|node| groups_by_path.get(&node)).ok_or(PresetError::NoGroup)?;
+            let height = height(source.group);
+            let new_deepest = dest.depth() + height;
+            let old_deepest = path.depth() + height - 1;
             if new_deepest > nesting_limit && new_deepest > old_deepest {
                 return Err(PresetError::TooDeep);
             }
-            let moving_out = |sibling: &PresetGroup<T>| top_paths.iter().any(|p| p.parent().as_ref() == Some(&dest) && p.name() == sibling.name);
-            let clash = dest_group.groups.iter().any(|g| !moving_out(g) && same_name(&g.name, path.name()));
-            let doubled = top_paths[..n].iter().any(|p| same_name(p.name(), path.name()));
+            // Names match ignoring case, as `same_name` compares them.
+            let name = path.name().to_lowercase();
+            let clash = staying.contains(&name);
+            let doubled = !new_names.insert(name);
             if clash || doubled {
                 return Err(PresetError::NameTaken);
             }
         }
 
         let order = |group: &PresetGroup<T>| {
+            looked_up(group.groups.len());
             (group.items.iter().map(|i| i.id).collect::<Vec<_>>(), group.groups.iter().map(|g| g.name.clone()).collect::<Vec<_>>())
         };
         let before = order(dest_group);
-        let item_slot = item_slot - dest_group.items.iter().take(item_slot).filter(|i| preset_ids.contains(&i.id)).count();
-        let group_slot = group_slot
+        let item_slot = item_slot
             - dest_group
-                .groups
+                .items
                 .iter()
-                .take(group_slot)
-                .filter(|g| top_paths.iter().any(|p| p.parent().as_ref() == Some(&dest) && p.name() == g.name))
+                .take(item_slot)
+                .filter(|i| {
+                    looked_up(1);
+                    taken_ids.contains(&Compared(i.id))
+                })
                 .count();
+        looked_up(group_slot.min(dest_group.groups.len()));
+        let group_slot = group_slot - dest_group.groups.iter().take(group_slot).filter(|g| moving_out.contains(g.name.as_str())).count();
 
-        let mut changes = Vec::new();
-        let mut taken_items = Vec::new();
+        // Take the moved presets out of each group that holds one, in one pass over its presets: the first preset with
+        // each id, as `group_of` finds it.
+        let mut leaving_items: HashMap<&GroupPath, HashSet<Compared<PresetId>>> = HashMap::new();
         for id in &preset_ids {
-            let from = self.group_of(*id).ok_or(PresetError::NoPreset)?;
-            let source = self.group_mut(&from).ok_or(PresetError::NoGroup)?;
-            let at = source.items.iter().position(|i| i.id == *id).ok_or(PresetError::NoPreset)?;
-            taken_items.push(source.items.remove(at));
-            if from != dest {
+            let from = &homes_of.get(id).ok_or(PresetError::NoPreset)?.path;
+            leaving_items.entry(from).or_default().insert(Compared(*id));
+        }
+        // A path names the first of two sibling folders with one name, so a preset of the second one is not found
+        // there: refuse before any preset is taken out. Check errors in key order, scanning each source once and
+        // recording the end of the range that holds its first matches.
+        let mut source_ends = HashMap::new();
+        let mut found = HashSet::new();
+        for id in &preset_ids {
+            let home = homes_of.get(id).ok_or(PresetError::NoPreset)?;
+            let from = &home.path;
+            if let Entry::Vacant(entry) = source_ends.entry(from) {
+                // Later duplicate siblings still resolve by name through the first sibling, including nested paths.
+                let indices = if home.first_path { home.indices.clone() } else { named_indices(&self.root, from)? };
+                let source = indexed_group(&self.root, &indices).ok_or(PresetError::NoGroup)?;
+                let ids = leaving_items.get(from).ok_or(PresetError::NoPreset)?;
+                let mut remaining = ids.len();
+                let mut end = 0;
+                for item in &source.items {
+                    looked_up(1);
+                    end += 1;
+                    if ids.contains(&Compared(item.id)) && found.insert(Compared(item.id)) {
+                        remaining -= 1;
+                        if remaining == 0 {
+                            break;
+                        }
+                    }
+                }
+                entry.insert((end, indices));
+            }
+            if !found.contains(&Compared(*id)) {
+                return Err(PresetError::NoPreset);
+            }
+        }
+        // Record parent positions before any folders are removed.
+        let mut leaving_groups: HashMap<&[String], (Vec<usize>, HashSet<&str>)> = HashMap::new();
+        for path in &top_paths {
+            let (_, parent) = path.names().split_last().ok_or(PresetError::NoGroup)?;
+            let source = needed.get(parent).and_then(|node| groups_by_path.get(&node)).ok_or(PresetError::NoGroup)?;
+            leaving_groups.entry(parent).or_insert_with(|| (source.indices.clone(), HashSet::new())).1.insert(path.name());
+        }
+        let mut taken: HashMap<PresetId, PresetItem<T>> = HashMap::with_capacity(preset_ids.len());
+        // Removing presets leaves folder positions intact until all preset sources have been processed.
+        for (from, mut ids) in leaving_items {
+            let (end, indices) = source_ends.get(from).ok_or(PresetError::NoPreset)?;
+            let source = indexed_group_mut(&mut self.root, indices).ok_or(PresetError::NoGroup)?;
+            taken.extend(
+                source
+                    .items
+                    .extract_if(..*end, |i| {
+                        looked_up(1);
+                        ids.remove(&Compared(i.id))
+                    })
+                    .map(|i| (i.id, i)),
+            );
+        }
+        let mut changes = Vec::new();
+        let mut taken_items = Vec::with_capacity(preset_ids.len());
+        for id in &preset_ids {
+            taken_items.push(taken.remove(id).ok_or(PresetError::NoPreset)?);
+            if homes_of.get(id).is_some_and(|home| home.path != dest) {
                 changes.push(PresetChange::Moved { id: *id, to: dest.clone() });
             }
         }
-        let mut taken_groups = Vec::new();
+
+        // Take the moved groups out of each group that holds one, in one pass over its folders: the first folder with each
+        // name, as `group` finds it.
+        let mut taken: HashMap<GroupPath, PresetGroup<T>> = HashMap::with_capacity(top_paths.len());
+        // Deeper and later parents go first, so removing folders cannot shift a parent still to be visited.
+        let mut leaving_groups: Vec<_> = leaving_groups.into_iter().collect();
+        leaving_groups.sort_unstable_by(|(_, (left, _)), (_, (right, _))| right.cmp(left));
+        for (parent, (indices, mut names)) in leaving_groups {
+            let count = names.len();
+            let parent = GroupPath::new(parent.iter().cloned());
+            let source = indexed_group_mut(&mut self.root, &indices).ok_or(PresetError::NoGroup)?;
+            taken.extend(
+                source
+                    .groups
+                    .extract_if(.., |g| {
+                        looked_up(1);
+                        names.remove(g.name.as_str())
+                    })
+                    .take(count)
+                    .map(|g| (parent.child(g.name.clone()), g)),
+            );
+        }
+        let mut taken_groups = Vec::with_capacity(top_paths.len());
         for path in &top_paths {
-            let parent = path.parent().ok_or(PresetError::NoGroup)?;
-            let source = self.group_mut(&parent).ok_or(PresetError::NoGroup)?;
-            let at = source.groups.iter().position(|g| g.name == path.name()).ok_or(PresetError::NoGroup)?;
-            taken_groups.push(source.groups.remove(at));
-            if parent != dest {
-                changes.push(PresetChange::GroupMoved { from: path.clone(), to: dest.child(path.name()) });
+            taken_groups.push(taken.remove(*path).ok_or(PresetError::NoGroup)?);
+            if !child_of(path, &dest) {
+                changes.push(PresetChange::GroupMoved { from: (*path).clone(), to: dest.child(path.name()) });
             }
         }
-        let target = self.group_mut(&dest).ok_or(PresetError::NoGroup)?;
+        let indices = named_indices(&self.root, &dest)?;
+        let target = indexed_group_mut(&mut self.root, &indices).ok_or(PresetError::NoGroup)?;
         let at = item_slot.min(target.items.len());
         target.items.splice(at..at, taken_items);
         let at = group_slot.min(target.groups.len());
