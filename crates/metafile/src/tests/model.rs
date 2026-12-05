@@ -625,3 +625,24 @@ fn truncated_and_mutated_files_with_these_records_never_panic() {
         }
     }
 }
+
+#[test]
+fn an_image_this_build_cannot_decode_is_listed_and_drawn_from_the_callers_copy() {
+    // WebP has no decoder in this crate; only its signature matters here.
+    let webp = b"RIFF\x0c\0\0\0WEBPVP8 \0\0\0\0".to_vec();
+    let obj = cat(vec![h32(0xDBC0_1002), h32(1), h32(0), h32(0), h32(0), h32(0), h32(1), webp.clone()]);
+    let draw = prec(0x401A, 2, &cat(vec![h32(0), h32(2), f32s(&[0.0, 0.0, 2.0, 2.0]), f32s(&[0.0, 0.0, 40.0, 20.0])]));
+    let file = emf(&[plus_comment(&[plus_header(false), prec(0x4008, 0x0500 | 2, &obj), draw])], [0; 4], [0; 4]);
+    let bitmaps = |p: &Picture| p.items.iter().filter(|i| matches!(i, Item::Bitmap { .. })).count();
+    assert_eq!(bitmaps(&parse(&file).unwrap()), 0);
+    assert_eq!(crate::undecodable_images(&file), vec![webp]);
+
+    let copy = |rgba: Vec<u8>| {
+        crate::parse_with(&file, std::rc::Rc::new(move |_: &[u8]| Some(crate::Decoded { width: 2, height: 2, rgba: rgba.clone() }))).unwrap()
+    };
+    let drawn = copy([200, 0, 0, 255].repeat(4));
+    assert_eq!(bitmaps(&drawn), 1);
+    assert!(drawn.dropped_images < parse(&file).unwrap().dropped_images);
+    assert_eq!(bitmaps(&copy(vec![0; 3])), 0, "a copy whose pixels don't match its size is refused");
+    assert_eq!(bitmaps(&parse(&file).unwrap()), 0, "the hook ends with its parse");
+}

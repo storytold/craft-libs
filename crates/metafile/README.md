@@ -15,9 +15,13 @@ CGM, and writers for EMF, WMF and QuickDraw pictures (PICT).
 - `parse_pict(bytes)` reads QuickDraw pictures, and `parse_cgm(bytes, abstract_side)` and
   `is_cgm(bytes)` read binary Computer Graphics Metafiles (see [CGM](#cgm)), into the same
   `Picture`.
+- The TIFF decoder is behind the default feature `tiff`. A host that converts TIFF pictures
+  itself, such as a browser build, turns default features off to leave it out.
+- `undecodable_images` lists the image files inside a metafile that this build can't decode (TIFF
+  without `tiff`, WebP), and `parse_with` draws the bitmaps a host decoded for them in their place.
 
 The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
-(PNG, JPEG, GIF, TIFF and BMP decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`
+(PNG, JPEG, GIF, BMP and, with `tiff`, TIFF decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`
 bitmaps carry). It knows no fonts, no file system
 and no application.
 
