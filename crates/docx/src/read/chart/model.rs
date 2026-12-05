@@ -160,6 +160,8 @@ pub(super) struct PointFmt {
     pub(super) fill: Option<Rgb>,
     pub(super) no_fill: bool,
     pub(super) line: Option<Rgb>,
+    /// The width of that line in points (`c:spPr/a:ln/@w`), when the point gives one.
+    pub(super) line_w: Option<f32>,
     pub(super) marker: Option<Rgb>,
 }
 
@@ -221,3 +223,32 @@ pub(super) struct Series {
     /// stacked chart); empty when the series shows no labels.
     pub(super) raw: Vec<Option<f64>>,
 }
+
+impl Series {
+    /// Whether point `i` (a bar or bubble) is filled: the point's own fill or `a:noFill` wins,
+    /// else the series' `a:noFill` leaves it empty.
+    pub(super) fn fills(&self, i: usize) -> bool {
+        match self.points.get(i) {
+            Some(p) if p.fill.is_some() => true,
+            Some(p) if p.no_fill => false,
+            _ => !self.no_fill,
+        }
+    }
+
+    /// The outline of point `i` when its own `a:noFill` hides it (a bar or slice): only a
+    /// visible line of its own, in its width, else the series', else [`POINT_LINE_W`]. Such a
+    /// point doesn't take the series outline (Word); `None` when it has no line of its own.
+    pub(super) fn hidden_point_line(&self, i: usize) -> Option<(Rgb, f32)> {
+        let p = self.points.get(i).filter(|p| p.no_fill && p.fill.is_none())?;
+        Some((p.line?, p.line_w.or(self.line_w).unwrap_or(POINT_LINE_W)))
+    }
+
+    /// Whether point `i` is hidden by its own `a:noFill`.
+    pub(super) fn hidden_point(&self, i: usize) -> bool {
+        self.points.get(i).is_some_and(|p| p.no_fill && p.fill.is_none())
+    }
+}
+
+/// Width in points of a point's own outline when neither the point nor its series gives one
+/// (our choice: a thin rule).
+pub(super) const POINT_LINE_W: f32 = 0.75;
