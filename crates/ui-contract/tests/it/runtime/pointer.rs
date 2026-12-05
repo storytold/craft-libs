@@ -742,6 +742,63 @@ fn one_pointer_resolution_per_pass_whatever_the_number_of_roots() {
     assert!(one.contains(&1), "the pointer in the window is resolved: {one:?}");
 }
 
+/// A settled pass adds no root record to the shape record: each root shown in the pass before reuses its record. A
+/// root that stops showing takes no press at its old place, a root that moves takes none at its old place, and each
+/// takes presses where it shows.
+#[trial]
+fn settled_passes_reuse_root_records_and_a_hidden_or_moved_root_takes_no_press_at_its_old_place() {
+    let base = ProbeRoot::new("base", rect(100.0, 100.0, 300.0, 200.0), Sense::CLICK);
+    let top = ProbeRoot::new("top", rect(150.0, 150.0, 80.0, 40.0), Sense::CLICK);
+    let moved = ProbeRoot::new("top", rect(300.0, 230.0, 80.0, 40.0), Sense::CLICK);
+    // 0: the top root at its first place; 1: hidden; 2: moved.
+    let state = Rc::new(std::cell::Cell::new(0));
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut show_frame = {
+        let (state, log) = (state.clone(), log.clone());
+        move |ui: &mut Ui| {
+            let roots = match state.get() {
+                0 => vec![base.clone(), top.clone()],
+                1 => vec![base.clone()],
+                _ => vec![base.clone(), moved.clone()],
+            };
+            let reports = show(ui, &roots);
+            log.borrow_mut().frames.push(reports);
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(1, &mut show_frame);
+    assert!(pointer::records_created(&frames.ctx) >= 2, "the first pass records both roots");
+    frames.idle(2, &mut show_frame);
+    let mut created = Vec::new();
+    for _ in 0..3 {
+        frames.idle(1, &mut show_frame);
+        created.push(pointer::records_created(&frames.ctx));
+    }
+    assert_eq!(created, [0, 0, 0], "settled passes add no root record");
+
+    let (first, second) = (Pos2::new(190.0, 170.0), Pos2::new(340.0, 250.0));
+    let presses = |frames: &mut Frames, mut show_frame: &mut dyn FnMut(&mut Ui), at: Pos2| {
+        log.borrow_mut().clear();
+        enter_and_click(frames, at, &mut show_frame);
+        let log = log.borrow();
+        let top = if log.frames.last().is_some_and(|reports| reports.len() > 1) { downs(&log.root_phases(1, None)) } else { 0 };
+        (downs(&log.root_phases(0, None)), top)
+    };
+    assert_eq!(presses(&mut frames, &mut show_frame, first), (0, 1), "[base, top] presses: the top root takes a press at its place");
+
+    state.set(1);
+    frames.idle(1, &mut show_frame);
+    assert_eq!(presses(&mut frames, &mut show_frame, first), (1, 0), "[base, top] presses with the top root hidden");
+
+    state.set(0);
+    frames.idle(3, &mut show_frame);
+    state.set(2);
+    frames.idle(1, &mut show_frame);
+    assert_eq!(presses(&mut frames, &mut show_frame, second), (0, 1), "[base, top] presses at the moved root's place");
+    frames.idle(2, &mut show_frame);
+    assert_eq!(presses(&mut frames, &mut show_frame, first), (1, 0), "[base, top] presses at the moved root's old place");
+}
+
 const LINK: PartKey = PartKey::new("link");
 const SURFACE: PartKey = PartKey::new("surface");
 
