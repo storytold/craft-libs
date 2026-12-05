@@ -555,6 +555,31 @@ fn tables_in_scaled_or_deep_groups_and_split_merged_borders_read_back() {
     assert!(lost.iter().any(|l| l.contains("32 deep")), "{lost:?}");
 }
 
+/// A cell's vertical text reads back on the cell, and a thin column in a group drawn at three
+/// quarters stays a column once its edges are rounded to master units.
+#[test]
+fn vertical_cells_and_thin_columns_in_scaled_groups_read_back() {
+    let mut t = craft_pptx::Table::new(2, 2, 100.1, 75.0);
+    t.style = "none".into();
+    t.cols = vec![0.1, 100.0];
+    t.rows[0].cells[1].vertical = Some(craft_drawingml::text::TextDir::Vertical);
+    let mut tsh = shape(1031, [0.0, 0.0, 100.1, 150.0]);
+    tsh.kind = ShapeKind::Table(t);
+    let mut group = shape(1032, [100.0, 300.0, 75.075, 112.5]);
+    group.kind = ShapeKind::Group { children: vec![tsh], child: Xfrm::new(0.0, 0.0, 100.1, 150.0) };
+    let mut p = deck();
+    Arc::make_mut(&mut p.slides[1]).shapes.push(group);
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("half a point")), "{lost:?}");
+    let back = read(&bytes);
+    let g = find(&back.slides[1], |sh| sh.name == "Shape 1032");
+    let ShapeKind::Group { children, .. } = &g.kind else { panic!("not a group") };
+    let ShapeKind::Table(t) = &children[0].kind else { panic!("{:?}", children[0].kind) };
+    assert_eq!(t.n_cols(), 2);
+    assert_eq!(t.rows[0].cells[1].vertical, Some(craft_drawingml::text::TextDir::Vertical));
+    assert_eq!(t.rows[0].cells[0].vertical, None);
+}
+
 #[test]
 fn gradients_keep_inner_stops_hard_edges_and_end_opacity() {
     let c = |r, g, b| ColorRef::rgb(Rgba::rgb(r, g, b));

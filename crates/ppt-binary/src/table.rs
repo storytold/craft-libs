@@ -169,6 +169,7 @@ pub(crate) fn from_shapes(children: &[Shape], heights: Option<&[f64]>) -> Option
             cell.margins = Some([l, r, tp, bt]);
         }
         cell.anchor = b.anchor.take();
+        cell.vertical = b.vert.take();
         // What the cell holds itself leaves the body; the rest (wrap, centring) stays.
         (b.inset_l, b.inset_r, b.inset_t, b.inset_b) = (None, None, None, None);
         cell.text = text;
@@ -327,6 +328,23 @@ fn set_borders(t: &mut Table, own: &[(usize, usize)], segs: &[Option<Line>]) -> 
             return None;
         }
     }
+    // Each segment is kept by its cell or the one across: two merges side by side, each drawn in
+    // parts along the shared side, keep neither.
+    let border = |r: usize, c: usize, k: usize| own.get(r * nc + c).and_then(|&(r0, c0)| t.rows[r0].cells[c0].borders[k].as_ref());
+    for (i, seg) in segs.iter().enumerate() {
+        let Some(seg) = seg else { continue };
+        let (slot, k) = (i / 4, i % 4);
+        let (r, c) = (slot / nc, slot % nc);
+        let across = match k {
+            0 => c.checked_sub(1).map(|c| (r, c, 1)),
+            1 => (c + 1 < nc).then_some((r, c + 1, 0)),
+            2 => r.checked_sub(1).map(|r| (r, c, 3)),
+            _ => (r + 1 < nr).then_some((r + 1, c, 2)),
+        };
+        if border(r, c, k) != Some(seg) && across.is_none_or(|(r, c, k)| border(r, c, k) != Some(seg)) {
+            return None;
+        }
+    }
     Some(())
 }
 
@@ -353,6 +371,7 @@ pub(crate) fn to_shapes(t: &Table, at: &Xfrm) -> (Vec<Shape>, Vec<f64>) {
             let [l, rt, tp, bt] = cell.margins.unwrap_or([7.2, 7.2, 3.6, 3.6]);
             (text.body.inset_l, text.body.inset_r, text.body.inset_t, text.body.inset_b) = (Some(l), Some(rt), Some(tp), Some(bt));
             text.body.anchor = cell.anchor.or(text.body.anchor);
+            text.body.vert = cell.vertical.or(text.body.vert);
             text.body.anchor_ctr = cell.anchor_ctr.or(text.body.anchor_ctr);
             shapes.push(Shape {
                 name: format!("Cell {} {}", r + 1, c + 1),
@@ -443,4 +462,33 @@ pub(crate) fn hidden_columns(t: &Table) -> bool {
         }
     }
     seen.iter().skip(1).take(nc.saturating_sub(1)).any(|s| !s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Shape {
+        Shape { geom: Geom::preset("rect"), xfrm: Some(Xfrm::new(x, y, w, h)), ..Default::default() }
+    }
+
+    fn line(x: f64, y: f64, h: f64, rgb: u8) -> Shape {
+        let solid = Line::solid(craft_pptx::style::ColorRef::rgb(craft_pptx::Rgba::rgb(rgb, 0, 0)), 1.0);
+        Shape { geom: Geom::preset("line"), xfrm: Some(Xfrm::new(x, y, 0.0, h)), line: Some(solid), ..Default::default() }
+    }
+
+    /// Two merges side by side, the side between them drawn in two colours: no cell can keep
+    /// either part, so the shapes are no table. Unmerged neighbours keep theirs.
+    #[test]
+    fn a_shared_side_drawn_in_parts_between_merges_is_no_table() {
+        let mut shapes = vec![rect(0.0, 0.0, 50.0, 100.0), rect(50.0, 0.0, 50.0, 100.0), rect(100.0, 0.0, 50.0, 50.0), rect(100.0, 50.0, 50.0, 50.0)];
+        shapes.extend([line(50.0, 0.0, 50.0, 200), line(50.0, 50.0, 50.0, 100)]);
+        assert!(from_shapes(&shapes, None).is_none());
+        // Between the right column's unmerged cells and the merge beside them, each keeps its part.
+        shapes.truncate(4);
+        shapes.extend([line(100.0, 0.0, 50.0, 200), line(100.0, 50.0, 50.0, 100)]);
+        let t = from_shapes(&shapes, None).expect("a table");
+        let red = |r: usize| t.rows[r].cells[2].borders[0].as_ref().and_then(|l| l.fill.clone());
+        assert_ne!(red(0), red(1));
+    }
 }

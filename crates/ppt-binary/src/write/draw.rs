@@ -483,12 +483,12 @@ impl<'p> Drawing<'p> {
         }
         let mut t = t.normalized();
         // Narrower rows and columns would read back as one grid line, as slide points after the
-        // enclosing groups' scaling.
-        let fit = |s: f64| if s.is_finite() && s > 1e-9 { crate::table::SNAP / s } else { crate::table::SNAP };
+        // enclosing groups' scaling; a master unit more for the rounding of each edge.
+        let fit = |s: f64| if s.is_finite() && s > 1e-9 { crate::table::SNAP / s } else { crate::table::SNAP } + 1.0 / MU;
         let (min_w, min_h) = (fit(self.scale.0), fit(self.scale.1));
         let thin = |v: f64, min: f64| v.is_nan() || v < min;
         if t.rows.iter().any(|r| thin(r.height, min_h)) || t.cols.iter().any(|c| thin(*c, min_w)) {
-            w.lose("table rows and columns under half a point (written half a point wide)");
+            w.lose("table rows and columns under half a point (widened to just over half a point)");
             t.rows.iter_mut().for_each(|r| r.height = r.height.max(min_h));
             t.cols.iter_mut().for_each(|c| *c = c.max(min_w));
         }
