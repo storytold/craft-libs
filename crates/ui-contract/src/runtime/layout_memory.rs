@@ -1449,6 +1449,7 @@ pub(crate) mod guard {
         ("layout::body::ContentFills", "content fills: opened and closed by the body's own measuring sweep; the count goes through emit_record"),
         ("layout::body::ViewContentFills", "view content fills: opened and closed by the memoized view's own run"),
         ("layout::body::ViewFills", "view fills: opened and closed by the memoized view's own run"),
+        ("layout::body::ViewLeasts", "view leasts: noted by a leaf's measure step and taken by its own fill_size in that run"),
         ("layout::body::HeldWidths", "held children: opened by the column's own first sweep and closed after its last"),
         ("layout::body::FirstLines", "first lines: opened and closed by the container's own measuring sweep; the line goes through emit_record"),
         ("layout::body::RowLines", "row lines: opened by each sweep of the row and closed after it; the line goes through emit_record"),

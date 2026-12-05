@@ -356,17 +356,19 @@ impl<C: Component> ShapeHooks<C> for LeafHooks {
         };
         // The control beside an inspector's label fills the cell the label leaves, unless its caller sized it to its
         // content.
-        let sizing = common.sizing;
-        if sizing == Some(super::Sizing::Fill) {
-            return Vec2::new(fill(size.x, room.x, Axis::X), fill(size.y, room.y, Axis::Y));
-        }
-        let in_cell = place.cell_fills && sizing != Some(super::Sizing::Content);
-        match comp.fills().or(in_cell.then_some(Axis::X)) {
-            Some(Axis::X) => Vec2::new(fill(size.x, room.x, Axis::X), size.y),
-            Some(Axis::Y) => Vec2::new(size.x, fill(size.y, room.y, Axis::Y)),
-            _ => size,
-        }
+        let fills = |axis: Axis| leaf_fills(comp.fills(), common.sizing, place, axis);
+        let x = if fills(Axis::X) { fill(size.x, room.x, Axis::X) } else { size.x };
+        let y = if fills(Axis::Y) { fill(size.y, room.y, Axis::Y) } else { size.y };
+        Vec2::new(x, y)
     }
+}
+
+/// Whether a leaf placed under `place` fills `axis`, where its component fills `own` and its caller set `sizing`: both
+/// axes with `Sizing::Fill`, else the component's own, else the width of a beside label's cell it is not sized to its
+/// content in.
+fn leaf_fills(own: Option<craft_behavior::Axis>, sizing: Option<super::Sizing>, place: &Env, axis: craft_behavior::Axis) -> bool {
+    let in_cell = place.cell_fills && sizing != Some(super::Sizing::Content);
+    sizing == Some(super::Sizing::Fill) || own.or(in_cell.then_some(craft_behavior::Axis::X)) == Some(axis)
 }
 
 /// The run's `CxCore`, on the heap: a measuring run and a body recurse while their run's core is alive, so a core in
@@ -1762,10 +1764,22 @@ fn measure_step(
         && [craft_behavior::Axis::X, craft_behavior::Axis::Y]
             .into_iter()
             .any(|axis| fills(axis) && crate::layout::counting_fills(ctx, &begun.place, axis));
+    // A leaf that fills the content of a memoized view sharing its axis with the body around the view tells the view its
+    // least for its share (`layout::note_view_least`): the view's content keeps no transcript of that body.
+    let view_fill = [craft_behavior::Axis::X, craft_behavior::Axis::Y].into_iter().find(|axis| {
+        shape == ShapeKind::Leaf
+            && matches!(at, ShowAt::Flow)
+            && leaf_fills(t.fills(), begun.common.sizing, &begun.place, *axis)
+            && crate::layout::in_view_fill(&begun.place, *axis)
+    });
     let min = (in_label || tells_least).then(|| {
         let (took, inputs) = ask(&mut *t, Proposal::Min, None, Vec2::ZERO);
         Call { proposal: Proposal::Min, room: None, inputs, took }
     });
+    if let Some(axis) = view_fill {
+        let least = min.as_ref().map_or_else(|| ask(&mut *t, Proposal::Min, None, Vec2::ZERO).0, |min| min.took);
+        crate::layout::note_view_least(ctx, id, if axis == craft_behavior::Axis::X { least.x } else { least.y });
+    }
     let min_took = min.as_ref().filter(|_| in_label).map(|min| min.took);
     // A leaf's measure calls are what its body's layout takes from it: a measuring run keeps them in the body's
     // transcript, and a real run its kept transcript serves checks them against this run's. A leaf shown at a rect
