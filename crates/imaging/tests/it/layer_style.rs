@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::EditEvent;
+use craft_behavior::{EditEvent, Mixed};
 use craft_imaging::layer_style::{
     EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams,
     StyleValue,
@@ -86,6 +86,70 @@ fn focus(fixture: &mut Fixture, target: &Target) {
     fixture.access(AccessActionKind::Focus, target);
     fixture.idle(1);
     assert!(fixture.focused_stop().is_some_and(|(id, _)| NodeKey::of(id) == target.node), "{target:?} took the focus");
+}
+
+#[trial]
+fn pattern_overlay_dial_edits_keep_the_stored_start() {
+    let kind = EffectKind::PatternOverlay;
+    let rig = |stored| {
+        let mut overlay = instance(1, kind, true);
+        overlay.params.set("angle", StyleValue::Number(stored));
+        let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![overlay], ..LayerStyle::default() });
+        draft.page = LayerStylePage::Effect(EffectId(1));
+        rig_of(host(draft, vec![EffectSpec::photoshop(kind)]))
+    };
+    let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+
+    let (mut fixture, host) = rig(270.0);
+    let dial = one(&fixture, Role::SLIDER, "Angle");
+    assert_eq!(fixture.tree().numeric_of(dial.node).and_then(|value| value.value), Some(-90.0));
+    focus(&mut fixture, &dial);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).idle(2);
+    let session = host.borrow();
+    assert!(
+        session.edits.iter().any(|event| {
+            matches!(event, EditEvent::Set { before: Mixed::Same(before), after, .. }
+            if angle(before) == Some(270.0) && angle(after) == Some(-89.0))
+        }),
+        "{:?}",
+        session.edits
+    );
+
+    for (stored, cancel) in [(270.0, false), (-270.0, true)] {
+        let (mut fixture, host) = rig(stored);
+        let dial = one(&fixture, Role::SLIDER, "Angle");
+        let start = dial.rect.center() + Vec2::new(0.0, -10.0);
+        let movement = Vec2::new(15.0, 18.0);
+        fixture.drag_hold_at(start, movement);
+        {
+            let session = host.borrow();
+            assert_ne!(angle(&session.draft.style), Some(stored), "the host applied the live proposal");
+            assert!(
+                session.edits.iter().any(|event| matches!(event, EditEvent::Begin { before: Mixed::Same(before), .. }
+                if angle(before) == Some(stored))),
+                "{:?}",
+                session.edits
+            );
+        }
+        if cancel {
+            fixture.key(Key::Escape, Modifiers::NONE);
+        }
+        fixture.release_at(start + movement).idle(2);
+        let session = host.borrow();
+        if cancel {
+            let event = session.edits.iter().find(|event| matches!(event, EditEvent::Cancel { .. })).expect("Escape cancelled the dial");
+            let mut restored = session.draft.style.clone();
+            event.apply(&mut restored);
+            assert_eq!(angle(&restored), Some(stored));
+        } else {
+            assert!(
+                session.edits.iter().any(|event| matches!(event, EditEvent::Commit { before: Mixed::Same(before), .. }
+                if angle(before) == Some(stored))),
+                "{:?}",
+                session.edits
+            );
+        }
+    }
 }
 
 #[trial]
