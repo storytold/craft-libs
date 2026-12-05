@@ -172,12 +172,28 @@ fn what_the_file_cannot_hold_is_named() {
         zoom_return: None,
     });
     s.shapes.push(button);
+    let mut gear = shape(1022, [40.0, 20.0, 10.0, 10.0]);
+    gear.geom = craft_pptx::Geom::Preset { name: "gear6".into(), adj: vec![] };
+    s.shapes.push(gear);
+    let mut oval = shape(1023, [60.0, 20.0, 10.0, 10.0]);
+    oval.text_box = true;
+    oval.geom = craft_pptx::Geom::Preset { name: "ellipse".into(), adj: vec![] };
+    oval.text = Some(TextBody::from_text("Round"));
+    s.shapes.push(oval);
     let written = s.shapes.len();
     let (bytes, lost) = crate::export_report(&p).unwrap();
     assert!(lost.iter().any(|l| l.contains("ink")), "{lost:?}");
     assert!(lost.iter().any(|l| l.contains("links")), "{lost:?}");
+    // A preset PowerPoint 97 has no shape type for is named, and the check says so beforehand.
+    assert!(lost.iter().any(|l| l.contains("rectangles") && l.contains("gear6")), "{lost:?}");
+    assert!(!crate::writable_preset("gear6") && crate::writable_preset("rightArrow"));
     let back = read(&bytes);
     assert!(back.slides[0].shapes.len() < written);
+    let gear = find(&back.slides[0], |sh| sh.name == "Shape 1022");
+    assert!(matches!(&gear.geom, craft_pptx::Geom::Preset { name, .. } if name == "rect"), "{:?}", gear.geom);
+    // A text box drawn as another shape keeps that shape.
+    let oval = find(&back.slides[0], |sh| sh.name == "Shape 1023");
+    assert!(matches!(&oval.geom, craft_pptx::Geom::Preset { name, .. } if name == "ellipse"), "{:?}", oval.geom);
     // Only the ink is left out.
     let names: Vec<&str> = back.slides[0].shapes.iter().map(|s| s.name.as_str()).collect();
     for kept in p.slides[0].shapes.iter().filter(|s| !matches!(s.kind, ShapeKind::Ink { .. })) {

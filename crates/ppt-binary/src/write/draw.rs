@@ -600,14 +600,19 @@ impl<'p> Drawing<'p> {
             .filter(|p| self.page.owner != PageKind::Notes || matches!(p.kind, PhType::Date | PhType::Footer | PhType::SlideNum | PhType::Header));
         let shape_type = if picture.is_some() {
             PICTURE_FRAME
-        } else if sh.text_box && ph.is_none() {
+        } else if sh.text_box && ph.is_none() && matches!(&sh.geom, Geom::Preset { name, .. } if name == "rect") {
             TEXT_BOX
         } else {
+            // A text box in another shape keeps that shape.
+            let plain = if sh.text_box && ph.is_none() { TEXT_BOX } else { RECT };
             match &sh.geom {
-                Geom::Preset { name, .. } => preset_type(name).unwrap_or(RECT),
+                Geom::Preset { name, .. } => preset_type(name).unwrap_or_else(|| {
+                    w.lose(&format!("shapes with no PowerPoint 97 form (written as rectangles): {name}"));
+                    plain
+                }),
                 Geom::Custom { .. } => {
                     w.lose("freeform shapes (written as their bounding box)");
-                    RECT
+                    plain
                 }
             }
         };
@@ -665,16 +670,7 @@ impl<'p> Drawing<'p> {
             }
         }
         props.extend(self.line_props(line.as_ref()));
-        if let Some(sd) = sh.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()) {
-            let (dx, dy) = (sd.dist * sd.dir.to_radians().cos(), sd.dist * sd.dir.to_radians().sin());
-            props.push(Prop::new(prop::SHADOW_COLOR, colorref(sd.color.resolve(&self.page.scheme, None))));
-            if sd.color.alpha() < 1.0 {
-                props.push(Prop::new(prop::SHADOW_OPACITY, (sd.color.alpha() * 65536.0).round() as u32));
-            }
-            props.push(Prop::new(prop::SHADOW_OFFSET_X, ((dx * EMU).round() as i32) as u32));
-            props.push(Prop::new(prop::SHADOW_OFFSET_Y, ((dy * EMU).round() as i32) as u32));
-            props.push(Prop::new(prop::SHADOW_BOOLS, 0x0002_0002));
-        }
+        shadow_props(&mut props, sh, &self.page.scheme);
         // An empty placeholder still has its text box, so it shows its prompt.
         let empty = TextBody::default();
         let text = sh.text.as_ref().or(ph.map(|_| &empty));
@@ -1119,6 +1115,20 @@ fn picture_props(props: &mut Vec<Prop>, w: &mut Writer, media: MediaId, crop: [f
         if c.abs() > 1e-6 {
             props.push(Prop::new(id, ((c.clamp(-1.0, 1.0) * 65536.0).round() as i32) as u32));
         }
+    }
+}
+
+/// A shape's outer shadow.
+fn shadow_props(props: &mut Vec<Prop>, sh: &Shape, scheme: &ColorScheme) {
+    if let Some(sd) = sh.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()) {
+        let (dx, dy) = (sd.dist * sd.dir.to_radians().cos(), sd.dist * sd.dir.to_radians().sin());
+        props.push(Prop::new(prop::SHADOW_COLOR, colorref(sd.color.resolve(scheme, None))));
+        if sd.color.alpha() < 1.0 {
+            props.push(Prop::new(prop::SHADOW_OPACITY, (sd.color.alpha() * 65536.0).round() as u32));
+        }
+        props.push(Prop::new(prop::SHADOW_OFFSET_X, ((dx * EMU).round() as i32) as u32));
+        props.push(Prop::new(prop::SHADOW_OFFSET_Y, ((dy * EMU).round() as i32) as u32));
+        props.push(Prop::new(prop::SHADOW_BOOLS, 0x0002_0002));
     }
 }
 

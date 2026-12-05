@@ -34,6 +34,12 @@ pub enum WriteError {
     Cfb(String),
 }
 
+/// Whether a .ppt file has a shape type for a preset (PowerPoint 97's). Adjustments other than
+/// a rounded rectangle's corner are not kept even then.
+pub fn writable_preset(name: &str) -> bool {
+    draw::preset_type(name).is_some()
+}
+
 /// Write `p` as a `.ppt` file.
 pub fn export(p: &Presentation) -> Result<Vec<u8>, WriteError> {
     export_report(p).map(|(b, _)| b)
