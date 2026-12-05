@@ -9,7 +9,7 @@ pub use clipboard::{ClipContent, ClipError, ClipItem, ClipboardHandle};
 pub use craft_behavior::EditCommand;
 pub use craft_keymap::{Binding, CommandDef, CommandKind, CommandRef, CommandScope, Dispatch, ModalRule, Platform, Scope, Trigger, TypingRule};
 pub use library::ChromeCommand;
-pub use library::{EditCommands, NavCommand, QuitCommand, WindowCommand};
+pub use library::{EditCommands, NavCommand, QuitCommand, ToolWindowCommand, WindowCommand};
 pub(crate) use library::{WindowShortcut, yields_default};
 pub use registry::CommandDefError;
 #[doc(hidden)]
