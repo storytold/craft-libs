@@ -11,8 +11,8 @@ use craft_ui::canvas_controls::{Measure, SmartLine};
 /// on that axis, else the distances between like edges (left to left, right to right). Zero and
 /// non-finite distances are dropped. A distance runs through the middle of the boxes' overlap on
 /// the other axis, else through `a`'s centre; where it ends beside `b`, a dotted extension
-/// ([`SmartLine::dotted`]) continues `b`'s edge across the line to `a`'s far edge. A box `b` apart from `a` on one axis
-/// whose span on the other axis lies within `a`'s (a narrower layer above `a`) gets only the gap: no like-edge
+/// ([`SmartLine::dotted`]) continues `b`'s edge across the line to `a`'s far edge. A box `b` apart from `a` by a gap on one axis
+/// whose span on the other axis lies within `a`'s (a narrower layer above `a`) gets only the gap (touching boxes don't): no like-edge
 /// distances, `b`'s first edge continued to `a`'s far edge, and `b`'s near edge continued back to `a`'s first edge
 /// when that lies outside `b`. `label` formats a length in document units along an axis ([`Axis::X`]: a distance
 /// along x) in the app's ruler unit.
@@ -37,7 +37,8 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
         return (lines, measures);
     }
     let (a, b) = ([a.x0, a.y0, a.x1, a.y1], [b.x0, b.y0, b.x1, b.y1]);
-    let apart = |k: usize| a[k + 2] <= b[k] || b[k + 2] <= a[k];
+    // Apart with a gap: touching boxes keep the like-edge distances.
+    let apart = |k: usize| a[k + 2] < b[k] || b[k + 2] < a[k];
     let within = |k: usize| a[k] <= b[k] && b[k + 2] <= a[k + 2];
     // `b` lies beside `a` on one axis only, its span on the other within `a`'s.
     let one_axis = (apart(1) && !apart(0) && within(0)) || (apart(0) && !apart(1) && within(1));
