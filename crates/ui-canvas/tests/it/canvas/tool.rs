@@ -343,6 +343,100 @@ impl CanvasTool for Band {
     }
 }
 
+#[derive(Default)]
+struct PointerScroller {
+    sampled: Vec<Point>,
+    inset: f32,
+}
+
+impl CanvasTool for PointerScroller {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.sampled.push(cx.space().expect("the document view").view.to_doc(pointer.pos));
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn pointer_autoscroll_area(&self, mut view: Rect, _: &craft_ui::runtime::env::Env) -> Option<Rect> {
+        view.max -= Vec2::splat(self.inset);
+        Some(view)
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Freehand("the probe samples the pointer")
+    }
+}
+
+#[trial]
+fn pointer_autoscroll_samples_the_moved_view_and_steps_only_for_pointer_events() {
+    let tool = Rc::new(RefCell::new(PointerScroller::default()));
+    let (mut fixture, view) = scroll_canvas(Rc::clone(&tool), 0.0);
+    fixture.pixels_per_point(1.0).settle();
+    let initial = view.get().expect("the canvas ran");
+    let inside = Pos2::new(initial.rect.right() - 1.0, initial.rect.center().y);
+    let outside = Pos2::new(initial.rect.right() + 24.0, initial.rect.top() - 16.0);
+    fixture.frame(vec![pointer::moved(initial.rect.center()), pointer::press(initial.rect.center())]);
+    fixture.frame(vec![pointer::moved(inside)]).idle(2);
+    assert_eq!(view.get().unwrap().center, initial.center, "the inner edge is still inside the image area");
+    let sampled_before = tool.borrow().sampled.len();
+
+    fixture.frame(vec![pointer::moved(outside), pointer::moved(outside + Vec2::X)]);
+    let moved = view.get().unwrap();
+    assert!(moved.center.x > initial.center.x && moved.center.y < initial.center.y, "both axes step at the corner");
+    let move_step = initial.unmap_vec(Vec2::new(24.5, -16.0));
+    assert!((moved.center - initial.center - move_step).hypot() < 0.01, "both half-distance steps add in screen space");
+    assert_eq!(tool.borrow().sampled.len(), sampled_before + 2, "both moves reached the tool");
+    let sample = *tool.borrow().sampled.last().unwrap();
+    let expected = moved.to_doc(outside + Vec2::X);
+    assert!((sample - expected).hypot() < 0.3, "sample {sample:?} follows the published view {expected:?}");
+
+    fixture.idle(5);
+    assert_eq!(view.get().unwrap().center, moved.center, "idle passes must not pan");
+    assert_eq!(tool.borrow().sampled.len(), sampled_before + 2, "idle passes must not sample");
+
+    fixture.frame(vec![pointer::release(outside + Vec2::X)]);
+    let released = view.get().unwrap();
+    assert!(released.center.x > moved.center.x && released.center.y < moved.center.y, "release takes one final step");
+    let release_step = moved.unmap_vec(Vec2::new(12.5, -8.0));
+    assert!((released.center - moved.center - release_step).hypot() < 0.01, "release adds only one half-distance step");
+    assert_eq!(tool.borrow().sampled.len(), sampled_before + 3, "the scrolled release samples once");
+}
+
+#[trial]
+fn pointer_autoscroll_uses_the_tool_area_inside_the_canvas_and_respects_document_bounds() {
+    let inset = 24.0;
+    let tool = Rc::new(RefCell::new(PointerScroller { inset, ..Default::default() }));
+    let (mut fixture, view) = scroll_canvas(Rc::clone(&tool), 0.0);
+    fixture.pixels_per_point(1.0).settle();
+    let mut initial = view.get().expect("the canvas ran");
+    let right_limit = DOCUMENT.width - f64::from(initial.rect.width()) / (2.0 * initial.zoom);
+    initial.center.x = right_limit - 1.0;
+    view.set(Some(initial));
+
+    let center = initial.rect.center();
+    let inside = Pos2::new(initial.rect.right() - inset - 2.0, center.y);
+    let outside = Pos2::new(initial.rect.right() - 6.0, center.y);
+    assert!(initial.rect.contains(outside), "the pointer stays inside the canvas");
+    fixture.frame(vec![pointer::moved(center), pointer::press(center)]);
+    fixture.frame(vec![pointer::moved(inside)]);
+    let before = view.get().unwrap();
+    assert_eq!(before.center, initial.center, "the pointer is still inside the tool area");
+
+    fixture.frame(vec![pointer::moved(outside)]);
+    let moved = view.get().unwrap();
+    assert!(moved.center.x > before.center.x, "crossing the tool area scrolls inside the canvas");
+    assert!((moved.center.x - right_limit).abs() < 0.01, "scroll stops at the document edge");
+    let sampled = *tool.borrow().sampled.last().unwrap();
+    assert!((sampled - moved.to_doc(outside)).hypot() < 0.3, "sampling uses the clamped view");
+}
+
 type BandCanvas = (Fixture, Rc<RefCell<Band>>, Rc<Cell<Option<CanvasView>>>);
 
 /// A canvas inset in the room, so the window has room outside it, shown as an app runs it: the document is zoomed in
