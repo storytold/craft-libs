@@ -422,13 +422,23 @@ impl AgentLink {
 
 /// A token file's size, modification time, permissions (the Unix mode, or the Windows file
 /// attributes) and contents, read without starting a process. A change to a Windows access list
-/// alone does not change it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// alone does not change it. Its `Debug` leaves the contents out: they are the token.
+#[derive(Clone, PartialEq, Eq)]
 struct TokenStamp {
     len: u64,
     modified: Option<std::time::SystemTime>,
     permissions: u32,
     bytes: Vec<u8>,
+}
+
+impl fmt::Debug for TokenStamp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenStamp")
+            .field("len", &self.len)
+            .field("modified", &self.modified)
+            .field("permissions", &self.permissions)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The largest token file [`token_stamp`] reads, as a client reads one.
@@ -520,6 +530,12 @@ pub(crate) mod tests {
         let (_dir, path) = token_file();
         let ((), stamp) = stamped(&path, || ());
         assert_eq!(stamp.expect("a stamp").bytes, b"first\n");
+    }
+
+    #[trial]
+    fn a_stamp_does_not_print_the_token() {
+        let (_dir, path) = token_file();
+        assert!(!format!("{:?}", token_stamp(&path).expect("a stamp")).contains("first"), "the contents are the token");
     }
 
     #[trial]
