@@ -370,6 +370,7 @@ fn with_arena_in<R>(ctx: &Context, viewport: ViewportId, arena: ArenaId, pass_nr
             crate::runtime::frame::register_end_sweep(ctx, std::any::TypeId::of::<Arenas>(), sweep_undrawn);
             crate::runtime::frame::register_begin_hook(ctx, std::any::TypeId::of::<Arenas>(), note_pressed_parts);
             pointer::register_press_probe(ctx, any_press_open);
+            pointer::register_press_cancel(ctx, cancel_open_press_in);
         }
         if arenas.swept != pass_nr {
             arenas.swept = pass_nr;
@@ -490,8 +491,9 @@ pub fn cancel_press_of(ctx: &Context, owner: Id) {
 }
 
 /// Marks the press `owner` holds open in `viewport` for an end with `reason` at its arena's next lifecycle run, as
-/// [`cancel_press_of`] does, without ending a drag session. Returns whether `owner` holds one there.
-pub(crate) fn cancel_open_press_in(ctx: &Context, viewport: ViewportId, owner: Id, reason: craft_behavior::PressCancel) -> bool {
+/// [`cancel_press_of`] does, without ending a drag session. Returns whether `owner` holds one there. The runtime layer
+/// calls it through `pointer::cancel_open_press_of`.
+fn cancel_open_press_in(ctx: &Context, viewport: ViewportId, owner: Id, reason: craft_behavior::PressCancel) -> bool {
     PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
         let mut found = false;
         for state in arenas.by_root.values_mut() {
