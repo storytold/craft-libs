@@ -1,7 +1,8 @@
 //! Incremental ASCII DXF file writer used by VectorCraft.
 //!
-//! This is the file skeleton around a pre-written `ENTITIES` section: group codes, handles, and
-//! the HEADER / TABLES / BLOCKS / OBJECTS sections CAD apps expect. It is a different API from
+//! This is the file skeleton around a pre-written `ENTITIES` section and pre-written block
+//! definitions ([`Block`], placed by [`Codes::insert`]): group codes, handles, and the HEADER /
+//! TABLES / BLOCKS / OBJECTS sections CAD apps expect. It is a different API from
 //! [`crate::model::write`], which serializes a parsed [`crate::model`] drawing as tags.
 //!
 //! Moved from `vectorcraft-cad` (`crates/cad/src/writer.rs`). The bytes a [`Drawing`] writes must
@@ -228,6 +229,32 @@ impl Codes {
             self.raw(100, subclass);
         }
     }
+
+    /// An INSERT entity owned by `owner` on `layer` that places block `block` at the origin,
+    /// unscaled and unrotated. It has no colour of its own (ByLayer).
+    pub fn insert(&mut self, h: Handle, owner: Handle, layer: &str, block: &str) {
+        self.object("INSERT", h, owner, "AcDbEntity");
+        self.str(8, layer);
+        if self.v.handles() {
+            self.raw(100, "AcDbBlockReference");
+        }
+        self.str(2, block);
+        self.xyz(10, 0.0, 0.0);
+    }
+}
+
+/// A block definition: entities written once, which INSERT entities place ([`Codes::insert`]).
+/// Its base point is the origin.
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub name: String,
+    /// The handle of its BLOCK_RECORD (from R13), which owns its entities.
+    pub record: Handle,
+    /// The handles of its BLOCK and ENDBLK records.
+    pub begin: Handle,
+    pub end: Handle,
+    /// The entities' group codes, written with `record` as their owner.
+    pub entities: String,
 }
 
 /// A DXF layer.
@@ -267,6 +294,8 @@ pub struct Drawing {
     /// Text styles: (style name, font family).
     pub styles: Vec<(String, String)>,
     pub images: Vec<ImageDef>,
+    /// Block definitions, written in this order after the model and paper space blocks.
+    pub blocks: Vec<Block>,
     /// The entities' group codes.
     pub entities: String,
     /// `[x0, y0, x1, y1]` of everything written (drawing units).
@@ -322,12 +351,15 @@ impl Drawing {
             c.raw(2, "Standard");
             c.int(70, 0);
             c.end_table();
-            c.table("BLOCK_RECORD", fixed::BLOCK_RECORD_TABLE, 2);
+            c.table("BLOCK_RECORD", fixed::BLOCK_RECORD_TABLE, 2 + self.blocks.len());
+            let user = self.blocks.iter().map(|b| (b.name.as_str(), b.record, Handle(0)));
             for (name, h, layout) in
                 [("*Model_Space", fixed::MODEL_RECORD, fixed::MODEL_LAYOUT), ("*Paper_Space", fixed::PAPER_RECORD, fixed::PAPER_LAYOUT)]
+                    .into_iter()
+                    .chain(user)
             {
                 c.record("BLOCK_RECORD", h, fixed::BLOCK_RECORD_TABLE, "AcDbBlockTableRecord");
-                c.raw(2, name);
+                c.str(2, name);
                 if v.r2000() {
                     c.handle(340, layout);
                     c.int(70, 0);
@@ -338,23 +370,35 @@ impl Drawing {
             c.end_table();
         }
         c.end_section();
-        if v.handles() {
+        // R12 has no model and paper space blocks: its BLOCKS section holds the user blocks only.
+        if v.handles() || !self.blocks.is_empty() {
             c.section("BLOCKS");
-            for (name, record, begin, end) in [
-                ("*Model_Space", fixed::MODEL_RECORD, fixed::MODEL_BLOCK, fixed::MODEL_END),
-                ("*Paper_Space", fixed::PAPER_RECORD, fixed::PAPER_BLOCK, fixed::PAPER_END),
-            ] {
+            let spaces = if v.handles() {
+                vec![
+                    ("*Model_Space", fixed::MODEL_RECORD, fixed::MODEL_BLOCK, fixed::MODEL_END, ""),
+                    ("*Paper_Space", fixed::PAPER_RECORD, fixed::PAPER_BLOCK, fixed::PAPER_END, ""),
+                ]
+            } else {
+                vec![]
+            };
+            let user = self.blocks.iter().map(|b| (b.name.as_str(), b.record, b.begin, b.end, b.entities.as_str()));
+            for (name, record, begin, end, entities) in spaces.into_iter().chain(user) {
                 c.object("BLOCK", begin, record, "AcDbEntity");
                 c.raw(8, "0");
-                c.raw(100, "AcDbBlockBegin");
-                c.raw(2, name);
+                if v.handles() {
+                    c.raw(100, "AcDbBlockBegin");
+                }
+                c.str(2, name);
                 c.int(70, 0);
                 c.xyz(10, 0.0, 0.0);
-                c.raw(3, name);
+                c.str(3, name);
                 c.raw(1, "");
+                c.append(entities);
                 c.object("ENDBLK", end, record, "AcDbEntity");
                 c.raw(8, "0");
-                c.raw(100, "AcDbBlockEnd");
+                if v.handles() {
+                    c.raw(100, "AcDbBlockEnd");
+                }
             }
             c.end_section();
         }
@@ -698,6 +742,7 @@ mod tests {
             linetypes: vec![],
             styles: vec![],
             images: vec![],
+            blocks: vec![],
             entities: if with_line { line_entities(v) } else { String::new() },
             extents: [0.0, 0.0, 200.0, 100.0],
             limits: [0.0, 0.0, 200.0, 100.0],
@@ -757,6 +802,65 @@ mod tests {
             assert!(!output.contains(&format!("  3\n{}\n", image.name)));
         }
     }
+
+    /// A drawing whose block `Group_1` holds a line, placed by one INSERT on `Layer1`.
+    fn block_sample(v: Format) -> Drawing {
+        named_block_sample(v, "Group_1")
+    }
+
+    /// A drawing whose block `name` holds a line, placed by one INSERT on `Layer1`.
+    fn named_block_sample(v: Format, name: &str) -> Drawing {
+        let h = |i: u32| Handle(fixed::FIRST_FREE + i);
+        let mut inner = Codes::new(v);
+        let style = EntityStyle { aci: 1, ..EntityStyle::default() };
+        inner.entity("LINE", h(0), h(1), "Layer1", &style, "AcDbLine");
+        inner.xyz(10, 0.0, 0.0);
+        inner.xyz(11, 10.0, 20.0);
+        let mut entities = Codes::new(v);
+        entities.insert(h(4), fixed::MODEL_RECORD, "Layer1", name);
+        let block = Block { name: name.into(), record: h(1), begin: h(2), end: h(3), entities: inner.into_string() };
+        Drawing { blocks: vec![block], entities: entities.into_string(), next: fixed::FIRST_FREE + 5, ..sample(v, false) }
+    }
+
+    #[test]
+    fn blocks_are_read_back_with_their_entities_and_inserts() {
+        for v in Format::ALL {
+            let bytes = block_sample(v).write();
+            let tags = crate::parse(bytes.as_bytes()).unwrap_or_else(|e| panic!("{v:?}: {e}"));
+            let doc = crate::model::Document::read(&tags);
+            let block = doc.blocks.iter().find(|b| b.name == "Group_1").unwrap_or_else(|| panic!("{v:?}: no block"));
+            assert_eq!(block.entities.len(), 1, "{v:?}");
+            assert_eq!(block.entities[0].record().kind, "LINE", "{v:?}");
+            assert!(block.end.is_some(), "{v:?}");
+            let insert = doc.entities.iter().find(|e| e.record().kind == "INSERT").unwrap_or_else(|| panic!("{v:?}: no INSERT"));
+            assert_eq!(insert.groups().s(2).as_deref(), Some("Group_1"), "{v:?}");
+            assert_eq!(insert.groups().s(8).as_deref(), Some("Layer1"), "{v:?}");
+            if v.handles() {
+                let record = FIRST_RECORD;
+                assert_eq!(block.entities[0].record().owner(), Some(u64::from(record)), "{v:?}");
+                assert!(doc.block_records().iter().any(|r| r.name == "Group_1" && r.handle == Some(u64::from(record))), "{v:?}");
+                assert!(doc.blocks.iter().any(|b| b.name == "*Model_Space"), "{v:?}");
+                assert!(bytes.contains("  0\nTABLE\n  2\nBLOCK_RECORD\n  5\n9\n330\n0\n100\nAcDbSymbolTable\n 70\n3\n"), "{v:?}");
+            } else {
+                assert_eq!(doc.blocks.len(), 1, "{v:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_name_with_a_space_is_read_back_from_r2000_on() {
+        for v in Format::ALL.into_iter().filter(|v| v.r2000()) {
+            let bytes = named_block_sample(v, "Group 1").write();
+            let tags = crate::parse(bytes.as_bytes()).unwrap_or_else(|e| panic!("{v:?}: {e}"));
+            let doc = crate::model::Document::read(&tags);
+            assert!(doc.blocks.iter().any(|b| b.name == "Group 1"), "{v:?}");
+            let insert = doc.entities.iter().find(|e| e.record().kind == "INSERT").unwrap_or_else(|| panic!("{v:?}: no INSERT"));
+            assert_eq!(insert.groups().s(2).as_deref(), Some("Group 1"), "{v:?}");
+            assert!(doc.block_records().iter().any(|r| r.name == "Group 1" && r.handle == Some(u64::from(FIRST_RECORD))), "{v:?}");
+        }
+    }
+
+    const FIRST_RECORD: u32 = fixed::FIRST_FREE + 1;
 
     #[test]
     fn every_format_writes_its_acadver_and_ends_at_eof() {
