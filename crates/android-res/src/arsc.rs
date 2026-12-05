@@ -262,8 +262,17 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
     {
         q.push(format!("{w}x{h}"));
     }
-    if let Some(v) = get16(24).filter(|&v| v != 0) {
-        q.push(format!("v{v}"));
+    let sdk_version = get16(24).unwrap_or(0);
+    let minor_version = get16(26).unwrap_or(0);
+    // The version qualifier is keyed on the packed version word, not on
+    // sdkVersion alone: AOSP prints "v%d" (sdkVersion) and, when minorVersion
+    // is non-zero, appends ".%d" (minorVersion).
+    if (sdk_version as u32) | ((minor_version as u32) << 16) != 0 {
+        let mut v = format!("v{sdk_version}");
+        if minor_version != 0 {
+            v.push_str(&format!(".{minor_version}"));
+        }
+        q.push(v);
     }
     let s = if q.is_empty() { "default".to_string() } else { q.join("-") };
     (s, locale)
@@ -719,6 +728,19 @@ mod tests {
         let (q, l) = config_qualifiers(&Reader::new(&cfg), 0);
         assert_eq!(q, "es-rMX-land");
         assert_eq!(l, "es-rMX");
+    }
+    #[test]
+    fn version_qualifier_includes_minor_version() {
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[24..26].copy_from_slice(&21u16.to_le_bytes());
+        cfg[26..28].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "v21.1");
+
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[26..28].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "v0.1");
     }
 
     fn le_u16(v: &mut Vec<u8>, x: u16) {
