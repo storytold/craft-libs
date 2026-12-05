@@ -15,7 +15,7 @@ Fonts tab; the standalone app
 | `glyphs` | `ui` | `GlyphsPanel`: the character grid of a face with categories, zoom and Recently Used; the app supplies the glyphs through `GlyphSource`, which also reports when it is ready and when its faces change. Sizes are the `glyphs.*` tokens |
 | `missing` | `ui` | `document_fonts`, `missing_font_warnings` and `MissingFontsDialog`: which fonts a document names are not installed, and a replacement for each |
 | `axes` | `ui` | `read_axes`, `read_named_instances` and `AxisSliders`: a variable face's axes as sliders with a Style list of its named instances |
-| `picker` | `ui` | `FontPicker`: the family field with its list (stars, recents, class and feature filters, similar fonts, previews, style rows, the served families and the banner) |
+| `picker` | `ui` | `FontPicker`: the family field with its list (stars, recents, class, feature and Appearance filters, similar fonts, previews, style rows, the served families and the banner) |
 
 The stories (`patterns/font-picker/*`, `patterns/glyphs-panel/panel`, `patterns/missing-fonts-dialog/dialog`, `composites/axis-sliders/sliders`) use the two faces egui ships.
 
@@ -108,6 +108,31 @@ previews off it uses only those in the disk cache. Files come from each source's
 records, through jsDelivr (raw GitHub as the fallback), and each is checked against the index's
 size and sha256 before use. Previews stay in memory and are never installed. A source the user
 adds is an index at an https URL; its families are never curated.
+
+## Font picker filters
+
+With `properties` on, a bound `filters` value and a kind other than `Plain`, the font picker offers the Appearance
+dropdowns (weight, width, height, contrast, case and figures): under the toggle row in the `Toolbar` layout, and behind
+an Appearance chip after Font Technology in the `Chips` layout. `FontFilters::properties` keeps the families that have
+every chosen property. Weight and width come from the scan's records of every face of the family.
+
+The font picker reads outline properties (height, contrast, case and figures) and script coverage through the host's
+jobs, from the family's regular face. While those reads are pending, the list shows "Font information is loading."
+Matching families appear as their reads finish. The headless `family_rows` function reads these properties
+synchronously. The default native job service runs these reads on background threads. On WebAssembly each picker
+runs at most one queued family read per frame on the UI thread. Each family's read is bounded by the number of glyph
+outlines it draws (about 56), not by time. A family whose regular face cannot be loaded or read is cached as
+unreadable for the catalog generation, so it is left out while a read-based filter is chosen, and a rescan reads it
+again.
+
+Closed-field arrow and wheel inputs wait for the complete filtered order before changing the family, in a queue of at
+most 64 passes of input. Moving focus away drops the steps that wait for that order (steps queued only to keep two
+edits apart still replay), and opening the list drops every queued step. Either one commits a wheel gesture that an
+earlier replay began, unless the host changed the selection since, which cancels it. Every font picker queues its
+closed-field steps: an arrow or a new wheel gesture that arrives while a wheel gesture is open commits that gesture,
+and the remaining steps replay in the next frame, so each gesture and each arrow is a separate edit. A wheel gesture
+that the device cancels drops its queued notches, and a picker that becomes read-only or disabled drops its queued
+steps. A host that changes the family before the replay drops the queued steps.
 
 ## Strings
 

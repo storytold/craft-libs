@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: the picker's Appearance filter
+
+- `FontFilters::properties` (`FontProperties`, with `Grade`, `FontCase` and `FontFigures`) keeps the families that have
+  every chosen property of weight, width, height, contrast, case and figures, and `FontPicker::properties(true)` offers
+  a dropdown for each: under the toggle row in the `Toolbar` layout, and behind an Appearance chip after Font Technology
+  in the `Chips` layout (turning the chip off clears the choices). Without the setting the picker is unchanged. Additive:
+  `FontFilters` is `#[non_exhaustive]`. The outline properties are read synchronously, on the thread that lists, the
+  first time a list needs them. The outline reader opens a face at the index `Catalog::load` returns, so a face taken
+  out of a suitcase file is read.
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
@@ -16,6 +26,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Removed the style knobs `document_wording`, `title`, `message`, `note`, `icon` and `dont_save_label`, and the words
   `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
   `craft_ui::dialog`.
+
+### craft-font-manager: font picker reads through host jobs
+
+- The font picker reads the Appearance filter's outline properties and the script filter's coverage through the host's
+  jobs and caches them per family, instead of on the thread that lists. While reads are pending, the open list shows
+  and announces "Font information is loading." (new words `fontPicker.informationLoading` and `fontPicker.listReady`),
+  and matching families appear as their reads finish. The script filter, which read coverage synchronously, now waits on
+  its reads too, so a list narrowed by a script shows its rows a pass or more later and a test that reads rows right
+  after opening must run the host's jobs first. The closed field's arrows and wheel wait for the complete filtered order
+  before changing the family. The headless `family_rows` still reads synchronously. A family whose face cannot be read
+  is cached as unreadable for the catalog generation. Each pass submits at most 64 new reads; on WebAssembly each picker
+  runs at most one queued read per frame on the UI thread.
 
 ### craft-dwg
 
@@ -46,6 +68,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The native header now uses format version 2. This pre-release format supersedes the earlier
   schema: readers reject version 1 and other unsupported versions. Builds predating this change
   cannot open version 2 files.
+
+### craft-font-manager: closed-field stepping
+
+- The font picker's closed field (its arrows and its wheel) queues its input and replays it in the next pass, for every
+  picker, with or without filters. Each wheel gesture and each arrow is its own edit: an arrow, or a new gesture that
+  arrives while a wheel gesture is open, commits that gesture (one pick for it), and the rest of the queue replays in the
+  next frame. A host that changes the family or the host row before the replay drops the queued steps; a gesture that
+  the device cancels drops its queued notches; a picker that becomes read-only or disabled drops its queued steps. A
+  wheel step takes at most one pass over the stops, and a non-finite delta takes no step. The queue holds at most 64
+  passes of input.
 
 ### mesh-ops
 
