@@ -1321,11 +1321,12 @@ pub(crate) fn content_fills(ctx: &egui::Context, id: Id) -> Option<u32> {
 // PLAN: the second sweep's need is decided once for the column, not per held container at body/hooks.rs's reuse
 // rule: a container that reused its content-sized record there would be laid out across in the real run under records
 // not made across.
-fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body: impl FnMut(&mut Ui, &Env) -> R) -> R {
+fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body: impl FnMut(&mut Ui, &Env) -> (R, Option<f32>)) -> (R, Option<f32>) {
     let ctx = ui.ctx().clone();
     let key = sub(id, "column");
     let column_env = |column: Option<ColumnSweep>| env.derive_local(|scoped| scoped.column = column);
-    let sweep = |ui: &mut Ui, column: Option<ColumnSweep>, body: &mut dyn FnMut(&mut Ui, &Env) -> R| {
+    type SweepBody<'a, T> = dyn FnMut(&mut Ui, &Env) -> (T, Option<f32>) + 'a;
+    let sweep = |ui: &mut Ui, column: Option<ColumnSweep>, body: &mut SweepBody<'_, R>| {
         let env = column_env(column);
         let installed = Env::install_for(ui, env.clone());
         let inner = run_sharing(ui, &env, id, Axis::Y, layout, body);
@@ -1338,7 +1339,8 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         return sweep(ui, column, &mut body);
     }
     let kept_again = layout_memory::kept_measured(&ctx, key).is_some_and(|kept| kept.took.x > 0.0);
-    let (inner, rect, again) = crate::contract::keeping_ids(&ctx, || {
+    let room = flow_room(ui, env).x;
+    let (inner, rect, column, again) = crate::contract::keeping_ids(&ctx, || {
         pass_state::with::<HeldWidths, _>(&ctx, |held| held.0.insert(id, IdMap::default()));
         let env = column_env(Some(ColumnSweep::Count(id)));
         let installed = Env::install_for(ui, env.clone());
@@ -1353,10 +1355,13 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         });
         // Half a point: less than a pixel shows at any scale the box runs. A held child that lays its content out as a
         // column is swept again whatever it measured at: across the column's width its fill children take it.
-        let again = narrowest < rect.width() - 0.5 || laid_out || kept_again;
-        ((inner, rect, again), again)
+        // The shared label column and the widest control may belong to different rows.
+        // Include their combined extent before giving the held children the column's width,
+        // without widening the column beyond its room on account of that extent.
+        let column = rect.width().max(inner.1.unwrap_or(0.0).min(room));
+        let again = narrowest < column - 0.5 || laid_out || kept_again;
+        ((inner, rect, column, again), again)
     });
-    let column = rect.width();
     // 0 when the first sweep stands, so nothing an earlier run of the pass left is read.
     found(&ctx, true, key, Vec2::ZERO, Vec2::new(if again { column } else { 0.0 }, 0.0));
     // The second sweep reads the held children's kinds (`held_kind`); the column's record closes after it.
@@ -2114,8 +2119,8 @@ fn found(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2, took: Vec2) {
 /// the widest child per column and tallest per row there. Without a measuring run they place as `Start`, spread at
 /// the gap and size columns from the cells as they come.
 #[cfg(feature = "testing")]
-pub(crate) fn run_body<R>(ui: &mut Ui, env: &Env, id: Id, layout: &BodyLayout, gap: Vec2, body: impl FnMut(&mut Ui) -> R) -> R {
-    run_body_measured(ui, env, id, layout, gap, BodyLine::default(), body).0
+pub(crate) fn run_body<R>(ui: &mut Ui, env: &Env, id: Id, layout: &BodyLayout, gap: Vec2, mut body: impl FnMut(&mut Ui) -> R) -> R {
+    run_body_measured(ui, env, id, layout, gap, BodyLine::default(), |ui| (body(ui), None)).0
 }
 
 /// What an unwrapped `Row` body's line starts from besides its children: the line `shared` with its container's inline
@@ -2138,7 +2143,7 @@ pub(crate) fn run_body_measured<R>(
     layout: &BodyLayout,
     gap: Vec2,
     line: BodyLine,
-    mut body: impl FnMut(&mut Ui) -> R,
+    mut body: impl FnMut(&mut Ui) -> (R, Option<f32>),
 ) -> (R, Option<f32>) {
     let BodyLine { shared, least } = line;
     let rtl = env.direction.is_rtl();
@@ -2161,14 +2166,15 @@ pub(crate) fn run_body_measured<R>(
     let line = RowIn { id, gap, shared, sizing, rtl };
     let fits =
         matches!(layout, BodyLayout::Row { wrap: true, align: RowAlign::SpaceBetween }).then(|| one_line_spread(ui, env, sizing, id)).flatten();
-    match layout {
+    let (inner, natural) = match layout {
         BodyLayout::Stack => (run_stack(ui, env, &line, body), None),
         BodyLayout::Row { wrap: false, align: RowAlign::SpaceBetween } => run_spread_row(ui, env, &line, None, body),
         BodyLayout::Row { wrap: true, align: RowAlign::SpaceBetween } if fits.is_some() => run_spread_row(ui, env, &line, fits, body),
         BodyLayout::Row { wrap: false, align: RowAlign::Start } => (run_start_row(ui, env, &line, body), None),
         BodyLayout::Row { wrap, align } => run_row(ui, env, &line, (*wrap, *align), body),
         BodyLayout::Grid { columns, fit, cells } => (run_grid(ui, env, id, (&columns[..], *fit, *cells), gap, body), None),
-    }
+    };
+    (inner.0, natural)
 }
 
 /// What the layouts of `run_body_measured` read besides the env.
@@ -2183,7 +2189,7 @@ struct RowIn {
 }
 
 /// A `Stack` body: each leaf shows at most the stack's room, never below its least.
-fn run_stack<R>(ui: &mut Ui, env: &Env, at: &RowIn, body: impl FnMut(&mut Ui) -> R) -> R {
+fn run_stack<R>(ui: &mut Ui, env: &Env, at: &RowIn, body: impl FnMut(&mut Ui) -> (R, Option<f32>)) -> (R, Option<f32>) {
     let ctx = ui.ctx().clone();
     let env = env.derive_local(|scoped| {
         scoped.shrink = Some(Shrink::Fit);

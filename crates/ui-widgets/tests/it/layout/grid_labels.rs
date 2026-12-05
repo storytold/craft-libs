@@ -107,3 +107,58 @@ fn a_grid_row_holds_a_field_whose_label_stacks() {
         assert!(label.width() >= whole.width() - 0.5, "at {width}, the label shows whole: {label:?}, {whole:?}");
     }
 }
+
+/// The width of a content-measured field group in a grid
+/// includes its widest label and widest control, even when
+/// they belong to different rows and run in either order.
+#[trial]
+fn a_grid_field_group_keeps_its_values_beside_their_labels() {
+    use craft_ui::contract::Gap;
+    use craft_ui::form::FieldGroup;
+    use craft_ui::layout::{CellAlign, GridFit};
+
+    static HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+
+    fn fields(ui: &mut Ui, rows: &[(&'static str, &'static str)]) {
+        FieldGroup::new("").gap(Gap::Tight).show(ui, |ui, _| {
+            for &(name, value) in rows {
+                Field::new(name).value(value).show(ui, |ui, _| {
+                    Text::new(value).show(ui);
+                });
+            }
+        });
+    }
+
+    let mut fixture = Fixture::new(|ui| {
+        Grid::new(&HALVES).fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
+            fields(ui, &[("C", "100%"), ("M", "0%"), ("WW", "0%")]);
+            fields(ui, &[("M", "0%"), ("C", "100%"), ("WW", "0%")]);
+        });
+    });
+
+    fixture.room(egui::vec2(400.0, 400.0)).record_paint();
+    fixture.settle();
+
+    for _ in 0..2 {
+        let texts = fixture.texts();
+
+        let mut labels: Vec<_> = texts.iter().filter(|run| run.text.trim_end_matches(':') == "C").map(|run| run.rect).collect();
+
+        let mut values: Vec<_> = texts.iter().filter(|run| run.text == "100%").map(|run| run.rect).collect();
+
+        labels.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        values.sort_by(|a, b| a.left().total_cmp(&b.left()));
+
+        assert_eq!(labels.len(), 2, "both labels show");
+        assert_eq!(values.len(), 2, "both values show");
+
+        for (label, value) in labels.iter().zip(values.iter()) {
+            assert!(
+                label.right() <= value.left() + 0.5 && label.top() < value.bottom() && value.top() < label.bottom(),
+                "the grid label stays beside its value: {label:?}, {value:?}"
+            );
+        }
+
+        fixture.frame(vec![]);
+    }
+}
