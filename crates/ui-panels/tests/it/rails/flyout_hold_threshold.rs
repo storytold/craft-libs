@@ -79,7 +79,7 @@ fn a_tool_slot_held_to_155_ms_opens_before_selection_and_respects_its_release_mo
 }
 
 #[trial]
-fn a_secondary_press_keeps_the_shared_hold_and_its_release_still_opens_the_flyout() {
+fn a_secondary_press_keeps_the_shared_hold_and_a_right_click_still_opens_the_flyout() {
     let mut frames = Frames::new();
     frames.still_clock();
     let mut selected = Vec::new();
@@ -97,8 +97,19 @@ fn a_secondary_press_keeps_the_shared_hold_and_its_release_still_opens_the_flyou
     frames.advance(0.205);
     rail_frame(&mut frames, vec![], false, &mut selected);
     rail_frame(&mut frames, vec![], false, &mut selected);
-    assert!(!frames.tree().with_role(Role::MENU).is_empty(), "a secondary press still opens the flyout after the shared hold");
+    let tree = frames.tree();
+    assert!(!tree.with_role(Role::MENU).is_empty(), "a secondary press still opens the flyout after the shared hold");
     assert!(selected.is_empty(), "a secondary hold selects no tool");
+    let row = tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("Redo")).find_map(|key| tree.bounds_of(key));
+    let row = row.expect("the flyout lists Redo").center();
+    rail_frame(&mut frames, vec![moved(row)], false, &mut selected);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    rail_frame(&mut frames, vec![secondary(row, false)], false, &mut selected);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    assert!(!frames.tree().with_role(Role::MENU).is_empty(), "releasing the secondary hold inside the flyout leaves it open");
+    assert!(selected.is_empty(), "and selects no tool");
+    assert!(take_output(&frames.ctx).fired.is_empty(), "and fires nothing");
 
     let mut frames = Frames::new();
     frames.still_clock();
