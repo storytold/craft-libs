@@ -243,6 +243,10 @@ fn text_data_reads_only_the_modeler_geometry_groups_and_stops_past_the_limit() {
     let r12: Vec<(i32, String)> = e.iter().filter(|(c, _)| *c != 100).cloned().collect();
     let tags = crate::parse(&drawing("AC1009", &r12, &[])).unwrap();
     assert_eq!(text_data(&Document::read(&tags).entities[0]).as_deref(), Some("not data\n700 0 1 0\nnext"));
+    // With the subclass but none of its own groups, the data is binary: no text.
+    let empty: Vec<(i32, String)> = e.iter().take(5).cloned().collect();
+    let tags = crate::parse(&drawing("AC1027", &empty, &[])).unwrap();
+    assert_eq!(text_data(&Document::read(&tags).entities[0]).as_deref(), Some(""));
     assert!(from_text(&"7".repeat(MAX_BYTES + 1), LIMIT).is_none());
     assert!(from_binary(&vec![0; MAX_BYTES + 1], LIMIT).is_none());
 }
@@ -515,6 +519,73 @@ fn disconnected_edges_are_broken_even_when_the_coedge_ring_is_complete() {
         assert!(o.broken, "{o:?}");
         check(&o, &[[50.0, 50.0]], &[[110.0, 50.0]]);
     }
+}
+
+#[test]
+fn disconnected_edges_are_broken_wherever_the_body_is_placed() {
+    let far = Some("1 0 0 0 1 0 0 0 1 1e9 -1e9 0 1");
+    let mut gap = square(0.0, 100.0);
+    gap[1].a[0] += 5.0;
+    gap[1].b[0] += 5.0;
+    let o = text_outline(&sat(&[gap], far)).unwrap();
+    assert!(o.broken, "{o:?}");
+    // Edges that meet exactly stay clean there.
+    let o = text_outline(&sat(&square_with_hole(), far)).unwrap();
+    assert!(clean(&o), "{o:?}");
+    check(&o, &[[1e9 + 10.0, -1e9 + 10.0]], &[[1e9 + 50.0, -1e9 + 50.0]]);
+}
+
+#[test]
+fn an_outline_with_a_point_that_is_not_a_number_is_left_out() {
+    // Finite numbers that overflow: x at (2, 2) is 2e308 - 2e308, not a number, while the
+    // other corners stay finite, and so does the bounding box.
+    let corners = vec![line([0.0, 0.0], [1.0, 0.0]), line([1.0, 0.0], [2.0, 2.0]), line([2.0, 2.0], [0.0, 1.0]), line([0.0, 1.0], [0.0, 0.0])];
+    let text = sat(&[corners.clone()], Some("1e308 0 0 -1e308 1 0 0 0 1 0 0 0 1"));
+    assert!(text_outline(&text).is_none());
+    assert!(text_outline(&sat(&[corners], None)).is_some());
+}
+
+#[test]
+fn topology_chains_are_charged_as_they_are_followed() {
+    let m = sat_model(&sat(&[square(0.0, 10.0)], None)).unwrap();
+    let mut broken = false;
+    // The square's ring of four coedges starts at record 7.
+    let mut visits = MAX_VISITS - 4;
+    assert_eq!(m.chain(7, "coedge", 0, &mut broken, &mut visits).map(|r| r.len()), Some(4));
+    let mut visits = MAX_VISITS - 2;
+    assert!(m.chain(7, "coedge", 0, &mut broken, &mut visits).is_none());
+    // It stops at the record past the limit.
+    assert_eq!(visits, MAX_VISITS + 1);
+    assert!(!broken);
+}
+
+#[test]
+fn a_backward_spline_edge_across_a_seam_that_differs_by_rounding_is_one_path_from_its_start() {
+    // A closed square whose seam ends differ by 1e-8; the edge runs back from (50, 0) across the
+    // seam to (0, 50).
+    let curve = "intcurve-curve $-1 -1 $-1 forward { exactcur 0 nubs 1 closed 5 0 2 1 1 2 1 3 1 4 2 0 0 0 100 0 0 100 100 0 0 100 0 0 1e-8 0 } I I";
+    let edge = E { a: [50.0, 0.0], b: [0.0, 50.0], curve: Curve::Raw(curve.into()), flip: false, against: true };
+    let shape = vec![edge, line([0.0, 50.0], [50.0, 50.0]), line([50.0, 50.0], [50.0, 0.0])];
+    let o = text_outline(&sat(&[shape], None)).unwrap();
+    assert!(clean(&o), "{o:?}");
+    let starts: Vec<Point> = o.path.elements().iter().filter_map(|e| if let PathEl::MoveTo(p) = e { Some(*p) } else { None }).collect();
+    assert_eq!(starts, [Point::new(50.0, 0.0)]);
+    check(&o, &[[25.0, 25.0], [5.0, 5.0]], &[[75.0, 25.0], [25.0, 75.0]]);
+}
+
+#[test]
+fn an_open_spline_edge_runs_to_the_match_of_its_end_that_follows_its_start() {
+    // The edge runs forward from (100, 100), the end of the first span, to (0, 0), which the
+    // curve passes in its first span and again in its third: the third follows the start.
+    let curve = "intcurve-curve $-1 -1 $-1 forward { exactcur 0 nubs 1 open 4 0 2 1 1 2 1 3 2 -100 -100 0 100 100 0 -100 100 0 100 -100 0 } I I";
+    let edge = E { a: [100.0, 100.0], b: [0.0, 0.0], curve: Curve::Raw(curve.into()), flip: false, against: false };
+    let shape = vec![edge, line([0.0, 0.0], [100.0, 0.0]), line([100.0, 0.0], [100.0, 100.0])];
+    let o = text_outline(&sat(&[shape], None)).unwrap();
+    assert!(o.ambiguous && !o.approximated && !o.broken, "{o:?}");
+    let b = o.path.bounding_box();
+    assert!((b.x0 + 100.0).abs() < 1e-6 && (b.x1 - 100.0).abs() < 1e-6, "through (-100, 100): {b:?}");
+    let first = o.path.elements().first().and_then(|e| e.end_point());
+    assert_eq!(first, Some(Point::new(100.0, 100.0)));
 }
 
 #[test]

@@ -25,8 +25,8 @@ mod tests;
 
 /// The most bytes of one region's data read.
 pub const MAX_BYTES: usize = 16 << 20;
-/// The most records one region's outline may visit: bodies, lumps, shells, faces and coedges
-/// (a loop counts as one at least).
+/// The most records one region's outline may visit: bodies, lumps, shells, faces, loops and
+/// coedges.
 const MAX_VISITS: usize = 1_000_000;
 /// The first bytes of binary data: ACIS's, or ASM's (DXF 2018 writes either).
 const BINARY_MAGIC: [&[u8]; 2] = [b"ACIS BinaryFile", b"ASM BinaryFile4"];
@@ -116,8 +116,9 @@ impl Model {
     }
 
     /// The records of type `base` from `first` along their `next` pointer (pointer `next`), each
-    /// once. Missing records, wrong types and cycles outside coedge rings set `broken`.
-    fn chain(&self, first: i64, base: &str, next: usize, broken: &mut bool) -> Vec<&Rec> {
+    /// once, each charged to `visits` as it is reached. Missing records, wrong types and cycles
+    /// outside coedge rings set `broken`. `None` once `visits` passes [`MAX_VISITS`].
+    fn chain(&self, first: i64, base: &str, next: usize, broken: &mut bool, visits: &mut usize) -> Option<Vec<&Rec>> {
         let mut out = vec![];
         let mut seen = HashSet::new();
         let mut p = first;
@@ -130,11 +131,18 @@ impl Model {
                 *broken = true;
                 break;
             };
+            spend(visits, 1)?;
             out.push(r);
             p = r.ptr(next);
         }
-        out
+        Some(out)
     }
+}
+
+/// `n` more records visited (at least one); `None` past [`MAX_VISITS`].
+fn spend(visits: &mut usize, n: usize) -> Option<()> {
+    *visits = visits.saturating_add(n.max(1));
+    (*visits <= MAX_VISITS).then_some(())
 }
 
 /// A region's outline: its faces' loops, closed; `approximated` when an edge of a curve type
@@ -154,8 +162,8 @@ pub struct Outline {
 /// (kept in the ACDSDATA section, see [`binary_data`]); `None` past [`MAX_BYTES`].
 pub fn text_data(region: &EntityRecord<'_>) -> Option<String> {
     let g = region.groups();
-    let own = g.subclass("AcDbModelerGeometry");
-    let tags = if own.0.is_empty() { g.0 } else { own.0 };
+    let marked = g.0.iter().any(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbModelerGeometry"));
+    let tags = if marked { g.subclass("AcDbModelerGeometry").0 } else { g.0 };
     let mut text = String::new();
     for t in tags {
         match t.code {
@@ -177,8 +185,9 @@ pub fn text_data(region: &EntityRecord<'_>) -> Option<String> {
 
 /// The binary data of each REGION (in the entities or a block) by its handle, from the ACDSDATA
 /// section: an `ACDSRECORD` names its entity's handle (320), then holds the bytes (310 chunks)
-/// after `2 ASM_Data`, their count in 94. A record whose chunks are not hex, that holds fewer
-/// bytes than it declares, or more than [`MAX_BYTES`] is left out.
+/// after `2 ASM_Data`, their count in 94. A record that holds fewer bytes than it declares, or
+/// more than [`MAX_BYTES`], is left out, and so is one whose chunks, as its tags hold them, are
+/// not hex. [`crate::parse`] keeps only the hex digits of a chunk it reads and pads an odd count.
 pub fn binary_data(doc: &Document<'_>) -> HashMap<u64, Vec<u8>> {
     let records = doc.entities.iter().chain(doc.blocks.iter().flat_map(|b| &b.entities));
     let wanted: HashSet<u64> = records.filter(|e| e.kind == "REGION").filter_map(|e| e.record().handle()).collect();
@@ -558,9 +567,21 @@ fn p3(n: &[f64], i: usize) -> Option<P3> {
     Some([*n.get(i)?, *n.get(i + 1)?, *n.get(i + 2)?])
 }
 
-/// Endpoints farther apart than rounding at their coordinate size allows.
-fn endpoints_apart(a: Point, b: Point) -> bool {
-    a.distance(b) > 1e-6 * (1.0 + a.x.hypot(a.y).max(b.x.hypot(b.y)))
+/// The rounding error a coordinate of `p`'s magnitude can carry.
+fn rounding(p: Point) -> f64 {
+    64.0 * f64::EPSILON * p.x.abs().max(p.y.abs())
+}
+
+/// The larger of a path's width and height: the size of the geometry, the same wherever it is placed.
+fn extent(bp: &BezPath) -> f64 {
+    let r = bp.bounding_box();
+    r.width().max(r.height())
+}
+
+/// Endpoints farther apart than a millionth of `size` (the extent of the geometry they belong
+/// to) plus the rounding at their coordinates allows.
+fn endpoints_apart(a: Point, b: Point, size: f64) -> bool {
+    a.distance(b) > 1e-6 * (1.0 + size) + rounding(a).max(rounding(b))
 }
 
 /// `seg` continuing `bp`: joined by a line when it starts elsewhere.
@@ -571,7 +592,7 @@ fn append(bp: &mut BezPath, seg: &BezPath) {
                 let here = bp.elements().last().and_then(|e| e.end_point());
                 match here {
                     None => bp.move_to(p),
-                    Some(q) if q.distance(p) > 1e-9 => bp.line_to(p),
+                    Some(q) if q.distance(p) > 1e-9 + rounding(q).max(rounding(p)) => bp.line_to(p),
                     Some(_) => {}
                 }
             }
@@ -587,22 +608,14 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
     // Records visited at every level together: chains shared between records are walked again
     // each time.
     let mut visits = 0usize;
-    let mut spend = |n: usize| {
-        visits = visits.saturating_add(n.max(1));
-        (visits <= MAX_VISITS).then_some(())
-    };
     for body in m.recs.iter().filter(|r| r.is("body")) {
-        spend(1)?;
+        spend(&mut visits, 1)?;
         let xf = if body.ptr(2) == -1 { Xf::IDENTITY } else { Xf::read(m.get_is(body.ptr(2), "transform")?)? };
-        for lump in m.chain(body.ptr(0), "lump", 0, &mut o.broken) {
-            spend(1)?;
-            for shell in m.chain(lump.ptr(1), "shell", 0, &mut o.broken) {
-                spend(1)?;
-                for face in m.chain(shell.ptr(2), "face", 0, &mut o.broken) {
-                    spend(1)?;
-                    for lp in m.chain(face.ptr(1), "loop", 0, &mut o.broken) {
-                        let ring = m.chain(lp.ptr(1), "coedge", 0, &mut o.broken);
-                        spend(ring.len())?;
+        for lump in m.chain(body.ptr(0), "lump", 0, &mut o.broken, &mut visits)? {
+            for shell in m.chain(lump.ptr(1), "shell", 0, &mut o.broken, &mut visits)? {
+                for face in m.chain(shell.ptr(2), "face", 0, &mut o.broken, &mut visits)? {
+                    for lp in m.chain(face.ptr(1), "loop", 0, &mut o.broken, &mut visits)? {
+                        let ring = m.chain(lp.ptr(1), "coedge", 0, &mut o.broken, &mut visits)?;
                         let complete = ring.last().is_some_and(|c| c.ptr(0) == lp.ptr(1));
                         o.broken |= !complete;
                         let bp = ring_path(m, &ring, complete, &xf, &mut o, max_elements)?;
@@ -615,7 +628,7 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
             }
         }
     }
-    let ok = !o.path.elements().is_empty() && bounds_finite(&o.path);
+    let ok = !o.path.elements().is_empty() && o.path.is_finite();
     ok.then_some(o)
 }
 
@@ -623,12 +636,14 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
 /// when an edge can't be read or the path would pass `max_elements` with the outline so far.
 fn ring_path(m: &Model, ring: &[&Rec], complete: bool, xf: &Xf, o: &mut Outline, max_elements: usize) -> Option<BezPath> {
     let mut bp = BezPath::new();
+    let mut size = 0.0f64;
     for c in ring {
         let edge = m.get_is(c.ptr(3), "edge")?;
         let (seg, ambiguous) = edge_path(m, edge, c.sense_after(3)?, xf, &mut o.approximated)?;
         o.ambiguous |= ambiguous;
+        size = size.max(extent(&seg));
         if let (Some(end), Some(start)) = (bp.elements().last().and_then(|e| e.end_point()), seg.elements().first().and_then(|e| e.end_point())) {
-            o.broken |= endpoints_apart(end, start);
+            o.broken |= endpoints_apart(end, start, size);
         }
         append(&mut bp, &seg);
         if o.path.elements().len().saturating_add(bp.elements().len()) > max_elements {
@@ -641,7 +656,7 @@ fn ring_path(m: &Model, ring: &[&Rec], complete: bool, xf: &Xf, o: &mut Outline,
     if complete
         && let (Some(end), Some(start)) = (bp.elements().last().and_then(|e| e.end_point()), bp.elements().first().and_then(|e| e.end_point()))
     {
-        o.broken |= endpoints_apart(end, start);
+        o.broken |= endpoints_apart(end, start, size);
     }
     // A loop of one curve ending where it starts is split in two: as one segment, its start and
     // end would become one anchor.
@@ -653,12 +668,6 @@ fn ring_path(m: &Model, ring: &[&Rec], complete: bool, xf: &Xf, o: &mut Outline,
     }
     bp.close_path();
     Some(bp)
-}
-
-/// `bp` has finite bounds.
-fn bounds_finite(bp: &BezPath) -> bool {
-    let r = bp.bounding_box();
-    [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite())
 }
 
 /// A vertex's position.
@@ -830,8 +839,9 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
     let full = crate::paths::nurbs(degree, &knots, &ctrl, weights.as_deref(), &mut false)?;
     let back = back != curve_back;
     let segs: Vec<PathSeg> = full.segments().collect();
+    let size = extent(&full);
     let (first, last) = (segs.first()?.start(), segs.last()?.end());
-    let ring = first.distance(last) <= 1e-9 * (1.0 + first.to_vec2().hypot());
+    let ring = first.distance(last) <= 1e-9 * (1.0 + size) + rounding(first).max(rounding(last));
     let mut lengths = vec![0.0];
     for s in &segs {
         lengths.push(lengths.last()? + s.arclen(1e-9));
@@ -842,13 +852,13 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
         let near: Vec<_> = segs.iter().enumerate().map(|(i, s)| (s.nearest(p, 1e-9), i)).collect();
         let (n, i) = near.iter().min_by(|a, b| a.0.distance_sq.total_cmp(&b.0.distance_sq))?;
         let along = |i: usize, t: f64| lengths[i] + segs[i].subsegment(0.0..t).arclen(1e-9);
-        let tolerance = 1e-6 * (1.0 + p.x.hypot(p.y));
+        let tolerance = 1e-6 * (1.0 + size) + rounding(p);
         let mut locations: Vec<_> =
-            near.iter().filter(|(n, i)| !endpoints_apart(p, segs[*i].eval(n.t))).map(|(n, i)| (*i as f64 + n.t, along(*i, n.t))).collect();
+            near.iter().filter(|(n, i)| !endpoints_apart(p, segs[*i].eval(n.t), size)).map(|(n, i)| (*i as f64 + n.t, along(*i, n.t))).collect();
         for (i, s) in segs.iter().enumerate() {
             if let PathSeg::Cubic(cubic) = s
                 && let Some((a, b)) = cubic_crossing(*cubic)
-                && !endpoints_apart(p, cubic.eval(a))
+                && !endpoints_apart(p, cubic.eval(a), size)
             {
                 locations.extend([a, b].map(|t| (i as f64 + t, along(i, t))));
             }
@@ -862,40 +872,53 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
         Some((*i as f64 + n.t, locations))
     };
     let mut ambiguous = false;
-    let part = if closed && ring {
+    let bounds = if closed && ring {
         let (_, locations) = at(from)?;
         ambiguous = locations.len() > 1;
-        full
+        None
+    } else if closed {
+        let (_, locations) = at(from)?;
+        if let [a, b] = locations.as_slice() {
+            Some((a.0, b.0))
+        } else {
+            ambiguous = true;
+            None
+        }
     } else {
-        let bounds = if closed {
-            let (_, locations) = at(from)?;
-            if let [a, b] = locations.as_slice() {
-                Some((a.0, b.0))
-            } else {
-                ambiguous = true;
-                None
-            }
-        } else {
-            let ((ga, a), (gb, b)) = (at(from)?, at(to)?);
-            ambiguous = a.len() > 1 || b.len() > 1;
+        let ((ga, a), (gb, b)) = (at(from)?, at(to)?);
+        ambiguous = a.len() > 1 || b.len() > 1;
+        if ring {
             Some((ga, gb))
-        };
-        if let Some((ga, gb)) = bounds {
-            let (lo, hi) = if back { (gb, ga) } else { (ga, gb) };
-            let pieces = if lo <= hi || !ring {
-                piece(&segs, lo.min(hi), hi.max(lo))
-            } else {
-                [piece(&segs, lo, segs.len() as f64), piece(&segs, 0.0, hi)].concat()
-            };
-            if pieces.is_empty() {
-                return None;
-            }
-            BezPath::from_path_segments(pieces.into_iter())
         } else {
-            full
+            // On an open curve the edge runs from `from` to `to` in its sense: pick matches of
+            // its ends that lie in that order: the nearest match of each when they do, else the
+            // match of `to` closest to `from`. None in that order: the edge comes in straight.
+            let follows = |s: f64, e: f64| if back { e <= s } else { e >= s };
+            let end = |s: f64| {
+                if follows(s, gb) {
+                    return Some(gb);
+                }
+                b.iter().map(|l| l.0).filter(|e| follows(s, *e)).min_by(|x, y| (x - s).abs().total_cmp(&(y - s).abs()))
+            };
+            let pair = std::iter::once(ga).chain(a.iter().map(|l| l.0)).find_map(|s| end(s).map(|e| (s, e)))?;
+            Some(pair)
         }
     };
-    Some((if back { part.reverse_subpaths() } else { part }, ambiguous))
+    let Some((ga, gb)) = bounds else {
+        return Some((if back { full.reverse_subpaths() } else { full }, ambiguous));
+    };
+    let (lo, hi) = if back { (gb, ga) } else { (ga, gb) };
+    let pieces =
+        if lo <= hi || !ring { piece(&segs, lo.min(hi), hi.max(lo)) } else { [piece(&segs, lo, segs.len() as f64), piece(&segs, 0.0, hi)].concat() };
+    let pieces: Vec<PathSeg> = if back { pieces.iter().rev().map(PathSeg::reverse).collect() } else { pieces };
+    // One subpath: each piece goes on from where the last ended, across a seam whose two ends
+    // differ by rounding.
+    let mut part = BezPath::new();
+    part.move_to(pieces.first()?.start());
+    for s in &pieces {
+        part.push(s.as_path_el());
+    }
+    Some((part, ambiguous))
 }
 
 /// The parts of `segs` from `lo` to `hi`, counted in segments (2.5: halfway along the third).
