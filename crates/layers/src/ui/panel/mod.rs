@@ -83,6 +83,8 @@ craft_ui::words! {
         kind_spine: "layersPanel.kindSpine" = "spine";
         clipped: "layersPanel.clipped" = "clipped";
         locked: "layersPanel.locked" = "locked";
+        fully_locked: "layersPanel.fullyLocked" = "fully locked";
+        partly_locked: "layersPanel.partlyLocked" = "partly locked";
         linked: "layersPanel.linked" = "linked";
         layer_mask: "layersPanel.layerMask" = "layer mask";
         vector_mask: "layersPanel.vectorMask" = "vector mask";
