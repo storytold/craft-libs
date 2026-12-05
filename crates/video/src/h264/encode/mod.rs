@@ -697,6 +697,7 @@ impl<P: Pixel> Core<P> {
                 chroma_qp_offset: 0,
                 decimate: true,
                 adaptive_t8: false,
+                rd_t8: false,
                 always_intra: false,
                 cavlc_clamp: !cabac,
                 extra_motion_search_starts,
@@ -722,6 +723,7 @@ impl<P: Pixel> Core<P> {
                 chroma_qp_offset: 0,
                 decimate: !cabac,
                 adaptive_t8: high,
+                rd_t8: high,
                 always_intra: false,
                 cavlc_clamp: !cabac,
                 extra_motion_search_starts,
@@ -747,6 +749,7 @@ impl<P: Pixel> Core<P> {
                 chroma_qp_offset: 0,
                 decimate: !cabac,
                 adaptive_t8: high,
+                rd_t8: high,
                 always_intra: true,
                 cavlc_clamp: !cabac,
                 extra_motion_search_starts,
@@ -2570,17 +2573,17 @@ mod tests {
         (y, c(0), c(1))
     }
 
-    /// SSD + lambda * bits over a few pictures (an I and P/B ones) of [`camera`] at QP 30, with rate-distortion
-    /// optimised quantisation and intra size decisions on or off.
-    fn picture_cost(rdoq: bool) -> f64 {
+    /// SSD + lambda * bits over `n` pictures (an I and P/B ones) of [`camera`] at QP 30, with the encoder tuning
+    /// `tune` changes.
+    fn picture_cost(n: usize, tune: impl Fn(&mut EncParams)) -> f64 {
         let (w, h) = (128usize, 96usize);
         let mut cfg = EncoderConfig::new(w as u32, h as u32, 30, 1);
         cfg.rate = RateControl::Qp(30);
         cfg.threads = 1;
         let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
-        core.params.rdoq = rdoq;
+        tune(&mut core.params);
         core.set_recon_capture(true);
-        let frames: Vec<_> = (0..4).map(|t| camera(w, h, t)).collect();
+        let frames: Vec<_> = (0..n).map(|t| camera(w, h, t)).collect();
         let mut bits = 0usize;
         for (t, (y, u, v)) in frames.iter().enumerate() {
             let f = YuvFrame { y, u, v, y_stride: w, uv_stride: w / 2 };
@@ -2599,8 +2602,17 @@ mod tests {
     /// same QP cost less in squared error plus lambda times bits.
     #[test]
     fn rate_distortion_optimisation_lowers_the_coded_cost() {
-        let (on, off) = (picture_cost(true), picture_cost(false));
+        let (on, off) = (picture_cost(4, |p| p.rdoq = true), picture_cost(4, |p| p.rdoq = false));
         assert!(on < off * 0.98, "with {on:.0}, without {off:.0}");
+    }
+
+    /// Inter macroblocks coded with both transform sizes, the one of lower rate-distortion cost kept, cost less in
+    /// squared error plus lambda times bits than with the size the Hadamard costs of the residual pick.
+    #[test]
+    fn transform_size_by_rate_distortion_lowers_the_coded_cost() {
+        let (on, off) = (picture_cost(8, |p| p.rd_t8 = true), picture_cost(8, |p| p.rd_t8 = false));
+        eprintln!("with {on:.0}, without {off:.0}");
+        assert!(on < off * 0.995, "with {on:.0}, without {off:.0}");
     }
 
     /// The nal_ref_idc of the first slice of each packet, with the packet's frame type.
@@ -2797,9 +2809,10 @@ mod tests {
         (y, vec![128; w * h / 4], vec![128; w * h / 4])
     }
 
-    /// Quality at QP 26 with two B-frames on [`tiles`], with B_8x8 macroblocks on or off: the B-frames' squared error
-    /// plus lambda times their bits, and the stream.
-    fn tiles_b_cost(b8x8: bool) -> (f64, Vec<u8>, Vec<ReconFrame>) {
+    /// Quality at QP 26 with two B-frames on [`tiles`], with B_8x8 macroblocks on or off and the inter transform size
+    /// chosen by rate-distortion cost (`rd_t8`) or by Hadamard costs: the B-frames' squared error plus lambda times their
+    /// bits, and the stream.
+    fn tiles_b_cost(b8x8: bool, rd_t8: bool) -> (f64, Vec<u8>, Vec<ReconFrame>) {
         let (w, h) = (64usize, 64usize);
         let mut cfg = EncoderConfig::new(w as u32, h as u32, 30, 1);
         cfg.preset = Preset::Quality;
@@ -2808,6 +2821,7 @@ mod tests {
         cfg.scenecut = false;
         let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
         core.params.b8x8 = b8x8;
+        core.params.rd_t8 = rd_t8;
         core.set_recon_capture(true);
         let frames: Vec<_> = (0..10).map(|t| tiles(w, h, t)).collect();
         let mut packets = Vec::new();
@@ -2829,12 +2843,14 @@ mod tests {
     }
 
     /// B_8x8 macroblocks, each quadrant from list 0, list 1, both or in direct mode with a vector of its own, code
-    /// B-frames whose quadrants move apart at a lower cost, in a stream the decoder reproduces exactly.
+    /// B-frames whose quadrants move apart at a lower cost, in a stream the decoder reproduces exactly. With the
+    /// transform size chosen by rate-distortion cost both costs are lower, the one without B_8x8 more so.
     #[test]
     fn b_8x8_lowers_the_cost_of_quadrants_moving_apart() {
-        let ((with, stream, recon), (without, _, _)) = (tiles_b_cost(true), tiles_b_cost(false));
-        eprintln!("B-frames' cost: {with:.0} with B_8x8, {without:.0} without");
-        assert!(with < without * 0.97, "B-frames' cost: {with:.0} with B_8x8, {without:.0} without");
+        let ((with, _, _), (without, _, _)) = (tiles_b_cost(true, false), tiles_b_cost(false, false));
+        assert!(with < without * 0.97, "B-frames' cost with the Hadamard transform size: {with:.0} with B_8x8, {without:.0} without");
+        let ((with, stream, recon), (without, _, _)) = (tiles_b_cost(true, true), tiles_b_cost(false, true));
+        assert!(with < without * 0.99, "B-frames' cost: {with:.0} with B_8x8, {without:.0} without");
         #[cfg(feature = "h264-decode")]
         {
             let mut dec = crate::h264::decode::Decoder::new();

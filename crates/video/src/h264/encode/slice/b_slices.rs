@@ -169,7 +169,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         c.code.bdir = dirs;
         c.code.mvd = mvds;
         Self::cand_inter_info(&mut c, part, refs, fmvs, mvds);
-        self.code_inter(src, &py_, &pu, &pv, qp, &mut c);
+        self.code_inter_rd(mx, my, src, &py_, &pu, &pv, qp, &mut c);
         c.cost = cost;
         Some(c)
     }
@@ -350,7 +350,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         c.code.mvd = mvds;
         Self::cand_inter_info(&mut c, Part::P8x8, refs, fmvs, mvds);
         c.info.direct8x8 = dmask;
-        self.code_inter(src, &py_, &pu, &pv, qp, &mut c);
+        self.code_inter_rd(mx, my, src, &py_, &pu, &pv, qp, &mut c);
         c.cost = cost;
         Some(c)
     }
@@ -445,7 +445,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let mut deferred = false;
         if better_than_direct || f.p.rd {
             if f.p.rd {
-                self.code_inter(src, &py_, &pu, &pv, qp, &mut ci);
+                self.code_inter_rd(mx, my, src, &py_, &pu, &pv, qp, &mut ci);
             } else {
                 deferred = true;
             }
@@ -492,7 +492,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             return intra;
         }
         if deferred {
-            self.code_inter(src, &py_, &pu, &pv, qp, &mut best);
+            self.code_inter_rd(mx, my, src, &py_, &pu, &pv, qp, &mut best);
         }
         best
     }

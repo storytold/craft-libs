@@ -256,11 +256,36 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
 
     /// Code an inter candidate's residual given its luma/chroma prediction. With the adaptive transform size, the 8x8
     /// transform is taken when the 8x8 Hadamard cost of the residual is no higher than the 4x4 one (SA8D against
-    /// SATD), and only that size is coded: coding both and comparing SSD plus an estimate of the bits measured 0.07 dB
-    /// less on 1080p at 8 Mbit/s, and takes twice the time.
+    /// SATD), and only that size is coded. A candidate that may be kept goes through [`Self::code_inter_rd`] instead.
     pub(super) fn code_inter(&self, src: &Src<P>, py: &[P; 256], pu: &[P; 64], pv: &[P; 64], qp: u8, c: &mut Cand<P>) {
+        self.code_inter_sized(src, py, pu, pv, qp, c, None)
+    }
+
+    /// Code the residual of the inter candidate of macroblock (`mx`, `my`) that the decision keeps, or that
+    /// rate-distortion costs compare. With [`EncParams::rd_t8`](super::EncParams::rd_t8) it is coded with both
+    /// transform sizes and the one of lower squared error plus lambda times its CABAC-estimated bits kept: on 1080p at
+    /// 8 and 25 Mbit/s that measured 0.05 to 0.09 dB and 0.15 VMAF more than the Hadamard costs' choice, at a tenth
+    /// of the speed of Balanced.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn code_inter_rd(&self, mx: usize, my: usize, src: &Src<P>, py: &[P; 256], pu: &[P; 64], pv: &[P; 64], qp: u8, c: &mut Cand<P>) {
+        if !(self.f.p.rd_t8 && self.f.p.t8x8 && self.f.p.adaptive_t8) {
+            return self.code_inter(src, py, pu, pv, qp, c);
+        }
+        let mut c8 = Box::new(c.clone());
+        self.code_inter_sized(src, py, pu, pv, qp, c, Some(false));
+        self.code_inter_sized(src, py, pu, pv, qp, &mut c8, Some(true));
+        // a residual that quantises to nothing codes no transform size: the 4x4 candidate is the same
+        if c8.code.t8x8 && self.rd_cost(mx, my, &c8, src, qp) < self.rd_cost(mx, my, c, src, qp) {
+            *c = *c8;
+        }
+    }
+
+    /// [`Self::code_inter`] with the transform size given (`Some(true)`: 8x8) instead of chosen.
+    #[allow(clippy::too_many_arguments)]
+    fn code_inter_sized(&self, src: &Src<P>, py: &[P; 256], pu: &[P; 64], pv: &[P; 64], qp: u8, c: &mut Cand<P>, size8: Option<bool>) {
         let use8 = self.f.p.t8x8
-            && (!self.f.p.adaptive_t8 || {
+            && size8.unwrap_or(true)
+            && (size8.is_some() || !self.f.p.adaptive_t8 || {
                 let s4 = satd(&src.y, 16, py, 16, 16, 16);
                 let s8: u32 = (0..4).map(|b| (b >> 1) * 128 + (b & 1) * 8).map(|o| sa8d8(&src.y[o..], 16, &py[o..], 16)).sum();
                 s8 <= s4

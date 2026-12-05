@@ -56,12 +56,12 @@ fn cfg(profile: Profile, preset: Preset, rate: RateControl) -> EncoderConfig {
 /// decimated after rate-distortion optimised quantisation, and again with B_Skip accepted at once only for all but exact
 /// direct predictions. The Quality case has changed again with B_8x8 macroblocks, and all but the Speed one with the
 /// default adaptive quantisation strength going from 0.6 to 0.15, and the High ones again with rate-distortion decisions
-/// weighing bits at 0.7 of the lambda.
+/// weighing bits at 0.7 of the lambda, and again with the inter transform size chosen by rate-distortion cost.
 #[test]
 fn coded_slices_are_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x96ab_3624_7d6b_becdu64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xdb2c_3c94_0ce3_db49),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x5d5d_db12_293e_d22fu64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x530e_05c9_c5fe_a56a),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x6dae_85ee_6ec3_7bf7),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x7e91_26a3_8591_55de),
     ];
@@ -80,12 +80,12 @@ fn coded_slices_are_pinned() {
 /// after rate-distortion optimised quantisation and B_Skip accepted at once only for all but exact direct predictions
 /// the Balanced and Quality ones again, B_8x8 macroblocks the Quality one again, and the default adaptive quantisation
 /// strength going from 0.6 to 0.15 all but the Speed one, and rate-distortion decisions weighing bits at 0.7 of the
-/// lambda the High ones again.
+/// lambda and the inter transform size chosen by rate-distortion cost the High ones again.
 #[test]
 fn filmcraft_writer_keeps_shared_search_decisions_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x3aff_56b3_e749_a116u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x4e88_3fb6_7edf_4f25),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x8280_674e_5059_3ed2u64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x5842_7650_542a_030d),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x7772_91d5_4c75_c320),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x371f_6e91_f10e_01ac),
     ];

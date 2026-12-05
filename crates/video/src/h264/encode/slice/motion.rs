@@ -375,7 +375,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let skip_candidate = best_part == Part::P16x16 && best_mvs[0] == skip_mv && best_refs[0] == 0 && skip_ok;
         let coded_now = skip_candidate || f.p.rd;
         if coded_now {
-            self.code_inter(src, &py_, &pu, &pv, qp, &mut ci);
+            self.code_inter_rd(mx, my, src, &py_, &pu, &pv, qp, &mut ci);
         }
         ci.cost = best_cost;
         if skip_candidate && ci.code.cbp == 0 {
@@ -397,7 +397,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
         }
         if !coded_now {
-            self.code_inter(src, &py_, &pu, &pv, qp, &mut ci);
+            self.code_inter_rd(mx, my, src, &py_, &pu, &pv, qp, &mut ci);
         }
         if f.p.rd && skip_ok && ci.code.cbp != 0 {
             // RD check against P_Skip

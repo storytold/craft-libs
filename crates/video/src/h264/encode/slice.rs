@@ -55,6 +55,9 @@ pub struct EncParams {
     pub decimate: bool,
     /// Adaptive 4x4/8x8 transform decision for inter macroblocks.
     pub adaptive_t8: bool,
+    /// With the adaptive decision, the inter macroblock kept is coded with both transform sizes and the one of lower
+    /// rate-distortion cost taken.
+    pub rd_t8: bool,
     /// Always try intra in P/B frames (otherwise only when inter looks poor).
     pub always_intra: bool,
     /// Maximum CAVLC level magnitude (Baseline).
