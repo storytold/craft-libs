@@ -23,7 +23,6 @@ use crate::notices::{Notice, NoticeLayout};
 
 use crate::runtime::env::{Env, Label, Units};
 
-
 use crate::runtime::overlay::CloseReason;
 use crate::text::NumberField;
 use craft_behavior::{Axis, NumberCodec};
@@ -348,14 +347,7 @@ fn set_ruler_position(units: &GuideUnits, values: &mut NewGuideValues, typed: f6
 }
 
 /// The Position row; `false` while its text does not parse.
-fn position_row(
-    ui: &mut Ui,
-    words: &GuideDialogWords,
-    numbers: &Units,
-    units: &GuideUnits,
-    values: &mut NewGuideValues,
-    key: Option<&str>,
-) -> bool {
+fn position_row(ui: &mut Ui, words: &GuideDialogWords, numbers: &Units, units: &GuideUnits, values: &mut NewGuideValues, key: Option<&str>) -> bool {
     let ruler = units.ruler;
     let extent = position_extent(units, values.along);
     let shown = ruler_position(units, values);
