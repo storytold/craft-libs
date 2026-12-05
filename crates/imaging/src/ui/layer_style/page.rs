@@ -209,7 +209,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .show(ui, |ui, _| {
                     Row::new()
                         .show(ui, |ui, _| {
-                            let dial = AngleDial::new(Bind::given(value)).label(label.clone()).id_salt("dial").show(ui);
+                            let dial_value = if pattern && !ANGLE_RANGE.contains(&value) { (value + 180.0).rem_euclid(360.0) - 180.0 } else { value };
+                            let dial = AngleDial::new(Bind::given(dial_value)).label(label.clone()).id_salt("dial").show(ui);
                             let number = NumberField::new(label.clone(), Bind::given(Some(value)))
                                 .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
                                 .unit_kind(UnitKind::Degrees)
@@ -225,14 +226,22 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .flatten();
             if let Some((dial, number)) = edits {
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
-                let number = number.map(|v| v.unwrap_or(value));
-                push_edit(
-                    &mut out.edit,
-                    style_edit(&number, input.style, |v| {
-                        let stored = if pattern && v.abs() == 360.0 { 0.0 } else { *v };
-                        param(StyleValue::Number(stored))
-                    }),
-                );
+                let mut number = number.map(|v| v.unwrap_or(value));
+                if pattern {
+                    // A live proposal must round-trip while the scrub is held.
+                    number.events = number
+                        .events
+                        .into_iter()
+                        .map(|mut event| {
+                            match &mut event {
+                                EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } if after.abs() == 360.0 => *after = 0.0,
+                                _ => {}
+                            }
+                            event
+                        })
+                        .collect();
+                }
+                push_edit(&mut out.edit, style_edit(&number, input.style, |v| param(StyleValue::Number(*v))));
             }
         }
         FieldKind::Color => {
