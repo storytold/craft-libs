@@ -37,6 +37,8 @@ pub struct EncParams {
     pub i4x4: bool,
     pub i8x8: bool,
     pub partitions: bool,
+    /// B_8x8 macroblocks (with partitions): each 8x8 sub-macroblock from list 0, list 1, both or direct.
+    pub b8x8: bool,
     pub me_range: i32,
     /// 0 = full-pel, 1 = half-pel, 2 = quarter-pel refinement.
     pub subpel: u8,

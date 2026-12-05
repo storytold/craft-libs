@@ -7,7 +7,7 @@ use crate::h264::encode::nal::SliceType;
 pub struct MbCode {
     pub kind: MbKind,
     pub part: Part,
-    /// Prediction direction per partition: 0 = L0, 1 = L1, 2 = Bi.
+    /// Prediction direction per partition: 0 = L0, 1 = L1, 2 = Bi; 3 = direct (a B_Direct_8x8 sub-macroblock of B_8x8).
     pub bdir: [u8; 4],
     pub i16_mode: u8,
     pub chroma_mode: u8,
@@ -74,6 +74,7 @@ impl MbCode {
     pub fn uses_list(&self, part: usize, list: usize) -> bool {
         match self.kind {
             MbKind::PInter => list == 0,
+            // a B_Direct_8x8 sub-macroblock (bdir 3) codes neither list
             MbKind::BInter => self.bdir[part] == 2 || self.bdir[part] as usize == list,
             _ => false,
         }

@@ -684,6 +684,7 @@ impl<P: Pixel> Core<P> {
                 i4x4: true,
                 i8x8: false,
                 partitions: false,
+                b8x8: false,
                 me_range: 8,
                 subpel: 2,
                 subpel_rounds: 0,
@@ -708,6 +709,7 @@ impl<P: Pixel> Core<P> {
                 i4x4: true,
                 i8x8: high,
                 partitions: true,
+                b8x8: false,
                 me_range: 16,
                 subpel: 2,
                 subpel_rounds: 1,
@@ -732,6 +734,7 @@ impl<P: Pixel> Core<P> {
                 i4x4: true,
                 i8x8: high,
                 partitions: true,
+                b8x8: true,
                 me_range: 24,
                 subpel: 2,
                 subpel_rounds: 2,
@@ -2773,6 +2776,73 @@ mod tests {
         assert!(core.params.rdoq && !core.params.decimate, "Balanced quantises rate-distortion optimised and keeps what it chose");
         let (kept, decimated) = (faint_error(false), faint_error(true));
         assert!(kept * 10 < decimated * 9, "squared error of the P pictures: {kept} kept, {decimated} decimated");
+    }
+
+    /// Picture `t` of a clip whose 8x8 tiles each move their own way, one of nine directions at a sample per picture,
+    /// over a smooth texture: a macroblock's quadrants want vectors of their own.
+    fn tiles(w: usize, h: usize, t: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let tex = |x: f64, y: f64| 128.0 + 50.0 * (x / 3.0).sin() * (y / 4.0).cos() + 20.0 * ((x + y) / 5.0).sin();
+        let y = (0..w * h)
+            .map(|i| {
+                let (x, yy) = (i % w, i / w);
+                let k = (x / 8 + 3 * (yy / 8)) % 9;
+                let (vx, vy) = ((k % 3) as f64 - 1.0, (k / 3) as f64 - 1.0);
+                tex(x as f64 - vx * t as f64, yy as f64 - vy * t as f64).clamp(0.0, 255.0) as u8
+            })
+            .collect();
+        (y, vec![128; w * h / 4], vec![128; w * h / 4])
+    }
+
+    /// Quality at QP 26 with two B-frames on [`tiles`], with B_8x8 macroblocks on or off: the B-frames' squared error
+    /// plus lambda times their bits, and the stream.
+    fn tiles_b_cost(b8x8: bool) -> (f64, Vec<u8>, Vec<ReconFrame>) {
+        let (w, h) = (64usize, 64usize);
+        let mut cfg = EncoderConfig::new(w as u32, h as u32, 30, 1);
+        cfg.preset = Preset::Quality;
+        cfg.rate = RateControl::Qp(26);
+        cfg.threads = 1;
+        cfg.scenecut = false;
+        let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
+        core.params.b8x8 = b8x8;
+        core.set_recon_capture(true);
+        let frames: Vec<_> = (0..10).map(|t| tiles(w, h, t)).collect();
+        let mut packets = Vec::new();
+        for (t, (y, u, v)) in frames.iter().enumerate() {
+            packets.extend(core.try_encode(Source::Eight(&YuvFrame { y, u, v, y_stride: w, uv_stride: w / 2 }), t as i64).unwrap());
+        }
+        packets.extend(core.flush());
+        let b_pts: Vec<i64> = packets.iter().filter(|p| p.frame_type == FrameType::B).map(|p| p.pts).collect();
+        let bits: usize = packets.iter().filter(|p| p.frame_type == FrameType::B).map(|p| p.data.len() * 8).sum();
+        let mut recon = core.take_recon();
+        recon.sort_by_key(|r| r.pts);
+        let ssd: u64 = recon
+            .iter()
+            .filter(|r| b_pts.contains(&r.pts))
+            .map(|r| r.y.iter().zip(&frames[r.pts as usize].0).map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2)).sum::<u64>())
+            .sum();
+        let stream = packets.iter().flat_map(|p| p.data.iter().copied()).collect();
+        (ssd as f64 + 0.85 * 2f64.powf((28.0 - 12.0) / 3.0) * bits as f64, stream, recon)
+    }
+
+    /// B_8x8 macroblocks, each quadrant from list 0, list 1, both or in direct mode with a vector of its own, code
+    /// B-frames whose quadrants move apart at a lower cost, in a stream the decoder reproduces exactly.
+    #[test]
+    fn b_8x8_lowers_the_cost_of_quadrants_moving_apart() {
+        let ((with, stream, recon), (without, _, _)) = (tiles_b_cost(true), tiles_b_cost(false));
+        eprintln!("B-frames' cost: {with:.0} with B_8x8, {without:.0} without");
+        assert!(with < without * 0.97, "B-frames' cost: {with:.0} with B_8x8, {without:.0} without");
+        #[cfg(feature = "h264-decode")]
+        {
+            let mut dec = crate::h264::decode::Decoder::new();
+            let mut pics = dec.decode(&stream, 0).unwrap();
+            pics.extend(dec.flush());
+            assert_eq!(pics.len(), recon.len());
+            for (i, (p, r)) in pics.iter().zip(&recon).enumerate() {
+                assert!(p.y == r.y && p.u == r.u && p.v == r.v, "picture {i} decodes differently from the reconstruction");
+            }
+        }
+        #[cfg(not(feature = "h264-decode"))]
+        let _ = (stream, recon);
     }
 
     /// A recycled `MbInfo` buffer must come back as all-default entries, whatever the previous picture left in it.

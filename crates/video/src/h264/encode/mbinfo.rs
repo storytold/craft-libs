@@ -95,6 +95,9 @@ pub struct MbInfo {
     pub mv: [[Mv; 16]; 2],
     /// |mvd| components per 4x4 per list, clamped to 127.
     pub mvd: [[[u8; 2]; 16]; 2],
+    /// The 8x8 quadrants (bit per raster quadrant) predicted in direct mode: all four of a B_Skip or B_Direct_16x16
+    /// macroblock, the B_Direct_8x8 sub-macroblocks of a B_8x8 one.
+    pub direct8x8: u8,
 }
 
 impl Default for MbInfo {
@@ -113,6 +116,7 @@ impl Default for MbInfo {
             ref_idx: [[-1; 4]; 2],
             mv: [[Mv::ZERO; 16]; 2],
             mvd: [[[0; 2]; 16]; 2],
+            direct8x8: 0,
         }
     }
 }

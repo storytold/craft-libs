@@ -6,6 +6,13 @@ use super::{
 /// A macroblock's luma and chroma predictions.
 type Pred<P> = ([P; 256], [P; 64], [P; 64]);
 
+/// The direct-mode prediction of a macroblock with the reference indices and vectors of each 8x8 quadrant.
+struct Direct<'d, P> {
+    pred: &'d Pred<P>,
+    refs: [[i8; 4]; 2],
+    mvs: [[Mv; 4]; 2],
+}
+
 impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     // ------------------------------------------------------------------ B slices
 
@@ -213,6 +220,141 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         Some(out)
     }
 
+    /// B_8x8 candidate: each 8x8 sub-macroblock predicted from list 0, list 1, both, or in direct mode (B_Direct_8x8:
+    /// the direct vectors of its quadrant, when `direct` is given), whichever has the lowest SATD + lambda * bits. Each
+    /// list is searched per quadrant on the reference its 16x16 search chose, from its vector (`seeds`). `None` when
+    /// every quadrant would be direct (B_Direct_16x16 codes that for less) or, with `beat`, when the cost does not come
+    /// below it before the residual is coded.
+    fn b_8x8(&self, m: &MbCtx<'_, P>, lam: u32, seeds: [(Mv, i8); 2], direct: Option<&Direct<'_, P>>, beat: Option<u64>) -> Option<Box<Cand<P>>> {
+        let MbCtx { mx, my, qp, src, .. } = *m;
+        let f = self.f;
+        let lists = [&f.l0[..], &f.l1[..]];
+        let (px, py) = (mx * 16, my * 16);
+        let mut mvs = [[Mv::ZERO; 4]; 2];
+        let mut mvps = [[Mv::ZERO; 4]; 2];
+        let mut prefs = [[0i8; 4]; 2];
+        let mut preds: [Box<Pred<P>>; 2] = [
+            Box::new(([P::default(); 256], [P::default(); 64], [P::default(); 64])),
+            Box::new(([P::default(); 256], [P::default(); 64], [P::default(); 64])),
+        ];
+        for l in 0..2 {
+            let s = self.search_part(
+                lists[l],
+                &PartSearch { mx, my, part: Part::P8x8, list: l, lam, seed: seeds[l].0, only: Some(seeds[l].1) },
+                src,
+                &[],
+            );
+            mvs[l] = s.mvs;
+            mvps[l] = s.mvps;
+            prefs[l] = s.refs;
+            let (a, b, c) = &mut *preds[l];
+            for q in 0..4 {
+                let rp = lists[l][(prefs[l][q].max(0) as usize).min(lists[l].len() - 1)];
+                self.pred_block(rp, (px, py), Part::P8x8.rect(q), mvs[l][q], PredOut { y: a, u: b, v: c });
+            }
+        }
+        let mut bi = *preds[0];
+        avg_into(&mut bi.0, &preds[1].0);
+        avg_into(&mut bi.1, &preds[1].1);
+        avg_into(&mut bi.2, &preds[1].2);
+        let (mut py_, mut pu, mut pv) = ([P::default(); 256], [P::default(); 64], [P::default(); 64]);
+        let mut dirs = [3u8; 4];
+        // mb_type B_8x8 takes six bins
+        let mut cost = ((lam * 6) >> 8) as u64;
+        for q in 0..4 {
+            let (x, y, w, h) = Part::P8x8.rect(q);
+            let mut bestd = (u64::MAX, 3u8);
+            for d in 0..4u8 {
+                // sub_mb_type bins and the vectors' bits
+                let (s, bits): (&Pred<P>, u32) = match d {
+                    0 => (&preds[0], 3 + mv_bits(mvs[0][q], mvps[0][q])),
+                    1 => (&preds[1], 3 + mv_bits(mvs[1][q], mvps[1][q])),
+                    2 => (&bi, 5 + mv_bits(mvs[0][q], mvps[0][q]) + mv_bits(mvs[1][q], mvps[1][q])),
+                    _ => match direct {
+                        Some(dr) => (dr.pred, 1),
+                        None => continue,
+                    },
+                };
+                let c = satd(&src.y[y * 16 + x..], 16, &s.0[y * 16 + x..], 16, w, h) as u64 + ((lam * bits) >> 8) as u64;
+                if c < bestd.0 {
+                    bestd = (c, d);
+                }
+            }
+            cost += bestd.0;
+            dirs[q] = bestd.1;
+            if beat.is_some_and(|b| cost >= b) {
+                return None;
+            }
+            let s: &Pred<P> = match bestd.1 {
+                0 => &preds[0],
+                1 => &preds[1],
+                2 => &bi,
+                _ => direct.map_or(&bi, |dr| dr.pred),
+            };
+            for r in y..y + h {
+                py_[r * 16 + x..r * 16 + x + w].copy_from_slice(&s.0[r * 16 + x..r * 16 + x + w]);
+            }
+            for r in y / 2..(y + h) / 2 {
+                let o = r * 8 + x / 2;
+                pu[o..o + w / 2].copy_from_slice(&s.1[o..o + w / 2]);
+                pv[o..o + w / 2].copy_from_slice(&s.2[o..o + w / 2]);
+            }
+        }
+        if dirs == [3; 4] {
+            return None;
+        }
+        // the predictors in decoding order, with the vectors of the sub-macroblocks before (a direct one's derived
+        // vectors too, 8.4.1.3)
+        let mut info = MbInfo::default();
+        let mut refs = [[-1i8; 4]; 2];
+        let mut fmvs = [[Mv::ZERO; 4]; 2];
+        let mut mvds = [[Mv::ZERO; 4]; 2];
+        let mut dmask = 0u8;
+        for q in 0..4 {
+            let (x, y, _, _) = Part::P8x8.rect(q);
+            match (dirs[q], direct) {
+                (3, Some(dr)) => {
+                    dmask |= 1 << q;
+                    for l in 0..2 {
+                        refs[l][q] = dr.refs[l][q];
+                        fmvs[l][q] = if dr.refs[l][q] >= 0 { dr.mvs[l][q] } else { Mv::ZERO };
+                    }
+                }
+                _ => {
+                    let mask = Self::mask_of(Part::P8x8, q);
+                    for l in 0..2 {
+                        if dirs[q] == 2 || dirs[q] as usize == l {
+                            let geom = PartGeom { x: (x / 4) as i32, y: (y / 4) as i32, w: 2, shape: Shape::Normal };
+                            let mvp = self.mvp(MvNb { cur: &info, mask, mx, my }, geom, l, prefs[l][q]);
+                            let mv = mvs[l][q];
+                            mvds[l][q] = Mv::new(mv.x as i32 - mvp.x as i32, mv.y as i32 - mvp.y as i32);
+                            refs[l][q] = prefs[l][q];
+                            fmvs[l][q] = mv;
+                        }
+                    }
+                }
+            }
+            for l in 0..2 {
+                for by in y / 4..y / 4 + 2 {
+                    for bx in x / 4..x / 4 + 2 {
+                        info.mv[l][by * 4 + bx] = fmvs[l][q];
+                    }
+                }
+                info.ref_idx[l][q] = refs[l][q];
+            }
+        }
+        let mut c = Cand::new();
+        c.code.kind = MbKind::BInter;
+        c.code.part = Part::P8x8;
+        c.code.bdir = dirs;
+        c.code.mvd = mvds;
+        Self::cand_inter_info(&mut c, Part::P8x8, refs, fmvs, mvds);
+        c.info.direct8x8 = dmask;
+        self.code_inter(src, &py_, &pu, &pv, qp, &mut c);
+        c.cost = cost;
+        Some(c)
+    }
+
     pub(super) fn analyse_b(&self, mx: usize, my: usize, qp: u8, av: Avail, e: &MbEdges<P>, src: &Src<P>) -> Box<Cand<P>> {
         let f = self.f;
         // B slices always have both references; without them the macroblock is coded intra.
@@ -233,6 +375,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             // store per-8x8 refs/mvs
             let refs = [[dref[0][0], dref[0][1], dref[0][2], dref[0][3]], [dref[1][0], dref[1][1], dref[1][2], dref[1][3]]];
             Self::cand_inter_info(&mut c, Part::P8x8, refs, dmv, [[Mv::ZERO; 4]; 2]);
+            c.info.direct8x8 = 0xf;
             c.code.part = Part::P16x16;
             c.cost = satd(&src.y, 16, y, 16, 16, 16) as u64 + ((lam * 2) >> 8) as u64;
             self.code_inter(src, y, u, v, qp, &mut c);
@@ -324,6 +467,18 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                 // Without RD only the cost decides, so a losing candidate's residual is not coded.
                 let beat = (!f.p.rd).then_some(best.cost);
                 if let Some(c) = self.b_partition(&MbCtx { mx, my, qp, av, e, src }, part, lam, [(res[0].0, rref[0]), (res[1].0, rref[1])], beat) {
+                    let better = if f.p.rd { self.rd_cost(mx, my, &c, src, qp) < self.rd_cost(mx, my, &best, src, qp) } else { c.cost < best.cost };
+                    if better {
+                        best = c;
+                        deferred = false;
+                    }
+                }
+            }
+            if f.p.b8x8 {
+                let direct = dpred.as_deref().map(|pred| Direct { pred, refs: dref, mvs: dmv });
+                let beat = (!f.p.rd).then_some(best.cost);
+                let seeds = [(res[0].0, rref[0]), (res[1].0, rref[1])];
+                if let Some(c) = self.b_8x8(&MbCtx { mx, my, qp, av, e, src }, lam, seeds, direct.as_ref(), beat) {
                     let better = if f.p.rd { self.rd_cost(mx, my, &c, src, qp) < self.rd_cost(mx, my, &best, src, qp) } else { c.cost < best.cost };
                     if better {
                         best = c;

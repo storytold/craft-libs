@@ -309,6 +309,32 @@ fn write_mb_type<S: BinSink>(s: &mut S, nb: &NbCtx, c: &MbCode) {
             s.decision(21, 1); // P_L0_8x8
         }
     }
+    if c.kind == MbKind::BInter && c.part == Part::P8x8 {
+        for &d in &c.bdir {
+            write_b_sub_mb_type(s, d);
+        }
+    }
+}
+
+/// sub_mb_type of a B_8x8 sub-macroblock of direction `d` (as [`MbCode::bdir`]: 0 L0, 1 L1, 2 Bi, 3 direct), all 8x8:
+/// B_Direct_8x8 (0), B_L0_8x8 (1), B_L1_8x8 (2) or B_Bi_8x8 (3), binarised by Table 9-38 with ctxIdx 36 to 39
+/// (Table 9-39: the third bin's context is 38 after a 1 and 39 after a 0, the later bins' 39).
+fn write_b_sub_mb_type<S: BinSink>(s: &mut S, d: u8) {
+    match d {
+        3 => s.decision(36, 0),
+        0 | 1 => {
+            s.decision(36, 1);
+            s.decision(37, 0);
+            s.decision(39, u32::from(d));
+        }
+        _ => {
+            s.decision(36, 1);
+            s.decision(37, 1);
+            s.decision(38, 0);
+            s.decision(39, 0);
+            s.decision(39, 0);
+        }
+    }
 }
 
 /// transform_size_8x8_flag.
@@ -349,10 +375,15 @@ fn write_chroma_pred_mode<S: BinSink>(s: &mut S, nb: &NbCtx, c: &MbCode) {
 /// ref_idx_lX (9.3.3.1.1.6, unary) of the partition whose top-left 4x4 block is at raster `r`.
 fn write_ref_idx<S: BinSink>(s: &mut S, nb: &NbCtx, r: usize, list: usize, v: u32) {
     // A neighbour counts when it is an inter partition of this list with a reference index above 0;
-    // skipped and direct-predicted macroblocks count as 0.
+    // skipped and direct-predicted macroblocks and sub-macroblocks count as 0.
     let cond = |m: Option<&MbInfo>, blk: usize| -> usize {
-        m.is_some_and(|m| !m.kind.is_intra() && !matches!(m.kind, MbKind::PSkip | MbKind::BSkip | MbKind::BDirect) && m.ref_at(list, blk) > 0)
-            as usize
+        m.is_some_and(|m| {
+            let b8 = (blk >> 3) * 2 + ((blk & 3) >> 1);
+            !m.kind.is_intra()
+                && !matches!(m.kind, MbKind::PSkip | MbKind::BSkip | MbKind::BDirect)
+                && m.direct8x8 & (1 << b8) == 0
+                && m.ref_at(list, blk) > 0
+        }) as usize
     };
     let (x, y) = (r & 3, r >> 2);
     let a = if x > 0 { cond(Some(nb.cur), r - 1) } else { cond(nb.left, y * 4 + 3) };

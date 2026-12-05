@@ -54,12 +54,12 @@ fn cfg(profile: Profile, preset: Preset, rate: RateControl) -> EncoderConfig {
 /// one-pass P and B-frames measured against their references. The Balanced and Quality cases have changed with the
 /// macroblock tree, and the High ones again with B-frames kept as references, again with inter blocks no longer
 /// decimated after rate-distortion optimised quantisation, and again with B_Skip accepted at once only for all but exact
-/// direct predictions.
+/// direct predictions. The Quality case has changed again with B_8x8 macroblocks.
 #[test]
 fn coded_slices_are_pinned() {
     let cases = [
         ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x5d58_ab14_02b3_7450u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x45b1_2b57_ff29_d098),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x23c3_41d0_0bd3_f029),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x6dae_85ee_6ec3_7bf7),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xb447_51a5_4bc3_e384),
     ];
@@ -76,12 +76,12 @@ fn coded_slices_are_pinned() {
 /// FilmCraft's own values (0x6223db8241eb7da1, 0x721d6e683f965bf1): rate-distortion optimised quantisation and intra
 /// size decisions changed them, and the macroblock tree, B-frames kept as references, inter blocks no longer decimated
 /// after rate-distortion optimised quantisation and B_Skip accepted at once only for all but exact direct predictions
-/// the Balanced and Quality ones again.
+/// the Balanced and Quality ones again, and B_8x8 macroblocks the Quality one again.
 #[test]
 fn filmcraft_writer_keeps_shared_search_decisions_pinned() {
     let cases = [
         ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x058b_de97_0c56_eec8u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xfa63_d0b6_a89e_18f7),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x255e_332f_cc55_00fa),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x7772_91d5_4c75_c320),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xd28f_9b62_d405_dc59),
     ];
