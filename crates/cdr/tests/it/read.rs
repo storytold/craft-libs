@@ -2491,6 +2491,24 @@ fn a_container_clips_a_group_of_text_alone() {
     }
 }
 
+/// Text does not clip: a group its argument 8005 names is left out, with a warning, and the text
+/// is read.
+#[test]
+fn text_that_names_a_clipped_group_reports_the_group_left_out() {
+    use synth::{TxPara, TxText};
+    for version in [700, 1500] {
+        let v = V(version);
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "outside")] };
+        let text = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec()), synth::container(0x77)], None, &t);
+        let file = text_drawing_with(version, vec![synth::clpt(vec![(0x77, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])])])], vec![text]);
+        let d = read(&file, Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        let objects = &d.pages[0].layers[0].objects;
+        let [Object::Text(text)] = objects.as_slice() else { panic!("{version}: {objects:?}") };
+        assert_eq!(text.paragraphs[0].runs[0].text, "outside", "{version}");
+        assert_eq!(d.warnings, vec![Warning::UnsupportedObjects], "{version}");
+    }
+}
+
 /// From version 12 a character marked wide is a UTF-16 unit; units of a surrogate pair join, also
 /// when they name two character styles that look the same.
 #[test]
