@@ -854,7 +854,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             focus::request(ui.ctx(), FocusTarget::Id(*strip));
         }
         if let Some((strip, tabs, overflow)) = &strip {
-            self.reported.tabs = tabs.iter().map(|(key, rect)| (*key, *rect, crate::contract::item_node(*strip, key))).collect();
+            self.reported.tabs = tabs.iter().map(|(key, rect)| (*key, *rect, crate::contract::item_node_in(ui.ctx(), *strip, key))).collect();
             self.reported.overflow = *overflow;
         }
         let size = self.size;
