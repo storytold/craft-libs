@@ -46,8 +46,9 @@ pub struct Limits {
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub bitmap_bytes: usize,
     /// Paragraphs, characters and character styles of all text together, counted before they are
-    /// read, a text's counted again for every container that names the clipped group holding it.
-    /// Past them a text object is left out, with a warning.
+    /// read, a text's counted again for every container that names the clipped group holding it,
+    /// together with the frames of its record from the second time on. Past them a text object is
+    /// left out, with a warning.
     pub text: usize,
 }
 

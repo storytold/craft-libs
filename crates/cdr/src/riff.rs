@@ -39,6 +39,12 @@ impl Chunk {
     pub(crate) fn is_list(&self, form: &[u8; 4]) -> bool {
         self.id == LIST && &self.form == form
     }
+
+    /// Whether the payload is in a data stream, which is read, and charged to the limits, only
+    /// when a chunk in it is first read.
+    pub(crate) fn in_stream(&self) -> bool {
+        self.src > 0
+    }
 }
 
 /// Every chunk of a file, and the bytes they point into.

@@ -29,10 +29,10 @@ const BITMAP: u32 = 5;
 const POLYGON: u32 = 0x14;
 const GUIDELINE: u32 = 0x16;
 const PATH: u32 = 0x25;
-/// Argument types (R6, R20, R21, R33, R52).
 /// Most earlier distinct looks that a paragraph's newly resolved character style is compared with.
 const MAX_LOOKS_COMPARED: usize = 256;
 
+/// Argument types (R6, R20, R21, R33, R52).
 const ARG_OUTLINE: u32 = 10;
 const ARG_FILL: u32 = 20;
 const ARG_COORDS: u32 = 30;
@@ -77,9 +77,9 @@ struct Ctx<'a, 'b> {
     styles: Result<Styles, ()>,
     /// The groups of `LIST clpt` that containers clip, by the id in their `spnd` chunk (R46).
     clips: HashMap<u32, &'b Chunk>,
-    /// Whether each group of `clips` holds an object, in it or in a group inside it, or is past
-    /// the depth limit.
-    clip_holds: HashMap<u32, bool>,
+    /// Whether each group of `clips` that a bitmap names holds an object, in it or in a group
+    /// inside it, or is past the depth limit, and whether it holds a guideline.
+    clip_holds: HashMap<u32, (bool, bool)>,
     /// The clipped groups being read, innermost last.
     open_clips: Vec<u32>,
     /// Whether the walk of a clipped group stopped at the clipped chunk limit.
@@ -95,9 +95,10 @@ struct Ctx<'a, 'b> {
     /// The objects the read has not mapped so far, of every kind and for every reason; a
     /// guideline is not one.
     dropped: usize,
-    /// The `txsm` chunks refused the first time an object names one: those no layout of R81 reads,
-    /// and those past the text the read may still take, which only goes down.
-    refused_texts: HashMap<*const Chunk, text::Refused>,
+    /// The `txsm` chunks parsed so far: the frames and the text of each one read, and why each one
+    /// refused was refused (no layout of R81 reads it, or it is past the text the read may still
+    /// take, which only goes down).
+    texts: HashMap<*const Chunk, Result<(usize, usize), text::Refused>>,
     /// Font family names by `font` record id and character set, and by id alone (R85).
     font_names: HashMap<(u16, u16), Arc<str>>,
     font_ids: HashMap<u16, Arc<str>>,
@@ -234,7 +235,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         trfds: HashMap::new(),
         left_out: LeftOut::default(),
         dropped: 0,
-        refused_texts: HashMap::new(),
+        texts: HashMap::new(),
         font_names: HashMap::new(),
         font_ids: HashMap::new(),
         outline_eq: OutlineEq::default(),
@@ -245,6 +246,11 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         for c in &found.fonts {
             match text::font_name(ix.data(c), version, records::MAX_NAME) {
                 Some((id, charset, name)) => {
+                    // A name before version 12 in a multibyte set reads its bytes from 0x80 as
+                    // Windows-1252 (see `text::byte_char`).
+                    if version < 1200 && text::multibyte(charset) && !name.is_ascii() {
+                        push(cx.warn, Warning::UnsupportedObjects);
+                    }
                     let name: Arc<str> = name.into();
                     cx.font_ids.entry(id).or_insert_with(|| name.clone());
                     cx.font_names.entry((id, charset)).or_insert(name);
@@ -260,7 +266,6 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
             && let std::collections::hash_map::Entry::Vacant(e) = cx.clips.entry(id)
         {
             e.insert(g);
-            cx.clip_holds.insert(id, holds_objects(ix, g));
         }
     }
     for c in &found.fills {
@@ -405,21 +410,35 @@ fn flgs_bytes(ix: &Index, c: &Chunk) -> Option<[u8; 4]> {
 
 /// Whether group `g` holds an object (a list other than a group), in it or in a group inside it,
 /// or a group past the depth limit, whose chunks were not read. Its own chunks (`spnd`, flags)
-/// are not objects. Each chunk is looked at once.
-fn holds_objects(ix: &Index, g: &Chunk) -> bool {
+/// are not objects, and neither is a guideline whose `loda` record and line read without damage. A record
+/// in a data stream (version 16 on) is not read for this, and its object counts. The second value
+/// says whether it holds such a guideline. Each chunk is looked at once.
+fn holds_objects(ix: &Index, p: &Profile, limits: &crate::Limits, g: &Chunk) -> (bool, bool) {
+    let guideline = |list: &Chunk| {
+        let mut warn = Vec::new();
+        own_loda(ix, list)
+            .filter(|l| !l.in_stream())
+            .and_then(|l| records::loda(ix.data(l), p, limits, &mut warn))
+            .is_some_and(|l| l.kind == GUIDELINE && l.arg(ARG_GUIDE).and_then(|b| guideline(b, p)).is_some())
+            && warn.is_empty()
+    };
+    let mut guidelines = false;
     let mut stack = vec![g];
     while let Some(c) = stack.pop() {
         if ix.is_cut(c) {
-            return true;
+            return (true, guidelines);
         }
         for child in ix.children(c).iter().filter(|child| child.id == crate::riff::LIST) {
-            if !child.is_list(b"grp ") {
-                return true;
+            if child.is_list(b"grp ") {
+                stack.push(child);
+            } else if child.is_list(b"obj ") && guideline(child) {
+                guidelines = true;
+            } else {
+                return (true, guidelines);
             }
-            stack.push(child);
         }
     }
-    false
+    (false, guidelines)
 }
 
 /// Whether a layer, group or object list is hidden (bit 0x01 of byte 1) or locked (bit 0x10 of
@@ -901,12 +920,16 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let (fill, outline) = self.paint(loda);
         // A bitmap does not clip: a group its argument 8005 names is left out as objects not read,
         // and the bitmap counts as a container that lost what it clips. A group that is missing,
-        // or past the depth limit, counts too; one that holds no objects loses nothing.
-        if let Some(b) = loda.arg(ARG_CONTAINER)
-            && self.id(b).and_then(|id| self.clip_holds.get(&id).copied()).unwrap_or(true)
-        {
-            push(self.warn, Warning::UnsupportedObjects);
-            self.left_out.emptied_clips += 1;
+        // or past the depth limit, counts too; one that holds no objects loses nothing, and one that
+        // holds only guidelines does not count but gives the warning, since they are not read.
+        if let Some(b) = loda.arg(ARG_CONTAINER) {
+            let (objects, guidelines) = self.id(b).map_or((true, false), |id| self.clip_holds_objects(id));
+            if objects || guidelines {
+                push(self.warn, Warning::UnsupportedObjects);
+            }
+            if objects {
+                self.left_out.emptied_clips += 1;
+            }
         }
         // A 1-bit bitmap's black pixels take the outline's color and its white pixels the fill
         // (R79). Black and white are the defaults only when the object carries no fill, no
@@ -1081,17 +1104,29 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// may still take. A chunk that is refused, because no layout reads it or because it holds more
     /// than the read may still take, is parsed once in a read: later objects that name it, such as
     /// the containers that name one clipped group, are refused the same way without parsing it
-    /// again. What the read may take only goes down, so a chunk past it stays past it.
+    /// again. What the read may take only goes down, so a chunk past it stays past it. A chunk that
+    /// is read is parsed again for each later object that names it, and its frames, which the
+    /// first parse passes over freely, are then charged to the text limit before it is parsed,
+    /// when they and its text fit; when they do not, it is refused at the limit.
     fn txsm(&mut self, c: &'b Chunk) -> Result<text::Txsm, text::Refused> {
-        if let Some(&refused) = self.refused_texts.get(&std::ptr::from_ref(c)) {
-            return Err(refused);
+        let key = std::ptr::from_ref(c);
+        match self.texts.get(&key).copied() {
+            Some(Err(refused)) => return Err(refused),
+            // The frames are charged only when the text that follows them fits too; otherwise the
+            // chunk is refused at the limit, with nothing charged.
+            Some(Ok((frames, taken))) => {
+                if !frames.checked_add(taken).is_some_and(|n| n <= self.budget.text_left()) {
+                    self.texts.insert(key, Err(text::Refused::Limit));
+                    return Err(text::Refused::Limit);
+                }
+                self.budget.take_text(frames);
+            }
+            None => {}
         }
         #[cfg(test)]
         TEXTS_PARSED.with(|count| count.set(count.get().saturating_add(1)));
         let t = text::txsm(self.ix.data(c), self.ix.version(), self.budget.text_left());
-        if let Err(refused) = t {
-            self.refused_texts.insert(std::ptr::from_ref(c), refused);
-        }
+        self.texts.insert(key, t.as_ref().map(|t| (t.frames, t.taken)).map_err(|refused| *refused));
         t
     }
 
@@ -1198,7 +1233,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
             }
             match unit {
                 text::Unit::Byte(b'\r') | text::Unit::Wide(0x0d) => units.push(u16::from(b'\n')),
-                text::Unit::Byte(b) => units.extend(text::byte_char(charset, b).encode_utf16(&mut [0; 2]).iter()),
+                text::Unit::Byte(b) => {
+                    if b >= 0x80 && text::multibyte(charset) {
+                        push(self.warn, Warning::UnsupportedObjects);
+                    }
+                    units.extend(text::byte_char(charset, b).encode_utf16(&mut [0; 2]).iter());
+                }
                 text::Unit::Wide(u) => units.push(u),
             }
         }
@@ -1243,6 +1283,21 @@ impl<'a, 'b> Ctx<'a, 'b> {
             },
         };
         (look, charset)
+    }
+
+    /// Whether the clipped group `id` holds objects, and guidelines, as [`holds_objects`] says,
+    /// looked at the first time a bitmap names it. A group that is missing counts as holding
+    /// objects.
+    fn clip_holds_objects(&mut self, id: u32) -> (bool, bool) {
+        if let Some(&holds) = self.clip_holds.get(&id) {
+            return holds;
+        }
+        let Some(&g) = self.clips.get(&id) else {
+            return (true, false);
+        };
+        let holds = holds_objects(self.ix, &self.p, &self.budget.limits, g);
+        self.clip_holds.insert(id, holds);
+        holds
     }
 
     /// The record id that argument `b` names; an argument too short for one is damage.
@@ -1566,7 +1621,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            refused_texts: HashMap::new(),
+            texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
             font_names: HashMap::new(),
@@ -1629,7 +1684,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            refused_texts: HashMap::new(),
+            texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
             font_names: HashMap::new(),
@@ -1690,7 +1745,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            refused_texts: HashMap::new(),
+            texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
             font_names: HashMap::new(),
@@ -1747,7 +1802,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            refused_texts: HashMap::new(),
+            texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
             font_names: HashMap::new(),
@@ -1838,7 +1893,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            refused_texts: HashMap::new(),
+            texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
             font_names: HashMap::new(),
@@ -1850,6 +1905,66 @@ mod tests {
             assert_eq!(cx.txsm(c).err(), Some(text::Refused::Damaged));
         }
         assert_eq!(TEXTS_PARSED.with(|count| count.get()), 1);
+    }
+
+    /// A `txsm` chunk that is read is charged its frames each time a later object names it, so
+    /// walking its frames again for every container that names its clipped group is bounded by
+    /// the text limit.
+    #[test]
+    fn a_text_chunk_read_again_is_charged_its_frames() {
+        let t =
+            crate::synth::TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras: vec![crate::synth::TxPara::plain(1, "four")] };
+        let file = crate::synth::riff(1100, &[crate::synth::chunk(b"txsm", crate::synth::txsm(crate::synth::V(1100), &t))]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let c = ix.root().and_then(|r| ix.children(r).iter().find(|c| &c.id == b"txsm")).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1100).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            texts: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        let left = cx.budget.text_left();
+        let taken = cx.txsm(c).map(|t| (t.paras.len(), t.frames, t.taken));
+        assert_eq!(taken.map(|t| (t.0, t.1)), Ok((1, 1)));
+        let taken = taken.map_or(0, |t| t.2);
+        assert!(taken > 0);
+        assert_eq!(cx.budget.text_left(), left);
+        for _ in 0..2 {
+            assert_eq!(cx.txsm(c).map(|t| t.paras.len()), Ok(1));
+        }
+        assert_eq!(cx.budget.text_left(), left - 2);
+        // Once its frames and text no longer fit together, the chunk is refused at the limit
+        // without parsing it, and nothing is charged, though the frames alone would fit.
+        assert!(cx.budget.take_text(left - 2 - taken));
+        TEXTS_PARSED.with(|count| count.set(0));
+        for _ in 0..2 {
+            assert_eq!(cx.txsm(c).err(), Some(text::Refused::Limit));
+        }
+        assert_eq!(TEXTS_PARSED.with(|count| count.get()), 0);
+        assert_eq!(cx.budget.text_left(), taken);
     }
 
     /// A `txsm` chunk past the text a read may still take is parsed once in a read, however many
@@ -1883,7 +1998,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            refused_texts: HashMap::new(),
+            texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
             font_names: HashMap::new(),
@@ -1925,7 +2040,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            refused_texts: HashMap::new(),
+            texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
             font_names: HashMap::from([((2, 0), name.clone())]),
@@ -1981,7 +2096,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            refused_texts: HashMap::new(),
+            texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
             font_names: HashMap::new(),
@@ -2122,7 +2237,7 @@ mod tests {
             trfds: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
-            refused_texts: HashMap::new(),
+            texts: HashMap::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),

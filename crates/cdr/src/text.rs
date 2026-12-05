@@ -46,13 +46,15 @@ pub(crate) struct Para {
 }
 
 /// A `txsm` chunk: its paragraphs, whether the text is set along a path, whether a character style
-/// turns or shifts characters, and how many paragraphs, characters and character styles it holds.
+/// turns or shifts characters, how many paragraphs, characters and character styles it holds, and
+/// how many frames it passes over before them.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Txsm {
     pub(crate) paras: Vec<Para>,
     pub(crate) on_path: bool,
     pub(crate) moved: bool,
     pub(crate) taken: usize,
+    pub(crate) frames: usize,
 }
 
 /// Why a `txsm` chunk is not read.
@@ -68,6 +70,8 @@ pub(crate) enum Refused {
 struct Walk {
     on_path: bool,
     moved: bool,
+    /// The frames passed over.
+    frames: usize,
     /// Paragraphs, characters and character styles the read may still take.
     left: usize,
     /// A count went past `left`.
@@ -109,7 +113,7 @@ const VARIANTS: [Variant; 3] =
 pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused> {
     let mut refused = Refused::Damaged;
     for var in VARIANTS {
-        let mut walk = Walk { on_path: false, moved: false, left, over: false };
+        let mut walk = Walk { on_path: false, moved: false, frames: 0, left, over: false };
         let read = parse(b, version, var, &mut walk);
         if walk.over {
             refused = Refused::Limit;
@@ -118,7 +122,7 @@ pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused>
         if let Some((paras, end)) = read
             && end == b.len()
         {
-            return Ok(Txsm { paras, on_path: walk.on_path, moved: walk.moved, taken: left - walk.left });
+            return Ok(Txsm { paras, on_path: walk.on_path, moved: walk.moved, taken: left - walk.left, frames: walk.frames });
         }
     }
     Err(refused)
@@ -128,7 +132,9 @@ fn parse(b: &[u8], version: u16, var: Variant, walk: &mut Walk) -> Option<(Vec<P
     let mut r = Rd::new(b);
     // A frame flag that is set marks artistic text.
     let frame_flag = r.u32()? != 0;
-    walk.on_path = frames(&mut r, version, var, frame_flag)?;
+    let (on_path, count) = frames(&mut r, version, var, frame_flag)?;
+    walk.on_path = on_path;
+    walk.frames = count;
     // Each paragraph takes at least 14 bytes.
     let count = r.u32()? as usize;
     if count > r.left() / 14 {
@@ -143,8 +149,8 @@ fn parse(b: &[u8], version: u16, var: Variant, walk: &mut Walk) -> Option<(Vec<P
 }
 
 /// The header and frames before the paragraphs (R81), passed over: whether one of them puts the
-/// text on a path.
-fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<bool> {
+/// text on a path, and how many frames there are.
+fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<(bool, usize)> {
     r.skip(32)?;
     if version >= 1500 {
         r.skip(1)?;
@@ -185,7 +191,7 @@ fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<bo
             r.skip(4)?;
         }
     }
-    Some(on_path)
+    Some((on_path, frames))
 }
 
 /// One paragraph (R81): its style id, a byte (and from version 13 in artistic text one more), its
@@ -334,11 +340,20 @@ pub(crate) fn font_name(b: &[u8], version: u16, max: usize) -> Option<(u16, u16,
 }
 
 /// A byte of text in character set `charset` (R85): the Windows character set numbers of fonts,
-/// such as 0 Latin, 204 Cyrillic and 238 Central European. A set without a single-byte code page
-/// reads as Windows-1252.
+/// such as 0 Latin, 204 Cyrillic and 238 Central European. The symbol set (2) reads its bytes from
+/// 0x80 as the private-use characters U+F080 to U+F0FF. A set of a multibyte code page (128
+/// Japanese, 129 Korean, 134 and 136 Chinese, see [`multibyte`]) and a set with no code page read
+/// as Windows-1252.
 pub(crate) fn byte_char(charset: u16, b: u8) -> char {
     let page = craft_codepage::charset_code_page(i32::from(charset)).unwrap_or(1252);
     craft_codepage::code_page_byte(page, b)
+}
+
+/// Whether character set `charset` (R85) stores text in a multibyte code page, whose bytes from
+/// 0x80 [`byte_char`] does not decode: those bytes read as Windows-1252, with the
+/// unsupported-objects warning.
+pub(crate) fn multibyte(charset: u16) -> bool {
+    craft_codepage::charset_code_page(i32::from(charset)).is_some_and(craft_codepage::is_multibyte_code_page)
 }
 
 /// The weight (100 to 900) and italic of style flags (R85): the highest of the low 18 bits set

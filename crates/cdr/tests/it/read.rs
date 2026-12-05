@@ -2562,6 +2562,35 @@ fn artistic_text_opens_with_its_fonts_sizes_and_colors() {
     }
 }
 
+/// Bytes from 0x80 in a Japanese, Korean or Chinese character set, which are not decoded, give the
+/// unsupported-objects warning, in text and in a font name before version 12; ASCII in those sets
+/// reads without it (R85).
+#[test]
+fn multibyte_character_sets_are_reported_as_not_read() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    let v = V(1100);
+    let text_in = |charset: u16, bytes: &[u8]| {
+        let chars = bytes.iter().map(|b| (0, TxChar::Byte(*b))).collect();
+        let styles = vec![CharStyle { font: Some((2, charset)), ..CharStyle::default() }];
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara { style: 0x30, styles, chars }] };
+        let args = [(20, 1u32.to_le_bytes().to_vec()), (200, 0x30u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())];
+        read(&text_drawing(1100, vec![synth::text_object(v, 4, &args, None, &t)]), Limits::default()).unwrap()
+    };
+    for charset in [128, 129, 134, 136] {
+        let d = text_in(charset, &[0x82, 0xA0]);
+        assert_eq!(texts(&d).len(), 1, "{charset}");
+        assert_eq!(d.warnings, vec![Warning::UnsupportedObjects], "{charset}");
+        let d = text_in(charset, b"ab");
+        assert_eq!(d.warnings, Vec::<Warning>::new(), "{charset}");
+    }
+    let named = |name: &str| {
+        let fonts = list(b"fntt", vec![synth::font_record(v, 9, 128, name)]);
+        read(&text_drawing_with(1100, vec![fonts], vec![]), Limits::default()).unwrap()
+    };
+    assert_eq!(named("G\u{e9}").warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(named("Gothic").warnings, Vec::<Warning>::new());
+}
+
 /// Underline in a character style and script position in a paragraph font entry are reported
 /// as not read (R82, R84, R85). Explicit character flags replace paragraph flags; case alone
 /// does not give the unsupported-objects warning.

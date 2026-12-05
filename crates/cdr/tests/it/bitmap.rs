@@ -351,9 +351,42 @@ fn a_bitmap_naming_an_empty_group_is_not_counted() {
         assert_eq!(images(&d).len(), 1, "{what}");
         assert_eq!((d.warnings.clone(), d.left_out), (vec![], LeftOut::default()), "{what}");
     }
+    // Guidelines are not objects, so the bitmap does not count, but they are not read either.
+    let mut guide = vec![0; 12];
+    guide.extend((90_000_000i32).to_le_bytes());
+    guide.extend([v.coord(36.0), v.coord(0.0), v.coord(36.0), v.coord(100.0), v.coord(36.0), v.coord(0.0)].concat());
+    let guideline = || synth::object(v, 0x16, &[(16000, guide.clone())], None);
+    for (what, members) in [("a guideline", vec![guideline()]), ("a group holding a guideline", vec![synth::list(b"grp ", vec![guideline()])])] {
+        let d = read(&file(members), Limits::default()).unwrap();
+        assert_eq!(images(&d).len(), 1, "{what}");
+        assert_eq!((d.warnings.clone(), d.left_out), (vec![Warning::UnsupportedObjects], LeftOut::default()), "{what}");
+    }
+    // From version 16 the guideline's record is in a data stream, which is not read to tell it
+    // from an object, so the bitmap counts.
+    let v16 = V(1600);
+    let container = synth::bitmap_object_with(v16, 1, (0.0, 2.0), (3.0, 0.0), None, &[synth::container(0x77)]);
+    let member = synth::object(v16, 0x16, &[(16000, guide.clone())], None);
+    let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, vec![member])])]);
+    let d = read(&drawing(1600, vec![synth::bmp(v16, 1, &mono, None), doc], vec![container]), Limits::default()).unwrap();
+    assert_eq!(images(&d).len(), 1);
+    assert_eq!((d.warnings.clone(), d.left_out), (vec![Warning::UnsupportedObjects], LeftOut { emptied_clips: 1, ..LeftOut::default() }));
     let member = synth::object(v, 1, &[(30, v.rect(4.0, 4.0, 0.0))], None);
     let d = read(&file(vec![member]), Limits::default()).unwrap();
     assert_eq!(images(&d).len(), 1);
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+    // A guideline whose `loda` record does not read, its argument table past the record's end, is
+    // a damaged object, and the bitmap still counts.
+    let damaged = [20u32, 0, 1000, 1000, 0x16].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let d = read(&file(vec![synth::list(b"obj ", vec![chunk(b"loda", damaged)])]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+    // So does a guideline without its line.
+    let d = read(&file(vec![synth::object(v, 0x16, &[], None)]), Limits::default()).unwrap();
+    assert_eq!((d.warnings.clone(), d.left_out), (vec![Warning::UnsupportedObjects], LeftOut { emptied_clips: 1, ..LeftOut::default() }));
+    // So does a guideline whose record reads with damage, its one argument past the record's end.
+    let damaged = [32u32, 1, 20, 28, 0x16, 20, 999, 16000].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let d = read(&file(vec![synth::list(b"obj ", vec![chunk(b"loda", damaged)])]), Limits::default()).unwrap();
     assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
     assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
 }
