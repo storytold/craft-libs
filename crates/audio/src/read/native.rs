@@ -754,9 +754,13 @@ fn open_mpa<'a>(src: &Src<'a>, at: u64) -> Option<Result<Native<'a>>> {
         }
     }
     let total: u64 = frames.iter().map(|&(_, _, f)| u64::from(f)).sum();
+    // After the skip the frames decode to `total - delay - 529` samples: padding shorter than the
+    // decoder's delay (0 in a stream cut without re-encoding) trims nothing.
     let (skip, limit) = match gapless {
         #[cfg(feature = "mp3-decode")]
-        Some((delay, padding)) => (u64::from(delay) + MP3_DECODER_DELAY, Some(total.saturating_sub(u64::from(delay) + u64::from(padding)))),
+        Some((delay, padding)) => {
+            (u64::from(delay) + MP3_DECODER_DELAY, Some(total.saturating_sub(u64::from(delay) + u64::from(padding).max(MP3_DECODER_DELAY))))
+        }
         _ => (0, None),
     };
     let lookahead = match raw_lookahead(src, &frames, 1) {
