@@ -9,10 +9,10 @@ use craft_ui::canvas_controls::{Measure, SmartLine};
 /// The distances from box `a` (the selection's bounds) to box `b` (the hovered layer's, the
 /// canvas, or an ⌥-drag's copy), per axis: the gap between facing edges when the boxes are apart
 /// on that axis, else the distances between like edges (left to left, right to right). Zero and
-/// non-finite distances are dropped. When the boxes overlap (on both axes), every distance runs
-/// through `a`'s centre and there are no extensions. Otherwise a distance runs through the middle
-/// of the boxes' overlap on the other axis, else through `a`'s centre; where it ends beside `b`, a
-/// dotted extension ([`SmartLine::dotted`]) continues `b`'s edge across the line to `a`'s far edge.
+/// non-finite distances are dropped. When the boxes overlap (on both axes) and `b` doesn't lie
+/// within `a`, every distance runs through `a`'s centre and there are no extensions. Otherwise a
+/// distance runs through the middle of the boxes' overlap on the other axis, else through `a`'s
+/// centre; where it ends beside `b`, a dotted extension ([`SmartLine::dotted`]) continues `b`'s edge across the line to `a`'s far edge.
 /// `label` formats a length in document units along an axis ([`Axis::X`]: a distance along x) in the app's ruler unit.
 ///
 /// ```
@@ -37,8 +37,10 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
     let (a, b) = ([a.x0, a.y0, a.x1, a.y1], [b.x0, b.y0, b.x1, b.y1]);
     // Whether the boxes' spans overlap along axis `k` (0: x, 1: y), touching excluded.
     let spans_overlap = |k: usize| a[k].max(b[k]) < a[k + 2].min(b[k + 2]);
-    // Boxes that overlap measure through `a`'s centre, with no extensions.
-    let boxes_overlap = spans_overlap(0) && spans_overlap(1);
+    // Boxes that overlap measure through `a`'s centre, with no extensions; a `b` within `a` (an
+    // unmeasured case) keeps the lines through the middle of the overlap, which is `b`'s centre.
+    let b_within_a = a[0] <= b[0] && a[1] <= b[1] && b[2] <= a[2] && b[3] <= a[3];
+    let boxes_overlap = spans_overlap(0) && spans_overlap(1) && !b_within_a;
     for horizontal in [true, false] {
         // Spans along the measured axis (`sa`, `sb`) and across it (`oa`, `ob`).
         let (k, o) = if horizontal { (0, 1) } else { (1, 0) };

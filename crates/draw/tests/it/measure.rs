@@ -78,6 +78,20 @@ fn overlapping_boxes_measure_through_the_first_boxs_centre() {
     }
 }
 
+/// A second box that lies within the first one (the selection encloses the hovered layer, photocraft#19834 leaves it
+/// unmeasured) keeps its lines through the middle of the overlap, its own centre, not the first box's centre.
+#[trial]
+fn a_box_within_the_first_one_measures_through_its_own_centre() {
+    let (a, b) = (Rect::new(0.0, 0.0, 400.0, 300.0), Rect::new(40.0, 40.0, 90.0, 80.0));
+    let (lines, measures) = box_distances(a, b, |len, _| format!("{len}"));
+    assert!(lines.is_empty(), "no extension lines: {lines:?}");
+    assert_eq!(measures.len(), 4);
+    let centre = b.center();
+    assert_ne!(centre, a.center());
+    // Level distances run at `b`'s centre y, upright ones at its centre x.
+    assert!(measures.iter().all(|m| if m.a.y == m.b.y { m.a.y == centre.y } else { m.a.x == centre.x && m.b.x == centre.x }), "{measures:?}");
+}
+
 /// The tool for the fixture: it builds a pass over the shared line for every call and applies the events the pass
 /// reported, as the app would.
 struct Driven {
