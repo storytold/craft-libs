@@ -169,14 +169,15 @@ impl PickedColor {
     }
 
     /// The hex field's commit of typed digits whose draft already applied: the typed colour through the rules, once.
-    /// The draft stays, with its values, while that is the colour it already shows (as a hex value, or exactly with
-    /// exact RGB), so a host constraint that is not idempotent does not apply twice; otherwise the typed colour commits,
-    /// snapped by Only Web Colors, and with exact RGB at the typed 8-bit value and the current alpha.
+    /// The draft stays, with its values, while that is exactly the colour it already is (so a host constraint that is
+    /// not idempotent does not apply twice), or while the digits are the ones it shows and the rules leave it as it is
+    /// (an unchanged field keeps a colour between two 8-bit steps). Otherwise the typed colour commits, snapped by Only
+    /// Web Colors, and with exact RGB at the typed 8-bit value and the current alpha.
     pub(super) fn with_typed_hex(&self, rgba: Rgba, rules: &Rules<'_>) -> PickedColor {
         let typed = Srgba::from(rgba);
         let committed = self.with_color(if rules.exact_rgb.is_some() { typed.with_alpha(self.color.a) } else { typed }, rules);
-        let same = if rules.exact_rgb.is_some() { committed.color == self.color } else { committed.color.to_rgba() == self.color.to_rgba() };
-        if same { *self } else { committed }
+        let unchanged = rules.exact_rgb.is_none() && rgba == self.color.to_rgba() && rules.apply(self.color) == self.color;
+        if committed.color == self.color || unchanged { *self } else { committed }
     }
 
     /// The alpha in percent.
@@ -294,6 +295,12 @@ pub(crate) mod exact_review_tests {
         let draft = PickedColor::rgb(Srgba::rgb(0.0, 0.0, 0.0)).with_hex(Srgba::rgb(1.0, 0.0, 0.0).to_rgba(), &twice);
         let committed = draft.with_typed_hex(Srgba::rgb(1.0, 0.0, 0.0).to_rgba(), &twice);
         assert_eq!(committed.color.to_hex(), draft.color.to_hex(), "the constraint applies once: the draft's ff0000 stays");
+        let unconstrained = PickedColor::rgb(Srgba::rgb(1.0, 0.0, 0.0));
+        let constrained = unconstrained.with_typed_hex(Srgba::rgb(1.0, 0.0, 0.0).to_rgba(), &twice);
+        assert_ne!(constrained.color, unconstrained.color, "a colour the constraint moves commits moved, though its digits are the same");
+        let between = PickedColor::rgb(Srgba::rgb(0.5, 0.25, 0.75));
+        let plain = Rules { web: false, constrain: None, exact_rgb: None };
+        assert_eq!(between.with_typed_hex(between.color.to_rgba(), &plain), between, "unchanged digits keep a colour between 8-bit steps");
         let web = Rules { web: true, constrain: None, exact_rgb: None };
         let typed = Srgba::from_hex("#123456").expect("a colour");
         let unsnapped = PickedColor::rgb(typed);
