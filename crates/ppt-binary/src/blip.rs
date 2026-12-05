@@ -160,6 +160,10 @@ pub(crate) fn pixel_offset(dib: &[u8]) -> Option<usize> {
         0..=8 => 1 << bits,
         _ => used,
     };
+    // BI_ALPHABITFIELDS with the 40-byte header: masks of a size readers disagree on.
+    if compression == 6 && header == 40 {
+        return None;
+    }
     // BI_BITFIELDS with the 40-byte header: three masks follow it.
     let masks = if compression == 3 && header == 40 { 12 } else { 0 };
     14usize.checked_add(header)?.checked_add(colors.checked_mul(entry)?)?.checked_add(masks)

@@ -761,6 +761,35 @@ fn a_bitmap_with_a_gap_before_its_pixels_reads_back_tightly_packed() {
     assert_eq!(back.media(fill.media).unwrap().data.as_slice(), bmp(0).as_slice());
 }
 
+/// A BI_ALPHABITFIELDS bitmap with the 40-byte header is reported, not written with its colour
+/// masks taken for a gap and dropped.
+#[test]
+fn an_alpha_bitfields_bitmap_is_reported_not_stripped() {
+    let mut b = b"BM".to_vec();
+    b.extend_from_slice(&(54u32 + 16 + 4).to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&(54u32 + 16).to_le_bytes());
+    b.extend_from_slice(&40u32.to_le_bytes());
+    b.extend_from_slice(&1i32.to_le_bytes());
+    b.extend_from_slice(&1i32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&32u16.to_le_bytes());
+    b.extend_from_slice(&6u32.to_le_bytes());
+    b.extend_from_slice(&[0; 20]);
+    for mask in [0x00FF_0000u32, 0xFF00, 0xFF, 0xFF00_0000] {
+        b.extend_from_slice(&mask.to_le_bytes());
+    }
+    b.extend_from_slice(&[1, 2, 3, 4]);
+    let mut p = deck();
+    let media = p.add_media("image3.bmp", "image/bmp", b).unwrap();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let mut pic = shape(1041, [60.0, 300.0, 50.0, 50.0]);
+    pic.kind = ShapeKind::Picture { fill: craft_pptx::style::PictureFill { media, ..Default::default() } };
+    s.shapes.push(pic);
+    let (_, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.starts_with("pictures in a format")), "{lost:?}");
+}
+
 #[test]
 fn theme_background_styles_and_group_fills_are_written_as_their_fills() {
     let mut p = deck();

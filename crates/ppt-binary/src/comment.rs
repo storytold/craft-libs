@@ -26,9 +26,17 @@ pub fn read(slide: &Rec) -> Vec<Comment> {
 
 fn one(c: &Rec) -> Comment {
     let text = |instance: u16| {
+        let limit = if instance == 1 { MAX_TEXT } else { MAX_NAME };
         c.children()
             .find(|r| r.kind == rt::CSTRING && r.instance == instance)
-            .map(|r| String::from_utf16_lossy(&doc::cstring_units(r.data).collect::<Vec<u16>>()))
+            .map(|r| {
+                let mut units: Vec<u16> = doc::cstring_units(r.data).take(limit).collect();
+                // A cut between a surrogate pair leaves the pair out.
+                if units.len() == limit && units.last().is_some_and(|u| (0xD800..0xDC00).contains(u)) {
+                    units.pop();
+                }
+                String::from_utf16_lossy(&units)
+            })
             .unwrap_or_default()
     };
     let atom = c.child(COMMENT10_ATOM);
@@ -132,4 +140,24 @@ pub fn write(comments: &[Comment], lose: &mut dyn FnMut(&'static str)) -> Vec<Ve
         out.push(container(COMMENT10, 0, &kids));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::write::{atom, container};
+
+    /// Oversized names and texts are cut to what the format holds, never inside a surrogate pair.
+    #[test]
+    fn oversized_fields_are_cut_on_read() {
+        let units = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let author = format!("{}\u{1F600}tail", "a".repeat(MAX_NAME - 1));
+        let text = "b".repeat(MAX_TEXT + 10);
+        let kids = [atom(rt::CSTRING, 0, &units(&author)), atom(rt::CSTRING, 1, &units(&text)), atom(rt::CSTRING, 2, &units("AB"))];
+        let bytes = container(COMMENT10, 0, &kids);
+        let c = one(&Rec::at(&bytes, 0).unwrap());
+        assert_eq!(c.author, "a".repeat(MAX_NAME - 1), "the half pair at the limit is left out");
+        assert_eq!(c.text.len(), MAX_TEXT);
+        assert_eq!(c.initials, "AB");
+    }
 }

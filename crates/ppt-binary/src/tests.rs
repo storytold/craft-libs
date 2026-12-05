@@ -78,6 +78,19 @@ pub(crate) fn build(streams: &[(&str, &[u8])]) -> Vec<u8> {
     craft_cfb::write_streams(craft_cfb::Version::V3, streams).unwrap()
 }
 
+/// A picture stream that can't be read costs the pictures and says so; the slides still read.
+#[test]
+fn an_unreadable_picture_stream_is_reported_lost() {
+    let (cu, doc, _) = streams(0xE391_C05F);
+    let mut w = craft_cfb::Writer::new(craft_cfb::Version::V3);
+    w.stream(craft_cfb::Writer::ROOT, "Current User", cu).unwrap();
+    w.stream(craft_cfb::Writer::ROOT, "PowerPoint Document", doc).unwrap();
+    w.storage(craft_cfb::Writer::ROOT, "Pictures", [0; 16]).unwrap();
+    let (p, lost) = import_checked(&w.finish()).unwrap();
+    assert_eq!(p.slides.len(), 1);
+    assert_eq!(lost, ["pictures"]);
+}
+
 /// With no default master of the caller's, a file's masters still read: the plain master has no
 /// placeholders for the file's to place, and the slides keep their own.
 #[test]
