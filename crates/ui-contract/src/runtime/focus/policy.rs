@@ -14,8 +14,12 @@ pub enum Initial {
     First,
     /// The scope's first editable text or number field (read-only text is passed over), else its default stop, else the
     /// first stop of its body, else nothing: a dialog's default. A footer's or a header's buttons are not taken by the
-    /// last rule.
+    /// last rule. A dialog's scope with this rule opens with nothing focused instead where the root says so
+    /// (`RootEnv::dialog_focus`, [`DialogFocus::Unfocused`]).
     FirstField,
+    /// The scope's first editable text or number field, by `FirstField`'s rules, whatever the root's
+    /// [`DialogFocus`]: a dialog that opens to be typed in (a rename) asks for it.
+    Field,
     /// The stop registered as the default.
     Default,
     /// The stop registered under this name.
@@ -370,6 +374,18 @@ pub struct KeyUse {
     /// The component keeps plain Tab (`KeepKeys::Tab`) but not Shift+Tab, which moves the focus out of it as from any
     /// stop: a canvas text editor whose host has no Tab keys of its own types Tab and leaves on Shift+Tab.
     pub shift_tab_leaves: bool,
+}
+
+/// Where a dialog with the default first focus (`Initial::FirstField`) puts the focus when it opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DialogFocus {
+    /// Its first editable field, else its default button, else its body's first stop.
+    #[default]
+    FirstField,
+    /// Nothing: the dialog opens with no stop focused, and the first Tab enters it at its first stop. A dialog that asks
+    /// for its field (`Initial::Field`) still takes it.
+    Unfocused,
 }
 
 /// Which Tab stops a dialog's Tab order visits.

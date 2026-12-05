@@ -639,8 +639,14 @@ impl Component for PreviewPane<'_> {
             PreviewState::Failed(message) => {
                 ui.child(MESSAGE, inside.shrink(gap), Text::new(message.clone()));
             }
+            // An empty well names itself at its centre, small and muted, as an empty view's note does.
             PreviewState::Empty(placeholder) => {
-                ui.child(MESSAGE, inside.shrink(gap), Text::new(placeholder.clone()).shade(Shade::Muted));
+                let room = inside.shrink(gap);
+                let shown = ui.env.view().resolve(placeholder);
+                let role = crate::style::TypeRole::Caption;
+                let size = ui.draw().layout(&crate::primitives::TextRun::new(shown.as_str()).role(role), room.width()).size();
+                let at = Rect::from_center_size(room.center(), size.min(room.size()));
+                ui.child(MESSAGE, at, Text::new(placeholder.clone()).role(role).shade(Shade::Muted));
             }
             PreviewState::Ready(_) => {}
         }

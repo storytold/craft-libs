@@ -6,7 +6,9 @@ use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
 use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
-use craft_ui::bars::{Bar, BarGroup, BarKind, BreadcrumbBar, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues, path_crumbs};
+use craft_ui::bars::{
+    Bar, BarGroup, BarKind, BreadcrumbBar, StatusItem, StatusMessage, StatusMessageLook, StatusProgress, StatusReadout, StatusValues, path_crumbs,
+};
 use craft_ui::buttons::{Button, IconButton, Link};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -14,6 +16,7 @@ use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
+use craft_ui::runtime::env::with_env;
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::style::GlyphRole;
 use craft_ui::testing::focus::AccessActionKind;
@@ -1081,6 +1084,41 @@ fn a_status_message_selects_and_copies_its_whole_text() {
     link.key(Key::A, Modifiers::COMMAND);
     link.frame(vec![Event::Copy]);
     assert!(link.copied().is_empty(), "the link form copied {:?}", link.copied());
+}
+
+/// A message that fits its bar is painted whole, in either look, also after a shorter message stood in its place: it
+/// is cut only where the bar runs out of room.
+#[trial]
+fn a_message_that_fits_its_bar_is_not_cut() {
+    const SHORT: &str = "Ready";
+    const LONG: &str = "8 media file(s) are missing; File > Link Media... reconnects them";
+    for look in [StatusMessageLook::Body, StatusMessageLook::Caption] {
+        let message = Rc::new(Cell::new(SHORT));
+        let shown = Rc::clone(&message);
+        let mut fixture = Fixture::new(move |ui| {
+            let text = shown.get();
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    Bar::new("Status", BarKind::Status)
+                        .trailing(|ui, _| {
+                            StatusProgress::new("Exporting…", Some(0.4)).cancel("Cancel").show(ui);
+                        })
+                        .show(ui, |ui, _| {
+                            StatusMessage::new(text).show(ui);
+                        });
+                },
+            );
+        });
+        fixture.room(Vec2::new(1440.0, 80.0)).settle();
+        message.set(LONG);
+        fixture.settle();
+        let painted = fixture.texts().iter().find(|run| run.text == LONG).cloned().expect("the message is painted");
+        assert!(!painted.elided, "{look:?}: the message was cut at {} in a 1440-point bar", painted.rect.width());
+    }
 }
 
 /// The rects of a start readout, two middle buttons and an end readout in a bar `width` wide whose middle drops.

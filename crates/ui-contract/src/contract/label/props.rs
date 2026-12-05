@@ -122,6 +122,25 @@ impl crate::runtime::env::EnvValue for GlyphColon {
     }
 }
 
+/// Whether a form row's caption that stands over its options (a radio group's caption line) takes the colon a beside
+/// caption takes. An app sets it once at its root (`RootEnv::values`); the default is [`HeadCaptionColon::Bare`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum HeadCaptionColon {
+    /// The caption over the options reads as a heading, with no colon.
+    #[default]
+    Bare,
+    /// The caption over the options takes the language's caption colon ("Override media colour space:"), as an app
+    /// whose captions over a group read as field captions writes them.
+    Colon,
+}
+
+impl crate::runtime::env::EnvValue for HeadCaptionColon {
+    fn root() -> Self {
+        HeadCaptionColon::Bare
+    }
+}
+
 /// The ink of a field's label shown as a link ([`SideLabel::link`]), which opens its control's options. An app sets it
 /// once at its root (`RootEnv::values`); the default is the link look's accent. Either way it stays underlined, so
 /// colour is not its only cue. A free `Link` keeps the accent: one that opens options asks for `Tone::Neutral`.

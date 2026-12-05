@@ -6,8 +6,8 @@ use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamRows, RadioLayout, open_fields, set_color_field,
-    set_param_field,
+    DialogFields, FieldValue, FormLook, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamRows, RadioLayout, open_fields,
+    set_color_field, set_param_field,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::primitives::IconSpec;
@@ -362,6 +362,63 @@ fn a_caption_hidden_in_one_mode_shows_in_another() {
     };
     assert!(!painted("project"), "the project's criterion has no caption");
     assert!(painted("timeline"), "the timeline's field is captioned");
+}
+
+/// A row placed beside the one before it joins that row's line only while a row of its own line shows: with its
+/// line-mate hidden it leads a line of its own under the full-width row above, instead of squeezing in beside it
+/// (production's timeline Find, whose field stands under the scope's rule).
+#[trial]
+fn a_row_beside_a_hidden_row_leads_its_own_line() {
+    let placed = |scope: &str| {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("scope", scope);
+        let params = vec![
+            Param::read_only_text("rule", "", "Rule across the form").full_width(),
+            Param::new("column", "Column", ParamKind::text("")).hide_caption().visible_when("scope", "project"),
+            Param::new("text", "Find", ParamKind::text("")).beside_previous(),
+        ];
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ParamRows::new("Form", &params, Bind::bound(&mut *values.borrow_mut())).show(ui);
+        });
+        // Room enough for the line to hold together.
+        fixture.room(Vec2::new(900.0, 400.0)).settle();
+        let rule = fixture.texts().iter().find(|run| run.text.contains("Rule across the form")).expect("the full-width row").rect;
+        let fields: Vec<Rect> = fixture.by_role(Role::TEXT_INPUT).iter().map(|target| target.rect).collect();
+        let find = fixture
+            .by_role(Role::TEXT_INPUT)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Find"))
+            .expect("the Find field")
+            .rect;
+        (rule, find, fields)
+    };
+    let (rule, find, fields) = placed("timeline");
+    assert!(find.top() >= rule.bottom(), "with its line-mate hidden the field stands under the full-width row: {find:?} vs {rule:?}");
+    assert_eq!(fields.len(), 1, "the hidden row shows no field");
+    let (_, find, fields) = placed("project");
+    let column = fields.iter().find(|rect| **rect != find).expect("the shown line-mate");
+    assert!(find.left() > column.right() && find.top() < column.bottom(), "with its line-mate shown the field stands beside it");
+}
+
+/// Under the plain form look an uncaptioned read-only row is a note, smaller than body text; a content line
+/// (`Param::content_line`, a question or a report's line) is the dialog's own text and keeps the body size.
+#[trial]
+fn a_content_line_keeps_body_text_where_a_note_is_small() {
+    let height = |param: Param| {
+        let params = vec![param];
+        let mut values = DialogFields::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ParamRows::new("Form", &params, Bind::bound(&mut values)).show(ui);
+        });
+        fixture.root_value(FormLook::Plain).settle();
+        fixture
+            .by_label("Write the metadata?")
+            .map(|target| target.rect.height())
+            .or_else(|| fixture.texts().iter().find(|run| run.text.contains("Write the metadata?")).map(|run| run.rect.height()))
+    };
+    let note = height(Param::read_only_text("note", "", "Write the metadata?")).expect("the note shows");
+    let line = height(Param::content_line("note", "Write the metadata?")).expect("the content line shows");
+    assert!(line > note, "the content line is set larger than a note ({line} vs {note})");
 }
 
 /// A long radio list that scrolls after a few options (`options_scroll_after`) keeps the form short: its options stand

@@ -759,14 +759,26 @@ impl<'p> Pass<'p> {
     }
 
     /// The visible units of `rows` in order: a row marked [`Param::beside_next`] pairs with the row after it,
-    /// marked nested rows stay with their radio or Bool head, and footer rows are skipped.
-    fn shown<'r>(&self, rows: &'r [Param]) -> Vec<Unit<'r>> {
+    /// marked nested rows stay with their radio or Bool head, and footer rows are skipped. Each unit says whether it
+    /// stands beside the one before it: a row placed beside the previous one ([`Param::beside_previous`]) joins it only
+    /// when an earlier row of its line shows, so a row whose line-mates are hidden leads its own line instead of
+    /// joining whatever row shows above.
+    fn shown<'r>(&self, rows: &'r [Param]) -> Vec<(Unit<'r>, bool)> {
         let mut units = Vec::new();
         let mut rest = rows;
+        // Whether a row of the current line has shown yet.
+        let mut line_shown = false;
+        let push = |units: &mut Vec<(Unit<'r>, bool)>, unit: Unit<'r>, line_shown: &mut bool| {
+            units.push((unit, *line_shown));
+            *line_shown = true;
+        };
         while let Some((head, tail)) = rest.split_first() {
             if head.footer_on().is_some() {
                 rest = tail;
                 continue;
+            }
+            if !head.option().beside() {
+                line_shown = false;
             }
             if head.pairs_with_next()
                 && let Some((next, after)) = tail.split_first()
@@ -774,7 +786,7 @@ impl<'p> Pass<'p> {
                 rest = after;
                 // A row with no visible fields must not add a gap to the form.
                 if head.visible(&self.work) || next.visible(&self.work) {
-                    units.push(Unit::Pair(head, next));
+                    push(&mut units, Unit::Pair(head, next), &mut line_shown);
                 }
                 continue;
             }
@@ -787,13 +799,13 @@ impl<'p> Pass<'p> {
             if nested > 0 {
                 let (under, after) = tail.split_at(nested);
                 if head.visible(&self.work) {
-                    units.push(Unit::WithNested(head, under));
+                    push(&mut units, Unit::WithNested(head, under), &mut line_shown);
                 }
                 rest = after;
                 continue;
             }
             if head.visible(&self.work) {
-                units.push(Unit::One(head));
+                push(&mut units, Unit::One(head), &mut line_shown);
             }
             rest = tail;
         }
@@ -806,8 +818,8 @@ impl<'p> Pass<'p> {
         self.sides(
             ui,
             &shown,
-            |unit| unit.first().option().beside(),
-            |pass, ui, unit| match unit {
+            |(_, beside)| *beside,
+            |pass, ui, (unit, _)| match unit {
                 Unit::One(param) => pass.row(ui, param, false),
                 Unit::WithNested(param, under) => pass.row_with(ui, param, false, under),
                 Unit::Pair(param, next) => {
@@ -1490,7 +1502,7 @@ impl<'p> Pass<'p> {
             return;
         }
         if line.param.option().options_under_caption() && !plain(&line.name).as_str().is_empty() {
-            Section::fixed(line.name.clone()).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
+            Section::fixed(head_caption(ui, &line.name)).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
                 line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
             });
             return;
@@ -1506,13 +1518,13 @@ impl<'p> Pass<'p> {
             let caption = self.heading.as_deref() != Some(plain(&line.name).as_str());
             Row::new().wrap(true).show(ui, |ui, _| {
                 if caption {
-                    Text::new(line.name.clone()).show(ui);
+                    Text::new(head_caption(ui, &line.name)).show(ui);
                 }
                 self.radio_group(ui, line, options, details, true);
             });
             return;
         }
-        Section::fixed(line.name.clone()).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
+        Section::fixed(head_caption(ui, &line.name)).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
             line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
         });
     }
@@ -1928,14 +1940,23 @@ impl<'p> Pass<'p> {
         let shown = env.view().resolve(text);
         // A note is a read-only text no caption names: muted and in the caption role, from the row's start across the
         // form.
-        let note = env.get::<FormLook>() == FormLook::Plain && line.name.as_str().is_empty();
+        // A content line (`Param::content_line`) is the dialog's own text: body text from the row's start.
+        let uncaptioned = line.name.as_str().is_empty();
+        let content = uncaptioned && line.param.option().is_content_line();
+        let note = env.get::<FormLook>() == FormLook::Plain && uncaptioned && !content;
         let action = line.param.row_action();
         // The button is keyed as the dialog's own action buttons are: the action id under the rows' prefix.
         let action_key = action.and_then(|(id, _)| self.prefix.as_deref().map(|prefix| crate::runtime::access::part_key(prefix, id)));
         let mut pressed = false;
         let text = || {
             let text = SelectableText::new(line.name.clone(), shown.as_str()).multiline();
-            let text = if note { text.shade(Shade::Muted).role(TypeRole::Caption) } else { text.field_inset() };
+            let text = if note {
+                text.shade(Shade::Muted).role(TypeRole::Caption)
+            } else if content {
+                text
+            } else {
+                text.field_inset()
+            };
             match &line.automation_key {
                 Some(key) => text.automation_key(key.clone()),
                 None => text,
@@ -2032,15 +2053,6 @@ enum Unit<'a> {
     Pair(&'a Param, &'a Param),
 }
 
-impl<'a> Unit<'a> {
-    /// The unit's first row: the one that may stand beside the unit before it ([`Param::beside`]).
-    fn first(self) -> &'a Param {
-        match self {
-            Unit::One(param) | Unit::WithNested(param, _) | Unit::Pair(param, _) => param,
-        }
-    }
-}
-
 /// A number field named `name` that reads and writes `decimals` digits and the spellings of `unit`.
 fn number_field(units: &Units, name: Label, value: Option<f64>, decimals: u32, unit: Option<UnitKind>) -> NumberField<'static> {
     bound_field(units, name, Bind::given(value), decimals, unit, None, Written::Trimmed)
@@ -2122,6 +2134,17 @@ fn text_of(value: FieldValue) -> Option<String> {
         FieldValue::Text(text) => Some(text),
         _ => None,
     }
+}
+
+/// The caption a row shows over its options: its plain label, with the language's caption colon after it where the app
+/// asks for one (`HeadCaptionColon::Colon`).
+fn head_caption(ui: &Ui, name: &Label) -> Label {
+    let env = Env::of(ui);
+    if env.get::<crate::contract::HeadCaptionColon>() != crate::contract::HeadCaptionColon::Colon || name.as_str().is_empty() {
+        return name.clone();
+    }
+    let colon = crate::contract::colon_of(&env.words::<crate::runtime::words::CommonWords>());
+    Label::from(format!("{}{colon}", env.view().resolve(name).as_str()))
 }
 
 /// A row's label without a trailing colon: the form puts its own beside the control.
