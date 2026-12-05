@@ -48,6 +48,26 @@ fn multi_container(kind: u16, frames: &[Frame<'_>]) -> Vec<u8> {
     out
 }
 
+/// An icon container with several directory entries pointing at one frame payload.
+fn aliased_container(kind: u16, sizes: &[(u8, u8)], frame: &[u8]) -> Vec<u8> {
+    let data_start = 6 + 16 * sizes.len();
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0, 0]); // reserved
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&(sizes.len() as u16).to_le_bytes());
+    for (width, height) in sizes {
+        out.push(*width);
+        out.push(*height);
+        out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        out.extend_from_slice(&0u16.to_le_bytes()); // hotspot x
+        out.extend_from_slice(&0u16.to_le_bytes()); // hotspot y
+        out.extend_from_slice(&(frame.len() as u32).to_le_bytes()); // size
+        out.extend_from_slice(&(data_start as u32).to_le_bytes()); // offset
+    }
+    out.extend_from_slice(frame);
+    out
+}
+
 /// An icon or cursor container holding one frame.
 fn container(kind: u16, width: u8, height: u8, frame: &[u8], hotspot: (u16, u16)) -> Vec<u8> {
     multi_container(kind, &[(width, height, hotspot, frame)])
@@ -283,6 +303,17 @@ fn a_frame_must_match_its_declared_size_to_be_selected() {
     let medium = encode(&rgba_image(4, 4, &rgba_pixels(4, 4, 6)), Format::Png, &EncodeOptions::default()).unwrap();
     // The first entry declares 8x8 for a 2x2 payload, so it is not accepted; the 4x4 frame is.
     let bytes = multi_container(1, &[(8, 8, (0, 0), &small), (4, 4, (0, 0), &medium)]);
+    let back = decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (4, 4));
+    assert_eq!(probe_size(&bytes).unwrap(), (4, 4));
+}
+
+#[test]
+fn a_mismatched_alias_does_not_hide_the_correct_entry() {
+    let frame = encode(&rgba_image(4, 4, &rgba_pixels(4, 4, 8)), Format::Png, &EncodeOptions::default()).unwrap();
+    // Both entries point at the same 4x4 payload; the first declares 8x8, so only the second
+    // is accepted. The bad alias must not reserve the payload and hide the good one.
+    let bytes = aliased_container(1, &[(8, 8), (4, 4)], &frame);
     let back = decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).unwrap();
     assert_eq!(back.dimensions(), (4, 4));
     assert_eq!(probe_size(&bytes).unwrap(), (4, 4));

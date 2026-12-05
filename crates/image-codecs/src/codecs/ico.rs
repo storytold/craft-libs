@@ -134,9 +134,6 @@ fn try_frames<T>(
     let mut tried = 0;
     for index in largest_first(entries) {
         let entry = entries[index];
-        if !seen.insert((entry.offset, entry.size)) {
-            continue;
-        }
         let payload = entry_payload(format, bytes, &entry)?;
         match frame_dimensions(format, payload, limits) {
             // The directory entry offers a frame of its declared size; a payload that reports
@@ -147,6 +144,11 @@ fn try_frames<T>(
             // declared image is over budget, so refuse it.
             Err(error @ CodecError::LimitExceeded(_)) => return Err(error),
             Err(_) => continue,
+        }
+        // Mark the payload as attempted only once it is accepted: an alias with a wrong
+        // declaration must not stop a later entry that points at the same frame correctly.
+        if !seen.insert((entry.offset, entry.size)) {
+            continue;
         }
         tried += 1;
         if let Some(value) = attempt(&entry)? {
