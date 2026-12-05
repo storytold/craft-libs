@@ -8,6 +8,7 @@ pub(crate) mod select_disabled_owner;
 pub(crate) mod select_list;
 pub(crate) mod select_measure;
 pub(crate) mod select_steps;
+pub(crate) mod select_wheel_focus;
 pub(crate) mod select_width;
 pub(crate) mod swatch;
 pub(crate) mod swatch_table;
