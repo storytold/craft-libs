@@ -105,6 +105,8 @@ pub struct TextOptions {
     /// Typing one of these characters commits the draft, as Enter does without submitting; the character is not
     /// inserted. Pasted and composed text is not typing.
     pub commit_on: &'static [char],
+    /// Apply a pending draft before a routed value step, without claiming Alt+Arrow for fine steps.
+    pub commit_before_step: bool,
     /// Whether the part edits and takes focus. A disabled part shows its text in the disabled text colour while the
     /// rest of the component stays enabled.
     pub enabled: bool,
@@ -197,6 +199,7 @@ impl Default for TextOptions {
             complete_on_enter: false,
             replace_selection: None,
             commit_on: &[],
+            commit_before_step: false,
             enabled: true,
             steps_value: false,
             select_on_focus: false,

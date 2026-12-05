@@ -140,6 +140,7 @@ pub(super) struct Ruled<V> {
     pub(super) inner: NumberCodec,
     pub(super) rule: Rule,
     pub(super) snap: bool,
+    pub(super) commit_typed: bool,
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
     pub(super) stored_range: Option<RangeInclusive<f64>>,
@@ -165,6 +166,7 @@ impl<V> Clone for Ruled<V> {
             inner: self.inner.clone(),
             rule: self.rule.clone(),
             snap: self.snap,
+            commit_typed: self.commit_typed,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.stored_range.clone(),
             truncate: self.truncate,
@@ -294,6 +296,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn applies_as_typed(&self, text: &str) -> bool {
+        if self.commit_typed {
+            return false;
+        }
         let text = self.unwritten(text);
         // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
         // negative number's `-` is; on a plain field a leading `+` stays the relative input `is_plain` refuses.
