@@ -16,9 +16,9 @@
 //! the job, and every run closes it when `run` returns, which ends any process still in it. A successful run
 //! waits until both output pipes close and then for the direct child's exit status, not for every
 //! process in the job. A process that escapes the job and holds an output pipe keeps that pipe's
-//! reader blocked until it exits, so on Windows at most 64 pipe readers may be alive in one
-//! process. A run that would pass that limit fails with `RunError::ReadersBusy` without starting
-//! the program.
+//! reader blocked until it exits, which can be after `run` returned. While 64 or more such readers are blocked in one Windows
+//! process, a run fails with `RunError::ReadersBusy` without starting the program. A reader of a
+//! run that is still working does not count.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -77,7 +77,7 @@ pub(crate) enum RunError {
     OutputLimit { stream: Stream, limit: usize },
     /// Reading a stream, starting a reader thread or waiting for the child failed.
     Read(io::Error),
-    /// Too many pipe readers of earlier runs are still alive, so the program was not started.
+    /// Too many pipe readers of earlier runs are still blocked, so the program was not started.
     #[cfg(any(windows, test))]
     ReadersBusy,
     /// The child could not be reaped within `REAP_GRACE`, or checking its exit failed.
@@ -93,7 +93,7 @@ impl fmt::Display for RunError {
             Self::OutputLimit { stream, limit } => write!(f, "the child wrote more than {limit} bytes to {stream} and was killed"),
             Self::Read(source) => write!(f, "could not read the child's output or exit status: {source}"),
             #[cfg(any(windows, test))]
-            Self::ReadersBusy => f.write_str("too many pipe readers of earlier runs are still alive, so the program was not started"),
+            Self::ReadersBusy => f.write_str("too many pipe readers of earlier runs are still blocked, so the program was not started"),
             Self::Unreaped { original, source } => write!(f, "{original}; could not reap the child after attempting to kill it: {source}"),
         }
     }
@@ -152,58 +152,102 @@ const READER_STOP: Duration = Duration::from_millis(500);
 #[cfg(unix)]
 const READER_POLL_MS: i64 = 20;
 
-/// How many pipe readers may be alive in one process on Windows.
+/// How many pipe readers may stay blocked after their runs returned, in one process on Windows.
 #[cfg(windows)]
-const MAX_LIVE_READERS: usize = 64;
+const MAX_BLOCKED_READERS: usize = 64;
 
-/// The live pipe readers on Windows, including readers still blocked after a failed run.
+/// The pipe readers on Windows that outlived their runs and are still blocked.
 #[cfg(windows)]
-static LIVE_READERS: ReaderSlots = ReaderSlots::new();
+static BLOCKED_READERS: ReaderSlots = ReaderSlots::new();
 
-/// A count of live pipe readers. On Windows a process that escapes the job can keep a pipe open,
-/// and its reader stays blocked until that process exits.
+/// A count of the pipe readers that outlived their runs. On Windows a process that escapes the job
+/// can keep a pipe open, and its reader stays blocked until that process exits. A reader counts
+/// only from the moment its run returned without it, so runs that work normally never use up the
+/// limit however many are in flight.
 #[cfg(any(windows, test))]
 #[derive(Debug)]
 struct ReaderSlots {
-    live: std::sync::Mutex<usize>,
+    blocked: std::sync::Mutex<usize>,
 }
 
 #[cfg(any(windows, test))]
 impl ReaderSlots {
     const fn new() -> Self {
-        Self { live: std::sync::Mutex::new(0) }
+        Self { blocked: std::sync::Mutex::new(0) }
     }
 
-    /// Reserve the two readers of one run, or refuse when that would make more than `max` live.
-    fn reserve(&'static self, max: usize) -> io::Result<(ReaderSlot, ReaderSlot)> {
-        let mut live = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if live.saturating_add(2) > max {
-            return Err(io::Error::other("too many pipe readers are still blocked on earlier runs"));
-        }
-        *live += 2;
-        Ok((ReaderSlot { pool: self }, ReaderSlot { pool: self }))
-    }
-}
-
-/// One reserved or live pipe reader, counted until it is dropped.
-#[cfg(any(windows, test))]
-struct ReaderSlot {
-    pool: &'static ReaderSlots,
-}
-
-#[cfg(any(windows, test))]
-impl Drop for ReaderSlot {
-    fn drop(&mut self) {
-        let mut live = self.pool.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        *live -= 1;
+    /// Whether a run may start: fewer than `max` readers are blocked.
+    fn admits(&self, max: usize) -> bool {
+        *self.blocked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) < max
     }
 }
 
 #[cfg(test)]
 impl ReaderSlots {
     /// How many readers are counted now.
-    fn live(&self) -> usize {
-        *self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn blocked(&self) -> usize {
+        *self.blocked.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Where a reader is: reading for a run that waits for it, still blocked after its run returned,
+/// or ended.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Reading,
+    Blocked,
+    Ended,
+}
+
+/// What a pool knows about one reader.
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+struct ReaderState {
+    pool: &'static ReaderSlots,
+    phase: std::sync::Mutex<Phase>,
+}
+
+#[cfg(any(windows, test))]
+impl ReaderState {
+    /// The run returned. A reader that has not ended counts as blocked until it does.
+    fn leave_behind(&self) {
+        let mut blocked = self.pool.blocked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut phase = self.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *phase == Phase::Reading {
+            *phase = Phase::Blocked;
+            *blocked += 1;
+        }
+    }
+
+    /// The reader ended. It stops counting if its run had left it behind.
+    fn end(&self) {
+        let mut blocked = self.pool.blocked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut phase = self.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *phase == Phase::Blocked {
+            *blocked -= 1;
+        }
+        *phase = Phase::Ended;
+    }
+}
+
+/// One pipe reader's hold on its pool, which ends when the reader drops it.
+#[cfg(any(windows, test))]
+struct ReaderSlot {
+    state: Arc<ReaderState>,
+}
+
+#[cfg(any(windows, test))]
+impl ReaderSlot {
+    fn new(pool: &'static ReaderSlots) -> Self {
+        Self { state: Arc::new(ReaderState { pool, phase: std::sync::Mutex::new(Phase::Reading) }) }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Drop for ReaderSlot {
+    fn drop(&mut self) {
+        self.state.end();
     }
 }
 
@@ -214,17 +258,56 @@ type Slot = Option<ReaderSlot>;
 #[cfg(not(any(windows, test)))]
 type Slot = ();
 
-/// Reserve the two reader slots of one run, or refuse it with [`RunError::ReadersBusy`].
+/// The readers one run started. When the run returns, those that have not ended count as blocked
+/// until they do.
+#[cfg(any(windows, test))]
+struct RunReaders(Vec<Arc<ReaderState>>);
+
+#[cfg(any(windows, test))]
+impl RunReaders {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn watch(&mut self, slot: &Slot) {
+        self.0.extend(slot.iter().map(|slot| Arc::clone(&slot.state)));
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Drop for RunReaders {
+    fn drop(&mut self) {
+        for state in &self.0 {
+            state.leave_behind();
+        }
+    }
+}
+
+#[cfg(not(any(windows, test)))]
+struct RunReaders;
+
+#[cfg(not(any(windows, test)))]
+impl RunReaders {
+    fn new() -> Self {
+        Self
+    }
+
+    fn watch(&mut self, _slot: &Slot) {}
+}
+
+/// Refuse the run with [`RunError::ReadersBusy`] when too many readers of earlier runs are still
+/// blocked, otherwise reserve the two reader slots of the run.
 #[cfg(any(windows, test))]
 fn reserve_readers(_seen: &Observed) -> Result<(Slot, Slot), RunError> {
     #[cfg(windows)]
-    let pool = Some((&LIVE_READERS, MAX_LIVE_READERS));
+    let pool = Some((&BLOCKED_READERS, MAX_BLOCKED_READERS));
     #[cfg(not(windows))]
     let pool: Option<(&'static ReaderSlots, usize)> = None;
     #[cfg(test)]
     let pool = _seen.slots.or(pool);
     match pool {
-        Some((pool, max)) => pool.reserve(max).map(|(out, err)| (Some(out), Some(err))).map_err(|_| RunError::ReadersBusy),
+        Some((pool, max)) if pool.admits(max) => Ok((Some(ReaderSlot::new(pool)), Some(ReaderSlot::new(pool)))),
+        Some(_) => Err(RunError::ReadersBusy),
         None => Ok((None, None)),
     }
 }
@@ -284,6 +367,9 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     };
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
+    let mut started = RunReaders::new();
+    started.watch(&stdout_slot);
+    started.watch(&stderr_slot);
     let (stdout_pipe, stderr_pipe) = take_pipes(&mut child);
     #[cfg(unix)]
     let readers = Readers { rx: &rx, stop: &stop };
@@ -348,7 +434,8 @@ fn read_capped(mut r: impl Read, cap: usize) -> Result<Vec<u8>, ReadFail> {
     read_capped_with(cap, |buf| Ok(r.read(buf)?))
 }
 
-/// Like `read_capped`, reading each chunk with `read`. A [`ReadFail`] from `read` ends the read.
+/// Like `read_capped`, reading each chunk with `read`. A [`ReadFail`] from `read` ends the read,
+/// except an I/O error of kind `Interrupted`, which is retried.
 fn read_capped_with(cap: usize, mut read: impl FnMut(&mut [u8]) -> Result<usize, ReadFail>) -> Result<Vec<u8>, ReadFail> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -376,7 +463,8 @@ struct Readers<'a> {
 /// Read one pipe on its own thread and send the result with its stream. On Unix the reader waits
 /// for data in short polls and stops, closing its end of the pipe, once `stop` is set. On Windows
 /// terminating the job ends the processes holding the pipe. If termination fails, a reader can
-/// remain blocked after the grace period, and it holds `slot` until it ends.
+/// remain blocked after its run returned, and it counts against the limit until it ends. The
+/// reader drops `slot` when it ends.
 fn spawn_reader(slot: Slot, pipe: Option<PipeOf>, stream: Stream, cap: usize, tx: Sender<StreamResult>, stop: &Arc<AtomicBool>) -> io::Result<()> {
     let Some(pipe) = pipe else {
         release(slot);
@@ -397,8 +485,8 @@ fn spawn_reader(slot: Slot, pipe: Option<PipeOf>, stream: Stream, cap: usize, tx
         let mut pipe = pipe;
         #[cfg(not(unix))]
         let got = read_capped_with(cap, |buf| Ok(pipe.read(buf)?));
-        // Close this end before reporting, so a runner that sees every reader stop knows the
-        // pipe is released.
+        // Close this end and give up the slot before reporting, so a runner that sees every reader
+        // stop knows the pipe is released and nothing is counted any more.
         drop(pipe);
         release(slot);
         let _ = tx.send((stream, got));
@@ -624,14 +712,27 @@ mod tests {
 
     #[test]
     fn reader_slots_stop_at_the_limit_and_come_back_when_dropped() {
-        static LIVE: ReaderSlots = ReaderSlots::new();
-        let first = LIVE.reserve(4).expect("the first run fits");
-        let _second = LIVE.reserve(4).expect("the second run fits");
-        assert!(LIVE.reserve(4).is_err(), "a run that would pass the limit must be refused");
-        drop(first.0);
-        assert!(LIVE.reserve(4).is_err(), "one free slot is not enough for a run");
-        drop(first.1);
-        assert!(LIVE.reserve(4).is_ok(), "dropped slots must be reusable");
+        static POOL: ReaderSlots = ReaderSlots::new();
+        let working = ReaderSlot::new(&POOL);
+        assert_eq!(POOL.blocked(), 0, "a reader that its run waits for is not blocked");
+        assert!(POOL.admits(1));
+        let state = Arc::clone(&working.state);
+        drop(working);
+        state.leave_behind();
+        assert_eq!(POOL.blocked(), 0, "a reader that ended before its run returned must never count");
+
+        let (first, second) = (Some(ReaderSlot::new(&POOL)), Some(ReaderSlot::new(&POOL)));
+        let mut run_readers = RunReaders::new();
+        run_readers.watch(&first);
+        run_readers.watch(&second);
+        assert_eq!(POOL.blocked(), 0);
+        drop(run_readers);
+        assert_eq!(POOL.blocked(), 2, "a run that returns leaves its readers counted");
+        assert!(!POOL.admits(2), "runs must be refused once the limit of blocked readers is reached");
+        drop(first);
+        assert!(POOL.admits(2), "an ended reader must stop counting");
+        drop(second);
+        assert_eq!(POOL.blocked(), 0);
     }
 
     /// The test binary listing no tests: a short run that writes a little output on every platform.
@@ -644,16 +745,17 @@ mod tests {
     #[test]
     fn a_run_refused_by_the_reader_limit_does_not_start_the_program() {
         static POOL: ReaderSlots = ReaderSlots::new();
-        let held = POOL.reserve(2).unwrap();
-        let mut seen = Observed { slots: Some((&POOL, 2)), ..Observed::default() };
+        let blocked = ReaderSlot::new(&POOL);
+        blocked.state.leave_behind();
+        let mut seen = Observed { slots: Some((&POOL, 1)), ..Observed::default() };
         let refused = run(list_nothing(), LIMITS, &mut seen);
         assert!(matches!(refused, Err(RunError::ReadersBusy)), "{refused:?}");
         assert_eq!(seen.pid, None, "a refused run must not start the program");
-        drop(held);
-        let mut seen = Observed { slots: Some((&POOL, 2)), ..Observed::default() };
+        drop(blocked);
+        let mut seen = Observed { slots: Some((&POOL, 1)), ..Observed::default() };
         run(list_nothing(), LIMITS, &mut seen).unwrap();
         assert!(seen.pid.is_some());
-        assert_eq!(POOL.live(), 0, "the readers' slots must be free once the run has returned");
+        assert_eq!(POOL.blocked(), 0, "a run whose readers ended must leave nothing counted");
     }
 
     #[cfg(unix)]
@@ -672,7 +774,7 @@ mod tests {
         command.arg("sh").arg(&ready).arg(&go);
         let (finished, done) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut seen = Observed { slots: Some((&POOL, 2)), ..Observed::default() };
+            let mut seen = Observed { slots: Some((&POOL, 1)), ..Observed::default() };
             let _ = finished.send(run(command, LIMITS, &mut seen).map(|out| out.status.success()));
         });
         // Both FIFOs are opened without blocking, so a run that ends early fails the test instead
@@ -693,7 +795,10 @@ mod tests {
             }
             std::thread::yield_now();
         }
-        assert_eq!(POOL.live(), 2, "both readers must hold their slots while the child runs");
+        // The child holds both pipes, so both readers are alive, and a second run is not refused.
+        assert_eq!(POOL.blocked(), 0, "a reader whose run still waits for it must not count");
+        let mut seen = Observed { slots: Some((&POOL, 1)), ..Observed::default() };
+        run(list_nothing(), LIMITS, &mut seen).expect("a run must not be refused while another one works normally");
         let mut to_child = loop {
             match done.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -708,7 +813,7 @@ mod tests {
         to_child.write_all(b"\n").unwrap();
         drop(to_child);
         assert!(done.recv().unwrap().unwrap());
-        assert_eq!(POOL.live(), 0, "the readers' slots must be free once they end");
+        assert_eq!(POOL.blocked(), 0);
     }
 
     /// Run `script` with the platform's Unix shell.
@@ -1213,19 +1318,25 @@ $output.Flush()
     }
 
     /// A process the child started in its own session keeps the pipes open after the child's group
-    /// is killed. After the stop request, the readers stop and close their ends of the pipes.
+    /// is killed. After the stop request, the readers stop and close their ends of the pipes. A
+    /// reader that is still blocked when its run returns counts against the reader limit until the
+    /// process lets go.
     #[cfg(target_os = "linux")]
     #[test]
     fn readers_stop_when_a_process_in_another_session_holds_the_pipes() {
+        let start = |directory: &std::path::Path| {
+            let (mut command, held) = held_descendant_command(
+                directory,
+                "(\"$1\" --exact process::tests::held_descendant --nocapture; \
+                 [ -f ready ] || printf 'helper failed\\n' > ready) & \
+                 while [ ! -f ready ]; do :; done; \
+                 read ready < ready; [ \"$ready\" = ready ] || { printf '%s\\n' \"$ready\" >&2; exit 2; }; exec yes",
+            );
+            command.env("CRAFT_TEST_PROCESS_SESSION", "1");
+            (command, held)
+        };
         let directory = tempfile::tempdir().unwrap();
-        let (mut command, held) = held_descendant_command(
-            directory.path(),
-            "(\"$1\" --exact process::tests::held_descendant --nocapture; \
-             [ -f ready ] || printf 'helper failed\\n' > ready) & \
-             while [ ! -f ready ]; do :; done; \
-             read ready < ready; [ \"$ready\" = ready ] || { printf '%s\\n' \"$ready\" >&2; exit 2; }; exec yes",
-        );
-        command.env("CRAFT_TEST_PROCESS_SESSION", "1");
+        let (command, held) = start(directory.path());
         let mut seen = Observed {
             wait_readers: Some(|rx, pending, grace| {
                 assert_eq!(pending, 1, "the stderr reader must still be pending");
@@ -1242,5 +1353,23 @@ $output.Flush()
         assert!(matches!(got, Err(RunError::OutputLimit { .. })), "{got:?}");
         assert!(!seen.pipes_closed, "the process in another session should still hold the pipes");
         assert!(seen.readers_stopped, "a pipe reader stayed blocked after the stop request");
+
+        // Another run reports its readers as finished without waiting, so it returns with the
+        // stderr reader blocked and never asks it to stop.
+        static POOL: ReaderSlots = ReaderSlots::new();
+        let directory = tempfile::tempdir().unwrap();
+        let (command, held) = start(directory.path());
+        let mut seen = Observed { wait_readers: Some(|_, _, _| 0), slots: Some((&POOL, 1)), ..Observed::default() };
+        let got = run(command, RunLimits { max_output_bytes: 1024, timeout: None }, &mut seen);
+        assert!(matches!(got, Err(RunError::OutputLimit { .. })), "{got:?}");
+        assert_eq!(POOL.blocked(), 1, "the reader the run left behind must count");
+        assert!(!POOL.admits(1), "a run must be refused while the limit of blocked readers is reached");
+        drop(held.accept().expect("the descendant connected before the output limit"));
+        let until = Instant::now() + Duration::from_secs(30);
+        while POOL.blocked() > 0 {
+            assert!(Instant::now() < until, "the reader did not end after the process let go of the pipe");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(POOL.admits(1), "a reader that ended must stop counting");
     }
 }

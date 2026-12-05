@@ -1093,6 +1093,7 @@ mod tests {
         if std::fs::metadata(work.path().join("x")).err().map(|e| e.kind()) != Some(io::ErrorKind::PermissionDenied) {
             // A privileged user can still enter the directory, so the fixture tests nothing.
             std::fs::set_permissions(work.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::skip::skip_with(false, "a directory without search permission can still be entered by this user", "");
             return;
         }
         let path = bin.path().as_os_str().to_owned();
@@ -1524,12 +1525,18 @@ mod tests {
     #[test]
     fn different_explicit_variables_do_not_share_cache() {
         let d = Scratch::new("explicit-vars");
-        let first = script(d.path(), "first", "echo first");
-        let second = script(d.path(), "second", "echo second");
-        let a = find_in("tool", "-v", Some(first.as_os_str()), None, &[], ProbeLimits::VERSION).unwrap();
-        let b = find_in("tool", "-v", Some(second.as_os_str()), None, &[], ProbeLimits::VERSION).unwrap();
-        assert_eq!((a.path(), a.version()), (first.as_path(), "first"));
-        assert_eq!((b.path(), b.version()), (second.as_path(), "second"));
+        let tool = script(d.path(), "tool", "echo tool");
+        let mut probes = 0;
+        // The same file and the same inputs, found through two different variables.
+        for variable in ["CRAFT_TEST_FIRST", "CRAFT_TEST_SECOND"] {
+            let input = Search { explicit_label: variable, cwd: Some(d.path()), ..search("tool", Some(tool.as_os_str()), None, &[]) };
+            let found = lookup_with_probe(&input, "-v", ProbeLimits::VERSION, |path, _| {
+                probes += 1;
+                Ok(Oracle { program: "tool".to_owned(), path: path.to_owned(), version: "tool".to_owned() })
+            });
+            assert_eq!(found.unwrap().path(), tool);
+        }
+        assert_eq!(probes, 2, "a result found through one variable must not be served for another");
     }
 
     #[cfg(unix)]
