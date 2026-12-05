@@ -96,6 +96,35 @@ fn a_windowless_root_waits_for_its_first_document_window() {
     }
 }
 
+/// A child window that fails to open does not end a windowless root that has shown no document: only a document
+/// window counts toward the end of the app.
+#[trial]
+fn a_tool_window_that_fails_to_open_does_not_end_a_windowless_root() {
+    let windows = windowless();
+    // Every child window fails to open: the renderer never runs its pass.
+    egui::Context::set_immediate_viewport_renderer(|_, _| {});
+    for _ in 0..4 {
+        let (out, _) = frame(&windows, &[], |ui| {
+            let _ = ViewportWindow::new("Tools").show(ui, |_, _| {});
+        });
+        assert!(!root_closed(&out), "no document window was ever shown");
+    }
+}
+
+/// A window that fails to open is reported closed to the code that shows it, in the frame it failed in: its body never
+/// runs, so the close request cannot wait for the body to take it.
+#[trial]
+fn a_window_that_fails_to_open_reports_a_close_request() {
+    let windows = windowless();
+    // Every child window fails to open: the renderer never runs its pass.
+    egui::Context::set_immediate_viewport_renderer(|_, _| {});
+    let mut asked = None;
+    frame(&windows, &[], |ui| {
+        asked = ViewportWindow::new("Tools").show(ui, |_, _| {}).close_requested;
+    });
+    assert!(asked.is_some(), "the window that did not open is reported closed");
+}
+
 /// The window the user closes is the one that goes: the other document windows stay open and keep their windows.
 #[trial]
 fn closing_one_document_window_leaves_the_others_open() {
