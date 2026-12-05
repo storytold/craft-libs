@@ -140,6 +140,31 @@ pub fn parent_of(outline: &dyn NavOutline, at: usize) -> Option<usize> {
     if depth == 0 { None } else { (0..at).rev().find(|&row| outline.depth(row) < depth) }
 }
 
+fn tree_line(row: Rect, rtl: bool, step: f32, depth: usize, y: f32) -> DropMark {
+    let reach = depth as f32 * step;
+    let (from, to) = if rtl { (row.min.x, row.max.x - reach) } else { (row.min.x + reach, row.max.x) };
+    DropMark::line(Pos2::new(from, y), Pos2::new(to, y))
+}
+
+/// The nearest legal gap between complete sibling subtrees of `grabbed`, clamped to its parent's run.
+/// Geometry comes from the layout so the preview and release resolve the same gap even outside the run.
+pub fn sibling_gap_at(outline: &dyn NavOutline, grabbed: usize, row_rect: impl Fn(usize) -> Rect, rtl: bool, step: f32, at: Pos2) -> Option<TreeGap> {
+    let parent = parent_of(outline, grabbed);
+    let depth = outline.depth(grabbed);
+    let start = parent.map_or(0, |row| row + 1);
+    let end =
+        parent.map_or(outline.len(), |row| (start..outline.len()).find(|&below| outline.depth(below) <= outline.depth(row)).unwrap_or(outline.len()));
+    let siblings: Vec<usize> = (start..end).filter(|&row| outline.depth(row) == depth && parent_of(outline, row) == parent).collect();
+    let first = *siblings.first()?;
+    let mut gaps = vec![(first, row_rect(first).top())];
+    for row in siblings {
+        let after = (row + 1..end).find(|&below| outline.depth(below) <= depth).unwrap_or(end);
+        gaps.push((after, row_rect(after - 1).bottom()));
+    }
+    let (insert, y) = gaps.into_iter().min_by(|a, b| (a.1 - at.y).abs().total_cmp(&(b.1 - at.y).abs()))?;
+    Some(TreeGap { insert, parent, mark: tree_line(row_rect(first), rtl, step, depth, y) })
+}
+
 /// The row that holds a row of `depth` placed right below row `above`: the nearest row from `above` upward that is
 /// shallower than `depth`.
 fn holder_below(outline: &dyn NavOutline, above: usize, depth: usize) -> Option<usize> {
@@ -155,11 +180,7 @@ pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, 
     let depth = outline.depth(over);
     let edge = if holds { GROUP_EDGE } else { 0.5 };
     let from_top = if row.height() > 0.0 { (at.y - row.min.y) / row.height() } else { 0.0 };
-    let line = |y: f32, depth: usize| {
-        let reach = depth as f32 * step;
-        let (from, to) = if rtl { (row.min.x, row.max.x - reach) } else { (row.min.x + reach, row.max.x) };
-        DropMark::line(Pos2::new(from, y), Pos2::new(to, y))
-    };
+    let line = |y: f32, depth: usize| tree_line(row, rtl, step, depth, y);
     if holds && from_top >= edge && from_top < 1.0 - edge {
         return TreeGap { insert: over + 1, parent: Some(over), mark: DropMark::Into(row) };
     }
