@@ -14,8 +14,8 @@
 //!   coordinates, behind a placeable header that gives the size. WMF has no clip paths, no
 //!   transparency and no turned images; [`Wmf`] says which of these the picture lost.
 //! - **PICT** ([`PictWriter`]): a QuickDraw version 2 picture written record by record in device
-//!   units: polygons in a color and 24-bit pixel maps. The caller flattens and fills its own
-//!   drawing into these.
+//!   units: polygons in a color and pixel maps of 24-bit color in 32-bit pixels. The caller
+//!   flattens and fills its own drawing into these.
 //!
 //! The reader reads back what the writers write: the tests round-trip EMF and WMF through
 //! [`crate::parse`], and PICT through [`crate::parse_pict`].

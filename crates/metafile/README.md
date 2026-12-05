@@ -133,11 +133,11 @@ of 1 to 16 a point. `PictWriter::new(width, height, units)` starts a picture of 
 points with the extended version 2 header, whose device frame is the frame in points times
 `units`. `paint_poly(rgb, figures)` writes one `PaintPoly` of several figures joined into one
 polygon (QuickDraw fills it even-odd), at most `PICT_MAX_POLY_POINTS` (8,189) points.
-`direct_bits(width, height, pixels, dst)` writes one `DirectBitsRect` of 24-bit pixels, rows packed
-with PackBits, at most `PICT_MAX_PIXMAP_SIDE` (4,095) pixels a side. A record the format cannot hold
-returns false and writes nothing. `finish()` ends the picture and returns the file with its 512
-bytes of application data. Flattening curves, filling non-zero paths, outlining strokes and
-compositing transparency are the caller's.
+`direct_bits(width, height, pixels, dst)` writes one `DirectBitsRect` of 24-bit colour in 32-bit
+pixels, rows packed with PackBits, at most `PICT_MAX_PIXMAP_SIDE` (4,095) pixels a side. A record
+the format cannot hold returns false and writes nothing. `finish()` ends the picture and returns
+the file with its 512 bytes of application data. Flattening curves, filling non-zero paths,
+outlining strokes and compositing transparency are the caller's.
 
 The reader reads back what the writers write; the tests round-trip EMF and WMF through `parse` and
 PICT through `parse_pict`.
