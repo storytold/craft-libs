@@ -239,6 +239,31 @@ fn a_changed_placement_reaches_its_file_off_the_pass() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An idle app runs no pass on its own, so a placement that has to wait for the write interval (or for the write in
+/// flight) would stay unsaved until the next input, and an exit before it would lose it: the app asks for the pass that
+/// writes it. A store with no file has nothing to write and asks for no such pass.
+#[trial]
+fn an_unsaved_placement_asks_for_the_pass_that_writes_it() {
+    let dir = std::env::temp_dir().join(format!("craft-placement-idle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let next_pass = |store: Store| {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).placement(Arc::new(Mutex::new(store))));
+        let (min, size) = (Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+        windows.root_info(ViewportInfo {
+            inner_rect: Some(Rect::from_min_size(min, size)),
+            outer_rect: Some(Rect::from_min_size(min, size)),
+            native_pixels_per_point: Some(1.0),
+            ..ViewportInfo::default()
+        });
+        (0..30).map(|_| windows.frame(vec![], vec![], |_| {}).root_repaint).last().unwrap_or_default()
+    };
+    let on_file = next_pass(Store::at(&dir.join(craft_window::restore::FILE_NAME)));
+    let in_memory = next_pass(Store::in_memory());
+    assert!(on_file <= std::time::Duration::from_secs(1), "the unsaved placement asks for a pass within the write interval");
+    assert!(on_file < in_memory, "only the unsaved placement asks for that pass");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The user's "Use system title bar" setting changes the open main window at once: `set_root_frame` sends the window
 /// the decorations command of the change once, `frame()` follows, an unchanged decision sends nothing, and a change to
 /// the inset frame, which no command can apply to an open window, is refused and keeps the frame.

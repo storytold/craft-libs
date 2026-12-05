@@ -58,6 +58,9 @@ pub(crate) use viewport::{dialog_position, restored_size, x11_window_type};
 /// Seconds between writes of a changed placement store.
 #[cfg(not(target_arch = "wasm32"))]
 const FLUSH_SECONDS: f64 = 1.0;
+/// How soon a pass looks again whether the placement write in flight has finished.
+#[cfg(not(target_arch = "wasm32"))]
+const SAVE_POLL_SECONDS: f64 = 0.1;
 
 /// Seconds after an app-modal layer opens until its window takes the keyboard from a window it blocks: an OS dialog
 /// the app opens with the modal (a file dialog) takes the focus a little later, and a focus request sent before then
@@ -813,30 +816,36 @@ fn sync_movable(ctx: &Context) {
 #[cfg(not(target_arch = "wasm32"))]
 fn flush_store(ctx: &Context) {
     let now = pass::now(ctx);
-    let Some(store) = shared(ctx, |shared| {
-        // A second writer would race the one in flight for the file.
-        if shared.saving.as_ref().is_some_and(|saving| !saving.is_finished()) {
-            return None;
-        }
-        shared.store.clone()
-    }) else {
+    let Some(store) = shared(ctx, |shared| shared.store.clone()) else {
         return;
     };
-    if let Some(saving) = shared(ctx, |shared| shared.saving.take()) {
+    // A second writer would race the one in flight for the file.
+    let in_flight = shared(ctx, |shared| shared.saving.as_ref().is_some_and(|saving| !saving.is_finished()));
+    if !in_flight && let Some(saving) = shared(ctx, |shared| shared.saving.take()) {
         match saving.join() {
             Ok(Ok(generation)) => store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mark_saved(generation),
             Ok(Err(error)) => log::warn!("window placement not saved: {error}"),
             Err(_) => log::warn!("window placement not saved: the write panicked"),
         }
     }
-    let due = shared(ctx, |shared| {
-        if now - shared.last_flush < FLUSH_SECONDS {
-            return false;
+    let (due, wait) = shared(ctx, |shared| {
+        let wait = shared.last_flush + FLUSH_SECONDS - now;
+        if in_flight || wait > 0.0 {
+            return (false, wait);
         }
         shared.last_flush = now;
-        true
+        (true, wait)
     });
     if !due {
+        // An idle app runs no further pass on its own: one is asked for when the change can be written, so it reaches
+        // the file without waiting for the next input.
+        let unsaved = {
+            let store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            store.path().is_some() && store.read_only().is_none() && store.is_dirty()
+        };
+        if unsaved {
+            repaint::request_after(ctx, ViewportId::ROOT, wait.max(SAVE_POLL_SECONDS));
+        }
         return;
     }
     let Some(pending) = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take_pending() else {
