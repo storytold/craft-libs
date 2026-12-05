@@ -711,8 +711,11 @@ impl Mesh {
     }
 
     /// Remap the UVs of material `m`'s triangles with `f`. Vertices they share with other
-    /// materials are duplicated first, so the other triangles keep their UVs and tangents. The
-    /// tangents of the material's vertices are then computed again from the new UVs.
+    /// materials are duplicated first, so the other triangles keep their UVs and tangents. When a
+    /// UV changes, the tangents of the material's vertices are then computed again from the new
+    /// UVs; a map that leaves every UV as it was keeps the stored tangents. Where the new tangent
+    /// frames differ between the corners of one vertex (a mirrored UV, for example), the vertex
+    /// is split and the copy is appended to the mesh.
     ///
     /// Returns an error and leaves the mesh unchanged when [`Mesh::validate`] fails, the vertex
     /// count plus six per material triangle exceeds 2^32, `m` is not a material of the mesh, a
@@ -804,7 +807,8 @@ impl Mesh {
         // UVs compare by their bits. Signed zeros compare equal.
         let key = |uv: Vec2| uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
         if !per_corner {
-            // Each vertex once; a map without the centroid cannot split a vertex.
+            // Each vertex once; a map without the centroid gives each vertex one UV. The tangent
+            // recompute below can still split a vertex.
             let mut vertices = Vec::with_capacity(per_vertex.len());
             let mut changed = false;
             for (v, new) in per_vertex {
@@ -921,7 +925,8 @@ impl Mesh {
 
     /// Recompute the tangents of `vertices` (ascending) from `triangles`, the only triangles
     /// that use them, so the tangents of other triangles are unchanged. Where
-    /// [`Mesh::compute_tangents_split`] adds copies of a vertex (UVs mirrored across it), the
+    /// [`Mesh::compute_tangents_split`] adds copies of a vertex (its corners get different
+    /// tangent frames, as with UVs mirrored across it), the
     /// copies are appended to this mesh and the corners of `triangles` that use them are pointed
     /// at them.
     fn recompute_tangents_of(&mut self, triangles: &[usize], vertices: &[usize]) {
@@ -4033,13 +4038,15 @@ mod tests {
 
     #[test]
     fn material_uv_remaps_leave_a_mesh_with_a_nan_uv_unchanged() {
-        // `validate` rejects non-finite UVs, so the remap fails before it changes anything.
+        // `validate` rejects non-finite UVs, so the remap fails before it changes anything. The
+        // maps replace the NaN with a finite UV, so only `validate` can reject the mesh.
         let mut m = quad();
         m.uvs[0] = Vec2::new(f32::NAN, 0.0);
         m.tangents = vec![Vec4::new(0.6, 0.8, 0.0, -1.0); m.vertex_count()];
         let before = m.clone();
-        assert!(m.map_material_uvs(0, |uv| uv).is_err());
-        assert!(m.map_material_uvs_with(0, |_, uv| uv).is_err());
+        let heal = |uv: Vec2| if uv.is_finite() { uv } else { Vec2::ZERO };
+        assert!(m.map_material_uvs(0, heal).is_err());
+        assert!(m.map_material_uvs_with(0, |_, uv| heal(uv)).is_err());
         assert_eq!(m.tangents, before.tangents);
         assert_eq!(m.uvs[1..], before.uvs[1..]);
         assert!(m.uvs[0].x.is_nan());
