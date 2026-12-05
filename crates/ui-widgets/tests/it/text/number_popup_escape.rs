@@ -162,3 +162,18 @@ fn a_step_from_an_earlier_opening_is_not_undone() {
     assert!(!slider_open(&fixture), "Escape closed the slider");
     assert_eq!(now(&value), dragged, "Escape kept the step from the earlier opening");
 }
+
+/// A blank field whose binding gets a number while the slider is open, then one arrow step and Escape: the number the
+/// step moved from comes back, not the blank from when the slider opened.
+#[trial]
+fn escape_puts_back_the_value_the_step_started_from() {
+    let (mut fixture, value) = opacity_from(None, true);
+    open(&mut fixture);
+    value.set(Some(60.0));
+    fixture.settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert!(now(&value) > 60.0, "Right stepped up from the new number");
+    escape(&mut fixture);
+    assert!(!slider_open(&fixture), "Escape closed the slider");
+    assert_eq!(value.get(), Some(60.0), "Escape put back the number the step started from");
+}

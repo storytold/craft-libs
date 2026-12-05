@@ -70,7 +70,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let held = cx.value().cloned();
         let session = cx.memory::<SliderStep<V>>();
         if open && !session.open {
-            *session = SliderStep { open: true, opened: held, before: None };
+            *session = SliderStep { open: true, gesture_from: None, before: None };
         } else if !open {
             *session = SliderStep::default();
         }
@@ -87,17 +87,25 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
         });
         if let Some(edit) = edit {
-            // The value before the slider's last finished step: a drag's start, or the value an arrow stepped from.
-            let stepped_from = edit.events.iter().rev().find_map(|event| match event {
-                EditEvent::Commit { before: Mixed::Same(before), .. } | EditEvent::Set { before: Mixed::Same(before), .. } => Some(*before),
-                _ => None,
-            });
-            if let Some(before) = stepped_from.filter(|_| self.popup_slider_escape_undoes_step) {
+            if self.popup_slider_escape_undoes_step {
                 let session = cx.memory::<SliderStep<V>>();
-                // The first step of a session steps from the value the field held when the slider opened: a value with
-                // no number (a blank, a name) comes back as it was, not as the slider's stand-in number.
-                let first_from_no_number = session.before.is_none() && session.opened.as_ref().is_some_and(|value| value.number().is_none());
-                session.before = Some(if first_from_no_number { session.opened.clone() } else { Some(V::of_number(before)) });
+                // A drag reads the field when it begins; it may finish passes later, after the field took its values.
+                if edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
+                    session.gesture_from = Some(held.clone());
+                }
+                // The value before the slider's last finished step: a drag's start, or the value an arrow stepped from.
+                let stepped_from = edit.events.iter().rev().find_map(|event| match event {
+                    EditEvent::Commit { before: Mixed::Same(before), .. } => Some((*before, session.gesture_from.take())),
+                    EditEvent::Set { before: Mixed::Same(before), .. } => Some((*before, None)),
+                    _ => None,
+                });
+                if let Some((before, from)) = stepped_from {
+                    // The field's value at the step's start: one with no number (a blank, a name) comes back as it was,
+                    // not as the slider's stand-in number.
+                    let from = from.unwrap_or_else(|| held.clone());
+                    let no_number = from.as_ref().is_some_and(|value| value.number().is_none());
+                    session.before = Some(if no_number { from } else { Some(V::of_number(before)) });
+                }
             }
             cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = V::of_number(rule.settle(*value * scale) / scale));
         }
@@ -119,8 +127,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 struct SliderStep<V> {
     /// Whether the slider was open in the last pass, so a fresh opening starts with no snapshot.
     open: bool,
-    /// The field's value when the slider opened.
-    opened: Option<V>,
+    /// The field's value when the running drag began, until it finishes.
+    gesture_from: Option<Option<V>>,
     /// `Some` once a step finished in this session; inside, the field's value before it (`None` when the field had
     /// no value to read).
     before: Option<Option<V>>,
@@ -128,7 +136,7 @@ struct SliderStep<V> {
 
 impl<V> Default for SliderStep<V> {
     fn default() -> Self {
-        SliderStep { open: false, opened: None, before: None }
+        SliderStep { open: false, gesture_from: None, before: None }
     }
 }
 
