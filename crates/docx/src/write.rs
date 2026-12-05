@@ -1,7 +1,7 @@
 //! [`Document`] → DOCX.
 
 mod bidi;
-mod embed;
+pub(crate) mod embed;
 mod font_table;
 mod glossary;
 mod mail_merge;
