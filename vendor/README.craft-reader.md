@@ -104,6 +104,13 @@ the page and interpreted by a device while it draws a form draws that form; befo
 the form was skipped. A form that draws itself through a soft mask, tiling pattern or Type 3
 glyph set inside it is still skipped. Tests: `self_draw_tests.rs` in hayro-interpret.
 
+A craft-libs patch, labeled `Craft patch (re start)` in code comments (craft-libs #4614), sets
+the current point and the subpath's start to `re`'s corner (x, y), as ISO 32000-2 Table 59
+defines `re` as `x y m`, three `l` and `h`. Patch 61 starts a segment after a closed subpath
+from the current point, which `re` left where the last `m` or `l` put it, or at the origin, so
+a line drawn straight after a rectangle ran from there. Tests: `path_tests.rs` in
+hayro-interpret.
+
 The output-intent conversion of patch 36 goes through a `color::CmykConversion` trait, so
 that callers can convert with their own color management. `CmykSimulation::new` keeps
 #2770's moxcms conversion as the default, and `CmykSimulation::with_conversion` takes a
