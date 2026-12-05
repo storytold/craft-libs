@@ -13,9 +13,9 @@ use crate::controls::disclosure::Disclosure;
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
 use crate::primitives::{DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
-use crate::style::{Flags, GlyphRole, Ink, StateMix, StateSet, StyleColor};
+use crate::style::{DataColor, Flags, GlyphRole, Ink, StateMix, StateSet, StyleColor};
 use craft_behavior::{Flow, IconId, Mixed, PartRef};
-use craft_theme::ControlSize;
+use craft_theme::{ControlSize, Rgba, over};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 impl ListRow<'_> {
@@ -95,6 +95,18 @@ impl ListRow<'_> {
                     ui.face(part, Checkbox::new(Bind::given(value)).size(ControlSize::Sm));
                 }
                 ToggleFace::Icons { on, off } => {
+                    if toggle.outlined_off && toggle.state == ToggleState::Off {
+                        let row_fill = Rgba::from(cx.resolve(&cx.style.surface.fill).egui());
+                        let ink = ui.with_style(cx.resolved.variant, |scx| {
+                            let ground = Rgba::from(scx.surface(cx.env.surface()).fill);
+                            let row = over(row_fill, ground);
+                            let background = toggle.fill.map_or(row, |fill| over(Rgba::from(fill.0), row));
+                            scx.icon_ink_on(DataColor::new(scx.color(background).egui()))
+                        });
+                        let outline = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);
+                        ui.draw().stroke(&outline, StrokeWidth::Hairline, ink);
+                        continue;
+                    }
                     let shown = match toggle.state {
                         ToggleState::On | ToggleState::Mixed => Some(on),
                         ToggleState::Off if toggle.shows_off(cx.part(part).hovered && !self.toggle_closed(toggle)) => Some(off),
