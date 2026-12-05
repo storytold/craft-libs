@@ -59,6 +59,46 @@ fn the_slip_frames_stand_on_one_black_plate_taller_than_they_are() {
     assert!(plates.iter().any(|plate| plate.height() > frames.height()), "a black plate holds the frames: {plates:?} around {frames:?}");
 }
 
+/// The plate is the monitor's picture: a frame's shape, with the four frames centred in it so a band of the plate shows
+/// above them and below them alike; the offset bar stands in the room under the plate, as clear of the plate as of the
+/// monitor's foot, not pressed to the foot.
+#[trial]
+fn the_slip_plate_is_a_frame_with_bands_round_the_frames_and_the_offset_stands_under_it() {
+    let mut fixture = Fixture::new(|ui| {
+        let frame = |name| SlipFrame::new(None, "00:00:00:00", name);
+        SlipMonitor::new("Slip monitor", frame("Previous"), frame("In"), frame("Out"), frame("Next"))
+            .offset(("+00:00:01:00".into(), 24))
+            .automation_key("slipMonitor")
+            .show(ui);
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let monitor = fixture.by_label("Slip monitor").expect("monitor").rect;
+    let keyed = |key: &str| {
+        let node = fixture.tree().keys().into_iter().find(|node| fixture.tree().key_of(*node) == Some(key)).expect(key);
+        fixture.target(node).expect("bounds").rect
+    };
+    let frames = ["previous", "in", "out", "next"].map(|part| keyed(&format!("slipMonitor.{part}"))).into_iter().fold(Rect::NOTHING, Rect::union);
+    let offset = keyed("slipMonitor.offset");
+    let plate = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill == egui::Color32::BLACK && rect.rect.contains_rect(frames) => Some(rect.rect),
+            _ => None,
+        })
+        .reduce(|a, b| if a.area() < b.area() { a } else { b })
+        .expect("a black plate holds the frames");
+    let (above, below) = (frames.top() - plate.top(), plate.bottom() - frames.bottom());
+    assert!(above > 0.0 && (above - below).abs() < 1.0, "a band above the frames and a like band below: {above} and {below}");
+    assert!((plate.width() / plate.height() - 16.0 / 9.0).abs() < 0.02, "the plate is a frame's shape: {plate:?}");
+    assert!(offset.top() >= plate.bottom(), "the offset stands under the plate: {offset:?} under {plate:?}");
+    let (over, under) = (offset.top() - plate.bottom(), monitor.bottom() - offset.bottom());
+    assert!(
+        over > 0.0 && under > 0.0 && (over - under).abs() < over.max(under) / 2.0,
+        "the offset stands in the room under the plate, not at the foot: {over} over it, {under} under it"
+    );
+}
+
 /// The ink each painted run of `text` is drawn in.
 fn inks_of(shapes: &[egui::Shape], text: &str) -> Vec<egui::Color32> {
     let mut found = Vec::new();
