@@ -3,9 +3,10 @@
 use craft_behavior::Axis;
 use craft_behavior::geometry::{CropBox, SnapKind, SnapOptions, SnapTargets};
 use craft_behavior::kurbo::Rect;
-use craft_keymap::Platform;
+use craft_host::target::Os;
 use craft_ui::canvas::{CropOutside, Snap};
 use craft_ui::testing::trial;
+use craft_ui::testing::windows::set_os;
 use egui::Modifiers;
 use std::sync::Arc;
 
@@ -56,23 +57,29 @@ fn a_new_crop_snaps_both_corners_and_reports_their_guides() {
 
 #[trial]
 fn a_new_crop_uses_snap_at_button_down_for_its_start_and_live_modifiers_for_its_end() {
-    let control = if Platform::current().is_mac() { Modifiers::CTRL } else { Modifiers::CTRL | Modifiers::COMMAND };
-    for (on, press, drag, expected) in [
-        (false, Modifiers::NONE, Modifiers::NONE, Rect::new(147.0, 163.0, 253.0, 213.0)),
-        (true, control, Modifiers::NONE, Rect::new(147.0, 163.0, 255.0, 216.0)),
-        (true, Modifiers::NONE, control, Rect::new(145.0, 161.0, 253.0, 213.0)),
+    // A macOS press with Control alone is a secondary click, so a press suspends snapping there with Option as well.
+    for (os, at_press, in_drag) in [
+        (Os::Linux, Modifiers::CTRL | Modifiers::COMMAND, Modifiers::CTRL | Modifiers::COMMAND),
+        (Os::Mac, Modifiers::CTRL | Modifiers::ALT, Modifiers::CTRL),
     ] {
-        let mut setup = Setup::untouched();
-        setup.snap = Some(targets(on));
-        let mut rig = Rig::new(CropBox::upright(RECT), setup);
-        let (from, to) = (rig.at(147.0, 163.0), rig.at(253.0, 213.0));
-        rig.frames.hold(press);
-        rig.press(from);
-        rig.frames.hold(drag);
-        rig.move_to(to);
-        rig.release(to);
-        assert!(near(&rig.crop(), &CropBox::upright(expected)), "press {press:?}, drag {drag:?}: {:?}", rig.rect());
-        assert_eq!(rig.events().last(), Some(&"commit"));
+        for (on, press, drag, expected) in [
+            (false, Modifiers::NONE, Modifiers::NONE, Rect::new(147.0, 163.0, 253.0, 213.0)),
+            (true, at_press, Modifiers::NONE, Rect::new(147.0, 163.0, 255.0, 216.0)),
+            (true, Modifiers::NONE, in_drag, Rect::new(145.0, 161.0, 253.0, 213.0)),
+        ] {
+            let mut setup = Setup::untouched();
+            setup.snap = Some(targets(on));
+            let mut rig = Rig::new(CropBox::upright(RECT), setup);
+            set_os(&rig.frames.ctx, os);
+            let (from, to) = (rig.at(147.0, 163.0), rig.at(253.0, 213.0));
+            rig.frames.hold(press);
+            rig.press(from);
+            rig.frames.hold(drag);
+            rig.move_to(to);
+            rig.release(to);
+            assert!(near(&rig.crop(), &CropBox::upright(expected)), "{os:?}, press {press:?}, drag {drag:?}: {:?}", rig.rect());
+            assert_eq!(rig.events().last(), Some(&"commit"));
+        }
     }
 }
 
