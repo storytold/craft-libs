@@ -215,7 +215,7 @@ The test inputs are synthetic drawings built by `src/synth.rs` and `src/synth_cm
 `Limits` bounds the input size, the bytes inflated from compressed lists and package members, the
 size of one package member, the number of members, the nesting depth, the chunk count, the
 objects, the coordinates, the outline dashes, the bytes that one bitmap decodes to, the bytes
-that all bitmaps of one read decode to, masks included, and the characters of text of one read. A bitmap's sizes are checked against its record's
+that all bitmaps of one read decode to, masks included, and the paragraphs, characters and character styles of text of one read. A bitmap's sizes are checked against its record's
 bytes and these limits before its pixels are decoded. Past a limit the reader stops with an
 error or leaves the rest out with a warning; it does not recurse and does not panic. Each record
 of a version 1 or 2 file counts toward the chunk count, and the transform entries of a version 3

@@ -661,7 +661,8 @@ pub fn stlt_text(v: V, fills: &[(u32, u32)], fonts: &[FontRow], aligns: &[(u32, 
 }
 
 /// A `font` record of `v` (R85): `id`, `charset`, regular style flags, 10 bytes, then `name` with
-/// a NUL, in UTF-16LE from version 12 and one byte a character before.
+/// a NUL, in UTF-16LE from version 12 and before it one byte a character in the code page of
+/// `charset`. A character that code page lacks is written as `?`.
 pub fn font_record(v: V, id: u16, charset: u16, name: &str) -> Node {
     let mut b = id.to_le_bytes().to_vec();
     b.extend(charset.to_le_bytes());
@@ -670,7 +671,8 @@ pub fn font_record(v: V, id: u16, charset: u16, name: &str) -> Node {
     if v.0 >= 1200 {
         b.extend(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
     } else {
-        b.extend(name.bytes().chain([0]));
+        let byte = |c: char| (1..=u8::MAX).find(|&x| crate::text::byte_char(charset, x) == c).unwrap_or(b'?');
+        b.extend(name.chars().map(byte).chain([0]));
     }
     chunk(b"font", b)
 }

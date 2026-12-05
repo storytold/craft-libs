@@ -46,7 +46,7 @@ pub(crate) struct Para {
 }
 
 /// A `txsm` chunk: its paragraphs, whether the text is set along a path, whether a character style
-/// turns or shifts characters, and how many characters and character styles it holds.
+/// turns or shifts characters, and how many paragraphs, characters and character styles it holds.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Txsm {
     pub(crate) paras: Vec<Para>,
@@ -60,7 +60,7 @@ pub(crate) struct Txsm {
 pub(crate) enum Refused {
     /// No layout of R81 reads it to its end.
     Damaged,
-    /// It holds more characters and character styles than the read may still take.
+    /// It holds more paragraphs, characters and character styles than the read may still take.
     Limit,
 }
 
@@ -68,14 +68,14 @@ pub(crate) enum Refused {
 struct Walk {
     on_path: bool,
     moved: bool,
-    /// Characters and character styles the read may still take.
+    /// Paragraphs, characters and character styles the read may still take.
     left: usize,
     /// A count went past `left`.
     over: bool,
 }
 
 impl Walk {
-    /// Takes `n` characters or character styles, or marks the walk over the limit.
+    /// Takes `n` paragraphs, characters or character styles, or marks the walk over the limit.
     fn take(&mut self, n: usize) -> Option<()> {
         match self.left.checked_sub(n) {
             Some(left) => {
@@ -103,8 +103,8 @@ struct Variant {
 const VARIANTS: [Variant; 3] =
     [Variant { frame_34: false, extra_64: false }, Variant { frame_34: true, extra_64: false }, Variant { frame_34: false, extra_64: true }];
 
-/// The `txsm` chunk `b` of a drawing of `version` (7 to 15). Its characters and character styles
-/// are counted before they are read, against the `left` the read may still take; a layout whose
+/// The `txsm` chunk `b` of a drawing of `version` (7 to 15). Its paragraphs, characters and
+/// character styles are counted before they are read, against the `left` the read may still take; a layout whose
 /// counts go past it is refused at the limit when no other layout reads the chunk.
 pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused> {
     let mut refused = Refused::Damaged;
@@ -134,6 +134,7 @@ fn parse(b: &[u8], version: u16, var: Variant, walk: &mut Walk) -> Option<(Vec<P
     if count > r.left() / 14 {
         return None;
     }
+    walk.take(count)?;
     let mut paras = Vec::with_capacity(count);
     for _ in 0..count {
         paras.push(paragraph(&mut r, version, var, frame_flag, walk)?);
@@ -373,8 +374,8 @@ mod tests {
         }
     }
 
-    /// Characters and character styles are counted against the read's limit before they are read;
-    /// a turned or shifted character is marked.
+    /// Paragraphs, characters and character styles are counted against the read's limit before
+    /// they are read; a turned or shifted character is marked.
     #[test]
     fn counts_past_the_limit_are_refused_before_reading() {
         let v = crate::synth::V(1100);
@@ -382,13 +383,24 @@ mod tests {
         para.styles.push(crate::synth::CharStyle { shift: Some((0, 30)), ..Default::default() });
         let t = crate::synth::TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
         let b = crate::synth::txsm(v, &t);
-        // Two character styles and three characters.
-        assert_eq!(txsm(&b, 1100, 4).err(), Some(Refused::Limit));
-        let read = txsm(&b, 1100, 5).unwrap();
-        assert_eq!((read.taken, read.moved), (5, true));
+        // One paragraph, two character styles and three characters.
+        assert_eq!(txsm(&b, 1100, 5).err(), Some(Refused::Limit));
+        let read = txsm(&b, 1100, 6).unwrap();
+        assert_eq!((read.taken, read.moved), (6, true));
         let mut cut = b.clone();
         cut.pop();
-        assert_eq!(txsm(&cut, 1100, 5).err(), Some(Refused::Damaged));
+        assert_eq!(txsm(&cut, 1100, 6).err(), Some(Refused::Damaged));
+    }
+
+    /// Paragraphs without character styles or characters count toward the limit too.
+    #[test]
+    fn empty_paragraphs_count_toward_the_limit() {
+        let empty = crate::synth::TxPara { style: 1, styles: Vec::new(), chars: Vec::new() };
+        let t = crate::synth::TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras: vec![empty; 10] };
+        let b = crate::synth::txsm(crate::synth::V(1100), &t);
+        assert_eq!(txsm(&b, 1100, 9).err(), Some(Refused::Limit));
+        let read = txsm(&b, 1100, 10).unwrap();
+        assert_eq!((read.paras.len(), read.taken), (10, 10));
     }
 
     /// A layout tried first that reads a count past the limit does not stop the layout that reads
@@ -405,8 +417,8 @@ mod tests {
         let mut extension = vec![0; 64];
         extension[0] = 3;
         b.splice(106..106, extension);
-        assert_eq!(txsm(&b, 1300, 2).map(|t| t.taken), Ok(2));
-        assert_eq!(txsm(&b, 1300, 1).err(), Some(Refused::Limit));
+        assert_eq!(txsm(&b, 1300, 3).map(|t| t.taken), Ok(3));
+        assert_eq!(txsm(&b, 1300, 2).err(), Some(Refused::Limit));
     }
 
     #[test]
@@ -433,6 +445,17 @@ mod tests {
         // Before 12 every character is a byte, whatever its flags.
         assert_eq!(units(&[(1, 0)], b"z", 1100), Some(vec![(0, Unit::Byte(b'z'))]));
         assert_eq!(units(&[(1, 0)], b"zz", 1100), None);
+    }
+
+    /// A `font` record before version 12 holds its name in its character set's code page.
+    #[test]
+    fn legacy_font_names_read_in_their_character_set() {
+        for (charset, name) in [(0, "Café"), (204, "Тест"), (238, "Łódź")] {
+            let crate::synth::Node::Chunk(_, b) = crate::synth::font_record(crate::synth::V(1100), 2, charset, name) else {
+                panic!("not a chunk");
+            };
+            assert_eq!(font_name(&b, 1100, 64), Some((2, charset, name.to_string())));
+        }
     }
 
     #[test]

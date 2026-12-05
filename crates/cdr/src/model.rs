@@ -185,8 +185,9 @@ pub enum Align {
 pub struct Run {
     /// The characters. A line break inside the paragraph is `\n`.
     pub text: String,
-    /// The font family's name, when the file names the font.
-    pub font: Option<String>,
+    /// The font family's name, when the file names the font. Runs in the same font share one
+    /// copy of the name.
+    pub font: Option<Arc<str>>,
     /// The size in points, when the file gives one.
     pub size: Option<f64>,
     /// The weight, 100 (thin) to 900 (heavy); 400 is regular.

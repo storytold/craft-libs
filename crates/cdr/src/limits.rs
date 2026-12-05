@@ -45,8 +45,9 @@ pub struct Limits {
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub bitmap_bytes: usize,
-    /// Characters and character styles of all text together, counted before they are read. Past
-    /// them a text object is left out, with a warning.
+    /// Paragraphs, characters and character styles of all text together, counted before they are
+    /// read, a text's counted again for every container that names the clipped group holding it.
+    /// Past them a text object is left out, with a warning.
     pub text: usize,
 }
 
@@ -196,12 +197,12 @@ impl Budget {
         }
     }
 
-    /// Characters and character styles of text the read may still take.
+    /// Paragraphs, characters and character styles of text the read may still take.
     pub(crate) fn text_left(&self) -> usize {
         self.limits.text.saturating_sub(self.text)
     }
 
-    /// `n` more characters or character styles of text, or `false` past the limit (nothing is
+    /// `n` more paragraphs, characters or character styles of text, or `false` past the limit (nothing is
     /// taken then).
     pub(crate) fn take_text(&mut self, n: usize) -> bool {
         match self.text.checked_add(n).filter(|&t| t <= self.limits.text) {

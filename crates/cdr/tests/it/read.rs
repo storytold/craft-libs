@@ -2553,16 +2553,16 @@ fn damaged_text_and_text_past_the_limit_are_left_out() {
         assert_eq!(d.warnings, [Warning::Damaged]);
     }
     let file = text_drawing(1100, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]);
-    // One character style and four characters.
-    let d = read(&file, Limits { text: 4, ..Limits::default() }).unwrap();
+    // One paragraph, one character style and four characters.
+    let d = read(&file, Limits { text: 5, ..Limits::default() }).unwrap();
     assert!(texts(&d).is_empty());
     assert_eq!(d.warnings, [Warning::TooDeep]);
-    let d = read(&file, Limits { text: 5, ..Limits::default() }).unwrap();
+    let d = read(&file, Limits { text: 6, ..Limits::default() }).unwrap();
     assert_eq!(texts(&d).len(), 1);
     // A paragraph text without its frame is damage before its characters are read, so the
     // character limit is not reached.
     let frameless = synth::text_object(v, 6, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &TxText { artistic: false, ..t });
-    let d = read(&text_drawing(1100, vec![frameless]), Limits { text: 4, ..Limits::default() }).unwrap();
+    let d = read(&text_drawing(1100, vec![frameless]), Limits { text: 5, ..Limits::default() }).unwrap();
     assert!(texts(&d).is_empty());
     assert_eq!(d.warnings, [Warning::Damaged]);
 }

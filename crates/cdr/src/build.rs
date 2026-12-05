@@ -1,7 +1,7 @@
 //! The drawing the chunk index holds: pages, layers, objects and the fills, outlines and bitmaps
 //! they name (R19 to R23, R79). Records are decoded only when an object refers to them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -84,9 +84,11 @@ struct Ctx<'a, 'b> {
     /// The matrices the `trfd` chunks of clipped groups' objects hold, by chunk; `None` for one
     /// that can't be read.
     trfds: HashMap<*const Chunk, Option<Matrix>>,
+    /// The `txsm` chunks that no layout of R81 reads, found the first time an object names one.
+    damaged_texts: HashSet<*const Chunk>,
     /// Font family names by `font` record id and character set, and by id alone (R85).
-    font_names: HashMap<(u16, u16), String>,
-    font_ids: HashMap<u16, String>,
+    font_names: HashMap<(u16, u16), Arc<str>>,
+    font_ids: HashMap<u16, Arc<str>>,
     /// Whether two text outlines are equal, found once for each pair a read compares.
     outline_eq: OutlineEq,
 }
@@ -116,11 +118,15 @@ impl OutlineEq {
         if let Some(&n) = self.numbers.get(&Rc::as_ptr(o)) {
             return n;
         }
-        let found = self.values.iter().position(|v| {
-            #[cfg(test)]
-            OUTLINES_COMPARED.with(|count| count.set(count.get().saturating_add(1)));
-            v == o
-        });
+        let found = if self.values.len() < MAX_OUTLINE_VALUES {
+            self.values.iter().position(|v| {
+                #[cfg(test)]
+                OUTLINES_COMPARED.with(|count| count.set(count.get().saturating_add(1)));
+                v == o
+            })
+        } else {
+            None
+        };
         let n = match found {
             Some(n) => n,
             None if self.values.len() < MAX_OUTLINE_VALUES => {
@@ -138,7 +144,7 @@ impl OutlineEq {
 /// The resolved appearance of characters, sharing an outline until a run needs its own copy.
 #[derive(Clone)]
 struct Look {
-    font: Option<String>,
+    font: Option<Arc<str>>,
     size: Option<f64>,
     weight: u16,
     italic: bool,
@@ -213,6 +219,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         clip_cut: false,
         own: HashMap::new(),
         trfds: HashMap::new(),
+        damaged_texts: HashSet::new(),
         font_names: HashMap::new(),
         font_ids: HashMap::new(),
         outline_eq: OutlineEq::default(),
@@ -223,6 +230,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         for c in &found.fonts {
             match text::font_name(ix.data(c), version, records::MAX_NAME) {
                 Some((id, charset, name)) => {
+                    let name: Arc<str> = name.into();
                     cx.font_ids.entry(id).or_insert_with(|| name.clone());
                     cx.font_names.entry((id, charset)).or_insert(name);
                 }
@@ -927,10 +935,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// holds (R81). Its characters take `fill` and `outline`, the object's, unless their style
     /// names others. A list without a `txsm` chunk, such as a later frame of paragraph text that
     /// flows from frame to frame, is left out as not read; one whose chunk doesn't parse, or a
-    /// paragraph text without its frame, is damage. Past the characters and character styles a
-    /// read takes, counted before they are read, the text is left out. Text set along a path is
-    /// read as straight text, and characters that a style turns or shifts are read in place, with
-    /// the unsupported-objects warning.
+    /// paragraph text without its frame, is damage. Past the paragraphs, characters and character
+    /// styles a read takes, counted before they are read, the text is left out. Text set along a
+    /// path is read as straight text, and characters that a style turns or shifts are read in
+    /// place, with the unsupported-objects warning.
     fn text(&mut self, list: &'b Chunk, loda: &Loda, placed: Text, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Option<Object> {
         let Some(c) = self.own(list, Own::Txsm)? else {
             push(self.warn, Warning::UnsupportedObjects);
@@ -947,7 +955,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         } else {
             None
         };
-        let t = match text::txsm(self.ix.data(c), self.ix.version(), self.budget.text_left()) {
+        let t = match self.txsm(c) {
             Ok(t) => t,
             Err(text::Refused::Damaged) => {
                 push(self.warn, Warning::Damaged);
@@ -967,6 +975,22 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let paragraphs = t.paras.iter().map(|p| self.paragraph(p, fill, outline)).collect();
         Some(Object::Text(Box::new(Text { frame, paragraphs, ..placed })))
+    }
+
+    /// The `txsm` chunk `c` (R81), against the paragraphs, characters and character styles the read
+    /// may still take. A chunk that no layout reads is parsed once in a read: later objects that name it, such
+    /// as the containers that name one clipped group, are refused without parsing it again.
+    fn txsm(&mut self, c: &'b Chunk) -> Result<text::Txsm, text::Refused> {
+        if self.damaged_texts.contains(&std::ptr::from_ref(c)) {
+            return Err(text::Refused::Damaged);
+        }
+        #[cfg(test)]
+        TEXTS_PARSED.with(|count| count.set(count.get().saturating_add(1)));
+        let t = text::txsm(self.ix.data(c), self.ix.version(), self.budget.text_left());
+        if t.as_ref().err() == Some(&text::Refused::Damaged) {
+            self.damaged_texts.insert(std::ptr::from_ref(c));
+        }
+        t
     }
 
     /// A paragraph text's frame (R6, R81): 4 bytes, then its width and height. A side that is not
@@ -1368,6 +1392,7 @@ fn same_run_look(a: &Run, source: Option<&Rc<Outline>>, b: &Look) -> bool {
 std::thread_local! {
     static DASHES_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static OUTLINES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEXTS_PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Copies an outline, including its dashes only when the budget allows them.
@@ -1418,6 +1443,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
+            damaged_texts: HashSet::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
@@ -1478,6 +1504,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
+            damaged_texts: HashSet::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
@@ -1531,6 +1558,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
+            damaged_texts: HashSet::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
@@ -1560,6 +1588,117 @@ mod tests {
         let paragraph = cx.paragraph(&para, None, None);
         let texts: Vec<&str> = paragraph.runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(texts, ["a", "b", "a", "b", "a", "b", "a", "b"]);
+    }
+
+    /// Past the distinct outline values a read compares, a new outline is numbered without
+    /// comparing it with any of them, even one it equals.
+    #[test]
+    fn outlines_past_the_values_compared_are_not_compared() {
+        use crate::model::{Cap, Join};
+        let outline = |width: f64| {
+            Rc::new(Outline {
+                width,
+                color: Color::Gray(0.0),
+                cap: Cap::Round,
+                join: Join::Bevel,
+                dashes: vec![1.0; 1_000],
+                behind_fill: false,
+                scale_with: true,
+            })
+        };
+        let mut eq = OutlineEq::default();
+        for i in 0..MAX_OUTLINE_VALUES {
+            eq.number(&outline(i as f64));
+        }
+        OUTLINES_COMPARED.with(|count| count.set(0));
+        assert!(eq.number(&outline(0.0)) >= MAX_OUTLINE_VALUES);
+        assert_eq!(OUTLINES_COMPARED.with(|count| count.get()), 0);
+    }
+
+    /// A `txsm` chunk that no layout reads is parsed once in a read, however many objects name it.
+    #[test]
+    fn a_text_chunk_that_does_not_parse_is_parsed_once() {
+        let t =
+            crate::synth::TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras: vec![crate::synth::TxPara::plain(1, "four")] };
+        let mut body = crate::synth::txsm(crate::synth::V(1100), &t);
+        body.pop();
+        let file = crate::synth::riff(1100, &[crate::synth::chunk(b"txsm", body)]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let c = ix.root().and_then(|r| ix.children(r).iter().find(|c| &c.id == b"txsm")).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1100).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            damaged_texts: HashSet::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        TEXTS_PARSED.with(|count| count.set(0));
+        for _ in 0..3 {
+            assert_eq!(cx.txsm(c).err(), Some(text::Refused::Damaged));
+        }
+        assert_eq!(TEXTS_PARSED.with(|count| count.get()), 1);
+    }
+
+    /// Runs in one font share one copy of its name, however often the size between them changes.
+    #[test]
+    fn runs_share_their_font_name() {
+        let file = crate::synth::riff(1200, &[]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let name: Arc<str> = "Arial".into();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1200).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            damaged_texts: HashSet::new(),
+            font_names: HashMap::from([((2, 0), name.clone())]),
+            font_ids: HashMap::from([(2, name.clone())]),
+            outline_eq: OutlineEq::default(),
+        };
+        let style = |size| text::CharStyle { font: Some((2, 0)), size: Some(size), ..text::CharStyle::default() };
+        let para = text::Para {
+            style: 0,
+            styles: vec![style(10.0), style(20.0)],
+            chars: (0..4).flat_map(|_| [(0, text::Unit::Byte(b'a')), (1, text::Unit::Byte(b'b'))]).collect(),
+        };
+        let paragraph = cx.paragraph(&para, None, None);
+        assert_eq!(paragraph.runs.len(), 8);
+        assert!(paragraph.runs.iter().all(|r| r.font.as_ref().is_some_and(|f| Arc::ptr_eq(f, &name))));
     }
 
     /// The style table of a [`crate::synth::stlt_text`] without styles reads.
@@ -1599,6 +1738,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
+            damaged_texts: HashSet::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
@@ -1734,6 +1874,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
+            damaged_texts: HashSet::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
