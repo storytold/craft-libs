@@ -117,6 +117,9 @@ impl AdjustField {
         let mut slider = SliderField::new(self.label.clone(), Bind::given(value).reset(self.default), self.range.clone())
             .step(self.stride())
             .wheel_step(self.stride().max(0.01));
+        if context.is_dialog() {
+            slider = slider.focus_after_slider();
+        }
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }

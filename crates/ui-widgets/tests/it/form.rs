@@ -127,6 +127,30 @@ fn a_click_on_a_slider_fields_label_focuses_its_number_field() {
     }
 }
 
+/// A dialog can hand the released slider to its number field without changing the default behavior in panels.
+#[trial]
+fn slider_pointer_focus_can_hand_off_to_the_number_field() {
+    for handoff in [false, true] {
+        let mut value = 20.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let slider = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0);
+            let slider = if handoff { slider.focus_after_slider() } else { slider };
+            slider.step(1.0).show(ui);
+        });
+        fixture.settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+        fixture.click(&slider).settle();
+        let role = if handoff { Role::SPIN_BUTTON } else { Role::SLIDER };
+        assert_eq!(focused(&fixture), size(role));
+        if handoff {
+            fixture.frame(vec![egui::Event::Text("25".into())]).key(Key::Enter, Modifiers::NONE).settle();
+            let tree = fixture.tree();
+            let field = tree.with_role(Role::SPIN_BUTTON)[0];
+            assert_eq!(tree.value_of(field), Some("25"));
+        }
+    }
+}
+
 /// An enabled inline slider field's tooltip describes both its parts: the slider Tab reaches first and the number field
 /// a click on the row's label focuses.
 #[trial]
