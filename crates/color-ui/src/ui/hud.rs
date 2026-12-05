@@ -45,32 +45,41 @@ const RAMP_STEPS: usize = 24;
 const HALF_RING_SEGMENTS: usize = 32;
 
 /// The sizes of the HUD's content, from tokens, so that nothing is measured in an earlier pass: the area is a plot
-/// square, the strip stands to its right.
+/// square, the strip stands to its right, and a margin round both keeps a marker whole at their edges.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Geometry {
     plot: f32,
     strip_width: f32,
     gap: f32,
+    margin: f32,
 }
 
 impl Geometry {
     fn of(tokens: &UiTokens) -> Self {
         // The strip's colours are `size.icon.lg` wide with a pointer triangle's room on each side (its own padding).
-        Geometry { plot: tokens.size.plot.width, strip_width: tokens.size.icon.lg + 2.0 * tokens.size.handle.sm, gap: tokens.space.gap.inline }
+        // A marker centres on the area's edge at its extremes (full brightness puts it on the top edge) and on the
+        // strip's ends: the margin is its ring and half its edge, so the popover's clip leaves it whole.
+        let (disc, ring) = Marks::radii(tokens);
+        Geometry {
+            plot: tokens.size.plot.width,
+            strip_width: tokens.size.icon.lg + 2.0 * tokens.size.handle.sm,
+            gap: tokens.space.gap.inline,
+            margin: disc + ring + tokens.stroke.thin / 2.0,
+        }
     }
 
     fn size(self) -> Vec2 {
-        vec2(self.plot + self.gap + self.strip_width, self.plot)
+        vec2(self.plot + self.gap + self.strip_width, self.plot) + Vec2::splat(2.0 * self.margin)
     }
 
     /// The area's rect in content whose top left is `min`.
     fn area(self, min: Pos2) -> Rect {
-        Rect::from_min_size(min, Vec2::splat(self.plot))
+        Rect::from_min_size(min + Vec2::splat(self.margin), Vec2::splat(self.plot))
     }
 
     /// The strip's rect in content whose top left is `min`.
     fn strip(self, min: Pos2) -> Rect {
-        Rect::from_min_size(pos2(min.x + self.plot + self.gap, min.y), vec2(self.strip_width, self.plot))
+        Rect::from_min_size(pos2(min.x + self.margin + self.plot + self.gap, min.y + self.margin), vec2(self.strip_width, self.plot))
     }
 }
 
@@ -110,6 +119,12 @@ struct Marks {
 }
 
 impl Marks {
+    /// A marker's disc radius and ring thickness, from `size.handle`.
+    fn radii(tokens: &UiTokens) -> (f32, f32) {
+        let handle = tokens.size.handle;
+        ((handle.ring + handle.sm) / 2.0, handle.sm)
+    }
+
     /// The radius of a marker's ring, without its edge.
     fn outer(self) -> f32 {
         self.disc + self.ring
@@ -214,12 +229,13 @@ struct HudPickStyle {
     plot: f32,
     strip_width: f32,
     gap: f32,
+    margin: f32,
     marks: Marks,
 }
 
 impl HudPickStyle {
     fn geometry(&self) -> Geometry {
-        Geometry { plot: self.plot, strip_width: self.strip_width, gap: self.gap }
+        Geometry { plot: self.plot, strip_width: self.strip_width, gap: self.gap, margin: self.margin }
     }
 }
 
@@ -262,14 +278,10 @@ impl Component for HudPick<'_> {
     fn style(cx: &StyleCx<'_>, _: HudPickStyleKey) -> HudPickStyle {
         let (tokens, geometry) = (cx.tokens, Geometry::of(cx.tokens));
         let handle = tokens.size.handle;
-        let marks = Marks {
-            strip_pad: handle.sm,
-            band: 2.0 * handle.sm,
-            disc: (handle.ring + handle.sm) / 2.0,
-            ring: handle.sm,
-            edge: cx.color(tokens.color.line.control_edge),
-        };
-        HudPickStyle { metrics: Metrics::new(), plot: geometry.plot, strip_width: geometry.strip_width, gap: geometry.gap, marks }
+        let (disc, ring) = Marks::radii(tokens);
+        let marks = Marks { strip_pad: handle.sm, band: 2.0 * handle.sm, disc, ring, edge: cx.color(tokens.color.line.control_edge) };
+        let Geometry { plot, strip_width, gap, margin } = geometry;
+        HudPickStyle { metrics: Metrics::new(), plot, strip_width, gap, margin, marks }
     }
 
     fn sense(&self) -> Sense {
