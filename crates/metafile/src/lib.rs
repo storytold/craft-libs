@@ -1,6 +1,6 @@
 //! Metafiles: reads Windows Metafiles (WMF), Enhanced Metafiles (EMF), EMF+, QuickDraw PICT and
 //! binary Computer Graphics Metafiles (CGM) into a neutral vector model, and (feature `write`)
-//! writes EMF and WMF.
+//! writes EMF, WMF and QuickDraw pictures (PICT).
 //!
 //! [`parse`] plays a file's records on a model of the device context and returns a [`Picture`]:
 //! filled and stroked paths with their line styles, pattern fills, RGBA bitmaps and text strings,
