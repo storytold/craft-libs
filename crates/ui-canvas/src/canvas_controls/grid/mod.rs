@@ -7,6 +7,7 @@ pub(crate) mod stories;
 
 use crate::canvas::{CanvasSpace, GuideLine, canvas_space};
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
+use crate::primitives::textures::UNTINTED;
 use crate::primitives::{GridInk, GridLook, GridStroke, PaintSlot, TextureCache, grid_lines_with};
 use crate::runtime::env::Label;
 use crate::runtime::memory::Remember as _;
@@ -308,8 +309,7 @@ pub fn dash_texture(ctx: &egui::Context) -> TextureId {
         wrap_mode: TextureWrapMode::Repeat,
         mipmap_mode: None,
     };
-    // design: allow[raw-colour/const](the dash texture is a coverage mask the mesh's vertex colour tints, not a colour shown)
-    TextureCache::texture_with(ctx, "craft-ui-grid-pixel-dash", options, || ColorImage::new([2, 1], vec![Color32::WHITE, Color32::TRANSPARENT]))
+    TextureCache::texture_with(ctx, "craft-ui-grid-pixel-dash", options, || ColorImage::new([2, 1], vec![UNTINTED, Color32::TRANSPARENT]))
 }
 
 fn mesh_shapes(mesh: Option<Mesh>) -> Vec<Shape> {

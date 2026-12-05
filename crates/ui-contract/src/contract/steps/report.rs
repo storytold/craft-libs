@@ -214,7 +214,12 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         rect: crate::runtime::egui::areas::out_of_sublayer(
             ctx,
             core.response.layer_id,
-            if core.env.facts_of(id).is_some() && core.visible.is_positive() { core.visible } else { core.rect },
+            // The part of its rect that shows: clipped by the view, but not grown by what it paints outside its rect
+            // (`paint_outset`, a graph node's ports), so a node's bounds are its card.
+            match core.rect.intersect(core.visible) {
+                shown if core.env.facts_of(id).is_some() && shown.is_positive() => shown,
+                _ => core.rect,
+            },
         ),
         label: resolved.label,
         automation_key: resolved.automation_key.filter(|_| !access.key_moved),
