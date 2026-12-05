@@ -172,6 +172,7 @@ craft-kra = { path = "crates/kra" }
 craft-layers = { path = "crates/layers" }
 craft-audio = { path = "crates/audio" }
 craft-latex = { path = "crates/latex" }
+craft-lcp = { path = "crates/lcp" }
 craft-markdown = { path = "crates/markdown" }
 craft-macho = { path = "crates/macho" }
 craft-math = { path = "crates/math" }
