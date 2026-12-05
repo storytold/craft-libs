@@ -135,8 +135,9 @@ impl<K: Value> Outcome for PresetPickerOutput<K> {
 ///   then shows `placeholder`, "Custom" by default.
 /// - **State.** `state` is the browser's view settings; bind it with `Bind::bound`.
 /// - **Thumbnails.** Each row's `preview` paints its thumbnail, in the field and in the browser.
-/// - **Popover.** A `Popover` container: it hangs from the field, or from a point with [`open_at`](Self::open_at),
-///   and with [`resizable`](Self::resizable) its edge grips resize it and the size is saved. It opens with the focus
+/// - **Popover.** A `Popover` container: it hangs from the field, as tall as its presets up to a dropdown's share of
+///   the window (a select's list), or from a point with [`open_at`](Self::open_at), and with
+///   [`resizable`](Self::resizable) its edge grips resize it and the size is saved. It opens with the focus
 ///   in the toolbar's search field, so typing filters the presets; without one, on its first stop.
 ///
 /// ```ignore
@@ -450,7 +451,11 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     if toggle {
                         open = !open;
                     }
-                    let popover = Popover::new(label.clone(), Bind::bound(&mut open)).opened_by(&edit.response);
+                    // Hanging from its field, the popover is the field's dropdown: as tall as its presets up to the
+                    // dropdown's share of the window, as a select's list, and it scrolls beyond.
+                    let popover = Popover::new(label.clone(), Bind::bound(&mut open))
+                        .opened_by(&edit.response)
+                        .overlay(|overlay| overlay.fit(crate::contract::Overlay::dropdown().fit));
                     (popover, Some(edit), edit_requested)
                 }
             };
