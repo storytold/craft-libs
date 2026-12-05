@@ -10,7 +10,12 @@ use std::rc::Rc;
 
 /// An Opacity field over 1 to 100 % that starts at `start`, its slider popup closed.
 fn opacity(start: f64, undoes_step: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
-    let value = Rc::new(Cell::new(Some(start)));
+    opacity_from(Some(start), undoes_step)
+}
+
+/// An Opacity field over 1 to 100 % that starts at `start`, which may be blank, its slider popup closed.
+fn opacity_from(start: Option<f64>, undoes_step: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
+    let value = Rc::new(Cell::new(start));
     let held = Rc::clone(&value);
     let mut fixture = Fixture::new(move |ui| {
         let mut now = held.get();
@@ -25,9 +30,13 @@ fn opacity(start: f64, undoes_step: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
 
 /// Opens the slider with a click on the field's chevron.
 fn open(fixture: &mut Fixture) {
+    click_chevron(fixture);
+    assert!(slider_open(fixture), "the chevron opened the slider");
+}
+
+fn click_chevron(fixture: &mut Fixture) {
     let chevron = fixture.by_role(Role::BUTTON).into_iter().next().unwrap_or_else(|| panic!("the field shows its chevron"));
     fixture.click(&chevron).settle();
-    assert!(slider_open(fixture), "the chevron opened the slider");
 }
 
 fn slider_open(fixture: &Fixture) -> bool {
@@ -123,4 +132,33 @@ fn without_the_option_escape_keeps_the_last_step() {
     escape(&mut fixture);
     assert!(!slider_open(&fixture), "Escape closed the slider");
     assert_eq!(now(&value), dragged, "the drag stays");
+}
+
+/// A blank field, one arrow step on the slider, then Escape: the field is blank again, not the slider's middle.
+#[trial]
+fn escape_after_a_step_from_blank_puts_back_the_blank() {
+    let (mut fixture, value) = opacity_from(None, true);
+    open(&mut fixture);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert!(value.get().is_some(), "Right gave the blank field a number");
+    escape(&mut fixture);
+    assert!(!slider_open(&fixture), "Escape closed the slider");
+    assert_eq!(value.get(), None, "Escape put the blank back");
+}
+
+/// A step, then the chevron closes the slider: Escape after reopening it has no step of its own to undo, so the value
+/// from the earlier opening stays.
+#[trial]
+fn a_step_from_an_earlier_opening_is_not_undone() {
+    let (mut fixture, value) = opacity(41.0, true);
+    open(&mut fixture);
+    drag(&mut fixture, 0.1);
+    let dragged = now(&value);
+    assert!(dragged != 41.0, "the drag moved the value");
+    click_chevron(&mut fixture);
+    assert!(!slider_open(&fixture), "the chevron closed the slider");
+    open(&mut fixture);
+    escape(&mut fixture);
+    assert!(!slider_open(&fixture), "Escape closed the slider");
+    assert_eq!(now(&value), dragged, "Escape kept the step from the earlier opening");
 }

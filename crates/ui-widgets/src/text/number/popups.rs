@@ -65,6 +65,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     pub(super) fn show_slider(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, range: &RangeInclusive<f64>) {
         let popup = cx.popup("slider");
+        // A session is one opening of the slider: a snapshot never outlives it, however the slider closed.
+        let open = popup.is_open(cx);
+        let held = cx.value().cloned();
+        let session = cx.memory::<SliderStep<V>>();
+        if open && !session.open {
+            *session = SliderStep { open: true, opened: held, before: None };
+        } else if !open {
+            *session = SliderStep::default();
+        }
         let start = cx.value().and_then(NumberValue::number).unwrap_or_else(|| self.settle_stored((range.start() + range.end()) / 2.0));
         let mut shown = start;
         let name = cx.label();
@@ -84,17 +93,21 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 _ => None,
             });
             if let Some(before) = stepped_from.filter(|_| self.popup_slider_escape_undoes_step) {
-                cx.memory::<SliderStep>().before = Some(before);
+                let session = cx.memory::<SliderStep<V>>();
+                // The first step of a session steps from the value the field held when the slider opened: a value with
+                // no number (a blank, a name) comes back as it was, not as the slider's stand-in number.
+                let first_from_no_number = session.before.is_none() && session.opened.as_ref().is_some_and(|value| value.number().is_none());
+                session.before = Some(if first_from_no_number { session.opened.clone() } else { Some(V::of_number(before)) });
             }
             cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = V::of_number(rule.settle(*value * scale) / scale));
         }
         match ui.closing(popup) {
             Some(CloseReason::Escape) => {
-                if let Some(before) = cx.memory::<SliderStep>().before.take() {
-                    cx.set(V::of_number(before));
+                if let Some(Some(before)) = cx.memory::<SliderStep<V>>().before.take() {
+                    cx.set(before);
                 }
             }
-            Some(_) => cx.memory::<SliderStep>().before = None,
+            Some(_) => cx.memory::<SliderStep<V>>().before = None,
             None => {}
         }
     }
@@ -102,9 +115,21 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
 /// The value the popup slider held before its last finished drag or arrow step, while it is open: Escape puts it back
 /// (`NumberField::popup_slider_escape_undoes_step`).
-#[derive(Clone, Default)]
-struct SliderStep {
-    before: Option<f64>,
+#[derive(Clone)]
+struct SliderStep<V> {
+    /// Whether the slider was open in the last pass, so a fresh opening starts with no snapshot.
+    open: bool,
+    /// The field's value when the slider opened.
+    opened: Option<V>,
+    /// `Some` once a step finished in this session; inside, the field's value before it (`None` when the field had
+    /// no value to read).
+    before: Option<Option<V>>,
+}
+
+impl<V> Default for SliderStep<V> {
+    fn default() -> Self {
+        SliderStep { open: false, opened: None, before: None }
+    }
 }
 
 /// The preset rows as a collection source, keyed by position.
