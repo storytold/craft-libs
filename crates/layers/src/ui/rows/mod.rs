@@ -66,6 +66,8 @@ craft_ui::words! {
         no_layer: "blendRows.noLayer" = "No layer is selected";
         /// Why the blend mode, Opacity and Fill are disabled on the Background.
         background: "blendRows.background" = "The Background layer has no blend mode, opacity or fill";
+        /// Why a host has temporarily disabled a control.
+        unavailable: "blendRows.unavailable" = "This control is unavailable";
     }
 }
 
@@ -93,6 +95,12 @@ pub struct BlendRows<'a> {
     /// Whether the Lock and Fill row shows; the default is true.
     #[prop]
     locks: bool,
+    /// Whether the controls can be edited while their values remain visible. Defaults to true.
+    #[prop]
+    enabled: bool,
+    /// Whether the lock buttons accept edits independently of blend mode, opacity and fill. Defaults to true.
+    #[prop]
+    lock_buttons_enabled: bool,
 }
 
 /// What [`BlendRows::show`] returns.
@@ -118,22 +126,28 @@ impl<'a> BlendRows<'a> {
     /// The rows for the active layer's `properties` (`None`: no active layer), offering
     /// `blend_modes`.
     pub fn new(properties: Option<&'a LayerProperties>, blend_modes: &'a [Entry<String>]) -> Self {
-        Self { properties, blend_modes, locks: true }
+        Self { properties, blend_modes, locks: true, enabled: true, lock_buttons_enabled: true }
     }
 
     /// Draws the rows over the available width.
     pub fn show(self, ui: &mut Ui) -> BlendRowsOutput {
-        let Self { properties, blend_modes, locks } = self;
+        let Self { properties, blend_modes, locks, enabled, lock_buttons_enabled } = self;
         let words = Env::of(ui).words::<BlendRowsWords>();
         let fallback = LayerProperties::new("normal");
         let live = properties.is_some();
         let props = properties.unwrap_or(&fallback);
         let editable = live && props.editable;
         let no_layer = words.no_layer.clone();
-        let unavailable = if live { words.background.clone() } else { no_layer.clone() };
+        let unavailable = if !live {
+            no_layer.clone()
+        } else if !enabled {
+            words.unavailable.clone()
+        } else {
+            words.background.clone()
+        };
 
         let mut events = Vec::new();
-        let block = Stack::new().fill_width().show(ui, |ui, _| {
+        let block = Stack::new().fill_width().enabled(enabled).show(ui, |ui, _| {
             // Opacity ends the blend row and Fill ends the lock row, as in Photoshop, so the two fields share one
             // column; the blend select takes the room before Opacity. A section gap keeps each caption with its field
             // rather than with the group before it.
@@ -169,13 +183,14 @@ impl<'a> BlendRows<'a> {
                             } else {
                                 None
                             };
+                            let disabled_reason = reason.unwrap_or(if live { &words.unavailable } else { &no_layer });
                             let name = name.clone();
                             let button = ToggleButton::new(name.clone(), Bind::given(held.get(kind) || included))
                                 .icon(IconId::new(icon))
                                 .icon_only()
                                 .size(ControlSize::Sm)
-                                .enabled(live && reason.is_none())
-                                .tooltip(TooltipSpec::new(name).disabled_text(reason.map_or_else(|| no_layer.clone(), |reason| reason.clone())))
+                                .enabled(live && lock_buttons_enabled && reason.is_none())
+                                .tooltip(TooltipSpec::new(name).disabled_text(disabled_reason.clone()))
                                 .show(ui);
                             if let Some(on) = button.value() {
                                 events.push(LayerPropertyEdit::Lock { kind, on: *on });

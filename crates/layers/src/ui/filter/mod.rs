@@ -796,6 +796,9 @@ pub struct LayerFilterBar<'a> {
     /// text selected, so typing replaces it.
     #[prop]
     focus_name: bool,
+    /// Whether the bar accepts input while its criteria remain visible. Defaults to true.
+    #[prop]
+    enabled: bool,
     /// The filter types the type select offers, in [`FilterBy::ALL`] order.
     types: Vec<FilterBy>,
 }
@@ -853,7 +856,7 @@ struct FindName {
 impl<'a> LayerFilterBar<'a> {
     /// The bar editing `filter`.
     pub fn new(filter: Bind<'a, LayerFilter>) -> Self {
-        Self { filter, blend_modes: &[], focus_name: false, types: FilterBy::ALL.to_vec() }
+        Self { filter, blend_modes: &[], focus_name: false, enabled: true, types: FilterBy::ALL.to_vec() }
     }
 
     /// The filter types the type select offers (default: all of [`FilterBy::ALL`]), listed in the
@@ -868,7 +871,7 @@ impl<'a> LayerFilterBar<'a> {
 
     /// Draws the bar on one row of the available width.
     pub fn show(self, ui: &mut Ui) -> LayerFilterOutput {
-        let Self { mut filter, blend_modes, focus_name, types: offered } = self;
+        let Self { mut filter, blend_modes, focus_name, enabled, types: offered } = self;
         if offered.is_empty() {
             return LayerFilterOutput { response: Row::new().show(ui, |_, _| {}).output, search_focused: false, changed: false, edit: None };
         }
@@ -878,7 +881,8 @@ impl<'a> LayerFilterBar<'a> {
         // A filling search field needs a row as wide as the bar to fill.
         let fill = Env::of(ui).get::<ObjectsSearch>() == ObjectsSearch::Fill;
         let row = if fill { Row::new().fill_width() } else { Row::new() };
-        let row = row.show(ui, |ui, cx| {
+        let focus_name = enabled && focus_name;
+        let row = row.enabled(enabled).show(ui, |ui, cx| {
             let select_name = std::mem::replace(&mut cx.memory::<FindName>().select, focus_name);
             let Some(Mixed::Same(current)) = filter.reborrow().read(cx) else { return };
             let stored = current;
@@ -984,7 +988,7 @@ impl<'a> LayerFilterBar<'a> {
                         .selected(ticked)
                         .popup(PopupKind::Menu)
                         .show(ui);
-                    let mut open = cx.memory::<FilterPopup>().open;
+                    let mut open = enabled && cx.memory::<FilterPopup>().open;
                     if craft_ui::contract::clicked(&button) {
                         open = !open;
                     }
@@ -1011,14 +1015,14 @@ impl<'a> LayerFilterBar<'a> {
                     cx.memory::<FilterPopup>().open = open;
                 }
             }
-            if next != stored {
+            if enabled && next != stored {
                 let name: std::sync::Arc<str> = std::sync::Arc::from(words.filter_type.as_str());
                 let event = EditEvent::set(Mixed::Same(stored), next, name, None);
                 filter.reborrow().write(cx, &event);
                 edit = Some(event);
             }
         });
-        LayerFilterOutput { response: row.output, search_focused, changed: edit.is_some(), edit }
+        LayerFilterOutput { response: row.output, search_focused: enabled && search_focused, changed: edit.is_some(), edit }
     }
 }
 
