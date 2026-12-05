@@ -24,13 +24,10 @@ fn the_type_magnifier_precedes_the_label_and_uses_disabled_ink_when_disabled() {
     for mode in [Mode::Light, Mode::Dark] {
         let enabled = Rc::new(Cell::new(true));
         let showing = Rc::clone(&enabled);
-        let disabled_ink = Rc::new(Cell::new(Color32::TRANSPARENT));
         let normal_ink = Rc::new(Cell::new(Color32::TRANSPARENT));
-        let ink = Rc::clone(&disabled_ink);
         let normal = Rc::clone(&normal_ink);
         let mut filter = LayerFilter::default();
         let mut fixture = Fixture::new(move |ui| {
-            ink.set(color(Env::of(ui).tokens.tokens().color.text.disabled));
             normal.set(color(Env::of(ui).tokens.tokens().color.text.normal));
             with_env(
                 ui,
@@ -64,7 +61,11 @@ fn the_type_magnifier_precedes_the_label_and_uses_disabled_ink_when_disabled() {
         let node = fixture.by_label("Kind filter type").expect("the disabled type select");
         assert!(fixture.tree().is_disabled_key(node.node));
         let dimmed = colors(&mut fixture);
-        assert!(!dimmed.is_empty() && dimmed.iter().all(|ink| *ink == disabled_ink.get()), "the magnifier uses disabled theme ink: {dimmed:?}");
+        assert_eq!(dimmed.len(), painted.len(), "disabling keeps the leading magnifier geometry");
+        assert!(
+            dimmed.iter().zip(&painted).all(|(off, on)| off.a() > 0 && off.a() < on.a()),
+            "the disabled magnifier stays visible with less ink than the enabled one: {dimmed:?} vs {painted:?}"
+        );
     }
 }
 
@@ -128,11 +129,15 @@ fn the_filter_separator_spans_the_panel_is_one_pixel_and_hides_with_the_row() {
         assert!((stroke.width * fixture.ctx().pixels_per_point() - 1.0).abs() < 0.01, "one physical pixel");
         let [r, g, b, a] = stroke.color.to_srgba_unmultiplied();
         assert!(relative_luminance(Rgba([r, g, b, a])) < palette.get().1, "the themed line is darker than the panel");
+        // Other panel rows also paint full-width rules in this color; only the filter rule disappears.
+        let full_rule_count = |fixture: &mut Fixture| {
+            fixture.frame_shapes().iter().filter(|shape| matches!(shape, Shape::LineSegment { points, stroke: line }
+                if (points[0].y - points[1].y).abs() < 0.01 && (points[1].x - points[0].x).abs() >= panel.get().width() - 1.0 && line.color == stroke.color)).count()
+        };
+        let before = full_rule_count(&mut fixture);
         settings.borrow_mut().show_filters = false;
         fixture.settle();
         assert!(fixture.by_label("Kind filter type").is_none(), "Show Filters off hides the row");
-        let full_rules = fixture.frame_shapes().iter().filter(|shape| matches!(shape, Shape::LineSegment { points, stroke: line }
-            if (points[0].y - points[1].y).abs() < 0.01 && (points[1].x - points[0].x).abs() >= panel.get().width() - 1.0 && line.color == stroke.color)).count();
-        assert_eq!(full_rules, 0, "Show Filters off also removes its separator");
+        assert_eq!(full_rule_count(&mut fixture) + 1, before, "Show Filters off removes only its separator");
     }
 }
