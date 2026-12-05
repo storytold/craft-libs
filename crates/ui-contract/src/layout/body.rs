@@ -579,9 +579,14 @@ pub(crate) fn view_fill_axis(ctx: &egui::Context, env: &Env) -> Option<Axis> {
 }
 
 /// Counts one child that fills the main axis of the sharing body `body` with its weight, in the first sweep of its
-/// measuring run.
+/// measuring run, which opened the count. A memoized view that stands in for a body (`Scoped::fill_body`) opens none:
+/// the children of its content add nothing, as its body counts the view (`count_fill_view`).
 fn count_fill(ctx: &egui::Context, body: Id, weight: f32) {
-    pass_state::with::<FillCounts, _>(ctx, |counts| *counts.0.entry(body).or_insert(0.0) += weight);
+    pass_state::with::<FillCounts, _>(ctx, |counts| {
+        if let Some(count) = counts.0.get_mut(&body) {
+            *count += weight;
+        }
+    });
 }
 
 /// Counts the memoized view whose content fills the main axis of the sharing body that places children under `env` as
@@ -596,7 +601,7 @@ pub(crate) fn count_fill_view(ctx: &egui::Context, env: &Env, weight: f32) {
 /// Tells the memoized view whose content places children under `env` (`Scoped::fill_view`) that a direct child of that
 /// content fills an axis with a weight, when that axis is the one the body around the view shares: a child that fills
 /// (`fill_size`), or a memoized view nested there whose own content filled it (`contract::lazy`). `took` is what the
-/// child took along the axis, a nested view's fixed room (`view_fixed`) left out. `None` tells it nothing.
+/// child took along the axis, a nested view's fixed room (`take_view_fill`) left out. `None` tells it nothing.
 pub(crate) fn pass_view_fill(ctx: &egui::Context, env: &Env, fill: Option<(Axis, f32)>, took: f32) {
     let Some((axis, weight)) = fill else { return };
     if let Some((view, along)) = env.fill_view.filter(|(_, along)| *along == axis) {
@@ -616,8 +621,8 @@ pub(crate) fn open_view_fill(ctx: &egui::Context, view: Id) {
 
 /// The axis the content of the memoized view `view` filled in the run that just ended, with the sum of the weights of
 /// its filling children, as `fill_size` noted them, and what the content, `size` large, took along that axis besides
-/// its filling children (the item spacing and the children that do not fill); closes the record. The view's entry
-/// keeps the last (`runtime::lazy::Measured::fixed`).
+/// its filling children (the item spacing and the children that do not fill); closes the record. The caller keeps that
+/// room in the view's measure (`runtime::lazy::Measured::fixed`).
 pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id, size: egui::Vec2) -> Option<(Axis, f32, f32)> {
     let (axis, weight, took) = pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view))?;
     let along = if axis == Axis::X { size.x } else { size.y };
@@ -1832,8 +1837,8 @@ pub(crate) fn leaf_fill_room(ui: &Ui, env: &Env) -> Vec2 {
     Vec2::new(x.unwrap_or(room.x), y.unwrap_or(room.y))
 }
 
-/// Whether the children placed under `env` are the children of a `Stack` body that shares its height among those that
-/// fill.
+/// Whether the children placed under `env` share a height among those that fill: the children of a `Stack` body that
+/// shares its height, or of a memoized view's content that splits the view's share of it (`Scoped::fill_body`).
 pub(crate) fn shares_y(env: &Env) -> bool {
     env.fill_body.is_some_and(|(_, along)| along == Axis::Y)
 }

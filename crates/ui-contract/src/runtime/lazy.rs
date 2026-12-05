@@ -213,7 +213,7 @@ struct Entry {
 /// filling child's weight, which makes the view one of the children that fill the body (`layout::fill_size`). `fixed`
 /// is what that content took along the filled axis besides its filling children (`layout::take_view_fill`), and
 /// `share` the share of one weight its run was offered (`Scoped::fill_share`): the children that fill inside it take
-/// that share, so a measure is of one share only.
+/// that share, so a measure of content that filled (`fills`) is of one share only, and any other holds at every share.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Measured {
     pub(crate) size: Vec2,
@@ -228,9 +228,10 @@ pub(crate) struct Measured {
 }
 
 impl Measured {
-    /// Whether the measure is of the content keyed `key`, in `flow`, a room of the size `room` and the share `share`.
+    /// Whether the measure is of the content keyed `key`, in `flow`, a room of the size `room` and, when its content
+    /// filled, the share `share`.
     fn of(&self, key: Key, flow: Flow, room: Vec2, share: Option<f32>) -> bool {
-        self.key == key && self.flow == flow && self.room.size() == room && self.share == share
+        self.key == key && self.flow == flow && self.room.size() == room && (self.fills.is_none() || self.share == share)
     }
 }
 
@@ -425,15 +426,19 @@ impl Entry {
     /// Keeps the sizing measure `measured` of the pass `pass`, with what its run handed forward, as the most recently
     /// used, in place of the one of its layout context; the least recently used goes when `MEASURES` are kept.
     fn keep_measure(&mut self, measured: Measured, handed: Handed, pass: u64) {
-        self.measures.retain(|(kept, ..)| !kept.of(measured.key, measured.flow, measured.room.size(), measured.share));
+        // A measure of content that filled nothing holds at every share: it takes the place of each one of its context.
+        self.measures.retain(|(kept, ..)| {
+            let share = if measured.fills.is_some() { measured.share } else { kept.share };
+            !kept.of(measured.key, measured.flow, measured.room.size(), share)
+        });
         if self.measures.len() == MEASURES {
             self.measures.remove(0);
         }
         self.measures.push((measured, pass, handed));
     }
 
-    /// The sizing measure of the content keyed `key` in `flow`, a room of the size `room` and the share `share`, with
-    /// what its run handed forward, taken in the pass `pass`: it becomes the most recently used.
+    /// The sizing measure of the content keyed `key` in `flow`, a room of the size `room` and the share `share`
+    /// (`Measured::of`), with what its run handed forward, taken in the pass `pass`: it becomes the most recently used.
     fn measure_in(&mut self, key: Key, flow: Flow, room: Vec2, share: Option<f32>, pass: u64) -> Option<(Measured, Handed)> {
         let at = self.measures.iter().position(|(kept, ..)| kept.of(key, flow, room, share))?;
         let (measured, _, handed) = self.measures.remove(at);
@@ -573,25 +578,18 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
     });
 }
 
-/// The axis the content of the memoized view `id` filled in its last run of this kind (`sizing`), else of the other
-/// kind, with the filling child's weight: the run of this pass once one ran, else the kept one. `None` before any run
-/// showed it.
-pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<(craft_behavior::Axis, f32)> {
-    let (own, other) = (usize::from(!sizing), usize::from(sizing));
-    with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.sizes[own].or(entry.sizes[other])).and_then(|measured| measured.fills))
-}
-
-/// What the content of the memoized view `id` took along the axis it filled besides its filling children
-/// (`Measured::fixed`): in its measuring run of this pass once one ran, which measured the content the body's share
-/// came from, else in its last run of this kind (`sizing`), else of the other kind; 0 before any run showed it.
-pub(crate) fn fixed(ctx: &Context, id: Id, sizing: bool) -> f32 {
+/// The axis the content of the memoized view `id` filled, with its filling children's weight and what it took along
+/// that axis besides them (`Measured::fixed`), all of one run: its measuring run of this pass once one ran, which
+/// measured the content the body's share came from, else its last run of this kind (`sizing`), else of the other kind.
+/// `None` before any run showed it, and when that run's content filled no axis.
+pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<(craft_behavior::Axis, f32, f32)> {
     let (own, other) = (usize::from(!sizing), usize::from(sizing));
     with(ctx, |store, pass_nr, _| {
         let entry = store.entries.get(&id)?;
         let this_pass = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
-        this_pass.or(entry.sizes[own]).or(entry.sizes[other]).map(|measured| measured.fixed)
+        let measured = this_pass.or(entry.sizes[own]).or(entry.sizes[other])?;
+        measured.fills.map(|(axis, weight)| (axis, weight, measured.fixed))
     })
-    .unwrap_or(0.0)
 }
 
 /// The extent the child `id` took in this pass's measuring run once it ran, else in the last real run that showed it,

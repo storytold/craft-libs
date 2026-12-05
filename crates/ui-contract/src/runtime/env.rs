@@ -208,7 +208,9 @@ pub struct Scoped {
     /// `FooterSlot` shown under it takes that size and is where the footer is drawn.
     pub(crate) footer_slot: Option<FooterSlotOf>,
     /// The `Stack` or `Row` body that encloses the scope and the axis it runs along, when a child that fills that
-    /// axis shares the room its siblings leave (set only where the body is given the axis).
+    /// axis shares the room its siblings leave (set only where the body is given the axis). In the content of a memoized
+    /// view whose filling children split the view's share of such a body, it holds the view in place of a body
+    /// (`start_view_room`).
     pub(crate) fill_body: Option<(Id, craft_behavior::Axis)>,
     /// What each child of `fill_body` that fills its main axis takes along it this pass: the room less the measured
     /// extents of the other children and the gaps, over the number of children that fill. `None` while the body is
@@ -610,7 +612,7 @@ impl Scoped {
         self.content_fill_view = content_fills.map(|axis| (view, axis));
         // The content's children that fill the shared axis split the view's share as the body's children do: each
         // takes the body's share of one weight times its own weight, and the view takes their sum with the rest of its
-        // content (`layout::view_fixed`).
+        // content (`layout::take_view_fill`).
         if let Some(axis) = shares.filter(|axis| fills == Some(*axis)) {
             self.fill_body = Some((view, axis));
             self.fill_share = share;
@@ -638,7 +640,8 @@ impl Scoped {
         self.stack_gap.filter(|(body, _)| self.flow_of() == Some(*body)).map(|(_, gap)| gap)
     }
 
-    /// The axis the enclosing body shares among its direct children that fill it (`fill_body`).
+    /// The axis the enclosing body, or the memoized view that stands in for it, shares among its direct children that
+    /// fill it (`fill_body`).
     pub(crate) const fn shares(&self) -> Option<craft_behavior::Axis> {
         match self.fill_body {
             Some((_, axis)) => Some(axis),

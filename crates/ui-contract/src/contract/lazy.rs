@@ -100,12 +100,11 @@ impl Lazy {
         // A memoized view whose content filled the axis the body around it shares is one of the children that fill
         // that body: a real run shows it in its share, its content's weight times the share of one, as the body gives a
         // child that fills it directly, with the room its content takes besides its filling children.
-        let fixed = lazy::fixed(&ctx, id, sizing);
         let share = env
             .shares()
             .filter(|_| memo && real)
-            .and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis))
-            .and_then(|(axis, weight)| crate::layout::fill_share(&env, axis).map(|share| (axis, share * weight + fixed)));
+            .and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, ..)| *along == axis))
+            .and_then(|(axis, weight, fixed)| crate::layout::fill_share(&env, axis).map(|share| (axis, share * weight + fixed)));
         // A memoized view is one unit of the shrinking row around it. A row that narrows it gives it at most the width
         // its measuring run settled on, the room its place then holds, so a new width runs it. A view the row does not
         // narrow shows as in no room, in the row's flow region: its room does not follow its own content's width, so a
@@ -162,8 +161,8 @@ impl Lazy {
         if real && memo {
             crate::runtime::memory::claim_id(&ctx, id, "two memoized views share an id in one pass");
         }
-        // The children that fill inside a memoized view take the share its body offers it (`Scoped::fill_view`): a
-        // sizing measure is of one share.
+        // The children that fill inside a memoized view take the share its body offers it (`Scoped::fill_share`): a
+        // sizing measure of content that filled is of one share.
         let offered = if memo { env.fill_share } else { None };
         let call = if real { Call::Real(place) } else { Call::Measuring { room: sizing.then_some(available), flow: place.flow, share: offered } };
         // Scroll owners with queued moves wake the settled regions holding them, as routed intents do.
