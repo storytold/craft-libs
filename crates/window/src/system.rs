@@ -312,7 +312,9 @@ impl WindowSystem for ListingWindows {
             }
             None => kept,
         };
-        listed.last = Some((now, monitors.clone()));
+        // An overlapping attempt that started later may have recorded a later time; the last attempt's time stays.
+        let at = listed.last.as_ref().map_or(now, |(at, _)| now.max(*at));
+        listed.last = Some((at, monitors.clone()));
         monitors
     }
 }
@@ -674,6 +676,36 @@ mod tests {
             listing.set(Arc::downgrade(&system)).unwrap();
             assert_eq!(names(system.monitors()), ["B"], "the older listing returns the newer monitors");
             assert_eq!(names(system.monitors()), ["B"], "and leaves them listed");
+            assert_eq!(listings.load(Ordering::SeqCst), 2);
+        }
+
+        /// When attempts overlap, the next listing waits for the latest attempt's time, not the time of the attempt that
+        /// ended last.
+        #[test]
+        fn overlapping_attempts_keep_the_latest_attempt_time() {
+            let listing: Arc<std::sync::OnceLock<std::sync::Weak<ListingWindows>>> = Arc::default();
+            let listings = Arc::new(AtomicUsize::new(0));
+            let (seen, count) = (Arc::clone(&listing), Arc::clone(&listings));
+            let (time, now) = clock();
+            let moved = Arc::clone(&time);
+            let system = Arc::new(ListingWindows::timed(
+                move || match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        // A newer attempt starts later and fails while this one runs; this one then succeeds.
+                        advance(&moved, RELIST_AFTER / 2);
+                        let system = seen.get().and_then(std::sync::Weak::upgrade).unwrap();
+                        assert!(system.monitors().is_empty());
+                        Some(vec![monitor("A", [0, 0], [1920, 1080], 1.0)])
+                    }
+                    1 => None,
+                    _ => Some(vec![monitor("B", [0, 0], [2560, 1440], 1.0)]),
+                },
+                now,
+            ));
+            listing.set(Arc::downgrade(&system)).unwrap();
+            assert_eq!(names(system.monitors()), ["A"]);
+            advance(&time, RELIST_AFTER / 2);
+            assert_eq!(names(system.monitors()), ["A"], "no listing starts at the older attempt's deadline");
             assert_eq!(listings.load(Ordering::SeqCst), 2);
         }
 
