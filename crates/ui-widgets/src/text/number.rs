@@ -265,6 +265,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
+    /// While the field has the focus, typing and the step keys (arrows, Page keys, the step halves, AccessKit
+    /// Increment and Decrement) change only its text; the value changes once, when the text commits (Enter, Tab, a
+    /// click elsewhere), and Escape puts the text back. A font size or a stroke width in an options bar. A step without
+    /// the focus, the wheel, a scrub and the presets still apply at once.
+    #[prop(flag)]
+    applies_on_commit: bool,
     /// Retain finite f32 values through typed edits, steps and scrubs, independent of display decimals.
     /// The field keeps the normal number-cell width even with content sizing; long exact text scrolls while editing.
     #[prop]
@@ -340,6 +346,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
     stepped: bool,
+    /// The text a step of this pass put in, in the shown unit, for a field that applies on commit: the next step of
+    /// the same pass starts from it, as the draft changes only in the next pass.
+    drafted: Option<f64>,
     /// The inside label's glyph before the text (`EnvView::inside_label`), measured in measure and parts for paint.
     leading: Vec<Adornment>,
     /// The unit, chevrons and any trailing step strip, measured in measure and parts for paint.
@@ -408,6 +417,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup_slider: None,
             snap_popup_slider: true,
             snap_typed: false,
+            applies_on_commit: false,
             round_trip_f32: false,
             truncate_typed: false,
             automatic: false,
@@ -432,6 +442,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             track: 0.0,
             picked: None,
             stepped: false,
+            drafted: None,
             leading: Vec::new(),
             trailing: Vec::new(),
             value_width: 0.0,
@@ -773,6 +784,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             rule: self.rule(),
             snap: self.snap_typed && !self.round_trip_f32,
             defer_plain: self.field_look == super::FieldLook::Inline,
+            on_commit: self.applies_on_commit,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
             truncate: self.truncate_typed,
@@ -877,22 +889,40 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// One step of `notches` (up positive) scaled by `scale`, from the applied value or from blank, by the stepper when
     /// the field has one and by the rule otherwise. A wheel run commits first and the step starts from the value it
-    /// showed.
+    /// showed. A field that applies on commit and has the focus steps its text instead: from the draft when it reads
+    /// as a number, and the value stays until the text commits.
     fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64) {
         self.stepped = true;
         if cx.in_wheel_run() {
             cx.commit();
         }
         let rule = self.rule();
-        let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
+        let drafts = self.applies_on_commit && cx.is_focused();
+        let typed = if drafts { self.drafted.or_else(|| self.draft_number(cx)) } else { None };
+        let from = typed.or_else(|| self.shown_number(cx.value())).unwrap_or_else(|| rule.blank());
         let next = match &self.stepper {
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
             None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
             None => rule.stepped(from, notches, scale),
         };
-        if let Some(next) = self.write_number(self.to_stored(next)) {
+        let Some(next) = self.write_number(self.to_stored(next)) else { return };
+        if drafts {
+            let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+            let text = self.ruled(&cx.env, false, names).format(&V::of_number(next));
+            self.drafted = Some(self.to_shown(next));
+            cx.set_draft(Some(text));
+        } else {
             cx.set(V::of_number(next));
         }
+    }
+
+    /// The number the text part's draft reads as, in the shown unit; `None` with no draft or one that is no number.
+    fn draft_number(&self, cx: &Cx<'_, Self>) -> Option<f64> {
+        let draft = cx.text(&text_part::<V>())?.draft.clone()?;
+        let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+        let start = cx.value().cloned().or_else(V::blank).unwrap_or_else(|| V::of_number(self.rule().blank()));
+        let read = self.ruled(&cx.env, false, names).parse(&draft, &start).ok()?;
+        self.shown_number(Some(&read))
     }
 
     /// The rect of the inside label's glyph, the text, the unit and the chevrons inside `rect`.
@@ -1084,6 +1114,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
         self.options.refuse_keys = self.whole_percent_typing;
+        self.options.steps_draft = self.applies_on_commit;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));

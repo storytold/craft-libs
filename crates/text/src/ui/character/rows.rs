@@ -98,6 +98,16 @@ impl Lengths<'_> {
 
     /// As [`row`](Self::row), the field carrying the document `key` a host focuses it by.
     pub(crate) fn row_keyed(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
+        self.show_row(ui, spec, key, false)
+    }
+
+    /// As [`row`](Self::row), the field changing its value only when its typed or stepped text commits
+    /// ([`NumberField::applies_on_commit`]): an options bar's size.
+    pub(crate) fn row_on_commit(&self, ui: &mut Ui, spec: LengthRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
+        self.show_row(ui, spec, None, true)
+    }
+
+    fn show_row(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>, on_commit: bool) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value))));
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -111,6 +121,7 @@ impl Lengths<'_> {
                 Some(key) => field.doc_key(key),
                 None => field,
             };
+            let field = if on_commit { field.applies_on_commit() } else { field };
             let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
             (out.edit.events, out.preset)
         });
