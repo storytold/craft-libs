@@ -2031,6 +2031,71 @@ fn the_info_panel_shows_a_drags_start_in_place_of_cmyk_and_announces_it_once() {
     assert!(announced(&fixture).is_empty(), "the drag's end says nothing");
 }
 
+/// Two Info panels in one context remember their drag starts apart: each announces its own start once, and repaints
+/// say nothing more.
+#[trial]
+fn two_info_panels_each_announce_their_drag_start_once() {
+    use craft_color_ui::ui::{InfoMeasure, InfoPanel, InfoReadings};
+
+    let mut fixture = Fixture::new(|ui| {
+        let first = InfoReadings::new().measure(Some(InfoMeasure::drag_start(["20", "21"]))).document(Some([640, 480]));
+        let _ = InfoPanel::new("Info", &first).show(ui);
+        let second = InfoReadings::new().measure(Some(InfoMeasure::drag_start(["35", "12"]))).document(Some([640, 480]));
+        let _ = InfoPanel::new("Info", &second).show(ui);
+    });
+    let announced = |fixture: &Fixture| craft_ui::runtime::frame::take_output(fixture.ctx()).announcements;
+    fixture.room(COLOR_ROOM).settle();
+    let said = announced(&fixture);
+    assert!(
+        said.len() == 2 && said.iter().any(|text| text.contains("21")) && said.iter().any(|text| text.contains("35")),
+        "each start once: {said:?}"
+    );
+    fixture.idle(3);
+    let said = announced(&fixture);
+    assert!(said.is_empty(), "unchanged starts are not announced again: {said:?}");
+}
+
+/// A drag that ends while the panel shows no document is forgotten: the same start on the next drag is announced again.
+#[trial]
+fn a_drag_start_is_announced_again_after_the_no_document_state() {
+    use craft_color_ui::ui::{InfoMeasure, InfoPanel, InfoReadings};
+
+    let document = Rc::new(Cell::new(true));
+    let held = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        let readings = if held.get() {
+            InfoReadings::new().measure(Some(InfoMeasure::drag_start(["20", "21"]))).document(Some([640, 480]))
+        } else {
+            InfoReadings::new()
+        };
+        let _ = InfoPanel::new("Info", &readings).show(ui);
+    });
+    let announced = |fixture: &Fixture| craft_ui::runtime::frame::take_output(fixture.ctx()).announcements;
+    fixture.room(COLOR_ROOM).settle();
+    assert_eq!(announced(&fixture).len(), 1, "the start is announced");
+
+    document.set(false);
+    fixture.settle();
+    assert!(fixture.by_label("No document").is_some(), "the panel shows no document");
+    let _ = announced(&fixture);
+
+    document.set(true);
+    fixture.settle();
+    let said = announced(&fixture);
+    assert!(said.len() == 1 && said[0].contains("20"), "the same start on a new drag is announced again: {said:?}");
+}
+
+/// A missing readout shows an en dash.
+#[trial]
+fn the_info_panel_shows_a_dash_for_a_missing_readout() {
+    let mut fixture = Fixture::new(|ui| {
+        let readings = craft_color_ui::ui::InfoReadings::new().document(Some([640, 480]));
+        let _ = craft_color_ui::ui::InfoPanel::new("Info", &readings).show(ui);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "\u{2013}"), "a missing colour value shows an en dash");
+}
+
 /// A click on a harmony wheel's marker reports that marker, as the disc under it does.
 #[trial]
 fn a_click_on_a_harmony_wheel_marker_reports_it() {
