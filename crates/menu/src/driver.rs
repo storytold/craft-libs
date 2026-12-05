@@ -23,7 +23,8 @@ pub enum Event {
     /// equivalent the app's key handling doesn't know ([`crate::Item::layout_shortcut`]): the
     /// item's command.
     Click(CommandRef),
-    /// A key equivalent was pressed: the shortcut, to be handled as the key press it was.
+    /// A key equivalent was pressed: the shortcut, to be handled as the key press it was. No key-up
+    /// of it reaches egui, so the driver adds the release too.
     Key(Chord),
     /// An item whose shortcut a text field handles itself (Edit › Copy, Undo) was clicked while a
     /// text field has the keys: the shortcut, to be handled as a press and release of it.
@@ -389,10 +390,12 @@ impl NativeMenu {
     /// backend reports no menu open again, so a backend that wrongly keeps reporting one open costs one click, not
     /// every click. The filter asks for the menu to close here, on the call after the click.
     ///
-    /// AppKit takes only the key-down: winit still delivers the key-up (it forwards key-ups while
-    /// ⌘ is held). So a key equivalent adds just its press, ahead of its key-up when that is
-    /// already queued. Adding a made-up release as well sends two key-ups; in PhotoCraft, which
-    /// reads a ⌘V release without a press as an image paste, that made ⌘V paste three times.
+    /// AppKit takes only the key-down. winit forwards the key-up, but egui-winit passes on only the
+    /// key-ups of key-downs it delivered itself, so egui never sees it. A key equivalent is
+    /// therefore a tap, its press and its release: with the press alone the runtime kept the key
+    /// held and read the next press of the same shortcut as a repeat, which runs nothing (#3895). A
+    /// key-up already queued stands for the release, so there are never two; in PhotoCraft, which
+    /// reads a ⌘V release without a press as an image paste, two made ⌘V paste three times.
     /// ⌘C, ⌘X and ⌘V follow [`ClipboardKeys`].
     pub fn poll(&mut self, ctx: &egui::Context) {
         let host = WindowHost::of(ctx);
@@ -405,8 +408,7 @@ impl NativeMenu {
         host.menu_open(root, self.backend.tracking());
         for e in self.backend.drain() {
             match e {
-                Event::Key(chord) => self.add_key(&host, &chord, false),
-                Event::Tap(chord) => self.add_key(&host, &chord, true),
+                Event::Key(chord) | Event::Tap(chord) => self.add_key(&host, &chord),
                 Event::Click(command) => self.clicks.push(command),
                 Event::Handled(_) => {}
                 // A menu opening changes nothing the menus show, so it does not re-sync them.
@@ -424,8 +426,9 @@ impl NativeMenu {
         std::mem::take(&mut self.opened)
     }
 
-    /// `tap`: a press and its release, for a click that stands for the key (no key-up follows).
-    fn add_key(&mut self, host: &WindowHost, chord: &Chord, tap: bool) {
+    /// A press of `chord` and its release: no key-up follows a key equivalent ([`NativeMenu::poll`]) or a click
+    /// that stands for the key.
+    fn add_key(&mut self, host: &WindowHost, chord: &Chord) {
         let clipboard = self.clipboard == ClipboardKeys::Egui && chord.mods == Mods::CMD && !self.gate.recording_shortcut;
         let equivalent = match chord.key {
             Key::C if clipboard => KeyEquivalent::Copy,
@@ -434,8 +437,7 @@ impl NativeMenu {
                 self.paste = true;
                 return;
             }
-            _ if tap => KeyEquivalent::Tap(*chord),
-            _ => KeyEquivalent::Press(*chord),
+            _ => KeyEquivalent::Tap(*chord),
         };
         host.key_equivalent(host.key_window(), equivalent);
     }
