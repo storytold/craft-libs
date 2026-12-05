@@ -1,0 +1,246 @@
+//! Windows icon and cursor containers: detection, round-trips, DIB frames and malformed input.
+
+use craft_image_codecs::*;
+
+fn rgba_image(width: u32, height: u32, pixels: &[[u8; 4]]) -> Image {
+    Image::from_u8(width, height, ChannelLayout::Rgba, pixels.iter().flat_map(|p| p.iter().copied()).collect()).unwrap()
+}
+
+fn rgba_pixels(width: u32, height: u32, seed: u8) -> Vec<[u8; 4]> {
+    (0..width * height)
+        .map(|i| [((i * 7 + u32::from(seed)) % 256) as u8, ((i * 13 + u32::from(seed)) % 256) as u8, ((i * 29 + u32::from(seed)) % 256) as u8, 255])
+        .collect()
+}
+
+fn le16(value: u16) -> [u8; 2] {
+    value.to_le_bytes()
+}
+
+fn le32(value: u32) -> [u8; 4] {
+    value.to_le_bytes()
+}
+
+/// An icon or cursor container holding one frame: `ICONDIR` (reserved, type, one image) and one
+/// `ICONDIRENTRY`, then the frame.
+fn container(kind: u16, width: u8, height: u8, frame: &[u8], hotspot: (u16, u16)) -> Vec<u8> {
+    let mut out = Vec::with_capacity(22 + frame.len());
+    out.extend_from_slice(&[0, 0]); // reserved
+    out.extend_from_slice(&kind.to_le_bytes()); // 1 icon, 2 cursor
+    out.extend_from_slice(&1u16.to_le_bytes()); // one image
+    out.push(width);
+    out.push(height);
+    out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    out.extend_from_slice(&hotspot.0.to_le_bytes()); // hotspot x
+    out.extend_from_slice(&hotspot.1.to_le_bytes()); // hotspot y
+    out.extend_from_slice(&(frame.len() as u32).to_le_bytes()); // size
+    out.extend_from_slice(&22u32.to_le_bytes()); // offset
+    out.extend_from_slice(frame);
+    out
+}
+
+/// A cursor container holding one DIB frame.
+fn cur_container(width: u8, height: u8, dib: &[u8], hotspot: (u16, u16)) -> Vec<u8> {
+    container(2, width, height, dib, hotspot)
+}
+
+/// A 32-bit (BGRA) DIB frame with its doubled `biHeight` and AND mask, as an icon stores it.
+fn dib_32(width: usize, height: usize, pixels: &[[u8; 4]]) -> Vec<u8> {
+    let mut dib = vec![0u8; 40];
+    dib[0..4].copy_from_slice(&le32(40));
+    dib[4..8].copy_from_slice(&le32(width as u32));
+    dib[8..12].copy_from_slice(&le32((height * 2) as u32)); // the frame height is doubled
+    dib[12..14].copy_from_slice(&le16(1)); // planes
+    dib[14..16].copy_from_slice(&le16(32)); // bits per pixel
+    dib[16..20].copy_from_slice(&le32(0)); // compression: BI_RGB
+    let xor_stride = width * 4;
+    let and_stride = width.div_ceil(32) * 4;
+    let xor_len = xor_stride * height;
+    let and_len = and_stride * height;
+    let mut xor = vec![0u8; xor_len];
+    for y in 0..height {
+        let source = height - 1 - y; // XOR rows are bottom-up
+        for x in 0..width {
+            let p = &pixels[source * width + x];
+            let at = y * xor_stride + x * 4;
+            xor[at..at + 4].copy_from_slice(&[p[2], p[1], p[0], p[3]]); // BGRA
+        }
+    }
+    let mut and = vec![0u8; and_len];
+    if height > 1 && width > 1 {
+        and[0] |= 1u8 << 6; // pixel (bottom row, col 1) is transparent
+    }
+    dib.extend_from_slice(&xor);
+    dib.extend_from_slice(&and);
+    dib
+}
+
+fn rgba_bytes(pixels: &[[u8; 4]]) -> Vec<u8> {
+    pixels.iter().flat_map(|p| p.iter().copied()).collect()
+}
+
+/// A PNG carrying an iCCP chunk inflating to `profile` zero bytes.
+fn png_with_profile(profile: usize) -> Vec<u8> {
+    use std::io::Write;
+    let img = rgba_image(8, 6, &rgba_pixels(8, 6, 1));
+    let png = encode(&img, Format::Png, &EncodeOptions::default()).unwrap();
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    z.write_all(&vec![0u8; profile]).unwrap();
+    let mut data = b"icc\0\0".to_vec();
+    data.extend_from_slice(&z.finish().unwrap());
+    let mut crc = flate2::Crc::new();
+    crc.update(b"iCCP");
+    crc.update(&data);
+    let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+    chunk.extend_from_slice(b"iCCP");
+    chunk.extend_from_slice(&data);
+    chunk.extend_from_slice(&crc.sum().to_be_bytes());
+    // Signature (8) and IHDR (25), then the profile.
+    let mut png_icc = png[..33].to_vec();
+    png_icc.extend_from_slice(&chunk);
+    png_icc.extend_from_slice(&png[33..]);
+    png_icc
+}
+
+/// An icon whose one PNG frame carries an iCCP chunk inflating to `profile` zero bytes.
+fn icon_with_profile(profile: usize) -> Vec<u8> {
+    let png_icc = png_with_profile(profile);
+    let mut ico = vec![0, 0, 1, 0, 1, 0, 8, 6, 0, 0, 0, 0, 0, 0];
+    ico.extend_from_slice(&(png_icc.len() as u32).to_le_bytes());
+    ico.extend_from_slice(&22u32.to_le_bytes());
+    ico.extend_from_slice(&png_icc);
+    ico
+}
+
+/// An 8-bit paletted DIB frame with its doubled `biHeight`, `biClrUsed` palette and AND mask.
+fn dib_8(width: usize, height: usize, indices: &[u8], palette: &[[u8; 3]]) -> Vec<u8> {
+    let mut dib = vec![0u8; 40];
+    dib[0..4].copy_from_slice(&le32(40));
+    dib[4..8].copy_from_slice(&le32(width as u32));
+    dib[8..12].copy_from_slice(&le32((height * 2) as u32)); // the frame height is doubled
+    dib[12..14].copy_from_slice(&le16(1)); // planes
+    dib[14..16].copy_from_slice(&le16(8)); // bits per pixel
+    dib[16..20].copy_from_slice(&le32(0)); // compression: BI_RGB
+    dib[32..36].copy_from_slice(&le32(palette.len() as u32)); // biClrUsed
+    for [r, g, b] in palette {
+        dib.extend_from_slice(&[*b, *g, *r, 0]); // palette entries are BGRA
+    }
+    let xor_stride = width.div_ceil(4) * 4;
+    let and_stride = width.div_ceil(32) * 4;
+    let mut xor = vec![0u8; xor_stride * height];
+    for y in 0..height {
+        let source = height - 1 - y; // XOR rows are bottom-up
+        xor[y * xor_stride..y * xor_stride + width].copy_from_slice(&indices[source * width..source * width + width]);
+    }
+    let mut and = vec![0u8; and_stride * height];
+    and[0] |= 1u8 << 7; // the bottom row's first pixel is transparent
+    dib.extend_from_slice(&xor);
+    dib.extend_from_slice(&and);
+    dib
+}
+
+#[test]
+fn ico_roundtrips_a_png_frame_losslessly() {
+    let pixels = rgba_pixels(9, 7, 3);
+    let img = rgba_image(9, 7, &pixels);
+    let bytes = encode(&img, Format::Ico, &EncodeOptions::default()).unwrap();
+    assert_eq!(detect(&bytes), Some(Format::Ico));
+    let back = decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (9, 7));
+    assert_eq!(back.data(), rgba_bytes(&pixels).as_slice());
+}
+
+#[test]
+fn an_rgb_png_frame_widens_to_rgba() {
+    let rgb = Image::from_u8(2, 2, ChannelLayout::Rgb, vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 10, 20, 30]).unwrap();
+    let png = encode(&rgb, Format::Png, &EncodeOptions::default()).unwrap();
+    let icon = container(1, 2, 2, &png, (0, 0));
+    let back = decode_as_with(Format::Ico, &icon, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.layout(), ChannelLayout::Rgba);
+    assert_eq!(back.dimensions(), (2, 2));
+    let want: Vec<u8> = [[255u8, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [10, 20, 30, 255]].concat();
+    assert_eq!(back.data(), &want[..]);
+}
+
+#[test]
+fn cur_roundtrips_a_png_frame_and_keeps_its_hotspot() {
+    let pixels = rgba_pixels(8, 6, 5);
+    let img = rgba_image(8, 6, &pixels);
+    let bytes = encode(&img.with_cursor_hotspot((9, 5)), Format::Cur, &EncodeOptions::default()).unwrap();
+    assert_eq!(detect(&bytes), Some(Format::Cur));
+    let back = decode_as_with(Format::Cur, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (8, 6));
+    assert_eq!(back.cursor_hotspot(), Some((9, 5)));
+    assert_eq!(back.data(), rgba_bytes(&pixels).as_slice());
+}
+
+#[test]
+fn icon_and_cursor_registry_and_detection() {
+    assert_eq!(detect(&[0, 0, 1, 0, 1, 0, 16, 16]), Some(Format::Ico));
+    assert_eq!(detect(&[0, 0, 2, 0, 1, 0, 16, 16]), Some(Format::Cur));
+    assert_eq!(detect(&[0, 0, 2, 0, 0, 0]), None, "a cursor with no images");
+    assert_eq!(from_extension("icon.ico"), Some(Format::Ico));
+    assert_eq!(from_extension("arrow.cur"), Some(Format::Cur));
+    assert!(caps(Format::Ico).read && caps(Format::Ico).write);
+    assert!(caps(Format::Cur).read && caps(Format::Cur).write);
+    assert_eq!(Format::Cur.max_dimensions(), Some((256, 256)));
+}
+
+#[test]
+fn cursor_dib_32bit_frame_decodes_bgra_and_applies_the_and_mask() {
+    let pixels: &[[u8; 4]] = &[
+        [255, 0, 0, 255], // top-left: red
+        [0, 0, 255, 128], // top-right: blue, translucent through its alpha
+        [0, 255, 0, 255], // bottom-left: green
+        [0, 0, 0, 255],   // bottom-right: black, made transparent by the AND mask
+    ];
+    let dib = dib_32(2, 2, pixels);
+    let bytes = cur_container(2, 2, &dib, (7, 9));
+    let back = decode_as_with(Format::Cur, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+    assert_eq!(back.cursor_hotspot(), Some((7, 9)));
+    // The rows decode bottom-up XOR data to top-down RGBA, BGRA to RGBA, alpha to alpha, and the
+    // AND mask to transparency.
+    let want: Vec<u8> = [[255u8, 0, 0, 255], [0, 0, 255, 128], [0, 255, 0, 255], [0, 0, 0, 0]].concat();
+    assert_eq!(back.data(), &want[..], "the DIB's BGRA rows decode to RGBA");
+}
+
+#[test]
+fn paletted_dib_frame_uses_its_palette_and_and_mask() {
+    let palette = [[255u8, 0, 0], [0, 255, 0], [0, 0, 255]];
+    let dib = dib_8(2, 2, &[0, 1, 2, 0], &palette);
+    let bytes = cur_container(2, 2, &dib, (0, 0));
+    let back = decode_as_with(Format::Cur, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+    let want: Vec<u8> = [
+        [255u8, 0, 0, 255], // top-left: red from index 0
+        [0, 255, 0, 255],   // top-right: green from index 1
+        [0, 0, 255, 0],     // bottom-left: blue from index 2, transparent through the AND mask
+        [255, 0, 0, 255],   // bottom-right: red from index 0
+    ]
+    .concat();
+    assert_eq!(back.data(), &want[..]);
+}
+
+#[test]
+fn an_icon_frame_profile_is_bounded_by_max_alloc() {
+    let icon = icon_with_profile(4096);
+    let back = decode(&icon).unwrap();
+    assert_eq!(back.dimensions(), (8, 6));
+    assert_eq!(back.icc.as_deref().map(<[u8]>::len), Some(4096));
+    // The embedded PNG's iCCP profile inflates under the same allocation budget as its pixels: a
+    // compressed profile bomb is not retained past `max_alloc`.
+    let tight = DecodeOptions { limits: Limits { max_alloc: 2048, ..Limits::default() }, ..DecodeOptions::default() };
+    let back = decode_with(&icon, &tight).unwrap();
+    assert_eq!(back.dimensions(), (8, 6));
+    assert!(back.icc.is_none(), "a profile past max_alloc is dropped");
+}
+
+#[test]
+fn truncated_icon_frames_error_without_panicking() {
+    let img = rgba_image(3, 2, &rgba_pixels(3, 2, 11));
+    let bytes = encode(&img, Format::Ico, &EncodeOptions::default()).unwrap();
+    let mut truncated = bytes.clone();
+    let size = u32::from_le_bytes([truncated[14], truncated[15], truncated[16], truncated[17]]);
+    truncated.truncate(22 + size as usize - 1);
+    assert!(decode_as_with(Format::Ico, &truncated, &DecodeOptions::default()).is_err());
+}

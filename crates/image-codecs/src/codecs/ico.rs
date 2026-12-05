@@ -1,0 +1,322 @@
+//! Windows icon and cursor containers: the `ICONDIR` and `ICONDIRENTRY` records that hold
+//! PNG or DIB frames, with a single-frame image as the primary/largest valid entry.
+
+use crate::codecs::png;
+use crate::error::CodecError;
+use crate::fidelity::Plan;
+use crate::format::Format;
+use crate::image::{ChannelLayout, Image, SampleType};
+use crate::options::{EncodeOptions, Limits};
+
+const ICON_FORMAT: u16 = 1;
+const CURSOR_FORMAT: u16 = 2;
+const ICON_DIRECTORY_SIZE: usize = 6;
+const ICON_ENTRY_SIZE: usize = 16;
+const ICON_DATA_OFFSET: usize = ICON_DIRECTORY_SIZE + ICON_ENTRY_SIZE;
+const MAX_ICON_DIMENSIONS: u32 = 256;
+
+#[derive(Debug, Clone, Copy)]
+struct IconEntry {
+    width: u8,
+    height: u8,
+    hotspot: (u16, u16),
+    size: u32,
+    offset: u32,
+}
+
+fn le_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    bytes.get(at..at.checked_add(2)?)?.try_into().ok().map(u16::from_le_bytes)
+}
+
+fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    bytes.get(at..at.checked_add(4)?)?.try_into().ok().map(u32::from_le_bytes)
+}
+
+fn le_i32(bytes: &[u8], at: usize) -> Option<i32> {
+    bytes.get(at..at.checked_add(4)?)?.try_into().ok().map(i32::from_le_bytes)
+}
+
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+fn icon_format(format: Format) -> Option<u16> {
+    match format {
+        Format::Ico => Some(ICON_FORMAT),
+        Format::Cur => Some(CURSOR_FORMAT),
+        _ => None,
+    }
+}
+
+/// The entries of an icon (`00 00 01 00`) or cursor (`00 00 02 00`) directory, in file order,
+/// skipping entries whose frame lies outside the file or declare an impossible size.
+fn entries(format: Format, bytes: &[u8]) -> Result<Vec<IconEntry>, CodecError> {
+    let kind = icon_format(format).ok_or_else(|| CodecError::unsupported(format, "not a Windows icon"))?;
+    if bytes.len() < ICON_DIRECTORY_SIZE
+        || bytes[0] != 0
+        || bytes[1] != 0
+        || le_u16(bytes, 2).ok_or_else(|| CodecError::malformed(format, "truncated icon type"))? != kind
+        || le_u16(bytes, 0).ok_or_else(|| CodecError::malformed(format, "truncated icon reserved"))? != 0
+    {
+        return Err(CodecError::malformed(format, "not a Windows icon directory"));
+    }
+    let count = le_u16(bytes, 4).ok_or_else(|| CodecError::malformed(format, "truncated icon count"))?;
+    if count == 0 {
+        return Err(CodecError::malformed(format, "the icon has no images"));
+    }
+    let directory_len = ICON_DIRECTORY_SIZE + usize::from(count) * ICON_ENTRY_SIZE;
+    if bytes.len() < directory_len {
+        return Err(CodecError::malformed(format, "truncated icon directory"));
+    }
+    let mut result = Vec::new();
+    for index in 0..usize::from(count) {
+        let at = ICON_DIRECTORY_SIZE + index * ICON_ENTRY_SIZE;
+        let width = bytes[at];
+        let height = bytes[at + 1];
+        let hotspot = (
+            le_u16(bytes, at + 4).ok_or_else(|| CodecError::malformed(format, "truncated icon hotspot"))?,
+            le_u16(bytes, at + 6).ok_or_else(|| CodecError::malformed(format, "truncated icon hotspot"))?,
+        );
+        let size = le_u32(bytes, at + 8).ok_or_else(|| CodecError::malformed(format, "truncated icon size"))?;
+        let offset = le_u32(bytes, at + 12).ok_or_else(|| CodecError::malformed(format, "truncated icon offset"))?;
+        if u32::from(width) > MAX_ICON_DIMENSIONS || u32::from(height) > MAX_ICON_DIMENSIONS {
+            continue;
+        }
+        if u64::from(offset) + u64::from(size) > bytes.len() as u64 {
+            continue;
+        }
+        result.push(IconEntry { width, height, hotspot, size, offset });
+    }
+    Ok(result)
+}
+
+/// The frame area an entry declares: `0` in the width or height field means the platform's 256.
+fn declared_area(entry: &IconEntry) -> usize {
+    let width = if entry.width == 0 { MAX_ICON_DIMENSIONS as usize } else { u32::from(entry.width) as usize };
+    let height = if entry.height == 0 { MAX_ICON_DIMENSIONS as usize } else { u32::from(entry.height) as usize };
+    width * height
+}
+
+/// The primary image: the valid entry declaring the largest frame. Entries are tried from the
+/// largest, so a container of smaller frames decodes the one that holds the picture.
+fn best_entry(format: Format, bytes: &[u8], entries: &[IconEntry], limits: &Limits) -> Result<IconEntry, CodecError> {
+    if entries.is_empty() {
+        return Err(CodecError::malformed(format, "the icon has no valid images"));
+    }
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by_key(|index| std::cmp::Reverse(declared_area(&entries[*index])));
+    for index in order {
+        match decode_entry(format, bytes, &entries[index], limits) {
+            Ok(_) => return Ok(entries[index]),
+            // A frame the caller's limits exclude is not a reason to decode a smaller one: the
+            // declared image is over budget, so refuse it.
+            Err(error @ CodecError::LimitExceeded(_)) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    Err(CodecError::malformed(format, "no valid icon image"))
+}
+
+fn decode_png(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, CodecError> {
+    if payload.len() < PNG_SIGNATURE.len() || payload.get(..PNG_SIGNATURE.len()) != Some(&PNG_SIGNATURE[..]) {
+        return Err(CodecError::malformed(format, "an icon frame is neither PNG nor DIB"));
+    }
+    let image = png::decode(payload, limits)?;
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 || width > MAX_ICON_DIMENSIONS || height > MAX_ICON_DIMENSIONS {
+        return Err(CodecError::InvalidImage(format!("icon frame is {width}x{height}, outside 1x1 to {MAX_ICON_DIMENSIONS}x{MAX_ICON_DIMENSIONS}")));
+    }
+    // An icon frame is a 32-bit RGBA picture: an RGB or indexed PNG frame widens to RGBA.
+    Ok(image.converted(ChannelLayout::Rgba, SampleType::U8).into_owned())
+}
+
+fn decode_dib(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, CodecError> {
+    let bad = || CodecError::malformed(format, "truncated icon DIB frame");
+    if payload.len() < 40 || le_u32(payload, 0).ok_or_else(bad)? != 40 {
+        return Err(bad());
+    }
+    let top_down = le_i32(payload, 8).ok_or_else(bad)? < 0;
+    let width = le_i32(payload, 4).ok_or_else(bad)?.unsigned_abs();
+    let stored_height = le_i32(payload, 8).ok_or_else(bad)?.unsigned_abs();
+    let image_height = stored_height / 2;
+    if width == 0 || width > MAX_ICON_DIMENSIONS || image_height == 0 || image_height > MAX_ICON_DIMENSIONS {
+        return Err(bad());
+    }
+    limits.check(width, image_height, ChannelLayout::Rgba, SampleType::U8)?;
+    let planes = le_u16(payload, 12).ok_or_else(bad)?;
+    let bits = le_u16(payload, 14).ok_or_else(bad)?;
+    let compression = le_u32(payload, 16).ok_or_else(bad)?;
+    if planes != 1 || !matches!(bits, 1 | 2 | 4 | 8 | 24 | 32) || compression != 0 {
+        return Err(CodecError::unsupported(format, "the icon frame uses an unsupported DIB variant"));
+    }
+    let xor_stride = usize::try_from((u64::from(width) * u64::from(bits)).div_ceil(32) * 4).unwrap_or(0);
+    let and_stride = usize::try_from(u64::from(width).div_ceil(32) * 4).unwrap_or(0);
+    let xor_len =
+        xor_stride.checked_mul(image_height as usize).ok_or_else(|| CodecError::InvalidImage("icon DIB row overflows usize".to_string()))?;
+    let and_len =
+        and_stride.checked_mul(image_height as usize).ok_or_else(|| CodecError::InvalidImage("icon DIB mask overflows usize".to_string()))?;
+    let palette_count = if bits < 24 {
+        let declared = le_u32(payload, 32).ok_or_else(bad)?;
+        if declared == 0 { 1usize << bits.min(8) } else { (declared as usize).min(256) }
+    } else {
+        0
+    };
+    let palette_len = palette_count.checked_mul(4).ok_or_else(|| CodecError::InvalidImage("icon palette overflows usize".to_string()))?;
+    let xor_start = 40usize.checked_add(palette_len).ok_or_else(|| CodecError::InvalidImage("icon DIB overflows usize".to_string()))?;
+    let end = xor_start
+        .checked_add(xor_len)
+        .and_then(|at| at.checked_add(and_len))
+        .ok_or_else(|| CodecError::InvalidImage("icon DIB overflows usize".to_string()))?;
+    if payload.len() < end {
+        return Err(bad());
+    }
+    let mut out = vec![0u8; width as usize * image_height as usize * 4];
+    for y in 0..image_height as usize {
+        let row = if top_down { y } else { image_height as usize - 1 - y };
+        let xor_at = xor_start + row * xor_stride;
+        let and_at = xor_start + xor_len + row * and_stride;
+        let destination = y * (width as usize * 4);
+        for x in 0..width as usize {
+            let transparent = payload[and_at + x / 8] & (1u8 << (7 - x % 8)) != 0;
+            if bits < 24 {
+                let bit_at = x * usize::from(bits);
+                let shift = 8 - usize::from(bits) - bit_at % 8;
+                let mask_value = (1usize << bits) - 1;
+                let index = (usize::from(payload[xor_at + bit_at / 8]) >> shift) & mask_value;
+                let colour = if index < palette_count {
+                    let at = 40usize + index * 4;
+                    (payload[at + 2], payload[at + 1], payload[at], if transparent { 0 } else { 255 })
+                } else {
+                    (0, 0, 0, 255)
+                };
+                out[destination + x * 4..destination + x * 4 + 4].copy_from_slice(&[colour.0, colour.1, colour.2, colour.3]);
+            } else {
+                let at = xor_at + x * usize::from(bits / 8);
+                let alpha = if transparent {
+                    0
+                } else if bits == 32 {
+                    payload[at + 3]
+                } else {
+                    255
+                };
+                out[destination + x * 4..destination + x * 4 + 4].copy_from_slice(&[payload[at + 2], payload[at + 1], payload[at], alpha]);
+            }
+        }
+    }
+    Image::from_u8(width, image_height, ChannelLayout::Rgba, out).map_err(|e| CodecError::malformed(format, e.to_string()))
+}
+
+fn decode_entry(format: Format, bytes: &[u8], entry: &IconEntry, limits: &Limits) -> Result<Image, CodecError> {
+    let start = usize::try_from(entry.offset).map_err(|_| CodecError::malformed(format, "icon offset overflows usize"))?;
+    let size = usize::try_from(entry.size).map_err(|_| CodecError::malformed(format, "icon size overflows usize"))?;
+    let end = start.checked_add(size).ok_or_else(|| CodecError::malformed(format, "icon frame overflows the file"))?;
+    if end > bytes.len() {
+        return Err(CodecError::malformed(format, "truncated icon frame"));
+    }
+    let payload = &bytes[start..end];
+    let image = if payload.len() >= PNG_SIGNATURE.len() && payload.get(..PNG_SIGNATURE.len()) == Some(&PNG_SIGNATURE[..]) {
+        decode_png(format, payload, limits)?
+    } else if entry.size >= 40 {
+        decode_dib(format, payload, limits)?
+    } else {
+        return Err(CodecError::malformed(format, "an icon frame is neither PNG nor DIB"));
+    };
+    let mut image = image;
+    if format == Format::Cur {
+        image.meta.cursor_hotspot = Some(entry.hotspot);
+    }
+    Ok(image)
+}
+
+/// Decode the icon (`.ico`) or cursor (`.cur`) named by `format`, reading its primary image.
+pub(crate) fn decode(format: Format, bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
+    let entries = entries(format, bytes)?;
+    let entry = best_entry(format, bytes, &entries, limits)?;
+    decode_entry(format, bytes, &entry, limits)
+}
+
+/// The frame size [`decode`] returns for the primary image, read without decoding pixels.
+pub(crate) fn probe(format: Format, bytes: &[u8], limits: &Limits) -> Result<(u32, u32, Option<Vec<u8>>), CodecError> {
+    let entries = entries(format, bytes)?;
+    let entry = best_entry(format, bytes, &entries, limits)?;
+    let start = usize::try_from(entry.offset).map_err(|_| CodecError::malformed(format, "icon offset overflows usize"))?;
+    let size = usize::try_from(entry.size).map_err(|_| CodecError::malformed(format, "icon size overflows usize"))?;
+    let end = start.checked_add(size).ok_or_else(|| CodecError::malformed(format, "icon frame overflows the file"))?;
+    if end > bytes.len() {
+        return Err(CodecError::malformed(format, "truncated icon frame"));
+    }
+    let payload = &bytes[start..end];
+    if payload.len() >= PNG_SIGNATURE.len() && payload.get(..PNG_SIGNATURE.len()) == Some(&PNG_SIGNATURE[..]) {
+        png::probe(payload, limits)
+    } else if entry.size >= 40 {
+        let width = le_i32(payload, 4).ok_or_else(|| CodecError::malformed(format, "truncated icon DIB frame"))?.unsigned_abs();
+        let height = le_i32(payload, 8).ok_or_else(|| CodecError::malformed(format, "truncated icon DIB frame"))?.unsigned_abs() / 2;
+        Ok((width, height, None))
+    } else {
+        Err(CodecError::malformed(format, "an icon frame is neither PNG nor DIB"))
+    }
+}
+
+/// Encode an RGBA8 image as one PNG-backed frame in a Windows icon or cursor.
+pub(crate) fn encode(format: Format, image: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
+    let (max_width, max_height) = format.max_dimensions().unwrap_or((MAX_ICON_DIMENSIONS, MAX_ICON_DIMENSIONS));
+    if image.width() > max_width || image.height() > max_height {
+        return Err(CodecError::encode(format, format!("dimensions exceed {max_width}x{max_height}")));
+    }
+    let hotspot = if format == Format::Cur { image.meta.cursor_hotspot.unwrap_or((0, 0)) } else { (0, 0) };
+    let image = image.converted(plan.layout, plan.sample);
+    if image.layout() != ChannelLayout::Rgba || image.sample_type() != SampleType::U8 {
+        return Err(CodecError::InvalidImage("an icon frame holds RGBA8 pixels".into()));
+    }
+    let (width, height) = image.dimensions();
+    let pixels = image.to_rgba8();
+    let png = png::encode_rgba8(width, height, &pixels, opts)?;
+    let mut out = Vec::with_capacity(ICON_DATA_OFFSET + png.len());
+    out.extend_from_slice(&[0, 0]); // reserved
+    out.extend_from_slice(&icon_format(format).ok_or_else(|| CodecError::unsupported(format, "not a Windows icon"))?.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // image count
+    out.push(if width == MAX_ICON_DIMENSIONS {
+        0
+    } else {
+        u8::try_from(width).map_err(|_| CodecError::encode(format, "width exceeds the icon limit"))?
+    });
+    out.push(if height == MAX_ICON_DIMENSIONS {
+        0
+    } else {
+        u8::try_from(height).map_err(|_| CodecError::encode(format, "height exceeds the icon limit"))?
+    });
+    out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    out.extend_from_slice(&hotspot.0.to_le_bytes());
+    out.extend_from_slice(&hotspot.1.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(png.len()).map_err(|_| CodecError::encode(format, "the frame is too large for an icon"))?.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(ICON_DATA_OFFSET).map_err(|_| CodecError::encode(format, "the frame offset is invalid"))?.to_le_bytes());
+    out.extend_from_slice(&png);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_offsets_match_the_documented_layout() {
+        // ICONDIR (6) + one ICONDIRENTRY (16) + a 40-byte DIB frame at offset 22.
+        let mut bytes = vec![0u8; 62];
+        bytes[0] = 0;
+        bytes[1] = 0;
+        bytes[2..4].copy_from_slice(&ICON_FORMAT.to_le_bytes());
+        bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+        bytes[6] = 16;
+        bytes[7] = 16;
+        bytes[8..10].copy_from_slice(&0u16.to_le_bytes());
+        bytes[10..12].copy_from_slice(&3u16.to_le_bytes());
+        bytes[12..14].copy_from_slice(&5u16.to_le_bytes());
+        bytes[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bytes[18..22].copy_from_slice(&22u32.to_le_bytes());
+        bytes[22..].fill(0);
+        let entries = entries(Format::Ico, &bytes).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].width, entries[0].height), (16, 16));
+        assert_eq!(entries[0].hotspot, (3, 5));
+        assert_eq!(entries[0].size, 40);
+        assert_eq!(entries[0].offset, 22);
+    }
+}

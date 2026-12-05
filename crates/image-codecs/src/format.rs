@@ -13,6 +13,8 @@ pub enum Format {
     Bmp,
     Tga,
     Ico,
+    /// Windows cursor (`.cur`): the same container as an icon, with hotspots in entries.
+    Cur,
     /// Netpbm family: PBM/PGM/PPM (P1–P6), PAM (P7) and PFM (`PF`/`Pf`).
     Pnm,
     /// ZSoft Paintbrush: 1/2/4-bit planar palettes, 8-bit indexed and 24-bit RGB.
@@ -128,7 +130,7 @@ const TIFF_LAYOUTS: &[ChannelLayout] = &[L::Gray, L::GrayA, L::Rgb, L::Rgba, L::
 
 impl Format {
     /// Every format known to the crate (enabled or not).
-    pub const ALL: [Format; 27] = [
+    pub const ALL: [Format; 28] = [
         Format::Png,
         Format::Jpeg,
         Format::Jp2,
@@ -139,6 +141,7 @@ impl Format {
         Format::Bmp,
         Format::Tga,
         Format::Ico,
+        Format::Cur,
         Format::Pnm,
         Format::Pcx,
         Format::Xpm,
@@ -178,6 +181,7 @@ impl Format {
             Format::Bmp => "BMP",
             Format::Tga => "TGA",
             Format::Ico => "ICO",
+            Format::Cur => "CUR",
             Format::Pnm => "Netpbm",
             Format::Pcx => "PCX",
             Format::Xpm => "XPM",
@@ -212,6 +216,7 @@ impl Format {
             Format::Bmp => &["bmp", "dib"],
             Format::Tga => &["tga", "icb", "vda", "vst"],
             Format::Ico => &["ico"],
+            Format::Cur => &["cur"],
             Format::Pnm => &["pnm", "pbm", "pgm", "ppm", "pam", "pfm"],
             Format::Pcx => &["pcx"],
             Format::Xpm => &["xpm"],
@@ -244,6 +249,7 @@ impl Format {
             Format::Bmp => "image/bmp",
             Format::Tga => "image/x-tga",
             Format::Ico => "image/x-icon",
+            Format::Cur => "image/x-icon",
             Format::Pnm => "image/x-portable-anymap",
             Format::Pcx => "image/x-pcx",
             Format::Xpm => "image/x-xpixmap",
@@ -271,7 +277,7 @@ impl Format {
         match self {
             Format::Jpeg | Format::Gif | Format::Iff | Format::Sgi | Format::JpegLs => Some((65535, 65535)),
             Format::WebP => Some((16384, 16384)),
-            Format::Ico => Some((256, 256)),
+            Format::Ico | Format::Cur => Some((256, 256)),
             _ => None,
         }
     }
@@ -346,6 +352,7 @@ fn format_caps(format: Format) -> FormatCaps {
         Format::Bmp => FormatCaps { dpi: true, ..base },
         Format::Tga => FormatCaps { layouts: RGB_GRAY, ..base },
         Format::Ico => FormatCaps { layouts: &[L::Rgba], ..base },
+        Format::Cur => FormatCaps { layouts: &[L::Rgba], ..base },
         Format::Pnm => FormatCaps { depths: &[S::U8, S::U16, S::F32], layouts: ALL_LAYOUTS, ..base },
         Format::Pcx => FormatCaps { read: true, write: false, layouts: &[L::Rgb], alpha: false, ..base },
         Format::Xpm => FormatCaps { read: true, write: false, layouts: &[L::Rgba], ..base },
@@ -506,8 +513,8 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
     if b.len() >= 14 && b.starts_with(b"BM") {
         return Some(Format::Bmp);
     }
-    if b.len() >= 6 && b[0..4] == [0, 0, 1, 0] && (b[4] != 0 || b[5] != 0) {
-        return Some(Format::Ico);
+    if b.len() >= 6 && b[0] == 0 && b[1] == 0 && matches!(b[2], 1 | 2) && b[3] == 0 && u16::from_le_bytes([b[4], b[5]]) > 0 {
+        return Some(if b[2] == 1 { Format::Ico } else { Format::Cur });
     }
     if b.len() >= 3 && b[0] == b'P' && matches!(b[1], b'1'..=b'7' | b'F' | b'f') && b[2].is_ascii_whitespace() {
         return Some(Format::Pnm);
