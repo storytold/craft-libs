@@ -10,7 +10,7 @@ use craft_image_codecs::*;
 // ---------------------------------------------------------------------------
 
 #[test]
-fn every_enabled_format_is_symmetric_or_whitelisted() {
+fn feature_config_every_enabled_format_is_symmetric_or_whitelisted() {
     for f in Format::ALL {
         let c = caps(f);
         if !(c.read || c.write) {
@@ -34,7 +34,7 @@ fn exceptions_are_documented_and_unique() {
 }
 
 #[test]
-fn never_write_only_without_exception() {
+fn feature_config_never_write_only_without_exception() {
     // Stronger form: no format may be writable-but-unreadable unless listed.
     for f in writable_formats() {
         if !caps(f).read {
@@ -44,28 +44,38 @@ fn never_write_only_without_exception() {
 }
 
 #[test]
-fn default_build_formats_all_symmetric() {
+fn feature_config_default_build_formats_all_symmetric() {
     let expected = [
         Format::Png,
         Format::Jpeg,
+        #[cfg(feature = "tiff")]
         Format::Tiff,
+        #[cfg(feature = "webp")]
         Format::WebP,
         Format::Gif,
         Format::Bmp,
+        #[cfg(feature = "tga")]
         Format::Tga,
         Format::Ico,
+        #[cfg(feature = "pnm")]
         Format::Pnm,
         Format::Qoi,
+        #[cfg(feature = "exr")]
         Format::OpenExr,
         Format::Hdr,
+        #[cfg(feature = "fits")]
         Format::Fits,
+        #[cfg(feature = "dpx")]
         Format::Dpx,
+        #[cfg(feature = "dpx")]
         Format::Cineon,
+        #[cfg(feature = "iff")]
         Format::Iff,
         #[cfg(feature = "sunraster")]
         Format::SunRaster,
         #[cfg(feature = "sgi")]
         Format::Sgi,
+        #[cfg(feature = "jpegls")]
         Format::JpegLs,
     ];
     for f in expected {
@@ -74,7 +84,7 @@ fn default_build_formats_all_symmetric() {
 }
 
 #[test]
-fn avif_is_readable_only_with_the_decode_feature() {
+fn feature_config_avif_is_readable_only_with_the_decode_feature() {
     assert_eq!(caps(Format::Avif).read, cfg!(all(feature = "avif-decode", not(target_arch = "wasm32"))));
     assert_eq!(caps(Format::Avif).write, cfg!(feature = "avif"));
     let header = decode_as(Format::Avif, b"\0\0\0\x1cftypavif");
@@ -86,7 +96,7 @@ fn avif_is_readable_only_with_the_decode_feature() {
 }
 
 #[test]
-fn heif_is_detected_always_and_readable_only_with_the_feature() {
+fn feature_config_heif_is_detected_always_and_readable_only_with_the_feature() {
     let header = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
     assert_eq!(detect(header), Some(Format::Heif));
     assert_eq!(from_extension("IMG_0001.HEIC"), Some(Format::Heif));
@@ -109,6 +119,34 @@ fn detect_heif_brands() {
 }
 
 #[test]
+fn ftyp_brands_respect_prefix_and_declared_bounds() {
+    let mut prefix = *b"\0\0\0\x1cftypisomavifavismif1xx";
+    for end in 0..12 {
+        assert!(ftyp_brands(&prefix[..end]).next().is_none(), "prefix length {end}");
+    }
+    assert!(ftyp_brands(b"\0\0\0\x0cmdatheic").next().is_none());
+    assert!(ftyp_brands(&prefix).eq([b"isom", b"avis", b"mif1"]));
+    assert!(ftyp_brands(&prefix[..18]).eq([b"isom"]));
+
+    prefix[..4].copy_from_slice(&20u32.to_be_bytes());
+    assert!(ftyp_brands(&prefix).eq([b"isom", b"avis"]));
+    prefix[..4].copy_from_slice(&8u32.to_be_bytes());
+    assert!(ftyp_brands(&prefix).eq([b"isom"]));
+}
+
+#[test]
+fn detect_ftyp_keeps_its_short_brand_scan() {
+    let mut prefix = [0; 68];
+    prefix[..12].copy_from_slice(b"\0\0\0\x44ftypheic");
+    prefix[64..68].copy_from_slice(b"avif");
+    assert!(ftyp_brands(&prefix).any(|brand| brand == b"avif"));
+    assert_eq!(detect(&prefix), Some(Format::Heif));
+
+    prefix[60..64].copy_from_slice(b"avif");
+    assert_eq!(detect(&prefix), Some(Format::Avif));
+}
+
+#[test]
 fn caps_are_internally_consistent() {
     for f in Format::ALL {
         let c = caps(f);
@@ -121,7 +159,7 @@ fn caps_are_internally_consistent() {
 }
 
 #[test]
-fn caps_function_matches_method() {
+fn feature_config_caps_function_matches_method() {
     for f in Format::ALL {
         assert_eq!(caps(f), f.caps());
     }
@@ -132,7 +170,7 @@ fn caps_function_matches_method() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn detect_encoded_output_of_every_format() {
+fn feature_config_detect_encoded_output_of_every_format() {
     for f in writable_formats() {
         let img = test_image(ChannelLayout::Rgba, SampleType::U8);
         let bytes = encode(&img, f, &EncodeOptions::default()).unwrap();
@@ -206,7 +244,7 @@ fn detect_magic_cineon() {
     b[0..4].copy_from_slice(&[0x80, 0x2A, 0x5F, 0xD7]);
     assert_eq!(detect(&b), Some(Format::Cineon));
     assert_eq!(from_extension("scan.CIN"), Some(Format::Cineon));
-    assert!(caps(Format::Cineon).read && caps(Format::Cineon).write, "Cineon is read and written");
+    assert_eq!(caps(Format::Cineon).read && caps(Format::Cineon).write, cfg!(feature = "dpx"), "Cineon is read and written");
     assert!(!ASYMMETRIC_EXCEPTIONS.iter().any(|(f, _)| *f == Format::Cineon));
     // A bare magic is an error, never a panic.
     assert!(decode_as(Format::Cineon, &b).is_err());
@@ -219,7 +257,7 @@ fn detect_magic_iff() {
     assert_eq!(detect(b"FORM\0\0\0\x14PBM "), Some(Format::Iff));
     assert_eq!(from_extension("art.LBM"), Some(Format::Iff));
     assert_eq!(from_extension("art.ilbm"), Some(Format::Iff));
-    assert!(caps(Format::Iff).read && caps(Format::Iff).write, "IFF is read and written");
+    assert_eq!(caps(Format::Iff).read && caps(Format::Iff).write, cfg!(feature = "iff"), "IFF is read and written");
     assert!(caps(Format::Iff).alpha);
     assert!(caps(Format::Iff).layouts.contains(&craft_image_codecs::ChannelLayout::Rgba));
     assert!(!ASYMMETRIC_EXCEPTIONS.iter().any(|(f, _)| *f == Format::Iff));
@@ -230,7 +268,7 @@ fn detect_magic_iff() {
 }
 #[cfg(feature = "sgi")]
 #[test]
-fn detect_magic_sgi() {
+fn feature_config_detect_magic_sgi() {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image, encode};
     let img = Image::from_u8(5, 3, ChannelLayout::Rgba, (0..60).collect()).unwrap();
     let bytes = encode(&img, Format::Sgi, &EncodeOptions::default()).unwrap();
@@ -245,6 +283,7 @@ fn detect_magic_sgi() {
     assert!(decode_as(Format::Sgi, &[0x01, 0xda]).is_err());
 }
 
+#[cfg(feature = "jpegls")]
 #[test]
 fn detect_magic_jpeg_ls() {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image, encode};
@@ -261,6 +300,7 @@ fn detect_magic_jpeg_ls() {
 }
 
 /// `file` with `count` marker segments of `body` bytes each inserted right after its SOI.
+#[cfg(feature = "jpegls")]
 fn with_segments(file: &[u8], marker: u8, count: usize, body: usize) -> Vec<u8> {
     let mut out = file[..2].to_vec();
     for i in 0..count {
@@ -272,6 +312,7 @@ fn with_segments(file: &[u8], marker: u8, count: usize, body: usize) -> Vec<u8> 
     out
 }
 
+#[cfg(feature = "jpegls")]
 fn jpeg_ls_file() -> (Image, Vec<u8>) {
     let img = Image::from_u8(5, 3, ChannelLayout::Gray, (0..15).collect()).unwrap();
     let bytes = encode(&img, Format::JpegLs, &EncodeOptions::default()).unwrap();
@@ -280,6 +321,7 @@ fn jpeg_ls_file() -> (Image, Vec<u8>) {
 
 /// Grows a prefix of `bytes` as a [`PrefixDetector`] asks, starting from `first` bytes, and checks
 /// each answer against [`detect_prefix`].
+#[cfg(feature = "jpegls")]
 fn detect_by_prefix(bytes: &[u8], first: usize) -> Detection {
     let mut detector = PrefixDetector::new();
     let mut len = first.min(bytes.len());
@@ -296,6 +338,7 @@ fn detect_by_prefix(bytes: &[u8], first: usize) -> Detection {
     }
 }
 
+#[cfg(feature = "jpegls")]
 #[test]
 fn jpeg_ls_after_a_long_comment_needs_the_frame_header() {
     let (img, plain) = jpeg_ls_file();
@@ -310,6 +353,7 @@ fn jpeg_ls_after_a_long_comment_needs_the_frame_header() {
     assert_eq!(detect_prefix(&bytes), Detection::Format(Format::JpegLs));
 }
 
+#[cfg(feature = "jpegls")]
 #[test]
 fn jpeg_ls_after_many_segments_is_still_jpeg_ls() {
     // An ICC profile can span 255 APP2 segments.
@@ -324,6 +368,7 @@ fn jpeg_ls_after_many_segments_is_still_jpeg_ls() {
     assert_eq!(detect_by_prefix(&jpeg, 64), Detection::Format(Format::Jpeg));
 }
 
+#[cfg(feature = "jpegls")]
 #[test]
 fn a_cut_off_jpeg_asks_for_more_bytes() {
     let (_, plain) = jpeg_ls_file();
@@ -333,6 +378,7 @@ fn a_cut_off_jpeg_asks_for_more_bytes() {
     assert_eq!(detect_prefix(&bytes[..5]), Detection::NeedBytes(6));
     assert_eq!(detect_prefix(&bytes[..3]), Detection::NeedBytes(4));
     assert_eq!(detect_prefix(&[0xFF, 0xD8]), Detection::NeedBytes(4));
+    assert_eq!(detect(&[0xFF, 0xD8]), None);
     assert_eq!(detect(&bytes[..50]), Some(Format::Jpeg));
     assert!(decode_as(Format::JpegLs, &bytes[..50]).is_err());
     // A byte that is not a marker where one should be ends the walk: no frame header follows.
@@ -343,6 +389,7 @@ fn a_cut_off_jpeg_asks_for_more_bytes() {
     assert_eq!(detect_prefix(&[]), Detection::Unknown);
 }
 
+#[cfg(feature = "jpegls")]
 #[test]
 fn a_restart_interval_before_the_frame_header_is_jpeg_ls() {
     // A DRI segment may come before the frame header. An interval of 0 turns restarts off.
@@ -366,10 +413,16 @@ fn a_restart_interval_before_the_frame_header_is_jpeg_ls() {
         bytes.extend(std::iter::repeat_n(0, size));
         bytes.extend_from_slice(&plain[2..]);
         assert_eq!(detect(&bytes), Some(Format::JpegLs));
-        assert_eq!(decode(&bytes).is_ok(), ok, "{size} interval bytes");
+        let decoded = decode(&bytes);
+        if ok {
+            assert_eq!(decoded.unwrap().data(), img.data(), "{size} interval bytes");
+        } else {
+            assert!(matches!(decoded, Err(CodecError::Malformed { .. })), "{size} interval bytes: {decoded:?}");
+        }
     }
 }
 
+#[cfg(feature = "jpegls")]
 #[test]
 fn the_restart_interval_in_effect_at_the_scan_decides_decoding() {
     // The 5x3 file's frame header ends at byte 15, where its scan header starts.
@@ -396,6 +449,30 @@ fn the_restart_interval_in_effect_at_the_scan_decides_decoding() {
     assert!(matches!(decode(&with_dri(&[0, 2])), Err(CodecError::Unsupported { .. })));
 }
 
+#[cfg(feature = "jpegls")]
+#[test]
+fn each_component_scan_uses_the_restart_interval_in_effect_at_it() {
+    // The 5x3 RGB file codes each component in its own scan.
+    let img = Image::from_u8(5, 3, ChannelLayout::Rgb, (0..45).collect()).unwrap();
+    let plain = encode(&img, Format::JpegLs, &EncodeOptions::default()).unwrap();
+    let scans: Vec<usize> = plain.windows(2).enumerate().filter(|(_, w)| *w == [0xFF, 0xDA]).map(|(i, _)| i).collect();
+    assert_eq!(scans.len(), 3);
+    // A DRI segment with `first` before the first scan and one with `second` before the second.
+    let with_dri = |first: u16, second: u16| {
+        let mut bytes = plain[..scans[0]].to_vec();
+        for (interval, part) in [(first, &plain[scans[0]..scans[1]]), (second, &plain[scans[1]..])] {
+            bytes.extend_from_slice(&[0xFF, 0xDD, 0, 4]);
+            bytes.extend_from_slice(&interval.to_be_bytes());
+            bytes.extend_from_slice(part);
+        }
+        bytes
+    };
+    assert_eq!(decode(&with_dri(3, 3)).unwrap().data(), img.data());
+    assert_eq!(decode(&with_dri(3, 0)).unwrap().data(), img.data());
+    assert!(matches!(decode(&with_dri(3, 2)), Err(CodecError::Unsupported { .. })));
+}
+
+#[cfg(feature = "jpegls")]
 #[test]
 fn a_restart_marker_after_a_scan_of_one_interval_is_an_error() {
     // With an interval of 3 lines the 5x3 scan is one interval, which no restart marker follows.
@@ -412,6 +489,28 @@ fn a_restart_marker_after_a_scan_of_one_interval_is_an_error() {
     // Fill bytes before the restart marker do not hide it.
     bytes.splice(eoi..eoi, [0xFF, 0xFF, 0xFF, 0xD3]);
     assert!(decode(&bytes).is_err());
+}
+
+#[cfg(feature = "jpegls")]
+#[test]
+fn a_restart_marker_after_a_comment_is_an_error_while_an_interval_is_set() {
+    let (img, plain) = jpeg_ls_file();
+    let eoi = plain.len() - 2;
+    // `after` goes between the scan data and the EOI of the 5x3 file with an interval of `dri`.
+    let with = |dri: u8, after: &[u8]| {
+        let mut bytes = plain[..15].to_vec();
+        bytes.extend_from_slice(&[0xFF, 0xDD, 0, 4, 0, dri]);
+        bytes.extend_from_slice(&plain[15..eoi]);
+        bytes.extend_from_slice(after);
+        bytes.extend_from_slice(&plain[eoi..]);
+        bytes
+    };
+    const COMMENT: [u8; 4] = [0xFF, 0xFE, 0, 2];
+    assert_eq!(decode(&with(3, &COMMENT)).unwrap().data(), img.data());
+    let decoded = decode(&with(3, &[COMMENT.as_slice(), &[0xFF, 0xD0]].concat()));
+    assert!(matches!(decoded, Err(CodecError::Malformed { .. })), "{decoded:?}");
+    // With restarts off, a stray restart marker is skipped as before.
+    assert_eq!(decode(&with(0, &[COMMENT.as_slice(), &[0xFF, 0xD0]].concat())).unwrap().data(), img.data());
 }
 
 #[test]
@@ -445,7 +544,7 @@ fn a_detector_keeps_its_place_between_calls() {
 
 #[cfg(feature = "sunraster")]
 #[test]
-fn detect_magic_sun_raster() {
+fn feature_config_detect_magic_sun_raster() {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image, encode};
     let img = Image::from_u8(5, 3, ChannelLayout::Rgb, (0..45).collect()).unwrap();
     let bytes = encode(&img, Format::SunRaster, &EncodeOptions::default()).unwrap();
@@ -471,7 +570,8 @@ fn detect_magic_dicom() {
     assert_eq!(detect(&b), Some(Format::Dicom));
     assert_eq!(from_extension("scan.DCM"), Some(Format::Dicom));
     assert_eq!(from_extension("scan.dc3"), Some(Format::Dicom));
-    assert!(caps(Format::Dicom).read && !caps(Format::Dicom).write);
+    assert_eq!(caps(Format::Dicom).read, cfg!(feature = "dicom"));
+    assert!(!caps(Format::Dicom).write);
     assert!(ASYMMETRIC_EXCEPTIONS.iter().any(|(f, _)| *f == Format::Dicom));
     // A bare magic is an error, never a panic.
     assert!(decode_as(Format::Dicom, &b).is_err());
@@ -549,7 +649,7 @@ fn extensions_unique_across_formats() {
 
 #[cfg(not(feature = "sgi"))]
 #[test]
-fn sgi_requires_explicit_feature() {
+fn feature_config_sgi_requires_explicit_feature() {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image, encode};
     assert!(!caps(Format::Sgi).read && !caps(Format::Sgi).write);
     assert!(decode_as(Format::Sgi, &[]).is_err());
@@ -562,7 +662,7 @@ fn sgi_requires_explicit_feature() {
 
 #[cfg(not(feature = "sunraster"))]
 #[test]
-fn sun_raster_disabled_by_default() {
+fn feature_config_sun_raster_disabled_by_default() {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image, encode};
     let bytes = [0x59, 0xa6, 0x6a, 0x95, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 42, 0];
     assert_ne!(detect(&bytes), Some(Format::SunRaster));
@@ -570,4 +670,62 @@ fn sun_raster_disabled_by_default() {
     assert!(decode_as(Format::SunRaster, &bytes).is_err());
     let image = Image::from_u8(1, 1, ChannelLayout::Gray, vec![42]).unwrap();
     assert!(encode(&image, Format::SunRaster, &EncodeOptions::default()).is_err());
+}
+
+/// A codec the build leaves out still has its files detected, and reading, writing or inspecting
+/// one is refused with the missing feature named.
+#[test]
+fn formats_left_out_of_the_build_are_detected_and_refused_by_name() {
+    let mut dicom = vec![0u8; 128];
+    dicom.extend_from_slice(b"DICM");
+    let samples: [(Format, &str, bool, Vec<u8>); 12] = [
+        (Format::Dds, "dds", cfg!(feature = "dds"), b"DDS \x7c\0\0\0".to_vec()),
+        (Format::Dicom, "dicom", cfg!(feature = "dicom"), dicom),
+        (Format::Dpx, "dpx", cfg!(feature = "dpx"), b"SDPX\0\0\0\0".to_vec()),
+        (Format::Cineon, "dpx", cfg!(feature = "dpx"), vec![0x80, 0x2A, 0x5F, 0xD7, 0, 0, 0, 0]),
+        (Format::OpenExr, "exr", cfg!(feature = "exr"), vec![0x76, 0x2F, 0x31, 0x01, 2, 0, 0, 0]),
+        (Format::Fits, "fits", cfg!(feature = "fits"), b"SIMPLE  =                    T".to_vec()),
+        (Format::Iff, "iff", cfg!(feature = "iff"), b"FORM\0\0\0\x14ILBM".to_vec()),
+        (Format::JpegLs, "jpegls", cfg!(feature = "jpegls"), vec![0xFF, 0xD8, 0xFF, 0xF7, 0, 11]),
+        (Format::Pnm, "pnm", cfg!(feature = "pnm"), b"P6 1 1 255 abc".to_vec()),
+        (Format::WebP, "webp", cfg!(feature = "webp"), b"RIFF\x04\0\0\0WEBP".to_vec()),
+        (Format::Xpm, "xpm", cfg!(feature = "xpm"), b"/* XPM */".to_vec()),
+        (Format::Jxl, "jxl-encode", cfg!(feature = "jxl-encode"), vec![0xFF, 0x0A, 0, 0]),
+    ];
+    let image = Image::from_u8(1, 1, ChannelLayout::Rgb, vec![1, 2, 3]).unwrap();
+    let names_feature = |r: Result<_, CodecError>, f: Format, feature: &str| matches!(r, Err(CodecError::Unsupported { format, reason }) if format == f && reason.contains(feature));
+    for (format, feature, enabled, bytes) in samples {
+        assert_eq!(detect(&bytes), Some(format), "{feature}");
+        if enabled {
+            continue;
+        }
+        assert!(!caps(format).write, "{feature}");
+        assert!(names_feature(encode(&image, format, &EncodeOptions::default()).map(drop), format, feature), "{feature}");
+        if format != Format::Jxl {
+            assert!(!caps(format).read, "{feature}");
+            assert!(names_feature(decode(&bytes).map(drop), format, feature), "{feature}");
+            assert!(names_feature(probe_size(&bytes).map(drop), format, feature), "{feature}");
+            assert!(names_feature(has_unretained_source_data(&bytes).map(drop), format, feature), "{feature}");
+        }
+    }
+}
+
+#[test]
+fn source_inspection_requires_the_decoder_even_when_encoding_is_enabled() {
+    // Original synthetic magic headers: inspection must reject a missing decoder before parsing.
+    let cases: &[(Format, &str, bool, &[u8])] = &[
+        (Format::Jxl, "jxl", cfg!(feature = "jxl"), &[0xFF, 0x0A, 0, 0]),
+        (Format::Heif, "heif", cfg!(feature = "heif"), b"\0\0\0\x14ftypheic\0\0\0\0heic"),
+        (Format::Avif, "avif-decode", cfg!(feature = "avif-decode"), b"\0\0\0\x14ftypavif\0\0\0\0avif"),
+    ];
+    for &(format, feature, enabled, bytes) in cases {
+        assert_eq!(detect(bytes), Some(format));
+        if !enabled {
+            assert!(
+                matches!(has_unretained_source_data(bytes), Err(CodecError::Unsupported { format: found, reason })
+                if found == format && reason.contains(feature)),
+                "{format:?}"
+            );
+        }
+    }
 }
