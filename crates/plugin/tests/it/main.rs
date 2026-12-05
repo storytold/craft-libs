@@ -17,8 +17,15 @@ fn serial() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+fn test_addin_exe() -> String {
+    // The test archive can be extracted on a different runner than the one compiling it.
+    std::env::var("NEXTEST_BIN_EXE_craft_plugin_test_addin")
+        .or_else(|_| std::env::var("NEXTEST_BIN_EXE_craft-plugin-test-addin"))
+        .unwrap_or_else(|_| env!("CARGO_BIN_EXE_craft-plugin-test-addin").into())
+}
+
 fn run_spec() -> RunSpec {
-    RunSpec { command: env!("CARGO_BIN_EXE_craft-plugin-test-addin").into(), args: vec![] }
+    RunSpec { command: test_addin_exe(), args: vec![] }
 }
 
 fn start(id: &str) -> Connection {
@@ -199,7 +206,7 @@ fn answers_nobody_asked_for_are_dropped() {
 #[cfg(unix)]
 #[test]
 fn a_relative_folder_starts_the_program_in_it() {
-    let exe = PathBuf::from(env!("CARGO_BIN_EXE_craft-plugin-test-addin"));
+    let exe = PathBuf::from(test_addin_exe());
     let folder = exe.parent().unwrap().canonicalize().unwrap();
     // The folder as seen from here: up to the root, then down.
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
