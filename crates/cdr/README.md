@@ -32,9 +32,10 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Artistic and paragraph text of versions 7 to 15 (`txsm`), with the fonts (`font`) and the font, size and alignment each paragraph's style gives | text from a point, or in a frame of its width and height; paragraphs with their alignment; runs of characters with their font name, size, weight, italic, fill and outline |
 
 In text, a byte reads in the code page of its font's character set, and a carriage return becomes
-a line break. Spacing, tabs, bullets, hyphenation and drop caps are not read, and nothing is
-reported for them. Indents, underlines, overlines, strikethrough, superscript, subscript, all
-capitals and small capitals are not read and are reported with the unsupported-objects warning. Text set along a path is read as straight text, and characters that their style turns or
+a line break. Spacing, tabs, bullets, hyphenation, drop caps and the case (all capitals, small
+capitals) are not read, and nothing is reported for them. Indents, underlines, overlines,
+strikethrough, superscript and subscript are not read and are reported with the unsupported-objects
+warning. Text set along a path is read as straight text, and characters that their style turns or
 shifts are read in place, with the unsupported-objects warning; a text object whose list holds no
 `txsm` chunk is left out with that warning.
 

@@ -2394,7 +2394,7 @@ fn artistic_text_opens_with_its_fonts_sizes_and_colors() {
 }
 
 /// Underline in a character style and script position in a paragraph font entry are reported
-/// as not read (R82, R84, R85), as are the case bits. Explicit character flags replace
+/// as not read (R82, R84, R85); the case bits alone are not. Explicit character flags replace
 /// paragraph flags.
 #[test]
 fn discarded_text_formatting_is_reported_from_the_flags_the_run_takes() {
@@ -2404,8 +2404,8 @@ fn discarded_text_formatting_is_reported_from_the_flags_the_run_takes() {
         (Some(0x4_0040), 0x40, true),
         (None, 0x1000_0040, true),
         (Some(0x40), 0x4_0040, false),
-        (Some(0x2000_0040), 0x40, true),
-        (None, 0x8000_0040, true),
+        (Some(0x2000_0040), 0x40, false),
+        (None, 0x8000_0040, false),
     ] {
         let mut para = TxPara::plain(0x30, "text");
         para.styles[0] = CharStyle { style: own, ..CharStyle::default() };

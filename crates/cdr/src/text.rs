@@ -45,13 +45,14 @@ pub(crate) struct Para {
     pub(crate) chars: Vec<(usize, Unit)>,
 }
 
-/// A `txsm` chunk: its paragraphs, whether the text is set along a path, and how many paragraphs,
-/// characters and character styles it holds.
+/// A `txsm` chunk: its paragraphs, whether the text is set along a path, how many paragraphs,
+/// characters and character styles it holds, and how many frames it passes over before them.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Txsm {
     pub(crate) paras: Vec<Para>,
     pub(crate) on_path: bool,
     pub(crate) taken: usize,
+    pub(crate) frames: usize,
 }
 
 /// Why a `txsm` chunk is not read.
@@ -66,6 +67,8 @@ pub(crate) enum Refused {
 /// What a parse found so far, and what it may still take.
 struct Walk {
     on_path: bool,
+    /// The frames passed over.
+    frames: usize,
     /// Paragraphs, characters and character styles the read may still take.
     left: usize,
     /// A count went past `left`.
@@ -107,7 +110,7 @@ const VARIANTS: [Variant; 3] =
 pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused> {
     let mut refused = Refused::Damaged;
     for var in VARIANTS {
-        let mut walk = Walk { on_path: false, left, over: false };
+        let mut walk = Walk { on_path: false, frames: 0, left, over: false };
         let read = parse(b, version, var, &mut walk);
         if walk.over {
             refused = Refused::Limit;
@@ -116,7 +119,7 @@ pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused>
         if let Some((paras, end)) = read
             && end == b.len()
         {
-            return Ok(Txsm { paras, on_path: walk.on_path, taken: left - walk.left });
+            return Ok(Txsm { paras, on_path: walk.on_path, taken: left - walk.left, frames: walk.frames });
         }
     }
     Err(refused)
@@ -126,7 +129,9 @@ fn parse(b: &[u8], version: u16, var: Variant, walk: &mut Walk) -> Option<(Vec<P
     let mut r = Rd::new(b);
     // A frame flag that is set marks artistic text.
     let frame_flag = r.u32()? != 0;
-    walk.on_path = frames(&mut r, version, var, frame_flag)?;
+    let (on_path, count) = frames(&mut r, version, var, frame_flag)?;
+    walk.on_path = on_path;
+    walk.frames = count;
     // Each paragraph takes at least 14 bytes.
     let count = r.u32()? as usize;
     if count > r.left() / 14 {
@@ -141,8 +146,8 @@ fn parse(b: &[u8], version: u16, var: Variant, walk: &mut Walk) -> Option<(Vec<P
 }
 
 /// The header and frames before the paragraphs (R81), passed over: whether one of them puts the
-/// text on a path.
-fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<bool> {
+/// text on a path, and how many frames there are.
+fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<(bool, usize)> {
     r.skip(32)?;
     if version >= 1500 {
         r.skip(1)?;
@@ -183,7 +188,7 @@ fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<bo
             r.skip(4)?;
         }
     }
-    Some(on_path)
+    Some((on_path, frames))
 }
 
 /// One paragraph (R81): its style id, a byte (and from version 13 in artistic text one more), its
