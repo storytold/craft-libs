@@ -64,12 +64,14 @@ pub(super) struct Landing {
 }
 
 /// The drop target over the body while an options bar is dragged: an edge band docks the bar there, a short room docks
-/// it at the nearer half, and anywhere else it floats under the pointer.
+/// it at the nearer half, and anywhere else it floats under the pointer. Without `bottom_dock` only the top band docks it.
 pub(super) struct PlaceTarget {
     pub(super) body: Rect,
     /// The docked bar's height, which is also the height of an edge band.
     pub(super) bar: f32,
     pub(super) held: OptionsBarPlace,
+    /// Whether the bottom band (and the lower half of a short room) docks the bar at the bottom.
+    pub(super) bottom_dock: bool,
 }
 
 impl DropTarget<OptionsBarDrag> for PlaceTarget {
@@ -79,19 +81,22 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
         if !at.x.is_finite() || !at.y.is_finite() {
             return None;
         }
-        let PlaceTarget { body, bar, held } = self;
+        let PlaceTarget { body, bar, held, bottom_dock } = self;
         let docked = |bottom: bool| {
             let y = if bottom { body.bottom() - bar } else { body.top() };
             Landing { place: OptionsBarPlace::new(bottom, false, held.at), rect: Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), *bar)) }
         };
         // Two bands and a bar between them do not fit a shorter room: the bar docks at the nearer half.
-        if body.height() < 3.0 * bar {
+        if *bottom_dock && body.height() < 3.0 * bar {
             return Some(docked(at.y > body.center().y));
         }
-        if at.y < body.top() + bar {
+        // Without the bottom dock the lower half of a room shorter than two bands floats the bar, so the top band stops at
+        // the middle.
+        let top_band = if *bottom_dock { *bar } else { bar.min(body.height() / 2.0) };
+        if at.y < body.top() + top_band {
             return Some(docked(false));
         }
-        if at.y > body.bottom() - bar {
+        if *bottom_dock && at.y > body.bottom() - bar {
             return Some(docked(true));
         }
         let corner = at - drag.grab;
@@ -100,7 +105,7 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
             corner.y.clamp(body.top(), (body.bottom() - drag.size.y).max(body.top())),
         );
         Some(Landing {
-            place: OptionsBarPlace::new(held.bottom, true, Some([min.x - body.left(), min.y - body.top()])),
+            place: OptionsBarPlace::new(held.bottom && *bottom_dock, true, Some([min.x - body.left(), min.y - body.top()])),
             rect: Rect::from_min_size(min, drag.size),
         })
     }
