@@ -485,6 +485,16 @@ impl<'a> ToolContext<'a> {
         }
     }
 
+    /// Keeps `view` inside the pasteboard range the scroll bars reach with Overscroll on, where a thumb at either end of
+    /// its track leaves 100 screen points of the document in view: for a tool that scrolls the view itself (the
+    /// Eyedropper's drag past the edge). The host's own clamp still applies after it with Overscroll off. A canvas
+    /// without a document, and a turned view, are left as they are.
+    pub fn limit_to_scroll_range(&self, view: &mut CanvasView) {
+        if let Some(document) = self.space.and_then(|space| space.document()) {
+            super::CanvasScrollbars::clamp_overscroll(view, kurbo::Rect::from_origin_size(Point::ZERO, document));
+        }
+    }
+
     /// [`set_view`](Self::set_view) for a change that eases to `view` ([`ZoomAnimation`](super::ZoomAnimation)),
     /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way.
     pub fn ease_view(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) {
