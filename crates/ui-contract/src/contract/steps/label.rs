@@ -7,7 +7,7 @@ use crate::runtime::access::scope;
 use crate::runtime::env::ScrubDrags;
 use crate::runtime::memory::sub;
 use crate::runtime::windows::WindowHost;
-use craft_behavior::{CancelReason, Cursor, CursorPriority, DragWarp, GesturePhase, PaintedCursor, ValueDrag};
+use craft_behavior::{CancelReason, Cursor, CursorPriority, DragSegments, DragWarp, GesturePhase, PaintedCursor, ValueDrag};
 use egui::{Pos2, Vec2};
 
 /// Which of a scrub's label and body sources the root's `ScrubDrags` leaves on, as `(label, field)`. A part's source
@@ -50,6 +50,10 @@ struct ScrubStart(f64);
 /// The pointer warps of the running label scrub.
 #[derive(Clone, Default)]
 struct ScrubWarp(DragWarp);
+
+/// The modifier segments of the running label scrub: Shift or Alt pressed mid-scrub scales only the travel after it.
+#[derive(Clone, Default)]
+struct ScrubSegments(DragSegments);
 
 /// The total warp of the running scrub. A scrub that warps moves the pointer to the other side of the window when
 /// it reaches an edge, once the pointer from the last warp has shown up at its new place; a platform that cannot
@@ -119,6 +123,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let core = v.core();
             core.memory.shown::<ScrubStart>(start_id).0 = start;
             *core.memory.shown::<ScrubWarp>(sub(core.id, "scrub_warp")) = ScrubWarp::default();
+            *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments::default();
             hide_scrub_cursor(core, &drag);
             v.begin();
         }
@@ -126,7 +131,8 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             hide_scrub_cursor(core, &drag);
             let start = core.memory.shown::<ScrubStart>(start_id).0;
             let shift = scrub_warp(core, &drag, pos);
-            if let Some(next) = drag.value_shifted(start, &press, rtl, shift) {
+            let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
+            if let Some(next) = drag.value_segmented(start, &press, rtl, shift, segments) {
                 v.scrub_to(next);
             }
         }
