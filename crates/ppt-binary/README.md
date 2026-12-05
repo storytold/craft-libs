@@ -21,20 +21,21 @@ assert!(craft_ppt_binary::import(b"not a .ppt", &craft_pptx::Plain).is_err());
 - Main masters become masters, with their colour scheme, fonts, text styles, background and
   decorative shapes. Title masters become layouts of their main master.
 - Slides keep their shapes (preset and freeform geometry, groups, rotation and flips), fills,
-  lines, shadows, pictures (PNG, JPEG, DIB, TIFF, EMF and WMF), tables (as groups of shapes, the
-  way the file stores them), and text with the master's styles resolved into it, along with
+  lines, shadows, pictures (PNG, JPEG, DIB, TIFF, EMF and WMF), tables (with merged cells, borders
+  and row heights), and text with the master's styles resolved into it, along with
   fields, numbering, headers and footers, notes, hidden slides, and their transitions
   (PowerPoint 97's effects, speed, advancing on a click or after a time).
 - `export(&presentation)` writes a `.ppt` file, and `export_report` also names what the file
   couldn't keep (once each): transitions with no PowerPoint 97 effect, transition sounds and
-  lengths other than the three speeds', animations, tables, charts, audio and video, ink, links
-  and click actions, freeform geometry (written as its box), adjustments of presets other than a
-  rounded rectangle, shapes on layouts, picture bullets, embedded objects and 3-D models (kept as
-  their picture), shapes with no position, pictures in formats the file can't hold (GIF, WebP,
-  SVG) or past the 4,095 a file can hold, and page sizes outside 1 to 56 inches. The file is
-  written as one edit: masters with their colour scheme, text styles, background and shapes;
-  slides with their shapes, groups, rotation, flips and hidden flags, fills (solid, gradients of
-  any number of colours, picture), lines, shadows, pictures (PNG, JPEG, TIFF, BMP, EMF and WMF),
+  lengths other than the three speeds', animations, turned or flipped tables (written upright),
+  table styles, charts, audio and video, ink, links and click actions, freeform geometry (written
+  as its box), adjustments of presets other than a rounded rectangle, shapes on layouts, picture
+  bullets, embedded objects and 3-D models (kept as their picture), shapes with no position,
+  pictures in formats the file can't hold (GIF, WebP, SVG) or past the 4,095 a file can hold, and
+  page sizes outside 1 to 56 inches. The file is written as one edit: masters with their colour
+  scheme, text styles, background and shapes; slides with their shapes, groups, rotation, flips
+  and hidden flags, fills (solid, gradients of any number of colours, picture), lines, shadows,
+  pictures (PNG, JPEG, TIFF, BMP, EMF and WMF), tables (cells and borders as a table group),
   placeholders, their layout's background and colour map, and text with its formatting and
   numbering written out; the document's header and footer settings, notes pages, hidden slides and
   transitions. A deck of more than 4,094 slides, masters and notes pages together, or a file past

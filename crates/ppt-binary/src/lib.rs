@@ -29,6 +29,7 @@ mod draw;
 mod geom;
 mod ppt95;
 mod record;
+mod table;
 mod text;
 mod transition;
 mod write;

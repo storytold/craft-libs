@@ -419,3 +419,98 @@ fn a_transition_option_or_length_the_file_cannot_hold_is_named() {
     assert!(lost.iter().any(|l| l.contains("transition lengths")), "{lost:?}");
     assert!(read(&bytes).slides[0].transition.as_ref().is_some_and(|t| t.kind == "fade"));
 }
+
+fn table() -> craft_pptx::Table {
+    let mut t = craft_pptx::Table::new(3, 3, 360.0, 40.0);
+    t.style = "none".into();
+    let blue = Line::solid(ColorRef::rgb(Rgba::rgb(0, 0, 200)), 2.0);
+    for (r, row) in t.rows.iter_mut().enumerate() {
+        for (c, cell) in row.cells.iter_mut().enumerate() {
+            cell.text = TextBody::from_text(&format!("r{r}c{c}"));
+            cell.borders = [Some(blue.clone()), Some(blue.clone()), Some(blue.clone()), Some(blue.clone())];
+        }
+    }
+    t.rows[0].cells[0].fill = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(250, 200, 0))));
+    // The top row's last two cells merge, and the middle column's last two rows.
+    assert!(t.merge(0, 1, 0, 2));
+    assert!(t.merge(1, 1, 2, 1));
+    t.rows[2].height = 70.0;
+    t
+}
+
+#[test]
+fn a_table_reads_back_as_a_table_with_its_cells_merges_and_borders() {
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[1]);
+    let mut sh = shape(1030, [100.0, 100.0, 360.0, 150.0]);
+    sh.kind = ShapeKind::Table(table());
+    s.shapes.push(sh);
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.is_empty(), "{lost:?}");
+    let back = read(&bytes);
+    let sh = find(&back.slides[1], |sh| matches!(sh.kind, ShapeKind::Table(_)));
+    let ShapeKind::Table(t) = &sh.kind else { panic!("not a table") };
+    let want = table();
+    assert_eq!((t.n_rows(), t.n_cols()), (want.n_rows(), want.n_cols()));
+    for (r, (row, wrow)) in t.rows.iter().zip(&want.rows).enumerate() {
+        assert!((row.height - wrow.height).abs() < 0.5, "row {r}: {} for {}", row.height, wrow.height);
+        for (c, (cell, wcell)) in row.cells.iter().zip(&wrow.cells).enumerate() {
+            assert_eq!(
+                (cell.grid_span, cell.row_span, cell.h_merge, cell.v_merge),
+                (wcell.grid_span, wcell.row_span, wcell.h_merge, wcell.v_merge),
+                "({r},{c})"
+            );
+            if !cell.is_covered() {
+                assert_eq!(cell.text.text(), wcell.text.text());
+                assert!(
+                    cell.borders.iter().all(|b| b.as_ref().and_then(|l| l.width).is_some_and(|w| (w - 2.0).abs() < 0.01)),
+                    "({r},{c}) {:?}",
+                    cell.borders
+                );
+            }
+        }
+    }
+    assert_eq!(t.rows[0].cells[0].fill, Some(Fill::solid(ColorRef::rgb(Rgba::rgb(250, 200, 0)))));
+    assert!(t.rows[1].cells[0].fill.is_none());
+    let x = sh.xfrm.unwrap();
+    assert!((x.x - 100.0).abs() < 0.2 && (x.w - 360.0).abs() < 0.5, "{x:?}");
+}
+
+#[test]
+fn a_table_keeps_rows_a_merge_hides_and_names_columns_it_cannot() {
+    let mut t = craft_pptx::Table::new(2, 2, 200.0, 40.0);
+    t.style = "none".into();
+    assert!(t.merge(0, 0, 1, 1), "the whole table merges");
+    // A short hand-built row must not stop the export.
+    let mut short = craft_pptx::Table::new(2, 2, 200.0, 40.0);
+    short.style = "none".into();
+    short.rows[1].cells.truncate(1);
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[1]);
+    for (i, t) in [t, short].into_iter().enumerate() {
+        let mut sh = shape(1040 + i as u32, [100.0, 100.0 + 150.0 * i as f64, 200.0, 80.0]);
+        sh.kind = ShapeKind::Table(t);
+        s.shapes.push(sh);
+    }
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("table columns")), "{lost:?}");
+    let back = read(&bytes);
+    let tables: Vec<_> = back.slides[1].shapes.iter().filter_map(|sh| if let ShapeKind::Table(t) = &sh.kind { Some(t) } else { None }).collect();
+    assert_eq!(tables.len(), 2);
+    assert!(tables[0].n_rows() == 2 && tables[0].rows[1].cells[0].v_merge, "{:?}", tables[0].rows);
+    assert_eq!(tables[1].n_rows(), 2);
+}
+
+#[test]
+fn cell_rectangles_on_top_of_each_other_stay_a_group() {
+    let cell = |name: &str| Shape {
+        name: name.into(),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 50.0, 20.0)),
+        text: Some(TextBody::from_text(name)),
+        ..Default::default()
+    };
+    assert!(crate::table::from_shapes(&[cell("a"), cell("b")], None).is_none());
+    let mut side = cell("b");
+    side.xfrm = Some(Xfrm::new(50.0, 0.0, 50.0, 20.0));
+    assert!(crate::table::from_shapes(&[cell("a"), side], None).is_some_and(|t| t.n_cols() == 2));
+}
