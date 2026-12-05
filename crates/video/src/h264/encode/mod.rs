@@ -768,6 +768,7 @@ impl<P: Pixel> Core<P> {
         });
         let mut rc = ratecontrol::RateControl::new(rc_kind, fps, vbv.0, vbv.1, cfg.keyint, cfg.bframes);
         rc.qp_min = f64::from(qp_min);
+        rc.first_pass = record_pass1;
         Ok(Core {
             params,
             sps,
@@ -1228,7 +1229,7 @@ impl<P: Pixel> Core<P> {
             SliceType::I => input.cplx.intra,
             _ => input.cplx.inter,
         } as f64;
-        let qpf = self.rc.frame_qp(st, cplx, self.coded_count as usize + queued);
+        let qpf = self.rc.frame_qp(st, cplx, input.cplx.inter as f64, self.coded_count as usize + queued);
         // Rate control works in QPY; the slice encoders in QP' = QPY + QpBdOffset (0..=51 + offset).
         let qpy = qpf.round().clamp(f64::from(-self.depth.qp_offset), 51.0) as i32;
         (qpf, qpy, cplx)

@@ -11,5 +11,6 @@ mod interlaced;
 mod pinned_decisions;
 mod semi_planar_oracle;
 mod thread_count;
+mod two_pass;
 mod vbr_overshoot;
 mod vbr_spread;

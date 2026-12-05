@@ -26,6 +26,22 @@ fn type_factor(t: SliceType) -> f64 {
     TYPE_FACTOR[type_idx(t)]
 }
 
+/// [`type_factor`] in QP: how much coarser than a P frame a frame of type `t` is coded.
+fn type_offset(t: SliceType) -> f64 {
+    6.0 * type_factor(t).log2()
+}
+
+/// The second pass's curve compression: a frame's quantiser follows its complexity to the power `1 - QCOMP2`. The busy
+/// frames are coded coarser than the rest, as with [`QCOMP`], but less so: an even quantiser gives the lowest mean
+/// squared error over a stream. On natural 1080p footage at 8 Mbit/s, 0.8 measured more luma PSNR than 0.6 at about the
+/// same SSIM; 1.0 a little more PSNR still, but a lower SSIM.
+const QCOMP2: f64 = 0.8;
+
+/// The first pass's correction horizon once it has settled (its first second converges like a single pass), and how far
+/// its quantiser may move from one segment to the next, in QP.
+const FIRST_PASS_HORIZON: f64 = 2.0;
+const FIRST_PASS_STEP: f64 = 2.0;
+
 /// The rate model's coefficients (bits ≈ coef · cplx / qscale) per frame type before a frame of the type is coded,
 /// and the proportions kept between them while a type is unobserved. Measured on natural 1080p footage and
 /// synthetic sources at 4 to 25 Mbit/s: I and P frames come out near 1 (0.6 to 1.8), B frames far below
@@ -87,12 +103,136 @@ impl PassStats {
     }
 }
 
+/// How many reference frames on each side of a reference frame its second-pass complexity is averaged over, and the
+/// weight of each step away: the first-pass size of a frame depends on how well its reference was coded, so the size of
+/// one frame alone swings with the quantisers the first pass happened to choose.
+const BLUR_REFS: usize = 3;
+const BLUR_WEIGHT: f64 = 0.5;
+
+/// The second pass's quantiser (qscale) of every frame at rate factor 1 (see [`RateControl::plan_two_pass`]); `c` is
+/// each frame's first-pass complexity.
+fn two_pass_base(frames: &[FrameStat], c: &[f64]) -> Vec<f64> {
+    let refs: Vec<usize> = (0..frames.len()).filter(|&i| frames[i].slice_type != SliceType::B).collect();
+    // A reference frame's own complexity: a P frame's, or for an I frame that of the first P frame of its GOP, which
+    // codes the same content (an I frame's own counts the cost of intra coding).
+    let own: Vec<f64> = refs
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| match frames[i].slice_type {
+            SliceType::I => refs[k + 1..].first().filter(|&&j| frames[j].slice_type == SliceType::P).map_or(c[i], |&j| c[j]),
+            _ => c[i],
+        })
+        .collect();
+    let peq: Vec<f64> = (0..refs.len())
+        .map(|k| {
+            let (mut sum, mut weight) = (0.0, 0.0);
+            for j in k.saturating_sub(BLUR_REFS)..(k + BLUR_REFS + 1).min(refs.len()) {
+                let w = BLUR_WEIGHT.powi(j.abs_diff(k) as i32);
+                sum += w * own[j];
+                weight += w;
+            }
+            (sum / weight).powf(1.0 - QCOMP2)
+        })
+        .collect();
+    let mut base: Vec<f64> = c.iter().zip(frames).map(|(&ci, f)| ci.powf(1.0 - QCOMP2) * type_factor(f.slice_type)).collect();
+    for (k, &i) in refs.iter().enumerate() {
+        base[i] = peq[k] * type_factor(frames[i].slice_type);
+    }
+    // A B-frame lies between the last reference coded before it and the one before that: the mean of their QPs.
+    let mut coded = 0usize;
+    for (i, f) in frames.iter().enumerate() {
+        if f.slice_type != SliceType::B {
+            coded += 1;
+            continue;
+        }
+        let around = &peq[coded.saturating_sub(2)..coded];
+        if !around.is_empty() {
+            let mean = around.iter().map(|q| q.ln()).sum::<f64>() / around.len() as f64;
+            base[i] = mean.exp() * type_factor(SliceType::B);
+        }
+    }
+    base
+}
+
 #[derive(Clone, Debug)]
 pub enum RcKind {
     Qp(u8),
     Crf(f32),
     Abr { kbps: u32 },
-    TwoPass { kbps: u32, plan: Vec<f64>, planned_bits: Vec<f64>, planned_total: f64, remaining_bits: Vec<f64> },
+    TwoPass(Box<TwoPass>),
+}
+
+/// The exponents the second pass's size model may take (sizes follow qscale^-alpha), at which the first-pass sizes
+/// of the frames still to code are summed ahead.
+const ALPHAS: [f64; 7] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0];
+
+/// The second pass: its plan, and what it has learnt of how frame sizes follow the quantiser.
+///
+/// A frame's first-pass size at another quantiser is `bits1 · e^a · (qscale1 / qscale)^alpha`. With `alpha` 1 (size
+/// inversely proportional to qscale), which holds for busy pictures, pictures with fine still detail came out several
+/// times off: they cost little once their quantiser is above their frame-to-frame differences and a lot below. `a` and
+/// `alpha` are fitted, by least squares weighted by frame size and with recent frames counting most, to the frames
+/// coded so far; the quantiser of the frames still to code is then scaled so that their predicted size fits what is
+/// left of the budget.
+#[derive(Clone, Debug)]
+pub struct TwoPass {
+    kbps: u32,
+    /// The planned qscale, first-pass size and first-pass qscale of every frame, in coding order.
+    plan: Vec<f64>,
+    bits1: Vec<f64>,
+    q1: Vec<f64>,
+    /// The mean first-pass frame size (the unit of the fit's weights).
+    mean_bits1: f64,
+    /// `suffix[g][i]`: the sum over the frames from `i` on of `bits1 · (qscale1 / plan)^ALPHAS[g]`.
+    suffix: Vec<Vec<f64>>,
+    /// Decaying weighted sums of the fit of y = ln(bits / bits1) to x = ln(qscale1 / qscale): w, wx, wy, wxx, wxy.
+    fit: [f64; 5],
+    /// Frames planned and not yet coded: index and predicted size.
+    inflight: std::collections::VecDeque<(usize, f64)>,
+}
+
+/// How much each coded frame's weight in the size fit decays per frame (a memory of about two seconds at 24 fps), and
+/// the weights, in mean frames, of the prior a = 0 and alpha = 1.
+const FIT_DECAY: f64 = 0.98;
+const PRIOR_A: f64 = 1.0;
+const PRIOR_ALPHA: f64 = 0.5;
+
+impl TwoPass {
+    /// The fitted size model (a, alpha).
+    fn model(&self) -> (f64, f64) {
+        let [w, wx, wy, wxx, wxy] = self.fit;
+        let (m00, m01, m11) = (w + PRIOR_A, wx, wxx + PRIOR_ALPHA);
+        let (r0, r1) = (wy, wxy + PRIOR_ALPHA);
+        let det = m00 * m11 - m01 * m01;
+        if det.is_nan() || det <= 1e-9 {
+            return (0.0, 1.0);
+        }
+        let a = (r0 * m11 - m01 * r1) / det;
+        let alpha = (m00 * r1 - m01 * r0) / det;
+        (a.clamp(-2.0, 2.0), alpha.clamp(ALPHAS[0], ALPHAS[ALPHAS.len() - 1]))
+    }
+
+    /// The sum over the frames from `i` on of `bits1 · (qscale1 / plan)^alpha`, interpolated between the exponents
+    /// summed ahead.
+    fn suffix_at(&self, i: usize, alpha: f64) -> f64 {
+        let g = ALPHAS.iter().position(|&x| x >= alpha).unwrap_or(ALPHAS.len() - 1).max(1);
+        let (lo, hi) = (ALPHAS[g - 1], ALPHAS[g]);
+        let t = ((alpha - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let (a, b) = (self.suffix[g - 1].get(i).copied().unwrap_or(0.0), self.suffix[g].get(i).copied().unwrap_or(0.0));
+        if a > 0.0 && b > 0.0 { (a.ln() * (1.0 - t) + b.ln() * t).exp() } else { a * (1.0 - t) + b * t }
+    }
+
+    /// Learn from frame `i`, coded at qscale `q` in `bits`. A frame weighs as much as the larger of its two sizes: the
+    /// frames that cost little in the first pass and much in this one are the ones the model must not miss.
+    fn learn(&mut self, i: usize, q: f64, bits: f64) {
+        let (Some(&b1), Some(&q1)) = (self.bits1.get(i), self.q1.get(i)) else { return };
+        let w = bits.max(b1) / self.mean_bits1.max(1.0);
+        let x = (q1 / q).ln();
+        let y = (bits.max(8.0) / b1.max(8.0)).ln().clamp(-4.0, 4.0);
+        for (s, v) in self.fit.iter_mut().zip([w, w * x, w * y, w * x * x, w * x * y]) {
+            *s = *s * FIT_DECAY + v;
+        }
+    }
 }
 
 pub struct RateControl {
@@ -109,8 +249,6 @@ pub struct RateControl {
     vbv_size: f64,
     vbv_fill: f64,
     pub pass1: Vec<FrameStat>,
-    model_done: f64,
-    inflight: std::collections::VecDeque<f64>,
     last_q: f64,
     /// Virtual history for 1-pass ABR: (frame count, complexity of one virtual frame), fixed at the first frame.
     prior: Option<(f64, f64)>,
@@ -132,6 +270,14 @@ pub struct RateControl {
     gop_i: (f64, f64),
     /// Lowest QPY constant quality may reach: 0, or -QpBdOffset above 8 bits.
     pub qp_min: f64,
+    /// A first pass: the frames of a segment (from an I frame, at most about a second) share one quantiser, an I
+    /// frame's and the B-frames' by `TYPE_FACTOR` apart from the P frames'. Its statistics then measure what each frame's
+    /// content costs: under a quantiser that moves from frame to frame, a frame coded finer than its reference costs
+    /// several times more and one coded coarser next to nothing.
+    pub first_pass: bool,
+    /// The first pass's P-frame QP for the current segment, and how many more reference frames it covers.
+    seg_qp: Option<f64>,
+    seg_left: u32,
 }
 
 impl RateControl {
@@ -151,8 +297,6 @@ impl RateControl {
             vbv_size: size,
             vbv_fill: size * 0.9,
             pass1: Vec::new(),
-            model_done: 0.0,
-            inflight: std::collections::VecDeque::new(),
             last_q: 0.0,
             prior: None,
             type_s: [0.0; 3],
@@ -165,6 +309,9 @@ impl RateControl {
             gop_inter: 0.0,
             gop_i: (0.0, 0.0),
             qp_min: 0.0,
+            first_pass: false,
+            seg_qp: None,
+            seg_left: 0,
         }
     }
 
@@ -203,19 +350,19 @@ impl RateControl {
         }
     }
 
-    /// Plan a second pass from first-pass statistics.
+    /// Plan a second pass from first-pass statistics (in coding order).
+    ///
+    /// Only the reference frames' quantisers follow their content: a P frame's from its first-pass complexity
+    /// (bits · qscale), averaged with the reference frames around it, and an I frame's from the P frames after it
+    /// (`TYPE_FACTOR` finer). A B-frame takes the mean quantiser of the two references around it, `TYPE_FACTOR`
+    /// coarser. Planning every frame from its own complexity gave B-frames, which cost few bits because they are
+    /// predicted from both sides, finer quantisers than the P frames they are predicted from.
     pub fn plan_two_pass(stats: &PassStats, kbps: u32) -> RcKind {
         let n = stats.frames.len().max(1);
         let target = kbps as f64 * 1000.0 * n as f64 / stats.fps;
         let c: Vec<f64> = stats.frames.iter().map(|f| (f.bits as f64 * f.qscale).max(1.0)).collect();
-        let qs = |rf: f64| -> Vec<f64> {
-            stats
-                .frames
-                .iter()
-                .zip(&c)
-                .map(|(f, &ci)| (rf * ci.powf(1.0 - QCOMP) * type_factor(f.slice_type)).clamp(qp2qscale(0.0), qp2qscale(51.0)))
-                .collect()
-        };
+        let base = two_pass_base(&stats.frames, &c);
+        let qs = |rf: f64| -> Vec<f64> { base.iter().map(|&b| (rf * b).clamp(qp2qscale(0.0), qp2qscale(51.0))).collect() };
         let bits_for = |q: &[f64]| -> f64 { stats.frames.iter().zip(q).map(|(f, &qi)| f.bits as f64 * f.qscale / qi).sum() };
         // bisection on log(rf)
         let (mut lo, mut hi) = (-30.0f64, 30.0f64);
@@ -228,19 +375,27 @@ impl RateControl {
             }
         }
         let plan = qs((0.5 * (lo + hi)).exp());
-        let planned_bits: Vec<f64> = stats.frames.iter().zip(&plan).map(|(f, &q)| f.bits as f64 * f.qscale / q).collect();
-        let planned_total = planned_bits.iter().sum();
-        // `remaining_bits[i]` is the inclusive suffix for frame `i`; retain an
-        // empty suffix so callers can index it without a special case.
-        let mut remaining_bits = vec![0.0; planned_bits.len() + 1];
-        for i in (0..planned_bits.len()).rev() {
-            remaining_bits[i] = remaining_bits[i + 1] + planned_bits[i];
-        }
-        RcKind::TwoPass { kbps, plan, planned_bits, planned_total, remaining_bits }
+        let bits1: Vec<f64> = stats.frames.iter().map(|f| f.bits as f64).collect();
+        let q1: Vec<f64> = stats.frames.iter().map(|f| f.qscale).collect();
+        let suffix = ALPHAS
+            .iter()
+            .map(|&alpha| {
+                // `suffix[i]` covers frames i.. (an empty suffix at the end, so that any index reads)
+                let mut sum = vec![0.0; plan.len() + 1];
+                for i in (0..plan.len()).rev() {
+                    sum[i] = sum[i + 1] + bits1[i] * (q1[i] / plan[i]).powf(alpha);
+                }
+                sum
+            })
+            .collect();
+        let mean_bits1 = bits1.iter().sum::<f64>() / n as f64;
+        RcKind::TwoPass(Box::new(TwoPass { kbps, plan, bits1, q1, mean_bits1, suffix, fit: [0.0; 5], inflight: std::collections::VecDeque::new() }))
     }
 
-    /// Choose the frame QP (fractional) for frame `index` (display order) of `t` with lookahead complexity `cplx`.
-    pub fn frame_qp(&mut self, t: SliceType, cplx: f64, index_in_coding_order: usize) -> f64 {
+    /// Choose the frame QP (fractional) for frame `index` (coding order) of `t`. `cplx` is its lookahead complexity
+    /// for the rate model (intra for an I frame, inter otherwise); `inter` its inter complexity, which a first-pass
+    /// segment's quantiser follows.
+    pub fn frame_qp(&mut self, t: SliceType, cplx: f64, inter: f64, index_in_coding_order: usize) -> f64 {
         let ti = type_idx(t);
         let cplx = cplx.max(1.0);
         let qp = match &self.kind {
@@ -280,7 +435,9 @@ impl RateControl {
                 // that starts over target never pays the excess back (+10..14% on 2 s of high motion at 1 s).
                 // Never shorter than one frame's budget: at a low frame rate the horizon would be a fraction of a
                 // frame and the correction would overshoot in the other direction every frame.
-                let abr_buffer = (bpf * self.fps.max(1.0) * 0.25).max(bpf);
+                let settled = self.first_pass && self.frames as f64 >= self.fps;
+                let horizon = if settled { FIRST_PASS_HORIZON } else { 0.25 };
+                let abr_buffer = (bpf * self.fps.max(1.0) * horizon).max(bpf);
                 // Measured against a spread that follows the GOP, not an even one: an I frame takes several frames'
                 // budgets and the inter frames after it pay that back over its GOP (at most a second), and a P frame
                 // takes more than the B-frames coded after it. Against an even spread, the I frame's share read as
@@ -288,24 +445,44 @@ impl RateControl {
                 let expected = bpf * (self.frames as f64 + self.lead(t));
                 let overflow = (1.0 + (self.total_bits - expected) / abr_buffer).clamp(0.5, 2.0);
                 rf *= overflow;
-                let q = rf * cplx.powf(1.0 - QCOMP) * type_factor(t);
-                qscale2qp(q)
+                if !self.first_pass {
+                    qscale2qp(rf * cplx.powf(1.0 - QCOMP) * type_factor(t))
+                } else {
+                    let seg = match self.seg_qp {
+                        Some(qp) if t == SliceType::B || (t == SliceType::P && self.seg_left > 0 && settled) => {
+                            self.seg_left -= u32::from(t == SliceType::P);
+                            qp
+                        }
+                        // a new segment: the P-frame quantiser of the frame's content, as the rate factor has it
+                        _ => {
+                            let mut qp = qscale2qp(rf * inter.max(1.0).powf(1.0 - QCOMP));
+                            if let (Some(last), true) = (self.seg_qp, settled) {
+                                qp = qp.clamp(last - FIRST_PASS_STEP, last + FIRST_PASS_STEP);
+                            }
+                            self.seg_left = (self.fps / (self.bframes + 1.0)).round().max(1.0) as u32;
+                            *self.seg_qp.insert(qp)
+                        }
+                    };
+                    seg + type_offset(t)
+                }
             }
-            RcKind::TwoPass { kbps, plan, planned_bits, planned_total, remaining_bits } => {
-                // Closed-loop second pass: `m` measures how far real frame sizes deviate from the first-pass model
-                // (bits ∝ 1/qscale) at the qscales actually used; the remaining plan is rescaled so its predicted
-                // size fits the remaining budget.
-                let i = index_in_coding_order.min(plan.len().saturating_sub(1));
-                let bpf = *kbps as f64 * 1000.0 / self.fps;
-                let target_total = *planned_total;
-                let smooth = 0.5 * bpf * self.fps.max(1.0);
-                let m = ((self.total_bits + smooth) / (self.model_done + smooth)).clamp(0.3, 3.0);
-                let inflight: f64 = self.inflight.iter().sum();
-                let remaining_plan = remaining_bits[i];
-                let remaining_budget = (target_total - self.total_bits - m * inflight).max(0.05 * remaining_plan.max(1.0));
-                let f = (m * remaining_plan / remaining_budget).clamp(0.25, 4.0);
-                let q = plan[i] * f;
-                self.inflight.push_back(planned_bits[i] * plan[i] / q);
+            RcKind::TwoPass(tp) => {
+                let i = index_in_coding_order.min(tp.plan.len().saturating_sub(1));
+                let bpf = f64::from(tp.kbps) * 1000.0 / self.fps;
+                let target_total = bpf * tp.plan.len() as f64;
+                let (a, alpha) = tp.model();
+                let inflight: f64 = tp.inflight.iter().map(|f| f.1).sum();
+                let remaining = a.exp() * tp.suffix_at(i, alpha);
+                let budget = (target_total - self.total_bits - inflight).max(0.05 * remaining.max(1.0));
+                // A tenth of a second of bits (at least a frame's) on both sides keeps the last frames from taking
+                // whatever the stream is under or over its budget, coded far finer or coarser than the rest.
+                let pad = bpf * (self.fps * 0.1).max(1.0);
+                let f = ((remaining + pad) / (budget + pad)).powf(1.0 / alpha).clamp(0.25, 4.0);
+                let q = tp.plan.get(i).map_or(1.0, |p| p * f);
+                let predicted = a.exp() * tp.bits1.get(i).zip(tp.q1.get(i)).map_or(0.0, |(b, q1)| b * (q1 / q).powf(alpha));
+                if let RcKind::TwoPass(tp) = &mut self.kind {
+                    tp.inflight.push_back((i, predicted));
+                }
                 qscale2qp(q)
             }
         };
@@ -380,8 +557,10 @@ impl RateControl {
             }
         }
         self.total_bits += bits as f64;
-        if let Some(p) = self.inflight.pop_front() {
-            self.model_done += p;
+        if let RcKind::TwoPass(tp) = &mut self.kind
+            && let Some((i, _)) = tp.inflight.pop_front()
+        {
+            tp.learn(i, qp2qscale(qp), bits as f64);
         }
         self.frames += 1;
         if self.vbv_size > 0.0 {
@@ -402,7 +581,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_pass_plan_caches_total_and_inclusive_suffixes() {
+    fn two_pass_plan_caches_inclusive_suffixes() {
         let stats = PassStats {
             fps: 24.0,
             frames: vec![
@@ -412,16 +591,61 @@ mod tests {
             ],
         };
 
-        let RcKind::TwoPass { planned_bits, planned_total, remaining_bits, .. } = RateControl::plan_two_pass(&stats, 1_000) else {
+        let RcKind::TwoPass(tp) = RateControl::plan_two_pass(&stats, 1_000) else {
             panic!("two-pass planning must return a two-pass rate-control plan");
         };
 
-        assert_eq!(remaining_bits.len(), planned_bits.len() + 1);
-        assert!((planned_total - planned_bits.iter().sum::<f64>()).abs() < f64::EPSILON);
-        for i in 0..planned_bits.len() {
-            assert!((remaining_bits[i] - planned_bits[i..].iter().sum::<f64>()).abs() < f64::EPSILON);
+        let n = tp.plan.len();
+        for (g, &alpha) in ALPHAS.iter().enumerate() {
+            assert_eq!(tp.suffix[g].len(), n + 1);
+            for i in 0..n {
+                let want: f64 = (i..n).map(|k| tp.bits1[k] * (tp.q1[k] / tp.plan[k]).powf(alpha)).sum();
+                assert!((tp.suffix[g][i] - want).abs() <= want * 1e-12);
+            }
+            assert_eq!(tp.suffix[g][n], 0.0);
         }
-        assert_eq!(remaining_bits[planned_bits.len()], 0.0);
+    }
+
+    /// First-pass statistics of `gops` GOPs of an I frame and three P frames with two B-frames before each (coding
+    /// order), all at qscale 10: the B-frames cost a tenth of a P frame, the I frame four P frames.
+    fn gop_stats(gops: usize) -> PassStats {
+        let mut frames = Vec::new();
+        for _ in 0..gops {
+            frames.push(FrameStat { slice_type: SliceType::I, qscale: 10.0, bits: 400_000, cplx: 1.0 });
+            for _ in 0..3 {
+                frames.push(FrameStat { slice_type: SliceType::P, qscale: 10.0, bits: 100_000, cplx: 1.0 });
+                frames.extend([FrameStat { slice_type: SliceType::B, qscale: 10.0, bits: 10_000, cplx: 1.0 }; 2]);
+            }
+        }
+        PassStats { frames, fps: 24.0 }
+    }
+
+    #[test]
+    fn second_pass_codes_b_frames_coarser_and_i_frames_finer_than_p_frames() {
+        let stats = gop_stats(4);
+        let RcKind::TwoPass(tp) = RateControl::plan_two_pass(&stats, 2_000) else { panic!("two-pass plan expected") };
+        for (i, f) in stats.frames.iter().enumerate() {
+            // the reference coded last before a B-frame follows it in display order, the one before that precedes it
+            let refs: Vec<f64> = (0..i).rev().filter(|&j| stats.frames[j].slice_type != SliceType::B).take(2).map(|j| tp.plan[j]).collect();
+            match f.slice_type {
+                SliceType::B => assert!(refs.iter().all(|&r| tp.plan[i] > r), "B-frame {i}: {} against references {refs:?}", tp.plan[i]),
+                SliceType::I => assert!(tp.plan[i] < tp.plan[i + 1], "I frame {i}: {} against the P frame after it {}", tp.plan[i], tp.plan[i + 1]),
+                SliceType::P => {}
+            }
+        }
+    }
+
+    #[test]
+    fn second_pass_learns_how_sizes_follow_the_quantiser() {
+        let stats = gop_stats(20);
+        let RcKind::TwoPass(mut tp) = RateControl::plan_two_pass(&stats, 2_000) else { panic!("two-pass plan expected") };
+        // frames that cost (qscale1 / qscale)^3 times their first-pass size, coded a little finer or coarser each
+        for i in 0..stats.frames.len() {
+            let q = 10.0 * [0.7, 1.0, 1.4][i % 3];
+            tp.learn(i, q, tp.bits1[i] * (10.0 / q).powi(3));
+        }
+        let (a, alpha) = tp.model();
+        assert!((alpha - 3.0).abs() < 0.3 && a.abs() < 0.1, "a {a:.3} alpha {alpha:.3}");
     }
 
     #[test]
