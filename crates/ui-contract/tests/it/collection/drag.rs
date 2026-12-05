@@ -1,13 +1,13 @@
 //! Drags in a collection: the marquee from empty space, the scroll at an edge while a drag is held, and which button
 //! drags rows.
 
-use super::kit::{Count, Dismissed, ROW_H, Row, Words};
+use super::kit::{Count, Dismissed, List, ROW_H, Row, Words};
 use super::review::PolicyList;
 use super::table::Table;
 use craft_behavior::{ItemSource, Selection, SelectionModel};
 use craft_ui::contract::{
-    Bind, CollectionEvent, CollectionProps, ContainerProps, DragScope, PendingDrop, Props as _, ReorderRule, Scroll, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _,
+    Bind, CollectionEvent, CollectionProps, ContainerProps, DragScope, PendingDrop, Props as _, ReorderRule, RowPreview, Scroll, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, pointer, trial};
@@ -292,4 +292,44 @@ fn sibling_only_drops_clamp_to_complete_subtrees_and_preview_the_committed_gap()
         assert_eq!(committed.keys, vec![grabbed]);
         assert!(committed.to != grabbed, "the drop changes the grabbed row's position");
     }
+}
+
+/// A list whose drag shows its rows paints a copy of the dragged row only while the drag runs, moved with the pointer
+/// by as far as the pointer went from where it grabbed the row, so the row stays under the pointer where it was held.
+#[trial]
+fn a_drag_that_shows_its_rows_carries_a_copy_of_the_row_under_the_pointer() {
+    let words = Words::flat(&["alpha", "bravo", "charlie"]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, PANEL), |ui| {
+            List::new(SelectMode::None)
+                .reorder()
+                .drag_preview(RowPreview::Rows)
+                .show_items(ui, &words, &mut |key, _| Row::new().text(words.words[*key]));
+        });
+    };
+    let runs = |frames: &Frames| -> Vec<Rect> { frames.texts().iter().filter(|run| run.text == "bravo").map(|run| run.rect).collect() };
+    frames.idle(3, &mut show);
+    let shown = runs(&frames);
+    assert_eq!(shown.len(), 1, "before a drag the row paints once");
+    let home = shown[0];
+    let copy_of = |frames: &Frames| -> Vec<Rect> { runs(frames).into_iter().filter(|rect| rect.min.distance(home.min) > 1.0).collect() };
+    let near = |a: Vec2, b: Vec2| (a - b).length() < 1.0;
+
+    let from = home.center() + Vec2::new(5.0, 0.0);
+    let first = Vec2::new(40.0, 30.0);
+    pull(&mut frames, from, from + first, &mut show);
+    let copy = copy_of(&frames);
+    assert_eq!(copy.len(), 1, "while the drag runs a copy of the row shows besides the row");
+    assert!(near(copy[0].min - home.min, first), "the copy keeps the grab offset: moved {:?} for a pointer moved {first:?}", copy[0].min - home.min);
+
+    let second = Vec2::new(90.0, 60.0);
+    frames.frame(vec![pointer::moved(from + second)], &mut show);
+    frames.idle(1, &mut show);
+    let copy = copy_of(&frames);
+    assert_eq!(copy.len(), 1);
+    assert!(near(copy[0].min - home.min, second), "the copy follows the pointer: moved {:?} for {second:?}", copy[0].min - home.min);
+
+    let_go(&mut frames, from + second, &mut show);
+    assert!(copy_of(&frames).is_empty(), "the copy goes with the drag");
 }
