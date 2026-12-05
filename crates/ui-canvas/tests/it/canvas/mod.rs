@@ -53,3 +53,7 @@ pub(crate) mod tools;
 pub(crate) mod wheel_turn;
 
 pub(crate) mod zoom_scheme;
+
+pub(crate) mod birds_eye_view;
+pub(crate) mod zoom_motion_scrub_clamp;
+pub(crate) mod zoom_wheel_pref_ctrl;

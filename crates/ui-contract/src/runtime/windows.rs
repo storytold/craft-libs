@@ -56,7 +56,11 @@ pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, sho
 pub(crate) use viewport::{dialog_position, restored_size, x11_window_type};
 
 /// Seconds between writes of a changed placement store.
+#[cfg(not(target_arch = "wasm32"))]
 const FLUSH_SECONDS: f64 = 1.0;
+/// How soon a pass looks again whether the placement write in flight has finished.
+#[cfg(not(target_arch = "wasm32"))]
+const SAVE_POLL_SECONDS: f64 = 0.1;
 
 /// Seconds after an app-modal layer opens until its window takes the keyboard from a window it blocks: an OS dialog
 /// the app opens with the modal (a file dialog) takes the focus a little later, and a focus request sent before then
@@ -93,7 +97,12 @@ pub(crate) struct Shared {
     close_requests: Vec<Id>,
     /// Where a root close that found a text field in focus stands.
     close_commit: CloseCommit,
+    /// When the placement store was last written ([`flush_store`]).
+    #[cfg(not(target_arch = "wasm32"))]
     last_flush: f64,
+    /// The placement store's write in flight, if any ([`flush_store`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    saving: Option<std::thread::JoinHandle<std::io::Result<u64>>>,
     /// The root window's frame and its caption layout watch, from `InstallSpec::frame`.
     root_frame: Option<Frame>,
     layouts: Option<LayoutWatch>,
@@ -127,6 +136,10 @@ pub(crate) struct Shared {
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
     /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
     focus_handoff: Option<f64>,
+    /// The popup windows that opened to take the OS focus, each with the pass time until which the focus is on its way
+    /// to it ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or is no longer shown,
+    /// or its wait is over.
+    focus_opening: Vec<(ViewportId, f64)>,
 }
 
 /// One viewport's window record.
@@ -148,6 +161,8 @@ pub(crate) struct Record {
     hidden: bool,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
+    /// The buttons whose releases the input hook added to the pass's events because the platform sent none.
+    synthesized_releases: Vec<egui::PointerButton>,
     /// Whether the user can resize the window; unknown for a window not opened by `show_viewport`.
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
@@ -181,6 +196,10 @@ pub(crate) struct Record {
     /// as its own pass last saw them, or as [`act`] last commanded. A caller that records the window's place records
     /// this one, so a caller that follows the window places it here and sends it nothing.
     known: Option<Rect>,
+    /// Whether the window's own pass last saw it minimized, maximized or full screen. Its own pass reads the window
+    /// now; the facts the root's input lists for it can be passes older (wordcraft#8838), so a known place taken from a
+    /// maximized window is never read as a normal window that moved.
+    known_held: bool,
     /// The place the window's own pass last saw.
     seen: Option<Rect>,
     /// The smallest inner size its caller asks for, as the window's builder carries it.
@@ -391,9 +410,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
             record.handoff = record.handoff.map(|handoff| HandOff { released: Some(pass), ..handoff });
         }
         let primary = egui::PointerButton::Primary;
+        record.synthesized_releases.clear();
         // A lost primary release already ends the press.
-        let release =
-            record.buttons_down.contains(&primary) && !lost.contains(&primary) && ((undecorated && resized) || (handed_off && !os_released));
+        let release = record.buttons_down.contains(&primary) && !lost.contains(&primary) && ((undecorated && resized) || handed_off) && !os_released;
         if !lost.is_empty() {
             let at = input
                 .events
@@ -407,10 +426,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
                 .unwrap_or(Pos2::ZERO);
             for button in &lost {
                 raw_input::push_release(input, *button, at);
+                record.synthesized_releases.push(*button);
             }
         }
         if release {
             raw_input::push_release(input, primary, record.last_pos.unwrap_or(Pos2::ZERO));
+            record.synthesized_releases.push(primary);
         }
         raw_input::follow_buttons(&input.events, &mut record.buttons_down, &mut record.last_pos);
         (release || !lost.is_empty(), handed_off)
@@ -428,6 +449,11 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         });
     }
     released || located
+}
+
+/// The buttons whose releases the input hook added to the running viewport's events in this pass.
+pub(crate) fn synthesized_releases(ctx: &Context) -> Vec<egui::PointerButton> {
+    PerViewport::<Record>::with(ctx, pass::current_viewport(ctx), |record| record.synthesized_releases.clone())
 }
 
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so a
@@ -783,24 +809,66 @@ fn sync_movable(ctx: &Context) {
     });
 }
 
+/// Writes a changed placement store to its file at most every [`FLUSH_SECONDS`], on a thread of its own: the write
+/// syncs the file to the disk, which held a pass 10-400 ms once a second while the window was being resized
+/// (photocraft#20682). One write is in flight at a time; once it has finished, the store learns which change reached
+/// the disk, so a change made meanwhile is written next.
+#[cfg(not(target_arch = "wasm32"))]
 fn flush_store(ctx: &Context) {
     let now = pass::now(ctx);
-    let store = shared(ctx, |shared| {
-        if now - shared.last_flush < FLUSH_SECONDS {
-            return None;
+    let Some(store) = shared(ctx, |shared| shared.store.clone()) else {
+        return;
+    };
+    // A second writer would race the one in flight for the file.
+    let in_flight = shared(ctx, |shared| shared.saving.as_ref().is_some_and(|saving| !saving.is_finished()));
+    if !in_flight && let Some(saving) = shared(ctx, |shared| shared.saving.take()) {
+        match saving.join() {
+            Ok(Ok(generation)) => store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mark_saved(generation),
+            Ok(Err(error)) => log::warn!("window placement not saved: {error}"),
+            Err(_) => log::warn!("window placement not saved: the write panicked"),
+        }
+    }
+    let (due, wait) = shared(ctx, |shared| {
+        let wait = shared.last_flush + FLUSH_SECONDS - now;
+        if in_flight || wait > 0.0 {
+            return (false, wait);
         }
         shared.last_flush = now;
-        shared.store.clone()
+        (true, wait)
     });
-    if let Some(store) = store {
-        let mut store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if store.is_dirty()
-            && let Err(error) = store.save()
-        {
+    if !due {
+        // An idle app runs no further pass on its own: one is asked for when the change can be written, so it reaches
+        // the file without waiting for the next input.
+        let unsaved = {
+            let store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            store.path().is_some() && store.read_only().is_none() && store.is_dirty()
+        };
+        if unsaved {
+            repaint::request_after(ctx, ViewportId::ROOT, wait.max(SAVE_POLL_SECONDS));
+        }
+        return;
+    }
+    let Some(pending) = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take_pending() else {
+        return;
+    };
+    let generation = pending.generation;
+    let write = move || craft_window::restore::write_pending(&pending).map(|()| generation);
+    // A later pass learns how the write ended, or starts it again when its thread could not start, idle or not.
+    match std::thread::Builder::new().name("craft-placement-save".into()).spawn(write) {
+        Ok(saving) => {
+            shared(ctx, |shared| shared.saving = Some(saving));
+            repaint::request_after(ctx, ViewportId::ROOT, SAVE_POLL_SECONDS);
+        }
+        Err(error) => {
             log::warn!("window placement not saved: {error}");
+            repaint::request_after(ctx, ViewportId::ROOT, FLUSH_SECONDS);
         }
     }
 }
+
+/// On the web there is no file to write.
+#[cfg(target_arch = "wasm32")]
+fn flush_store(_ctx: &Context) {}
 
 /// Keeps the app's state and the stacking order of its windows current from the windows' facts. A palette's window
 /// level and visibility follow the state: the mounts build their viewports with the state of the moment, and a change
@@ -835,12 +903,22 @@ fn follow_activity(ctx: &Context) {
     };
     let now = pass::now(ctx);
     // While a closed popup window's focus is on its way back to its opener, no window has it, and the app is not away:
-    // its other popups stay open and its palettes keep their level.
+    // its other popups stay open and its palettes keep their level. The same holds while the focus is on its way from
+    // the opener to a popup window that just opened: on macOS the opener gives it up a frame or more before the popup
+    // window takes it.
+    // A popup window whose platform has not said it is focused (a focus it reports as unknown) is still waiting for it.
+    let reported: Vec<ViewportId> = windows
+        .iter()
+        .copied()
+        .filter(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)))
+        .collect();
     let handoff = shared(ctx, |shared| {
         if !focused.is_empty() {
             shared.focus_handoff = None;
         }
-        shared.focus_handoff.filter(|due| now < *due)
+        shared.focus_opening.retain(|(popup, due)| windows.contains(popup) && !reported.contains(popup) && now < *due);
+        let opening = shared.focus_opening.iter().map(|(_, due)| *due);
+        shared.focus_handoff.into_iter().chain(opening).filter(|due| now < *due).reduce(f64::max)
     });
     if let Some(due) = handoff.filter(|_| unfocused) {
         repaint::request_after(ctx, ViewportId::ROOT, due - now);
