@@ -925,6 +925,139 @@ fn a_picture_cut_short_keeps_what_came_before() {
 }
 
 #[test]
+fn a_figure_open_where_the_file_ends_keeps_its_segments() {
+    let mut b = el(0, 1, &s("test"));
+    b.extend(el(1, 1, &be(&[1])));
+    b.extend(el(0, 3, &s("p1")));
+    b.extend(extent());
+    b.extend(el(0, 4, &[]));
+    b.extend(solid());
+    b.extend(el(0, 8, &[]));
+    b.extend(el(4, 7, &be(&[0, 0, 100, 0, 100, 100])));
+    let p = read(&b).picture;
+    assert!(p.truncated);
+    let [Item::Path { fill: Some(_), .. }] = &p.items[..] else { panic!("the open figure's shape: {:?}", p.items) };
+}
+
+#[test]
+fn begin_picture_body_opens_a_picture_once() {
+    let rect = |x: i16| el(4, 11, &be(&[x, 0, x + 100, 100]));
+    // Another BEGIN PICTURE BODY inside the picture draws no second background.
+    let bytes = cgm(&[], &[extent(), direct(), el(2, 7, &[255, 0, 0])], &[solid(), rect(0), el(0, 4, &[]), rect(200)]);
+    let c = read(&bytes);
+    assert_eq!(c.picture.items.len(), 3, "{:?}", c.picture.items);
+    // One after END PICTURE draws nothing into the finished picture.
+    let full = cgm(&[], &[extent()], &[solid(), rect(0)]);
+    let end = full.len() - 2;
+    let bytes = [&full[..end], &el(0, 4, &[]), &rect(200), &full[end..]].concat();
+    let c = read(&bytes);
+    assert_eq!(c.picture.items.len(), 1, "{:?}", c.picture.items);
+    assert!(!c.picture.truncated);
+}
+
+#[test]
+fn damage_after_end_picture_leaves_the_picture_complete() {
+    let full = cgm(&[], &[extent()], &[solid(), el(4, 11, &be(&[0, 0, 100, 100]))]);
+    // A stray byte where END METAFILE should be.
+    let bytes = [&full[..full.len() - 2], &[0u8][..]].concat();
+    let p = read(&bytes).picture;
+    assert_eq!(p.items.len(), 1);
+    assert!(!p.truncated, "{:?}", p.truncation_reason);
+}
+
+#[test]
+fn settings_cut_short_are_counted() {
+    let rect = el(4, 11, &be(&[0, 0, 100, 100]));
+    // A VDC EXTENT cut short in the picture, and in METAFILE DEFAULTS REPLACEMENT a LINE WIDTH
+    // cut short followed by an element that runs past the end.
+    let mdr = el(1, 12, &[el(5, 3, &[0]), vec![0x50, 0x6A]].concat());
+    let c = read(&cgm(&[mdr], &[el(2, 6, &be(&[0, 0, 1000]))], &[solid(), rect]));
+    assert_eq!(c.picture.items.len(), 1);
+    assert_eq!(c.notes.damaged_elements, 3);
+}
+
+#[test]
+fn settings_that_keep_part_of_what_they_read_are_counted() {
+    let rect = el(4, 11, &be(&[0, 0, 100, 100]));
+    // A metric SCALING MODE without its factor, and a COLOR TABLE whose second color has one of
+    // its three components.
+    let c = read(&cgm(&[], &[el(2, 1, &be(&[1])), extent()], &[el(5, 34, &[1, 255, 0, 0, 0, 255]), solid(), rect.clone()]));
+    assert_eq!(c.notes.damaged_elements, 2);
+    assert_eq!(c.picture.width, 576.0);
+    // A metric SCALING MODE whose factor is not positive.
+    let c = read(&cgm(&[], &[el(2, 1, &[be(&[1]), (-1.0f32).to_be_bytes().to_vec()].concat()), extent()], &[solid(), rect.clone()]));
+    assert_eq!(c.notes.damaged_elements, 1);
+    assert_eq!(c.picture.width, 576.0);
+    // A setting cut short after END PICTURE cannot change the picture and is not counted.
+    let full = cgm(&[], &[extent()], &[solid(), rect]);
+    let end = full.len() - 2;
+    let c = read(&[&full[..end], &el(5, 3, &[0]), &full[end..]].concat());
+    assert_eq!(c.notes.damaged_elements, 0);
+    // Nor is a descriptor cut short there.
+    let c = read(&[&full[..end], &el(1, 4, &[0]), &full[end..]].concat());
+    assert_eq!(c.notes.damaged_elements, 0);
+}
+
+#[test]
+fn an_end_picture_before_the_first_picture_is_ignored() {
+    let full = cgm(&[], &[extent()], &[solid(), el(4, 11, &be(&[0, 0, 100, 100]))]);
+    // After BEGIN METAFILE and METAFILE VERSION.
+    let at = el(0, 1, &s("test")).len() + el(1, 1, &be(&[1])).len();
+    let c = read(&[&full[..at], &el(0, 5, &[]), &full[at..]].concat());
+    assert_eq!(c.picture.items.len(), 1);
+    assert!(!c.picture.truncated);
+}
+
+#[test]
+fn a_list_with_a_damaged_last_entry_keeps_the_entries_before_it() {
+    // The last name claims five bytes that are not there.
+    let fonts = el(1, 13, &[s("Alpha"), s("Beta"), vec![5]].concat());
+    let text = |font: i16| [el(5, 10, &be(&[font])), el(4, 4, &[be(&[100, 100, 1]), s("x")].concat())];
+    let c = read(&cgm(&[fonts], &[extent()], &text(2)));
+    assert_eq!(c.notes.damaged_elements, 1);
+    let [Item::Text(t)] = &c.picture.items[..] else { panic!("one text: {:?}", c.picture.items) };
+    assert_eq!(t.font.family, "Beta");
+    // A line type whose last dash length is cut short keeps its other dashes.
+    // Line type -1, a repeat length of 10 (fixed point), dashes of 20 and 30, then one byte.
+    let dashes = el(2, 17, &[be(&[-1, 10, 0, 20, 30]), vec![0]].concat());
+    let stroke = [el(5, 2, &be(&[-1])), el(4, 1, &be(&[0, 0, 100, 0]))];
+    let c = read(&cgm(&[], &[extent(), dashes.clone()], &stroke));
+    assert_eq!(c.notes.damaged_elements, 1);
+    let [Item::Path { line, .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
+    assert_eq!(line.dash.len(), 2, "{line:?}");
+    // A redefinition cut short after one dash length keeps the earlier pattern.
+    let cut = el(2, 17, &[be(&[-1, 10, 0, 40]), vec![0]].concat());
+    let c = read(&cgm(&[], &[extent(), dashes, cut], &stroke));
+    assert_eq!(c.notes.damaged_elements, 2);
+    let [Item::Path { line: cut_line, .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
+    assert_eq!(cut_line.dash, line.dash);
+    // So does one cut short after two zero lengths.
+    let zeros = el(2, 17, &[be(&[-1, 10, 0, 0, 0]), vec![0]].concat());
+    let c = read(&cgm(&[], &[extent(), el(2, 17, &be(&[-1, 10, 0, 20, 30])), zeros], &stroke));
+    let [Item::Path { line: zero_line, .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
+    assert_eq!(zero_line.dash, line.dash);
+}
+
+#[test]
+fn text_that_maps_to_no_area_is_left_out_and_counted() {
+    let text = el(4, 4, &[be(&[100, 100, 1]), s("x")].concat());
+    // Character orientation: up vector, then base vector.
+    for (orientation, height) in [([0, 0, 1, 0], 70), ([1, 0, 1, 0], 70), ([3, 4, 3, 4], 70), ([3, 4, 21, 28], 70), ([0, 1, 1, 0], 0)] {
+        let c = read(&cgm(&[], &[extent()], &[el(5, 15, &be(&[height])), el(5, 16, &be(&orientation)), text.clone()]));
+        assert!(c.picture.items.is_empty(), "{orientation:?} {height}: {:?}", c.picture.items);
+        assert_eq!(c.notes.damaged_elements, 1, "{orientation:?} {height}");
+    }
+    // Parallel vectors stay parallel at an expansion of 1.5 (fixed point 1 + 32768/65536).
+    let c = read(&cgm(&[], &[extent()], &[el(5, 12, &be(&[1, -32768])), el(5, 16, &be(&[3, 4, 3, 4])), text.clone()]));
+    assert!(c.picture.items.is_empty(), "{:?}", c.picture.items);
+    assert_eq!(c.notes.damaged_elements, 1);
+    // A character expansion factor of 0 (fixed point).
+    let c = read(&cgm(&[], &[extent()], &[el(5, 12, &be(&[0, 0])), text]));
+    assert!(c.picture.items.is_empty());
+    assert_eq!(c.notes.damaged_elements, 1);
+}
+
+#[test]
 fn only_the_first_picture_is_read_and_unread_primitives_are_counted() {
     let mut b = cgm(&[], &[extent()], &[solid(), el(4, 11, &be(&[0, 0, 100, 100])), el(4, 24, &be(&[0, 0]))]);
     b.truncate(b.len() - 2);

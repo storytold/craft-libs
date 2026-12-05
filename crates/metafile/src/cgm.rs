@@ -64,7 +64,8 @@ pub struct CgmNotes {
     /// Text in a selected or alternate character set other than ASCII, Latin-1, UTF-8 and UTF-16,
     /// or text with SHIFT OUT or an escape sequence, was read as Latin-1.
     pub unsupported_char_set: bool,
-    /// Drawing elements left out because their parameters are cut short, describe no shape or overflow a stroke width or dash length.
+    /// Drawing elements left out because their parameters are cut short, describe no shape or overflow a stroke width or dash length,
+    /// and descriptor, control and attribute elements whose parameters are cut short or out of range.
     pub damaged_elements: u32,
 }
 
@@ -201,18 +202,19 @@ pub(crate) fn parse_with(bytes: &[u8], abstract_side: f64, max_element: usize) -
     let mut count = 0usize;
     for e in els.by_ref() {
         count += 1;
+        // Damage after a picture's END PICTURE leaves the picture complete.
         let e = match e {
             Ok(e) if count <= MAX_ELEMENTS => e,
-            Ok(_) => {
-                p.cut(TruncationReason::OpcodeLimitExceeded);
+            Ok(_) | Err(Broken::TooLong) => {
+                if !p.ended {
+                    p.cut(TruncationReason::OpcodeLimitExceeded);
+                }
                 break;
             }
             Err(Broken::Eof) => {
-                p.cut(TruncationReason::PrematureEof);
-                break;
-            }
-            Err(Broken::TooLong) => {
-                p.cut(TruncationReason::OpcodeLimitExceeded);
+                if !p.ended {
+                    p.cut(TruncationReason::PrematureEof);
+                }
                 break;
             }
         };
@@ -980,8 +982,14 @@ impl Player {
         self.pic.truncation_reason.get_or_insert(why);
     }
 
+    fn damaged(&mut self) {
+        self.notes.damaged_elements = self.notes.damaged_elements.saturating_add(1);
+    }
+
     fn finish(mut self) -> Cgm {
         self.flush_text();
+        // A figure still open where the walk stopped keeps the segments read before the stop.
+        self.end_figure();
         Cgm { picture: self.pic, notes: self.notes }
     }
 
@@ -1002,8 +1010,9 @@ impl Player {
                 self.seen_picture = true;
                 self.st = self.defaults.clone();
             }
-            (0, 4) => self.begin_body(),
-            (0, 5) => {
+            // BEGIN PICTURE BODY opens the picture's body once, after BEGIN PICTURE.
+            (0, 4) if self.seen_picture && !self.in_picture && !self.ended => self.begin_body(),
+            (0, 5) if self.seen_picture => {
                 // Another BEGIN PICTURE after this one is noted.
                 self.flush_text();
                 self.end_figure();
@@ -1015,29 +1024,47 @@ impl Player {
                 self.figure = Some(Path::default());
             }
             (0, 9) if self.in_picture => self.end_figure(),
+            // Descriptors after END PICTURE cannot change the picture.
+            (1, _) if self.ended => {}
             (1, 12) => {
                 // METAFILE DEFAULTS REPLACEMENT holds elements that set the defaults.
-                for inner in Elements::new(params).map_while(Result::ok) {
+                // An inner element that runs past the end ends the list, as nothing after it can
+                // be found.
+                for inner in Elements::new(params) {
+                    let Ok(inner) = inner else {
+                        self.damaged();
+                        break;
+                    };
                     let mut st = std::mem::replace(&mut self.defaults, State::new());
-                    let _ = self.set(&mut st, inner.class, inner.id, &inner.params);
+                    let set = self.set(&mut st, inner.class, inner.id, &inner.params);
                     self.defaults = st;
+                    if set.is_none() {
+                        self.damaged();
+                    }
                 }
             }
             (1, _) => {
                 // Metafile descriptor elements set every picture's defaults.
                 let mut st = std::mem::replace(&mut self.defaults, State::new());
-                let _ = self.set(&mut st, e.class, e.id, params);
+                let set = self.set(&mut st, e.class, e.id, params);
                 self.defaults = st;
+                if set.is_none() {
+                    self.damaged();
+                }
             }
             (4, id) if self.in_picture => self.primitive(id, params, &e.pads),
             (8, 1) if self.in_picture => self.pic.skipped_records += 1,
-            (2 | 3 | 5, _) if self.seen_picture => {
+            // Settings after END PICTURE cannot change the picture.
+            (2 | 3 | 5, _) if self.seen_picture && !self.ended => {
                 if (e.class, e.id) == (3, 10) {
                     self.new_region();
                 }
                 let mut st = std::mem::replace(&mut self.st, State::new());
-                let _ = self.set(&mut st, e.class, e.id, params);
+                let set = self.set(&mut st, e.class, e.id, params);
                 self.st = st;
+                if set.is_none() {
+                    self.damaged();
+                }
             }
             _ => {}
         }
@@ -1076,9 +1103,10 @@ impl Player {
         }
     }
 
-    /// Apply one descriptor, control or attribute element to `st`. An element whose parameters
-    /// are cut short or out of range sets nothing, except that a color table keeps the colors
-    /// before the cut.
+    /// Apply one descriptor, control or attribute element to `st`, or return `None` when its
+    /// parameters are cut short or out of range. Such an element sets nothing, except that a
+    /// color table, a font list, a character set list and a line type definition keep the
+    /// entries before the cut.
     fn set(&mut self, st: &mut State, class: u8, id: u8, params: &[u8]) -> Option<()> {
         let p = &mut Params::new(params);
         match (class, id) {
@@ -1091,17 +1119,19 @@ impl Player {
             (1, 8) => st.color_index = precision(p.i(st)?)?,
             (1, 10) => st.extent = Some(color_extent(st, p)?),
             (1, 13) => {
-                let mut fonts = Vec::new();
-                while p.left() > 0 {
-                    if fonts.len() == MAX_FONTS {
-                        self.notes.fonts_cut = true;
-                        break;
-                    }
-                    fonts.push(p.string(&mut self.notes)?);
+                let (fonts, whole) = font_list(p, &mut self.notes);
+                if whole || !fonts.is_empty() {
+                    st.fonts = Arc::new(fonts);
                 }
-                st.fonts = Arc::new(fonts);
+                whole.then_some(())?;
             }
-            (1, 14) => st.char_sets = Arc::new(char_set_list(p)?),
+            (1, 14) => {
+                let (sets, whole) = char_set_list(p);
+                if whole || !sets.is_empty() {
+                    st.char_sets = Arc::new(sets);
+                }
+                whole.then_some(())?;
+            }
             (1, 19) => {
                 let model = p.ix(st)?;
                 // 6 is RGB-alpha, 7 sRGB and 8 sRGB-alpha (WebCGM 2.1).
@@ -1116,6 +1146,10 @@ impl Player {
                 // The scale factor is always a floating point real.
                 let k = if p.left() == 8 { p.real(Real::Float64) } else { p.real(Real::Float32) };
                 st.metric = k.filter(|_| metric);
+                // A metric scale without a positive factor is read as abstract and counted.
+                if metric && !k.is_some_and(|k| k.is_finite() && k > 0.0) {
+                    return None;
+                }
             }
             (2, 2) => st.direct = p.e()? == 1,
             (2, 3) => st.line_spec = Spec::from(p.e()?)?,
@@ -1127,12 +1161,21 @@ impl Player {
                 let kind = p.ix(st)?;
                 let repeat = p.size(st, st.line_spec)?;
                 let mut parts = Vec::new();
+                let mut whole = true;
                 while p.left() > 0 && parts.len() < MAX_DASHES {
-                    parts.push(p.i(st)? as f64);
+                    let Some(part) = p.i(st) else {
+                        whole = false;
+                        break;
+                    };
+                    parts.push(part as f64);
                 }
-                if st.dashes.len() < MAX_LINE_TYPES || st.dashes.contains_key(&kind) {
+                // A cut-short definition replaces the old one only when what it keeps makes a
+                // pattern.
+                let usable = parts.len() >= 2 && parts.iter().any(|v| *v != 0.0) && repeat > 0.0;
+                if (whole || usable) && (st.dashes.len() < MAX_LINE_TYPES || st.dashes.contains_key(&kind)) {
                     Arc::make_mut(&mut st.dashes).insert(kind, (repeat, parts));
                 }
+                whole.then_some(())?;
             }
             (3, 1) => st.vdc_int = precision(p.i(st)?)?,
             (3, 2) => st.vdc_real = Real::from(p.e()?, p.i(st)?, p.i(st)?)?,
@@ -1404,8 +1447,9 @@ impl Player {
                 return;
             }
         }
-        if self.draw(id, params, pads).is_none() {
-            self.notes.damaged_elements = self.notes.damaged_elements.saturating_add(1);
+        // A primitive stopped by a limit is reported by the truncation, not as damage.
+        if self.draw(id, params, pads).is_none() && !self.pic.truncated {
+            self.damaged();
         }
     }
 
@@ -1805,6 +1849,7 @@ impl Player {
         let (base, up) = (map.dir(t.base), map.dir(t.up));
         let (bl, ul) = (len(base), len(up));
         if !(bl > 0.0 && ul > 0.0 && bl.is_finite() && ul.is_finite()) {
+            self.damaged();
             return;
         }
         let height = t.char_height.map_or(map.side / 100.0, |h| h.abs() * map.k);
@@ -1827,11 +1872,11 @@ impl Player {
         let at = map.pt(t.at);
         let transform = [bx, by, dx, dy, at[0] + dx * drop, at[1] + dy * drop];
         let font = font(&t.name, height / CAP_HEIGHT);
-        if !transform.iter().all(|v| v.is_finite()) || !height.is_finite() || !font.height.is_finite() {
-            self.notes.damaged_elements = self.notes.damaged_elements.saturating_add(1);
-            return;
-        }
-        if height <= 0.0 {
+        // Parallel up and base vectors, or an expansion of 0, map the text to a line.
+        let parallel = parallel(t.base, t.up);
+        let finite = transform.iter().all(|v| v.is_finite()) && height.is_finite() && font.height.is_finite();
+        if !finite || height <= 0.0 || parallel || t.expansion == 0.0 {
+            self.damaged();
             return;
         }
         let color = t.rgba;
@@ -2016,13 +2061,32 @@ fn rect(st: &State, p: &mut Params) -> Option<[f64; 4]> {
     Some([a[0], a[1], b[0], b[1]])
 }
 
+/// FONT LIST: its first 256 names. The flag is false when a name is cut short; the names before
+/// it are kept.
+fn font_list(p: &mut Params, notes: &mut CgmNotes) -> (Vec<String>, bool) {
+    let mut fonts = Vec::new();
+    while p.left() > 0 {
+        if fonts.len() == MAX_FONTS {
+            notes.fonts_cut = true;
+            break;
+        }
+        let Some(name) = p.string(notes) else {
+            return (fonts, false);
+        };
+        fonts.push(name);
+    }
+    (fonts, true)
+}
+
 /// CHARACTER SET LIST: each entry is a set type and its designation, type 4 a complete code.
-/// The list keeps its first 256 entries.
-fn char_set_list(p: &mut Params) -> Option<Vec<Encoding>> {
+/// The list keeps its first 256 entries. The flag is false when an entry is cut short; the
+/// entries before it are kept.
+fn char_set_list(p: &mut Params) -> (Vec<Encoding>, bool) {
     let mut sets = Vec::new();
     while p.left() > 0 && sets.len() < MAX_FONTS {
-        let kind = p.e()?;
-        let designation = p.raw_string(usize::MAX)?;
+        let Some((kind, designation)) = p.e().zip(p.raw_string(usize::MAX)) else {
+            return (sets, false);
+        };
         sets.push(match (kind, designation.as_slice()) {
             (0, [0x42]) => Encoding::Ascii,
             (1, [0x41]) => Encoding::Latin1,
@@ -2031,7 +2095,7 @@ fn char_set_list(p: &mut Params) -> Option<Vec<Encoding>> {
             _ => Encoding::Unsupported,
         });
     }
-    Some(sets)
+    (sets, true)
 }
 
 /// COLOUR VALUE EXTENT: the black and the white of each component.
@@ -2075,7 +2139,8 @@ fn attribute(st: &mut State, id: u8, p: &mut Params) -> Option<()> {
         34 => {
             let mut i = p.uint(st.color_index)? as u32;
             while p.left() > 0 && (st.table.len() < MAX_TABLE || st.table.contains_key(&i)) {
-                let Some(c) = p.cd(st, st.color) else { break };
+                // The colors before a cut-short entry are kept.
+                let c = p.cd(st, st.color)?;
                 Arc::make_mut(&mut st.table).insert(i, c);
                 i = i.wrapping_add(1);
             }
@@ -2109,19 +2174,75 @@ fn join(i: i64) -> Join {
     }
 }
 
+/// Whether two nonzero, finite VDC directions are parallel. Each vector is first scaled by a
+/// power of two, which is exact, so its larger component lies in [1, 2) and the products neither
+/// overflow nor underflow.
+fn parallel(a: [f64; 2], b: [f64; 2]) -> bool {
+    let unit = |v: [f64; 2]| {
+        let m = v[0].abs().max(v[1].abs());
+        // In two steps, as 2^1074 for the smallest subnormal does not fit in one.
+        let e = -(m.log2().floor() as i32);
+        let (s1, s2) = (2f64.powi(e / 2), 2f64.powi(e - e / 2));
+        [v[0] * s1 * s2, v[1] * s1 * s2]
+    };
+    let (a, b) = (unit(a), unit(b));
+    // Kahan's determinant: the rounding error of one product is carried by a fused multiply-add,
+    // so the result is zero only when the determinant is.
+    let w = a[1] * b[0];
+    let e = a[1].mul_add(b[0], -w);
+    a[0].mul_add(b[1], -w) - e == 0.0
+}
+
 /// Words that name a font's style rather than its family.
-const STYLE_WORDS: [&str; 10] = ["bold", "italic", "oblique", "roman", "regular", "medium", "light", "book", "demi", "demibold"];
+const STYLE_WORDS: [&str; 11] = ["bold", "italic", "oblique", "roman", "regular", "medium", "light", "book", "demi", "demibold", "semi"];
+
+/// Words that name a width or weight in a style suffix after a hyphen, as in
+/// `HelveticaNeue-CondensedBold`. After a space they stay in the family, as in Arial Narrow.
+/// Weights the font has no field for, such as Black and Thin, stay in the family name.
+/// `It` is the italic of names such as `MinionPro-BoldIt`.
+const SUFFIX_WORDS: [&str; 9] = ["condensed", "cond", "narrow", "compressed", "extended", "expanded", "extra", "ultra", "it"];
 
 /// The font a font list name asks for at `size` points: `Helvetica-BoldOblique` and
 /// `Helvetica Bold Oblique` are Helvetica, bold and italic.
 fn font(name: &str, size: f64) -> Font {
-    let styled = |s: &str| STYLE_WORDS.iter().any(|w| s.to_ascii_lowercase().contains(w));
-    let (family, style) = match name.split_once('-') {
-        Some((family, style)) if styled(style) => (family.to_string(), style.to_ascii_lowercase()),
+    // A suffix after a hyphen is a style when it is made of style words only, run together or
+    // split by hyphens or spaces, as `BoldOblique` and `Bold Italic` are; `Schoolbook` is not.
+    // `styled[i]` says so for the suffix at byte `i`, and `word[i]` that it holds a style word.
+    let lower = name.to_ascii_lowercase().into_bytes();
+    let n = lower.len();
+    let (mut styled, mut word) = (vec![false; n + 1], vec![false; n + 1]);
+    styled[n] = true;
+    for i in (0..n).rev() {
+        if matches!(lower[i], b'-' | b' ') {
+            (styled[i], word[i]) = (styled[i + 1], word[i + 1]);
+        } else if let Some(has_style) = STYLE_WORDS
+            .iter()
+            .map(|w| (w, true))
+            .chain(SUFFIX_WORDS.iter().map(|w| (w, false)))
+            .filter(|(w, _)| lower[i..].starts_with(w.as_bytes()) && styled[i + w.len()])
+            .map(|(w, style)| style || word[i + w.len()])
+            .reduce(|a, b| a || b)
+        {
+            // A width word alone, as in `Helvetica-Narrow`, stays in the family.
+            (styled[i], word[i]) = (true, has_style);
+        } else if &lower[i..] == b"mt" {
+            // The vendor suffix of PostScript names such as `Arial-BoldMT`.
+            styled[i] = true;
+        }
+    }
+    // The style starts after the first hyphen whose rest is all style words.
+    let hyphen = (0..n).find(|&i| lower[i] == b'-' && styled[i + 1] && word[i + 1]);
+    let (family, style) = match hyphen.map(|i| (&name[..i], &name[i + 1..])) {
+        Some((family, style)) => (family.to_string(), style.to_ascii_lowercase()),
         _ => {
             // Style words at the end, after spaces; a name of style words only keeps its first.
+            // Roman after a space is part of the family, as in Times New Roman.
             let words: Vec<&str> = name.split_whitespace().collect();
-            let keep = words.iter().rposition(|w| !STYLE_WORDS.contains(&w.to_ascii_lowercase().as_str())).map_or(1, |i| i + 1);
+            let style_word = |w: &str| {
+                let w = w.to_ascii_lowercase();
+                w != "roman" && STYLE_WORDS.contains(&w.as_str())
+            };
+            let keep = words.iter().rposition(|w| !style_word(w)).map_or(1, |i| i + 1);
             let (family, style) = words.split_at(keep.min(words.len()));
             (family.join(" "), style.join(" ").to_ascii_lowercase())
         }
@@ -2131,7 +2252,7 @@ fn font(name: &str, size: f64) -> Font {
         height: -(size as f32),
         width: 0.0,
         weight: if style.contains("bold") || style.contains("demi") { 700 } else { 400 },
-        italic: style.contains("italic") || style.contains("oblique"),
+        italic: style.contains("italic") || style.contains("oblique") || style.trim_end_matches(['-', ' ']).ends_with("it"),
         underline: false,
         strike: false,
         charset: 0,
@@ -2369,6 +2490,64 @@ mod tests {
                 assert_eq!(player.pic.truncation_reason, Some(TruncationReason::OpcodeLimitExceeded));
             }
         }
+    }
+
+    #[test]
+    fn a_primitive_stopped_by_a_limit_is_not_counted_as_damaged() {
+        let mut player = Player::new(576.0);
+        player.seen_picture = true;
+        player.begin_body();
+        player.segs = MAX_SEGS - 4;
+        let params: Vec<u8> = [0i16, 0, 10, 0, 10, 10, 0, 10, 5, 5].iter().flat_map(|v| v.to_be_bytes()).collect();
+        player.primitive(1, &params, &[]);
+        assert_eq!(player.pic.truncation_reason, Some(TruncationReason::OpcodeLimitExceeded));
+        assert_eq!(player.notes.damaged_elements, 0);
+    }
+
+    #[test]
+    fn parallel_directions_are_found_at_any_scale() {
+        assert!(parallel([3.0, 4.0], [21.0, 28.0]));
+        assert!(parallel([3.0, 4.0], [-3.0, -4.0]));
+        assert!(parallel([5e-324, 0.0], [1e300, 0.0]));
+        assert!(!parallel([1e-200, 0.0], [0.0, 1e-200]));
+        assert!(!parallel([1e300, 1e300], [1e300, -1e300]));
+        assert!(!parallel([1.0, 0.0], [0.0, 1.0]));
+        // The determinant is -1, and both products round to the same f64.
+        assert!(!parallel([2147483647.0, 2147483646.0], [2147483646.0, 2147483645.0]));
+        assert!(parallel([2147483647.0, 2147483646.0], [-2147483647.0, -2147483646.0]));
+    }
+
+    #[test]
+    fn font_names_keep_their_family_and_split_off_only_style_words() {
+        let parts = |name: &str| {
+            let f = font(name, 12.0);
+            (f.family, f.weight, f.italic)
+        };
+        assert_eq!(parts("Times New Roman"), ("Times New Roman".to_string(), 400, false));
+        assert_eq!(parts("Century-Schoolbook"), ("Century-Schoolbook".to_string(), 400, false));
+        assert_eq!(parts("ITC-Bookman"), ("ITC-Bookman".to_string(), 400, false));
+        assert_eq!(parts("New-Century-Schoolbook-Roman"), ("New-Century-Schoolbook".to_string(), 400, false));
+        assert_eq!(parts("Times-Roman"), ("Times".to_string(), 400, false));
+        assert_eq!(parts("Helvetica-BoldOblique"), ("Helvetica".to_string(), 700, true));
+        assert_eq!(parts("Helvetica-Bold-Oblique"), ("Helvetica".to_string(), 700, true));
+        assert_eq!(parts("Helvetica-DemiBold"), ("Helvetica".to_string(), 700, false));
+        assert_eq!(parts("Helvetica Bold Oblique"), ("Helvetica".to_string(), 700, true));
+        assert_eq!(parts("Helvetica-Bold Italic"), ("Helvetica".to_string(), 700, true));
+        assert_eq!(parts("Foo-Bar Bold"), ("Foo-Bar".to_string(), 700, false));
+        assert_eq!(parts("Bold-"), ("Bold-".to_string(), 400, false));
+        assert_eq!(parts("Arial-BoldMT"), ("Arial".to_string(), 700, false));
+        assert_eq!(parts("Arial-MT"), ("Arial-MT".to_string(), 400, false));
+        assert_eq!(parts("Roboto-SemiBold"), ("Roboto".to_string(), 700, false));
+        assert_eq!(parts("HelveticaNeue-CondensedBold"), ("HelveticaNeue".to_string(), 700, false));
+        assert_eq!(parts("Arial Black"), ("Arial Black".to_string(), 400, false));
+        assert_eq!(parts("MyriadPro-BoldCond"), ("MyriadPro".to_string(), 700, false));
+        assert_eq!(parts("Arial-Black"), ("Arial-Black".to_string(), 400, false));
+        assert_eq!(parts("Helvetica-Narrow"), ("Helvetica-Narrow".to_string(), 400, false));
+        assert_eq!(parts("Helvetica-Narrow-Bold"), ("Helvetica".to_string(), 700, false));
+        assert_eq!(parts("MinionPro-BoldIt"), ("MinionPro".to_string(), 700, true));
+        assert_eq!(parts("MinionPro-BoldIt "), ("MinionPro".to_string(), 700, true));
+        assert_eq!(parts("MinionPro-It"), ("MinionPro-It".to_string(), 400, false));
+        assert_eq!(parts("Arial Narrow"), ("Arial Narrow".to_string(), 400, false));
     }
 
     #[test]
