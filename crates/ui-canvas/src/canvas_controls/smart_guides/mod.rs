@@ -156,8 +156,10 @@ pub struct SmartGuidesStyle {
     head: f32,
     /// How deep an arrowhead at a distance's end is, and half as wide: its legs at 45 degrees to the line.
     end_head: f32,
-    /// Around a distance's label.
-    pad: Vec2,
+    /// Around a distance's label text: left of it, right of it, and above and below it.
+    pad_start: f32,
+    pad_end: f32,
+    pad_y: f32,
     /// From an equal gap's line to its label.
     beside: f32,
     /// The least height of a distance's label.
@@ -324,7 +326,7 @@ pub(crate) fn paint_measures(
             let text = measure.text(&rulers, numbers);
             let run = TextRun::spans(vec![Span::new(text.as_str()).tabular()]).role(TypeRole::Caption).size_scale(style.text_scale).color(ink);
             let layout = draw.layout(&run, f32::INFINITY);
-            let size = layout.size() + 2.0 * style.pad;
+            let size = layout.size() + Vec2::new(style.pad_start + style.pad_end, 2.0 * style.pad_y);
             let middle = a.lerp(b, 0.5);
             let pill = if !measure.gap {
                 label_rect(middle, size, style, ppp)
@@ -336,8 +338,7 @@ pub(crate) fn paint_measures(
             for part in notched(pill, style.notch, ppp) {
                 painter.painter.rect_filled(part, 0.0, fill);
             }
-            let at: Pos2 = pill.center() - layout.size() / 2.0;
-            draw.galley(at, &layout);
+            draw.galley(Pos2::new(pill.min.x + style.pad_start, pill.center().y - layout.size().y / 2.0), &layout);
         }
     });
 }
@@ -393,7 +394,9 @@ impl Component for SmartGuides<'_> {
             cap: tokens.space.gap.tight,
             head: tokens.space.gap.inline,
             end_head: tokens.space.gap.inline,
-            pad: Vec2::new(tokens.space.pad.control, tokens.space.gap.tight),
+            pad_start: tokens.size.tag.pad_start,
+            pad_end: tokens.size.tag.pad_end,
+            pad_y: tokens.space.gap.tight,
             beside: tokens.space.gap.item + tokens.stroke.thin,
             label_height: tokens.size.control.sm,
             label_gap: tokens.space.gap.item,
