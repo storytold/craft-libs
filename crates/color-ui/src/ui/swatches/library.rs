@@ -1023,6 +1023,41 @@ pub(crate) mod tests {
         assert_eq!(one, Selection::new(vec![last_swatch], None, None), "the last swatch stays selected");
     }
 
+    /// With every row and a missing key selected, the panel drops the missing key and keeps every live row in order.
+    /// Each pass reads a few names per row, not one name per row for each selected key. The body can run more than
+    /// once a pass, so the bound is ten names per row.
+    #[trial]
+    fn the_panel_checks_every_selected_row_in_one_read_of_the_rows() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use craft_ui::contract::Bind;
+        use craft_ui::testing::Fixture;
+
+        use super::super::SwatchesPanel;
+
+        let groups = large_library();
+        let rows = flat(&groups).len();
+        let mut selected = flat(&groups);
+        selected.push(SwatchKey::Swatch("gone".to_owned()));
+        let state = Rc::new(RefCell::new(SwatchesState { selection: Selection::new(selected, None, None), ..SwatchesState::default() }));
+        let passes = Rc::new(Cell::new(0_usize));
+        let (held, counted) = (Rc::clone(&state), Rc::clone(&passes));
+        let panel_groups = groups.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = held.borrow().clone();
+            let _ = SwatchesPanel::new(&panel_groups, Bind::bound(&mut current), Srgba::rgb(0.0, 0.0, 0.0)).show(ui);
+            *held.borrow_mut() = current;
+            counted.set(counted.get() + 1);
+        });
+        name_reads::take();
+        fixture.room(egui::vec2(320.0, 400.0)).settle();
+        let reads = name_reads::take();
+        assert!(passes.get() > 0, "the panel was shown");
+        assert_eq!(state.borrow().selection.items, flat(&groups), "every live row stays selected in order and the missing key is dropped");
+        assert!(reads < 10 * rows * passes.get(), "names read in {} passes over {rows} selected rows: {reads}", passes.get());
+    }
+
     /// Delete events and the footer's Delete each scan once per kind, then build one map per kind.
     #[trial]
     fn deleting_every_row_reads_each_row_once() {
