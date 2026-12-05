@@ -172,6 +172,32 @@ impl PenPass {
         sample.pressure = lerp(a.pressure, b.pressure);
         sample.tilt = [lerp(a.tilt[0], b.tilt[0]), lerp(a.tilt[1], b.tilt[1])];
         sample.rotation = a.rotation + rotation * t;
+        // The target reading owns availability. A previous measured angle must not make a
+        // current missing/unknown axis look present; keep the existing numeric interpolation.
+        sample.rotation_available = if t == 0.0 { a.rotation_available } else { b.rotation_available };
         Some(sample.sanitized())
+    }
+}
+
+#[cfg(test)]
+mod rotation_availability_tests {
+    use super::*;
+    #[test]
+    fn paired_moves_keep_target_rotation_availability_and_existing_numeric_axes() {
+        let measured = PointerSample::new(0.2).with_rotation(Some(1.0));
+        for available in [Some(false), None, Some(true)] {
+            let mut next = PointerSample::new(0.6);
+            next.rotation_available = available;
+            let pass = PenPass { before: Some(measured), samples: vec![next], current: Some(next), barrel: false, barrel_press: false };
+            let quarter = pass.paired(0, 4).unwrap();
+            assert_eq!(quarter.rotation_available, available);
+            assert!((quarter.rotation - 0.75).abs() < 1e-6, "numeric interpolation stays unchanged");
+            assert!((quarter.pressure - 0.3).abs() < 1e-6);
+            assert_eq!(pass.paired(3, 4).unwrap().rotation_available, available);
+        }
+        let zero = PointerSample::new(0.6).with_rotation(Some(0.0));
+        let pass = PenPass { before: None, samples: vec![zero], current: Some(zero), barrel: false, barrel_press: false };
+        let sample = pass.paired(0, 1).unwrap();
+        assert_eq!((sample.rotation, sample.rotation_available), (0.0, Some(true)));
     }
 }
