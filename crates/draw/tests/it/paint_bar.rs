@@ -111,6 +111,24 @@ fn a_committed_out_of_range_value_keeps_its_alert() {
     assert_eq!(host.live[0], host.alerts[0], "and names the same keystroke");
 }
 
+/// A scrub over a field whose open draft lay out of range never re-reports that stale draft: the press on the caption
+/// commits the draft first, so no pass that writes a scrub's Update still holds an open draft (photocraft#17612).
+#[trial]
+fn a_scrub_over_an_open_out_of_range_draft_reports_no_stale_keystroke() {
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+    type_without_commit(&mut fixture, "Opacity", "150");
+    let typed = host.borrow().live.clone();
+    assert_eq!(typed.len(), 1, "the keystroke that typed \"150\" is reported once: {typed:?}");
+    assert!(host.borrow().alerts.is_empty(), "and nothing has committed yet: {:?}", host.borrow().alerts);
+    let caption = fixture.texts().iter().find(|text| text.text == "Opacity").expect("the bar paints the Opacity caption").rect;
+    fixture.drag_at(caption.center(), egui::vec2(-40.0, 0.0)).settle();
+    let host = host.borrow();
+    assert_eq!(host.values.opacity, 0.6, "every Update the scrub writes is the scrub's own value");
+    assert_eq!(host.live, typed, "no scrub pass re-reports the draft the press closed: {:?}", host.live);
+    assert_eq!(host.alerts.len(), 1, "the press that begins the scrub commits the open draft, and reports it as a commit: {:?}", host.alerts);
+    assert_eq!(host.alerts[0].typed, 150.0, "that commit names the draft it closed");
+}
+
 /// The members each tool disables, the smoothing options that wait for an amount, one terminating event per field
 /// gesture, and one `Set` for a combinations pick.
 #[trial]
