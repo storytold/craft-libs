@@ -68,6 +68,8 @@ use word::hyperlink;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_effects;
+#[cfg(test)]
 mod tests_fields;
 #[cfg(test)]
 mod tests_shapes;
