@@ -12,6 +12,9 @@ pub(crate) mod panel_order;
 pub(crate) mod panel_reveal;
 pub(crate) mod panel_rows;
 
+#[path = "../../src/ui/filter/type_menu_icon_tests.rs"]
+mod type_menu_icon_tests;
+
 craft_ui::registry!();
 
 fn main() {

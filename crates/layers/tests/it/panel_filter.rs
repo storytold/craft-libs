@@ -280,7 +280,7 @@ fn the_type_select_lists_only_the_offered_types() {
     fixture.room(ONE_PANEL);
     fixture.settle();
     assert_eq!(filter.borrow().by, FilterBy::Kind, "the stored type falls back to the first offered");
-    let select = fixture.by_label("Filter type").expect("the type select is shown");
+    let select = fixture.by_label("Kind filter type").expect("the type select is shown");
     fixture.click(&select);
     fixture.idle(3);
     assert!(fixture.by_label("Name").is_some(), "Name is offered");
