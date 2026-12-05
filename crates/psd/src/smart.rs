@@ -645,25 +645,30 @@ impl LibraryLink {
 }
 
 /// The library link of one linked-layer item (a record without its length field, as
-/// [`LinkedRecord::item`] gives it). `Ok(None)` for an item that is not external (`liFE`) or
-/// whose linked-file descriptor names no library asset; an error for an item that cannot be
-/// read as far as that descriptor.
+/// [`LinkedRecord::item`] gives it). `Ok(None)` for an item that is not external (`liFE`), checked
+/// before anything else is read, or whose linked-file descriptor names no library asset; an error
+/// for an external item that cannot be read as far as that descriptor.
 pub fn library_link(item: &[u8]) -> Result<Option<LibraryLink>> {
-    let mut r = Reader::new(item);
-    let (kind, ..) = linked_item_head(&mut r)?;
-    if kind != *b"liFE" {
+    // Only an external record can hold a link, so another kind is not read further.
+    if item.first_chunk::<4>().is_some_and(|kind| kind != b"liFE") {
         return Ok(None);
     }
+    let mut r = Reader::new(item);
+    linked_item_head(&mut r)?;
     let _version = r.u32()?;
     Ok(LibraryLink::from_descriptor(&Descriptor::read(&mut r)?))
 }
 
 impl LinkedRecord<'_> {
     /// The record's library link (see [`library_link`]): `Ok(None)` for a record that is not
-    /// external (`liFE`) or names no library asset. An error for a record whose descriptor is cut
-    /// short, and for a record shorter than its length field says (which has no
-    /// [`item`](Self::item)), so a damaged link is not taken for a record without one.
+    /// external (`liFE`), however damaged, or that names no library asset. An error for an
+    /// external record whose descriptor is cut short, and for one shorter than its length field
+    /// says (which has no [`item`](Self::item)), so a damaged link is not taken for a record
+    /// without one.
     pub fn library_link(&self) -> Result<Option<LibraryLink>> {
+        if self.raw.get(8..12).is_some_and(|kind| kind != b"liFE") {
+            return Ok(None);
+        }
         let item = self.item().ok_or_else(|| PsdError::invalid("a linked-layer record is cut short"))?;
         library_link(item)
     }
@@ -1172,6 +1177,7 @@ mod tests {
 
     /// A record whose length field ends it inside its linked-file descriptor, or one shorter
     /// than its length field says, reports an error through the record too, not "no link".
+    /// A record of another kind is no link without its header being read.
     #[test]
     fn cut_library_records_are_errors_through_the_record() {
         let raw = encode_library_linked_file("library", "Badge.png", &sample_library_link());
@@ -1183,6 +1189,14 @@ mod tests {
         assert!(records[0].item().is_some());
         assert!(records[0].library_link().is_err());
         assert!(linked_records(&raw[..raw.len() - 8])[0].library_link().is_err());
+        // A record of another kind is no link, even when its header is cut short.
+        let mut only_kind = 4u64.to_be_bytes().to_vec();
+        only_kind.extend(b"liFD");
+        assert_eq!(library_link(b"liFD").unwrap(), None);
+        assert_eq!(linked_records(&only_kind)[0].library_link().unwrap(), None);
+        let mut short = 40u64.to_be_bytes().to_vec();
+        short.extend(b"liFD\0\0\0\x07");
+        assert_eq!(linked_records(&short)[0].library_link().unwrap(), None);
     }
 
     #[test]
