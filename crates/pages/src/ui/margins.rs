@@ -345,6 +345,9 @@ pub struct MarginHandles<'a> {
     /// The unit the drag readout and the AccessKit value show (the app's ruler unit).
     #[prop]
     unit: UnitKind,
+    /// Screen rects the edges leave to the control drawn under them (the ruler's indent markers and stops).
+    #[prop]
+    clear_of: &'a [Rect],
 }
 
 impl<'a> MarginHandles<'a> {
@@ -360,6 +363,7 @@ impl<'a> MarginHandles<'a> {
             snap: SNAP,
             min_text: MIN_TEXT,
             unit: UnitKind::Inches,
+            clear_of: &[],
         }
         .label(label)
         .ltr_axis()
@@ -457,9 +461,11 @@ impl Component for MarginHandles<'_> {
         let rules = self.rules(edges, 0.0);
         let (grab, strip) = (cx.style.grab, cx.style.strip);
         let words = cx.words::<MarginHandlesWords>();
+        // A hole round each marker as drawn leaves the marker to the ruler and the edge grabbable beside it.
+        let holes: Vec<(Pos2, f32)> = self.clear_of.iter().map(|clear| (clear.center(), clear.size().length() / 2.0)).collect();
         for &visible in self.edges_shown() {
-            divider::declare_focusing(cx, rect, EDGE, visible.index(), &self.divider(&rules, visible, rect, (grab, strip)))
-                .tooltip(visible.name(&words).clone());
+            let divider = self.divider(&rules, visible, rect, (grab, strip));
+            divider::declare_focusing_excluding(cx, rect, EDGE, visible.index(), &divider, holes.clone()).tooltip(visible.name(&words).clone());
         }
     }
 
