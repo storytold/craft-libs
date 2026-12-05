@@ -187,6 +187,9 @@ pub enum SliderThumb {
     /// A fader's rectangular cap over the track, a tab's look in every theme, longer along the track than across it,
     /// with a centre line; accent while held.
     Cap,
+    /// A tab knob in every theme, whatever the theme's knob shape: the tab's look and size, a small flat cap lying
+    /// across the track, for a slider whose app draws its thumb as a tab (an equaliser band, a pace slider).
+    Tab,
 }
 
 impl<'a> Slider<'a> {
@@ -315,7 +318,7 @@ impl<'a> Slider<'a> {
                 let size = if self.axis == Axis::X { Vec2::new(span.width(), style.band) } else { Vec2::new(style.band, span.height()) };
                 Rect::from_center_size(span.center(), size)
             }
-            SliderThumb::Round | SliderThumb::Cap => track::ramp_rect(&style.track, along),
+            SliderThumb::Round | SliderThumb::Cap | SliderThumb::Tab => track::ramp_rect(&style.track, along),
         }
     }
 
@@ -346,6 +349,8 @@ impl Component for Slider<'_> {
             (track::dot(cx), Vec2::splat(cx.tokens.size.handle.md), KnobShape::Round)
         } else if key.thumb == SliderThumb::Cap {
             (track::knob(cx, KnobShape::Tab), track::cap_size(cx, key.axis), KnobShape::Tab)
+        } else if key.thumb == SliderThumb::Tab {
+            (track::knob(cx, KnobShape::Tab), track::tab_size(cx, key.axis), KnobShape::Tab)
         } else {
             let shape = cx.tokens.shape.knob;
             (track::knob(cx, shape), track::knob_size(cx, key.axis), shape)
@@ -711,7 +716,7 @@ impl Component for Slider<'_> {
                 style.ring.paint_pointer(&draw, &points, ring);
                 track::paint_pointer(&draw, points, &knob);
             }
-            SliderThumb::Cap => {
+            SliderThumb::Cap | SliderThumb::Tab => {
                 let rect = Rect::from_center_size(centre, style.thumb);
                 style.ring.paint_round(&draw, rect, knob.radius, ring);
                 track::paint_knob(&draw, rect, &state.resolve(&style.cap), KnobShape::Tab, self.axis);
