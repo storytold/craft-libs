@@ -27,9 +27,6 @@ use crate::ui::wide_angle::PreviewDone;
 /// The limits a story runs under: PhotoCraft's.
 const LIMITS: SelectMaskLimits = SelectMaskLimits { edits: 4096, edit_points: 100_000, strokes: 4096, stroke_points: 100_000 };
 
-/// How often a never-finishing preview job looks for its cancellation.
-const POLL: Duration = Duration::from_millis(50);
-
 /// The app's side over `MockImage`: the picture as the view, the house as the selection.
 struct StorySource {
     image: MockImage,
@@ -54,9 +51,7 @@ impl SelectMaskSource for StorySource {
     fn preview_job(&self, _: &SelectMaskPreviewRequest) -> Job<PreviewDone, String> {
         if self.loading {
             Job::new(|_, cancel| {
-                while !cancel.is_cancelled() {
-                    std::thread::sleep(POLL);
-                }
+                cancel.wait();
                 Err("cancelled".to_owned())
             })
         } else {
@@ -81,27 +76,35 @@ fn viewing(view: MaskViewMode) -> SelectMaskSettings {
     SelectMaskSettings { view, ..SelectMaskSettings::default() }
 }
 
-/// One story per view: the workspace with that view chosen.
-macro_rules! view_story {
-    ($name:ident, $view:expr) => {
-        #[story(SelectMaskWorkspace, covers = [], drive = Drive::Never)]
-        fn $name(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-            show_workspace(ui, data, viewing($view), false)
-        }
-    };
-}
-
 #[story(SelectMaskWorkspace, covers = [Default], drive = Drive::Never)]
 fn workspace(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show_workspace(ui, data, SelectMaskSettings::default(), false)
 }
 
-view_story!(view_marching_ants, MaskViewMode::MarchingAnts);
-view_story!(view_overlay, MaskViewMode::Overlay);
-view_story!(view_on_black, MaskViewMode::OnBlack);
-view_story!(view_on_white, MaskViewMode::OnWhite);
-view_story!(view_black_and_white, MaskViewMode::BlackAndWhite);
-view_story!(view_on_layers, MaskViewMode::OnLayers);
+#[story(SelectMaskWorkspace, covers = [], drive = Drive::Never)]
+fn view_marching_ants(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_workspace(ui, data, viewing(MaskViewMode::MarchingAnts), false)
+}
+#[story(SelectMaskWorkspace, covers = [], drive = Drive::Never)]
+fn view_overlay(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_workspace(ui, data, viewing(MaskViewMode::Overlay), false)
+}
+#[story(SelectMaskWorkspace, covers = [], drive = Drive::Never)]
+fn view_on_black(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_workspace(ui, data, viewing(MaskViewMode::OnBlack), false)
+}
+#[story(SelectMaskWorkspace, covers = [], drive = Drive::Never)]
+fn view_on_white(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_workspace(ui, data, viewing(MaskViewMode::OnWhite), false)
+}
+#[story(SelectMaskWorkspace, covers = [], drive = Drive::Never)]
+fn view_black_and_white(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_workspace(ui, data, viewing(MaskViewMode::BlackAndWhite), false)
+}
+#[story(SelectMaskWorkspace, covers = [], drive = Drive::Never)]
+fn view_on_layers(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_workspace(ui, data, viewing(MaskViewMode::OnLayers), false)
+}
 
 #[story(SelectMaskWorkspace, covers = [], drive = Drive::Never)]
 fn workspace_with_refinements(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

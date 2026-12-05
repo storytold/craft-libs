@@ -1,13 +1,19 @@
 //! The canvas controls: `Guides`, `SmartGuides`, selection outlines, grids and brush overlays on a `Canvas`.
 
-mod brush;
+pub(crate) mod brush;
 
-mod grid;
+pub(crate) mod caps_lock_precise_brush_tip;
 
-mod guides;
+pub(crate) mod grid;
 
-mod marquee;
+pub(crate) mod guides;
 
-mod outline;
+pub(crate) mod line_preview;
 
-mod task_bar;
+pub(crate) mod marquee;
+
+pub(crate) mod outline;
+
+pub(crate) mod precise_painting_crosshair;
+
+pub(crate) mod task_bar;

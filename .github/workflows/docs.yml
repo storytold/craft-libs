@@ -6,10 +6,16 @@ name: Docs
 on:
   workflow_dispatch:
   push:
-    branches: [main, next]
+    branches: [main]
     paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/docs.yml']
   pull_request:
     paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/docs.yml']
+
+concurrency:
+  # A pull request and main each have one group, so a newer push cancels the queued or running run
+  # it supersedes; manual runs get a group of their own and always finish.
+  group: docs-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -29,7 +35,10 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+      # Pull requests restore the cache but never save one (a 1.1 GB entry per open PR otherwise).
       - uses: step-security/rust-cache@v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # A lib build selects no dev-dependency, so craft-ui's `testing` stays off as in an app's
       # build: warnings that show only without it fail here.
       - name: Facade as an app builds it

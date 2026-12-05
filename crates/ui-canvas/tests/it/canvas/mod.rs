@@ -1,33 +1,59 @@
 //! `Canvas` (20.6): a press away from every canvas control's parts reaches the tool.
 
-mod crop;
+pub(crate) mod crop;
 
-mod navigate;
+pub(crate) mod editor;
 
-mod navigator;
+pub(crate) mod focus_on_show;
 
-mod opacity_keys;
+pub(crate) mod list_reveal;
 
-mod press_focus;
+pub(crate) mod modal_wheel;
 
-mod pasteboard;
+pub(crate) mod navigate;
 
-mod raster;
+pub(crate) mod navigator;
 
-mod rulers;
+pub(crate) mod node_graph;
 
-mod scrollbars;
+pub(crate) mod opacity_keys;
 
-mod snap;
+pub(crate) mod overscroll_off_limit;
 
-mod split;
+pub(crate) mod page_step_overlap;
 
-mod story_canvas;
+pub(crate) mod press_focus;
 
-mod tool;
+pub(crate) mod pasteboard;
 
-mod tool_keys;
+pub(crate) mod raster;
 
-mod tool_story;
+pub(crate) mod rulers;
 
-mod tools;
+pub(crate) mod rotate_compass_overlay;
+
+pub(crate) mod scrollbars;
+
+pub(crate) mod scroll_limit_keys_wheel;
+
+pub(crate) mod snap;
+
+pub(crate) mod split;
+
+pub(crate) mod story_canvas;
+
+pub(crate) mod tool;
+
+pub(crate) mod tool_keys;
+
+pub(crate) mod tool_story;
+
+pub(crate) mod tools;
+
+pub(crate) mod wheel_turn;
+
+pub(crate) mod zoom_scheme;
+
+pub(crate) mod birds_eye_view;
+pub(crate) mod zoom_motion_scrub_clamp;
+pub(crate) mod zoom_wheel_pref_ctrl;

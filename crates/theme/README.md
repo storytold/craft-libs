@@ -20,17 +20,15 @@ let resolved = resolve(theme, appearance, None);
 
 ## Tokens
 
-Three layers, each derived from the one before:
+Two layers, the second derived from the first:
 
 1. **Primitives**: sRGB and OKLCH colour, WCAG contrast, 12-step colour ramps, fixed scales
    (space, radius, stroke, opacity, duration, easing, elevation).
 2. **Semantic tokens**: surface, text, line, state, accent, status, overlay, data and caption
    colours; shape, size, space, motion and type tokens. Seeds (neutral, accent, four status
    colours) generate ramps, and ramps fill the tokens.
-3. **Component tokens**: one struct per component family (button, badge, check box, radio button and switch, text and number field, guide, handle, icon button, kbd, list box, marquee, progress bar, readout, ruler, segmented control, slider, swatch, toggle button, tooltip), with curated overrides.
 
-A theme sets **seeds** and may **pin** any colour token (`"surface.panel": "#F0F0F0"`), or a
-component field, per mode. Pins win over derivation. Apps can pin per app (`apps.<id>`).
+A theme sets **seeds** and may **pin** any colour token (`"surface.panel": "#F0F0F0"`) per mode. Pins win over derivation. Apps can pin per app (`apps.<id>`).
 
 ## Contrast
 
@@ -42,6 +40,25 @@ contrast 4.5); and the channel colours a curve editor draws (`data.red`, `data.g
 neither have guide and smart-guide colours, which are the user's choice, nor `overlay.line`, the
 bare accent line of boxes, paths and meshes on the canvas. In standard contrast an unpinned colour is moved to the minimum and
 a failing pin is kept and reported, with every component pair it makes fail; in high contrast every colour is fixed, pins included.
+
+An app section selects `ControlDerivation::Distinct` with `"controls": "distinct"` under
+`apps.<id>` (`AppOverrides::controls`). ArtCraft's DeckCraft section selects this option. It derives
+`surface.control` from the panel, keeping the resting, hover and pressed fills distinct, and
+includes `line.control_edge` on the panel, raised and sunken surfaces in the contrast pass
+(3:1 standard, 4.5:1 high). It also requires the handle boundary to reach 3:1 in standard
+contrast so the app section meets the overlay minimum checked by `assert_meets_spec`.
+Its pins are starting values: the existing contrast pass corrects failing foregrounds and solid
+fills at the selected appearance's minima, including 4.5:1 text (7:1 high).
+No arbitrary control-fill or edge colour pins are needed. The selector survives a theme-file
+read and write.
+
+An absent `controls` field selects `ControlDerivation::Preserve`: `surface.control` keeps its
+hover alias and standard contrast preserves pins. Preserved pins can miss standard minima;
+ArtCraft's faint-text/pressed pair is one example. These failures remain reported warnings.
+The app-section guard exempts a pair only when its foreground is pinned and the resolver reports
+that same failing foreground/background pair under `Preserve` in standard contrast. The handle
+boundary retains the default rule's standard minimum unless `Distinct` is selected.
+High contrast and `Distinct` have no preserved-pin exceptions.
 
 ## Files, built-ins, selection
 

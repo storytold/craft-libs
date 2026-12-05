@@ -19,7 +19,8 @@ impl SurroundingUnit {
     /// the range only partly covers stays.
     pub fn chars_before(self, n: usize, text: &str) -> usize {
         match self {
-            SurroundingUnit::Chars => n,
+            // `text` is only what lies before the caret: a range wider than it covers all of it.
+            SurroundingUnit::Chars => n.min(text.chars().count()),
             SurroundingUnit::Bytes => {
                 let from = text.len().saturating_sub(n);
                 text.char_indices().filter(|(at, _)| *at >= from).count()
@@ -31,7 +32,7 @@ impl SurroundingUnit {
     /// character the range only partly covers stays.
     pub fn chars_after(self, n: usize, text: &str) -> usize {
         match self {
-            SurroundingUnit::Chars => n,
+            SurroundingUnit::Chars => n.min(text.chars().count()),
             SurroundingUnit::Bytes => text.char_indices().take_while(|(at, c)| at + c.len_utf8() <= n).count(),
         }
     }
@@ -52,6 +53,9 @@ pub enum EditorInput {
         forward: bool,
         /// How much to delete.
         by: Granularity,
+        /// Shift was held (`Intent::Delete::shift`): Shift+Delete is a word processor's Cut, which deletes nothing
+        /// without a selection, so an editor that gives it that meaning tells it from a plain Delete.
+        shift: bool,
     },
     /// Text around the caret or the marked text, deleted for the IME.
     #[non_exhaustive]
@@ -84,17 +88,34 @@ pub enum EditorInput {
     /// An edit command from the command queue.
     Edit(EditCommand),
     /// Enter.
-    Newline,
+    #[non_exhaustive]
+    Newline {
+        /// Shift was held: an editor that gives Shift+Enter its own meaning (a line break within the paragraph) tells
+        /// it from a plain Enter.
+        shift: bool,
+    },
     /// Tab.
     Tab,
+    /// Shift+Tab, which reaches only a document canvas's editor part that keeps Tab.
+    BackTab,
     /// Escape.
     Cancel,
 }
 
 impl EditorInput {
-    /// A `Delete` of `by`.
+    /// A `Delete` of `by`, without Shift.
     pub const fn delete(forward: bool, by: Granularity) -> Self {
-        EditorInput::Delete { forward, by }
+        EditorInput::Delete { forward, by, shift: false }
+    }
+
+    /// A `Delete` of `by` with Shift held when `shift`.
+    pub const fn delete_with_shift(forward: bool, by: Granularity, shift: bool) -> Self {
+        EditorInput::Delete { forward, by, shift }
+    }
+
+    /// A `Newline`, with Shift held when `shift`.
+    pub const fn newline(shift: bool) -> Self {
+        EditorInput::Newline { shift }
     }
 
     /// A `DeleteSurrounding` of `before` and `after` characters.

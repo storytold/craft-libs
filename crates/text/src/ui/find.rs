@@ -3,14 +3,14 @@
 //! Replace and Go To tabs, Search Options, Replace and Replace All) and PowerPoint's simpler Find / Replace, on the
 //! dialog stack. Both search with [`crate::find`]; the document's text and the replacing are the app's.
 
-#[cfg(feature = "screen-testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
-mod bar;
-mod dialog;
+pub(crate) mod bar;
+pub(crate) mod dialog;
 
 pub use bar::{FindBar, FindBarOutput, FindBarState, FindStep};
-pub use dialog::{FindReplaceDialog, FindRequest, FindTab};
+pub use dialog::{FindCheck, FindReplaceDialog, FindRequest, FindTab, GoToKind, GoToTarget, ReplaceButtons};
 
 use crate::find::{FindError, MAX_COUNT, MAX_PATTERN, RegexError, WildcardError};
 
@@ -26,6 +26,7 @@ craft_ui::words! {
         whole_words_only: "find.wholeWordsOnly" = "Whole words only";
         case_sensitive: "find.caseSensitive" = "Case-sensitive";
         close: "find.close" = "Close (Esc)";
+        show_replace: "find.showReplace" = "Show replace";
         title: "find.title" = "Find and Replace";
         find_tab: "find.findTab" = "Find";
         replace_tab: "find.replaceTab" = "Replace";
@@ -34,6 +35,7 @@ craft_ui::words! {
         replace_with: "find.replaceWith" = "Replace with:";
         match_case: "find.matchCase" = "Match case";
         whole_words: "find.wholeWords" = "Whole words";
+        find_whole_words_only: "find.findWholeWordsOnly" = "Find whole words only";
         use_wildcards: "find.useWildcards" = "Use wildcards";
         search_options: "find.searchOptions" = "Search Options";
         match_prefix: "find.matchPrefix" = "Match prefix";
@@ -44,6 +46,7 @@ craft_ui::words! {
         special: "find.special" = "Special";
         find_next: "find.findNext" = "Find Next";
         replace: "find.replace" = "Replace";
+        replace_find: "find.replaceFind" = "Replace & Find";
         replace_more: "find.replaceMore" = "Replace…";
         replace_all: "find.replaceAll" = "Replace All";
         replaced: template "find.replaced" = "All done. We made {n} replacements.";
@@ -60,6 +63,8 @@ craft_ui::words! {
         any_digit: "find.anyDigit" = "Any Digit";
         any_letter: "find.anyLetter" = "Any Letter";
         caret_character: "find.caretCharacter" = "Caret Character";
+        section_character: "find.sectionCharacter" = "Section Character";
+        paragraph_character: "find.paragraphCharacter" = "Paragraph Character";
         em_dash: "find.emDash" = "Em Dash";
         en_dash: "find.enDash" = "En Dash";
         nonbreaking_hyphen: "find.nonbreakingHyphen" = "Nonbreaking Hyphen";
@@ -70,6 +75,24 @@ craft_ui::words! {
         line_break: "find.lineBreak" = "Manual Line Break";
         found_text: "find.foundText" = "Find What Text";
         clipboard_contents: "find.clipboardContents" = "Clipboard Contents";
+        column_break: "find.columnBreak" = "Column Break";
+        endnote_mark: "find.endnoteMark" = "Endnote Mark";
+        footnote_mark: "find.footnoteMark" = "Footnote Mark";
+        field_code: "find.fieldCode" = "Field";
+        graphic: "find.graphic" = "Graphic";
+        page_break: "find.pageBreak" = "Manual Page Break";
+        word_start: "find.wordStart" = "Beginning of Word";
+        word_end: "find.wordEnd" = "End of Word";
+        character_in_range: "find.characterInRange" = "Character in Range";
+        wildcard_expression: "find.wildcardExpression" = "Expression";
+        wildcard_not: "find.wildcardNot" = "Not";
+        num_occurrences: "find.numOccurrences" = "Num Occurrences";
+        previous_one_or_more: "find.previousOneOrMore" = "Previous 1 or More";
+        any_single_character: "find.anySingleCharacter" = "Any Single Character";
+        any_run: "find.anyRun" = "Any Number of Characters";
+        find_expression: "find.findExpression" = "Find What Expression";
+        next: "find.next" = "Next";
+        previous: "find.previous" = "Previous";
         special_item: template "find.specialItem" = "{name}  {code}";
         error_too_long: template "find.errorTooLong" = "The Find what text is longer than {max} characters";
         wildcard_unclosed_brace: "find.wildcardUnclosedBrace" = "An opening brace needs a closing brace";

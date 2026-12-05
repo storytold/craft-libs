@@ -598,6 +598,8 @@ pub enum AudioChannels {
     #[default]
     Stereo,
     Surround51,
+    /// Discrete 7.1 in WAVE order: L, R, C, LFE, Lrs, Rrs, Ls, Rs.
+    Surround71,
     Adaptive,
 }
 
@@ -1098,7 +1100,7 @@ pub fn decode_text(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use craft_ui::testing::trial;
 

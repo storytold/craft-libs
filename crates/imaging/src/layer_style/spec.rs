@@ -141,8 +141,8 @@ impl EffectSpec {
     ///   field that the drag on the image moves.
     /// - Pattern Overlay: blend; opacity; pattern Pattern; angle; scale Scale 1..1000 %; link Link
     ///   with Layer. Defaults: Normal, 100, "", 0, 100, true.
-    /// - Bevel & Emboss: style Style (inner Inner Bevel, outer Outer Bevel, emboss Emboss, pillow
-    ///   Pillow Emboss); technique Technique (smooth Smooth, chiselHard Chisel Hard, chiselSoft
+    /// - Bevel & Emboss: style Style (outer Outer Bevel, inner Inner Bevel, emboss Emboss, pillow
+    ///   Pillow Emboss, stroke Stroke Emboss); technique Technique (smooth Smooth, chiselHard Chisel Hard, chiselSoft
     ///   Chisel Soft); depth Depth 1..1000 %; direction Direction (up Up, down Down); size 0..250
     ///   px; soften Soften 0..16 px; angle; useGlobalLight; altitude Altitude 0..90 °;
     ///   glossContour Gloss Contour (anti-alias `glossAntiAlias`); highlightBlend Highlight Mode;
@@ -360,7 +360,13 @@ impl EffectSpec {
                     field(
                         "style",
                         "Style",
-                        choice(&[("inner", "Inner Bevel"), ("outer", "Outer Bevel"), ("emboss", "Emboss"), ("pillow", "Pillow Emboss")]),
+                        choice(&[
+                            ("outer", "Outer Bevel"),
+                            ("inner", "Inner Bevel"),
+                            ("emboss", "Emboss"),
+                            ("pillow", "Pillow Emboss"),
+                            ("stroke", "Stroke Emboss"),
+                        ]),
                     ),
                     field("technique", "Technique", choice(&[("smooth", "Smooth"), ("chiselHard", "Chisel Hard"), ("chiselSoft", "Chisel Soft")])),
                     field("depth", "Depth", slider(1.0, 1000.0, Percent)),

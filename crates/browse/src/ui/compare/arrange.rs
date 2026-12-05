@@ -1,6 +1,6 @@
-//! `ComparePair`, `survey_columns` and `survey_cell`: the two-pane and survey arrangements, as geometry.
+//! `ComparePair` and `survey_cell`: the two-pane and survey arrangements, as geometry.
 
-use egui::{Rect, pos2, vec2};
+use egui::{Rect, Vec2, pos2, vec2};
 
 /// The space round the panes and between them, in points: the caller's named layout sizes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -56,24 +56,10 @@ impl ComparePair {
     }
 }
 
-/// How many columns show `n` survey tiles largest in `area`, for pictures `aspect` (width over height) wide: the
-/// column count in `1..=n` whose tile `min(width / columns, height / rows * aspect)` is largest (the first on a tie).
-pub fn survey_columns(n: usize, area: Rect, aspect: f32) -> usize {
-    let mut best = (1, 0.0f32);
-    for columns in 1..=n.max(1) {
-        let rows = n.div_ceil(columns);
-        let size = (area.width() / columns as f32).min(area.height() / rows as f32 * aspect);
-        if size > best.1 {
-            best = (columns, size);
-        }
-    }
-    best.0
-}
-
-/// The cell of tile `index` among `count` survey tiles in `area`, for pictures `aspect` wide: `survey_columns` columns
-/// of equal cells fill the area, the tiles run along the rows from the reading start (the right edge when `rtl`).
+/// The cell of tile `index` among `count` survey tiles in `area`, for pictures `aspect` wide: equal cells fill the
+/// area in the columns that fit the largest pictures, along rows from the reading start (the right edge when `rtl`).
 pub fn survey_cell(count: usize, index: usize, area: Rect, aspect: f32, rtl: bool) -> Rect {
-    let columns = survey_columns(count, area, aspect);
+    let columns = craft_ui::tile_grid::fit_columns(count, area, aspect, Vec2::ZERO, 0.0, usize::MAX);
     let rows = count.max(1).div_ceil(columns);
     let cell = vec2(area.width() / columns as f32, area.height() / rows as f32);
     let (column, row) = ((index % columns) as f32, (index / columns) as f32);
