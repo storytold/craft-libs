@@ -164,6 +164,9 @@ pub(crate) struct Record {
     placed: Option<Geometry>,
     last_pos: Option<Pos2>,
     last_inner_size: Option<Vec2>,
+    /// The size of the viewport's last pass in points: where the platform reports no inner rect (Wayland), what a
+    /// screenshot of the viewport from another pass measures.
+    pass_size: Option<Vec2>,
     /// The window procedure's hit test, once the platform layer installed it.
     sink: Option<HitSink>,
     /// The title the window was opened with, which finds its OS window.
@@ -484,6 +487,11 @@ pub(crate) fn is_document(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<Record>::with_existing(ctx, viewport, |record| record.kind == Some(WindowKind::Document)).unwrap_or(false)
 }
 
+/// The size `viewport`'s last pass ran at, in points.
+pub(crate) fn pass_size(ctx: &Context, viewport: ViewportId) -> Option<Vec2> {
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.pass_size).flatten()
+}
+
 /// The begin hook (H5), where the viewport is current: refreshes its window info, and raises the modal's window
 /// when the input hook dropped a press under a modal in another viewport, or when this viewport gained focus while
 /// a modal in another viewport blocks it (the modal's window then comes forward with the window the user clicked).
@@ -493,6 +501,8 @@ pub(crate) fn begin(ctx: &Context) {
     // A viewport's first pass has no previous facts and is not a focus gain.
     let had_focus_before = PerViewport::<Record>::with(ctx, viewport, |record| record.facts.map(|facts| facts.focused));
     let facts = viewports::current(ctx);
+    let size = ctx.input(|input| input.viewport_rect().size());
+    PerViewport::<Record>::with(ctx, viewport, |record| record.pass_size = Some(size));
     refresh(ctx, viewport, facts);
     reshow_cursor(ctx, viewport);
     let gained_focus = facts.focused && had_focus_before == Some(false);
