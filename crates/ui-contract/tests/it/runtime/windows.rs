@@ -624,6 +624,63 @@ fn a_popup_window_opened_with_its_palette_stays_open() {
     assert!(popup_window(&outs[3], palette).is_some(), "the layer opened with its palette still shows in its popup window");
 }
 
+/// A popup a host's dialog shows in a palette, outside any layer's body, shows in a popup window and is still a child
+/// of the layer the dialog was opened from: it is in that layer's family, so a press in its window leaves the opener
+/// open.
+#[trial]
+fn a_hosted_popup_in_a_palette_is_a_child_of_its_opener() {
+    use craft_behavior::overlay::{Align, Side};
+    use craft_ui::contract::overlay::{Anchor, Place};
+    use craft_ui::runtime::overlay;
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let opener = Cell::new(None);
+    let hosted = Cell::new(None);
+    let family = Cell::new(false);
+    let parent = Cell::new(None);
+    let closed = RefCell::new(Vec::new());
+    let hosted_anchor = Rect::from_min_size(Pos2::new(60.0, 20.0), Vec2::splat(10.0));
+    let hosted_layer =
+        || ContainerProps::new().mount(Mount::Layer(Overlay::menu().place(Place::anchored(Anchor::Rect(hosted_anchor), Side::Below, Align::Start))));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                if let (Some(opener), Some(hosted)) = (opener.get(), hosted.get()) {
+                    family.set(overlay::family(ui.ctx(), opener).contains(&hosted));
+                    parent.set(overlay::entry(ui.ctx(), hosted).and_then(|entry| entry.parent));
+                }
+                Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("opener").show(ui, |ui, _| {
+                    opener.set(overlay::drawing_parent(ui.ctx()));
+                });
+                let (dialog, scope) = (egui::Id::unique("hosted dialog"), egui::Id::unique("hosted dialog scope"));
+                overlay::stack_place_from(ui, 0, dialog, scope, opener.get(), |ui| {
+                    Modal { common: Common::new(), props: hosted_layer() }.id_salt("hosted").show(ui, |ui, _| {
+                        hosted.set(overlay::drawing_parent(ui.ctx()));
+                    });
+                });
+            });
+        })
+    };
+    let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
+    let palette = builder_titled(&outs[0], "tool").0;
+    let shown = outs[3].builders.iter().filter(|(id, _)| ![ViewportId::ROOT, palette].contains(id)).count();
+    assert_eq!(shown, 2, "the opener and the hosted popup each show in a popup window");
+    assert!(opener.get().is_some() && hosted.get().is_some(), "both layers ran their bodies");
+    assert_eq!(parent.get(), opener.get(), "the hosted popup's parent is the layer its dialog was opened from");
+    assert!(family.get(), "the hosted popup is in its opener's family");
+    let shows = |out: &Out, window: ViewportId| out.builders.iter().any(|(id, _)| *id == window);
+    let Some(hosted_id) = hosted.get() else { panic!("the hosted popup ran its body") };
+    let hosted_window = ViewportId::from_hash_of(hosted_id);
+    assert!(shows(&outs[3], hosted_window), "the hosted popup shows in its own window");
+    let inside = Pos2::new(5.0, 5.0);
+    windows.send(hosted_window, vec![moved(inside), press(inside), release(inside)]);
+    frame();
+    let out = frame();
+    assert_eq!(*closed.borrow(), [], "a press in the hosted popup's window leaves its opener open");
+    assert!(shows(&out, hosted_window), "the hosted popup stays open");
+}
+
 /// Opens a menu layer in a palette's popup window, then runs `frames` frames in which no window of the app has the
 /// focus, as on macOS between the palette's window giving up the focus and the new popup window taking it. When the
 /// layer still shows, the popup window then takes the focus for a while. Returns whether the layer shows at the end and
@@ -2040,6 +2097,180 @@ fn a_palette_stays_shown_beside_a_floating_layer_of_the_root() {
         follow(&mut shown, frame(true));
     }
     assert!(shown, "the palette is not hidden beside the floating layer");
+}
+
+/// Whether the palette titled "tool" shows after each frame of `menu` (opened on the frames it is true), with the main
+/// window's inside at the desktop's corner and the palette's window at `palette`.
+fn palette_shown_beside_a_menu_of_the_root(palette: Rect, menu: &[bool]) -> Vec<bool> {
+    let root = ViewportInfo { inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() };
+    let palette = ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() };
+    palette_shown_beside_a_root_menu_in(Windows::new(), root, palette, menu)
+}
+
+/// [`palette_shown_beside_a_menu_of_the_root`] in `windows`, with the main window's info `root` and the palette's
+/// window info `palette`.
+fn palette_shown_beside_a_root_menu_in(windows: Windows, root: ViewportInfo, palette: ViewportInfo, menu: &[bool]) -> Vec<bool> {
+    windows.root_info(root);
+    let frame = |open: bool| {
+        // The palette's window stays where the user put it, whatever size its empty body asks for.
+        windows.child_info(palette.clone());
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if open {
+                Modal { common: Common::new(), props: menu_layer() }.id_salt("menu").show(ui, |ui, _| {
+                    ui.label("Item");
+                });
+            }
+        })
+    };
+    let first = frame(false);
+    let (tool, builder) = builder_titled(&first, "tool");
+    let mut shown = builder.visible != Some(false);
+    let mut seen = Vec::new();
+    for out in [first].into_iter().chain(menu.iter().map(|open| frame(*open))) {
+        for (id, command) in out.commands {
+            if let (true, ViewportCommand::Visible(visible)) = (id == tool, command) {
+                shown = visible;
+            }
+        }
+        seen.push(shown);
+    }
+    seen
+}
+
+/// A palette window away from a menu the root window shows stays shown while the menu is open: only a popup over a
+/// palette's window hides it.
+#[trial]
+fn a_palette_away_from_a_menu_of_the_root_stays_shown() {
+    let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
+    let seen = palette_shown_beside_a_menu_of_the_root(palette, &[false, false, false, true, true, true, true]);
+    assert!(seen.iter().all(|shown| *shown), "the palette shows in every frame: {seen:?}");
+}
+
+/// On macOS a window's points are the desktop points every window shares, whatever its display's backing scale: a
+/// palette on a 1x display stays shown beside a menu of a main window on a 2x display, even where the two windows'
+/// rects scaled to their own pixels would overlap.
+#[trial]
+fn a_palette_on_another_density_away_from_a_root_menu_stays_shown_on_macos() {
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let main = Rect::from_min_size(Pos2::new(400.0, 0.0), Vec2::new(400.0, 600.0));
+    let root = ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), native_pixels_per_point: Some(2.0), ..ViewportInfo::default() };
+    let palette = Rect::from_min_size(Pos2::new(850.0, 100.0), Vec2::new(150.0, 300.0));
+    let palette =
+        ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+    let seen = palette_shown_beside_a_root_menu_in(windows, root, palette, &[false, false, false, true, true, true, true]);
+    assert!(seen.iter().all(|shown| *shown), "the palette shows in every frame: {seen:?}");
+}
+
+/// A palette window under a menu the root window shows hides while the menu is open and returns once it closes.
+#[trial]
+fn a_palette_under_a_menu_of_the_root_hides_until_it_closes() {
+    let palette = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(300.0, 300.0));
+    let seen = palette_shown_beside_a_menu_of_the_root(palette, &[false, false, false, true, true, true, false, false, false]);
+    assert!(seen[..4].iter().all(|shown| *shown), "the palette shows before the menu opens: {seen:?}");
+    assert!(!seen[6], "the palette hides under the open menu: {seen:?}");
+    assert!(seen[9], "the palette returns once the menu closed: {seen:?}");
+}
+
+/// A menu of the root window closes on a press in a palette window shown beside it.
+#[trial]
+fn a_menu_of_the_root_closes_on_a_press_in_a_palette_beside_it() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
+    let closed = RefCell::new(Vec::new());
+    let frame = |child: Vec<Event>| {
+        windows.child_info(ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), focused: Some(true), ..ViewportInfo::default() });
+        windows.frame(vec![], child, |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+        })
+    };
+    let at = Pos2::new(20.0, 20.0);
+    for _ in 0..4 {
+        frame(vec![]);
+    }
+    frame(vec![moved(at)]);
+    assert_eq!(*closed.borrow(), [], "the menu stays open without a press");
+    frame(vec![press(at), release(at)]);
+    frame(vec![]);
+    assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "the press in the palette closes the menu");
+}
+
+/// An absorbing menu of the root closes on secondary and middle presses that also reach the palette beside it.
+#[trial]
+fn an_absorbing_root_menu_closes_on_other_buttons_in_a_palette() {
+    for button in [egui::PointerButton::Secondary, egui::PointerButton::Middle] {
+        let windows = on_x11();
+        windows.root_info(focus(true));
+        let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
+        let closed = RefCell::new(Vec::new());
+        let received = Cell::new(false);
+        let frame = |child: Vec<Event>| {
+            windows.child_info(ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), focused: Some(true), ..ViewportInfo::default() });
+            windows.frame(vec![], child, |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    received.set(received.get() || ui.ctx().input(|input| input.pointer.button_pressed(button)));
+                });
+                Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+            })
+        };
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        assert_eq!(*closed.borrow(), [], "the menu stays open without a press");
+        let at = Pos2::new(20.0, 20.0);
+        frame(vec![
+            moved(at),
+            Event::PointerButton { pos: at, button, pressed: true, modifiers: egui::Modifiers::NONE },
+            Event::PointerButton { pos: at, button, pressed: false, modifiers: egui::Modifiers::NONE },
+        ]);
+        frame(vec![]);
+        assert!(received.get(), "the {button:?} press reaches the palette");
+        assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "the {button:?} press closes the menu");
+    }
+}
+
+/// A palette press that opens a root menu leaves it open through a discard pass and later frames.
+#[trial]
+fn a_palette_press_does_not_dismiss_the_root_menu_it_opens() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
+    let open = Cell::new(false);
+    let closed = RefCell::new(Vec::new());
+    let frame = |child: Vec<Event>, discard: bool| {
+        let discard = Cell::new(discard);
+        windows.child_info(ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), focused: Some(true), ..ViewportInfo::default() });
+        windows.frame(vec![], child, |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                if ui.ctx().input(|input| input.pointer.primary_pressed()) {
+                    open.set(true);
+                }
+            });
+            if open.get() {
+                Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+            }
+            if discard.take() {
+                craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
+            }
+        })
+    };
+    for _ in 0..4 {
+        frame(vec![], false);
+    }
+    let at = Pos2::new(20.0, 20.0);
+    frame(vec![moved(at), press(at), release(at)], true);
+    assert!(open.get(), "the palette press opens the root menu");
+    assert_eq!(*closed.borrow(), [], "the opening press leaves the menu open through the discard pass");
+    for _ in 0..3 {
+        frame(vec![], false);
+    }
+    assert_eq!(*closed.borrow(), [], "the opening press leaves the menu open in later frames");
+    frame(vec![press(at), release(at)], false);
+    frame(vec![], false);
+    assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "a later palette press closes the menu");
 }
 
 /// A palette that opens while the palettes still yield to a modal or popup of the root window that has just closed

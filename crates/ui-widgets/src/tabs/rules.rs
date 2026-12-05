@@ -17,6 +17,8 @@ pub enum DocumentTabLook {
     Shrinking,
     /// VectorCraft's tabs: whole titles as [`Whole`](Self::Whole), the title and its `*` in the label's semibold face,
     /// or in the tab-title family's condensed face (`craft_theme::TypeRole::TabTitle`) where the app's font stack has it.
+    /// The selected tab carries an accent bar along its top edge, and an inactive tab under the pointer takes the hover
+    /// fill rather than the selected tab's.
     Semibold,
     /// FilmCraft's tabs: whole titles as [`Whole`](Self::Whole), on the strip's own surface with no fill and no
     /// divider, the shown tab's label in the text colour and underlined, a tab under the pointer in the text colour,

@@ -35,6 +35,7 @@ pub(crate) mod picture;
 pub(crate) mod popover;
 pub(crate) mod runtime;
 pub(crate) mod segmented;
+pub(crate) mod semibold_tab_look;
 
 pub(crate) mod shrinking_tab_look;
 pub(crate) mod status_card_title;

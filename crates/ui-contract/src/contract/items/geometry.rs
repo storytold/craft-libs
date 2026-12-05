@@ -31,7 +31,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height.
     pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && self.max_offset(view.height()) > self.min_offset(view.height())
+        self.scrolls && !self.in_view && self.max_offset(view.height()) > self.min_offset(view.height())
     }
 
     /// The rows' rect `view` less the scroll bar's track while the bar shows.
@@ -49,13 +49,20 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// The rows' offset is in the layout's coordinates: 0 puts the first row at the view's top. The scroll range runs
     /// from `min_offset` to `max_offset`. The lead room lies before the first row, so the range starts at minus its
-    /// height; aligned to the end, rows shorter than the view sit against its end, at a lesser offset still.
+    /// height; aligned to the end, rows shorter than the view sit against its end, at a lesser offset still. In a
+    /// view's body the rows scroll nowhere: the view pans them instead.
     pub(super) fn min_offset(&self, view: f32) -> f64 {
+        if self.in_view {
+            return 0.0;
+        }
         let lead = -f64::from(self.lead_room);
         if self.end_align { lead.min(self.end_offset(view)) } else { lead }
     }
 
     pub(super) fn max_offset(&self, view: f32) -> f64 {
+        if self.in_view {
+            return 0.0;
+        }
         let end = self.end_offset(view);
         if self.end_align { end } else { end.max(-f64::from(self.lead_room)) }
     }
@@ -92,8 +99,14 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     pub(super) fn take_extent(&mut self, layout: &C::ItemLayout, lead_room: bool) {
         let size = layout.content_size();
         self.content = egui::Vec2::new(size.x as f32, size.y as f32);
-        let first = (lead_room && self.scrolls && !self.source.is_empty() && layout.shown(0)).then(|| layout.rect(0, ScrollPos::default()).height());
+        let first = (lead_room && self.scrolls && !self.in_view && !self.source.is_empty() && layout.shown(0))
+            .then(|| layout.rect(0, ScrollPos::default()).height());
         self.lead_room = first.unwrap_or(0.0).max(0.0);
+    }
+
+    /// How far the rows scroll sideways in a view `view` wide: nowhere in a view's body, as `max_offset`.
+    pub(super) fn max_offset_x(&self, view: f32) -> f64 {
+        if self.in_view { 0.0 } else { f64::from((self.content.x - view).max(0.0)) }
     }
 
     pub(super) fn page_rows(&self, layout: &C::ItemLayout, view: f32) -> usize {

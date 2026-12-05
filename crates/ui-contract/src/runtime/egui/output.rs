@@ -1,6 +1,8 @@
-//! What a pass asks the platform to do through `PlatformOutput`: the cursor icon and image.
+//! What a pass asks the platform to do through `PlatformOutput`: the cursor icon and image, and the URL requests a
+//! native link opener takes.
 
 use crate::runtime::cursor::CursorBitmap;
+use crate::runtime::install::LinkOpener;
 use craft_behavior::CursorIcon;
 use egui::Context;
 
@@ -13,6 +15,44 @@ pub(crate) fn set_cursor(ctx: &Context, icon: CursorIcon) {
 /// it.
 pub(crate) fn set_cursor_image(ctx: &Context, image: Option<&CursorBitmap>) {
     ctx.set_cursor_image(image.map(|image| egui::CustomCursorImage { rgba: image.rgba.clone(), size: image.size, hotspot: image.hotspot }));
+}
+
+/// The link opener `install` was given, in the context's pass state.
+#[derive(Default)]
+pub(crate) struct InstalledLinks(Option<LinkOpener>);
+
+/// Keeps `opener` as the context's link opener; `None` leaves URL requests to the integration.
+pub(crate) fn install_links(ctx: &Context, opener: Option<LinkOpener>) {
+    crate::runtime::pass_state::with::<InstalledLinks, _>(ctx, |links| links.0 = opener);
+}
+
+/// From the output hook, on a native build with a link opener installed: takes every URL request out of `output` and
+/// hands its URL to the opener, once per request. A request whose scheme is not `http`, `https` or `mailto`
+/// is dropped without being opened. Without an opener, and in the browser, the requests stay in `output` for the
+/// integration.
+pub(crate) fn open_requested(ctx: &Context, output: &mut egui::FullOutput) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(opener) = crate::runtime::pass_state::with::<InstalledLinks, _>(ctx, |links| links.0.clone()) else { return };
+        output.platform_output.commands.retain(|command| {
+            let egui::OutputCommand::OpenUrl(open) = command else { return true };
+            if !openable(&open.url) {
+                log::warn!("not opening {:?}: only http, https and mailto links open", open.url);
+            } else if let Err(error) = opener(&open.url) {
+                log::warn!("could not open {:?}: {error}", open.url);
+            }
+            false
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (ctx, output);
+}
+
+/// Whether `url` has a scheme the link opener opens: `http`, `https` or `mailto`, in any letter case.
+#[cfg(not(target_arch = "wasm32"))]
+fn openable(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else { return false };
+    ["http", "https", "mailto"].iter().any(|known| scheme.eq_ignore_ascii_case(known))
 }
 
 fn egui_icon(icon: CursorIcon) -> egui::CursorIcon {

@@ -55,6 +55,11 @@ pub(crate) trait Host {
     fn dismissed(&self) -> Option<CloseReason> {
         None
     }
+
+    /// Why the host asks the component to close when none of its passes ran: an OS window that could not be opened.
+    fn unopened(&self) -> Option<CloseReason> {
+        None
+    }
 }
 
 /// What a shape's `host` hook reads to choose a host.
@@ -2009,7 +2014,8 @@ fn finish_passes(run: &mut Pass<'_, '_, '_>, host: &dyn Host, begun: &Begun) -> 
     let e = &mut *run.p;
     // A layer's dismissal is decided after its body so a field inside commits in the press pass; its open state is
     // written here, after the report (the one write point outside step 15, besides `request_close`).
-    if real && let Some(why) = host.dismissed() {
+    // A host whose passes never ran (a window that could not be opened) reports its close here.
+    if let Some(why) = if real { host.dismissed() } else { host.unopened() } {
         e.dismissed(why);
     }
     // 17 finish, once: the stage is written back after `finish` returns, so writes made in `finish` are kept.

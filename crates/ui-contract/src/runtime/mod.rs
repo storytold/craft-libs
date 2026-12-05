@@ -43,7 +43,7 @@ pub mod windows;
 pub mod words;
 
 pub use ::egui::RecordShift;
-pub use install::{InstallError, InstallSpec, install};
+pub use install::{InstallError, InstallSpec, LinkOpener, install};
 #[doc(hidden)]
 pub use replay::{hole as shown_apart, journal, open_depth};
 pub use shift::{Clip, Shift};

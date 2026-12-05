@@ -9,7 +9,7 @@ use crate::{
     BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FaderSizes, FloatSizes,
     FontSlot, Gaps, GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes,
     PaletteSizes, PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens,
-    ThumbSamples, ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
+    TagSizes, ThumbSamples, ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
 
 /// The text of every token, one `key = value` line each, in a fixed order.
@@ -150,6 +150,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
         dialog,
         palette,
         page,
+        tag,
     } = size;
     let ControlSizes { sm, md } = control;
     out.line("size.control.sm", len(*sm));
@@ -262,6 +263,9 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.page.gap.heading", len(*heading));
     out.line("size.page.gap.link", len(*link_gap));
     out.line("size.page.link", len(*link));
+    let TagSizes { text, notch } = tag;
+    out.line("size.tag.text", len(*text));
+    out.line("size.tag.notch", len(*notch));
 }
 
 fn slot(s: FontSlot) -> &'static str {

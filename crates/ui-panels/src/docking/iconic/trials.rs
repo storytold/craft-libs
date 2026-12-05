@@ -1,16 +1,18 @@
 //! Trials of `IconicColumn`: the letter of a panel without an icon, the names a wide column shows, the grips of its
-//! groups, the heights and resizes of its flyouts, and a flyout that a command leaves open.
+//! groups, the heights and resizes of its flyouts, and a flyout that a command or a popover it opens leaves open.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::{CELL, GRIP};
 use crate::buttons::Button;
 use crate::contract::overlay::{self, OpenFilter};
-use crate::contract::{Bind, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Show as _, ShowContainer as _, clicked};
+use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
     DockColumn, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag, GroupGrip,
     IconGroupSeparator, IconicColumn, PanelKey, PanelSpec,
 };
+use crate::popover::Popover;
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
 use crate::runtime::drag;
 use crate::runtime::env::{Direction, with_env};
@@ -290,6 +292,101 @@ fn a_key_command_leaves_the_open_flyout_and_the_focus_in_it() {
         assert!(!faded.get(), "auto-collapse {auto_collapse}: and never plays its exit");
         assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(button), "auto-collapse {auto_collapse}: and its stop keeps the focus");
     }
+}
+
+/// The button inside the popover the flyout's panel opens on the dialog host.
+const STOP_TEXT: &str = "Stop color";
+
+/// A popover on the dialog host, opened at `at`; it finishes with Cancel once it closes.
+struct StopPopover {
+    at: Pos2,
+}
+
+impl StackDialog for StopPopover {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("stop popover")
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let mut open = true;
+        let shown = Popover::new("Stop", Bind::bound(&mut open)).at_point(self.at).show(ui, |ui, _| {
+            Button::new(STOP_TEXT).show(ui);
+        });
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+}
+
+/// With Auto-Collapse Iconic Panels on, a popover that a button in the open flyout opens on the dialog host is a child
+/// of the flyout: the flyout stays open while the popover opens, takes the focus and takes a press, and Escape closes
+/// only the popover. A press away from both then closes the flyout. The popover closes only through the host: closing
+/// the flyout leaves it open.
+#[trial]
+fn a_popover_a_flyout_opens_on_the_dialog_host_leaves_the_flyout_open() {
+    let open = Rc::new(Cell::new(None));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let (seen, hosted) = (Rc::clone(&open), Rc::clone(&host));
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+        let mut now = seen.get();
+        IconicColumn::new("Panels", global("iconic column", "popover"), &column, Bind::bound(&mut now), &spec)
+            .within(screen())
+            .auto_collapse(true)
+            .show_flyouts_at(ui, place, |_, at, ui, _| {
+                let GroupAt::Show(rect) = at else { return None };
+                let button = ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| Button::new("Edit stop").show(ui)).inner;
+                if clicked(&button) {
+                    hosted.borrow_mut().open_in(ui.ctx(), StopPopover { at: rect.right_top() });
+                }
+                None
+            });
+        seen.set(now);
+        hosted.borrow_mut().run(ui);
+    });
+    fixture.room(SCREEN).settle();
+    let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+    fixture.click_at(icon).settle();
+    assert_eq!(open.get(), Some(1), "the icon opens its flyout");
+
+    let button = fixture.by_label("Edit stop").expect("the flyout's button").rect.center();
+    fixture.click_at(button).settle();
+    assert!(host.borrow().is_open::<StopPopover>(), "the button opens the popover");
+    let inside = fixture.by_label(STOP_TEXT).expect("the popover's button");
+    assert_eq!(fixture.tree().focused_key(), inside.node, "the popover takes the focus");
+    assert_eq!(open.get(), Some(1), "the flyout stays open while the popover opens and takes the focus");
+
+    fixture.click_at(inside.center()).settle();
+    assert!(host.borrow().is_open::<StopPopover>(), "a press inside the popover leaves it open");
+    assert_eq!(open.get(), Some(1), "and is no press outside the flyout");
+
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!host.borrow().is_open::<StopPopover>(), "Escape closes the popover");
+    assert_eq!(open.get(), Some(1), "and leaves the flyout open");
+
+    let away = Pos2::new(SCREEN.x - 10.0, SCREEN.y - 10.0);
+    fixture.click_at(away).settle();
+    assert_eq!(open.get(), None, "a press away from the flyout closes it");
+
+    // One press away closes both the popover and the flyout; the next popover opened from the flyout stays open.
+    fixture.click_at(icon).settle();
+    fixture.click_at(button).settle();
+    assert!(host.borrow().is_open::<StopPopover>(), "the button opens the popover again");
+    fixture.click_at(away).settle();
+    assert!(!host.borrow().is_open::<StopPopover>(), "a press away from both closes the popover");
+    assert_eq!(open.get(), None, "and the flyout");
+    fixture.click_at(icon).settle();
+    fixture.click_at(button).settle();
+    assert!(host.borrow().is_open::<StopPopover>(), "a popover opened after both closed together stays open");
+    assert_eq!(open.get(), Some(1), "and so does its flyout");
+
+    // The app closes the flyout: the popover is the dialog host's, and closes only through it.
+    open.set(None);
+    fixture.settle();
+    assert!(host.borrow().is_open::<StopPopover>(), "closing the flyout leaves the host's popover open");
+    fixture.click_at(away).settle();
+    assert!(!host.borrow().is_open::<StopPopover>(), "a press away closes the popover");
 }
 
 /// The top edge and the free top corner grow the flyout upward on either window edge: the bottom and the column-side

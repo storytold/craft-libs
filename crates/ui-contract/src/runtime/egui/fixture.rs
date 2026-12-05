@@ -366,7 +366,13 @@ pub(crate) fn run_frame(
         .iter()
         .filter_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None })
         .collect();
-    let opened = crate::runtime::frame::take_opened(ctx);
+    // The pass's own open requests, then the egui `OpenUrl` commands no installed link opener took out of the output
+    // (what the integration would open).
+    let mut opened = crate::runtime::frame::take_opened(ctx);
+    opened.extend(output.platform_output.commands.iter().filter_map(|command| match command {
+        egui::OutputCommand::OpenUrl(open) => Some(crate::runtime::open::OpenRequest::url(open.url.clone(), open.new_tab)),
+        _ => None,
+    }));
     FrameResult {
         closed,
         copied,

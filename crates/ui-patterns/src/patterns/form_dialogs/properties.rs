@@ -6,7 +6,7 @@ use super::form::{read_bind, write_bind};
 use super::param::fill_defaults;
 use super::{DialogFields, FormDialog, HostRequests, Param, ParamDialog, ParamRows, ParamRowsOutput, ParamTab, SectionList, SharedRows, open_fields};
 use crate::buttons::Button;
-use crate::contract::{Bind, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowCollection as _, clicked};
+use crate::contract::{Bind, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Sampler as _, Show as _, ShowCollection as _, clicked};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use crate::display::Text;
 use crate::list::ListRow;
@@ -228,6 +228,11 @@ pub struct PropertiesDialog<'a> {
     /// The Preview check box; the host previews while it is on.
     #[prop]
     preview: Option<Bind<'a, bool>>,
+    /// The document canvas (the canvas component's id) the dialog previews on. While the dialog shows, the canvas's
+    /// view stays usable under the modal layer (`Sampler::keep_view_open`), and the rows' droppers sample it
+    /// (`ParamRows::canvas`).
+    #[prop]
+    canvas: Option<egui::Id>,
     /// Whether OK is enabled.
     #[prop]
     ok_enabled: bool,
@@ -269,6 +274,7 @@ impl<'a> PropertiesDialog<'a> {
             tab: None,
             answers: Vec::new(),
             preview: None,
+            canvas: None,
             ok_enabled: true,
             ok_reason: None,
             hold_ok: false,
@@ -290,7 +296,7 @@ impl<'a> PropertiesDialog<'a> {
     /// }));
     /// ```
     pub fn into_param_dialog(self) -> ParamDialog<'a> {
-        let PropertiesDialog { key, title, tabs, values, read_only, open, tab, extra_buttons, shared, shared_rows, .. } = self;
+        let PropertiesDialog { key, title, tabs, values, read_only, open, tab, canvas, extra_buttons, shared, shared_rows, .. } = self;
         let tabs: Vec<ParamTab> = tabs.iter().enumerate().map(|(at, tab)| tab.param_tab(at)).collect();
         let extra_buttons = extra_buttons.into_iter().map(|(id, label)| (id, FooterButton::new(label, DialogRole::Other).stays_open(true))).collect();
         let mut dialog = ParamDialog::new(key, title, params(&shared, "properties.shared"))
@@ -304,6 +310,9 @@ impl<'a> PropertiesDialog<'a> {
         }
         if let Some(tab) = tab {
             dialog = dialog.tab(tab);
+        }
+        if let Some(canvas) = canvas {
+            dialog = dialog.canvas(canvas);
         }
         dialog
     }
@@ -341,6 +350,7 @@ impl<'a> PropertiesDialog<'a> {
             tab: mut tab_bind,
             answers,
             preview,
+            canvas,
             ok_enabled,
             ok_reason,
             hold_ok,
@@ -398,9 +408,16 @@ impl<'a> PropertiesDialog<'a> {
             if finish_held && !crate::runtime::measure::active(ui.ctx()) {
                 form.request_close_as(CloseReason::Activated);
             }
+            if let Some(canvas) = canvas {
+                form.keep_view_open(canvas);
+            }
             let mut show_rows = |ui: &mut Ui, current: usize| {
                 if let Some(params) = per_tab.get(current) {
-                    *rows.borrow_mut() = Some(ParamRows::new(title.clone(), params, Bind::bound(&mut *fields)).read_only(read_only).show(ui));
+                    let mut tab_rows = ParamRows::new(title.clone(), params, Bind::bound(&mut *fields)).read_only(read_only);
+                    if let Some(canvas) = canvas {
+                        tab_rows = tab_rows.canvas(canvas);
+                    }
+                    *rows.borrow_mut() = Some(tab_rows.show(ui));
                 }
             };
             let titles = Titles(&tabs);
