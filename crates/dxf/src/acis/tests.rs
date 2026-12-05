@@ -848,6 +848,17 @@ fn a_spline_ring_edge_with_two_vertex_records_at_one_point_is_the_whole_ring() {
 }
 
 #[test]
+fn a_spline_ring_edge_with_two_vertex_records_at_a_point_off_the_curve_comes_in_straight() {
+    let edge = E { a: [50.0, 50.0], b: [50.0, 50.0], curve: Curve::Raw(SQUARE_RING.into()), flip: false, against: false };
+    let text = sat(&[vec![edge]], None);
+    assert!(text.contains("edge $-1 -1 $-1 $9 0 $9 1 "), "{text}");
+    let o = text_outline(&text.replace("edge $-1 -1 $-1 $9 0 $9 1 ", "edge $-1 -1 $-1 $9 0 $10 1 ")).unwrap();
+    assert!(o.approximated, "{o:?}");
+    // The straight line from the vertex to itself, not the ring.
+    assert!(o.path.bounding_box().area() < 1e-9, "{o:?}");
+}
+
+#[test]
 fn a_closed_edge_on_an_open_spline_is_ambiguous_only_with_more_than_two_matches() {
     // A parabola from (0, 0) to (200, 0): the vertex is on it once, or off it.
     let curve = "intcurve-curve $-1 -1 $-1 forward { exactcur 0 nubs 2 open 2 0 2 1 2 0 0 0 100 -100 0 200 0 0 0 } I I";

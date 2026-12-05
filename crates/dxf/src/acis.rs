@@ -935,6 +935,7 @@ fn spline(cv: &Converted, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -
     let (total, size, ring) = (*total, *size, *ring);
     let back = back != *curve_back;
     // Two vertex records at one point of a ring curve are one vertex: the edge is the whole ring.
+    let one_vertex = closed;
     let closed = closed || (ring && !endpoints_apart(flat(xf.point(from)), flat(xf.point(to)), size));
     let at = |p: P3| {
         let p = flat(xf.point(p));
@@ -1004,6 +1005,10 @@ fn spline(cv: &Converted, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -
     let mut ambiguous = false;
     let bounds = if closed && ring {
         let (_, locations) = at(from)?;
+        // Two vertex records at a point off the curve do not close it: the edge can't be drawn.
+        if !one_vertex && (locations.is_empty() || (from != to && at(to)?.1.is_empty())) {
+            return None;
+        }
         ambiguous = locations.len() > 1;
         None
     } else if closed {
