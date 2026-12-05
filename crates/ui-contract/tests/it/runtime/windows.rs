@@ -2143,3 +2143,50 @@ fn a_child_window_shown_again_in_a_later_pass_of_its_frame_runs_its_component_on
     }
     assert!(seen.borrow().id.is_some(), "the child window ran its component");
 }
+
+/// A child window that opens again under the same id within a frame counts its passes from zero again, so the kept
+/// mesh it paints is tessellated again there, while the root window keeps reusing its own.
+#[trial]
+fn a_child_window_shown_again_in_a_later_pass_tessellates_its_kept_mesh_again_and_the_root_reuses_its_own() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::primitives::{Draw, DrawEnv, FlagMark, PaintRecord, PaintShape, take_kept_mesh_builds};
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{DataColor, Ink};
+    use craft_ui::testing::style;
+    use egui::{Color32, Id};
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let data = DataColor::new(Color32::from_rgb(200, 90, 20));
+    let (root_id, child_id) = (Id::unique("root kept marks"), Id::unique("child kept marks"));
+    let paint = |ui: &mut egui::Ui, id: Id| {
+        let record = RefCell::new(PaintRecord::default());
+        let env = DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: Ink::default(), mark: FlagMark::default() };
+        let draw = Draw::new(ui.painter(), &record, env);
+        draw.kept_mesh(id, &(), |shapes| shapes.data_fill(&PaintShape::Circle(Pos2::new(20.0, 20.0), 3.0), data));
+    };
+    let windows = Windows::new();
+    // Each frame's root passes and whether the child window opens again in its second pass.
+    let frame = |reopens: bool| {
+        let mut passes = 0;
+        windows.frame(vec![], vec![], |ui| {
+            passes += 1;
+            paint(ui, root_id);
+            if reopens && passes == 1 {
+                ui.ctx().request_discard("the child window opens again in the next pass");
+                return;
+            }
+            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| paint(cui, child_id));
+        });
+        passes
+    };
+    for _ in 0..4 {
+        frame(false);
+    }
+    take_kept_mesh_builds(&windows.ctx);
+    frame(false);
+    assert_eq!(take_kept_mesh_builds(&windows.ctx), 0, "both windows reuse their meshes");
+    assert_eq!(frame(true), 2, "the child window opens again in the frame's second pass");
+    assert_eq!(take_kept_mesh_builds(&windows.ctx), 1, "only the reopened child window tessellates its mesh again");
+    frame(false);
+    assert_eq!(take_kept_mesh_builds(&windows.ctx), 0, "both windows reuse their meshes after the reopen");
+}
