@@ -13,6 +13,7 @@ a `Scene` into bytes. One Cargo feature per format, all on by default.
 | `fbx` | FBX 6.x and 7.x, binary and ASCII | yes | no | `miniz_oxide` |
 | `dae` | COLLADA (`.dae`), scenes, transforms, cameras | yes | no | `craft-xml` |
 | `abc` | Alembic (`.abc`), Ogawa container | yes | no | none |
+| `u3d` | U3D, ECMA-363 fourth edition | CLOD meshes and scene resources (see limits below) | no | none |
 
 USD is not here yet.
 
@@ -141,6 +142,51 @@ weights are passed over.
 Not written: animations, cameras, lights, tangents (and so the tangent offsets of morph targets),
 and `.gltf` with separate files.
 
+**U3D.** `u3d::read(bytes, &limits)` reads self-contained streams from ECMA-363, fourth edition
+(June 2007), clauses 9–10. It reconstructs CLOD base meshes and sequential resolution updates,
+including meshes starting at zero resolution, to the declared full resolution. Both compressed
+and no-compression profiles are accepted. Corner positions, normals, diffuse colours and 1D and
+2D UV sets are converted to the neutral model; a 1D layer becomes `(U, 0)`, since it uses U only
+(§9.6.1.2.4.5). Named group/model nodes keep their transforms and multiple-parent placements;
+cycles and non-finite composed transforms are errors. Shading groups resolve forward references
+to shaders and materials, including per-instance material overrides.
+Single-image texture resources retain their encoded bytes; external images are named but never
+opened. Declared units are retained as `Scene::extras["u3d"]["metres_per_unit"]`, not applied.
+ECMA-363 names no colour space: material diffuse and emissive colours are read as display values
+and stored linear, as the MTL reader does; vertex colours keep their stored values.
+
+Where files from an independent encoder (MeshLab's U3D export) read differently from the text,
+the reader follows the files, and the code says where: a Priority Update of 0 is read (§9.4.4.1
+asks for more than zero, and priorities are never checked); the local third-position array leaves
+out the split position and gains each new face's third position as the update goes on
+(§9.6.1.3.4.6.4); a face with no direct stay-or-move prediction takes its context from its
+neighbours' decoded stay or move (§9.6.1.3.4.7); and a duplicate flag on the first new face
+reuses index 0 (§9.6.1.3.4.9.1.1).
+
+This is not a complete U3D runtime. Point/line generators, subdivision, 2D glyphs, references to
+other files, 3D/4D texture coordinates and multi-image texture composition are refused, and so is
+a model whose geometry is an extension block, such as a free-form surface (clause 11). Animation
+and bone-weight modifiers, motion resources and extension blocks that no model uses are skipped
+with a warning, and the model is read in its stored pose. Artwork cameras and lights are not
+imported. Material properties without a shared-model equivalent produce warnings;
+ambient/specular/reflectivity terms are retained as material metadata rather than claimed as a
+lossless metallic-roughness conversion. Per-corner specular colours are not mapped. Front/back
+visibility masks remain in node metadata; materials draw both sides unless the caller applies
+the masks. Additional shader passes and texture layers are not fully represented. An incomplete
+progressive stream is an error, not a successful base-only mesh. Bytes after the declared File
+Size are not read and are reported; a stream shorter than its File Size is an error.
+
+U3D shares counts and storage allowances across all blocks and resources, including conversion
+copies and colour/UV seam expansion. Arithmetic decoding, adjacency processing, normal prediction
+and graph visits share a deterministic work allowance (`u3d::DEFAULT_WORK_LIMIT`); merging the
+predicted normals of a position used by n faces usually costs about n² work, and any input stops
+at the allowance. Modifier nesting is capped
+at 64 or the caller's lower `max_depth`; at most 100,000 blocks are processed. Each parent link
+of a U3D node becomes its own placement node, so `max_depth`, counted over scene nodes as
+`Scene::instances` counts it, allows a U3D hierarchy about half as deep. Metadata fields are validated but are not imported or executed. Embedded
+image codecs are not decompressed by this reader. Synthetic fixtures and the test-only encoder
+are original work in `src/tests/u3d.rs` and `src/tests/u3d/`, not third-party models.
+
 ## Hostile input
 
 Every reader takes `Limits` and returns `Error::TooLarge` past one. A count is checked against the
@@ -182,8 +228,9 @@ animations and skinning; file-size limits before reading.
 
 ## Origin
 
-All code is from Craft apps (MIT OR Apache-2.0), written from the public format descriptions. No
-sample files are shipped: every test generates its input.
+Code is original MIT OR Apache-2.0 work, ported from the apps below or implemented here from
+public format descriptions. The U3D reader and its test encoder were implemented here from
+ECMA-363, fourth edition. No sample files are shipped: every test generates its input.
 
 | Module | Base | Ported in |
 |---|---|---|
