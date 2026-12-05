@@ -468,6 +468,59 @@ fn recovery_checks_an_unchanged_refused_token_file_once() {
     assert_eq!(link.token_checks(), 2, "the fixed file is checked");
 }
 
+/// A token path that is a symbolic link is stamped by its target: recovery checks a link to a refused file once, and a
+/// link to the running server's token file is accepted.
+#[trial]
+fn recovery_checks_a_linked_refused_token_file_once() {
+    let dir = temp_dir("link-recovery-symlink");
+    let host = host();
+    let mut link =
+        AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO).refused_recheck_after(Duration::from_secs(24 * 3600));
+    assert!(link.sync(Some(&on(0)), &host).requests.is_some());
+    let port = link.status().port.expect("listening");
+    let token_file = dir.path().join(TOKEN_FILE);
+    let good = dir.path().join("good-token");
+    let bad = dir.path().join("bad-token");
+    std::fs::rename(&token_file, &good).unwrap();
+    write_private(&bad, b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n");
+    let symlink = |target: &std::path::Path| {
+        let _ = std::fs::remove_file(&token_file);
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, &token_file);
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_file(target, &token_file);
+    };
+    match symlink(&bad) {
+        Ok(()) => {}
+        // ERROR_PRIVILEGE_NOT_HELD: creating a symbolic link needs a privilege on some Windows setups.
+        Err(e) if cfg!(windows) && e.raw_os_error() == Some(1314) => return,
+        Err(e) => panic!("symlink: {e}"),
+    }
+    for _ in 0..3 {
+        let _ = std::fs::remove_file(dir.path().join(CONNECTION_FILE));
+        link.sync(Some(&on(0)), &host);
+        assert!(matches!(link.status().problem, Some(LinkProblem::Publish(_))), "{:?}", link.status());
+        assert_eq!(read_connection(dir.path()).unwrap(), None);
+    }
+    assert_eq!(link.token_checks(), 1, "a link to an unchanged refused token file is checked once");
+
+    // Another file with the same contents, size, time and mode: only its path differs (a Windows access list could).
+    let twin = dir.path().join("twin-token");
+    write_private(&twin, &std::fs::read(&bad).unwrap());
+    let modified = std::fs::metadata(&bad).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&twin).unwrap().set_modified(modified).unwrap();
+    symlink(&twin).unwrap();
+    let _ = std::fs::remove_file(dir.path().join(CONNECTION_FILE));
+    link.sync(Some(&on(0)), &host);
+    assert_eq!(link.token_checks(), 2, "a link pointed at another file is checked");
+
+    symlink(&good).unwrap();
+    link.sync(Some(&on(0)), &host);
+    assert_eq!(link.status().problem, None);
+    assert_eq!(read_connection(dir.path()).unwrap().expect("republished").port, port);
+    assert_eq!(link.token_checks(), 3, "the link to the good file is checked");
+}
+
 /// Once the refusal's recheck time has passed, recovery checks an unchanged refused token file again, so a fix that
 /// leaves the file's stamp as it was (a Windows access list) is seen.
 #[trial]

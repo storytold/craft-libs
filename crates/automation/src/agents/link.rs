@@ -420,11 +420,13 @@ impl AgentLink {
     }
 }
 
-/// A token file's size, modification time, permissions (the Unix mode, or the Windows file
-/// attributes) and contents, read without starting a process. A change to a Windows access list
-/// alone does not change it. Its `Debug` leaves the contents out: they are the token.
+/// A token file's resolved path, size, modification time, permissions (the Unix mode, or the
+/// Windows file attributes) and contents, read without starting a process. A change to a Windows
+/// access list alone does not change it; a symbolic link pointed at another file does. Its `Debug`
+/// leaves the contents out: they are the token.
 #[derive(Clone, PartialEq, Eq)]
 struct TokenStamp {
+    target: Option<std::path::PathBuf>,
     len: u64,
     modified: Option<std::time::SystemTime>,
     permissions: u32,
@@ -444,11 +446,18 @@ impl fmt::Debug for TokenStamp {
 /// The largest token file [`token_stamp`] reads, as a client reads one.
 const TOKEN_STAMP_MAX_BYTES: u64 = 4096;
 
-/// The stamp of the regular file at `path` of at most 4 KiB, or `None`.
+/// The stamp of the regular file at `path` of at most 4 KiB, or `None`. A symbolic link is followed,
+/// as [`security::read_token_file`] follows it, so a refused link target keeps its refusal too.
 fn token_stamp(path: &Path) -> Option<TokenStamp> {
     use std::io::Read;
     // Before opening: opening a FIFO for reading blocks until something writes to it.
-    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    // A link must resolve, so a link pointed at another file changes the stamp; a regular file keeps
+    // its stamp even where its parent folders cannot be queried.
+    let target = std::fs::canonicalize(path).ok();
+    if target.is_none() && std::fs::symlink_metadata(path).ok()?.is_symlink() {
         return None;
     }
     let file = std::fs::File::open(path).ok()?;
@@ -464,7 +473,7 @@ fn token_stamp(path: &Path) -> Option<TokenStamp> {
     let permissions = std::os::windows::fs::MetadataExt::file_attributes(&meta);
     #[cfg(not(any(unix, windows)))]
     let permissions = u32::from(meta.permissions().readonly());
-    Some(TokenStamp { len: meta.len(), modified: meta.modified().ok(), permissions, bytes })
+    Some(TokenStamp { target, len: meta.len(), modified: meta.modified().ok(), permissions, bytes })
 }
 
 /// Runs `check` on the token file at `path` and returns its result with the file's stamp. The
