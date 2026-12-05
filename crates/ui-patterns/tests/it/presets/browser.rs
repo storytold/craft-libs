@@ -690,3 +690,48 @@ fn host_toolbar_tools_can_lead_the_view_controls_without_changing_the_default() 
         assert_eq!(state.borrow().view, PresetView::Grid);
     }
 }
+
+/// With `row_menu_needs_row`, a secondary click below the last row opens no row menu even while a preset is selected,
+/// and the selection stays; a secondary click on the row still opens its menu. Without it the empty area opens the
+/// selected preset's menu, as before.
+#[trial]
+fn a_secondary_click_on_the_empty_area_opens_the_lead_menu_only_without_row_menu_needs_row() {
+    use craft_ui::contract::Role;
+    for needs_row in [false, true] {
+        let selection = Rc::new(RefCell::new(Selection::single(ALPHA)));
+        let held = selection.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let mut chosen = held.borrow().clone();
+                let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                    .view_lock(PresetView::List)
+                    .selection(Bind::bound(&mut chosen))
+                    .row_menu_needs_row(needs_row)
+                    .show(ui);
+                *held.borrow_mut() = chosen;
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        let alpha = fixture.by_label("Alpha").expect("the preset").rect;
+        let below = pos2(alpha.center().x, alpha.bottom() + 60.0);
+        assert!(BROWSER.contains(below), "the point below the row is inside the browser");
+        let secondary_click = |fixture: &mut Fixture, at: Pos2| {
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            fixture.frame(vec![Event::PointerMoved(at)]);
+            fixture.frame(vec![button(true)]);
+            fixture.frame(vec![button(false)]);
+            fixture.idle(2);
+        };
+        secondary_click(&mut fixture, below);
+        let menu_items = |fixture: &Fixture| fixture.by_role(Role::MENU_ITEM).len();
+        assert_eq!(menu_items(&fixture) > 0, !needs_row, "the empty area opens a row menu only without row_menu_needs_row ({needs_row})");
+        assert_eq!(selection.borrow().items, [ALPHA], "the selection stays ({needs_row})");
+
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.idle(2);
+        secondary_click(&mut fixture, alpha.center());
+        assert!(menu_items(&fixture) > 0, "a secondary click on the row opens its menu ({needs_row})");
+    }
+}
