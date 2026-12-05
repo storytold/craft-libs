@@ -50,7 +50,8 @@ impl Rule {
 
     /// The visible/interaction origin may be bounded while the binding and edit history retain the stored value.
     pub(super) fn displayed(&self, value: f64, clamp: bool) -> f64 {
-        if clamp && self.low <= self.high { self.settle(value) } else { value }
+        // Non-finite origins show no number; do not expose a finite range endpoint in their place.
+        if clamp && value.is_finite() && self.low <= self.high { self.settle(value) } else { value }
     }
 
     /// Where a blank field steps from: 0, kept in the range.
