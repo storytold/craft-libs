@@ -479,6 +479,128 @@ fn a_memoized_filling_leaf_keeps_its_least_when_its_share_is_smaller() {
     }
 }
 
+/// A leaf that fills its body's main axis: `least` long at least along each axis, and as long as its room up to
+/// `IDEAL`.
+#[derive(Component)]
+struct Floored<'a> {
+    #[common]
+    common: Common,
+    least: f32,
+    seen: &'a RefCell<Seen>,
+}
+
+impl Component for Floored<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: FlooredStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if cx.proposal == Proposal::Min {
+            return Vec2::splat(self.least);
+        }
+        Vec2::splat(cx.room.unwrap_or(IDEAL).min(IDEAL))
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if !is_measuring(&cx.response.ctx) {
+            self.seen.borrow_mut().rect = cx.rect;
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+thread_local! {
+    /// The rect the `Floored` leaf of `one_floored_view` took in its last run.
+    static ONE_FLOORED: RefCell<Seen> = RefCell::default();
+    /// Whether the leaves of `one_floored_view` and `floored_body` fill a stack's height rather than a row's width.
+    static FLOORED_STACK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A view whose content is one `Floored` leaf, `least` long at least, that fills its body's main axis.
+#[derive(MemoProps)]
+struct OneFloored {
+    least: u32,
+}
+
+/// How a `Floored` leaf fills a stack (`stack`) or a row.
+fn floored_sizing(stack: bool) -> Sizing {
+    if stack { Sizing::Fill } else { Sizing::FillWidth }
+}
+
+fn one_floored_view(props: &mut OneFloored, ui: &mut egui::Ui) {
+    let least = props.least as f32;
+    let sizing = floored_sizing(FLOORED_STACK.with(Cell::get));
+    ONE_FLOORED.with(|seen| {
+        Floored { common: Common::new(), least, seen }.sizing(sizing).id_salt("floored").show(ui);
+    });
+}
+
+/// A 400 by 400 body, a stack (`stack`) or a row, that fills its room: a `OneFloored` view whose leaf is `least` long
+/// at least, then a `Floored` leaf with no least whose fill weight is `weight`. Both read their cells each frame.
+fn floored_body(stack: bool, least: &Rc<Cell<u32>>, weight: &Rc<Cell<f32>>) -> Fixture {
+    FLOORED_STACK.with(|cell| cell.set(stack));
+    let (least, weight) = (Rc::clone(least), Rc::clone(weight));
+    let after = RefCell::new(Seen::default());
+    let (layout, sizing) = (if stack { BodyLayout::stack() } else { BodyLayout::row() }, floored_sizing(stack));
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().layout(layout.clone()).sizing(Sizing::Fill).id_salt("body").show(ui, |ui, _| {
+            let _ = MemoView::new("view", OneFloored { least: least.get() }, one_floored_view).show(ui);
+            Floored { common: Common::new(), least: 0.0, seen: &after }.sizing(sizing).fill_weight(weight.get()).id_salt("after").show(ui);
+        });
+    });
+    fixture.room(Vec2::splat(400.0)).settle();
+    fixture
+}
+
+/// The length of the `OneFloored` view's leaf along the main axis of a stack (`stack`) or a row.
+fn floored_length(stack: bool) -> f32 {
+    let rect = ONE_FLOORED.with(|seen| seen.borrow().rect);
+    if stack { rect.height() } else { rect.width() }
+}
+
+/// A later sibling's fill weight that grows leaves the memoized view's leaf a share below its least: the body's first
+/// sweep can take the view's kept measure, and the leaf still keeps its least.
+#[trial]
+fn a_memoized_filling_leaf_keeps_its_least_when_a_sibling_weight_grows() {
+    for stack in [true, false] {
+        let (least, weight) = (Rc::new(Cell::new(LEAST as u32)), Rc::new(Cell::new(1.0)));
+        let mut fixture = floored_body(stack, &least, &weight);
+        let before = floored_length(stack);
+        assert!(before > LEAST + 1.0, "stack {stack}: an even share is longer than the least: {before}");
+        weight.set(39.0);
+        fixture.settle();
+        let leaf = floored_length(stack);
+        assert!(leaf >= LEAST - 0.5, "stack {stack}: the leaf keeps its least after the sibling's weight grows: {leaf}");
+    }
+}
+
+/// New props of a memoized view that raise its filling leaf's least, while its share and its ideal answer stay the
+/// same, make the leaf take the new least.
+#[trial]
+fn a_memoized_filling_leaf_takes_a_raised_least_from_new_props() {
+    for stack in [true, false] {
+        let (least, weight) = (Rc::new(Cell::new(1)), Rc::new(Cell::new(39.0)));
+        let mut fixture = floored_body(stack, &least, &weight);
+        let before = floored_length(stack);
+        assert!(before < LEAST - 1.0, "stack {stack}: the share is shorter than the raised least will be: {before}");
+        least.set(LEAST as u32);
+        fixture.settle();
+        let leaf = floored_length(stack);
+        assert!(leaf >= LEAST - 0.5, "stack {stack}: the leaf takes its raised least: {leaf}");
+    }
+}
+
 /// A view whose content is one `Stretch` leaf that fills the width.
 #[derive(MemoProps)]
 struct SharedStretch {
