@@ -41,8 +41,8 @@ shifts are read in place, with the unsupported-objects warning; a text object wh
 Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
 linked groups (blends, contours, brush strokes), B-spline curves, fountain, pattern, texture and
 PostScript fills, outline arrowheads, lenses, transparency other than uniform transparency of
-version 13 and later, merge modes without a VectorCraft blend mode, and groups that a bitmap would
-clip are not read; the drawing's
+version 13 and later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a
+text object would clip are not read; the drawing's
 `warnings` name each kind it held. Drawings of versions after 27 are refused, and so are packages
 that are encrypted, ZIP64 archives or split across files.
 

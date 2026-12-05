@@ -1,7 +1,7 @@
 //! The drawing the chunk index holds: pages, layers, objects and the fills, outlines and bitmaps
 //! they name (R19 to R23, R79). Records are decoded only when an object refers to them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -87,8 +87,9 @@ struct Ctx<'a, 'b> {
     /// The matrices the `trfd` chunks of clipped groups' objects hold, by chunk; `None` for one
     /// that can't be read.
     trfds: HashMap<*const Chunk, Option<Matrix>>,
-    /// The `txsm` chunks that no layout of R81 reads, found the first time an object names one.
-    damaged_texts: HashSet<*const Chunk>,
+    /// The `txsm` chunks refused the first time an object names one: those no layout of R81 reads,
+    /// and those past the text the read may still take, which only goes down.
+    refused_texts: HashMap<*const Chunk, text::Refused>,
     /// Font family names by `font` record id and character set, and by id alone (R85).
     font_names: HashMap<(u16, u16), Arc<str>>,
     font_ids: HashMap<u16, Arc<str>>,
@@ -222,7 +223,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         clip_cut: false,
         own: HashMap::new(),
         trfds: HashMap::new(),
-        damaged_texts: HashSet::new(),
+        refused_texts: HashMap::new(),
         font_names: HashMap::new(),
         font_ids: HashMap::new(),
         outline_eq: OutlineEq::default(),
@@ -731,6 +732,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let nonzero = self.nonzero(&loda);
         let matrix = self.own_matrix(list)?;
         let Some(geometry) = geometry else {
+            // Text does not clip: a group its argument 8005 names is left out as objects not read.
+            if loda.arg(ARG_CONTAINER).is_some() {
+                push(self.warn, Warning::UnsupportedObjects);
+            }
             let (fill_id, outline_id) = self.paint_ids(&loda);
             let fill = fill_id.and_then(|id| self.fill(id));
             // Text counts an outline's dashes for each run (`Ctx::text`).
@@ -981,17 +986,19 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// The `txsm` chunk `c` (R81), against the paragraphs, characters and character styles the read
-    /// may still take. A chunk that no layout reads is parsed once in a read: later objects that name it, such
-    /// as the containers that name one clipped group, are refused without parsing it again.
+    /// may still take. A chunk that is refused, because no layout reads it or because it holds more
+    /// than the read may still take, is parsed once in a read: later objects that name it, such as
+    /// the containers that name one clipped group, are refused the same way without parsing it
+    /// again. What the read may take only goes down, so a chunk past it stays past it.
     fn txsm(&mut self, c: &'b Chunk) -> Result<text::Txsm, text::Refused> {
-        if self.damaged_texts.contains(&std::ptr::from_ref(c)) {
-            return Err(text::Refused::Damaged);
+        if let Some(&refused) = self.refused_texts.get(&std::ptr::from_ref(c)) {
+            return Err(refused);
         }
         #[cfg(test)]
         TEXTS_PARSED.with(|count| count.set(count.get().saturating_add(1)));
         let t = text::txsm(self.ix.data(c), self.ix.version(), self.budget.text_left());
-        if t.as_ref().err() == Some(&text::Refused::Damaged) {
-            self.damaged_texts.insert(std::ptr::from_ref(c));
+        if let Err(refused) = t {
+            self.refused_texts.insert(std::ptr::from_ref(c), refused);
         }
         t
     }
@@ -1450,7 +1457,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            damaged_texts: HashSet::new(),
+            refused_texts: HashMap::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
@@ -1568,7 +1575,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            damaged_texts: HashSet::new(),
+            refused_texts: HashMap::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
@@ -1622,7 +1629,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            damaged_texts: HashSet::new(),
+            refused_texts: HashMap::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
@@ -1710,7 +1717,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            damaged_texts: HashSet::new(),
+            refused_texts: HashMap::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
@@ -1718,6 +1725,48 @@ mod tests {
         TEXTS_PARSED.with(|count| count.set(0));
         for _ in 0..3 {
             assert_eq!(cx.txsm(c).err(), Some(text::Refused::Damaged));
+        }
+        assert_eq!(TEXTS_PARSED.with(|count| count.get()), 1);
+    }
+
+    /// A `txsm` chunk past the text a read may still take is parsed once in a read, however many
+    /// objects name it, and each of them is refused at the limit.
+    #[test]
+    fn a_text_chunk_past_the_limit_is_parsed_once() {
+        let t =
+            crate::synth::TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras: vec![crate::synth::TxPara::plain(1, "four")] };
+        let file = crate::synth::riff(1100, &[crate::synth::chunk(b"txsm", crate::synth::txsm(crate::synth::V(1100), &t))]);
+        let mut budget = Budget::new(crate::Limits { text: 2, ..crate::Limits::default() });
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let c = ix.root().and_then(|r| ix.children(r).iter().find(|c| &c.id == b"txsm")).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1100).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            refused_texts: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        TEXTS_PARSED.with(|count| count.set(0));
+        for _ in 0..3 {
+            assert_eq!(cx.txsm(c).err(), Some(text::Refused::Limit));
         }
         assert_eq!(TEXTS_PARSED.with(|count| count.get()), 1);
     }
@@ -1749,7 +1798,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            damaged_texts: HashSet::new(),
+            refused_texts: HashMap::new(),
             font_names: HashMap::from([((2, 0), name.clone())]),
             font_ids: HashMap::from([(2, name.clone())]),
             outline_eq: OutlineEq::default(),
@@ -1802,7 +1851,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            damaged_texts: HashSet::new(),
+            refused_texts: HashMap::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
@@ -1938,7 +1987,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            damaged_texts: HashSet::new(),
+            refused_texts: HashMap::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
