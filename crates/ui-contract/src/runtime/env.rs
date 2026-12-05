@@ -253,6 +253,9 @@ pub struct Scoped {
     /// The roving group of the collection row the scope shows: the stops of its components and parts join it, so
     /// Tab leaves the collection and Forward enters the row (17.5).
     pub(crate) row: Option<Id>,
+    /// The item the scope shows is a member of its collection's run (`Collection::MEMBERS`), which does not read
+    /// `Component::inert`.
+    pub(crate) member: bool,
     /// What the collection's item step recorded for the item it shows this pass.
     pub(crate) item_facts: Option<Arc<ItemFacts>>,
     /// The inside label of the side label whose control the scope shows (`FieldLayout::Inside`). Only that control
@@ -517,6 +520,7 @@ impl Scoped {
         self.glyphs = GlyphRole::Control;
         self.item = None;
         self.row = None;
+        self.member = false;
         self.item_facts = None;
         self.ink = Ink::default();
         self.surface = SurfaceKind::Background;
@@ -874,6 +878,7 @@ impl Env {
                 lazy: None,
                 item: None,
                 row: None,
+                member: false,
                 item_facts: None,
                 inside_label: None,
                 cell_fills: false,

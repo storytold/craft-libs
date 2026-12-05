@@ -345,6 +345,7 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
             expanded: face.expanded,
             value: face.value.as_deref(),
             color: face.color,
+            orientation: face.orientation,
         }),
         label: core.resolved.label,
         parent: node.under.map_or(parent, |under| access::sub_node_id(core.id, under)),

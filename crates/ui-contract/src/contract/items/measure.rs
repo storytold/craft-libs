@@ -248,6 +248,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             installed.derive_local(|scoped| {
                 scoped.item = Some(item_id);
                 scoped.row = Some(rows::row_group(item_id));
+                scoped.member = C::MEMBERS;
                 scoped.item_facts = Some(std::sync::Arc::new(facts));
             }),
         );

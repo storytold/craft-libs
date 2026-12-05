@@ -64,6 +64,7 @@ pub(crate) struct NodeSpec {
     pub shortcut: Option<String>,
     pub access_key: Option<char>,
     pub numeric: Option<Numeric>,
+    pub orientation: Option<craft_behavior::Axis>,
     pub expanded: Option<bool>,
     pub has_popup: Option<PopupKind>,
     /// The current item of its set (the current page).
@@ -114,6 +115,7 @@ impl NodeSpec {
             shortcut: None,
             access_key: None,
             numeric: None,
+            orientation: None,
             expanded: None,
             has_popup: None,
             current: false,
@@ -198,6 +200,12 @@ fn write_identity(node: &mut accesskit::Node, spec: &NodeSpec) {
     }
     if let Some(numeric) = &spec.numeric {
         write_numeric(node, numeric);
+    }
+    if let Some(axis) = spec.orientation {
+        node.set_orientation(match axis {
+            craft_behavior::Axis::X => accesskit::Orientation::Horizontal,
+            _ => accesskit::Orientation::Vertical,
+        });
     }
     if let Some(url) = &spec.url {
         node.set_url(url.clone());

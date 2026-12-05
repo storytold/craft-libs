@@ -121,6 +121,10 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
 }
 
 impl<C: Component> Erased for Typed<'_, '_, C> {
+    fn inert(&self) -> bool {
+        self.comp.get_ref().inert()
+    }
+
     fn facts(&self) -> TypeFacts {
         TypeFacts::of::<C>()
     }
@@ -566,7 +570,8 @@ pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf
 }
 
 /// Shows a container at `rect` and takes the rect's room in the flow of `ui`, through the one helper that moves a
-/// parent's flow past a rect, so a sibling shown after it lies past it.
+/// parent's flow past a rect, so a sibling shown after it lies past it. An inert container leaves the flow as it was,
+/// unless it is the collection item its scope shows.
 pub(crate) fn show_container_taking<C: Container, R>(
     slot: &mut Option<C>,
     ui: &mut Ui,
@@ -574,9 +579,16 @@ pub(crate) fn show_container_taking<C: Container, R>(
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
 ) -> Inner<C::Output, R> {
     let place = Env::of(ui);
+    let inert = {
+        let comp = held(slot);
+        let id = next_id(&*comp, ui);
+        !place.item_facts.as_ref().is_some_and(|item| item.item == id) && comp.inert()
+    };
     let shown = show_container(slot, ui, (ShowAt::Rect(rect), place.clone()), body, None);
-    crate::layout::close_flow_start(ui.ctx(), &place);
-    crate::runtime::egui::alloc::advance_past(ui, rect);
+    if !inert {
+        crate::layout::close_flow_start(ui.ctx(), &place);
+        crate::runtime::egui::alloc::advance_past(ui, rect);
+    }
     shown
 }
 
@@ -727,6 +739,9 @@ pub(crate) fn paint_face<C: Show>(
     part: PartRef,
     mut face: C,
 ) -> (Option<f32>, Option<FaceRecord>) {
+    if face.inert() {
+        return (None, None);
+    }
     let ctx = ui.ctx().clone();
     let common = std::mem::take(face.common_mut(Internal::new()));
     debug_assert!(common.tooltip.is_none(), "a face instance carries no tooltip; use `PartBuilder::tooltip`");
@@ -818,6 +833,7 @@ pub(crate) fn paint_face<C: Show>(
         baseline,
         value: access.value,
         color: access.color,
+        orientation: access.orientation,
     };
     (baseline, Some(record))
 }
@@ -992,9 +1008,10 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
     sub.value = access.value.clone();
     sub.color = access.color;
     sub.numeric = access.numeric.clone();
+    sub.orientation = access.orientation;
     sub.expanded = access.expanded;
     sub.position = Some(node.position);
-    sub.flags = node.flags;
+    sub.flags = node.flags | (core.state.flags & Flags::READ_ONLY);
     let decl = SubDecl {
         owner: node.owner,
         component: "",
