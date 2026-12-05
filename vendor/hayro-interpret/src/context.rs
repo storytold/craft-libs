@@ -55,16 +55,20 @@ std::thread_local! {
 /// content is, however late a device interprets it: a soft mask set on the page and drawn while a
 /// glyph paints may show that glyph. Every procedure on it is a different one.
 #[derive(Clone, Default, Hash)]
-pub(crate) struct GlyphProcs(Rc<[hayro_syntax::object::ObjectIdentifier]>);
+pub(crate) struct GlyphProcs(Rc<[GlyphProc]>);
+
+/// A glyph procedure: its stream and the font it draws for. Fonts sharing a stream may give the
+/// names it uses different meanings, so it is a different procedure in each.
+pub(crate) type GlyphProc = (hayro_syntax::object::ObjectIdentifier, Option<hayro_syntax::object::ObjectIdentifier>);
 
 impl GlyphProcs {
     /// Whether the procedure `id` is among these: whether it is drawing itself.
-    pub(crate) fn contains(&self, id: hayro_syntax::object::ObjectIdentifier) -> bool {
+    pub(crate) fn contains(&self, id: GlyphProc) -> bool {
         self.0.contains(&id)
     }
 
     /// These and then `id`, for the content of the procedure `id`.
-    pub(crate) fn with(&self, id: hayro_syntax::object::ObjectIdentifier) -> Self {
+    pub(crate) fn with(&self, id: GlyphProc) -> Self {
         Self(self.0.iter().copied().chain([id]).collect())
     }
 }
@@ -1171,6 +1175,40 @@ mod glyph_proc_cycle_tests {
         let procs = ["0 0 d0 0 0 10 10 re f BT /T3 1 Tf 20 0 Td (b) Tj ET", "0 0 d0 0 0 10 10 re f"];
         let (drawn, truncated) = draw(&pdf("BT /T3 1 Tf (a) Tj ET", &procs, "", &[]));
         assert_eq!(drawn.fills.len(), 2, "{:?}", drawn.fills);
+        assert!(left_to_right(&drawn.fills), "{:?}", drawn.fills);
+        assert!(!truncated);
+    }
+
+    /// Fonts `F1` and `F2` share the procedure of their glyph `a`: it fills a square and shows,
+    /// to its right, `a` of the font its font's resources name `/N`. For `F1` that is `F2`, and
+    /// for `F2` a font `F3` whose `a` only fills. `F2`'s `a` is not `F1`'s drawing itself, so
+    /// the page draws what it draws when `F2` has its own copy of the procedure.
+    #[test]
+    fn a_procedure_two_fonts_share_is_drawn_under_each() {
+        let shared = "0 0 d0 0 0 10 10 re f BT /N 1 Tf 20 0 Td (a) Tj ET";
+        let font = |proc: usize, resources: &str| {
+            format!(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 10] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a {proc} 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [10] {resources} >>"
+            )
+        };
+        // Objects 6 to 12: a form showing `F1`'s `a`, `F1`, `F2` (its `a` drawn by object
+        // `f2_proc`), the shared procedure, `F3`, `F3`'s procedure and a copy of the shared one.
+        let page = |f2_proc: usize| {
+            let objects = [
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /Font << /N 7 0 R >> >>", "BT /N 1 Tf (a) Tj ET"),
+                font(9, "/Resources << /Font << /N 8 0 R >> >>"),
+                font(f2_proc, "/Resources << /Font << /N 10 0 R >> >>"),
+                stream("", shared),
+                font(11, ""),
+                stream("", "0 0 d0 0 0 10 10 re f"),
+                stream("", shared),
+            ];
+            draw(&pdf("/X Do", &[], "/XObject << /X 6 0 R >>", &objects))
+        };
+        let (copied, _) = page(12);
+        assert_eq!(copied.fills.len(), 3, "F1's, F2's and F3's squares: {:?}", copied.fills);
+        let (drawn, truncated) = page(9);
+        assert_eq!(drawn.fills, copied.fills);
         assert!(left_to_right(&drawn.fills), "{:?}", drawn.fills);
         assert!(!truncated);
     }
