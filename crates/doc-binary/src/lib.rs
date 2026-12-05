@@ -198,12 +198,7 @@ pub enum DocbinError {
 /// anything that is not a readable Word 97-2003 file.
 pub fn is_encrypted(bytes: &[u8]) -> bool {
     let Ok(comp) = open_container(bytes) else { return false };
-    let Ok(id) = comp.find("WordDocument") else { return false };
-    if comp.entry(id).is_none_or(|entry| entry.size > MAX_STREAM || entry.size > bytes.len() as u64) {
-        return false;
-    }
-    let mut head = Vec::with_capacity(crypt::FIB_PLAIN);
-    comp.copy_stream_range(id, 0, crypt::FIB_PLAIN as u64, &mut head).is_ok() && fib::peek_encryption(&head).is_some()
+    stream(&comp, "WordDocument").ok().flatten().is_some_and(|w| fib::peek_encryption(&w).is_some())
 }
 
 /// Open the compound file around a `.doc` with `craft-cfb`, which bounds the directory and the
