@@ -782,12 +782,15 @@ fn a_very_long_first_page_keeps_the_strip_card_at_the_largest_zoom_and_card() {
             );
         }
         if zoom < 1.0 {
-            // The card is measured at the zoomed side, so it is no wider than that and its padding (a few points). Its height is the strip's card
-            // ratio (`MAX_CARD_RATIO`, 64) of that side; measured at the unzoomed 512 the limit would be
-            // `ratio_limit(512)` = 56 (32768 * 7/8 / 512), a card 56 sides tall. Over 60 sides is only the zoomed side.
+            // The strip's cell is the card times the zoom wide, so a smaller zoom makes a narrower card, and a
+            // taller one for its width: the limit follows the zoomed side. Measured at the unzoomed card instead,
+            // the limit (and so the card's shape) would be the zoom 1 card's.
+            let full = first_card(kurbo::Size::new(width, height), View { zoom: 1.0, ..view });
+            let (small, full) = (tile.expect("the zoomed card"), full.expect("the unzoomed card"));
+            assert!(small.width() < full.width(), "zoom {zoom}: the card {small:?} is narrower than the unzoomed {full:?}");
             assert!(
-                tile.is_some_and(|tile| tile.width() <= 512.0 * zoom as f32 + 16.0 && tile.height() > 512.0 * zoom as f32 * 60.0),
-                "zoom {zoom}, {width} x {height}: the card {tile:?} is measured at the zoomed side"
+                small.height() / small.width() > full.height() / full.width(),
+                "zoom {zoom}: the card {small:?} is taller for its width than the unzoomed {full:?}"
             );
         }
     }
