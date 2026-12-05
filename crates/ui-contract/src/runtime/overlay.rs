@@ -146,6 +146,9 @@ pub struct OpenEntry {
     pub id: Id,
     /// The layer it was opened from inside.
     pub parent: Option<Id>,
+    /// `parent` is the layer a host's dialog was opened from (`adopted_parent`), not one whose body showed the layer:
+    /// the layer does not close with `parent`.
+    pub(crate) adopted: bool,
     /// Its rank.
     pub rank: Rank,
     /// Its key class.
@@ -223,6 +226,7 @@ impl OpenEntry {
         OpenEntry {
             id,
             parent: None,
+            adopted: false,
             rank,
             keys,
             role: LayerRole::default(),
@@ -294,6 +298,9 @@ pub(crate) struct Pass {
     /// The dialog stack place of the layers recorded now, and the dialog they show for (`stack_place`).
     place: Option<usize>,
     dialog: Option<Id>,
+    /// The layer the dialog whose `stack_place_from` runs now was opened from, and how many layer bodies were running
+    /// when its `stack_place_from` started (`adopted_parent`).
+    opener: Option<(Id, usize)>,
     /// The order `end_pass` handed egui, bottom first, and the place in it of the pass's top live modal layer over the
     /// whole window; `None` before `end_pass` and without such a layer (`below_pass_modal`).
     modal_order: Option<(usize, Vec<Layer>)>,
@@ -370,6 +377,7 @@ fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
             pass.raise.clear();
             pass.place = None;
             pass.dialog = None;
+            pass.opener = None;
             pass.modal_order = None;
         },
         f,
@@ -668,9 +676,21 @@ pub fn opening(ctx: &Context, id: Id) -> bool {
 
 /// Queues a close of every layer opened from inside the layer `id`, so the open state of a popup in its body does
 /// not outlive it. The closes are carried: with no motion the layer's body hides in the same frame, so the owner of
-/// a popup in it runs again only when the layer reopens, and takes the close then.
+/// a popup in it runs again only when the layer reopens, and takes the close then. The layers of a host's dialog
+/// opened from inside the layer (`stack_place_from`) are left to that host, which closes the dialog.
 pub(crate) fn close_descendants(ctx: &Context, id: Id) {
-    let mut members: Vec<Id> = family(ctx, id).into_vec();
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
+    let mut members: Vec<Id> = with_pass(ctx, |pass| {
+        let mut out: Vec<Id> = pass.last.iter().filter(|entry| entry.id == id).map(|entry| entry.id).collect();
+        // Entries are recorded parent first, so one sweep finds every descendant; an adopted layer and the layers
+        // opened from inside it are not swept in.
+        for entry in &pass.last {
+            if !entry.adopted && entry.parent.is_some_and(|parent| out.contains(&parent)) && !out.contains(&entry.id) {
+                out.push(entry.id);
+            }
+        }
+        out
+    });
     // A member shown in a popup window keeps the layers opened from inside it in that window's stack.
     let mut at = 0;
     while at < members.len() {
@@ -688,14 +708,15 @@ pub(crate) fn close_descendants(ctx: &Context, id: Id) {
 }
 
 /// `id` and everything opened from inside it, as `viewport`'s latest pass showed them (a popup window's: its pass of
-/// this frame, or its last one once it is no longer shown); none for a viewport that has no stack.
+/// this frame, or its last one once it is no longer shown); none for a viewport that has no stack. An adopted layer and
+/// the layers opened from inside it are left out, as in [`close_descendants`].
 fn family_in(ctx: &Context, viewport: ViewportId, id: Id) -> Vec<Id> {
     let Some(last) = PerViewport::<Stamped<Pass>>::with_existing(ctx, viewport, |pass| pass.value().current.clone()) else {
         return Vec::new();
     };
     let mut out: Vec<Id> = last.iter().filter(|entry| entry.id == id).map(|entry| entry.id).collect();
     for entry in &last {
-        if entry.parent.is_some_and(|parent| out.contains(&parent)) && !out.contains(&entry.id) {
+        if !entry.adopted && entry.parent.is_some_and(|parent| out.contains(&parent)) && !out.contains(&entry.id) {
             out.push(entry.id);
         }
     }
@@ -834,12 +855,41 @@ pub(crate) fn note_peers(ctx: &Context, id: Id, peers: Vec<Rect>) {
 /// the one below it closes does not take that one's ids and layers.
 #[doc(hidden)]
 pub fn stack_place<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, show: impl FnOnce(&mut Ui) -> R) -> R {
+    stack_place_from(ui, place, dialog, scope, None, show)
+}
+
+/// [`stack_place`] for a dialog opened from inside the body of the layer `opener` (`drawing_parent` when the dialog
+/// was opened). While `opener` is open and not fading out, a popup the dialog shows outside the body of any layer the
+/// dialog itself shows is a child of `opener`, also when the host runs inside a layer's body (a palette window's): it
+/// is in `opener`'s family, so a press in it is no press outside `opener`, and its focus scope sits inside `opener`'s,
+/// so focus moving into it does not leave `opener`. The dialog still closes only through its host.
+#[doc(hidden)]
+pub fn stack_place_from<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, opener: Option<Id>, show: impl FnOnce(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
-    let outer = with_pass(&ctx, |pass| (pass.place.replace(place), pass.dialog.replace(dialog)));
+    let outer = with_pass(&ctx, |pass| {
+        let opener = opener.map(|opener| (opener, pass.drawing.len()));
+        (pass.place.replace(place), pass.dialog.replace(dialog), std::mem::replace(&mut pass.opener, opener))
+    });
     let mut child = crate::runtime::egui::memory::salted_child(ui, scope);
     let out = show(&mut child);
-    with_pass(&ctx, |pass| (pass.place, pass.dialog) = outer);
+    with_pass(&ctx, |pass| (pass.place, pass.dialog, pass.opener) = outer);
     out
+}
+
+/// The parent a popup the dialog whose `stack_place_from` runs now shows takes from that dialog: the layer the dialog
+/// was opened from, while that layer is shown and not fading out. `None` inside the body of a layer the dialog shows,
+/// whose layer is the parent (`drawing_parent`), and for any rank but a popup. A layer whose body runs around the
+/// dialog's host (a palette window's) does not count: the popup is the opener's child, not that layer's.
+pub(crate) fn adopted_parent(ctx: &Context, rank: Rank) -> Option<Id> {
+    with_pass(ctx, |pass| {
+        let (opener, depth) = pass.opener?;
+        if rank != Rank::Popup || pass.drawing.len() != depth {
+            return None;
+        }
+        // This pass's entry when the opener already showed in it, else the last pass's.
+        let shown = pass.current.iter().find(|entry| entry.id == opener).or_else(|| pass.last.iter().find(|entry| entry.id == opener));
+        shown.is_some_and(|entry| !entry.exiting).then_some(opener)
+    })
 }
 
 /// The host's dialog whose `stack_place` runs now: a component inside it tells one dialog from the next one a host

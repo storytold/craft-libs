@@ -506,6 +506,63 @@ fn a_popup_window_opened_with_its_palette_stays_open() {
     assert!(popup_window(&outs[3], palette).is_some(), "the layer opened with its palette still shows in its popup window");
 }
 
+/// A popup a host's dialog shows in a palette, outside any layer's body, shows in a popup window and is still a child
+/// of the layer the dialog was opened from: it is in that layer's family, so a press in its window leaves the opener
+/// open.
+#[trial]
+fn a_hosted_popup_in_a_palette_is_a_child_of_its_opener() {
+    use craft_behavior::overlay::{Align, Side};
+    use craft_ui::contract::overlay::{Anchor, Place};
+    use craft_ui::runtime::overlay;
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let opener = Cell::new(None);
+    let hosted = Cell::new(None);
+    let family = Cell::new(false);
+    let parent = Cell::new(None);
+    let closed = RefCell::new(Vec::new());
+    let hosted_anchor = Rect::from_min_size(Pos2::new(60.0, 20.0), Vec2::splat(10.0));
+    let hosted_layer =
+        || ContainerProps::new().mount(Mount::Layer(Overlay::menu().place(Place::anchored(Anchor::Rect(hosted_anchor), Side::Below, Align::Start))));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                if let (Some(opener), Some(hosted)) = (opener.get(), hosted.get()) {
+                    family.set(overlay::family(ui.ctx(), opener).contains(&hosted));
+                    parent.set(overlay::entry(ui.ctx(), hosted).and_then(|entry| entry.parent));
+                }
+                Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("opener").show(ui, |ui, _| {
+                    opener.set(overlay::drawing_parent(ui.ctx()));
+                });
+                let (dialog, scope) = (egui::Id::unique("hosted dialog"), egui::Id::unique("hosted dialog scope"));
+                overlay::stack_place_from(ui, 0, dialog, scope, opener.get(), |ui| {
+                    Modal { common: Common::new(), props: hosted_layer() }.id_salt("hosted").show(ui, |ui, _| {
+                        hosted.set(overlay::drawing_parent(ui.ctx()));
+                    });
+                });
+            });
+        })
+    };
+    let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
+    let palette = builder_titled(&outs[0], "tool").0;
+    let shown = outs[3].builders.iter().filter(|(id, _)| ![ViewportId::ROOT, palette].contains(id)).count();
+    assert_eq!(shown, 2, "the opener and the hosted popup each show in a popup window");
+    assert!(opener.get().is_some() && hosted.get().is_some(), "both layers ran their bodies");
+    assert_eq!(parent.get(), opener.get(), "the hosted popup's parent is the layer its dialog was opened from");
+    assert!(family.get(), "the hosted popup is in its opener's family");
+    let shows = |out: &Out, window: ViewportId| out.builders.iter().any(|(id, _)| *id == window);
+    let Some(hosted_id) = hosted.get() else { panic!("the hosted popup ran its body") };
+    let hosted_window = ViewportId::from_hash_of(hosted_id);
+    assert!(shows(&outs[3], hosted_window), "the hosted popup shows in its own window");
+    let inside = Pos2::new(5.0, 5.0);
+    windows.send(hosted_window, vec![moved(inside), press(inside), release(inside)]);
+    frame();
+    let out = frame();
+    assert_eq!(*closed.borrow(), [], "a press in the hosted popup's window leaves its opener open");
+    assert!(shows(&out, hosted_window), "the hosted popup stays open");
+}
+
 /// Opens a menu layer in a palette's popup window, then runs `frames` frames in which no window of the app has the
 /// focus, as on macOS between the palette's window giving up the focus and the new popup window taking it. When the
 /// layer still shows, the popup window then takes the focus for a while. Returns whether the layer shows at the end and

@@ -4,13 +4,14 @@ use super::host::{Layer, LayerMemory};
 use super::props::{OpenerEscape, Outside};
 use crate::contract::{Component, Cx};
 use crate::runtime::commands::FireSource;
-use crate::runtime::egui::pass;
+use crate::runtime::egui::{pass, viewports};
 use crate::runtime::focus::{self, FocusPolicy, Initial};
 use crate::runtime::overlay::{self, CloseReason, Rank};
 use crate::runtime::{frame, keys, pointer, sampler};
 use craft_behavior::CancelRule;
 use craft_keymap::Mods;
 use egui::{Context, Rect};
+use smallvec::SmallVec;
 
 /// The dismissal rules of 15.4, decided after the body ran so a field inside still commits in the press pass.
 pub(super) fn dismissal(
@@ -86,7 +87,9 @@ pub(super) fn dismissal(
 /// The dismissal of a layer shown in the popup window `popup`, decided in its opener's pass, beside what the popup's
 /// own pass decides: a layer that closes on outside presses closes on one in the opener outside it and its anchor
 /// (absorbed or not, as its rule says), and on one in any other window of the app; a popup also closes once the app
-/// has no focus. An absorbing layer can't keep a press in another OS window from reaching that window.
+/// has no focus. An absorbing layer can't keep a press in another OS window from reaching that window. A press in the
+/// window of a layer in its family (a popup a host's dialog showed from it, which the opener's window opened) is
+/// inside it.
 pub(super) fn popup_dismissal(ctx: &Context, layer: &Layer<'_>, rect: Rect, anchor: Rect, popup: egui::ViewportId) -> Option<CloseReason> {
     let here = match layer.overlay.dismiss.outside {
         Outside::Keep => return None,
@@ -95,7 +98,10 @@ pub(super) fn popup_dismissal(ctx: &Context, layer: &Layer<'_>, rect: Rect, anch
     };
     let away = layer.overlay.rank == Rank::Popup && crate::runtime::windows::app_away(ctx);
     let appeared = overlay::appeared_this_frame(ctx, layer.id);
-    (here || away || crate::runtime::windows::pressed_elsewhere(ctx, popup, appeared)).then_some(CloseReason::Outside)
+    let members =
+        overlay::family(ctx, layer.id).into_iter().filter(|id| *id != layer.id && overlay::entry(ctx, *id).is_some_and(|entry| entry.window));
+    let family: SmallVec<[egui::ViewportId; 4]> = std::iter::once(popup).chain(members.map(viewports::viewport_id)).collect();
+    (here || away || crate::runtime::windows::pressed_elsewhere(ctx, &family, appeared)).then_some(CloseReason::Outside)
 }
 
 /// Whether a primary press landed outside the layer, its anchor and the layers opened from inside it. A press the

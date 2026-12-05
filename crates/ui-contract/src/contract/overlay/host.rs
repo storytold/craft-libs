@@ -193,7 +193,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         }
         _ => None,
     };
-    let parent = overlay::drawing_parent(ctx);
+    // A popup a host's dialog shows outside the body of any layer of that dialog is a child of the layer the dialog was
+    // opened from.
+    let adopted = overlay::adopted_parent(ctx, overlay.rank);
+    let parent = adopted.or_else(|| overlay::drawing_parent(ctx));
     let scope = (overlay.focus != FocusPolicy::NONE).then_some(overlay.focus);
     let mut spec = LayerSpec {
         id: area,
@@ -242,6 +245,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
             focus::push_scope_from(ctx, layer.id, overlay.focus, None, opener, layer.exiting, Some(entering));
+            if let Some(adopted) = adopted {
+                focus::nest_scope(ctx, layer.id, adopted);
+            }
         }
         areas::bound(ui, placed.room, min_width.min(placed.room.x));
         if overlay.fit == OverlayFit::Resizable {
@@ -266,6 +272,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     }
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, shown.rect, shown.layer);
     entry.parent = parent;
+    entry.adopted = adopted.is_some();
     entry.role = overlay.role;
     entry.anchor = matches!(overlay.place, Place::Anchored { .. }).then_some(anchor);
     entry.side = placed.side;
@@ -326,7 +333,9 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     let min_width = overlay.least_width(anchor.width());
     let measured = layer.size.map(|size| egui::vec2(size.x.max(min_width), size.y));
     let unplaced = placement(ctx, layer, covers, measured, bounds, anchor);
-    let parent = overlay::drawing_parent(ctx);
+    // A popup a host's dialog shows is a child of the layer the dialog was opened from, as in `host`.
+    let adopted = overlay::adopted_parent(ctx, overlay.rank);
+    let parent = adopted.or_else(|| overlay::drawing_parent(ctx));
     let tier = overlay.tier(ctx);
     let scope = (overlay.focus != FocusPolicy::NONE).then_some(overlay.focus);
     if overlay.rank.is_modal() && appears {
@@ -342,7 +351,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     windows::show_popup(ctx, &open, |ui| {
         let at = unplaced.at.to_vec2();
         overlay::note_parent_space(ui.ctx(), layer.id, egui::emath::TSTransform::from_translation(-at) * to_parent);
-        shown = Some(show_in_popup(ui, layer, &unplaced, min_width, scope, &mut memory, &mut *body));
+        shown = Some(show_in_popup(ui, layer, &unplaced, min_width, scope, adopted, &mut memory, &mut *body));
     });
     let (size, dismissed) = shown.unwrap_or((measured.unwrap_or_default(), None));
     let placed = if known.is_some() { unplaced } else { placement(ctx, layer, covers, Some(size), bounds, anchor) };
@@ -352,6 +361,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     }
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, rect, areas::layer_of(tier, area_id(layer.id)));
     entry.parent = parent;
+    entry.adopted = adopted.is_some();
     entry.role = overlay.role;
     entry.anchor = matches!(overlay.place, Place::Anchored { .. }).then_some(anchor);
     entry.side = placed.side;
@@ -373,13 +383,15 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
 
 /// The popup window's pass of [`host_in_popup`]: the layer at the window's origin, offered the room `placed` leaves,
 /// its entry in the popup's stack and the dismissal the popup's own input decides. Returns the size the layer took
-/// and that dismissal.
+/// and that dismissal. `adopted` is the layer a host's dialog was opened from, whose scope the layer's scope sits in.
+#[allow(clippy::too_many_arguments, reason = "the adopted parent beside the placement, scope and memory `host_in_popup` hands over")]
 fn show_in_popup(
     ui: &mut Ui,
     layer: &Layer<'_>,
     placed: &super::placement::Placed,
     min_width: f32,
     scope: Option<FocusPolicy>,
+    adopted: Option<Id>,
     memory: &mut LayerMemory,
     body: &mut dyn FnMut(&mut Ui),
 ) -> (Vec2, Option<CloseReason>) {
@@ -429,6 +441,9 @@ fn show_in_popup(
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
             focus::push_scope_from(&ctx, layer.id, overlay.focus, None, None, layer.exiting, Some(entering));
+            if let Some(adopted) = adopted {
+                focus::nest_scope(&ctx, layer.id, adopted);
+            }
         }
         areas::bound(ui, placed.room, min_width.min(placed.room.x));
         if overlay.fit == OverlayFit::Resizable {
