@@ -821,12 +821,8 @@ fn flush_store(ctx: &Context) {
     };
     // A second writer would race the one in flight for the file.
     let in_flight = shared(ctx, |shared| shared.saving.as_ref().is_some_and(|saving| !saving.is_finished()));
-    if !in_flight && let Some(saving) = shared(ctx, |shared| shared.saving.take()) {
-        match saving.join() {
-            Ok(Ok(generation)) => store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mark_saved(generation),
-            Ok(Err(error)) => log::warn!("window placement not saved: {error}"),
-            Err(_) => log::warn!("window placement not saved: the write panicked"),
-        }
+    if !in_flight {
+        join_write(ctx, &store);
     }
     let (due, wait) = shared(ctx, |shared| {
         let wait = shared.last_flush + FLUSH_SECONDS - now;
@@ -865,6 +861,38 @@ fn flush_store(ctx: &Context) {
         }
     }
 }
+
+/// Waits for the placement write in flight, if any, and lets the store learn whether its change reached the disk.
+#[cfg(not(target_arch = "wasm32"))]
+fn join_write(ctx: &Context, store: &Mutex<Store>) {
+    let Some(saving) = shared(ctx, |shared| shared.saving.take()) else {
+        return;
+    };
+    match saving.join() {
+        Ok(Ok(generation)) => store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mark_saved(generation),
+        Ok(Err(error)) => log::warn!("window placement not saved: {error}"),
+        Err(_) => log::warn!("window placement not saved: the write panicked"),
+    }
+}
+
+/// Brings the placement file up to date before the app leaves: waits for the write in flight, then writes on the
+/// calling thread a change the write interval still held back. The process ending would otherwise cut the write
+/// thread off and the next start would restore an older placement. The app calls it once, from its exit hook; the
+/// frames' writes stay on their thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn finish_placement_writes(ctx: &Context) {
+    let Some(store) = shared(ctx, |shared| shared.store.clone()) else {
+        return;
+    };
+    join_write(ctx, &store);
+    if let Err(error) = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).save() {
+        log::warn!("window placement not saved: {error}");
+    }
+}
+
+/// On the web there is no file to write.
+#[cfg(target_arch = "wasm32")]
+pub fn finish_placement_writes(_ctx: &Context) {}
 
 /// On the web there is no file to write.
 #[cfg(target_arch = "wasm32")]
