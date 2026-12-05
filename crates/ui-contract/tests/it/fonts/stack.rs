@@ -356,3 +356,111 @@ fn the_default_inter_faces_keep_their_truetype_hinting() {
         assert!(pen.0 > 0, "{name} .notdef (glyph 0) should have a non-empty outline");
     }
 }
+
+#[trial]
+fn face_list_skips_empty_outlines_while_allowing_mapped_whitespace_and_color_glyphs() {
+    let mut faces = FaceList::default();
+    let ghost_arabic = super::synthetic_ttf("GhostArabic", &[('ع', false)], false);
+    let no_space = super::synthetic_ttf("NoSpace", &[('日', true)], false);
+    let with_space = super::synthetic_ttf("WithSpace", &[('\u{3000}', false)], false);
+    let ghost_emoji = super::synthetic_ttf("GhostEmoji", &[('😀', false)], false);
+    let color_emoji = super::synthetic_ttf("ColorEmoji", &[('😀', false)], true);
+    let outline_emoji = super::synthetic_ttf("OutlineEmoji", &[('😀', true)], false);
+
+    faces.insert("GhostArabic", FontData::from_owned(ghost_arabic));
+    faces.insert("Arabic", FontData::from_static(ARABIC));
+    faces.insert("NoSpace", FontData::from_owned(no_space));
+    faces.insert("WithSpace", FontData::from_owned(with_space));
+    faces.insert("GhostEmoji", FontData::from_owned(ghost_emoji));
+    faces.insert("ColorEmoji", FontData::from_owned(color_emoji));
+    faces.insert("OutlineEmoji", FontData::from_owned(outline_emoji));
+
+    faces.set_chain(
+        FontRef::proportional(),
+        vec![
+            "GhostArabic".into(),
+            "Arabic".into(),
+            "NoSpace".into(),
+            "WithSpace".into(),
+            "GhostEmoji".into(),
+            "ColorEmoji".into(),
+            "OutlineEmoji".into(),
+        ],
+    );
+    let face = |cluster| faces.font_for(&FallbackRequest { cluster, family: &FontFamily::Proportional }).map(|insert| insert.name);
+    assert_eq!(face("ع").as_deref(), Some("Arabic"));
+    assert_eq!(face("\u{3000}").as_deref(), Some("WithSpace"));
+    let expected_emoji = if cfg!(feature = "color_fonts") { "ColorEmoji" } else { "OutlineEmoji" };
+    assert_eq!(face("😀").as_deref(), Some(expected_emoji));
+}
+
+#[trial]
+fn face_list_rejects_unusable_colr_and_overflowing_svg_ranges() {
+    let mut faces = FaceList::default();
+    let bad_colr_offset = super::synthetic_bad_colr_ttf("BadColrOffset", '😀', false);
+    let empty_colr_layer = super::synthetic_bad_colr_ttf("EmptyColrLayer", '😀', true);
+    let good_colr = super::synthetic_ttf("GoodColr", &[('😀', false)], true);
+    let overflow_svg = super::synthetic_svg_ttf("OverflowSvg", '🚀', u32::MAX - 1, 10, &[]);
+    let valid_svg_doc = br#"<svg xmlns="http://www.w3.org/2000/svg"><path id="glyph1" d="M0 0 L10 0 L10 10 Z"/></svg>"#;
+    let valid_svg = super::synthetic_svg_ttf("ValidSvg", '🚀', 14, u32::try_from(valid_svg_doc.len()).expect("len"), valid_svg_doc);
+    let outline_rocket = super::synthetic_ttf("OutlineRocket", &[('🚀', true)], false);
+    let bitmap_star = super::synthetic_bitmap_ttf("BitmapStar", '🌟');
+    let outline_star = super::synthetic_ttf("OutlineStar", &[('🌟', true)], false);
+
+    faces.insert("BadColrOffset", FontData::from_owned(bad_colr_offset));
+    faces.insert("EmptyColrLayer", FontData::from_owned(empty_colr_layer));
+    faces.insert("GoodColr", FontData::from_owned(good_colr));
+    faces.insert("OverflowSvg", FontData::from_owned(overflow_svg));
+    faces.insert("ValidSvg", FontData::from_owned(valid_svg));
+    faces.insert("OutlineRocket", FontData::from_owned(outline_rocket));
+    faces.insert("BitmapStar", FontData::from_owned(bitmap_star));
+    faces.insert("OutlineStar", FontData::from_owned(outline_star));
+
+    faces.set_chain(
+        FontRef::proportional(),
+        vec![
+            "BadColrOffset".into(),
+            "EmptyColrLayer".into(),
+            "GoodColr".into(),
+            "OverflowSvg".into(),
+            "ValidSvg".into(),
+            "OutlineRocket".into(),
+            "BitmapStar".into(),
+            "OutlineStar".into(),
+        ],
+    );
+    let face = |cluster| faces.font_for(&FallbackRequest { cluster, family: &FontFamily::Proportional }).map(|insert| insert.name);
+    assert_eq!(face("😀").as_deref(), cfg!(feature = "color_fonts").then_some("GoodColr"));
+    assert_eq!(face("🚀").as_deref(), Some("OutlineRocket"));
+    let expected_star = if cfg!(feature = "color_fonts") { "BitmapStar" } else { "OutlineStar" };
+    assert_eq!(face("🌟").as_deref(), Some(expected_star));
+}
+
+#[trial]
+fn face_list_checks_variable_outlines_at_effective_variation_location() {
+    let expanding = super::synthetic_variable_wght_ttf("VarExpand", 'ع', 0, 100);
+    let collapsing = super::synthetic_variable_wght_ttf("VarCollapse", 'ع', 100, -100);
+
+    let mut expand_weighted = FontData::from_owned(expanding.clone());
+    assert!(set_weight(&mut expand_weighted, 400));
+
+    let mut collapse_weighted = FontData::from_owned(collapsing.clone());
+    assert!(set_weight(&mut collapse_weighted, 400));
+
+    let mut faces = FaceList::default();
+    faces.insert("VarExpandDefault", FontData::from_owned(expanding));
+    faces.insert("VarExpandWeighted", expand_weighted);
+    faces.insert("VarCollapseDefault", FontData::from_owned(collapsing));
+    faces.insert("VarCollapseWeighted", collapse_weighted);
+    faces.insert("Arabic", FontData::from_static(ARABIC));
+
+    let lookup = |faces: &mut FaceList, chain: Vec<&str>| {
+        faces.set_chain(FontRef::proportional(), chain.into_iter().map(str::to_owned).collect());
+        faces.font_for(&FallbackRequest { cluster: "ع", family: &FontFamily::Proportional }).map(|insert| insert.name)
+    };
+
+    assert_eq!(lookup(&mut faces, vec!["VarExpandDefault", "Arabic"]).as_deref(), Some("Arabic"));
+    assert_eq!(lookup(&mut faces, vec!["VarExpandWeighted", "Arabic"]).as_deref(), Some("VarExpandWeighted"));
+    assert_eq!(lookup(&mut faces, vec!["VarCollapseDefault", "Arabic"]).as_deref(), Some("VarCollapseDefault"));
+    assert_eq!(lookup(&mut faces, vec!["VarCollapseWeighted", "Arabic"]).as_deref(), Some("Arabic"));
+}
