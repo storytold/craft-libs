@@ -337,12 +337,14 @@ fn changing_the_edit_target_drops_a_typed_value_with_equal_boxes() {
     for label in ["X position", "Width", "Angle"] {
         let target = Rc::new(Cell::new(0_usize));
         let rows = Rc::new([RefCell::new(start), RefCell::new(start)]);
-        let (shown_target, shown_rows) = (Rc::clone(&target), Rc::clone(&rows));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, shown_rows, shown_events) = (Rc::clone(&target), Rc::clone(&rows), Rc::clone(&events));
         let mut linked = true;
         let mut fixture = Fixture::new(move |ui| {
             let current = shown_target.get();
             let row = &mut *shown_rows[current].borrow_mut();
-            TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(&mut linked)).edit_target(current).show(ui);
+            let out = TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(&mut linked)).edit_target(current).show(ui);
+            shown_events.borrow_mut().extend(out.events);
         });
         fixture.record_paint().settle();
         let field = fixture.by_label(label).unwrap_or_else(|| panic!("the fields show {label}"));
@@ -353,8 +355,14 @@ fn changing_the_edit_target_drops_a_typed_value_with_equal_boxes() {
         target.set(1);
         fixture.settle();
         assert!(!fixture.texts().iter().any(|painted| painted.text == "10+"), "{label} drops the typed value");
+        events.borrow_mut().clear();
         fixture.key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!((*rows[0].borrow(), *rows[1].borrow()), (start, start), "Enter after the change commits nothing ({label})");
+        assert!(
+            !events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })),
+            "Enter after the change emits no commit ({label}): {:?}",
+            events.borrow()
+        );
 
         fixture.key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!(*rows[0].borrow(), start, "the first box keeps its value ({label})");
@@ -393,7 +401,9 @@ fn an_edit_ended_by_a_new_edit_target_leaves_the_new_box_alone() {
     target.set(0);
     fixture.settle();
     let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    let before_scrub = *rows[0].borrow();
     fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0));
+    assert_ne!(*rows[0].borrow(), before_scrub, "the held caption drag scrubs the first box before the switch");
     target.set(1);
     fixture.frame(Vec::new());
     let shown: Vec<String> = fixture.texts().iter().map(|painted| painted.text.clone()).collect();

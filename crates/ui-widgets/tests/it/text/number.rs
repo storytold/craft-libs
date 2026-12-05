@@ -1275,6 +1275,51 @@ fn changing_a_number_fields_edit_target_blocks_a_held_body_click_in_the_edit_res
     assert!(!clicks.borrow().iter().any(|clicked| *clicked), "the old body press's release reports no click on the new target");
 }
 
+/// A root press outside the text widget, held across a switch, reports no click on the new target.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_held_root_press_outside_the_text() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_clicks) = (target.clone(), clicks.clone());
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).show(ui);
+        shown_id.set(out.response.id);
+        if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+            shown_clicks.borrow_mut().push(out.edit.response.clicked());
+        }
+    });
+    fixture.settle();
+    let root = fixture.ctx().read_response(id.get()).expect("the field's root response").rect;
+    let widget = craft_ui::testing::text::widget_id(id.get(), super::kit::TEXT);
+    let text = fixture.ctx().read_response(widget).expect("the text widget's response").rect;
+    let edge = [
+        egui::pos2(root.left() + 1.0, root.center().y),
+        egui::pos2(root.right() - 1.0, root.center().y),
+        egui::pos2(root.center().x, root.top() + 1.0),
+        egui::pos2(root.center().x, root.bottom() - 1.0),
+    ]
+    .into_iter()
+    .find(|point| !text.contains(*point))
+    .unwrap_or_else(|| panic!("the root {root:?} has a point outside the text widget {text:?}"));
+    fixture.frame(vec![Event::PointerMoved(edge)]);
+    fixture.frame(vec![craft_ui::testing::pointer::press(edge)]).settle();
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    clicks.borrow_mut().clear();
+    fixture.release_at(edge).settle();
+    assert!(!clicks.borrow().is_empty(), "the release returns an edit response");
+    assert!(!clicks.borrow().iter().any(|clicked| *clicked), "the old root press's release reports no click on the new target");
+    fixture.frame(vec![craft_ui::testing::pointer::press(edge)]).settle();
+    clicks.borrow_mut().clear();
+    fixture.release_at(edge).settle();
+    assert!(clicks.borrow().iter().any(|clicked| *clicked), "a fresh root press clicks the new target");
+}
+
 /// A press in already focused text cannot open the next target's presets.
 #[trial]
 fn changing_a_number_fields_edit_target_blocks_a_held_text_preset_click() {
@@ -2739,6 +2784,13 @@ fn typing_reaches_the_new_number_edit_target_when_the_old_caption_scrub_releases
     assert!(
         events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value == 23.0)),
         "release-pass typing emits a live update for the new target"
+    );
+    assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the old caption release does not commit the new draft");
+    events.borrow_mut().clear();
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]).settle();
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { after: Some(value), .. } if *value == 23.0)),
+        "Enter commits the new target's draft"
     );
 }
 
