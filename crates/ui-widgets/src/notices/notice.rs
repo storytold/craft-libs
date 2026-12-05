@@ -52,8 +52,29 @@ pub enum CentredActions {
     Column,
 }
 
+/// How large an app draws its empty states (centred notices): their picture, their title and their buttons. An app sets
+/// it at its root (`RootEnv::values`) or around the panels that draw it (`with_env`); every centred notice reads it
+/// from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum EmptyStateLook {
+    /// A quiet picture one and a half large icons wide, the title in the title role, the buttons as wide as the
+    /// widest label.
+    #[default]
+    Standard,
+    /// A feature's invitation: a picture two large icons wide, the title in the heading role, and the buttons at
+    /// least about 200 points wide at the 12 point body. FilmCraft's, as production drew its Text panel's empty
+    /// states (Add captions, Transcribe sequence).
+    Feature,
+}
+
 /// How many large icons wide the picture of a centred notice (an empty state) is.
 const EMPTY_ICON_IN_LARGE: f32 = 1.5;
+/// How many large icons wide the picture of a feature empty state ([`EmptyStateLook::Feature`]) is.
+const FEATURE_ICON_IN_LARGE: f32 = 2.0;
+/// The least width of a feature empty state's buttons, in body text sizes: about 200 at the 12 point body.
+const FEATURE_ACTIONS_IN_BODY: f32 = 16.7;
 
 /// The icon of a notice.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -201,6 +222,8 @@ pub struct NoticeStyle {
     icon: IconLook,
     /// The widest column of the centred layout.
     reading_width: f32,
+    /// The least width of a centred notice's buttons; 0 keeps them as wide as the widest label.
+    actions_least: f32,
 }
 
 /// The widest column of a centred notice, in body text sizes: about 460 at the 12 point body, the empty states'
@@ -460,8 +483,9 @@ impl<'a> Notice<'a> {
         if self.layout == NoticeLayout::Toast { link.on_inverse() } else { link }
     }
 
-    /// The sizes of the actions' faces; a centred notice's buttons all take the widest one's width.
-    fn action_sizes(&self, cx: &MeasureCx<'_, Self>, labels: &[ResolvedAction]) -> Vec<Vec2> {
+    /// The sizes of the actions' faces; a centred notice's buttons all take the widest one's width, at least the
+    /// style's least width where `width` has room for it.
+    fn action_sizes(&self, cx: &MeasureCx<'_, Self>, labels: &[ResolvedAction], width: f32) -> Vec<Vec2> {
         if self.links() {
             return labels.iter().map(|action| cx.face(self.link(cx.style.message.role, action.label.clone()))).collect();
         }
@@ -469,7 +493,8 @@ impl<'a> Notice<'a> {
         if self.row() {
             return sizes;
         }
-        let widest = sizes.iter().map(|size| size.x).fold(0.0, f32::max);
+        let least = cx.style.actions_least.min(width);
+        let widest = sizes.iter().map(|size| size.x).fold(least, f32::max);
         sizes.into_iter().map(|size| Vec2::new(widest, size.y)).collect()
     }
 
@@ -480,7 +505,7 @@ impl<'a> Notice<'a> {
         let row = self.row();
         let icon = self.icon_spec().map(|_| cx.style.icon.side);
         let dismiss = (self.dismiss && row).then(|| cx.face(IconButton::new(IconId::new(DISMISS_ICON)).label(words.dismiss.clone())));
-        let actions = self.action_sizes(cx, labels);
+        let actions = self.action_sizes(cx, labels, width);
         let icon_width = if row { icon.map_or(0.0, |side| side + gap) } else { 0.0 };
         let dismiss_width = dismiss.map_or(0.0, |size| size.x + gap);
         let actions_width = actions.iter().map(|size| size.x).sum::<f32>() + gap * actions.len().saturating_sub(1) as f32;
@@ -644,6 +669,7 @@ impl Component for Notice<'_> {
         let (normal, muted) = (cx.color(text.normal), cx.color(text.muted));
         let control = cx.control();
         let faint = cx.color(text.faint);
+        let feature = key.layout == NoticeLayout::Centred && cx.env::<EmptyStateLook>() == EmptyStateLook::Feature;
         let (title, message, detail, surface, padding, stack) = match key.layout {
             NoticeLayout::Inline => (
                 TextLook::new(TypeRole::BodyStrong, stateful(tone)),
@@ -698,7 +724,7 @@ impl Component for Notice<'_> {
                 )
             }
             NoticeLayout::Centred => (
-                TextLook::new(TypeRole::Title, stateful(normal)),
+                TextLook::new(if feature { TypeRole::Heading } else { TypeRole::Title }, stateful(normal)),
                 TextLook::new(TypeRole::Body, stateful(muted)),
                 TextLook::new(TypeRole::Body, stateful(muted)),
                 SurfaceLook::new(Stateful::new(cx.color(Rgba::TRANSPARENT))),
@@ -728,11 +754,12 @@ impl Component for Notice<'_> {
             more,
             icon: if key.layout == NoticeLayout::Centred {
                 // An empty state's picture: large and quiet above its message.
-                IconLook::new(cx.tokens.size.icon.lg * EMPTY_ICON_IN_LARGE, stateful(muted))
+                IconLook::new(cx.tokens.size.icon.lg * if feature { FEATURE_ICON_IN_LARGE } else { EMPTY_ICON_IN_LARGE }, stateful(muted))
             } else {
                 IconLook::new(control.icon, stateful(tone))
             },
             reading_width: cx.tokens.typography.get(TypeRole::Body).size * READING_IN_BODY_SIZES,
+            actions_least: if feature { cx.tokens.typography.get(TypeRole::Body).size * FEATURE_ACTIONS_IN_BODY } else { 0.0 },
         }
     }
 

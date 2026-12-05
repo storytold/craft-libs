@@ -1734,6 +1734,45 @@ fn a_labelled_toggle_takes_its_own_on_look_while_an_icon_toggle_keeps_the_scopes
     assert_eq!(icon_own, icon_shared, "the icon toggle keeps the scope's on look");
 }
 
+/// A segment that shows its label is a labelled toggle: picked, it wears the app's `TextToggleLook` where the app names
+/// one, while a segment that shows an icon keeps the scope's `ActiveLook` (FilmCraft's caption Align and Position).
+#[trial]
+fn a_picked_text_segment_takes_the_labelled_toggle_look_while_an_icon_segment_keeps_the_scopes() {
+    use craft_ui::choice::Segmented;
+    use craft_ui::contract::Entry;
+    let paint = |own: Option<TextToggleLook>| {
+        let mut frames = Frames::new();
+        let rects = RefCell::new((Rect::NOTHING, Rect::NOTHING));
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(craft_ui::buttons::ActiveLook::Pressed);
+                    if let Some(own) = own {
+                        overrides.values.set(own);
+                    }
+                },
+                |ui| {
+                    let texts = [Entry::new(0u8, "L"), Entry::new(1u8, "C")];
+                    let icons = [Entry::new(0u8, "Bold").icon(IconId::new("text_bold")), Entry::new(1u8, "Italic").icon(IconId::new("text_italic"))];
+                    let text = Segmented::new("Align", Bind::given(0u8), &texts).show(ui);
+                    let icon = Segmented::new("Style", Bind::given(0u8), &icons).show(ui);
+                    *rects.borrow_mut() = (icon.response.rect, text.response.rect);
+                },
+            );
+        };
+        let _ = frames.frame_shapes(&mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let (icon, text) = *rects.borrow();
+        (fills_in(&shapes, icon), fills_in(&shapes, text))
+    };
+    let (icon_shared, text_shared) = paint(None);
+    let (icon_own, text_own) = paint(Some(TextToggleLook::new(craft_ui::buttons::ActiveLook::Solid)));
+    assert!(!text_own.is_empty() && !icon_own.is_empty(), "both strips paint their picked segment");
+    assert_ne!(text_own, text_shared, "the picked text segment wears the labelled toggle look");
+    assert_eq!(icon_own, icon_shared, "the picked icon segment keeps the scope's on look");
+}
+
 /// An app whose labelled toggles are flat while off (`TextToggleLook::flat`): an off labelled toggle paints no plate or
 /// edge, where a secondary one paints its face, and an on one keeps its on plate.
 #[trial]

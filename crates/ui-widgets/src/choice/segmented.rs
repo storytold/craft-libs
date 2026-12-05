@@ -308,6 +308,9 @@ struct Segment {
     #[common]
     common: Common,
     icon: Option<IconSpec<'static>>,
+    /// The segment shows its label (it has no icon): picked, it wears the app's labelled-toggle look.
+    #[style_key]
+    labelled: bool,
 }
 
 impl Segment {
@@ -316,7 +319,8 @@ impl Segment {
     }
 
     fn new(label: Label, icon: Option<IconSpec<'static>>) -> Self {
-        Segment { common: Common::new(), icon }.label(label)
+        let labelled = icon.is_none();
+        Segment { common: Common::new(), icon, labelled }.label(label)
     }
 
     fn spec<'s>(&'s self, label: &'s str) -> FaceSpec<'s> {
@@ -347,11 +351,13 @@ impl Component for Segment {
         self.icon.is_none()
     }
 
-    fn style(cx: &StyleCx<'_>, _: SegmentStyleKey) -> SegmentStyle {
+    fn style(cx: &StyleCx<'_>, key: SegmentStyleKey) -> SegmentStyle {
         let colors = &cx.tokens.color;
         let c = |rgba| cx.color(rgba);
-        // The picked segment wears the look of an icon button that is on (`face::filled_parts` under `Pressed` and `Control`).
-        let (selected, selected_hover, on_ink) = match cx.env::<ActiveLook>() {
+        // The picked segment wears the look of an icon button that is on (`face::filled_parts` under `Pressed` and
+        // `Control`); a segment that shows its label wears a labelled toggle's where the app names one (`TextToggleLook`).
+        let own = key.labelled.then(|| cx.env::<crate::buttons::TextToggleLook>().look).flatten();
+        let (selected, selected_hover, on_ink) = match own.unwrap_or_else(|| cx.env::<ActiveLook>()) {
             ActiveLook::Accent => (c(colors.state.selected), c(colors.state.selected_hover), c(colors.text.on_selected)),
             ActiveLook::Pressed | ActiveLook::Ink | ActiveLook::Bare => (c(colors.state.pressed), c(colors.state.pressed), c(colors.text.normal)),
             ActiveLook::Control => (c(colors.surface.control), c(colors.surface.control), c(colors.text.normal)),

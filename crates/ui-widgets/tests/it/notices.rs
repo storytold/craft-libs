@@ -477,6 +477,48 @@ fn a_status_card_with_reserved_texts_holds_one_size() {
     assert!(status_card_size("3", TypeRole::Display, false).x < digit.x, "a card with no reserve hugs its digit");
 }
 
+/// A feature empty state (`EmptyStateLook::Feature`, FilmCraft's) sets its title larger and its buttons wider than the
+/// standard one, and in a room narrower than those buttons keeps them inside it.
+#[trial]
+fn a_feature_empty_state_is_larger_than_a_standard_one_and_stays_in_its_room() {
+    use craft_ui::notices::{CentredActions, EmptyStateLook};
+    use craft_ui::runtime::env::with_env;
+    let shown = |look: EmptyStateLook, room: Vec2| {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    Notice::new(Tone::Neutral, "Create a caption track or import a caption file.")
+                        .layout(NoticeLayout::Centred)
+                        .centred_actions(CentredActions::Column)
+                        .title("Add captions")
+                        .action(NoticeAction::new("Create"))
+                        .action(NoticeAction::new("Import"))
+                        .show(ui);
+                },
+            );
+        });
+        fixture.room(room).settle();
+        let title = fixture.by_label("Add captions").expect("the title").rect;
+        let create = fixture.by_label("Create").expect("the first action").rect;
+        let import = fixture.by_label("Import").expect("the second action").rect;
+        (title, create, import)
+    };
+    let wide = Vec2::new(800.0, 600.0);
+    let (standard_title, standard_button, _) = shown(EmptyStateLook::Standard, wide);
+    let (feature_title, feature_button, feature_import) = shown(EmptyStateLook::Feature, wide);
+    assert!(feature_title.height() > standard_title.height(), "a larger title: {feature_title:?} against {standard_title:?}");
+    assert!(feature_button.width() > standard_button.width(), "wider buttons: {feature_button:?} against {standard_button:?}");
+    assert!((feature_import.width() - feature_button.width()).abs() < 0.5, "as wide as each other");
+    let narrow = Vec2::new(150.0, 400.0);
+    let (_, create, import) = shown(EmptyStateLook::Feature, narrow);
+    assert!(create.width() <= narrow.x && import.width() <= narrow.x, "no wider than the room {narrow:?}: {create:?} {import:?}");
+    assert!(create.width() < feature_button.width(), "narrower than with room to spare: {create:?}");
+}
+
 /// An empty state with room for its two actions side by side stands them side by side by default, and one under the
 /// other, as wide as each other, under `CentredActions::Column` (FilmCraft's).
 #[trial]
