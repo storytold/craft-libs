@@ -117,6 +117,8 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The rows' labels are document text at the document's font, size and alignment; UI text keeps its tokens.
     #[prop(name = "document_rows")]
     document: Option<DocumentRows>,
+    /// The cell width and gap of the columns the rows flow into once the list is wide enough (`flow_columns`).
+    flow: Option<(f32, f32)>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
@@ -163,6 +165,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             ranked: false,
             group_heads: crate::tile_grid::GroupHeads::Titled,
             document: None,
+            flow: None,
         }
         .label(label)
     }
@@ -200,6 +203,17 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         query.hash(&mut hasher);
         self.items = self.items.rows_stamp(hasher.finish());
         self.filter = Some(Filter { query: query.to_owned(), texts: Box::new(texts) });
+        self
+    }
+
+    /// Once the list is as wide as two cells `cell` wide and `gap` apart, its rows keep that width and flow into
+    /// columns: down a column as tall as the list shows, then on to the next column to the right; a column takes more
+    /// rows only where the columns the width holds would not hold them all. Up and Down step through that order, Left
+    /// and Right go to the same row of the next column, and the rows reach assistive technology in it. A narrower
+    /// list, one whose height is not bounded, and a tree with groups stack their rows across the width as before.
+    #[must_use]
+    pub fn flow_columns(mut self, cell: f32, gap: f32) -> Self {
+        self.flow = Some((cell, gap));
         self
     }
 
@@ -330,6 +344,31 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         let layout = SpanLayout::sized(source, width, self.items.row_height.of(cx));
         if self.tree { layout.tree() } else { layout }
+    }
+
+    fn item_layout_in_room(
+        &self,
+        _: Option<SpanLayout>,
+        source: &dyn ItemSource<K>,
+        room: egui::Vec2,
+        _: Option<egui::Vec2>,
+        cx: &StyleCx<'_>,
+    ) -> SpanLayout {
+        let layout = self.item_layout(source, room.x, cx);
+        // A tree's groups open and close down one column, and section headings head the rows under them, so only rows
+        // without any flow.
+        let grouped = || (0..source.len()).any(|at| source.depth(at) > 0 || source.has_children(at) || source.is_section(at));
+        match self.flow {
+            Some((cell, gap)) if !grouped() => {
+                // A list capped at `max_rows` shows that many rows, whatever its room: its columns are no taller.
+                let layout = layout.flow(cell, gap, room.y);
+                match self.items.max_rows {
+                    Some(rows) => layout.flow_rows(usize::from(rows)),
+                    None => layout,
+                }
+            }
+            _ => layout,
+        }
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {

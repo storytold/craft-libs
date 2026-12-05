@@ -355,12 +355,33 @@ pub struct SpanLayout {
     rows: Option<Sized>,
     /// The rows as wide as they measured (`set_fit`), by position.
     fits: BTreeMap<usize, f32>,
+    /// Columns of fixed-width cells the rows flow into once the width holds two (`flow`).
+    flow: Option<ColumnFlow>,
+}
+
+/// Rows that flow into columns of fixed-width cells: what `SpanLayout::flow` sets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ColumnFlow {
+    cell: f32,
+    gap: f32,
+    view: f32,
+    /// The most rows the view shows, whatever its height (`flow_rows`).
+    most: Option<usize>,
+}
+
+/// Where a flowing layout puts its rows: rows per column, the row pitch and the column pitch.
+#[derive(Clone, Copy, Debug)]
+struct Flowing {
+    rows: usize,
+    row_h: f32,
+    pitch: f32,
+    cell: f32,
 }
 
 impl SpanLayout {
     /// One row of `row_h` per entry of `source`, `width` wide, with no columns.
     pub fn new<K>(source: &dyn DisplayOrder<K>, width: f32, row_h: f32) -> Self {
-        Self { row_h, count: source.len(), width, columns: Vec::new(), tree: false, rows: None, fits: BTreeMap::new() }
+        Self { row_h, count: source.len(), width, columns: Vec::new(), tree: false, rows: None, fits: BTreeMap::new(), flow: None }
     }
 
     /// Rows as tall as `source` says: `Height` and `Rect` are the app's, `Aspect` follows the width, and `Auto`
@@ -377,7 +398,16 @@ impl SpanLayout {
             row_h,
         );
         let auto = hints.iter().map(|hint| matches!(hint, SizeHint::Auto)).collect();
-        Self { row_h, count: hints.len(), width, columns: Vec::new(), tree: false, rows: Some(Sized { lines, auto }), fits: BTreeMap::new() }
+        Self {
+            row_h,
+            count: hints.len(),
+            width,
+            columns: Vec::new(),
+            tree: false,
+            rows: Some(Sized { lines, auto }),
+            fits: BTreeMap::new(),
+            flow: None,
+        }
     }
 
     /// The width of row `at`: the rows', or less where it is as wide as it measured.
@@ -412,15 +442,68 @@ impl SpanLayout {
         self.tree = true;
         self
     }
+
+    /// Rows that flow into columns of cells `cell` wide and `gap` apart once the width holds two of them, in a view
+    /// `view_height` high. The rows fill a column top to bottom, then the next one to the right. A column holds the
+    /// rows the view shows, or more where the columns the width holds would not hold every row then; the cells keep
+    /// their width and the space after the last column stays empty. Narrower than two cells, or with no finite view
+    /// height, the rows stack across the whole width as before. The rows are as tall as the first one.
+    #[must_use]
+    pub fn flow(mut self, cell: f32, gap: f32, view_height: f32) -> Self {
+        let valid = cell.is_finite() && cell > 0.0 && gap.is_finite() && gap >= 0.0 && view_height.is_finite() && view_height >= 0.0;
+        self.flow = valid.then_some(ColumnFlow { cell, gap, view: view_height, most: None });
+        self
+    }
+
+    /// A flowing layout whose view shows at most `rows` rows, however high it is: its columns are as tall as the
+    /// rows it shows, at the rows' own height. No effect on rows that do not `flow`.
+    #[must_use]
+    pub fn flow_rows(mut self, rows: usize) -> Self {
+        if let Some(flow) = &mut self.flow {
+            flow.most = Some(rows);
+        }
+        self
+    }
+
+    /// The columns the rows flow into, when they flow.
+    fn flowing(&self) -> Option<Flowing> {
+        let flow = self.flow?;
+        if self.count == 0 {
+            return None;
+        }
+        let allowed = ((self.width + flow.gap) / (flow.cell + flow.gap)).floor();
+        if !allowed.is_finite() || allowed < 2.0 {
+            return None;
+        }
+        let row_h = self.height(0);
+        if row_h.is_nan() || row_h <= 0.0 {
+            return None;
+        }
+        let fit = (flow.view / row_h).floor() as usize;
+        let shown = flow.most.map_or(fit, |most| fit.min(most)).min(self.count).max(1);
+        let rows = shown.max(self.count.div_ceil(allowed as usize));
+        Some(Flowing { rows, row_h, pitch: flow.cell + flow.gap, cell: flow.cell })
+    }
 }
 
 impl ItemLayout for SpanLayout {
     fn content_size(&self) -> ScrollPos {
-        ScrollPos { x: f64::from(self.width), y: self.top(self.count) }
+        let height = self.flowing().map_or_else(|| self.top(self.count), |flow| flow.rows as f64 * f64::from(flow.row_h));
+        ScrollPos { x: f64::from(self.width), y: height }
     }
 
     fn visible(&self, offset: ScrollPos, view: Vec2, out: &mut Vec<usize>) {
         let bottom = offset.y + f64::from(view.y);
+        if let Some(flow) = self.flowing() {
+            let h = f64::from(flow.row_h);
+            let first = ((offset.y / h).floor().max(0.0) as usize).min(flow.rows);
+            let last = ((bottom / h).ceil().max(0.0) as usize).min(flow.rows);
+            for column in 0..self.count.div_ceil(flow.rows) {
+                let start = column * flow.rows;
+                out.extend((start + first..start + last).take_while(|&at| at < self.count));
+            }
+            return;
+        }
         if let Some(rows) = &self.rows {
             let span = rows.lines.span(offset.y, bottom);
             out.extend(span.start as usize..(span.end as usize).min(self.count));
@@ -433,12 +516,29 @@ impl ItemLayout for SpanLayout {
     }
 
     fn rect(&self, at: usize, offset: ScrollPos) -> Rect {
+        if let Some(flow) = self.flowing() {
+            let (column, row) = (at / flow.rows, at % flow.rows);
+            let top = (row as f64 * f64::from(flow.row_h) - offset.y) as f32;
+            let left = (column as f64 * f64::from(flow.pitch) - offset.x) as f32;
+            return Rect::from_min_size(Pos2::new(left, top), Vec2::new(flow.cell, flow.row_h));
+        }
         let top = (self.top(at) - offset.y) as f32;
         Rect::from_min_size(Pos2::new(-(offset.x as f32), top), Vec2::new(self.width_of(at), self.height(at)))
     }
 
     fn hit(&self, point: Pos2, offset: ScrollPos) -> Option<usize> {
         let y = f64::from(point.y) + offset.y;
+        if let Some(flow) = self.flowing() {
+            let x = f64::from(point.x) + offset.x;
+            if x < 0.0 || y < 0.0 {
+                return None;
+            }
+            let column = (x / f64::from(flow.pitch)).floor();
+            let row = (y / f64::from(flow.row_h)).floor() as usize;
+            let inside = x - column * f64::from(flow.pitch) < f64::from(flow.cell) && row < flow.rows;
+            let at = (column as usize).checked_mul(flow.rows).and_then(|start| start.checked_add(row));
+            return at.filter(|&at| inside && at < self.count);
+        }
         let at = match &self.rows {
             Some(rows) => (0.0..rows.lines.total()).contains(&y).then(|| rows.lines.at(y) as usize).filter(|&at| at < self.count),
             None => {
@@ -490,7 +590,11 @@ impl ItemLayout for SpanLayout {
     }
 
     fn nav(&self) -> NavShape {
-        if self.tree { NavShape::Tree } else { NavShape::Flat }
+        match self.flowing() {
+            Some(flow) => NavShape::column_flow(flow.rows),
+            None if self.tree => NavShape::Tree,
+            None => NavShape::Flat,
+        }
     }
 
     /// Rows are as wide as their columns where those together are wider than the rows: the collection scrolls sideways.
@@ -908,6 +1012,49 @@ mod tests {
         assert_eq!(shown, vec![6, 8], "the hidden row takes no place");
         assert!(!layout.shown(7) && layout.shown(6));
         assert_eq!(layout.hit(Pos2::new(1.0, 5.0), ScrollPos { x: 0.0, y: 180.0 }), Some(8));
+    }
+
+    /// 21 rows of cells 191 wide, 1 apart, 24 high: under two cells and the gap the rows stack across the width; from
+    /// there they keep the cell width and fill columns as tall as the view, more columns as the view gets shorter, and
+    /// one narrow column when every row fits.
+    #[test]
+    fn span_rows_flow_into_fixed_columns_once_the_width_holds_two_cells() {
+        let keys: Vec<u8> = (0..21).collect();
+        let source = crate::item_source::keyed(&keys, |key| *key);
+        let at = |layout: &SpanLayout, row: usize| layout.rect(row, ScrollPos::default());
+        let flowing = |width: f32, shown: f32| SpanLayout::new(&source, width, 24.0).flow(191.0, 1.0, shown * 24.0);
+
+        let narrow = flowing(381.0, 12.0);
+        assert_eq!(at(&narrow, 0).width(), 381.0, "under two cells the rows fill the width");
+        assert!(at(&narrow, 20).top() > at(&narrow, 0).top() && narrow.nav() == NavShape::Flat);
+
+        let two = flowing(385.0, 12.0);
+        let (first, beside, foot) = (at(&two, 0), at(&two, 12), at(&two, 11));
+        assert!(first.width() < 385.0 / 2.0, "the cells keep their width: {first:?}");
+        assert!(beside.top() == first.top() && beside.left() > first.right(), "row 13 heads the second column: {beside:?}");
+        assert!(foot.left() == first.left() && foot.top() > first.top(), "row 12 closes the first column: {foot:?}");
+        assert_eq!(two.hit(beside.center(), ScrollPos::default()), Some(12));
+        assert_eq!(two.hit(Pos2::new(first.right() + 0.5, first.center().y), ScrollPos::default()), None, "the gap is no row");
+
+        let short = flowing(749.0, 5.0);
+        let heads: Vec<usize> = (0..21).filter(|&row| at(&short, row).top() == at(&short, 0).top()).collect();
+        assert_eq!(heads, vec![0, 7, 14], "three columns of seven rows");
+        assert!(short.content_size().y > 5.0 * 24.0, "the view scrolls to the columns' last rows");
+        let mut shown = Vec::new();
+        short.visible(ScrollPos::default(), Vec2::new(749.0, 5.0 * 24.0), &mut shown);
+        assert!(shown.contains(&14) && !shown.contains(&6), "the view shows the top of every column: {shown:?}");
+
+        let tall = flowing(749.0, 30.0);
+        assert!(at(&tall, 0).width() < 749.0 / 2.0 && at(&tall, 20).left() == at(&tall, 0).left(), "one column at the cell width");
+
+        let capped = flowing(749.0, 30.0).flow_rows(7);
+        let heads: Vec<usize> = (0..21).filter(|&row| at(&capped, row).top() == at(&capped, 0).top()).collect();
+        assert_eq!(heads, vec![0, 7, 14], "a view capped at seven rows flows into columns of seven, however tall");
+
+        let few = crate::item_source::keyed(&keys[..3], |key| *key);
+        let three = SpanLayout::new(&few, 749.0, 24.0).flow(191.0, 1.0, 30.0 * 24.0).flow_rows(7);
+        let items = at(&three, 2).bottom() - at(&three, 0).top();
+        assert!(three.content_size().y <= f64::from(items), "fewer rows than the cap take no more height than they need");
     }
 
     /// A row as wide as it measured is that wide from the start edge and takes no point past its end; the rows around
