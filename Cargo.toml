@@ -347,6 +347,14 @@ egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "399fc6e0
 egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "399fc6e0ea65059e37de680f11ebbd177bf7d4ff" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
 
+# Keep file/line info for panics and backtraces while cutting dev target and artifact size.
+[profile.dev]
+debug = "line-tables-only"
+
+# Strip debug info from third-party/dependency crates in dev builds to reduce link time and disk usage.
+[profile.dev.package."*"]
+debug = false
+
 # symphonia's FLAC decoder restores LPC samples as `residual + (prediction as i32)`. In a valid
 # 32-bit stream the prediction can leave the i32 range while the sum does not, so a debug build
 # panics where a release build wraps to the right sample. Apps that decode 32-bit FLAC through
