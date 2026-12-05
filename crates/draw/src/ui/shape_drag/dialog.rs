@@ -352,14 +352,19 @@ impl CreateShapeDialog {
     }
 }
 
+/// Which size field: `axis` 0 is Width, 1 Height; `zero` where it also takes 0.
+#[derive(Clone, Copy)]
+struct SizeSide {
+    axis: usize,
+    zero: bool,
+}
+
 /// One size field (`axis` 0 is Width, 1 Height) in its unit; sets `size` when the number changed. The range alert
 /// of a typed number past [`CreateShapeOptions::SIZE`]. With `zero` the field also takes 0, and a size between 0 and
 /// 1 px becomes 1 px as below the range.
-#[expect(clippy::too_many_arguments, reason = "the field's inputs")]
 fn size_field(
     ui: &mut Ui,
-    axis: usize,
-    zero: bool,
+    SizeSide { axis, zero }: SizeSide,
     caption: &Label,
     unit: &mut UnitKind,
     size: &mut (f64, f64),
@@ -448,7 +453,7 @@ fn body(
         for (axis, caption) in [(0, &width), (1, &height)] {
             Field::new(caption.clone()).show(ui, |ui, _| {
                 let zero = axis == 0 && values.zero_width;
-                if let Some(alert) = size_field(ui, axis, zero, caption, &mut units[axis], &mut values.size, &document, &entries) {
+                if let Some(alert) = size_field(ui, SizeSide { axis, zero }, caption, &mut units[axis], &mut values.size, &document, &entries) {
                     *typed = Some(alert);
                 }
             });
