@@ -1372,7 +1372,8 @@ fn a_missing_or_repeating_clipped_group_keeps_the_container() {
 
 /// A container whose clipped group's objects were all left out reads as a plain shape and is
 /// counted, beside the objects by kind; one whose group holds no objects, or keeps one object it
-/// reads, is not counted.
+/// reads, is not counted. The text (type 4) here has no `txsm` chunk, so the text reader leaves it
+/// out.
 #[test]
 fn a_container_that_lost_what_it_clips_is_counted() {
     let v = V(1100);
@@ -1389,6 +1390,48 @@ fn a_container_that_lost_what_it_clips_is_counted() {
     let objects = &d.pages[0].layers[0].objects;
     assert!(matches!(objects.as_slice(), [Object::Shape(_), Object::Shape(_), Object::Clip { .. }, Object::Shape(_)]), "{objects:?}");
     assert_eq!(d.left_out, LeftOut { text: 2, other: 1, emptied_clips: 2, ..LeftOut::default() });
+}
+
+/// A container whose clipped group holds only text the reader leaves out, however it fails (no
+/// `txsm` chunk, a chunk cut short, a paragraph text without its frame, text past the limit), reads
+/// as a plain shape and is counted, with the text; readable text keeps its container.
+#[test]
+fn a_container_clipping_only_unreadable_text_is_counted() {
+    use synth::{TxPara, TxText};
+    let v = V(1100);
+    let args = [(200, 0x30u32.to_le_bytes().to_vec())];
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "four")] };
+    let no_chunk = synth::object(v, 4, &args, None);
+    let mut body = synth::txsm(v, &t);
+    body.pop();
+    let cut = match synth::object(v, 4, &args, None) {
+        synth::Node::List(form, mut kids) => {
+            kids.push(chunk(b"txsm", body));
+            synth::Node::List(form, kids)
+        }
+        other => other,
+    };
+    let frameless = synth::text_object(v, 6, &args, None, &TxText { artistic: false, ..t.clone() });
+    let readable = synth::text_object(v, 4, &args, None, &t);
+    let limit = Limits { text: 5, ..Limits::default() };
+    let cases = [
+        ("no txsm chunk", Limits::default(), no_chunk),
+        ("a chunk cut short", Limits::default(), cut),
+        ("no frame", Limits::default(), frameless),
+        ("past the text limit", limit, readable.clone()),
+    ];
+    let file = |member: synth::Node| {
+        let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+        text_drawing_with(1100, vec![synth::clpt(vec![(0x77, vec![member])])], vec![container])
+    };
+    for (what, limits, member) in cases {
+        let d = read(&file(member), limits).unwrap();
+        assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]), "{what}: {:?}", d.pages[0].layers[0].objects);
+        assert_eq!(d.left_out, LeftOut { text: 1, emptied_clips: 1, ..LeftOut::default() }, "{what}");
+    }
+    let d = read(&file(readable), Limits::default()).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Clip { .. }]));
+    assert_eq!(d.left_out, LeftOut::default());
 }
 
 /// The objects of a clipped group cut off at the clipped chunk limit count with its container
@@ -1898,8 +1941,9 @@ fn linked_groups_are_left_out_with_a_warning() {
     assert_eq!(d.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
 }
 
-/// The objects left out are counted by kind: text (type 4), linked groups and the types the
-/// reader does not know; the shapes read are not counted. `bitmap.rs` counts the bitmaps.
+/// The objects left out are counted by kind: text (type 4, here without the `txsm` chunk the text
+/// reader needs), linked groups and the types the reader does not know; the shapes read are not
+/// counted. `bitmap.rs` counts the bitmaps.
 #[test]
 fn objects_left_out_are_counted_by_kind() {
     let v = V(1100);

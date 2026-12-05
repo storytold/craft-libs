@@ -226,15 +226,14 @@ fn hostile_bitmaps_are_left_out_with_a_warning() {
         ),
         ("cut short", good_chunk[..good_chunk.len() - 1].to_vec(), Warning::Damaged),
     ];
-    // Two objects show each bitmap. Each one whose bitmap is of a model or depth not read counts
-    // as a bitmap left out; a damaged bitmap is not counted by kind.
+    // Two objects show each bitmap. Each one counts as a bitmap left out, whether its bitmap is
+    // damaged or of a model or depth not read.
     for (what, bytes, warning) in cases {
         let file = drawing(1300, vec![chunk(b"bmp ", bytes)], vec![object(), object()]);
         let d = read(&file, Limits::default()).unwrap();
         assert!(images(&d).is_empty(), "{what}");
         assert_eq!(d.warnings, vec![warning], "{what}");
-        let bitmaps = if warning == Warning::UnsupportedObjects { 2 } else { 0 };
-        assert_eq!(d.left_out, LeftOut { bitmaps, ..LeftOut::default() }, "{what}");
+        assert_eq!(d.left_out, LeftOut { bitmaps: 2, ..LeftOut::default() }, "{what}");
     }
     // An object naming a bitmap that isn't there, and one whose box is empty or whose argument is
     // short.
@@ -275,6 +274,36 @@ fn a_bitmap_no_object_shows_is_not_read() {
         let d = read(&file, Limits::default()).unwrap();
         assert!(images(&d).len() == 1 && d.warnings.is_empty(), "{version}: {:?}", d.warnings);
     }
+}
+
+/// A container whose clipped group holds only a bitmap the reader leaves out, however it fails (a
+/// bitmap that isn't there, one of a model not read, one past the limits), reads as a plain shape
+/// and is counted, with the bitmap; a readable bitmap keeps its container.
+#[test]
+fn a_container_clipping_only_an_unreadable_bitmap_is_counted() {
+    let v = V(1300);
+    let gray = bitmap(5, 8, vec![0; 3], vec![0; 3], vec![]);
+    let model_not_read = bitmap(7, 8, vec![0; 3], vec![0; 3], vec![]);
+    let file = |bitmaps: Vec<synth::Node>| {
+        let member = synth::bitmap_object(v, 1, (0.0, 2.0), (3.0, 0.0), None);
+        let container = synth::object(v, 1, &[(30, v.rect(40.0, 40.0, 0.0)), synth::container(0x77)], None);
+        let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, vec![member])])]);
+        let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "Art", vec![container])]);
+        synth::file_of(1300, vec![synth::list(b"bmpt", bitmaps), doc, page])
+    };
+    let cases = [
+        ("a missing bitmap", Limits::default(), vec![]),
+        ("a model not read", Limits::default(), vec![synth::bmp(v, 1, &model_not_read, None)]),
+        ("past the bitmap limits", Limits { image_bytes: 5, ..Limits::default() }, vec![synth::bmp(v, 1, &gray, None)]),
+    ];
+    for (what, limits, bitmaps) in cases {
+        let d = read(&file(bitmaps), limits).unwrap();
+        assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]), "{what}: {:?}", d.pages[0].layers[0].objects);
+        assert_eq!(d.left_out, LeftOut { bitmaps: 1, emptied_clips: 1, ..LeftOut::default() }, "{what}");
+    }
+    let d = read(&file(vec![synth::bmp(v, 1, &gray, None)]), Limits::default()).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Clip { .. }]));
+    assert_eq!(d.left_out, LeftOut::default());
 }
 
 #[test]

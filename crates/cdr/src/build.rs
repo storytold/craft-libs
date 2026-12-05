@@ -751,7 +751,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let geometry = if is_text { None } else { Some(self.geometry(&loda)?) };
         let (opacity, blend) = self.see_through(&loda);
         let nonzero = self.nonzero(&loda);
-        let matrix = self.own_matrix(list)?;
+        let Some(matrix) = self.own_matrix(list) else {
+            if is_text {
+                self.left_out_text();
+            }
+            return None;
+        };
         let Some(geometry) = geometry else {
             // Text does not clip: a group its argument 8005 names is left out as objects not read.
             if loda.arg(ARG_CONTAINER).is_some() {
@@ -833,6 +838,19 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// image id (R78). Each object left out counts as an object not mapped, and one whose bitmap
     /// is of a model not read counts as a bitmap left out.
     fn image(&mut self, loda: &Loda, list: &'b Chunk, head: usize, flags: Flags) -> Option<Object> {
+        let image = self.read_image(loda, list, head, flags);
+        if image.is_none() {
+            // Whatever the reason, the bitmap object is left out and not mapped: a container that
+            // clips only it has lost what it clips.
+            self.left_out.bitmaps += 1;
+            self.dropped += 1;
+        }
+        image
+    }
+
+    /// [`Ctx::image`] without the counts of the object left out, which `image` makes for every
+    /// `None`.
+    fn read_image(&mut self, loda: &Loda, list: &'b Chunk, head: usize, flags: Flags) -> Option<Object> {
         let place = loda.arg(ARG_COORDS).and_then(|b| {
             let mut r = Rd::new(b);
             let corners = [
@@ -845,18 +863,11 @@ impl<'a, 'b> Ctx<'a, 'b> {
         });
         let Some(([x1, y1, x2, y2], id)) = place.filter(|([x1, y1, x2, y2], _)| x1 != x2 && y1 != y2) else {
             push(self.warn, Warning::Damaged);
-            self.dropped += 1;
             return None;
         };
         let raster = match self.bitmap(id, head) {
             Ok(raster) => raster,
-            Err(fault) => {
-                if fault == Fault::Unsupported {
-                    self.left_out.bitmaps += 1;
-                }
-                self.dropped += 1;
-                return None;
-            }
+            Err(_) => return None,
         };
         let (w, h) = (f64::from(raster.width), f64::from(raster.height));
         let fit = Matrix([(x2 - x1) / w, 0.0, 0.0, (y2 - y1) / h, x1, y1]);
@@ -984,6 +995,23 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// path is read as straight text, and characters that a style turns or shifts are read in
     /// place, with the unsupported-objects warning.
     fn text(&mut self, list: &'b Chunk, loda: &Loda, placed: Text, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Option<Object> {
+        let text = self.read_text(list, loda, placed, fill, outline);
+        if text.is_none() {
+            self.left_out_text();
+        }
+        text
+    }
+
+    /// A text object that is left out, for whatever reason: counted as text left out and as an
+    /// object not mapped, so that a container that clips only it has lost what it clips.
+    fn left_out_text(&mut self) {
+        self.left_out.text += 1;
+        self.dropped += 1;
+    }
+
+    /// [`Ctx::text`] without the counts of the object left out, which `text` makes for every
+    /// `None`.
+    fn read_text(&mut self, list: &'b Chunk, loda: &Loda, placed: Text, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Option<Object> {
         let Some(c) = self.own(list, Own::Txsm)? else {
             push(self.warn, Warning::UnsupportedObjects);
             return None;

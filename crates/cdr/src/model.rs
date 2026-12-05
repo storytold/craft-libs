@@ -372,10 +372,11 @@ pub enum Warning {
 /// chunk or object limits. The too-deep warning is listed for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
-    /// Text objects.
+    /// Text objects the reader leaves out: those before version 7 or from version 16, and those
+    /// without a `txsm` chunk, with a damaged one, or past the text limits.
     pub text: usize,
-    /// Bitmap objects: those before version 6, and those whose bitmap is of a color model or bit
-    /// depth not read. A bitmap object that is damaged, or past the bitmap limits, is not counted.
+    /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is
+    /// damaged, of a color model or bit depth not read, or past the bitmap limits.
     pub bitmaps: usize,
     /// Linked groups: blends, contours, brush strokes and other groups that place their objects
     /// with a matrix of their own.
