@@ -120,7 +120,6 @@ fn small_render_is_the_downscaled_reference() {
                 .collect();
             let small = patch(&t, REF_LONG / k as f64, n, 0);
             let worst = down.iter().zip(&small).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-            eprintln!("DIAG downscale size {size} roughness {rough} 1/{k}: worst {worst} (limit 2e-3)");
             assert!(worst < 2e-3, "size {size} roughness {rough} 1/{k}: differs by {worst}");
         }
     }
@@ -139,7 +138,6 @@ fn strength_matches_the_target_at_mid_grey() {
             })
             .collect();
         let want = strength_levels(a, s, r);
-        eprintln!("DIAG strength {a}/{s}/{r}: deviation {:.4} (limit 0.06)", std(&lum) / want - 1.0);
         assert!((std(&lum) / want - 1.0).abs() < 0.06, "{a}/{s}/{r}: {} levels, want {want}", std(&lum));
     }
 }
@@ -390,9 +388,7 @@ fn a_drag_takes_the_last_tile_while_the_next_is_drawn() {
     let (seed, fresh) = (0x0d4a_0001, 0x0d4a_0002);
     let (a, b) = (CrystalLook::new(30.0, 50.0), CrystalLook::new(31.0, 50.0));
     let exact = |look: CrystalLook, seed: u32| patch(&CrystalTile::new(look, seed).expect("tile"), REF_LONG, 32, 0);
-    let drawing = std::time::Instant::now();
     let first = tile(a, seed, true).expect("tile");
-    eprintln!("DIAG crystal tile at size 30: {:?}", drawing.elapsed());
     assert_eq!(first.look, a);
     let stand_in = tile(b, seed, false).expect("tile");
     assert_eq!(stand_in.look, a, "the draft waited for its tile");
@@ -508,7 +504,6 @@ fn width_matches_lightroom_classic() {
     let lrc = [(0.0, 50.0, 0.5), (25.0, 50.0, 1.13), (100.0, 50.0, 3.38), (25.0, 0.0, 0.86), (25.0, 100.0, 1.54)];
     for (s, r, want) in lrc {
         let got = half_width(&patch(&tile_of(s, r), REF_LONG, 256, 0), 256);
-        eprintln!("DIAG width size {s} roughness {r}: {got:.3} want {want} (limit 10 percent)");
         assert!((got / want - 1.0).abs() < 0.1, "size {s} roughness {r}: width {got:.3}, want {want}");
     }
 }

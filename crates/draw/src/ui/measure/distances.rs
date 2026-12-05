@@ -10,8 +10,8 @@ use craft_ui::canvas_controls::{Measure, SmartLine};
 /// canvas, or an ⌥-drag's copy), per axis: the gap between facing edges when the boxes are apart
 /// on that axis, else the distances between like edges (left to left, right to right). Zero and
 /// non-finite distances are dropped. A distance runs through the middle of the boxes' overlap on
-/// the other axis, else through `a`'s centre; where it ends beside `b`, a dashed extension
-/// ([`SmartLine::extension`]) continues `b`'s edge to it. `label` formats a length in document
+/// the other axis, else through `a`'s centre; where it ends beside `b`, a dotted extension
+/// ([`SmartLine::dotted`]) continues `b`'s edge across the line to `a`'s far edge. `label` formats a length in document
 /// units along an axis ([`Axis::X`]: a distance along x) in the app's ruler unit.
 ///
 /// ```
@@ -57,10 +57,10 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
                 continue;
             }
             measures.push(Measure::new(point(from, at), point(to, at)).labelled(label(to - from, axis)));
-            // The line ends beside `b`: extend `b`'s edge to it.
+            // The line ends beside `b`: extend `b`'s edge past it to `a`'s far edge.
             if at < ob[0] || at > ob[1] {
-                let near = if at < ob[0] { ob[0] } else { ob[1] };
-                lines.push(SmartLine::new(point(edge, near), point(edge, at)).dashed());
+                let (near, far) = if at < ob[0] { (ob[0], oa[0]) } else { (ob[1], oa[1]) };
+                lines.push(SmartLine::new(point(edge, near), point(edge, far)).dotted());
             }
         }
     }
