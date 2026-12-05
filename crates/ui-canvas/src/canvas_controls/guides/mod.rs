@@ -216,9 +216,12 @@ impl<'a> Guides<'a> {
         .id(guides_id(canvas))
     }
 
-    /// `position` snapped: to the ruler's minor ticks with Shift, otherwise by the canvas's snap.
+    /// Snap to minor ruler ticks with Shift when the master Snap switch is on.
     fn snapped(space: &CanvasSpace, snap: Option<&Snap>, along: Axis, position: f64, mods: Mods) -> f64 {
         if mods.shift {
+            if snap.is_some_and(|snap| !snap.options().on) {
+                return position;
+            }
             let zoom = place::zoom_across(&space.view, along);
             let (ruler, zero) = space.rulers().across(along);
             ruler.units.snap_to_tick(position, zero, zoom, LABEL_STEP_MIN)
