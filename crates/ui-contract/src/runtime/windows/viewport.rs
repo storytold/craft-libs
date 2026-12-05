@@ -184,10 +184,19 @@ pub(crate) struct PopupOpen<'a> {
 
 /// Opens the popup window of a layer opened in the running viewport (its opener) and runs `body` in its pass. The
 /// window is a viewport mount without a container: it opens at `open.rect` and follows it, and the opener gets the OS
-/// focus back when it closes ([`close_popup`]).
+/// focus back when it closes ([`close_popup`]). When a window that takes the focus opens, the app is not away while the
+/// focus is on its way to it.
 pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&mut Ui)) {
     let opener = crate::runtime::egui::pass::current_viewport(ctx);
-    PerViewport::<Record>::with(ctx, viewports::viewport_id(open.id), |record| record.opener = Some(opener));
+    let viewport = viewports::viewport_id(open.id);
+    let opening = PerViewport::<Record>::with(ctx, viewport, |record| record.opener.replace(opener).is_none());
+    if opening && open.spec.takes_focus {
+        let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| {
+            shared.focus_opening.retain(|(popup, _)| *popup != viewport);
+            shared.focus_opening.push((viewport, due));
+        });
+    }
     let mount = ViewportOpen {
         id: open.id,
         title: "",
@@ -221,6 +230,7 @@ pub(crate) fn place_popup(ctx: &Context, id: Id, rect: Rect) {
 /// from takes the focus back. Once per close; a layer that never showed in a popup does nothing.
 pub(crate) fn close_popup(ctx: &Context, id: Id) {
     let viewport = viewports::viewport_id(id);
+    shared(ctx, |shared| shared.focus_opening.retain(|(popup, _)| *popup != viewport));
     let closed = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
         let focused = record.facts.is_some_and(|facts| facts.focus_reported);
         record.opener.take().filter(|_| focused)
@@ -326,10 +336,11 @@ fn place_of(facts: &viewports::Facts) -> Option<Rect> {
 }
 
 /// In the window's own pass: a place the window reports that differs from the one it reported before is its known
-/// place, as its caller reads it in this pass.
+/// place, as its caller reads it in this pass, and whether it is minimized, maximized or full screen is noted with it.
 fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
     let Some(place) = place_of(facts) else { return };
     PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.known_held = facts.minimized || facts.maximized || facts.fullscreen;
         if record.seen != Some(place) {
             record.seen = Some(place);
             record.known = Some(place);
@@ -339,11 +350,14 @@ fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
 
 /// Sends the window to the caller's position `pos` and inner size `size` where they differ from its known place by
 /// more than rounding. Nothing goes out while a move gesture moves the window (it sends the window's place itself),
-/// nor while the window is minimized, maximized or full screen, when a caller keeps its normal place.
+/// nor while the window is minimized, maximized or full screen, when a caller keeps its normal place: as its latest
+/// facts tell, or as its own pass saw it at its known place. The facts the root's input lists for a child window can
+/// be passes older than the window's own pass; sending a maximized window its normal place on their word moved it, and
+/// winit on Windows takes a window that is moved out of the maximized state (wordcraft#8838).
 fn keep_placed(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) {
     let (known, held) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let state = record.facts.is_some_and(|facts| facts.minimized || facts.maximized || facts.fullscreen);
-        (record.known, state || record.moved_pointer.is_some())
+        (record.known, state || record.known_held || record.moved_pointer.is_some())
     });
     let Some(known) = known.filter(|_| !held) else { return };
     if let Some(pos) = pos.filter(|pos| differs(ctx, viewport, *pos - known.min)) {

@@ -851,6 +851,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             underline,
             now,
             caret_placed,
+            selected: caret_placed || access_selected || select_all,
         },
     );
     // Focus that moved to another part of the component leaves the text part like a focus loss: the draft commits.

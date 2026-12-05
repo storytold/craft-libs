@@ -428,11 +428,17 @@ fn ctrl_wheel_sideways_scrolls_whole_notches_sideways_and_a_trackpad_still_zooms
             let before = view.get();
             wheel_line(&mut fixture, &view, -1.0, lead);
             let sideways = view.get();
-            assert_eq!(sideways.zoom, before.zoom, "{os:?} {scheme:?}: a Cmd/Ctrl notch does not zoom");
-            assert!(
-                (sideways.center.x - before.center.x - line).abs() < 1e-3 && sideways.center.y == before.center.y,
-                "{os:?} {scheme:?}: a Cmd/Ctrl notch scrolls one line sideways: {before:?} -> {sideways:?}"
-            );
+            let ctrl_zooms = os == Platform::Windows && scheme == WheelScheme::Zoom;
+            if ctrl_zooms {
+                assert!((sideways.zoom / before.zoom - 1.0 / WheelNavigation::NOTCH).abs() < 1e-6);
+                assert_eq!(sideways.center, before.center);
+            } else {
+                assert_eq!(sideways.zoom, before.zoom, "{os:?} {scheme:?}: a Cmd/Ctrl notch does not zoom");
+                assert!(
+                    (sideways.center.x - before.center.x - line).abs() < 1e-3 && sideways.center.y == before.center.y,
+                    "{os:?} {scheme:?}: a Cmd/Ctrl notch scrolls one line sideways: {before:?} -> {sideways:?}"
+                );
+            }
             let at = view.get();
             fixture.frame(vec![pointer::moved(at.rect.center())]);
             fixture.frame(vec![egui::Event::MouseWheel {
@@ -498,10 +504,15 @@ fn ctrl_wheel_sideways_scrolls_whole_notches_sideways_and_a_trackpad_still_zooms
                 fixture.advance(GESTURE_GAP);
                 fixture.frame(vec![line_event(1.0, lead)]);
                 let fresh = view.get();
-                assert!(
-                    fresh.zoom == rounded.zoom && fresh.center.x != rounded.center.x && fresh.center.y == rounded.center.y,
-                    "{os:?} {scheme:?} {second}: a new whole-notch gesture scrolls sideways: {rounded:?} -> {fresh:?}"
-                );
+                if ctrl_zooms {
+                    assert!((fresh.zoom / rounded.zoom - WheelNavigation::NOTCH).abs() < 1e-6);
+                    assert_eq!(fresh.center, rounded.center);
+                } else {
+                    assert!(
+                        fresh.zoom == rounded.zoom && fresh.center.x != rounded.center.x && fresh.center.y == rounded.center.y,
+                        "{os:?} {scheme:?} {second}: a new whole-notch gesture scrolls sideways: {rounded:?} -> {fresh:?}"
+                    );
+                }
             }
         }
         let (mut fixture, view, _, _) = wheel_rig(os, NavigationOptions::default());
