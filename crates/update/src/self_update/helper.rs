@@ -8,7 +8,7 @@ use super::replace::is_plain_file;
 use super::replace::{mark_installed, unmark_unless_scheduled};
 use super::{App, OsString, Path, PathBuf, Paths, Version, install, version};
 #[cfg(windows)]
-use super::{Install, Release, Restart, process};
+use super::{AuthenticodePublisher, Install, Release, Restart, process};
 
 /// The first argument of the Windows update helper: a copy of this program that finishes an
 /// update once the launcher has exited (see [`finish`]).
@@ -393,9 +393,9 @@ pub(super) fn same_cache_as_helper(app: &App, paths: &Paths, exe: &Path) -> Resu
 /// `reference` itself isn't signed.
 #[cfg(windows)]
 pub(super) fn signed_like(app: &App, reference: &Path, file: &Path) -> Result<(), String> {
-    let publisher = |path: &Path| verifysign::verify_file(path).map(|signature| signature.subject_name());
-    let ours = publisher(reference).map_err(|e| format!("this copy of {} isn't signed ({e}), so it doesn't install updates", app.name))?;
-    let theirs = publisher(file).map_err(|e| format!("{} isn't signed ({e})", file.display()))?;
+    let ours = AuthenticodePublisher::verify(reference)
+        .map_err(|e| format!("this copy of {} isn't signed ({e}), so it doesn't install updates", app.name))?;
+    let theirs = AuthenticodePublisher::verify(file).map_err(|e| format!("{} isn't signed ({e})", file.display()))?;
     if ours == theirs { Ok(()) } else { Err(format!("{} isn't signed by {}'s publisher", file.display(), app.name)) }
 }
 
