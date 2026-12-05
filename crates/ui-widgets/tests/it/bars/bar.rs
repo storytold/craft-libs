@@ -1090,34 +1090,44 @@ fn a_status_message_selects_and_copies_its_whole_text() {
 /// is cut only where the bar runs out of room.
 #[trial]
 fn a_message_that_fits_its_bar_is_not_cut() {
-    const SHORT: &str = "Ready";
-    const LONG: &str = "8 media file(s) are missing; File > Link Media... reconnects them";
-    for look in [StatusMessageLook::Body, StatusMessageLook::Caption] {
-        let message = Rc::new(Cell::new(SHORT));
-        let shown = Rc::clone(&message);
-        let mut fixture = Fixture::new(move |ui| {
-            let text = shown.get();
-            with_env(
-                ui,
-                |overrides| {
-                    overrides.values.set(look);
-                },
-                |ui| {
-                    Bar::new("Status", BarKind::Status)
-                        .trailing(|ui, _| {
-                            StatusProgress::new("Exporting…", Some(0.4)).cancel("Cancel").show(ui);
-                        })
-                        .show(ui, |ui, _| {
-                            StatusMessage::new(text).show(ui);
-                        });
-                },
-            );
-        });
-        fixture.room(Vec2::new(1440.0, 80.0)).settle();
-        message.set(LONG);
-        fixture.settle();
-        let painted = fixture.texts().iter().find(|run| run.text == LONG).cloned().expect("the message is painted");
-        assert!(!painted.elided, "{look:?}: the message was cut at {} in a 1440-point bar", painted.rect.width());
+    const LONG: &str = "8 media file(s) are missing; File > Link Media… reconnects them";
+    // A much shorter message, and one a hair narrower than the next.
+    for before in ["Ready", "3 media file(s) are missing; File > Link Media… reconnects them"] {
+        for look in [StatusMessageLook::Body, StatusMessageLook::Caption] {
+            for job in [true, false] {
+                let message = Rc::new(Cell::new(before));
+                let shown = Rc::clone(&message);
+                let mut fixture = Fixture::new(move |ui| {
+                    let text = shown.get();
+                    with_env(
+                        ui,
+                        |overrides| {
+                            overrides.values.set(look);
+                        },
+                        |ui| {
+                            Bar::new("Status", BarKind::Status)
+                                .trailing(|ui, _| {
+                                    if job {
+                                        StatusProgress::new("Exporting…", Some(0.4)).cancel("Cancel").show(ui);
+                                    }
+                                })
+                                .show(ui, |ui, _| {
+                                    StatusMessage::new(text).show(ui);
+                                });
+                        },
+                    );
+                });
+                fixture.room(Vec2::new(1440.0, 80.0)).settle();
+                message.set(LONG);
+                fixture.settle();
+                let painted = fixture.texts().iter().find(|run| run.text == LONG).cloned().expect("the message is painted");
+                assert!(
+                    !painted.elided,
+                    "{look:?}, job {job}, after {before:?}: the message was cut at {} in a 1440-point bar",
+                    painted.rect.width()
+                );
+            }
+        }
     }
 }
 
