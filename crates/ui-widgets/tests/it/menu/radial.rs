@@ -900,6 +900,15 @@ fn releasing_the_key_picks_the_item_the_pointer_moved_toward() {
 }
 
 #[trial]
+fn a_flick_toward_a_command_disabled_in_the_release_pass_picks_nothing() {
+    let (mut fixture, state) = held_open();
+    state.borrow_mut().items[2] = RadialItem::new("cut", "Cut").disabled("Nothing is selected");
+    fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert!(picked(&state).is_empty(), "the flick aimed at the disabled Cut does not run a neighbor: {:?}", picked(&state));
+}
+
+#[trial]
 fn escape_before_the_opening_key_release_cancels_the_flick() {
     let (mut fixture, state) = held_open();
     let closed = state.borrow().closed;

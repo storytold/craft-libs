@@ -464,8 +464,9 @@ pub struct RadialMenu<'a> {
     at: Option<Pos2>,
     /// The ring opened in this pass: it starts with the first enabled item highlighted.
     fresh: bool,
-    /// The key the ring was opened by, still held down when the ring opens. Releasing it picks the enabled item in the
-    /// direction the pointer moved from the open point. The ring stays open when the pointer has not moved, or when
+    /// The key the ring was opened by, still held down when the ring opens. Releasing it picks the item in the direction
+    /// the pointer moved from the open point. The ring stays open when that item is disabled, when the pointer has not
+    /// moved, or when
     /// the arrows or Tab moved the highlight before the release; Enter then picks.
     #[prop(into)]
     held_key: Option<Key>,
@@ -1042,8 +1043,9 @@ impl Ring<'_> {
             return None;
         }
         let aim = pointer.map(|at| at - self.origin).filter(|aim| aim.length() >= self.size.flick())?;
-        let at = nearest_enabled(mirrored(aim, cx.flow.is_rtl()), &self.enabled_items())?;
-        (memory.ids.get(at) == self.items.get(at).map(|item| &item.id)).then_some(at)
+        let at = sector(mirrored(aim, cx.flow.is_rtl()), self.items.len())?;
+        let item = self.items.get(at)?;
+        (item.enabled && memory.ids.get(at) == Some(&item.id)).then_some(at)
     }
 
     /// The enabled item `step` places from `from` in drawn order, round the ring.
