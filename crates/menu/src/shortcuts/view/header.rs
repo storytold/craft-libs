@@ -2,7 +2,7 @@
 //! keyboard pane's toggle, and Hold Shortcuts when the app gives its hold setting.
 
 use craft_ui::buttons::{IconButton, ToggleButton};
-use craft_ui::choice::Switch;
+use craft_ui::choice::{Checkbox, Switch};
 use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
@@ -23,7 +23,7 @@ const HOLD_DELAY_STEP: f64 = 0.05;
 /// The header for one pass.
 pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     if env.options.area_tabs {
-        area_tabs(ui, state);
+        area_tabs(ui, env, state);
     }
     Row::new().show(ui, |ui, _| {
         if !env.options.area_tabs {
@@ -66,11 +66,11 @@ fn holds(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     }
 }
 
-/// Show as tabs.
-fn area_tabs(ui: &mut Ui, state: &mut DialogState) {
+/// Show as tabs, named like the Show select.
+fn area_tabs(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let titles: Vec<String> = state.areas.iter().map(|area| area.label.clone()).collect();
     let shown = state.areas.iter().position(|area| area.id == state.area).unwrap_or(0);
-    if let Some(i) = tab_strip(ui, "shortcuts.area", &titles, shown)
+    if let Some(i) = tab_strip(ui, "shortcuts.area", env.text.words().show.clone(), &titles, shown)
         && let Some(area) = state.areas.get(i)
     {
         let id = area.id.clone();
@@ -107,10 +107,12 @@ fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let label = words.search.clone();
     let mut query = state.query.clone();
+    let mut edited = false;
     Field::new(label.clone()).id_salt("shortcuts.search").sizing(Sizing::Content).show(ui, |ui, _| {
-        TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search").show(ui);
+        edited = !TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search").show(ui).events.is_empty();
     });
-    if query != state.query {
+    // Typing over a recorded chord makes the query typed, even when the text comes out the same.
+    if edited || query != state.query {
         state.set_query(query);
     }
     let searching = matches!(state.recording.as_ref().map(|recording| &recording.target), Some(Target::Search));
@@ -138,6 +140,13 @@ fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
             state.feed(env, &out.chords, now);
         } else if out.response.lost_focus() {
             state.stop_recording();
+        }
+    }
+    if env.options.match_case {
+        let mut on = state.match_case;
+        Checkbox::new(Bind::bound(&mut on)).label(words.match_case.clone()).id_salt("matchCase").show(ui);
+        if on != state.match_case {
+            state.set_match_case(on);
         }
     }
 }
