@@ -20,8 +20,10 @@ use crate::object::stream::{ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
+use jxl_bitstream::{Bitstream, ContainerParser, ParseEvent};
 use jxl_oxide::color::TransferFunction;
-use jxl_oxide::{AllocTracker, EnumColourEncoding, ExtraChannelType, JxlImage, Moxcms, PixelFormat, RenderingIntent};
+use jxl_oxide::{AllocTracker, EnumColourEncoding, ExtraChannelType, ImageHeader, JxlImage, Moxcms, PixelFormat, RenderingIntent};
+use jxl_oxide_common::Bundle;
 
 /// The working memory jxl-oxide may hold before the canvas size is known, on top of the file's own size.
 const DECODER_BASE: usize = 32 << 20;
@@ -29,6 +31,11 @@ const DECODER_BASE: usize = 32 << 20;
 /// And this much more for each canvas pixel, once the size has passed the caps. On files written by libjxl the
 /// decoder needed at most about 29 bytes a pixel (lossy with alpha; lossless with alpha about 18).
 const DECODER_BYTES_PER_PIXEL: usize = 64;
+
+/// The most bytes of an embedded ICC profile that this filter lets jxl-oxide hold, as the file stores it and as it
+/// decodes. jxl-oxide reads the profile before anything else and outside its allocation tracker, trusting sizes the
+/// file declares up to 256 MiB, so the sizes are read here first. Real profiles are a few kilobytes, rarely a megabyte.
+const ICC_MAX: u64 = 16 << 20;
 
 /// The signature box every JPEG XL container starts with. A bare codestream does not.
 const SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
@@ -50,9 +57,24 @@ pub(crate) fn decode_with(
     max_pixels: u64,
     native_samples: bool,
 ) -> Option<FilterResult<'static>> {
+    decode_with_icc_cap(data, image_params, limit, max_pixels, native_samples, ICC_MAX)
+}
+
+/// [`decode_with`] with the most bytes of an embedded ICC profile (as stored and as decoded) given.
+fn decode_with_icc_cap(
+    data: &[u8],
+    image_params: &ImageDecodeParams,
+    limit: usize,
+    max_pixels: u64,
+    native_samples: bool,
+    icc_max: u64,
+) -> Option<FilterResult<'static>> {
     let data = without_brob_boxes(data)?;
+    if !embedded_icc_within(&data, icc_max) {
+        return None;
+    }
     // A frame's size is independent of the canvas's, so a 1 x 1 image can hold a frame of gigabytes, which the
-    // checks on the canvas below never see: everything jxl-oxide allocates is counted against an allowance.
+    // checks on the canvas below never see, so the frame buffers it builds are counted against an allowance (the embedded profile is not counted by jxl-oxide; the check above bounds it).
     let tracker = AllocTracker::with_limit(DECODER_BASE.saturating_add(data.len()));
     let mut image = JxlImage::builder().alloc_tracker(tracker.clone()).read(std::io::Cursor::new(data.as_ref())).ok()?;
     // The colour-management system for embedded ICC profiles, which jxl-oxide has none of by itself; without it
@@ -196,6 +218,90 @@ fn unpremultiply(px: &mut [f32]) {
             *c = if *alpha > 0.0 { *c / *alpha } else { 0.0 };
         }
     }
+}
+
+/// The codestream's first bytes, as jxl-oxide would be fed them: the data itself when it is a bare codestream, else the
+/// contents of the container's codestream boxes, taken in order up to the size a header and a capped profile need.
+fn codestream_head(data: &[u8]) -> Option<Cow<'_, [u8]>> {
+    if !data.starts_with(SIGNATURE) {
+        return Some(Cow::Borrowed(data));
+    }
+    let wanted = usize::try_from(ICC_MAX).ok()?.checked_add(1 << 20)?;
+    let mut parser = ContainerParser::new();
+    let mut head: Vec<u8> = Vec::new();
+    for event in parser.feed_bytes(data) {
+        if let ParseEvent::Codestream(part) = event.ok()? {
+            head.extend_from_slice(part.get(..part.len().min(wanted - head.len()))?);
+            if head.len() >= wanted {
+                break;
+            }
+        }
+    }
+    Some(Cow::Owned(head))
+}
+
+/// The first number of a decoded ICC stream (its output size) is a variable-length integer, seven bits to a byte.
+fn icc_output_size(stream: &[u8]) -> Option<u64> {
+    let mut value = 0_u64;
+    for (i, byte) in stream.iter().take(9).enumerate() {
+        value |= u64::from(byte & 0x7f) << (7 * i);
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// What reading the sizes of the embedded ICC profile of a codestream found.
+#[derive(Debug, PartialEq)]
+enum IccSizes {
+    /// The codestream embeds no profile.
+    NoProfile,
+    /// The profile is at most the cap, both as stored and as decoded.
+    Within,
+    /// The profile declares more bytes than the cap as stored; none of it was read.
+    StoredTooLarge,
+    /// The profile decodes to more bytes than the cap.
+    DecodedTooLarge,
+    /// The header or the profile could not be read.
+    Unreadable,
+}
+
+/// Reads the sizes of the embedded ICC profile of the codestream (if it has one) and compares both with `max`: the
+/// size it is stored in, first, so that nothing of an oversized profile is read, and then the size it decodes to. This
+/// is the same code jxl-oxide uses, run before jxl-oxide gets to allocate for either size.
+fn icc_sizes(data: &[u8], max: u64) -> IccSizes {
+    let Some(codestream) = codestream_head(data) else { return IccSizes::Unreadable };
+    let mut bits = Bitstream::new(&codestream);
+    let Ok(header) = ImageHeader::parse(&mut bits, ()) else { return IccSizes::Unreadable };
+    if !header.metadata.colour_encoding.want_icc() {
+        return IccSizes::NoProfile;
+    }
+    match bits.clone().read_u64() {
+        Ok(stored) if stored <= max => {}
+        Ok(_) => return IccSizes::StoredTooLarge,
+        Err(_) => return IccSizes::Unreadable,
+    }
+    let Ok(profile) = jxl_color::icc::read_icc(&mut bits) else { return IccSizes::Unreadable };
+    match icc_output_size(&profile) {
+        Some(decoded) if decoded <= max => IccSizes::Within,
+        Some(_) => IccSizes::DecodedTooLarge,
+        None => IccSizes::Unreadable,
+    }
+}
+
+/// Whether the embedded ICC profile of the codestream, if there is one, is at most `max` bytes as stored and decoded.
+fn embedded_icc_within(data: &[u8], max: u64) -> bool {
+    matches!(icc_sizes(data, max), IccSizes::NoProfile | IccSizes::Within)
+}
+
+/// The stored size an embedded ICC profile declares, `None` when there is none or the header cannot be read.
+#[cfg(test)]
+fn declared_icc_size(data: &[u8]) -> Option<u64> {
+    let codestream = codestream_head(data)?;
+    let mut bits = Bitstream::new(&codestream);
+    let header = ImageHeader::parse(&mut bits, ()).ok()?;
+    header.metadata.colour_encoding.want_icc().then(|| bits.read_u64().ok()).flatten()
 }
 
 /// Whether the extra channels a codestream declares are ones this filter draws: none when the
@@ -351,6 +457,66 @@ mod tests {
         assert_eq!((image.width(), image.height()), (1, 1));
         assert!(image.render_frame(0).is_ok());
         assert!(decode(BIG_FRAME, &params(1, 1), usize::MAX, 1 << 28).is_none());
+    }
+
+    /// An 8 x 8 JPEG that carries a 452-byte profile only a lookup table can express, packed losslessly by libjxl, which
+    /// keeps the profile embedded; and the start of a file that declares a profile of 256 MiB: the header of the first
+    /// file with that size in place of its own.
+    const ICC_LUT: &[u8] = include_bytes!("jxl_icc.jxl");
+    const ICC_HUGE: &[u8] = include_bytes!("jxl_icc_huge.jxl");
+
+    #[test]
+    fn an_embedded_profile_within_the_cap_is_kept_and_one_over_it_is_refused() {
+        let image = JxlImage::builder().read(std::io::Cursor::new(ICC_LUT)).unwrap();
+        assert_eq!(image.original_icc().map(<[u8]>::len), Some(452), "the file really embeds its profile");
+        let stored = declared_icc_size(ICC_LUT).unwrap();
+        assert!(stored < 452, "stored {stored}");
+        assert!(embedded_icc_within(ICC_LUT, ICC_MAX) && embedded_icc_within(ICC_LUT, 452));
+        assert!(!embedded_icc_within(ICC_LUT, 451), "a decoded size over the cap");
+        assert!(!embedded_icc_within(ICC_LUT, stored - 1), "a stored size over the cap");
+        let p = params(8, 8);
+        assert!(decode_with_icc_cap(ICC_LUT, &p, usize::MAX, 1 << 28, false, ICC_MAX).is_some(), "the profile is converted and the image drawn");
+        assert!(decode_with_icc_cap(ICC_LUT, &p, usize::MAX, 1 << 28, false, 451).is_none(), "decode honours the cap");
+        assert!(decode_with_icc_cap(ICC_LUT, &p, usize::MAX, 1 << 28, false, stored - 1).is_none());
+        assert_eq!(icc_sizes(ICC_LUT, ICC_MAX), IccSizes::Within);
+        assert_eq!(icc_sizes(ICC_LUT, 451), IccSizes::DecodedTooLarge);
+        assert_eq!(icc_sizes(ICC_LUT, stored - 1), IccSizes::StoredTooLarge);
+        assert_eq!(icc_sizes(LOSSLESS, 0), IccSizes::NoProfile);
+        // Without a profile there is nothing to cap.
+        assert!(embedded_icc_within(LOSSLESS, 0) && embedded_icc_within(GREY, 0));
+    }
+
+    #[test]
+    fn a_profile_that_declares_256_mib_is_refused_before_any_of_it_is_read() {
+        assert_eq!(declared_icc_size(ICC_HUGE), Some(1 << 28));
+        assert!(!embedded_icc_within(ICC_HUGE, ICC_MAX));
+        assert_eq!(icc_sizes(ICC_HUGE, ICC_MAX), IccSizes::StoredTooLarge, "refused by its declared size, not by running out of data");
+        assert!(decode(ICC_HUGE, &params(0, 0), usize::MAX, 1 << 28).is_none());
+    }
+
+    #[test]
+    fn the_profile_of_a_container_is_found_in_one_codestream_box_or_split_over_partial_ones() {
+        let codestream = codestream_head(ICC_LUT).unwrap().into_owned();
+        let mut head = SIGNATURE.to_vec();
+        head.extend(bx(b"ftyp", b"jxl \0\0\0\0jxl "));
+        let mut whole = head.clone();
+        whole.extend(bx(b"jxlc", &codestream));
+        let (a, b) = codestream.split_at(codestream.len() / 2);
+        let mut split = head;
+        split.extend(bx(b"jxlp", &[&0_u32.to_be_bytes()[..], a].concat()));
+        split.extend(bx(b"jxlp", &[&0x8000_0001_u32.to_be_bytes()[..], b].concat()));
+        for data in [&whole, &split] {
+            assert_eq!(declared_icc_size(data), declared_icc_size(ICC_LUT));
+            assert!(embedded_icc_within(data, 452) && !embedded_icc_within(data, 451));
+        }
+    }
+
+    #[test]
+    fn the_output_size_of_an_icc_stream_is_its_first_variable_length_integer() {
+        assert_eq!(icc_output_size(&[0xc4, 0x03, 0x99]), Some(452));
+        assert_eq!(icc_output_size(&[0x00]), Some(0));
+        assert_eq!(icc_output_size(&[0x80; 9]), None);
+        assert_eq!(icc_output_size(&[]), None);
     }
 
     #[test]

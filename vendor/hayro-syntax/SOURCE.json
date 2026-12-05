@@ -14,7 +14,7 @@
       "path": "Cargo.toml",
       "source_sha256": "2520802133a82f9bfca9be7fe4a384af1bce05ada198fd9d637d99d877625333",
       "source_git_blob": "cc34e45f8745780a781c2bb2328fa79669998abf",
-      "sha256": "936757ff1c4f5631e39b11cb17f6ec1744386c6ce1a454558ab28421d870f48c"
+      "sha256": "61769bde93d485536b3d3d6a2f3655b0747ee50cd23912754a9e7e51187651da"
     },
     {
       "path": "Cargo.toml.orig",
@@ -188,7 +188,7 @@
       "path": "src/filter/jxl.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "46ea0557e811631952c23a259e320dbd24033ef7a3abb38f0176a330684356c9"
+      "sha256": "8a433cf257d73b2d9a02fc41012bfcb047062d249cd7c7995795a844b42d2f11"
     },
     {
       "path": "src/filter/jxl_big_frame.jxl",
@@ -201,6 +201,18 @@
       "source_sha256": null,
       "source_git_blob": null,
       "sha256": "ecc1f792c22131d91420c40ce4daa39e2964aea0f5d9babeb6ce58aa46d90180"
+    },
+    {
+      "path": "src/filter/jxl_icc.jxl",
+      "source_sha256": null,
+      "source_git_blob": null,
+      "sha256": "c84070c07a2561445ac548546334f45ff67dee44fe8a60cf371ae64ca15846aa"
+    },
+    {
+      "path": "src/filter/jxl_icc_huge.jxl",
+      "source_sha256": null,
+      "source_git_blob": null,
+      "sha256": "2981726da85ca45858b9c46e0e5f6d880e808823357e6d90b1b4c433d66f0576"
     },
     {
       "path": "src/filter/jxl_lossless.jxl",
