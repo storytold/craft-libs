@@ -34,6 +34,19 @@ pub struct XmpWrite<'a> {
     pub properties: &'a [(&'a str, &'a str)],
 }
 
+/// Optional document-lifecycle properties, separate from an image's capture date.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct XmpDocumentProperties<'a> {
+    /// ISO 8601 value for `xmp:CreateDate`.
+    pub created_at: Option<&'a str>,
+    /// ISO 8601 value for `xmp:ModifyDate`.
+    pub modified_at: Option<&'a str>,
+    /// ISO 8601 value for `xmp:MetadataDate`.
+    pub metadata_modified_at: Option<&'a str>,
+    /// Media type for `dc:format`.
+    pub format: Option<&'a str>,
+}
+
 impl Default for XmpWrite<'_> {
     fn default() -> Self {
         Self { toolkit: "craft-metadata", namespace: None, properties: &[] }
@@ -1230,6 +1243,19 @@ pub fn write_xmp(meta: &Metadata) -> String {
 
 /// Like [`write_xmp`], with the writing program's name and its own simple properties.
 pub fn write_xmp_with(meta: &Metadata, with: &XmpWrite) -> String {
+    write_xmp_with_document_properties(meta, with, XmpDocumentProperties::default())
+}
+
+/// Writes standard document-lifecycle properties alongside image metadata and caller properties.
+/// Each supplied document field takes precedence over caller properties with the same namespace
+/// URI and local name. An unset document field leaves caller properties unchanged.
+pub fn write_xmp_with_document_properties(meta: &Metadata, with: &XmpWrite, document: XmpDocumentProperties<'_>) -> String {
+    let document_fields = [
+        ("xmp:CreateDate", document.created_at),
+        ("xmp:ModifyDate", document.modified_at),
+        ("xmp:MetadataDate", document.metadata_modified_at),
+        ("dc:format", document.format),
+    ];
     let mut simple: Vec<(&str, String)> = Vec::new();
     let mut push = |k: &'static str, v: Option<String>| {
         if let Some(v) = v {
@@ -1242,6 +1268,9 @@ pub fn write_xmp_with(meta: &Metadata, with: &XmpWrite) -> String {
     push("tiff:ImageWidth", meta.width.map(|v| v.to_string()));
     push("tiff:ImageLength", meta.height.map(|v| v.to_string()));
     push("xmp:CreatorTool", meta.software.clone());
+    for (name, value) in document_fields {
+        push(name, value.map(str::to_owned));
+    }
     push("xmp:Rating", meta.rating.map(|v| v.to_string()));
     push("xmp:Label", meta.label.clone());
     // a year or a month alone goes in `photoshop:DateCreated` only, as Lightroom writes it: Exif's
@@ -1280,10 +1309,16 @@ pub fn write_xmp_with(meta: &Metadata, with: &XmpWrite) -> String {
     x.push_str(&format!("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"{}\">\n", escape(xml_safe(with.toolkit))));
     x.push_str(" <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
     x.push_str("  <rdf:Description rdf:about=\"\"");
-    // the caller's namespace takes the place of `crs`, which is read only, as is `xmpNote`
-    let own = with.namespace.map(|n| (n.prefix, n.uri));
+    // Reuse a declared namespace when the caller supplies its exact prefix and URI.
+    // An occupied prefix with a different URI gets a fresh name for the one extra namespace.
+    let declared = |prefix| NAMESPACES.iter().find(|&&(p, _)| p == prefix && !matches!(p, "crs" | "xmpNote")).copied();
+    let own = with.namespace.map(|n| {
+        let prefix = if declared(n.prefix).is_some_and(|(_, uri)| uri != n.uri) { "xmpExtra" } else { n.prefix };
+        (prefix, n.uri)
+    });
+    let extra = own.filter(|&(p, _)| declared(p).is_none());
     for (p, u) in NAMESPACES.iter().skip(2).filter_map(|&ns| match ns.0 {
-        "crs" => own,
+        "crs" => extra,
         "xmpNote" => None,
         _ => Some(ns),
     }) {
@@ -1293,11 +1328,15 @@ pub fn write_xmp_with(meta: &Metadata, with: &XmpWrite) -> String {
     for (k, v) in &simple {
         x.push_str(&format!("   <{k}>{}</{k}>\n", keep_cr(escape(xml_safe(v)))));
     }
-    for (k, v) in with.properties.iter().filter(|_| own.is_some()) {
-        let p = own.map_or("", |n| n.0);
-        if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            // element content: quotes needn't be escaped, which keeps JSON readable
-            x.push_str(&format!("   <{p}:{k}>{}</{p}:{k}>\n", keep_cr(partial_escape(xml_safe(v)))));
+    if let Some((p, uri)) = own {
+        let canonical = NAMESPACES.iter().find_map(|&(prefix, known)| (known == uri).then_some(prefix));
+        for &(k, v) in with.properties {
+            let supplied = canonical
+                .is_some_and(|prefix| document_fields.iter().any(|(name, value)| value.is_some() && name.split_once(':') == Some((prefix, k))));
+            if !supplied && !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                // element content: quotes needn't be escaped, which keeps JSON readable
+                x.push_str(&format!("   <{p}:{k}>{}</{p}:{k}>\n", keep_cr(partial_escape(xml_safe(v)))));
+            }
         }
     }
     let array = |x: &mut String, k: &str, kind: &str, items: &[String], lang: bool| {
