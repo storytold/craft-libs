@@ -12,7 +12,7 @@ use crate::contract::{
 use crate::primitives::{Completer, IconSpec, SubmitKey, TabKey, TextOptions, TextRun, Wrap};
 use crate::runtime::env::{Label, Message};
 use crate::style::{FieldLook, Span, TypeRole};
-use craft_behavior::{Codec, EditEvent, Granularity, IconId, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
+use craft_behavior::{Codec, EditEvent, Granularity, IconId, Insets, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
 use egui::{Id, Rect, Vec2};
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -97,6 +97,9 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     /// `TypeRole::Mono` for a monospace field (`TextField::mono`).
     #[style_key]
     face: TypeRole,
+    /// Caption-size text and hairline side padding ([`compact`](Self::compact)).
+    #[style_key]
+    compact: bool,
     reports_empty_backspace: bool,
     empty_backspace: bool,
 }
@@ -150,6 +153,7 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             caret: None,
             max_lines: None,
             width_chars: None,
+            compact: false,
             reports_empty_backspace: false,
             empty_backspace: false,
         }
@@ -267,6 +271,16 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             self.face = role;
         }
         self
+    }
+
+    /// A compact field for a narrow slot (a rail's page box): the text is set in the caption role and the side padding
+    /// is the hairline `space.gap.tight` instead of the control's, so a short word fits where the standard field would
+    /// cut it. The height is unchanged. Call [`role`](Self::role) after it to set the text in another role; the
+    /// padding stays tight.
+    #[must_use]
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self.role(TypeRole::Caption)
     }
 
     /// A multi-line field grows with its text up to `lines` lines, then scrolls inside with the caret in view; never
@@ -436,8 +450,13 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     /// The field's shortest width (`size.length.short`) is `measure`'s, so a content-sized field can go without it.
     fn style(cx: &crate::style::StyleCx<'_>, key: TextFieldStyleKey<C>) -> FieldStyle {
         let mut style = FieldStyle::at(cx);
+        if key.compact {
+            let side = cx.tokens.space.gap.tight;
+            style.metrics = style.metrics.padding(Insets::horizontal(side)).least_width(2.0 * side + cx.control().icon);
+        }
         if let Some(chars) = key.width_chars {
-            style = style.held_at(FieldStyle::chars_width_in(cx, key.face, chars));
+            let spare = if key.compact { 2.0 * (cx.control().pad_x - cx.tokens.space.gap.tight).max(0.0) } else { 0.0 };
+            style = style.held_at(FieldStyle::chars_width_in(cx, key.face, chars) - spare);
         }
         style.metrics = style.metrics.min_size(Vec2::new(0.0, style.metrics.min_size.y));
         match key.look {

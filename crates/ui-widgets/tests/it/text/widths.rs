@@ -102,3 +102,27 @@ fn a_small_percent_field_shows_its_value_whole_beside_the_chevron() {
     );
     assert!((long - cell).abs() < 0.01, "a field over a long range is one cell wide: {long} against {cell}");
 }
+
+/// A compact field keeps a short word whole in a narrow slot: in a box of the standard field's padding plus a few
+/// characters the standard field clips the word, the compact one paints it inside its clip, in a smaller face.
+#[trial]
+fn a_compact_field_shows_a_short_word_whole_in_a_narrow_box() {
+    let mut text = String::from("Cover");
+    // The standard padding leaves too little of this box.
+    let slot = egui::vec2(40.0, 28.0);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let at = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 10.0), slot);
+        TextField::new("Standard", Bind::bound(&mut text.clone())).id_salt("standard").show_at(ui, at(10.0));
+        TextField::new("Compact", Bind::bound(&mut text)).compact().id_salt("compact").show_at(ui, at(100.0));
+    });
+    fixture.settle();
+    fixture.idle(3);
+    let word = |left: bool| {
+        let texts = fixture.texts();
+        texts.iter().find(|run| run.text == "Cover" && (run.rect.center().x < 90.0) == left).cloned().expect("the word is painted")
+    };
+    let (standard, compact) = (word(true), word(false));
+    assert!(!standard.clip.contains_rect(standard.rect), "the standard field cuts the word: {standard:?}");
+    assert!(compact.clip.contains_rect(compact.rect), "the compact field shows it whole: {compact:?}");
+    assert!(compact.rect.width() < standard.rect.width(), "the compact word is set smaller: {compact:?} against {standard:?}");
+}

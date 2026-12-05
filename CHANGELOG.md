@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: compact text field
+
+- `TextField::compact()` sets the text in the caption role with hairline (`space.gap.tight`) side padding, so a short
+  word fits a narrow slot such as a rail's page box. The height is unchanged.
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
