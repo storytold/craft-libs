@@ -32,6 +32,8 @@ struct Field {
     id: Cell<Option<Id>>,
     seen: RefCell<Seen>,
     shape: Shape,
+    /// The top of the field's range, which a test may lower while a draft is pending.
+    high: Cell<f64>,
 }
 
 /// A bound number field of a fixed id, driven frame by frame.
@@ -47,7 +49,14 @@ impl Rig {
 
     /// A rig whose field starts at `start` and is shaped by `shape`.
     fn with(start: f64, shape: Shape) -> Rig {
-        let field = Field { value: RefCell::new(Some(start)), rect: Cell::new(Rect::NOTHING), id: Cell::new(None), seen: RefCell::default(), shape };
+        let field = Field {
+            value: RefCell::new(Some(start)),
+            rect: Cell::new(Rect::NOTHING),
+            id: Cell::new(None),
+            seen: RefCell::default(),
+            shape,
+            high: Cell::new(1000.0),
+        };
         let mut rig = Rig { frames: Frames::new(), field };
         rig.idle(3);
         rig
@@ -93,6 +102,13 @@ impl Rig {
         self.frames.tree().numeric(id).and_then(|numeric| numeric.value)
     }
 
+    /// Selects the text and deletes it.
+    fn clear(&mut self) {
+        self.frame(vec![key_press(Key::A, Modifiers::COMMAND)]);
+        self.idle(1);
+        self.key(Key::Backspace);
+    }
+
     /// Selects the text and types `text` over it.
     fn type_over(&mut self, text: &str) {
         self.frame(vec![key_press(Key::A, Modifiers::COMMAND)]);
@@ -117,7 +133,8 @@ impl Rig {
 
 fn show(ui: &mut Ui, field: &Field) {
     let mut guard = field.value.borrow_mut();
-    let out = (field.shape)(NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size").range(1.0..=1000.0).applies_on_commit()).show(ui);
+    let out =
+        (field.shape)(NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size").range(1.0..=field.high.get()).applies_on_commit()).show(ui);
     field.rect.set(out.response.rect);
     field.id.set(Some(out.response.id));
     let mut seen = field.seen.borrow_mut();
@@ -253,4 +270,27 @@ fn the_numeric_value_follows_the_pending_text() {
     assert!(rig.numeric().is_some_and(|numeric| numeric > START), "the node reads the stepped text");
     rig.type_over("30");
     assert!(rig.numeric().is_some_and(|numeric| numeric < START), "the node reads the typed text");
+}
+
+/// The wheel over a draft whose text was all deleted steps in the text too: the value waits for the commit.
+#[trial]
+fn the_wheel_over_an_emptied_draft_leaves_the_value() {
+    let mut rig = Rig::new();
+    rig.focus();
+    rig.clear();
+    rig.wheel_up();
+    assert_eq!(rig.value(), Some(START), "the wheel leaves the value while the text is pending");
+    assert_eq!(rig.seen().updates + rig.seen().commits, 0, "nothing was proposed or applied");
+}
+
+/// A stepped draft committed after the range shrank below it commits inside the new range.
+#[trial]
+fn a_stepped_draft_commits_inside_a_range_that_shrank() {
+    let mut rig = Rig::new();
+    rig.focus();
+    rig.key(Key::ArrowUp);
+    rig.field.high.set(START);
+    rig.idle(2);
+    rig.key(Key::Enter);
+    assert!(rig.value().is_some_and(|value| value <= START), "the commit is held to the range the field has now");
 }
