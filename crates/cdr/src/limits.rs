@@ -18,7 +18,7 @@ pub struct Limits {
     /// Chunks in the index, nested ones included, and the entries and styles of the style table;
     /// in a `.cmx` file, its chunks, table entries and page instructions.
     pub chunks: usize,
-    /// Objects mapped (shapes, images, groups and guidelines).
+    /// Objects mapped (shapes, images, text, groups and guidelines).
     pub objects: usize,
     /// Points of all curves together.
     pub coordinates: usize,
@@ -29,8 +29,8 @@ pub struct Limits {
     /// Past them a shape's outline is solid, with a warning.
     pub dashes: usize,
     /// Chunks walked inside clipped groups, all containers together, a group's counted again for
-    /// every container that names it. Each search of an object's list for its `loda`, `flgs` and
-    /// `trfd` runs once per read and counts every chunk it looks at. Past them a container's group
+    /// every container that names it. Each search of an object's list for its `loda`, `flgs`,
+    /// `trfd` and `txsm` runs once per read and counts every chunk it looks at. Past them a container's group
     /// is left out, with a warning.
     pub clipped_chunks: usize,
     /// Bytes of one bitmap's decoded pixels and transparency mask: 3 a pixel for RGB, indexed

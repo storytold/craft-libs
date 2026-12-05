@@ -32,9 +32,9 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Artistic and paragraph text of versions 7 to 15 (`txsm`), with the fonts (`font`) and the font, size and alignment each paragraph's style gives | text from a point, or in a frame of its width and height; paragraphs with their alignment; runs of characters with their font name, size, weight, italic, fill and outline |
 
 In text, a byte reads in the code page of its font's character set, and a carriage return becomes
-a line break. Spacing, tabs and bullets are not read. Indents, underlines, overlines,
-strikethrough, superscript and subscript are not read and are reported with the unsupported-objects
-warning. Text set along a path is read as straight text, and characters that their style turns or
+a line break. Paragraph spacing is not read and not reported. Tabs, bullets, hyphenation, drop
+caps, indents, underlines, overlines, strikethrough, superscript and subscript are not read and are
+reported with the unsupported-objects warning. Text set along a path is read as straight text, and characters that their style turns or
 shifts are read in place, with the unsupported-objects warning; a text object whose list holds no
 `txsm` chunk is left out with that warning.
 
@@ -44,7 +44,7 @@ PostScript fills, outline arrowheads, lenses, transparency other than uniform tr
 version 13 and later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a
 text object would clip are not read; the drawing's
 `warnings` name each kind it held. Its `left_out` counts the text, bitmaps, linked groups and
-objects of other types left out, and the clipping containers and bitmaps that lost what they clip. Drawings of versions after 27 are refused, and so are packages
+objects of other types left out, and the clipping containers, bitmaps and text objects that lost what they clip. Drawings of versions after 27 are refused, and so are packages
 that are encrypted, ZIP64 archives or split across files.
 
 VectorCraft reads a uniform transparency's stored value as the transparency in percent (0 opaque,

@@ -237,6 +237,47 @@ fn what_is_not_read_is_reported() {
     assert!(shape(&objects[1]).fill.is_none());
 }
 
+/// The objects left out are counted for each page, and together for the file.
+#[test]
+fn objects_left_out_are_counted_across_pages() {
+    let other = |code: i16| instr(code, &fields(&[field(1, &[0; 8])]));
+    let first = page(&[begin_page(None), begin_layer("L", None), other(20), other(21), other(69), other(66), end_layer()]);
+    let second = page(&[begin_page(None), begin_layer("L", None), other(20), other(21), other(66), other(68), end_layer()]);
+    let d = read_checked(&file(std::slice::from_ref(&first)), Limits::default()).unwrap();
+    assert_eq!(d.left_out, LeftOut { text: 1, bitmaps: 1, other: 1, ..LeftOut::default() });
+    let d = read_checked(&file(&[first, second]), Limits::default()).unwrap();
+    assert_eq!(d.pages.len(), 2);
+    assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 1, other: 3, ..LeftOut::default() });
+}
+
+/// Objects in a group that the depth or object limit leaves out are not counted, as the
+/// too-deep warning says they were skipped; those outside it, and in the group above it, are.
+#[test]
+fn objects_in_skipped_groups_are_not_counted() {
+    let other = |code: i16| instr(code, &fields(&[field(1, &[0; 8])]));
+    let ins = [
+        begin_page(None),
+        begin_layer("L", None),
+        other(66),
+        begin_group(),
+        other(69),
+        begin_group(),
+        other(66),
+        other(69),
+        other(20),
+        end_group(),
+        end_group(),
+        end_layer(),
+    ];
+    for limits in [Limits { depth: 1, ..Limits::default() }, Limits { objects: 1, ..Limits::default() }] {
+        let d = read_checked(&file(&[page(&ins)]), limits).unwrap();
+        assert!(d.warnings.contains(&Warning::TooDeep), "{limits:?}: {:?}", d.warnings);
+        assert_eq!(d.left_out, LeftOut { bitmaps: 1, other: 1, ..LeftOut::default() }, "{limits:?}");
+    }
+    let d = read_checked(&file(&[page(&ins)]), Limits::default()).unwrap();
+    assert_eq!(d.left_out, LeftOut { text: 1, bitmaps: 2, other: 2, ..LeftOut::default() });
+}
+
 #[test]
 fn colors_of_other_models_and_missing_entries() {
     let mut children = vec![cont(b'4', 1e-7)];

@@ -1,6 +1,7 @@
 //! The style table in a `LIST stlt` of versions 7 to 15 (R45): the fill and outline records that a
 //! style gives the objects that name it and have no fill or outline argument of their own, and the
-//! font, alignment and presence of indents it gives the paragraphs of text that name it (R84).
+//! font, alignment and presence of indents it gives the paragraphs of text that name it, and
+//! whether it names tab, bullet, hyphenation or drop cap entries, which are not read (R84).
 
 use std::collections::{HashMap, HashSet};
 
@@ -8,8 +9,8 @@ use crate::Error;
 use crate::bytes::{Rd, u32_at};
 use crate::limits::Budget;
 
-/// One style: its parent, and the fill, outline, font, alignment and indent table entries it
-/// names (0: none).
+/// One style: its parent, the fill, outline, font, alignment and indent table entries it names
+/// (0: none), and whether it names a tab, bullet, hyphenation or drop cap entry (1) or none (0).
 #[derive(Clone, Copy)]
 struct Style {
     parent: u32,
@@ -18,6 +19,7 @@ struct Style {
     font: u32,
     align: u32,
     indent: u32,
+    decorated: u32,
 }
 
 /// A font entry of the style table, for the Latin script (R84): the `font` record id, the
@@ -31,7 +33,8 @@ pub(crate) struct FontEntry {
 }
 
 /// The styles of a drawing: for each style id, the fill and outline records, font entry,
-/// alignment and presence of indents it gives, its parents' included.
+/// alignment, presence of indents and presence of tab, bullet, hyphenation or drop cap entries it
+/// gives, its parents' included.
 #[derive(Default)]
 pub(crate) struct Styles {
     fills: HashMap<u32, u32>,
@@ -39,6 +42,7 @@ pub(crate) struct Styles {
     fonts: HashMap<u32, FontEntry>,
     aligns: HashMap<u32, u32>,
     indents: HashMap<u32, u32>,
+    decorated: HashMap<u32, u32>,
 }
 
 impl Styles {
@@ -85,6 +89,12 @@ impl Styles {
     pub(crate) fn indented(&self, id: u32) -> bool {
         self.indents.get(&id).is_some_and(|&indented| indented != 0)
     }
+
+    /// Whether style `id` names a tab, bullet, hyphenation or drop cap entry (R84), whose
+    /// contents are not read.
+    pub(crate) fn decorated(&self, id: u32) -> bool {
+        self.decorated.get(&id).is_some_and(|&decorated| decorated != 0)
+    }
 }
 
 /// The style table in `b`. `take` is asked for each count of entries or styles before they are
@@ -99,7 +109,8 @@ fn parse(b: &[u8], version: u16, take: &mut dyn FnMut(usize) -> bool) -> Option<
     let fills = table(&mut r, if version >= 1300 { 60 } else { 12 }, take)?;
     let outlines = table(&mut r, 12, take)?;
     // The text style tables: fonts, alignments, spacings, two tables of fixed records, bullets,
-    // indents, hyphenation and drop caps, and from version 8.01 one more.
+    // indents, hyphenation and drop caps, and from version 8.01 one more. Of these only the fonts,
+    // alignments and indents are read; no style field is known to name a spacing.
     let (entries, font_table) = fonts(&mut r, version, take)?;
     let aligns = table(&mut r, 12, take)?;
     skip_table(&mut r, 52)?;
@@ -138,6 +149,7 @@ fn parse(b: &[u8], version: u16, take: &mut dyn FnMut(usize) -> bool) -> Option<
         fonts,
         aligns: resolve(&styles, &aligns, |s| s.align, &mut work),
         indents: resolve(&styles, &indents, |s| s.indent, &mut work),
+        decorated: resolve(&styles, &HashMap::from([(1, 1)]), |s| s.decorated, &mut work),
     })
 }
 
@@ -274,15 +286,14 @@ fn style(r: &mut Rd, version: u16) -> Option<(u32, Style)> {
         (font, align) = (r.u32()?, r.u32()?);
         r.skip(if version >= 801 { 12 } else { 8 })?;
     }
-    let indent = if kind > 2 {
-        r.skip(8)?;
-        let indent = r.u32()?;
-        r.skip(8)?;
-        indent
-    } else {
-        0
-    };
-    Some((id, Style { parent, fill, outline, font, align, indent }))
+    let (mut indent, mut decorated) = (0, 0);
+    if kind > 2 {
+        let (tab, bullet) = (r.u32()?, r.u32()?);
+        indent = r.u32()?;
+        let (hyphenation, drop_cap) = (r.u32()?, r.u32()?);
+        decorated = u32::from(tab != 0 || bullet != 0 || hyphenation != 0 || drop_cap != 0);
+    }
+    Some((id, Style { parent, fill, outline, font, align, indent, decorated }))
 }
 
 #[cfg(test)]
@@ -317,7 +328,7 @@ mod tests {
     /// other styles no more work than the styles they visit.
     #[test]
     fn one_long_walk_does_not_slow_the_walks_after_it() {
-        let style = |parent, fill| Style { parent, fill, outline: 0, font: 0, align: 0, indent: 0 };
+        let style = |parent, fill| Style { parent, fill, outline: 0, font: 0, align: 0, indent: 0, decorated: 0 };
         let mut styles: HashMap<u32, Style> = (1..=2000).map(|id| (id, style(id % 2000 + 1, 0))).collect();
         styles.extend((10_001..=30_000).map(|id| (id, style(0, 0x100))));
         let table = HashMap::from([(0x100, 7)]);
@@ -362,5 +373,23 @@ mod tests {
         assert_eq!(Styles::read(&b, 1100, &mut budget).err(), Some(Error::Limit("chunk count")));
         let mut budget = Budget::new(Limits { chunks: 2, ..Limits::default() });
         assert!(Styles::read(&b, 1100, &mut budget).unwrap().unwrap().indented(1));
+    }
+
+    /// A style that names a tab, bullet, hyphenation or drop cap entry is marked, and so are the
+    /// styles below it; styles that name none are not.
+    #[test]
+    fn styles_naming_tabs_bullets_hyphenation_or_drop_caps_are_marked() {
+        let child = [synth::Style { id: 0x10, parent: 0x7f03, fill: 0, outline: 0, indent: None }];
+        let plain = synth::stlt_body(V(1100), &[], &[], &child, true);
+        let s = read(&plain, 1100).unwrap();
+        assert_eq!((s.decorated(0x7f02), s.decorated(0x7f03), s.decorated(0x10)), (false, false, false));
+        // The last style, of kind 3, ends in its tab, bullet, indent, hyphenation and drop cap ids.
+        for (name, at) in [("tab", 20), ("bullet", 16), ("hyphenation", 8), ("drop cap", 4)] {
+            let mut b = plain.clone();
+            let end = b.len();
+            b[end - at..end - at + 4].copy_from_slice(&1u32.to_le_bytes());
+            let s = read(&b, 1100).unwrap();
+            assert_eq!((s.decorated(0x7f02), s.decorated(0x7f03), s.decorated(0x10)), (false, true, true), "{name}");
+        }
     }
 }

@@ -341,8 +341,8 @@ pub enum Warning {
     /// Text before version 7 or from version 16, bitmaps before version 6 or in color models not
     /// read, splines and other objects not read yet; text set along a path, which is read as
     /// straight text; and characters turned or shifted by their style, which are read in place.
-    /// Underlines, overlines, strikethrough, superscript, subscript and nonzero paragraph indents
-    /// in text are not read.
+    /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
+    /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read.
     /// [`Drawing::left_out`] counts the objects left out by kind; text set along a path, turned or
     /// shifted characters and the text formatting not read belong to objects that are read, and
     /// it does not count them.
@@ -390,11 +390,12 @@ pub struct LeftOut {
     pub other: usize,
     /// Clipping containers that read as a plain [`Object::Shape`] because nothing they clip was
     /// read: the objects of their clipped group were all left out (by kind, as damage or at a
-    /// limit), or the group is missing, is one of the groups around the container, or lies past
-    /// the depth or chunk limits. A container whose clipped group holds no objects is not
-    /// counted. The objects of a group left out at the chunk limit count only with its
-    /// container, not by kind. A bitmap object that names a group to clip reads as an
-    /// [`Object::Image`] without that group, and counts here too.
+    /// limit), or the group is missing, is one of the groups around the container, lies past
+    /// the depth or chunk limits, or its argument for the group is too short to name one. A
+    /// container whose clipped group holds no objects is not counted. The objects of a group left
+    /// out at the chunk limit count only with its container, not by kind. A bitmap or text object
+    /// that names a group to clip reads as an [`Object::Image`] or [`Object::Text`] without that
+    /// group, and counts here too.
     pub emptied_clips: usize,
 }
 

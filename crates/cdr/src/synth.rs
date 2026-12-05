@@ -589,7 +589,8 @@ pub fn stlt(v: V, fills: &[(u32, u32)], outlines: &[(u32, u32)], styles: &[Style
 
 /// A font entry of a [`stlt_text`] (R84), for the Latin script: its table id, `font` record id,
 /// character set, size in points and style flags. The East Asian and other scripts name record
-/// `font + 100`, character set 0, 1 point and heavy italic flags.
+/// `font + 100`, character set 0 and heavy italic flags, and from version 10, where the table
+/// holds a size for each script, 1 point.
 #[derive(Clone, Copy, Debug)]
 pub struct FontRow {
     pub id: u32,

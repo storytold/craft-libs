@@ -99,8 +99,8 @@ impl Walk {
 struct Variant {
     /// A version 8 paragraph frame holds 34 bytes after its fields, not 32.
     frame_34: bool,
-    /// From version 13, the byte after a paragraph's style id in artistic text, when it is 1, has
-    /// 64 bytes after it.
+    /// From version 13, in artistic text, the second byte after a paragraph's style id, when it is
+    /// 1, has 64 bytes after it.
     extra_64: bool,
 }
 
@@ -324,14 +324,22 @@ fn units(descs: &[(u16, usize)], text: &[u8], version: u16) -> Option<Vec<(usize
 
 /// The family name in a `font` record (R85), with its id and character set: the id (u16), the
 /// character set (u16), the style flags (u32), 10 bytes, then the name up to a NUL, in UTF-16LE from
-/// version 12 and in the record's character set before. A name keeps its first `max` characters.
+/// version 12 and in the record's character set before. A name keeps its first `max` bytes or
+/// UTF-16 units, without half of a surrogate pair.
 pub(crate) fn font_name(b: &[u8], version: u16, max: usize) -> Option<(u16, u16, String)> {
     let mut r = Rd::new(b);
     let (id, charset) = (r.u16()?, r.u16()?);
     r.skip(14)?;
     let name = r.bytes(r.left())?;
     let name = if version >= 1200 {
-        let units: Vec<u16> = name.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|u| *u != 0).take(max).collect();
+        let mut units: Vec<u16> =
+            name.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|u| *u != 0).take(max.saturating_add(1)).collect();
+        if units.len() > max {
+            units.truncate(max);
+            if units.last().is_some_and(|u| (0xD800..0xDC00).contains(u)) {
+                units.pop();
+            }
+        }
         String::from_utf16_lossy(&units)
     } else {
         name.iter().take_while(|c| **c != 0).take(max).map(|c| byte_char(charset, *c)).collect()
@@ -471,6 +479,25 @@ mod tests {
             };
             assert_eq!(font_name(&b, 1100, 64), Some((2, charset, name.to_string())));
         }
+    }
+
+    /// A name of version 12 or later keeps its first `max` UTF-16 units, without half a surrogate
+    /// pair when the cut falls inside one.
+    #[test]
+    fn a_font_name_is_cut_without_half_a_surrogate_pair() {
+        let record = |name: &str| {
+            let crate::synth::Node::Chunk(_, b) = crate::synth::font_record(crate::synth::V(1200), 2, 0, name) else {
+                panic!("not a chunk");
+            };
+            b
+        };
+        let name = |b: &[u8], max| font_name(b, 1200, max).map(|(_, _, n)| n);
+        let b = record("ab😀c");
+        assert_eq!(name(&b, 3).as_deref(), Some("ab"));
+        assert_eq!(name(&b, 4).as_deref(), Some("ab😀"));
+        assert_eq!(name(&b, 64).as_deref(), Some("ab😀c"));
+        // A pair that ends the name is whole.
+        assert_eq!(name(&record("ab😀"), 4).as_deref(), Some("ab😀"));
     }
 
     #[test]

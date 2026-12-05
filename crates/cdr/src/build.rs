@@ -802,23 +802,32 @@ impl<'a, 'b> Ctx<'a, 'b> {
             return None;
         };
         let Some(geometry) = geometry else {
-            // Text does not clip: a group its argument 8005 names is left out as objects not read.
-            if loda.arg(ARG_CONTAINER).is_some() {
-                push(self.warn, Warning::UnsupportedObjects);
-            }
             let (fill_id, outline_id) = self.paint_ids(&loda);
             let fill = fill_id.and_then(|id| self.fill(id));
             // Text counts an outline's dashes for each run (`Ctx::text`).
             let outline = outline_id.and_then(|id| self.text_outline(id));
             let placed = Text { frame: None, matrix, paragraphs: Vec::new(), opacity, blend, flags };
-            return self.text(list, &loda, placed, fill.as_ref(), outline.as_ref());
+            let text = self.text(list, &loda, placed, fill.as_ref(), outline.as_ref());
+            // Text does not clip: a group its argument 8005 names is left out as objects not read.
+            if text.is_some() {
+                self.left_out_group(&loda);
+            }
+            return text;
         };
         let (fill, outline) = self.paint(&loda);
         let shape = Box::new(Shape { geometry, matrix, fill, outline, nonzero, opacity, blend, flags });
-        // A container clips the group its argument 8005 names (R46).
-        Some(match loda.arg(ARG_CONTAINER).and_then(|b| self.id(b)) {
-            Some(id) => self.clip(shape, id, guides),
+        // A container clips the group its argument 8005 names (R46). An argument too short to name
+        // one is damage, and the container has lost what it clips as one whose group is missing
+        // has.
+        Some(match loda.arg(ARG_CONTAINER) {
             None => Object::Shape(shape),
+            Some(b) => match self.id(b) {
+                Some(id) => self.clip(shape, id, guides),
+                None => {
+                    self.left_out.emptied_clips += 1;
+                    Object::Shape(shape)
+                }
+            },
         })
     }
 
@@ -874,13 +883,30 @@ impl<'a, 'b> Ctx<'a, 'b> {
         })
     }
 
+    /// The group that argument 8005 of `loda`, an object that does not clip (a bitmap or text),
+    /// names is left out as objects not read, and the object counts as a container that lost what
+    /// it clips. A group that is missing, or past the depth limit, counts too; one that holds no
+    /// objects loses nothing, and one that holds only guidelines does not count but gives the
+    /// warning, since they are not read.
+    fn left_out_group(&mut self, loda: &Loda) {
+        if let Some(b) = loda.arg(ARG_CONTAINER) {
+            let (objects, guidelines) = self.id(b).map_or((true, false), |id| self.clip_holds_objects(id));
+            if objects || guidelines {
+                push(self.warn, Warning::UnsupportedObjects);
+            }
+            if objects {
+                self.left_out.emptied_clips += 1;
+            }
+        }
+    }
+
     /// A bitmap object (R79): the bitmap that its argument 30 names, in the box from its first
     /// corner (the bitmap's top left) to its second (the bottom right), then placed by its own
     /// transform. An argument that is missing or short, an empty box, or a bitmap that isn't
     /// there or can't be read is damage; a bitmap of a model not read or past the bitmap limits
     /// is left out with that warning. `head` is where the `bmp ` chunk's header lies after its
-    /// image id (R78). Each object left out counts as an object not mapped, and one whose bitmap
-    /// is of a model not read counts as a bitmap left out.
+    /// image id (R78). Each object left out counts as an object not mapped and as a bitmap left
+    /// out, whether its bitmap is damaged, of a model not read or past the bitmap limits.
     fn image(&mut self, loda: &Loda, list: &'b Chunk, head: usize, flags: Flags) -> Option<Object> {
         let image = self.read_image(loda, list, head, flags);
         if image.is_none() {
@@ -918,19 +944,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let (opacity, blend) = self.see_through(loda);
         let matrix = self.own_matrix(list)?.after(&fit);
         let (fill, outline) = self.paint(loda);
-        // A bitmap does not clip: a group its argument 8005 names is left out as objects not read,
-        // and the bitmap counts as a container that lost what it clips. A group that is missing,
-        // or past the depth limit, counts too; one that holds no objects loses nothing, and one that
-        // holds only guidelines does not count but gives the warning, since they are not read.
-        if let Some(b) = loda.arg(ARG_CONTAINER) {
-            let (objects, guidelines) = self.id(b).map_or((true, false), |id| self.clip_holds_objects(id));
-            if objects || guidelines {
-                push(self.warn, Warning::UnsupportedObjects);
-            }
-            if objects {
-                self.left_out.emptied_clips += 1;
-            }
-        }
+        // A bitmap does not clip: a group its argument 8005 names is left out as objects not read.
+        self.left_out_group(loda);
         // A 1-bit bitmap's black pixels take the outline's color and its white pixels the fill
         // (R79). Black and white are the defaults only when the object carries no fill, no
         // outline and no style; otherwise a paint it resolves to none of leaves those pixels clear.
@@ -1150,7 +1165,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// Builds a paragraph using `equal` to compare each newly resolved look with earlier looks.
-    /// Nonzero indents from the paragraph's style (R84) are left out with a warning.
+    /// Nonzero indents from the paragraph's style, and its tab, bullet, hyphenation or drop cap
+    /// entries (R84), are left out with a warning.
     fn paragraph_with(
         &mut self,
         p: &text::Para,
@@ -1160,7 +1176,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     ) -> Paragraph {
         let (base, align) = match &self.styles {
             Ok(s) => {
-                if s.indented(p.style) {
+                if s.indented(p.style) || s.decorated(p.style) {
                     push(self.warn, Warning::UnsupportedObjects);
                 }
                 (s.font(p.style), s.align(p.style))
@@ -1251,7 +1267,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// that the paragraph's style gives, with what `own` sets over it. Fills and outlines that
     /// `own` names come from their records, others are the object's. Underline, overline,
     /// strikethrough and script position in the chosen flags (R82, R84, R85) are not read and
-    /// give the unsupported-objects warning.
+    /// give the unsupported-objects warning. A size that is not above 0 is damage: a character
+    /// style's is taken as not set, and a paragraph style's gives no size.
     fn look(&mut self, own: Option<&text::CharStyle>, base: Option<FontEntry>, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> (Look, u16) {
         let own = own.copied().unwrap_or_default();
         let (font, charset) = match own.font {
@@ -1266,11 +1283,19 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::UnsupportedObjects);
         }
         let (weight, italic) = text::weight(flags);
+        // A size that is not above 0 is damage: the character style's is taken as not set, and the
+        // paragraph style's gives no size.
+        let own_size = own.size.filter(|s| *s > 0.0);
+        let base_size = base.map(|b| b.size);
+        if own.size.is_some_and(|s| s <= 0.0) || (own_size.is_none() && base_size.is_some_and(|s| s <= 0.0)) {
+            push(self.warn, Warning::Damaged);
+        }
+        let size = own_size.or(base_size.filter(|s| *s > 0.0));
         let look = Look {
             // The record of the font in the run's character set names it, else any record of the
             // font: files list a font once for each character set its text uses.
             font: font.and_then(|f| self.font_names.get(&(f, charset)).or_else(|| self.font_ids.get(&f)).cloned()),
-            size: own.size.or(base.map(|b| b.size)),
+            size,
             weight,
             italic,
             fill: match own.fill {
