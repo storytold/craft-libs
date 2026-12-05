@@ -292,10 +292,11 @@ fn collapses<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, column: &Column<P>)
     column.panels().all(|panel| scene.policy(panel).collapses)
 }
 
-/// The state of each panel command for `panel`: enabled as its permissions and place allow. Collapse to Icons applies
-/// to every column, docked or floating, checked while it is iconic, and is off for a column that holds a panel that
-/// does not collapse. Maximize Frame applies to a frame of the docked layout, never to a floating one. `DockArea`
-/// publishes them in the panel's group scope.
+/// The state of each panel command for `panel`: enabled as its permissions and place allow. Float and Float Tab Group
+/// are off for a panel or group that already floats alone in its window. Collapse to Icons applies to every column,
+/// docked or floating, checked while it is iconic, and is off for a column that holds a panel that does not collapse.
+/// Maximize Frame applies to a frame of the docked layout, never to a floating one. `DockArea` publishes them in the
+/// panel's group scope.
 pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) -> Vec<(DockCommands, CommandState)> {
     let layout = scene.layout;
     let policy = |p: &P| scene.policy(p);
@@ -310,8 +311,8 @@ pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) ->
     let floating = matches!(place, Some(PanelPlace::Floating { .. }));
     let movable = allowed.movable && !layout.move_targets(panel, policy).is_empty();
     vec![
-        (DockCommands::FloatPanel, enabled(floatable)),
-        (DockCommands::FloatGroup, enabled(floatable)),
+        (DockCommands::FloatPanel, enabled(floatable && floats_alone(layout, &DragUnit::Panel(panel.clone())).is_none())),
+        (DockCommands::FloatGroup, enabled(floatable && floats_alone(layout, &DragUnit::Group(panel.clone())).is_none())),
         (
             DockCommands::DockPanel,
             enabled(
@@ -332,22 +333,29 @@ pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) ->
     ]
 }
 
-/// The actions that float `unit` at the rect a drag would float it at, or keep its window where it is: a window's
-/// only panel, and a window's only group, already float alone.
+/// The actions that float `unit` at the rect a drag would float it at, or keep its window where it is when it
+/// already floats alone there.
 fn float_actions<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, unit: &DragUnit<P>) -> Vec<Action<P>> {
-    let layout = scene.layout;
     let panel = unit.lead();
-    let window = layout.floating.iter().find(|window| window.contains(panel));
-    let lone = window.is_some_and(|window| window.panels().count() == 1);
-    let whole = window.is_some_and(|window| window.groups().len() == 1);
-    let kept = window.map(|window| window.rect);
-    let action = match (unit, kept) {
-        (DragUnit::Panel(_), Some(rect)) if lone => Action::move_floating(panel.clone(), rect),
-        (DragUnit::Group(_), Some(rect)) if whole => to_target(unit, Target::float(rect)),
-        (DragUnit::Panel(_), _) => Action::float(panel.clone(), placed(scene, unit)),
+    let action = match (unit, floats_alone(scene.layout, unit)) {
+        (DragUnit::Panel(_), Some(rect)) => Action::move_floating(panel.clone(), rect),
+        (_, Some(rect)) => to_target(unit, Target::float(rect)),
+        (DragUnit::Panel(_), None) => Action::float(panel.clone(), placed(scene, unit)),
         _ => to_target(unit, Target::float(placed(scene, unit))),
     };
     vec![action]
+}
+
+/// The rect of the floating window a panel or group fills alone, as the window's only panel or only group; `None`
+/// for a unit that shares its window or is docked.
+fn floats_alone<P: Clone + Eq + Hash>(layout: &Layout<P>, unit: &DragUnit<P>) -> Option<Rect> {
+    let window = layout.floating.iter().find(|window| window.contains(unit.lead()))?;
+    let alone = match unit {
+        DragUnit::Panel(_) => window.panels().count() == 1,
+        DragUnit::Group(_) => window.groups().len() == 1,
+        DragUnit::Window(_) | DragUnit::Column(_) => false,
+    };
+    alone.then_some(window.rect)
 }
 
 /// The rect a command floats `unit` at, inside the float area: the size [`FloatSpace::size_of`] gives it, from the
