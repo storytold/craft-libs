@@ -30,6 +30,8 @@ pub(super) enum Kind {
 #[derive(Clone, Debug)]
 pub(super) struct Drag {
     pub kind: Kind,
+    /// Lines that snapped the first corner of a new frame.
+    pub draw_start_lines: Vec<SnapLine>,
     /// The frame at the press.
     pub at_press: CropBox,
     /// The press in document space.
@@ -47,6 +49,17 @@ pub(super) struct Drag {
 }
 
 impl Drag {
+    /// Include the press guides while the anchor still meets them, even if the other corner moves away.
+    pub fn add_draw_start_lines(&self, lines: &mut Vec<SnapLine>) {
+        let Kind::Draw { anchor, .. } = self.kind else { return };
+        for &line in &self.draw_start_lines {
+            let position = if line.along == Axis::Y { anchor.x } else { anchor.y };
+            if position == line.position && !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    }
+
     /// The pointer that asks to scroll the view past the canvas edge: a draw, a classic move, and a resize the view
     /// does not keep centred. A turn, an image-mode move (the view follows the frame) and a Straighten line never
     /// scroll. Read from the running drag, not this pass's input, so every pass of a frame reports the same.
@@ -83,6 +96,22 @@ pub(super) struct Rules {
 }
 
 impl Rules {
+    /// Snap the new frame's first corner to targets using the modifiers held at the press.
+    pub fn snap_draw_start(&self, from: Point, mods: Mods) -> (Point, Vec<SnapLine>) {
+        let Some(snap) = &self.snap else { return (from, Vec::new()) };
+        let (_, lines) = snap.point(from, mods, GestureSnap::default());
+        // Only a target can pull the anchor. Keep the raw press on any axis without a target.
+        let mut anchor = from;
+        for line in &lines {
+            if line.along == Axis::Y {
+                anchor.x = line.position;
+            } else {
+                anchor.y = line.position;
+            }
+        }
+        (anchor, lines)
+    }
+
     /// What a resize holds: the set ratio; else, with Shift, the frame's own proportions along its diagonal.
     fn hold(&self, mods: Mods) -> AspectHold {
         match self.ratio {
