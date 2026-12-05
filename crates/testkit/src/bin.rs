@@ -311,6 +311,12 @@ impl Error for OutputLimitExceeded {}
 /// - stdout or stderr passed `max_output` bytes: the error's kind is [`io::ErrorKind::Other`] and
 ///   it holds an [`OutputLimitExceeded`]. The child has been stopped and waited for.
 /// - Reading a stream or waiting for the child failed. The child has been stopped and waited for.
+///   On Windows this is also the error when no pipe-reader slot came free, and then the program
+///   was not started.
+/// - A thread to read stdout or stderr could not be started; the error keeps the kind of the
+///   underlying error.
+/// - The child could not be waited for after it was stopped: the error's kind is
+///   [`io::ErrorKind::Other`], and its message names the first failure and the failed wait.
 ///
 /// `run` has no time limit. A child that never exits, or that leaves a process running with its
 /// output streams open, keeps `run` waiting.
@@ -322,6 +328,10 @@ pub fn run(path: &Path, args: &[OsString], env: &[(OsString, OsString)], max_out
         RunError::Start(error) => io::Error::new(error.kind(), format!("could not start {}: {error}", path.display())),
         RunError::OutputLimit { stream, limit } => io::Error::other(OutputLimitExceeded { stream, limit }),
         RunError::Read(error) => error,
+        RunError::ReaderThread(error) => {
+            io::Error::new(error.kind(), format!("could not start a thread to read the output of {}: {error}", path.display()))
+        }
+        error @ RunError::Unreaped { .. } => io::Error::other(error),
         // Neither can happen without a timeout.
         error @ (RunError::InvalidTimeout(_) | RunError::Timeout(_)) => io::Error::other(error),
     })

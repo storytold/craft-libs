@@ -67,7 +67,7 @@
 //! `oracle` finds external oracle programs such as ffmpeg and qpdf, probes their version under a
 //! byte limit and a timeout, and caches the result for the process. Its `require_oracle!`,
 //! `require_ffmpeg!` and `require_ffprobe!` macros skip or fail the calling test through `skip`
-//! when a program is missing. It is not built for `wasm32`.
+//! when a program is missing. It is not built for `wasm32` or ESP-IDF.
 //!
 //! With the `corpus` feature, `corpus` (native only) parses pinned-corpus manifests and checks a
 //! corpus folder against them: `corpus::Manifest`, `corpus::verify` and the test gate
@@ -98,7 +98,7 @@
 //! [`fonts::rename_family`] gives a face a family name of the same length, and
 //! [`fonts::collection`] builds a TrueType collection from standalone faces.
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub mod bin;
 #[cfg(all(feature = "corpus", not(target_arch = "wasm32")))]
 pub mod corpus;
@@ -115,9 +115,9 @@ pub mod image;
 pub mod log;
 #[cfg(all(feature = "mcp", not(target_arch = "wasm32")))]
 pub mod mcp;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub mod oracle;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 mod process;
 #[cfg(all(feature = "prop", not(target_arch = "wasm32")))]
 pub mod prop;
