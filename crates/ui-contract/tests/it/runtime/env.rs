@@ -162,5 +162,6 @@ fn a_sign_unit_follows_the_sign_spacing() {
         assert!(spaced.0.contains(' ') && spaced.1.contains(' '), "spaced signs stand after a space: {spaced:?}");
         assert_eq!(attached.2, spaced.2, "a worded unit is the same either way");
         assert!(spaced.3.starts_with(' ') && spaced.3.trim() == attached.3, "a field's suffix takes the space too: {spaced:?}");
+        assert_eq!(SignSpacing::Spaced.suffix("×"), SignSpacing::Attached.suffix("×"), "a factor's sign stands against its number either way");
     });
 }
