@@ -55,6 +55,9 @@ pub struct CgmNotes {
     pub character_spacing: bool,
     /// Text past 16,384 characters in one string was cut.
     pub text_cut: bool,
+    /// Font names past the first 256 of the font list were not read; text in those fonts uses
+    /// the default font.
+    pub fonts_cut: bool,
     /// Drawing elements left out because their parameters are cut short, describe no shape or overflow a stroke width or dash length.
     pub damaged_elements: u32,
 }
@@ -76,6 +79,12 @@ const MAX_SEGS: usize = 1 << 23;
 const MAX_CELLS: u64 = 1 << 24;
 /// Most bytes one element's parameters may take once its partitions are joined.
 const MAX_ELEMENT: usize = 1 << 28;
+/// Most no-ops skipped between BEGIN METAFILE and METAFILE VERSION when checking a file.
+const MAX_HEADER_NO_OPS: usize = 64;
+/// Most partitions of long elements read when checking a file.
+const MAX_HEADER_PARTITIONS: usize = 1 << 16;
+/// Most font names one font list keeps (WebCGM's limit).
+const MAX_FONTS: usize = 256;
 /// Most characters kept from one string of text.
 const MAX_CHARS: usize = 16_384;
 /// Most elements one file may hold (a small file can't keep the reader busy for minutes).
@@ -90,16 +99,76 @@ const PT_PER_MM: f64 = 72.0 / 25.4;
 /// The cap height as a fraction of the type size.
 const CAP_HEIGHT: f64 = 0.7;
 
-/// Is `bytes` a binary CGM: BEGIN METAFILE first, METAFILE VERSION right after it?
+/// Is `bytes` a binary CGM: BEGIN METAFILE first, METAFILE VERSION the next element other than
+/// a no-op?
 pub fn is_cgm(bytes: &[u8]) -> bool {
-    let mut els = Elements::new(bytes);
-    matches!(els.next(), Some(Ok(e)) if (e.class, e.id) == (0, 1)) && matches!(els.next(), Some(Ok(e)) if (e.class, e.id) == (1, 1))
+    // Only the elements' headers are read: their parameters are skipped, not copied.
+    let (mut at, mut partitions) = (0usize, 0usize);
+    if element_id(bytes, &mut at, &mut partitions) != Some((0, 1)) {
+        return false;
+    }
+    // No-ops may sit between the two; a bounded number of them is skipped.
+    for _ in 0..=MAX_HEADER_NO_OPS {
+        match element_id(bytes, &mut at, &mut partitions) {
+            Some((0, 0)) => {}
+            id => return id == Some((1, 1)),
+        }
+    }
+    false
+}
+
+/// The class and id of the element at `at`, moving `at` past it without reading its
+/// parameters. `None` when it runs past the end of `b`, or past [`MAX_HEADER_PARTITIONS`]
+/// partitions counted in `partitions`.
+fn element_id(b: &[u8], at: &mut usize, partitions: &mut usize) -> Option<(u8, u8)> {
+    let word = |at: &mut usize| -> Option<u16> {
+        let w = b.get(*at..at.checked_add(2)?)?;
+        *at += 2;
+        Some(u16::from_be_bytes([*w.first()?, *w.get(1)?]))
+    };
+    let skip = |at: &mut usize, n: usize| -> Option<()> {
+        let end = at.checked_add(n)?;
+        if end > b.len() {
+            return None;
+        }
+        *at = end + (n & 1);
+        Some(())
+    };
+    let h = word(at)?;
+    let (class, id, len) = ((h >> 12) as u8, ((h >> 5) & 0x7F) as u8, usize::from(h & 0x1F));
+    if len < 31 {
+        skip(at, len)?;
+        return Some((class, id));
+    }
+    // A joined element past MAX_ELEMENT is refused, as the parser refuses it.
+    let mut joined = 0usize;
+    loop {
+        *partitions += 1;
+        if *partitions > MAX_HEADER_PARTITIONS {
+            return None;
+        }
+        let w = word(at)?;
+        joined += usize::from(w & 0x7FFF);
+        if joined > MAX_ELEMENT {
+            return None;
+        }
+        skip(at, usize::from(w & 0x7FFF))?;
+        if w & 0x8000 == 0 {
+            return Some((class, id));
+        }
+    }
 }
 
 /// Read the first picture of a binary CGM. A picture without a metric scale is scaled so its
 /// longer side is `abstract_side` points (72 when that is not a positive number).
 pub fn parse(bytes: &[u8], abstract_side: f64) -> Result<Cgm, CgmError> {
+    parse_with(bytes, abstract_side, MAX_ELEMENT)
+}
+
+/// [`parse`] with `max_element` as the most bytes one element's joined parameters may take.
+pub(crate) fn parse_with(bytes: &[u8], abstract_side: f64, max_element: usize) -> Result<Cgm, CgmError> {
     let mut els = Elements::new(bytes);
+    els.max = max_element;
     match els.next() {
         Some(Ok(e)) if (e.class, e.id) == (0, 1) => {}
         _ => {
@@ -119,8 +188,12 @@ pub fn parse(bytes: &[u8], abstract_side: f64) -> Result<Cgm, CgmError> {
                 p.cut(TruncationReason::OpcodeLimitExceeded);
                 break;
             }
-            Err(()) => {
+            Err(Broken::Eof) => {
                 p.cut(TruncationReason::PrematureEof);
+                break;
+            }
+            Err(Broken::TooLong) => {
+                p.cut(TruncationReason::OpcodeLimitExceeded);
                 break;
             }
         };
@@ -146,17 +219,28 @@ struct Element<'a> {
     params: std::borrow::Cow<'a, [u8]>,
 }
 
+/// Why the walk over a file's elements ended early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Broken {
+    /// An element runs past the end of the file.
+    Eof,
+    /// An element's parameters grow past [`MAX_ELEMENT`].
+    TooLong,
+}
+
 /// The elements of a binary CGM in order. An element that runs past the end of the file, or
 /// whose parameters grow past [`MAX_ELEMENT`], ends the walk with an error.
 struct Elements<'a> {
     b: &'a [u8],
     at: usize,
     done: bool,
+    /// Most bytes one element's joined parameters may take.
+    max: usize,
 }
 
 impl<'a> Elements<'a> {
     fn new(b: &'a [u8]) -> Self {
-        Self { b, at: 0, done: false }
+        Self { b, at: 0, done: false, max: MAX_ELEMENT }
     }
 
     fn word(&mut self) -> Option<u16> {
@@ -172,45 +256,49 @@ impl<'a> Elements<'a> {
         Some(d)
     }
 
-    fn read(&mut self) -> Option<Element<'a>> {
-        let h = self.word()?;
+    fn read(&mut self) -> Result<Element<'a>, Broken> {
+        let h = self.word().ok_or(Broken::Eof)?;
         let (class, id, len) = ((h >> 12) as u8, ((h >> 5) & 0x7F) as u8, usize::from(h & 0x1F));
         if len < 31 {
-            let d = self.data(len)?;
-            return Some(Element { class, id, params: std::borrow::Cow::Borrowed(d) });
+            let d = self.data(len).ok_or(Broken::Eof)?;
+            return Ok(Element { class, id, params: std::borrow::Cow::Borrowed(d) });
         }
         // The long form: partitions of up to 32767 bytes, each but the last flagged.
-        let mut joined: Option<Vec<u8>> = None;
+        let mut joined: Vec<u8> = Vec::new();
+        let mut first = true;
         loop {
-            let w = self.word()?;
-            let d = self.data(usize::from(w & 0x7FFF))?;
-            if w & 0x8000 == 0 && joined.is_none() {
-                return Some(Element { class, id, params: std::borrow::Cow::Borrowed(d) });
+            let w = self.word().ok_or(Broken::Eof)?;
+            let d = self.data(usize::from(w & 0x7FFF)).ok_or(Broken::Eof)?;
+            if w & 0x8000 == 0 && first {
+                if d.len() > self.max {
+                    return Err(Broken::TooLong);
+                }
+                return Ok(Element { class, id, params: std::borrow::Cow::Borrowed(d) });
             }
-            let v = joined.get_or_insert_with(Vec::new);
-            if v.len() + d.len() > MAX_ELEMENT {
-                return None;
+            first = false;
+            if joined.len() + d.len() > self.max {
+                return Err(Broken::TooLong);
             }
-            v.extend_from_slice(d);
+            joined.extend_from_slice(d);
             if w & 0x8000 == 0 {
-                return joined.map(|v| Element { class, id, params: std::borrow::Cow::Owned(v) });
+                return Ok(Element { class, id, params: std::borrow::Cow::Owned(joined) });
             }
         }
     }
 }
 
 impl<'a> Iterator for Elements<'a> {
-    type Item = Result<Element<'a>, ()>;
+    type Item = Result<Element<'a>, Broken>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.done || self.at >= self.b.len() {
             return None;
         }
         let r = self.read();
-        if r.is_none() {
+        if r.is_err() {
             self.done = true;
         }
-        Some(r.ok_or(()))
+        Some(r)
     }
 }
 
@@ -297,7 +385,6 @@ struct State {
     vdc_extent: Option<[f64; 4]>,
     background: Option<[u8; 3]>,
     // Control.
-    transparent: bool,
     clip: Option<[f64; 4]>,
     clip_on: bool,
     mitre: f64,
@@ -355,7 +442,6 @@ impl State {
             edge_spec: Spec::Scaled,
             vdc_extent: None,
             background: None,
-            transparent: false,
             clip: None,
             clip_on: true,
             mitre: 10.0,
@@ -661,6 +747,19 @@ fn arc(path: &mut Path, c: [f64; 2], u: [f64; 2], v: [f64; 2], t0: f64, t1: f64)
     }
 }
 
+/// A polygon's visible edges that ended back at its first point, joined to the run that left
+/// it: the run at `edges.segs[at..end]` (a move to the first point and its lines) is moved to
+/// the end without its move, so the first point is a join and not two ends.
+fn join_first_run(edges: &mut Path, at: usize, end: Option<usize>) {
+    let Some(end) = end else { return };
+    if at >= end || end > edges.segs.len() || !matches!(edges.segs.get(at), Some(Seg::Move(..))) {
+        return;
+    }
+    let len = end - at;
+    edges.segs[at..].rotate_left(len);
+    edges.segs.remove(edges.segs.len() - len);
+}
+
 /// Text waiting for its APPEND TEXT elements.
 struct PendingText {
     at: [f64; 2],
@@ -724,15 +823,14 @@ impl Player {
         let params = &e.params[..];
         match (e.class, e.id) {
             (0, 2) => {
+                // A picture counts as complete only after its END PICTURE.
                 self.flush_text();
                 self.end_figure();
-                self.ended = self.seen_picture;
                 return Flow::Stop;
             }
             (0, 3) => {
                 if self.seen_picture {
                     self.notes.more_pictures = true;
-                    self.ended = true;
                     return Flow::Stop;
                 }
                 self.seen_picture = true;
@@ -799,10 +897,9 @@ impl Player {
         self.pic.width = w;
         self.pic.height = h;
         self.in_picture = true;
-        // A colored background fills the picture unless the background is transparent.
+        // A colored background fills the picture. TRANSPARENCY applies to auxiliary colors only.
         if let Some(bg) = self.st.background
             && bg != [255, 255, 255]
-            && !self.st.transparent
         {
             let segs = vec![Seg::Move(0.0, 0.0), Seg::Line(w, 0.0), Seg::Line(w, h), Seg::Line(0.0, h), Seg::Close];
             self.push(Item::Path {
@@ -834,6 +931,10 @@ impl Player {
             (1, 13) => {
                 let mut fonts = Vec::new();
                 while p.left() > 0 {
+                    if fonts.len() == MAX_FONTS {
+                        self.notes.fonts_cut = true;
+                        break;
+                    }
                     fonts.push(p.string(&mut self.notes)?);
                 }
                 st.fonts = Arc::new(fonts);
@@ -870,7 +971,6 @@ impl Player {
             }
             (3, 1) => st.vdc_int = precision(p.i(st)?)?,
             (3, 2) => st.vdc_real = Real::from(p.e()?, p.i(st)?, p.i(st)?)?,
-            (3, 4) => st.transparent = p.e()? == 1,
             (3, 5) => st.clip = Some(rect(st, p)?),
             (3, 6) => st.clip_on = p.e()? == 1,
             (3, 19) => st.mitre = p.r(st)?,
@@ -927,10 +1027,17 @@ impl Player {
         }
         let [x1, y1, x2, y2] = st.clip.unwrap_or(st.extent());
         let (a, b) = (map.pt([x1, y1]), map.pt([x2, y2]));
-        // Keep oversized clips finite without moving an off-frame clip into the picture.
-        let limit = (map.side.max(1.0) * 1024.0).min(f64::from(f32::MAX));
-        let r = [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])].map(|v| v.clamp(-limit, limit) as f32);
-        r.iter().all(|v| v.is_finite()).then(|| vec![r])
+        // The clip rectangle is intersected with the picture's frame; one outside it clips
+        // everything away.
+        let (w, h) = (f64::from(self.pic.width), f64::from(self.pic.height));
+        let r = [a[0].min(b[0]).max(0.0), a[1].min(b[1]).max(0.0), a[0].max(b[0]).min(w), a[1].max(b[1]).min(h)];
+        if r.iter().any(|v| v.is_nan()) {
+            return None;
+        }
+        if r[0] >= r[2] || r[1] >= r[3] {
+            return Some(Vec::new());
+        }
+        Some(vec![r.map(|v| v as f32)])
     }
 
     /// A width or a size as `spec` gives it, in points (`None`: `nominal`).
@@ -1300,6 +1407,11 @@ impl Player {
         let mut prev: Option<([f64; 2], i64)> = None;
         let mut edge_open = false;
         let mut all_visible = true;
+        // Where this polygon's edges start in `edges`, and where its first run of visible edges
+        // ends when that run starts at its first point.
+        let mut contour_at = 0usize;
+        let mut first_run: Option<usize> = None;
+        let mut starts_visible = false;
         while p.left() > 0 {
             // Reserve this point, any preceding closure, and the final closing edge before
             // decoding the next record, even if its coordinates or flag are damaged.
@@ -1324,7 +1436,12 @@ impl Player {
                         if !edge_open {
                             edges.move_to(a);
                         }
-                        if all_visible { edges.close() } else { edges.line_to(start.unwrap_or(a)) }
+                        if all_visible {
+                            edges.close();
+                        } else {
+                            edges.line_to(start.unwrap_or(a));
+                            join_first_run(&mut edges, contour_at, first_run.filter(|_| starts_visible));
+                        }
                     }
                     fill.close();
                     start = None;
@@ -1339,6 +1456,9 @@ impl Player {
                     edge_open = true;
                 }
                 Some(_) => {
+                    if starts_visible && first_run.is_none() {
+                        first_run = Some(edges.segs.len());
+                    }
                     edge_open = false;
                     all_visible = false;
                 }
@@ -1347,6 +1467,9 @@ impl Player {
             if start.is_none() {
                 fill.move_to(q);
                 start = Some(q);
+                contour_at = edges.segs.len();
+                first_run = None;
+                starts_visible = draw_edges && flag == 1;
             } else {
                 fill.line_to(q);
             }
@@ -1357,7 +1480,12 @@ impl Player {
                 if !edge_open {
                     edges.move_to(a);
                 }
-                if all_visible { edges.close() } else { edges.line_to(s) }
+                if all_visible {
+                    edges.close();
+                } else {
+                    edges.line_to(s);
+                    join_first_run(&mut edges, contour_at, first_run.filter(|_| starts_visible));
+                }
             }
             fill.close();
         }
@@ -1525,7 +1653,7 @@ impl Player {
         })));
     }
 
-    /// CELL ARRAY. One past the cell or byte limits, or whose cells can't be read, is counted in
+    /// CELL ARRAY. One past the item, cell or byte limits, or whose cells can't be read, is counted in
     /// `dropped_images`; one without its parameters is `None`.
     fn cell_array(&mut self, p: &mut Params, st: &State, map: Map) -> Option<()> {
         let (pp, qq, rr) = (p.point(st)?, p.point(st)?, p.point(st)?);
@@ -1537,6 +1665,12 @@ impl Player {
         let n = u64::from(nx) * u64::from(ny);
         if n > MAX_CELLS || self.kept.saturating_add(n as usize * 4) > MAX_BYTES {
             self.pic.dropped_images += 1;
+            return Some(());
+        }
+        // A picture already at its item limit keeps no more bitmaps: the array is not decoded.
+        if self.pic.items.len() >= MAX_ITEMS {
+            self.pic.dropped_images += 1;
+            self.cut(TruncationReason::OpcodeLimitExceeded);
             return Some(());
         }
         let comps: usize = if st.direct { if st.cmyk { 4 } else { 3 } } else { 1 };

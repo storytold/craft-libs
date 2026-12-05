@@ -271,13 +271,26 @@ fn polygon_set_edges_join_until_a_hidden_edge() {
         let c = read(&cgm(&[], &[extent()], &[solid(), el(5, 30, &be(&[1])), el(4, 8, &be(&[0, 0, 1, 100, 0, flag, 100, 100, 1, 0, 100, 3]))]));
         let [_, Item::Path { segs, stroke: Some(_), .. }] = &c.picture.items[..] else { panic!("a fill and its edges") };
         if hidden {
-            assert!(matches!(&segs[..], [Seg::Move(..), Seg::Line(..), Seg::Move(..), Seg::Line(..), Seg::Line(..)]));
+            // The visible edges run C→D→A→B, one run through the first point.
+            assert!(matches!(&segs[..], [Seg::Move(..), Seg::Line(..), Seg::Line(..), Seg::Line(..)]), "{segs:?}");
         } else {
             assert!(matches!(&segs[..], [Seg::Move(..), Seg::Line(..), Seg::Line(..), Seg::Line(..), Seg::Close]));
         }
         assert_eq!(c.notes.damaged_elements, 0);
         assert!(!c.picture.truncated);
     }
+}
+
+#[test]
+fn polygon_set_edges_that_run_through_the_first_point_join_there() {
+    use craft_metafile::Seg;
+
+    // A, B, C, D with flags 1, 0, 1, 3: the visible edges C→D→A→B are one run.
+    let c = read(&cgm(&[], &[extent()], &[solid(), el(5, 30, &be(&[1])), el(4, 8, &be(&[0, 0, 1, 100, 0, 0, 100, 100, 1, 0, 100, 3]))]));
+    let [_, Item::Path { segs, stroke: Some(_), .. }] = &c.picture.items[..] else { panic!("a fill and its edges") };
+    let [Seg::Move(..), Seg::Line(..), Seg::Line(ax, ay), Seg::Line(..)] = &segs[..] else { panic!("one run: {segs:?}") };
+    let a = pt(0.0, 0.0);
+    assert!((f64::from(*ax) - a.x).abs() < 1e-3 && (f64::from(*ay) - a.y).abs() < 1e-3, "A is inside the run");
 }
 
 #[test]
@@ -474,11 +487,9 @@ fn paths_whose_real_coordinates_overflow_are_counted_once_per_element() {
     }
 }
 
-#[test]
-fn a_picture_past_its_item_limit_stops_there() {
-    // More markers than a picture keeps items, in one element written in partitions, then a
-    // primitive the reader doesn't play: past the limit it is not reached.
-    let points = be(&[100, 100]).repeat((1 << 20) + 1);
+/// One POLYMARKER of `n` plus markers (four segments each), written in partitions.
+fn plus_markers(n: usize) -> Vec<Vec<u8>> {
+    let points = be(&[100, 100]).repeat(n);
     let mut body = Vec::new();
     for (i, part) in points.chunks(32_766).enumerate() {
         if i == 0 {
@@ -488,10 +499,33 @@ fn a_picture_past_its_item_limit_stops_there() {
         body.extend((more | part.len() as u16).to_be_bytes());
         body.extend(part);
     }
-    let c = read(&cgm(&[], &[extent()], &[body, el(4, 24, &be(&[0, 0]))]));
+    vec![el(5, 6, &be(&[2])), body]
+}
+
+#[test]
+fn a_picture_past_its_item_limit_stops_there() {
+    // More markers than a picture keeps items, then a primitive the reader doesn't play: past
+    // the limit it is not reached. Plus markers stay well inside the segment limit.
+    let c = read(&cgm(&[], &[extent()], &[plus_markers((1 << 20) + 1), vec![el(4, 24, &be(&[0, 0]))]].concat()));
     assert!(c.picture.truncated);
-    assert!(!c.picture.items.is_empty());
+    assert_eq!(c.picture.items.len(), 1 << 20);
     assert_eq!(c.picture.skipped_records, 0);
+}
+
+#[test]
+fn a_cell_array_at_the_item_limit_is_counted_as_dropped() {
+    let cells = el(4, 9, &[be(&[0, 0, 10, 10, 10, 0, 1, 1, 8, 1]), vec![1, 0]].concat());
+    {
+        // Its cells are cut short: at the limit the array is dropped without being decoded.
+        let short = el(4, 9, &be(&[0, 0, 10, 10, 10, 0, 1, 1, 8, 1]));
+        let full = read(&cgm(&[], &[extent()], &[plus_markers(1 << 20), vec![short]].concat()));
+        assert_eq!(full.picture.truncation_reason, Some(craft_metafile::TruncationReason::OpcodeLimitExceeded));
+        assert_eq!((full.picture.items.len(), full.picture.dropped_images), (1 << 20, 1));
+    }
+    let room = read(&cgm(&[], &[extent()], &[plus_markers((1 << 20) - 1), vec![cells]].concat()));
+    assert!(!room.picture.truncated);
+    assert_eq!(room.picture.dropped_images, 0);
+    assert!(matches!(room.picture.items.last(), Some(Item::Bitmap { .. })));
 }
 
 #[test]
@@ -524,6 +558,32 @@ fn the_clip_rectangle_clips_what_follows_while_clipping_is_on() {
     assert_eq!(region(&items[1]), Some(vec![[0.0, 144.0, 288.0, 288.0]]));
     let off = read(&cgm(&[], &[extent()], &[solid(), el(3, 6, &be(&[0])), el(4, 11, &be(&[0, 0, 10, 10]))])).picture.items;
     assert_eq!(region(&off[0]), None);
+    // A clip rectangle reaching past the extent is cut to it, and one outside it hides everything.
+    let past = [solid(), el(3, 5, &be(&[500, 0, 1500, 500])), el(4, 11, &be(&[0, 0, 10, 10]))];
+    assert_eq!(region(&read(&cgm(&[], &[extent()], &past)).picture.items[0]), Some(vec![[288.0, 0.0, 576.0, 288.0]]));
+    let outside = [solid(), el(3, 5, &be(&[1100, 0, 1500, 500])), el(4, 11, &be(&[0, 0, 10, 10]))];
+    assert_eq!(region(&read(&cgm(&[], &[extent()], &outside)).picture.items[0]), Some(Vec::new()));
+}
+
+#[test]
+fn transparency_leaves_the_background_drawn() {
+    let background = el(2, 7, &[255, 0, 0]);
+    let c = read(&cgm(&[], &[extent(), direct(), background, el(3, 4, &be(&[1]))], &[solid(), el(4, 11, &be(&[0, 0, 10, 10]))]));
+    let Item::Path { fill, .. } = &c.picture.items[0] else { panic!("the background") };
+    assert_eq!(*fill, Some([255, 0, 0, 255]));
+    assert_eq!(c.picture.items.len(), 2);
+}
+
+#[test]
+fn a_font_list_keeps_its_first_256_names() {
+    let names: Vec<u8> = (0..300).flat_map(|i| s(&format!("F{i}"))).collect();
+    let text = |font: i16| [el(5, 10, &be(&[font])), el(4, 4, &[be(&[100, 100, 1]), s("x")].concat())];
+    let bytes = cgm(&[el(1, 13, &names)], &[extent()], &[text(256), text(257)].concat());
+    let c = read(&bytes);
+    assert!(c.notes.fonts_cut);
+    let [Item::Text(a), Item::Text(b)] = &c.picture.items[..] else { panic!("two texts: {:?}", c.picture.items) };
+    assert_eq!(a.font.family, "F255");
+    assert_ne!(b.font.family, "F256");
 }
 
 #[test]
@@ -545,14 +605,14 @@ fn clip_coordinates_beyond_f32_keep_clipping_the_picture() {
     let frame = Rect::new(0.0, 0.0, f64::from(c.picture.width), f64::from(c.picture.height));
     for (i, item) in c.picture.items.iter().enumerate() {
         let Item::Path { region: Some(region), .. } = item else { panic!("a clipped path: {item:?}") };
+        if i == 0 {
+            assert!(region.is_empty(), "a clip outside the frame hides everything: {region:?}");
+            continue;
+        }
         let [r] = &region[..] else { panic!("one clip rectangle: {region:?}") };
         assert!(r.iter().all(|v| v.is_finite()));
         let clip = Rect::new(f64::from(r[0]), f64::from(r[1]), f64::from(r[2]), f64::from(r[3]));
-        if i == 0 {
-            assert!(clip.x1 < frame.x0 || clip.y0 > frame.y1, "{clip:?}");
-        } else {
-            assert!(clip.x0 <= frame.x0 && clip.y0 <= frame.y0 && clip.x1 >= frame.x1 && clip.y1 >= frame.y1, "{clip:?}");
-        }
+        assert!(clip.x0 <= frame.x0 && clip.y0 <= frame.y0 && clip.x1 >= frame.x1 && clip.y1 >= frame.y1, "{clip:?}");
     }
 }
 
@@ -608,6 +668,25 @@ fn files_that_are_not_binary_cgm_are_refused() {
     b.extend(el(0, 2, &[]));
     assert!(is_cgm(&b));
     assert_eq!(parse_cgm(&b, 576.0), Err(CgmError::NoPicture));
+    // No-ops between BEGIN METAFILE and METAFILE VERSION are skipped; another element is not.
+    let with = |between: Vec<u8>| [el(0, 1, &s("x")), between, el(1, 1, &be(&[1]))].concat();
+    assert!(is_cgm(&with([el(0, 0, &[]), el(0, 0, &[0, 0])].concat())));
+    assert!(!is_cgm(&with(el(1, 2, &s("d")))));
+}
+
+#[test]
+fn a_picture_without_end_picture_is_cut_short() {
+    let mut b = el(0, 1, &s("test"));
+    b.extend(el(1, 1, &be(&[1])));
+    b.extend(el(0, 3, &s("p1")));
+    b.extend(extent());
+    b.extend(el(0, 4, &[]));
+    b.extend(solid());
+    b.extend(el(4, 11, &be(&[0, 0, 100, 100])));
+    b.extend(el(0, 2, &[]));
+    let p = read(&b).picture;
+    assert_eq!(p.items.len(), 1);
+    assert_eq!(p.truncation_reason, Some(craft_metafile::TruncationReason::PrematureEof));
 }
 
 #[test]
