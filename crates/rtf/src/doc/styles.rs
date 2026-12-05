@@ -230,6 +230,9 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "fi"
             | "brdrw"
             | "brdrcf"
+            // A character border is character formatting: `\chbrdr` and the border words that
+            // follow it are replayed from an `\oldcprops` group.
+            | "chbrdr"
     ) || (w.starts_with("ul") && w.len() <= 8)
         || w.starts_with("brdr")
 }
@@ -255,7 +258,11 @@ pub(super) fn is_char_format_word(w: &str) -> bool {
             | "chcbpat"
             | "cb"
             | "v"
+            // A character border is character formatting: `\chbrdr` and the border words that
+            // follow it belong in an `\oldcprops` group's replay.
+            | "chbrdr"
     ) || (w.starts_with("ul") && w.len() <= 8)
+        || w.starts_with("brdr")
 }
 
 /// The spacing and indents in points of the paragraph formatting `st`.
