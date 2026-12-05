@@ -62,6 +62,8 @@ struct GateState {
     started: usize,
     active: usize,
     peak: usize,
+    /// A held render gave up waiting after [`HANG_GUARD`] and went on without [`Gate::open`].
+    expired: bool,
 }
 
 /// Holds renders until the test lets them go, and counts how many run at the same time.
@@ -97,6 +99,10 @@ impl Gate {
         self.lock().peak
     }
 
+    fn expired(&self) -> bool {
+        self.lock().expired
+    }
+
     /// Wait until `count` renders have started.
     fn wait_started(&self, count: usize) {
         let mut state = self.lock();
@@ -121,6 +127,7 @@ impl Gate {
         while state.held {
             let left = give_up.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                state.expired = true;
                 break;
             }
             state = self.changed.wait_timeout(state, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
@@ -451,8 +458,10 @@ fn a_caller_waiting_on_a_dropped_ask_gets_failed_and_does_not_queue_it_again() {
     for n in 2..=i64::try_from(QUEUE_MAX + extra).unwrap() {
         assert!(matches!(fetcher.fetch(key(n), 1.0, 1, Duration::ZERO), Fetched::TimedOut));
     }
-    // A caller left waiting would get TimedOut at its deadline instead.
+    // A caller left waiting would only wake when frame 0's held render gave up, so the gate must
+    // still be holding it when the waiter returns.
     let outcome = waiter.join().unwrap();
+    assert!(!rig.fake.gate.expired(), "the waiter returned only after the held render gave up");
     assert!(matches!(&outcome, Fetched::Failed(message) if message.contains("dropped")), "{outcome:?}");
     // Frame 1 plus the others make QUEUE_MAX + extra asks for QUEUE_MAX places. A caller that queued
     // frame 1 again would evict more.
