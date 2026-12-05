@@ -92,7 +92,7 @@ fn button(rig: &Rig) -> craft_ui::testing::Target {
 /// one-tool slot shows a one-row flyout; a single click opens nothing.
 #[trial]
 fn an_opted_in_rail_opens_the_checked_group_on_a_double_click() {
-    use craft_ui::contract::{ShowContainer as _, Tracked};
+    use craft_ui::contract::Tracked;
     use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
     for (opted_in, initially, label, rows) in
         [(false, UNDO, "Undo", 0), (true, UNDO, "Undo", 2), (true, CUT, "Undo", 2), (true, UNDO, "Cut", 1), (false, UNDO, "Cut", 0)]
