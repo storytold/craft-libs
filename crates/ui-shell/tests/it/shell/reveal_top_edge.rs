@@ -4,12 +4,13 @@
 
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::display::Text;
-use craft_ui::runtime::env::{RootEnv, WindowKey};
+use craft_ui::runtime::env::{RevealEdge, RootEnv, WindowKey};
 use craft_ui::runtime::focus::{KeyUse, host_canvas};
+use craft_ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
 use craft_ui::shell::{AppShell, ScreenMode, Slot};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Frames, trial};
-use egui::{Event, Key, Modifiers, Pos2, Sense, pos2};
+use egui::{Event, Key, Modifiers, Pos2, Rect, Sense, ViewportId, pos2};
 
 /// Inside the top strip, away from the start and end strips.
 const TOP: Pos2 = pos2(400.0, 1.0);
@@ -29,6 +30,11 @@ fn window() -> Frames {
 /// One frame of a document window's shell, a title bar, an options bar, a status bar and a tool rail around a
 /// document canvas, with nothing focused so Tab reaches the shell. Returns the slots it laid out.
 fn pass(windows: &mut Frames, mode: &mut ScreenMode, events: Vec<Event>) -> Vec<&'static str> {
+    laid(windows, mode, events).into_iter().map(|(key, _)| key).collect()
+}
+
+/// One frame of [`pass`]'s shell. Returns the slots it laid out, with their rects.
+fn laid(windows: &mut Frames, mode: &mut ScreenMode, events: Vec<Event>) -> Vec<(&'static str, Rect)> {
     let mut slots = Vec::new();
     windows.frame(events, |ui| {
         let out = AppShell::new(WindowKey::main())
@@ -67,7 +73,7 @@ fn pass(windows: &mut Frames, mode: &mut ScreenMode, events: Vec<Event>) -> Vec<
                 host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
             })
             .show(ui, &mut ());
-        slots = out.regions.slots.iter().map(|(key, _)| *key).collect();
+        slots = out.regions.slots;
     });
     slots
 }
@@ -118,4 +124,16 @@ fn the_top_edge_still_reveals_in_full_screen_with_menu_bar_after_tab() {
     at(&mut windows, &mut mode, MIDDLE);
     assert!(tab(&mut windows, &mut mode).is_empty(), "Tab there hides every slot");
     assert!(at(&mut windows, &mut mode, TOP).contains(&"options"), "the pointer at the top edge reveals the options bar, as before");
+}
+
+#[trial]
+fn a_command_top_reveal_in_full_screen_holds_while_the_pointer_is_over_the_bars() {
+    let mut windows = window();
+    let mut mode = ScreenMode::FullScreen;
+    at(&mut windows, &mut mode, MIDDLE);
+    request_chrome_toggle(&windows.ctx, ViewportId::ROOT, ChromeToggle::Reveal(Some(RevealEdge::Top)));
+    let revealed: Vec<_> = (0..3).map(|_| laid(&mut windows, &mut mode, vec![])).last().expect("three passes");
+    let (_, bar) = *revealed.iter().find(|(key, _)| *key == "options").expect("the command reveals the options bar");
+    assert!(at(&mut windows, &mut mode, bar.center()).contains(&"options"), "the pointer moving onto the revealed bar keeps it shown");
+    assert!(!at(&mut windows, &mut mode, MIDDLE).contains(&"options"), "the pointer leaving the bar hides it");
 }

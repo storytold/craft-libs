@@ -220,11 +220,14 @@ impl Reveal {
         }
         let pointer = aim.pointer.filter(|point| aim.window.contains(*point));
         for edge in EDGES {
-            if !mode.top && edge == RevealEdge::Top {
+            if !mode.only && edge == RevealEdge::Top {
                 self.edges[at(edge)] = false;
                 continue;
             }
-            let in_zone = pointer.is_some_and(|point| strip(aim.window, edge, aim.rtl).contains(point));
+            // Where the top strip does not reveal, a top reveal a command started still holds while the pointer is
+            // over its bars.
+            let starts = mode.top || edge != RevealEdge::Top;
+            let in_zone = starts && pointer.is_some_and(|point| strip(aim.window, edge, aim.rtl).contains(point));
             let over_slot =
                 self.edges[at(edge)] && pointer.is_some_and(|point| self.shown.iter().any(|(shown, rect)| *shown == edge && rect.contains(point)));
             self.edges[at(edge)] = in_zone || over_slot;
