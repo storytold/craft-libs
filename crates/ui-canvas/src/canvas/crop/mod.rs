@@ -867,8 +867,11 @@ impl Component for CropOverlay<'_> {
         let mut space = space_of(&cx.env, cx.rect);
         // An image-mode gesture moves the view with the frame, and the host takes that view in the next pass: painted
         // through this pass's view the frame would jump by the step for a pass and back, so it paints through the new one.
+        // The gesture's view comes from the press, so it keeps this pass's canvas rect, as the canvas settles it.
         if let Some(view) = self.report.view {
+            let rect = space.view.rect;
             space.view = view;
+            space.view.rect = rect;
         }
         let live = cx.recall::<Live>();
         let frame = self.shown(cx.value(), &space.view);
