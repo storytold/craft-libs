@@ -148,7 +148,7 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
 /// Whether `art` at the pointer `at` lies inside `region` with no layer above the region's layer over it.
 fn shows_whole(ctx: &Context, region: &cursor::CursorRegion, art: &Art, at: Pos2) -> bool {
     let Some(bounds) = art.bounds().map(|bounds| bounds.translate(at.to_vec2())) else { return true };
-    region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, None).iter().any(|over| over.intersects(bounds))
+    region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, &[]).iter().any(|over| over.intersects(bounds))
 }
 
 /// Paints `art` at the pointer `at` (screen space) on `region`'s layer, clipped to the region.

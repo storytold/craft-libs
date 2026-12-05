@@ -327,6 +327,9 @@ pub(crate) struct Persist {
     outside_press: Option<Pos2>,
     /// The top live modal layer of the last finished pass in this viewport.
     top_modal: Option<TopModal>,
+    /// The live modal layers over the whole window of the last finished pass in this viewport, bottom to top: the last
+    /// one is `top_modal`.
+    modals: Vec<TopModal>,
     /// A popup stands over a modal layer here, as of the last finished pass.
     popup_over_modal: bool,
     /// The layers that first showed while the primary button was held, until that press ends.
@@ -1057,6 +1060,11 @@ pub(crate) fn end_pass(ctx: &Context) {
         let top = current.iter().rev().find(|entry| entry.blocks_window() && !entry.exiting);
         persist.modal = top.map(|entry| persist.appeared.get(&entry.id).map_or(now, |(frame, _)| *frame));
         persist.top_modal = top.map(|entry| TopModal { id: entry.id, cover: entry.cover });
+        persist.modals = current
+            .iter()
+            .filter(|entry| entry.blocks_window() && !entry.exiting)
+            .map(|entry| TopModal { id: entry.id, cover: entry.cover })
+            .collect();
         persist.popup_over_modal = current.iter().filter(|entry| entry.rank == Rank::Popup && !entry.exiting).any(|popup| {
             let mut at = popup.parent;
             while let Some(parent) = at.and_then(|id| current.iter().find(|entry| entry.id == id)) {
@@ -1320,6 +1328,11 @@ pub(crate) fn below_pass_modal(ctx: &Context, layer: Layer) -> Option<bool> {
 /// The top live modal layer shown in `viewport` as of its last finished pass.
 pub(crate) fn top_modal_in(ctx: &Context, viewport: ViewportId) -> Option<TopModal> {
     with_persist(ctx, viewport, |persist| persist.top_modal)
+}
+
+/// The live modal layers shown in `viewport` as of its last finished pass, bottom to top.
+pub(crate) fn modals_in(ctx: &Context, viewport: ViewportId) -> Vec<TopModal> {
+    with_persist(ctx, viewport, |persist| persist.modals.clone())
 }
 
 /// Whether the layer `id` is the top modal layer of some live viewport.
