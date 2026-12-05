@@ -235,6 +235,18 @@ fn an_equal_gap_the_other_axis_snaps_away_from_does_not_pull() {
 }
 
 #[test]
+fn the_other_axis_snap_can_bring_a_box_level_with_a_row() {
+    // A 0,0 to 100,100 and C 300,0 to 400,100, whose edges catch only what overlaps them; B (50 x 50) just below the
+    // row. The guide at y 95 lifts B into the row, where x 175 centres it between A and C with gaps of 75.
+    let mut targets = SnapTargets::new().pull_to_equal_gaps();
+    targets.add_rect(Rect::new(0.0, 0.0, 100.0, 100.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add_rect(Rect::new(300.0, 0.0, 400.0, 100.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add(guide(Axis::X, 95.0));
+    let (offset, _) = targets.snap_rect(Rect::new(178.0, 100.0, 228.0, 150.0), SNAP_PX);
+    assert_eq!(offset, Vec2::new(-3.0, -5.0));
+}
+
+#[test]
 fn a_nearer_edge_or_centre_wins_over_equal_spacing() {
     // B's top at 404: the document's centre line 400 is 4 away, the equal gap 410 is 6 away.
     let (offset, lines) = column().snap_rect(b_at_top(404.0), SNAP_PX);

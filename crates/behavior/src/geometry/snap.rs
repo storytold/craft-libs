@@ -623,7 +623,7 @@ impl SnapTargets {
             let all = [lo, hi, (lo + hi) / 2.0];
             if centres { all.to_vec() } else { all[..2].to_vec() }
         };
-        // Per axis: the nearest edge or centre target's offset, and an equal-gap offset where that pulls nearer.
+        // Per axis: the nearest edge or centre target's offset.
         let mut picks: Vec<(Axis, Option<f64>, Option<f64>)> = Vec::new();
         for &along in alongs {
             let (_, _, other) = across(along);
@@ -636,18 +636,39 @@ impl SnapTargets {
                     }
                 }
             }
-            // Equal spacing pulls a little further than an edge, and an edge or centre as near or nearer wins.
-            let mut gap: Option<f64> = None;
-            if self.equal_gap_pull && kinds.contains(SnapKind::LayerEdge) {
-                let reach = tolerance * EQUAL_GAP_PX / SNAP_PX;
-                for d in self.equal_gap_offsets(&rect, across_axis(along)) {
-                    let nearest = gap.or(best);
-                    if d.abs() <= reach && nearest.is_none_or(|b| d.abs() < b.abs() - TIE) {
+            picks.push((along, best, None));
+        }
+        // Then an equal-gap offset where that pulls nearer: equal spacing pulls a little further than an edge, and an
+        // edge or centre as near or nearer wins. Its neighbours are looked up where the box is and where the other
+        // axis's snap moves it, which can bring the box level with a run.
+        if self.equal_gap_pull && kinds.contains(SnapKind::LayerEdge) {
+            let reach = tolerance * EQUAL_GAP_PX / SNAP_PX;
+            let plain: Vec<(Axis, Option<f64>)> = picks.iter().map(|&(along, best, _)| (along, best)).collect();
+            for pick in &mut picks {
+                let gap_axis = across_axis(pick.0);
+                let mut shift = Vec2::ZERO;
+                for &(along, best) in &plain {
+                    if along != pick.0
+                        && let Some(d) = best
+                    {
+                        match along {
+                            Axis::Y => shift.x = d,
+                            Axis::X => shift.y = d,
+                        }
+                    }
+                }
+                let mut gap: Option<f64> = None;
+                let mut offsets = self.equal_gap_offsets(&rect, gap_axis);
+                if shift != Vec2::ZERO {
+                    offsets.extend(self.equal_gap_offsets(&(rect + shift), gap_axis));
+                }
+                for d in offsets {
+                    if d.abs() <= reach && gap.or(pick.1).is_none_or(|b| d.abs() < b.abs() - TIE) {
                         gap = Some(d);
                     }
                 }
+                pick.2 = gap;
             }
-            picks.push((along, best, gap));
         }
         let delta_of = |picks: &[(Axis, Option<f64>, Option<f64>)]| {
             let mut delta = Vec2::ZERO;
