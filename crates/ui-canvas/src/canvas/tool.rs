@@ -572,6 +572,15 @@ impl<'a> ToolContext<'a> {
         offset
     }
 
+    /// Adds the lines of the edges and centre of `rect` (document units) that already sit on a View > Snap To target
+    /// ([`Snap::aligned`]): a box the tool placed by its own snapping shows what it lines up with. Nothing when Control
+    /// suspends snapping or the canvas has no snap.
+    pub fn add_aligned(&mut self, rect: kurbo::Rect) {
+        if let Some(snap) = self.snap {
+            self.requests.snapped.extend(snap.aligned(rect, self.mods));
+        }
+    }
+
     /// Adds the snap lines a canvas control the tool shows snapped this pass, handed to the host in the same pass.
     pub fn add_snapped(&mut self, lines: impl IntoIterator<Item = SnapLine>) {
         self.requests.snapped.extend(lines);
