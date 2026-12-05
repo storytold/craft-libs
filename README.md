@@ -529,6 +529,7 @@ Framework docs:
 
 - [Craft framework](docs/craft-framework.md): the design, installation, architecture, design system, foundations,
   components, accessibility, tests, and the migration and landing plan.
+- [Shared crate behaviour](docs/shared-crate-contract.md): save, settings recovery and platform guards.
 - [Development workflow](docs/development.md): the `cl` commands, the one fixed feature set, what not to run
   locally, CI coverage, the profiles, the job pool and what a new worktree's first build costs.
 - [Writing a component](docs/authoring.md), the [component index](docs/components-index.md), the
