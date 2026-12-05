@@ -236,6 +236,34 @@ fn undo_steps_the_dialog_values_and_a_drag_is_one_step() {
     assert_eq!(radius(), dragged, "Redo brings the drag back");
 }
 
+#[trial]
+fn dialog_history_keeps_stepping_with_the_slider_number_field_focused() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).values(Bind::bound(&mut *shown.borrow_mut())).history(true).show(ui);
+    });
+    fixture.settle();
+    let radius = || values.borrow().number("radius");
+    let opened = radius();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the radius row has a slider");
+    fixture.drag(&slider, vec2(45.0, 0.0)).settle();
+    let first = radius();
+    fixture.drag(&slider, vec2(110.0, 0.0)).settle();
+    let second = radius();
+    assert_ne!(first, opened);
+    assert_ne!(second, first);
+
+    let undo = Modifiers::COMMAND;
+    let redo = Modifiers::COMMAND | Modifiers::SHIFT;
+    for (modifiers, expected) in [(undo, first), (undo, opened), (redo, first), (redo, second)] {
+        fixture.key(Key::Z, modifiers).settle();
+        assert_eq!(radius(), expected);
+        let tree = fixture.tree();
+        assert_eq!(tree.role_of(tree.focused_key()), Some(Role::SPIN_BUTTON));
+    }
+}
+
 // Holding the Preview box compares and leaves the preview on; the release turns it off.
 #[trial]
 fn holding_the_preview_box_compares_and_the_release_toggles_it() {

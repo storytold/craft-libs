@@ -1,5 +1,7 @@
 //! `SliderField`: Tab visits its slider and its number field in the order a reader meets them on the row.
 
+use std::{cell::Cell, rc::Rc};
+
 use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, TooltipSpec};
 use craft_ui::form::{Field, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
@@ -149,6 +151,32 @@ fn slider_pointer_focus_can_hand_off_to_the_number_field() {
             assert_eq!(tree.value_of(field), Some("25"));
         }
     }
+}
+
+#[trial]
+fn an_inert_slider_discards_its_pending_number_field_focus() {
+    let enabled = Rc::new(Cell::new(true));
+    let show_enabled = enabled.clone();
+    let mut value = 20.0;
+    let mut other_value = Some(5.0);
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).focus_after_slider().enabled(show_enabled.get()).show(ui);
+            NumberField::new("Other", Bind::bound(&mut other_value)).show(ui);
+        });
+    });
+    fixture.settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    fixture.press(&slider).release(&slider);
+    enabled.set(false);
+    fixture.settle();
+    let next = fixture.by_label("Other").expect("the other number field");
+    fixture.click(&next).settle();
+    assert_eq!(focused(&fixture), other("Other"));
+
+    enabled.set(true);
+    fixture.settle();
+    assert_eq!(focused(&fixture), other("Other"));
 }
 
 /// An enabled inline slider field's tooltip describes both its parts: the slider Tab reaches first and the number field

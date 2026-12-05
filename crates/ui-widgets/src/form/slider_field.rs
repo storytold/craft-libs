@@ -620,15 +620,18 @@ impl Component for SliderField<'_> {
         let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
         let handoff = cx.id.with("slider-field-pointer-focus");
         let can_focus = self.focus_after_slider && cx.resolved.enabled && !cx.resolved.read_only;
-        let field_view = if can_focus {
-            let (requested, revision) = cx.core.ctx.data_mut(|data| {
-                let requested = data.remove_temp::<bool>(handoff).unwrap_or(false);
-                let revision = data.get_temp_mut_or_default::<u64>(handoff);
-                if requested {
-                    *revision = revision.wrapping_add(1);
-                }
-                (requested, *revision)
-            });
+        let pending_focus = cx.core.ctx.data_mut(|data| {
+            let requested = data.remove_temp::<bool>(handoff).unwrap_or(false);
+            if !can_focus {
+                return None;
+            }
+            let revision = data.get_temp_mut_or_default::<u64>(handoff);
+            if requested {
+                *revision = revision.wrapping_add(1);
+            }
+            Some((requested, *revision))
+        });
+        let field_view = if let Some((requested, revision)) = pending_focus {
             // The slider already recorded the value edit. Start a fresh text session so editor Undo cannot
             // repeat that edit instead of undoing the dialog's latest step.
             let field_view = field_view.edit_target(revision);
