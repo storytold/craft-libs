@@ -156,12 +156,21 @@ pub struct GraphCurve {
     pub samples: Vec<(Tick, f64)>,
     /// The curve's keyframes, in time order.
     pub keys: Vec<GraphKey>,
+    /// The decimals the curve's values read with (a dragged key's readout); `None`: one past the value grid's.
+    pub decimals: Option<u8>,
 }
 
 impl GraphCurve {
     /// A curve `id` named `name` through `samples`, with `keys` on it.
     pub fn new(id: u64, name: impl Into<String>, samples: Vec<(Tick, f64)>, keys: Vec<GraphKey>) -> Self {
-        Self { id, name: name.into(), color: None, samples, keys }
+        Self { id, name: name.into(), color: None, samples, keys, decimals: None }
+    }
+
+    /// The curve's values read with `decimals` places, the property's own precision.
+    #[must_use]
+    pub fn decimals(mut self, decimals: u8) -> Self {
+        self.decimals = Some(decimals);
+        self
     }
 
     /// The curve drawn in `color`.
@@ -433,8 +442,11 @@ impl Button {
 enum Hold {
     #[default]
     Idle,
+    /// A key drag: the key pressed and the move so far, which the plot draws until the app's curves take it.
     Keys {
         range: (f64, f64),
+        key: KeyframeId,
+        moved: GraphKeyMove,
     },
     Handle {
         time: Tick,
@@ -466,6 +478,8 @@ pub struct GraphEditorStyle {
     /// The ink of a speed curve (`GraphInks`).
     speed: StyleColor,
     label: TextLook,
+    /// A dragged key's value readout, in the scrubbable value's ink.
+    readout: TextLook,
     /// The height of the bottom bar and the side of its buttons.
     button: f32,
     /// The plot's height where the editor is shown in a flow rather than over a given rect.
@@ -551,6 +565,8 @@ pub struct GraphEditor<'a> {
     frozen: Option<(f64, f64)>,
     sweep: Option<Rect>,
     context: Option<KeyframeId>,
+    /// The key drag under way: the key pressed and the move so far.
+    dragged: Option<(KeyframeId, GraphKeyMove)>,
 }
 
 impl<'a> GraphEditor<'a> {
@@ -574,6 +590,7 @@ impl<'a> GraphEditor<'a> {
             frozen: None,
             sweep: None,
             context: None,
+            dragged: None,
         }
         .label(label)
         .ltr_axis()
@@ -630,8 +647,9 @@ impl<'a> GraphEditor<'a> {
                     if !self.selection.contains(&id) {
                         self.picked = Some(if additive { SelectionChange::Toggle(id) } else { SelectionChange::Set(vec![id]) });
                     }
-                    *cx.press_slot::<Hold>() = Some(Hold::Keys { range: shown_range });
-                    self.keys = Some(DragEvent::Begin(GraphKeyMove { curve, ..GraphKeyMove::default() }));
+                    let moved = GraphKeyMove { curve, ..GraphKeyMove::default() };
+                    *cx.press_slot::<Hold>() = Some(Hold::Keys { range: shown_range, key: id, moved });
+                    self.keys = Some(DragEvent::Begin(moved));
                 }
                 PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, click: false, .. } => {
                     let (time_ok, value_ok) = if self.layout == GraphLayout::Inline {
@@ -642,6 +660,9 @@ impl<'a> GraphEditor<'a> {
                     let delta_time = if time_ok { axis.tick_at(pos.x, left) - axis.tick_at(start.origin.x, left) } else { Tick::ZERO };
                     let delta_value = if value_ok { frame.value_at(pos.y) - frame.value_at(start.origin.y) } else { 0.0 };
                     let moved = GraphKeyMove { curve, delta_time, delta_value };
+                    if let Some(Hold::Keys { moved: held, .. }) = cx.press_slot::<Hold>().as_mut() {
+                        *held = moved;
+                    }
                     self.keys =
                         Some(if matches!(press.phase, PressPhase::Release { .. }) { DragEvent::Commit(moved) } else { DragEvent::Update(moved) });
                 }
@@ -863,6 +884,7 @@ impl Component for GraphEditor<'_> {
                 _ => cx.color(c.data.red),
             },
             label: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.text.faint))),
+            readout: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.accent.text))),
             button: cx.control().height,
             plot: tokens.size.plot.height,
             control: cx.control().height,
@@ -946,7 +968,7 @@ impl Component for GraphEditor<'_> {
         let range_now = cx.value().copied().unwrap_or_default();
         let hold = cx.press_slot::<Hold>().clone().unwrap_or_default();
         self.frozen = match &hold {
-            Hold::Keys { range } | Hold::Handle { range, .. } => Some(*range),
+            Hold::Keys { range, .. } | Hold::Handle { range, .. } => Some(*range),
             _ => None,
         };
         let shown_range = self.shown_range(Some(&range_now));
@@ -962,6 +984,16 @@ impl Component for GraphEditor<'_> {
         self.shown = self.selection.clone();
 
         self.press_keys(cx, &axis, &frame, left, shown_range);
+        self.dragged = match cx.press_slot::<Hold>().as_ref() {
+            Some(Hold::Keys { key, moved, .. }) if !matches!(self.keys, Some(DragEvent::Cancel)) => Some((*key, *moved)),
+            _ => None,
+        };
+        // The drag ends on its commit or cancel: the pass that commits still shows the keys where the drag left them
+        // (the host's curves take the move from the next pass), and no later pass holds them.
+        if matches!(self.keys, Some(DragEvent::Commit(_) | DragEvent::Cancel)) && matches!(cx.press_slot::<Hold>().as_ref(), Some(Hold::Keys { .. }))
+        {
+            *cx.press_slot::<Hold>() = None;
+        }
 
         self.press_handles(cx, &hold, &axis, &frame, left, shown_range);
 
@@ -1132,14 +1164,27 @@ impl Component for GraphEditor<'_> {
             let points: Vec<Pos2> = curve.samples.iter().map(|&(time, value)| Pos2::new(x_of(time), frame.y_of(value))).collect();
             painter.outline_in(&[PaintShape::Path(points)], ink);
             for key in &curve.keys {
-                let centre = Pos2::new(x_of(key.time), frame.y_of(key.value));
+                let on = self.shown.contains(&key.id);
+                // While a key drag runs, the selected keys of the dragged curve stand where the drag puts them (the
+                // app's curves take the move when it commits), and the key pressed reads its value beside it.
+                let (shift_time, shift_value, pressed) = match self.dragged {
+                    Some((pressed, moved)) if on && moved.curve == curve.id => (moved.delta_time, moved.delta_value, pressed == key.id),
+                    _ => (Tick::ZERO, 0.0, false),
+                };
+                let centre = Pos2::new(x_of(key.time + shift_time), frame.y_of(key.value + shift_value));
                 if !plot.expand(style.hit).contains(centre) {
                     continue;
                 }
-                let on = self.shown.contains(&key.id);
+                if pressed {
+                    let decimals = curve.decimals.map_or(decimals + 1, usize::from);
+                    let text = numbers.number(key.value + shift_value, decimals..=decimals);
+                    let layout = draw.layout(&TextRun::new(text).role(style.readout.role).color(cx.resolve(&style.readout.color)), f32::INFINITY);
+                    let corner = centre + Vec2::new(style.key_side, -style.key_side - layout.size().y);
+                    draw.galley(corner, &layout);
+                }
                 if on {
                     for handle in [key.in_handle, key.out_handle].into_iter().flatten() {
-                        let end = Pos2::new(x_of(handle.0), frame.y_of(handle.1));
+                        let end = Pos2::new(x_of(handle.0 + shift_time), frame.y_of(handle.1 + shift_value));
                         draw.stroke(&PaintShape::Path(vec![centre, end]), StrokeWidth::Thin, style.handle);
                         draw.fill(&PaintShape::Circle(end, style.key_side / 2.0), style.handle);
                     }
