@@ -201,7 +201,7 @@ where
         // after the name.
         if let Some((glyph, text)) = status_mark(&item.status, &tile_words) {
             let text = item.status_tip.clone().unwrap_or(text);
-            line = line.tone(Tone::Bad).trailing_tone(Tone::Bad).optional(text.clone()).trailing_icon(IconSpec::from(IconId::new(glyph)), text);
+            line = line.tone(Tone::Bad).trailing_tone(Tone::Bad).trailing_icon(IconSpec::from(IconId::new(glyph)), text);
             if let Some(key) = part_key("offline") {
                 line = line.trailing_key(key);
             }
@@ -367,7 +367,8 @@ pub(super) fn open_event<K, M: BinModel<K> + ?Sized>(model: &M, key: K, how: Ope
 }
 
 /// The glyph and the words of a status that is not Normal, never shown as colour alone: unlink for media that is
-/// offline or unreadable, the warning for a failed picture; the words are the Icon view's.
+/// offline or unreadable, the warning for a failed picture. The row shows the glyph after the name, which keeps its
+/// room; the words, the Icon view's, are the glyph's tooltip and its name.
 fn status_mark(status: &TileStatus, words: &TileWords) -> Option<(&'static str, Label)> {
     match status {
         TileStatus::Normal => None,

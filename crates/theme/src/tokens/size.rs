@@ -510,8 +510,8 @@ pub struct RowSizes {
     /// The height of a row the user picks from in a list, tree or table at the medium control size. An app that sets
     /// `size.control.md` and not this keeps its rows a control high.
     pub item: f32,
-    /// The height of a row of a tree or a plain list (a list without columns) at the medium control size; a table's
-    /// rows keep `item`. An app that sets `item` and not this keeps its tree rows as high as its table rows.
+    /// The height of a row of a tree at the medium control size; a plain list's and a table's rows keep `item`. An app
+    /// that sets `item` and not this keeps its tree rows as high as its table rows.
     pub tree: f32,
 }
 

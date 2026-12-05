@@ -337,6 +337,23 @@ fn the_list_view_names_an_items_status() {
     assert!(!fine.contains(words.offline.as_str()) && !fine.contains(words.failed.as_str()), "Fine.mov is described as {fine:?}");
 }
 
+/// The List view marks an item's status with its glyph after the name and paints no status words beside it, so the
+/// name keeps the row's room; the words stay the glyph's name.
+#[trial]
+fn the_list_view_paints_a_status_glyph_without_words() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut state = BinState::<u32>::default();
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &Statuses).show(ui);
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    let words = TileWords::default();
+    for status in ["Media is unavailable", words.offline.as_str(), words.failed.as_str()] {
+        let painted: Vec<&str> = fixture.texts().iter().map(|run| run.text.as_str()).filter(|text| text.contains(status)).collect();
+        assert!(painted.is_empty(), "the status words {status:?} are painted: {painted:?}");
+    }
+    assert!(fixture.texts().iter().any(|run| run.text == "Gone.mov"), "the offline item's name is painted");
+}
+
 /// Both activation paths use the host's rule, or the platform modifier rule when none is supplied.
 #[trial]
 fn a_bin_opens_as_the_host_rule_says() {
