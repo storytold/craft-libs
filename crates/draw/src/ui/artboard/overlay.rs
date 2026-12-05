@@ -228,10 +228,8 @@ impl<'a> ArtboardOverlay<'a> {
                     }
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                    if matches!(press.phase, PressPhase::DragStart { .. }) {
-                        // A drag is no click: the next press on the label starts no double click.
-                        *cx.memory::<LabelPressed>() = LabelPressed::default();
-                    }
+                    // A drag is no click: the next press on the label starts no double click.
+                    *cx.memory::<LabelPressed>() = LabelPressed::default();
                     let to = space.view.to_doc(pos);
                     match &mut held {
                         Held::Move { indices, copy, rect, run, start, by: shown, .. } => {
