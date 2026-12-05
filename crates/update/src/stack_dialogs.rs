@@ -423,6 +423,9 @@ pub struct UpdateCheckDialog {
     /// Whether the available release has a file this install can update from
     /// ([`self_update::release_installs`]), as of the last pass.
     release_installs: bool,
+    /// The app id and release tag `release_installs` was read for: it reads the installed files, so a pass reads
+    /// them again only when either changes.
+    installs_read_for: Option<(&'static str, String)>,
     installing: bool,
     message: Option<String>,
     /// What a programmatic answer gives; the state's default button's until set.
@@ -447,6 +450,7 @@ impl UpdateCheckDialog {
             self_updating: None,
             detected: None,
             release_installs: true,
+            installs_read_for: None,
             installing: false,
             message: None,
             chosen: None,
@@ -562,10 +566,19 @@ impl UpdateCheckDialog {
             Some(given) => given,
             None => *self.detected.get_or_insert_with(|| subject.app.is_some_and(self_update::is_self_updating)),
         };
-        self.release_installs = match (subject.app, self.shown_release()) {
-            (Some(app), Some(release)) => self_update::release_installs(app, release),
-            _ => true,
-        };
+        match (subject.app, self.shown_release()) {
+            (Some(app), Some(release)) => {
+                let key = (app.id, release.tag.clone());
+                if self.installs_read_for.as_ref() != Some(&key) {
+                    self.release_installs = self_update::release_installs(app, release);
+                    self.installs_read_for = Some(key);
+                }
+            }
+            _ => {
+                self.release_installs = true;
+                self.installs_read_for = None;
+            }
+        }
         let self_updating = self_updating && self.release_installs;
         let offered = self.offered(self_updating);
         let choices: Vec<CheckChoice> = offered.iter().map(|(choice, _)| *choice).collect();
