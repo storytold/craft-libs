@@ -37,11 +37,35 @@ pub struct Error(pub String);
 /// A shape's original geometry before its affine transform.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Primitive {
-    Rect { x: f64, y: f64, width: f64, height: f64 },
-    Circle { center: Point, radius: f64 },
-    Ellipse { center: Point, rx: f64, ry: f64 },
-    Line { a: Point, b: Point },
-    Polyline { points: Vec<Point>, closed: bool },
+    /// `rx` and `ry` are the corner radii, resolved as SVG says: a missing, negative or
+    /// unreadable radius takes the other one's value, and each is at most half the side it
+    /// rounds. Both are 0 for square corners: both missing, or either one 0 (SVG draws a
+    /// zero-radius corner square).
+    Rect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        rx: f64,
+        ry: f64,
+    },
+    Circle {
+        center: Point,
+        radius: f64,
+    },
+    Ellipse {
+        center: Point,
+        rx: f64,
+        ry: f64,
+    },
+    Line {
+        a: Point,
+        b: Point,
+    },
+    Polyline {
+        points: Vec<Point>,
+        closed: bool,
+    },
     Path(Vec<Subpath>),
 }
 /// A primitive with its layer and SVG affine matrix `[a,b,c,d,e,f]`.
@@ -66,6 +90,8 @@ pub enum Skipped {
     Image,
     Use,
     Style,
+    /// A `rect` corner radius given as a percentage when the root has no viewport size to
+    /// refer it to; those corners are left square.
     RoundedCorners,
 }
 
@@ -81,24 +107,48 @@ fn attr(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
 fn hidden(e: &BytesStart<'_>) -> bool {
     attr(e, b"display").as_deref() == Some("none") || attr(e, b"style").is_some_and(|s| s.replace(' ', "").contains("display:none"))
 }
-fn length(s: &str) -> Option<f64> {
-    let s = s.trim();
-    let cut = s.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))).unwrap_or(s.len());
-    let (n, unit) = s.split_at(cut);
-    let v: f64 = n.trim().parse().ok()?;
-    if !v.is_finite() {
-        return None;
+/// Splits a length into its number and its unit. An `e` or `E` belongs to the number only when
+/// an exponent follows it (`3e2px`), so the `e` of `em` and `ex` stays with the unit.
+fn number_and_unit(s: &str) -> (&str, &str) {
+    let b = s.as_bytes();
+    let digits = |mut i: usize| {
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        i
+    };
+    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    i = digits(i);
+    if b.get(i) == Some(&b'.') {
+        i = digits(i + 1);
     }
-    Some(
-        v * match unit.trim() {
-            "" | "px" | "mm" => 1.0,
-            "cm" => 10.0,
-            "in" => 25.4,
-            "pt" => 25.4 / 72.0,
-            "pc" => 25.4 / 6.0,
-            _ => 25.4 / 96.0,
-        },
-    )
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
+        if b.get(i + 1 + sign).is_some_and(u8::is_ascii_digit) {
+            i = digits(i + 1 + sign);
+        }
+    }
+    s.split_at(i)
+}
+fn length(s: &str) -> Option<f64> {
+    let (n, unit) = number_and_unit(s.trim());
+    let v: f64 = n.parse().ok()?;
+    // CSS reads units without regard to case.
+    let scaled = v * match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "px" | "mm" => 1.0,
+        "cm" => 10.0,
+        "in" => 25.4,
+        "pt" => 25.4 / 72.0,
+        "pc" => 25.4 / 6.0,
+        // The CSS initial font size, as `doc_style::length` uses when no font is set.
+        "em" => 16.0,
+        "ex" => 8.0,
+        "%" => 25.4 / 96.0,
+        // Not a unit SVG defines, or not one number (`1.2.3`, `1e`): invalid.
+        _ => return None,
+    };
+    // Checked after the unit, which can carry a huge number past f64's range (`1e308em`).
+    scaled.is_finite().then_some(scaled)
 }
 fn num(e: &BytesStart<'_>, name: &[u8], default: f64) -> f64 {
     attr(e, name).as_deref().and_then(length).unwrap_or(default)
@@ -164,8 +214,9 @@ fn viewport(e: &BytesStart<'_>) -> [f64; 6] {
     let root = |name: &[u8]| {
         let raw = attr(e, name)?;
         let mm = length(&raw)?;
-        let unit = raw.trim().trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')).trim();
-        Some(if matches!(unit, "" | "px") { mm * 25.4 / 96. } else { mm })
+        let unit = number_and_unit(raw.trim()).1.trim().to_ascii_lowercase();
+        // `length` reads `em` and `ex` in px, like a bare number.
+        Some(if matches!(unit.as_str(), "" | "px" | "em" | "ex") { mm * 25.4 / 96. } else { mm })
     };
     let unit = match (vb, root(b"width"), root(b"height")) {
         (Some((_, _, w, _)), Some(x), _) if x > 0. => x / w,
@@ -174,6 +225,76 @@ fn viewport(e: &BytesStart<'_>) -> [f64; 6] {
     };
     let (x, y, h) = vb.map_or((0., 0., 0.), |(x, y, _, h)| (x, y, h));
     [unit, 0., 0., -unit, -x * unit, (y + h) * unit]
+}
+/// The root viewport's width and height in user units: the `viewBox`'s, else each of `width`
+/// and `height` that is not a percentage. Each is kept on its own, since a
+/// percentage `rx` needs only the width and a percentage `ry` only the height.
+fn viewport_size(e: &BytesStart<'_>) -> (Option<f64>, Option<f64>) {
+    let positive = |v: f64| v.is_finite() && v > 0.;
+    if let Some(raw) = attr(e, b"viewBox")
+        && let [_, _, w, h] = numbers(&raw).take(5).collect::<Vec<_>>()[..]
+        && positive(w)
+        && positive(h)
+    {
+        return (Some(w), Some(h));
+    }
+    // A user unit is one px. `length` reads a bare, `px`, `em` or `ex` length in px and an
+    // absolute one in mm; a percentage has no size to refer to here.
+    let px = |name: &[u8]| {
+        let raw = attr(e, name)?;
+        let unit = number_and_unit(raw.trim()).1.trim().to_ascii_lowercase();
+        let per = match unit.as_str() {
+            "" | "px" | "em" | "ex" => 1.,
+            "mm" | "cm" | "in" | "pt" | "pc" => 96. / 25.4,
+            _ => return None,
+        };
+        length(&raw).map(|v| v * per).filter(|v| positive(*v))
+    };
+    (px(b"width"), px(b"height"))
+}
+/// A `rect`'s corner radii, and whether a percentage radius could not be resolved for want of
+/// a viewport, in which case the corners stay square. A percentage is of the root viewport's
+/// width (`rx`) or height (`ry`), also inside a nested `svg`. A zero radius, `0%` included,
+/// makes the corners square whatever the other radius is, so nothing is left unresolved.
+fn corner_radii(e: &BytesStart<'_>, w: f64, h: f64, viewport: (Option<f64>, Option<f64>)) -> (f64, f64, bool) {
+    let mut unresolved = false;
+    let mut radius = |name: &[u8], of: Option<f64>| {
+        let raw = attr(e, name)?;
+        let r = match raw.trim().strip_suffix('%') {
+            Some(pct) => {
+                // A negative percentage is invalid like any negative radius, whether or not
+                // there is a viewport to resolve it against.
+                let pct = pct.trim().parse::<f64>().ok().filter(|p| p.is_finite() && *p >= 0.)?;
+                if pct == 0. {
+                    return Some(0.);
+                }
+                let Some(of) = of else {
+                    unresolved = true;
+                    return None;
+                };
+                pct / 100. * of
+            }
+            // `length` refuses a unit SVG does not define, which makes the radius invalid.
+            None => length(&raw)?,
+        };
+        (r >= 0.).then_some(r)
+    };
+    let (rx, ry) = (radius(b"rx", viewport.0), radius(b"ry", viewport.1));
+    if rx == Some(0.) || ry == Some(0.) {
+        return (0., 0., false);
+    }
+    if unresolved {
+        return (0., 0., true);
+    }
+    let (rx, ry) = match (rx, ry) {
+        (Some(rx), Some(ry)) => (rx, ry),
+        (Some(r), None) | (None, Some(r)) => (r, r),
+        (None, None) => (0., 0.),
+    };
+    if rx <= 0. || ry <= 0. {
+        return (0., 0., false);
+    }
+    (rx.min(w / 2.), ry.min(h / 2.), unresolved)
 }
 fn layer_name(raw: &str) -> String {
     let s: String = raw.trim().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '$') { c } else { '_' }).take(128).collect();
@@ -189,6 +310,8 @@ pub enum Event {
 struct Walker<'a> {
     doc: Document,
     stack: Vec<[f64; 6]>,
+    /// The root viewport's width and height in user units, which percentage radii refer to.
+    viewport_size: (Option<f64>, Option<f64>),
     layer: String,
     skip: usize,
     points: usize,
@@ -236,6 +359,7 @@ impl Walker<'_> {
             && let Some(root) = self.stack.first_mut()
         {
             *root = viewport(e);
+            self.viewport_size = viewport_size(e);
         }
         if name == b"g"
             && attr(e, b"inkscape:groupmode").as_deref() == Some("layer")
@@ -280,10 +404,11 @@ impl Walker<'_> {
                 if w <= 0. || h <= 0. {
                     return Ok(());
                 }
-                if num(e, b"rx", 0.) > 0. || num(e, b"ry", 0.) > 0. {
+                let (rx, ry, unresolved) = corner_radii(e, w, h, self.viewport_size);
+                if unresolved {
                     self.note(Skipped::RoundedCorners);
                 }
-                Primitive::Rect { x, y, width: w, height: h }
+                Primitive::Rect { x, y, width: w, height: h, rx, ry }
             }
             b"circle" => {
                 let r = num(e, b"r", 0.);
@@ -332,7 +457,8 @@ impl Walker<'_> {
 /// Walk supported SVG geometry without retaining a second copy of the document's shapes.
 /// The sink receives each layer before its first shape and each shape in input order.
 pub fn visit(text: &str, sink: &mut dyn FnMut(Event) -> Result<(), Error>) -> Result<Document, Error> {
-    let mut walker = Walker { doc: Document::default(), stack: vec![ID], layer: "0".into(), skip: 0, points: 0, shapes: 0, sink };
+    let mut walker =
+        Walker { doc: Document::default(), stack: vec![ID], viewport_size: (None, None), layer: "0".into(), skip: 0, points: 0, shapes: 0, sink };
     let mut reader = Reader::from_str(text);
     reader.config_mut().trim_text(true);
     loop {
@@ -397,6 +523,112 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(events, ["cut", "shape"]);
+    }
+
+    #[test]
+    fn rect_corner_radii_follow_svg() {
+        let radii = |rect: &str| {
+            let d = import(&format!(r#"<svg viewBox="0 0 200 100">{rect}</svg>"#)).unwrap();
+            match d.shapes[0].primitive {
+                Primitive::Rect { rx, ry, .. } => (rx, ry),
+                _ => panic!("{rect}"),
+            }
+        };
+        assert_eq!(radii(r#"<rect width="40" height="20"/>"#), (0., 0.));
+        // One radius given: the other takes its value.
+        assert_eq!(radii(r#"<rect width="40" height="20" rx="3"/>"#), (3., 3.));
+        assert_eq!(radii(r#"<rect width="40" height="20" ry="4"/>"#), (4., 4.));
+        assert_eq!(radii(r#"<rect width="40" height="20" rx="3" ry="5"/>"#), (3., 5.));
+        // A negative or unreadable radius counts as missing.
+        assert_eq!(radii(r#"<rect width="40" height="20" rx="-2" ry="5"/>"#), (5., 5.));
+        assert_eq!(radii(r#"<rect width="40" height="20" rx="auto" ry="5"/>"#), (5., 5.));
+        // Each radius is at most half the side it rounds.
+        assert_eq!(radii(r#"<rect width="40" height="20" rx="30" ry="30"/>"#), (20., 10.));
+        // A percentage is of the viewport's width (rx) or height (ry).
+        assert_eq!(radii(r#"<rect width="40" height="20" rx="5%" ry="10%"/>"#), (10., 10.));
+        // A negative percentage, or an unknown unit, is invalid and takes the other radius.
+        assert_eq!(radii(r#"<rect width="40" height="20" rx="3oops" ry="5"/>"#), (5., 5.));
+        let d = import(r#"<svg><rect width="40" height="20" rx="-5%" ry="2"/></svg>"#).unwrap();
+        assert!(matches!(d.shapes[0].primitive, Primitive::Rect { rx: 2., ry: 2., .. }));
+        assert_eq!(d.skipped.get(&Skipped::RoundedCorners), None);
+        // Either radius 0 means square corners.
+        assert_eq!(radii(r#"<rect width="40" height="20" rx="0" ry="5"/>"#), (0., 0.));
+        assert_eq!(radii(r#"<rect width="40" height="20" rx="1" ry="0"/>"#), (0., 0.));
+        // The `e` of `em` and `ex` is the unit's, not an exponent; `3e1` is still one.
+        assert_eq!(radii(r#"<rect width="40" height="20" rx="1em" ry="5"/>"#), (16., 5.));
+        assert_eq!(radii(r#"<rect width="40" height="20" rx="1ex"/>"#), (8., 8.));
+        assert_eq!(radii(r#"<rect width="80" height="80" rx="3e1" ry="2E+1px"/>"#), (30., 20.));
+    }
+    #[test]
+    fn a_length_is_one_number_and_a_unit_svg_defines() {
+        for (raw, want) in
+            [("3", Some(3.)), ("1.5em", Some(24.)), ("2ex", Some(16.)), ("3e2px", Some(300.)), ("-.5e1", Some(-5.)), ("2E+1", Some(20.))]
+        {
+            assert_eq!(length(raw), want, "{raw}");
+        }
+        assert_eq!(length("10PX"), Some(10.));
+        // A unit can carry a finite number past f64's range.
+        assert_eq!(length("1e308em"), None);
+        assert_eq!(length("1e308in"), None);
+        assert_eq!(length("1Em"), Some(16.));
+        for raw in ["1.2.3", "1e", "3e", "1-2", "3oops", "e5", "", "+"] {
+            assert_eq!(length(raw), None, "{raw}");
+        }
+        let d = import(r#"<svg viewBox="0 0 100 100"><rect x="1.2.3" width="2em" height="10"/></svg>"#).unwrap();
+        assert!(matches!(d.shapes[0].primitive, Primitive::Rect { x: 0., width: 32., .. }));
+    }
+    #[test]
+    fn an_em_root_width_is_read_in_px() {
+        // 2em is 32px, so a 16-unit viewBox maps one unit to two px (2 * 25.4/96 mm).
+        let d = import(r#"<svg width="2em" viewBox="0 0 16 8"><rect width="4" height="2"/></svg>"#).unwrap();
+        let t = d.shapes[0].transform;
+        assert!((t[0] - 2. * 25.4 / 96.).abs() < 1e-12, "{t:?}");
+        // A percentage radius resolves against an em root size too: 5% of 320px, with ry at
+        // most half the height.
+        let d = import(r#"<svg width="20em" height="10em"><rect width="40" height="20" rx="5%"/></svg>"#).unwrap();
+        assert!(matches!(d.shapes[0].primitive, Primitive::Rect { rx: 16., ry: 10., .. }));
+        assert_eq!(d.skipped.get(&Skipped::RoundedCorners), None);
+    }
+    #[test]
+    fn a_percentage_radius_needs_only_its_own_viewport_side() {
+        let radii = |svg: &str, rect: &str| {
+            let d = import(&format!(r#"<svg {svg}><rect width="40" height="20" {rect}/></svg>"#)).unwrap();
+            match d.shapes[0].primitive {
+                Primitive::Rect { rx, ry, .. } => (rx, ry, d.skipped.get(&Skipped::RoundedCorners).copied()),
+                _ => panic!("{rect}"),
+            }
+        };
+        // Below the half-side cap, so the scale itself is checked.
+        assert_eq!(radii(r#"width="400""#, r#"rx="2%" ry="2""#), (8., 2., None));
+        assert_eq!(radii(r#"height="200""#, r#"rx="3" ry="2%""#), (3., 4., None));
+        // No ry: it takes rx's resolved value.
+        assert_eq!(radii(r#"width="400""#, r#"rx="2%""#), (8., 8., None));
+        // An absolute root size is a size too: 1in is 96 user units, 2.54cm the same.
+        for (svg, rect, want) in
+            [(r#"width="1in""#, r#"rx="5%" ry="2""#, (4.8, 2.)), (r#"width="2.54cm" height="72pt""#, r#"rx="5%" ry="5%""#, (4.8, 4.8))]
+        {
+            let (rx, ry, skipped) = radii(svg, rect);
+            assert!((rx - want.0).abs() < 1e-9 && (ry - want.1).abs() < 1e-9 && skipped.is_none(), "{svg}: {rx} {ry} {skipped:?}");
+        }
+        // The side a percentage needs is missing: square corners, counted.
+        assert_eq!(radii(r#"width="400""#, r#"rx="3" ry="5%""#), (0., 0., Some(1)));
+    }
+    #[test]
+    fn a_zero_radius_is_square_corners_without_a_viewport() {
+        for rect in [r#"rx="0%" ry="2""#, r#"rx="0%""#, r#"rx="5%" ry="0""#, r#"rx="0" ry="5%""#] {
+            let d = import(&format!(r#"<svg><rect width="40" height="20" {rect}/></svg>"#)).unwrap();
+            assert!(matches!(d.shapes[0].primitive, Primitive::Rect { rx: 0., ry: 0., .. }), "{rect}");
+            assert_eq!(d.skipped.get(&Skipped::RoundedCorners), None, "{rect}");
+        }
+    }
+    #[test]
+    fn a_percentage_radius_without_a_viewport_leaves_square_corners_and_is_counted() {
+        let d = import(r#"<svg><rect width="40" height="20" rx="5%" ry="2"/></svg>"#).unwrap();
+        assert!(matches!(d.shapes[0].primitive, Primitive::Rect { rx: 0., ry: 0., .. }));
+        assert_eq!(d.skipped.get(&Skipped::RoundedCorners), Some(&1));
+        let d = import(r#"<svg width="400" height="200"><rect width="40" height="20" rx="5%"/></svg>"#).unwrap();
+        assert!(matches!(d.shapes[0].primitive, Primitive::Rect { rx: 20., ry: 10., .. }));
+        assert_eq!(d.skipped.get(&Skipped::RoundedCorners), None);
     }
 
     #[test]
