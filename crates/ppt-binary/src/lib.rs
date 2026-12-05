@@ -23,12 +23,14 @@
 struct ReadmeExamples;
 
 mod blip;
+mod comment;
 mod convert;
 mod doc;
 mod draw;
 mod geom;
 mod ppt95;
 mod record;
+mod show;
 mod text;
 mod write;
 

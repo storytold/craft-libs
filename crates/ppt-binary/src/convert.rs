@@ -132,6 +132,7 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
             footer_text: hf.footer_text,
             date_text: if hf.user_date { hf.date_text } else { String::new() },
             date_format: format!("datetime{}", hf.format.min(12) + 1),
+            hide_on_title: atom.as_ref().is_some_and(|a| a.omit_title),
             ..Default::default()
         };
     }
@@ -149,6 +150,9 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
     }
     for m in d.masters.iter().filter(|m| m.rec.kind == rt::SLIDE) {
         cx.title_master(m, &mut masters);
+    }
+    if let Some(nm) = &d.notes_master {
+        cx.notes_master(nm, environment);
     }
 
     // Each slide's notes page, by the slide id its NotesAtom names (the first one wins), built once:
@@ -169,14 +173,17 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
     let title_layouts: HashSet<LayoutId> = masters.values().filter_map(|m| m.layout).collect();
     let layouts: Vec<LayoutTable> = cx.p.masters.iter().map(|m| layout_table(m, &title_layouts)).collect();
     let find = Find { masters: &masters, first_main: first_main.as_ref(), layouts: &layouts, notes_of: &notes_of };
+    let mut ids = HashMap::new();
     for s in &d.slides {
         if s.rec.kind != rt::SLIDE {
             continue;
         }
         if let Some(slide) = cx.slide(d, s, &find) {
+            ids.insert(s.slide_id, slide.id);
             cx.p.slides.push(Arc::new(slide));
         }
     }
+    (cx.p.show, cx.p.custom_shows) = crate::show::read(&d.document, &ids);
     cx.p
 }
 
@@ -330,6 +337,24 @@ impl<'a> Ctx<'a> {
         Some(MasterInfo { index, scheme, styles, layout: None, ids, title_base: Arc::new(title_base) })
     }
 
+    /// The notes master: its colours, background and shapes, placeholders among them.
+    fn notes_master(&mut self, rec: &Rec<'a>, environment: Option<Rec<'a>>) {
+        let scheme = scheme_of(rec).unwrap_or(DEFAULT_SCHEME);
+        let styles = StyleSheet::new(environment, Some(rec));
+        let mut master = Master { theme: self.theme(&scheme, &styles), ..Default::default() };
+        let drawing = draw::drawing(rec);
+        let scope =
+            Scope { scheme, styles: &styles, outline: &[], numbering: &[], used_outline: Default::default(), master: true, masters: [None, None] };
+        master.background = drawing.background.as_ref().and_then(|b| self.background(b, &scope));
+        for raw in &drawing.shapes {
+            if let Some(mut s) = self.shape(raw, &scope, 0, TOP) {
+                s.ph = raw.placeholder.and_then(|ph| ph_type(ph.kind)).map(|kind| Placeholder { kind, ..Default::default() });
+                master.shapes.push(s);
+            }
+        }
+        self.p.notes_master = Some(Arc::new(master));
+    }
+
     /// A title master: a layout of its main master holding its background and shapes.
     fn title_master(&mut self, m: &Listed<'a>, masters: &mut HashMap<u32, MasterInfo>) {
         let atom = doc::slide_atom(&m.rec);
@@ -434,7 +459,7 @@ impl<'a> Ctx<'a> {
         };
         let scheme = if atom.follow_master_scheme { master_scheme } else { scheme_of(&s.rec).unwrap_or(master_scheme) };
         let layout = title_layout.or_else(|| {
-            let kind = layout_kind(atom.geom);
+            let kind = layout_kind(atom.geom, &atom.placeholders);
             let (kinds, first) = find.layouts.get(index)?;
             kinds.iter().find(|(k, _)| *k == kind).map(|(_, id)| *id).or(*first)
         })?;
@@ -464,8 +489,10 @@ impl<'a> Ctx<'a> {
         };
         let background = if atom.follow_master_background { None } else { drawing.background.as_ref().and_then(|b| self.background(b, &scope)) };
         let mut shapes: Vec<Shape> = drawing.shapes.iter().filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
-        // The slide's own headers and footers, else the document's for every slide.
-        if let Some(hf) = doc::headers_footers(&s.rec, 0).or_else(|| doc::headers_footers(&d.document, 3)) {
+        // The slide's own headers and footers, else the document's for every slide but title
+        // slides when the document skips those.
+        let skip = atom.geom == 0 && self.p.header_footer.hide_on_title;
+        if let Some(hf) = doc::headers_footers(&s.rec, 0).or_else(|| doc::headers_footers(&d.document, 3).filter(|_| !skip)) {
             self.footers(&mut shapes, &hf);
         }
         let hidden = s.rec.child(rt::SLIDE_SHOW_SLIDE_INFO).and_then(|i| i.u16(10)).is_some_and(|f| f & 0x4 != 0);
@@ -476,7 +503,17 @@ impl<'a> Ctx<'a> {
             .and_then(|&i| d.notes.get(i))
             .map(|n| self.notes(n, &styles, scheme))
             .unwrap_or_default();
-        Some(Slide { id, layout, shapes, background, hidden, show_master_shapes: atom.follow_master_objects, notes, ..Default::default() })
+        Some(Slide {
+            id,
+            layout,
+            shapes,
+            background,
+            hidden,
+            show_master_shapes: atom.follow_master_objects,
+            notes,
+            comments: crate::comment::read(&s.rec),
+            ..Default::default()
+        })
     }
 
     /// The date, footer and slide number placeholders `hf` turns on, for those the slide doesn't
@@ -733,7 +770,26 @@ impl<'a> Ctx<'a> {
             t @ 4..=8 => {
                 use craft_pptx::style::{Gradient, GradientShape};
                 let focus = props.get(prop::FILL_FOCUS).map_or(0, |v| v as i32).clamp(-100, 100);
-                let stops = gradient_stops(focus, &fg, &bg);
+                // More colours: (colour, place from the fill colour at 0 to the back colour at 1),
+                // with the opacity between the fill's and the back colour's.
+                let opacity = |id| props.fixed(id).map_or(1.0, |a| a.clamp(0.0, 1.0));
+                let (a0, a1) = (opacity(prop::FILL_OPACITY), opacity(prop::FILL_BACK_OPACITY));
+                let shades: Vec<(ColorRef, f64)> = props.complex(prop::FILL_SHADE_COLORS).map_or_else(Vec::new, |b| {
+                    let all = b.get(6..).unwrap_or_default().as_chunks::<8>().0;
+                    let n = all.len();
+                    // Past the cap, an even sample that keeps both ends.
+                    (0..n.min(MAX_SHADES))
+                        .filter_map(|k| all.get(if n <= MAX_SHADES { k } else { k * (n - 1) / (MAX_SHADES - 1) }))
+                        .map(|e| {
+                            let c = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+                            let t = (f64::from(i32::from_le_bytes([e[4], e[5], e[6], e[7]])) / 65536.0).clamp(0.0, 1.0);
+                            let color = ColorRef::rgb(self.color(c, props, scope, 0));
+                            let a = a0 + (a1 - a0) * t;
+                            (if a < 1.0 { color.with(ColorTransform::Alpha((a * 100_000.0) as i32)) } else { color }, t)
+                        })
+                        .collect()
+                });
+                let stops = if shades.len() >= 2 { shade_stops(focus, &shades) } else { gradient_stops(focus, &fg, &bg) };
                 let shape = if matches!(t, 5 | 6) {
                     // Position 0 is the centre (the focus rectangle), 1 the shape's edge.
                     GradientShape::Path { path: if t == 5 { "rect".into() } else { "shape".into() }, focus: [0.5, 0.5, 0.5, 0.5] }
@@ -834,7 +890,8 @@ impl<'a> Ctx<'a> {
     /// win over the block's.
     fn text_block(&self, raw: &RawShape<'a>, scope: &Scope) -> Option<TextBlock> {
         let tb = raw.text?;
-        let own = text::read_block(tb.children())?;
+        let mut own = text::read_block(tb.children())?;
+        own.numbering = raw.style9.clone();
         let own_ruler = own.ruler;
         match own.outline_ref {
             Some(i) if own.chars.is_empty() && scope.used_outline.borrow_mut().insert(i as usize) => scope
@@ -893,6 +950,21 @@ impl<'a> Ctx<'a> {
         };
         let para_starts = starts(&mut block.para_runs.iter().map(|r| r.0));
         let char_starts = starts(&mut block.char_runs.iter().map(|r| r.0));
+        // [MS-PPT] StyleTextProp9Atom: entry k formats the k-th sequence of runs sharing a pp9rt
+        // (0 when unset), when k % 16 is that pp9rt.
+        let mut k = 0usize;
+        let entry_of: Vec<Option<usize>> = block
+            .char_runs
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let v = r.1.pp9rt.unwrap_or(0);
+                if i > 0 && block.char_runs[i - 1].1.pp9rt.unwrap_or(0) != v {
+                    k += 1;
+                }
+                (k % 16 == usize::from(v)).then_some(k)
+            })
+            .collect();
         // The starts never decrease (a running sum), so both lookups are binary searches. A scan per
         // run, break and field made text with many runs quadratic: 1M one-character runs, about 10 MB
         // of file, took minutes.
@@ -933,8 +1005,9 @@ impl<'a> Ctx<'a> {
                     .outline_index
                     .and_then(|i| scope.numbering.get(i))
                     .and_then(Option::as_ref)
-                    .zip(first_cf.pp9rt)
-                    .and_then(|(entries, i)| entries.get(usize::from(i)))
+                    .or(block.numbering.as_ref())
+                    .zip(run_at(&char_starts, start).and_then(|r| entry_of.get(r).copied().flatten()))
+                    .and_then(|(entries, i)| entries.get(i))
                     .and_then(|e| e.auto_number)
             {
                 para.props.bullet =
@@ -1094,16 +1167,39 @@ fn text_shadow(scheme: &Scheme) -> Shadow {
 }
 
 /// A shaded fill's stops ([MS-ODRAW] `fillFocus`: the position of the last colour, the back
-/// colour). Focus 0 starts at the back colour and ends at the fill colour, ±100 the other way; in
-/// between, the back colour sits at that point with the fill colour at both ends.
+/// colour). Focus 0 starts at the back colour and ends at the fill colour, 100 the other way; in
+/// between, the back colour sits at that point with the fill colour at both ends. A negative
+/// focus swaps the two colours (-100 is focus 0), as LibreOffice reads it.
 fn gradient_stops(focus: i32, fg: &ColorRef, bg: &ColorRef) -> Vec<craft_pptx::style::GradientStop> {
     use craft_pptx::style::GradientStop;
     let stop = |pos: f64, c: &ColorRef| GradientStop { pos, color: c.clone() };
-    match focus {
+    let (fg, bg) = if focus < 0 { (bg, fg) } else { (fg, bg) };
+    match focus.abs() {
         0 => vec![stop(0.0, bg), stop(1.0, fg)],
-        100 | -100 => vec![stop(0.0, fg), stop(1.0, bg)],
-        f => vec![stop(0.0, fg), stop(f64::from(f.abs()) / 100.0, bg), stop(1.0, fg)],
+        100.. => vec![stop(0.0, fg), stop(1.0, bg)],
+        f => vec![stop(0.0, fg), stop(f64::from(f) / 100.0, bg), stop(1.0, fg)],
     }
+}
+
+/// Gradient stops for `fillShadeColors` (`t` runs from the fill colour to the back colour), laid
+/// out by the focus as [`gradient_stops`] lays out two colours.
+fn shade_stops(focus: i32, shades: &[(ColorRef, f64)]) -> Vec<craft_pptx::style::GradientStop> {
+    use craft_pptx::style::GradientStop;
+    let f = f64::from(focus.abs().min(100)) / 100.0;
+    // A negative focus swaps the ends: the shades then run from the back colour.
+    let flip = |t: f64| if focus < 0 { 1.0 - t } else { t };
+    let mut out: Vec<GradientStop> = match focus.abs() {
+        0 => shades.iter().map(|(c, t)| GradientStop { pos: 1.0 - t, color: c.clone() }).collect(),
+        100.. => shades.iter().map(|(c, t)| GradientStop { pos: flip(*t), color: c.clone() }).collect(),
+        _ => shades
+            .iter()
+            .map(|(c, t)| (c, flip(*t)))
+            .flat_map(|(c, t)| [GradientStop { pos: t * f, color: c.clone() }, GradientStop { pos: 1.0 - (1.0 - f) * t, color: c.clone() }])
+            .collect(),
+    };
+    out.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    out.dedup_by(|a, b| (a.pos - b.pos).abs() < 1e-9 && a.color == b.color);
+    out
 }
 
 /// The DrawingML angle (0° runs left to right, turning clockwise) of a linear fill's `fillAngle`,
@@ -1116,6 +1212,8 @@ fn linear_angle(a: f64) -> f64 {
 
 /// `msosptPictureFrame`.
 const PICTURE_FRAME: u16 = 75;
+/// Gradient colours read from one fill.
+const MAX_SHADES: usize = 1000;
 
 fn no_fill_no_line<'a>() -> Props<'a> {
     let mut p = Props::default();
@@ -1201,14 +1299,18 @@ pub(crate) fn same_family(a: PhType, b: PhType) -> bool {
 }
 
 /// `SlideLayoutType` as a layout type.
-pub(crate) fn layout_kind(geom: u32) -> LayoutType {
+pub(crate) fn layout_kind(geom: u32, placeholders: &[u8; 8]) -> LayoutType {
+    /// `PlaceholderEnum`: vertical body text.
+    const VERTICAL_BODY: u8 = 0x12;
     match geom {
         0 => LayoutType::Title,
         7 => LayoutType::TitleOnly,
         8 | 9 | 10 | 11 | 13 | 14 => LayoutType::TwoContent,
         16 => LayoutType::Blank,
-        17 => LayoutType::VerticalTitleAndText,
-        18 => LayoutType::TitleAndVerticalText,
+        // Vertical title and body, or vertical title and two rows.
+        17 | 18 => LayoutType::VerticalTitleAndText,
+        // Title and body, the body's text vertical.
+        1 if placeholders[1] == VERTICAL_BODY => LayoutType::TitleAndVerticalText,
         _ => LayoutType::TitleAndContent,
     }
 }
@@ -1227,7 +1329,10 @@ mod tests {
         let at = |stops: &[craft_pptx::style::GradientStop]| stops.iter().map(|s| (s.pos, s.color == fg)).collect::<Vec<_>>();
         assert_eq!(at(&gradient_stops(0, &fg, &bg)), [(0.0, false), (1.0, true)]);
         assert_eq!(at(&gradient_stops(100, &fg, &bg)), [(0.0, true), (1.0, false)]);
-        assert_eq!(at(&gradient_stops(-50, &fg, &bg)), [(0.0, true), (0.5, false), (1.0, true)]);
+        assert_eq!(at(&gradient_stops(50, &fg, &bg)), [(0.0, true), (0.5, false), (1.0, true)]);
+        // A negative focus swaps the colours, so -100 is focus 0 (LibreOffice reads it so).
+        assert_eq!(at(&gradient_stops(-50, &fg, &bg)), [(0.0, false), (0.5, true), (1.0, false)]);
+        assert_eq!(at(&gradient_stops(-100, &fg, &bg)), at(&gradient_stops(0, &fg, &bg)));
         // 0° and -180° start at the top, -90° on the left, -270° on the right, -315° at the
         // bottom right (DrawingML: 90° runs top to bottom, 0° left to right).
         for (a, dm) in [(0.0, 90.0), (-90.0, 0.0), (-180.0, 90.0), (-270.0, 180.0), (-315.0, 225.0), (-45.0, 315.0)] {
