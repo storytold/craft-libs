@@ -609,7 +609,7 @@ const INDIC_AA: u32 = 0x3E;
 /// an Indic script, its letter KA and vowel sign AA in its `cmap` (no code page covers these scripts).
 fn read_scripts(catalog: &Catalog, face: &FaceInfo) -> Option<Vec<FontScript>> {
     let data = catalog.load(face).ok()?;
-    let font = FontRef::from_index(&data.bytes, data.index).ok()?;
+    let font = FontRef::from_index(&data.bytes, face.index).ok()?;
     let map = font.charmap();
     let mapped = |c: char| map.map(c).is_some();
     let latin = ('A'..='Z').chain('a'..='z').all(&mapped);

@@ -11,7 +11,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a dropdown for each: under the toggle row in the `Toolbar` layout, and behind an Appearance chip after Font Technology
   in the `Chips` layout (turning the chip off clears the choices). Without the setting the picker is unchanged. Additive:
   `FontFilters` is `#[non_exhaustive]`. The outline properties are read synchronously, on the thread that lists, the
-  first time a list needs them. The script filter reads the face at the index `Catalog::load` returns, so a face taken
+  first time a list needs them. The outline reader opens a face at the index `Catalog::load` returns, so a face taken
   out of a suitcase file is read.
 
 ### craft-ui-panels: one unsaved-changes dialog

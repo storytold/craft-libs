@@ -1,7 +1,7 @@
 //! [`FontPicker`]: the font family field of the type tool, the Character panel, the style panels and the Glyphs
 //! panel. A text field that filters the installed families as the user types, with a list under it of family rows
-//! drawn in their own face, favourites (stars), recent families at the top, class and feature filters above the
-//! list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
+//! drawn in their own face, favourites (stars), recent families at the top, class, feature and Appearance filters
+//! above the list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
 
 pub(crate) mod banner;
 #[cfg(feature = "suite")]
@@ -353,7 +353,8 @@ pub enum FontFigures {
 ///   glyph or draws its capital's box; standard when a comparable pair has different boxes. Without every capital
 ///   or with an unavailable outline comparison and no differing pair, the family is left out of both case filters;
 /// - figures: oldstyle when the top of `0` is below halfway between the x-height and the cap height (`sCapHeight`,
-///   else the top of `H`), lining otherwise.
+///   else the top of `H`), lining otherwise. A face whose cap height is not above its x-height is left out of both
+///   figures filters.
 ///
 /// A family the property cannot be read for is left out while the property is chosen.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
