@@ -690,3 +690,51 @@ fn host_toolbar_tools_can_lead_the_view_controls_without_changing_the_default() 
         assert_eq!(state.borrow().view, PresetView::Grid);
     }
 }
+
+/// Empty names require the browser opt-in, and neither whitespace-only edits nor groups gain that capability.
+#[trial]
+fn empty_inline_names_are_opt_in_for_preset_items_only() {
+    for view in [PresetView::List, PresetView::Grid] {
+        for allow in [false, true] {
+            for (key, typed) in [(ALPHA, ""), (ALPHA, "   "), (ALPHA, "  Renamed  "), (GROUP, "")] {
+                if key == GROUP && view == PresetView::Grid {
+                    continue; // Grid group headers do not offer inline rename.
+                }
+                let events = Rc::new(RefCell::new(Vec::new()));
+                let seen = events.clone();
+                let source =
+                    PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1)]));
+                let mut state = PresetState::<u32>::new();
+                let browser = Id::unique("empty-inline-rename");
+                let mut fixture = Fixture::new(move |ui| {
+                    let out = PresetBrowser::new("Presets", Bind::bound(&mut state), &source)
+                        .browser_id(browser)
+                        .view_lock(view)
+                        .allow_empty_inline_rename(allow)
+                        .show(ui);
+                    seen.borrow_mut().extend(out.events);
+                });
+                fixture.settle();
+                PresetBrowser::request_rename(fixture.ctx(), browser, &key);
+                fixture.settle().key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).type_text(typed);
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+                let names: Vec<String> = events
+                    .borrow()
+                    .iter()
+                    .filter_map(|event| match event {
+                        PresetEvent::Rename { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let expected = if key == ALPHA && typed == "  Renamed  " {
+                    vec!["Renamed".to_owned()]
+                } else if key == ALPHA && allow && typed.is_empty() {
+                    vec![String::new()]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(names, expected, "view={view:?}, allow={allow}, group={}, typed={typed:?}", key == GROUP);
+            }
+        }
+    }
+}
