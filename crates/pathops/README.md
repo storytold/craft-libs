@@ -120,6 +120,8 @@ Results are refitted within the precision (`DEFAULT_PRECISION`, unless `try_bool
 
 ## Caveats
 
+- The sweep is `linesweeper` 0.5 with this workspace's fixes (`vendor/linesweeper`, listed in its `SOURCE.json`). A crate taking `craft-pathops` from git does not inherit this workspace's `[patch.crates-io]`, so it must patch `linesweeper` to this repository's `vendor/linesweeper` itself; crates.io's 0.5.0 lacks those fixes.
+
 - linesweeper is still in beta. When two identical curves overlap, the sweep can leave a tiny lens between them; the sliver filter removes it.
 - The Outline op finds split points by snapping to arrangement junctions with a small tolerance.
 - The quality of offsets depends on kurbo's parallel-curve stroker. Its output is refitted, so offset results have more anchors than boolean results.
