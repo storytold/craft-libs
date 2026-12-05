@@ -1426,8 +1426,12 @@ fn grouped_slots_arrive_interleaved_as_one_band_per_block() {
             let size = level_size((13, 11), level);
             assert_eq!(planes_of(&grouped, 6, size), planes_of(&single, 6, size), "tiles {tiles} rows {rows:?} level {level}");
             // `read_planes` ignores groups.
-            let with = read_planes(&mut Cursor::new(&bytes[..]), &index, &Request { groups: &groups, ..base.clone() }, &never).unwrap();
-            assert_eq!(with, read_planes(&mut Cursor::new(&bytes[..]), &index, &base, &never).unwrap());
+            // (but for the decoded bytes in flight, which depend on how fast the workers are once
+            // the chunks lie in several pieces)
+            let mut with = read_planes(&mut Cursor::new(&bytes[..]), &index, &Request { groups: &groups, ..base.clone() }, &never).unwrap();
+            let mut without = read_planes(&mut Cursor::new(&bytes[..]), &index, &base, &never).unwrap();
+            (with.stats.in_flight, without.stats.in_flight) = (0, 0);
+            assert_eq!(with, without);
         }
     }
 }
@@ -1628,4 +1632,22 @@ fn many_chunks_in_several_pieces_on_several_threads_read_like_the_whole_part_dec
     let read = read_planes(&mut Cursor::new(&bytes[..]), &index, &request, &never).unwrap();
     let whole: Vec<Vec<f32>> = oracle(&bytes, 0, 0.0).into_iter().chain(oracle(&bytes, 1, 0.0)).collect();
     assert_eq!(read.planes, whole);
+}
+
+#[test]
+fn nothing_is_read_while_a_chunk_decoded_alone_is_in_flight() {
+    // 16 × 40 f32 in ZIP16: blocks of 16, 16 and 8 rows, 1024, 1024 and 512 bytes, as much
+    // again in bands. Over 1500 bytes a chunk is decoded alone; the small last one fits the
+    // window beside anything, but not beside a chunk decoded alone.
+    let bytes = file(vec![layer(None, (0, 0), (16, 40), &["R"], false, Compression::ZIP16)], (16, 40));
+    let index = indexed(&bytes);
+    let whole = oracle(&bytes, 0, 0.0);
+    for _ in 0..20 {
+        let mut plane = vec![f32::NAN; 16 * 40];
+        let request = Request { workers: Some(8), ..Request::new(&[(0, 0)], usize::MAX) };
+        let mut sink = |b: Band| plane[b.y * 16..(b.y + b.height) * 16].copy_from_slice(&b.samples);
+        let stats = super::seek::read_bands_split(&mut Cursor::new(&bytes[..]), &index, &request, &never, &mut sink, 1500, 1 << 20).unwrap();
+        assert_eq!(stats.in_flight, 2048, "one chunk at a time");
+        assert_eq!(vec![plane], whole);
+    }
 }
