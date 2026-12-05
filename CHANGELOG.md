@@ -44,9 +44,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   picker, with or without filters. Each wheel gesture and each arrow is its own edit: an arrow, or a new gesture that
   arrives while a wheel gesture is open, commits that gesture (one pick for it), and the rest of the queue replays in the
   next frame. A host that changes the family or the host row before the replay drops the queued steps; a gesture that
-  the device cancels drops its queued notches; a picker that becomes read-only or disabled drops its queued steps. A
-  wheel step takes at most one pass over the stops, and a non-finite delta takes no step. The queue holds at most 64
-  passes of input.
+  the device cancels drops its queued notches; a picker that becomes read-only or disabled drops its queued steps; opening
+  the list drops them too, committing a wheel gesture that an earlier replay began (or cancelling it if the host changed
+  the selection since). A wheel step takes at most one pass over the stops, and a non-finite delta takes no step. The
+  queue holds at most 64 passes of input.
 
 ### mesh-ops
 

@@ -763,6 +763,25 @@ fn deferred_origin(cx: &mut Cx<'_, FontPicker<'_>>, current_host: Option<&String
     typing.steps_origin_family = family;
 }
 
+/// Drops the closed field's queued steps with the selection they were queued against. A wheel run that an earlier
+/// replay began is committed, since its queued end is among the dropped steps, unless the host changed the selection
+/// since, which cancels it as the replay does.
+fn drop_steps(cx: &mut Cx<'_, FontPicker<'_>>, current_host: Option<&String>) {
+    let typing = cx.memory::<Typing>();
+    let had_steps = !typing.steps.is_empty();
+    typing.steps.clear();
+    let family_written = std::mem::take(&mut typing.steps_origin_family);
+    let before = typing.steps_origin.take();
+    if had_steps && cx.in_wheel_run() {
+        let origin = (cx.value().cloned(), current_host.cloned());
+        if before.is_some_and(|before| before.0 != origin.0 || (before.1 != origin.1 && !(family_written && origin.1.is_none()))) {
+            cx.cancel(CancelReason::HostChanged);
+        } else {
+            cx.wheel_run(WheelPhase::End, None);
+        }
+    }
+}
+
 /// The list was open when the last `update` ended. While it is, the text part holds its draft: a press in the list (a
 /// row's disclosure or star, a filter) keeps the field's focus and the typed query that filters the list.
 #[derive(Clone, Copy, Default)]
@@ -1002,8 +1021,9 @@ impl<'a> FontPicker<'a> {
         host.chain(self.ordered(cx, settings, filters).into_iter().map(|row| Stop::Family(row.family))).collect()
     }
 
-    /// The stop that `along` wheel steps reach from `from`: one stop per whole step, backward for a negative `along`, and
-    /// at most one pass over `stops`, so a huge or non-finite delta takes bounded time.
+    /// The stop that `along` wheel steps reach from `from`: one stop per whole step, forward (as the down arrow) for a
+    /// negative `along` and backward for a positive one, and at most one pass over `stops`, so a huge or non-finite
+    /// delta takes bounded time.
     fn wheel_stop(stops: &[usize], from: Option<usize>, along: f64) -> Option<usize> {
         Self::wheel_walk(stops.len(), from, along, |stop, forward| step_stop(stops, stop, forward))
     }
@@ -1346,7 +1366,7 @@ impl Component for FontPicker<'_> {
         let open = list.is_open(cx);
         cx.memory::<ListOpen>().0 = open;
         if open {
-            cx.memory::<Typing>().steps.clear();
+            drop_steps(cx, self.current_host.as_ref());
             return;
         }
         // The one place the picker forgets what belongs to an open list.
