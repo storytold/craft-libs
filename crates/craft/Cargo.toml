@@ -239,6 +239,7 @@ craft-shared-vec = { workspace = true, optional = true }
 craft-ease = { workspace = true, optional = true }
 craft-i18n-build = { workspace = true, optional = true }
 craft-pbr = { workspace = true, optional = true }
+craft-officeart = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
 craft-media-catalog = { workspace = true, optional = true }
 
@@ -721,6 +722,8 @@ ods = ["dep:craft-ods"]
 ods-test-support = ["ods", "craft-ods/test-support"]
 
 offcrypto = ["dep:craft-offcrypto"]
+
+officeart = ["dep:craft-officeart"]
 
 opc = ["dep:craft-opc"]
 opc-test-support = ["opc", "craft-opc/test-support"]
