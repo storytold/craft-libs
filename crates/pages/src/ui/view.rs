@@ -1136,6 +1136,8 @@ fn run_pass(
         // As the canvas places a given view: in its own rect (inside the rulers), about the same centre.
         view.rect = target.rect;
         let view = if shown == target { view } else { pixel_aligned(view, ui.ctx().pixels_per_point()) };
+        // The pasteboard maps the page frames through the canvas space's view, so it needs the anchored view too.
+        space.view = view;
         (Arc::clone(&geo), frame, view)
     } else {
         (drawn, drawn_frame, shown)
