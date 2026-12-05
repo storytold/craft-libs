@@ -1321,8 +1321,9 @@ fn float_space<P: Clone + PartialEq>(
 }
 
 /// The rows of the menu of `panel`'s group, and whether the host gave any (only then does the group show a menu
-/// button; a context request opens the menu either way): the host's rows, then the panel commands the config shows, with
-/// the Move Panel To submenu of the groups the panel can move to.
+/// button; a context request opens the menu either way): with `DockConfig::tab_group_item` the Tab Group submenu of the
+/// group's tabs and a separator, then the host's rows, then the panel commands the config shows, with the Move Panel To
+/// submenu of the groups the panel can move to.
 fn panel_menu_rows<P: Clone + Eq + Hash>(
     scene: &Scene<'_, P>,
     panels: &mut dyn DockPanels<P>,
@@ -1355,13 +1356,36 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     if config.maximize_item {
         group.push(command(DockCommands::ToggleMaximize));
     }
-    let mut rows = panels.panel_rows(panel);
-    let hosted = !rows.is_empty();
+    let host = panels.panel_rows(panel);
+    let hosted = !host.is_empty();
+    let mut rows = Vec::new();
+    if config.tab_group_item {
+        let (tabs, active) = group_tabs(scene.layout, panel);
+        let tabs = tabs
+            .iter()
+            .enumerate()
+            .map(|(at, tab)| PanelRow::Item(Entry::new(GroupItem::ShowTab(at), scene.spec(tab).label.clone()).checked(at == active)));
+        rows.push(PanelRow::Submenu(Label::from(words.panel_tab_group.as_str().to_owned()), tabs.collect()));
+        rows.push(PanelRow::Separator);
+    }
+    rows.extend(host);
     if hosted {
         rows.push(PanelRow::Separator);
     }
     rows.extend(group);
     (rows, hosted)
+}
+
+/// The tabs of `panel`'s group in tab order and the index of the active one: a tab group's, a floating or dock
+/// column group's, else `panel` alone, as an accordion section is.
+fn group_tabs<P: Clone + Eq + Hash>(layout: &Layout<P>, panel: &P) -> (Vec<P>, usize) {
+    let place = layout.place(panel);
+    let group = place.as_ref().and_then(|place| layout.group(place)).map(|group| (group.panels.clone(), group.active));
+    let node = || match place.as_ref().and_then(|place| layout.node_of(place)) {
+        Some(Node::Tabs { panels, active, .. }) => Some((panels.clone(), *active)),
+        _ => None,
+    };
+    group.or_else(node).unwrap_or_else(|| (vec![panel.clone()], 0))
 }
 
 /// Whether `spec` is a document's: its group shows its body edge to edge. Every other docked body fills its group's
@@ -1454,6 +1478,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     fn pick(&mut self, panel: &P, item: GroupItem) {
         match item {
             GroupItem::MoveTo(at) => self.move_to(panel, at),
+            GroupItem::ShowTab(at) => {
+                // The user's pick of a tab, as a click on it is.
+                if let Some(tab) = group_tabs(self.scene.layout, panel).0.get(at) {
+                    self.report.picked = Some(tab.clone());
+                    self.report.actions.push(Action::activate(tab.clone()));
+                }
+            }
             GroupItem::CollapseToIcons => self.run(panel, DockCommands::CollapseToIcons, None),
             GroupItem::AutoCollapse => self.run(panel, DockCommands::AutoCollapse, None),
         }
