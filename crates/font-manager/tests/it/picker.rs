@@ -587,6 +587,95 @@ fn with_the_class_column_shown_the_field_keys_move_and_pick_in_the_family_list()
     assert_eq!(filters.borrow().class, Some(FontClass::Monospace), "the class column is unchanged");
 }
 
+#[trial]
+fn escape_discards_the_font_filter_without_picking_or_changing_recents() {
+    use craft_behavior::EditEvent;
+    use craft_ui::runtime::access::Role;
+
+    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
+    let mut original = FontPickerSettings::default();
+    original.recent.push("Inter".to_owned());
+    let settings = Rc::new(RefCell::new(original.clone()));
+    let family = Rc::new(RefCell::new(String::from("Inter")));
+    let commits = Rc::new(RefCell::new(Vec::new()));
+    let (held, prefs, recorded) = (Rc::clone(&family), Rc::clone(&settings), Rc::clone(&commits));
+    let mut fx = Fixture::new(move |ui| {
+        let out =
+            FontPicker::new("Font family", Bind::bound(&mut *held.borrow_mut()), &catalog).settings(Bind::bound(&mut *prefs.borrow_mut())).show(ui);
+        recorded.borrow_mut().extend(out.edit.events.iter().filter_map(|event| match event {
+            EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => Some(after.clone()),
+            _ => None,
+        }));
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = |fx: &Fixture| fx.by_role(Role::COMBO_BOX).into_iter().next().expect("the font family field");
+    let shows = |fx: &Fixture, text: &str| {
+        let rect = field(fx).rect;
+        fx.texts().iter().any(|painted| rect.contains_rect(painted.rect) && painted.text == text)
+    };
+    for query in ["Ha", "Hack"] {
+        fx.click(&field(&fx));
+        fx.settle();
+        fx.type_text(query);
+        fx.settle();
+        assert!(shows(&fx, query), "the field is showing its draft");
+        assert!(fx.by_label("Favorite Hack").is_some(), "the list is filtered to Hack");
+        assert!(fx.by_label("Favorite Inter").is_none(), "Inter is filtered out");
+
+        fx.key(Key::Escape, Modifiers::NONE);
+        fx.settle();
+        assert!(shows(&fx, "Inter"), "Escape restores the painted family name");
+        assert!(!shows(&fx, query), "the draft does not outlive the list");
+        assert!(fx.by_label("Favorite Hack").is_none(), "Escape closes the list");
+        assert_eq!(*family.borrow(), "Inter");
+        assert_eq!(*settings.borrow(), original);
+        assert!(commits.borrow().is_empty(), "Escape commits no family");
+    }
+
+    let chevron = fx.by_label(FontPickerWords::default().list.as_str()).expect("the chevron");
+    fx.click(&chevron);
+    fx.settle();
+    assert!(fx.by_label("Favorite Inter").is_some() && fx.by_label("Favorite Hack").is_some(), "the reopened list is unfiltered");
+    fx.click(&fx.by_label("Hack").expect("the Hack row can still be picked"));
+    fx.settle();
+    assert_eq!(*family.borrow(), "Hack");
+    assert_eq!(*commits.borrow(), ["Hack"]);
+    assert_eq!(settings.borrow().recent.first().map(String::as_str), Some("Hack"));
+}
+
+#[trial]
+fn escape_ends_a_keyboard_font_preview_without_discarding_its_query() {
+    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT]);
+    let (mut fx, seen) = rig_with(catalog, vec![], FontPickerSettings::default(), Some(FontFilters::default()));
+    let original = String::from("Ubuntu");
+    seen.borrow_mut().family = original.clone();
+    fx.settle();
+    let field = |fx: &Fixture| fx.by_label("Font family").expect("the family field");
+    let shows_query = |fx: &Fixture| {
+        let rect = field(fx).rect;
+        fx.texts().iter().any(|painted| rect.contains_rect(painted.rect) && painted.text == "n")
+    };
+    fx.click(&field(&fx));
+    fx.settle();
+    // Two matches let Down move the lead instead of stepping past the only row.
+    fx.type_text("n");
+    fx.settle();
+    assert!(fx.by_label("Favorite Inter").is_some() && fx.by_label("Favorite Ubuntu").is_some());
+    assert_eq!(seen.borrow().preview, None, "typing has not previewed a family");
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    fx.settle();
+    assert!(matches!(seen.borrow().preview.as_deref(), Some("Inter" | "Ubuntu")), "Down previews a matching family");
+    assert!(shows_query(&fx));
+
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(seen.borrow().preview, None);
+    assert_eq!(seen.borrow().family, original);
+    assert!(seen.borrow().picks.is_empty());
+    assert!(shows_query(&fx), "Escape ends the preview while keeping the field's draft");
+}
+
 /// A `Plain` picker over `family` with `recent` families, `actions` rows and the face `shown_as`.
 fn plain_rig(
     catalog: Arc<Catalog>,
