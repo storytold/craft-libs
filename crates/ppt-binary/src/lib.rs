@@ -32,10 +32,12 @@ mod ppt95;
 mod record;
 mod show;
 mod text;
+mod transition;
 mod write;
 
 use craft_cfb::{CompoundFile, Error as CfbError};
 use craft_pptx::{Defaults, Presentation};
+pub use transition::writable_transition;
 pub use write::{WriteError, export, export_report};
 
 /// Name of the stream holding the presentation.

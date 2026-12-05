@@ -892,3 +892,93 @@ fn presets_with_two_shape_types_are_written_as_the_one_they_name() {
         }
     }
 }
+
+#[test]
+fn transitions_with_a_powerpoint_97_effect_read_back_and_others_are_named() {
+    let kinds = [
+        ("fade", "smoothly"),
+        ("fade", "throughBlack"),
+        ("push", "u"),
+        ("cover", "rd"),
+        ("wipe", "ld"),
+        ("split", "vertIn"),
+        ("shape", "plus"),
+        ("clock", "wedge"),
+    ];
+    let mut p = deck();
+    let template = (*p.slides[1]).clone();
+    p.slides.truncate(1);
+    for (i, (kind, option)) in kinds.iter().enumerate() {
+        let mut s = template.clone();
+        s.id = SlideId(300 + i as u32);
+        s.hidden = i == 0;
+        s.transition = Some(craft_pptx::Transition {
+            kind: (*kind).into(),
+            option: (*option).into(),
+            duration_ms: 750,
+            advance_on_click: i % 2 == 0,
+            advance_after_ms: (i % 2 == 1).then_some(3000 + i as u32),
+            ..Default::default()
+        });
+        p.slides.push(Arc::new(s));
+    }
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.is_empty(), "{lost:?}");
+    let back = read(&bytes);
+    assert_eq!(back.slides.len(), p.slides.len());
+    assert!(back.slides[0].transition.is_none());
+    for (s, b) in p.slides.iter().zip(&back.slides).skip(1) {
+        let (t, r) = (s.transition.as_ref().unwrap(), b.transition.as_ref().unwrap());
+        assert_eq!((&r.kind, &r.option), (&t.kind, &t.option));
+        assert_eq!((r.advance_on_click, r.advance_after_ms, r.duration_ms), (t.advance_on_click, t.advance_after_ms, t.duration_ms));
+        assert_eq!(b.hidden, s.hidden);
+    }
+
+    let s = Arc::make_mut(&mut p.slides[1]);
+    s.transition.as_mut().unwrap().kind = "vortex".into();
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("transitions")), "{lost:?}");
+    assert!(read(&bytes).slides[1].transition.is_none(), "an effect it couldn't write is no transition");
+}
+
+#[test]
+fn directional_transitions_with_no_option_keep_their_effect() {
+    let mut p = deck();
+    let kinds = ["push", "wipe", "split", "cover", "uncover", "blinds", "randomBar"];
+    let template = (*p.slides[1]).clone();
+    p.slides.truncate(1);
+    for (i, kind) in kinds.iter().enumerate() {
+        let mut s = template.clone();
+        s.id = SlideId(300 + i as u32);
+        s.transition = Some(craft_pptx::Transition { kind: (*kind).into(), duration_ms: 500, advance_on_click: true, ..Default::default() });
+        p.slides.push(Arc::new(s));
+    }
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.is_empty(), "{lost:?}");
+    let back = read(&bytes);
+    assert_eq!(back.slides.len(), p.slides.len());
+    for (kind, b) in kinds.iter().zip(&back.slides[1..]) {
+        let t = b.transition.as_ref().unwrap();
+        assert_eq!(&t.kind, kind);
+        assert!(!t.option.is_empty());
+    }
+    let blinds = back.slides[kinds.iter().position(|k| *k == "blinds").unwrap() + 1].transition.as_ref().unwrap();
+    assert_eq!(blinds.option, "horz");
+}
+
+#[test]
+fn a_transition_option_or_length_the_file_cannot_hold_is_named() {
+    assert!(crate::writable_transition("blinds", "vert") && !crate::writable_transition("blinds", "diagonal"));
+    // No option: the shape and wheel the .pptx writer gives them.
+    assert!(crate::writable_transition("shape", "") && crate::writable_transition("clock", ""));
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.transition = Some(craft_pptx::Transition { kind: "fade".into(), duration_ms: 1000, advance_on_click: true, ..Default::default() });
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("transition lengths")), "{lost:?}");
+    assert!(read(&bytes).slides[0].transition.as_ref().is_some_and(|t| t.kind == "fade"));
+    Arc::make_mut(&mut p.slides[0]).transition.as_mut().unwrap().advance_after_ms = Some(90_000_000);
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("advancing")), "{lost:?}");
+    assert!(read(&bytes).slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_some_and(|ms| ms < 90_000_000));
+}

@@ -500,7 +500,9 @@ impl<'a> Ctx<'a> {
         if let Some(hf) = doc::headers_footers(&s.rec, 0).or_else(|| doc::headers_footers(&d.document, 3).filter(|_| !skip)) {
             self.footers(&mut shapes, &hf);
         }
-        let hidden = s.rec.child(rt::SLIDE_SHOW_SLIDE_INFO).and_then(|i| i.u16(10)).is_some_and(|f| f & 0x4 != 0);
+        let info = s.rec.child(rt::SLIDE_SHOW_SLIDE_INFO);
+        let hidden = info.and_then(|i| i.u16(10)).is_some_and(|f| f & crate::transition::HIDDEN != 0);
+        let transition = info.and_then(|i| crate::transition::read(i.data));
         let notes = find
             .notes_of
             .get(&s.slide_id)
@@ -517,6 +519,7 @@ impl<'a> Ctx<'a> {
             shapes,
             background,
             hidden,
+            transition,
             show_master_shapes: atom.follow_master_objects,
             notes,
             comments: crate::comment::read(&s.rec),

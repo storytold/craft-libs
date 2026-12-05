@@ -402,13 +402,24 @@ impl Writer<'_> {
         let other = d.shape_count() > outline.len();
         let drawing = d.finish(self, background);
         let mut kids = vec![slide_atom(geom, &phs, MASTER_ID_BASE + 1 + mi as u32, notes_id, flags)];
-        if s.hidden {
-            let mut info = vec![0u8; 16];
-            info[10] = 0x1 | 0x4; // fManualAdvance, fHidden
-            kids.push(atom(rt::SLIDE_SHOW_SLIDE_INFO, 0, &info));
+        if s.hidden || s.transition.is_some() {
+            let t = crate::transition::write(s.transition.as_ref(), s.hidden);
+            kids.push(atom(rt::SLIDE_SHOW_SLIDE_INFO, 0, &t.info));
+            if t.dropped {
+                self.lose("transitions a .ppt file has no effect for");
+            }
+            if t.sound {
+                self.lose("transition sounds");
+            }
+            if t.shortened {
+                self.lose("waits before advancing past 23:59:59 (written as 23:59:59)");
+            }
+            if t.rounded {
+                self.lose("transition lengths other than 0.25, 0.5 or 0.75 seconds (written at the nearest)");
+            }
         }
-        if s.transition.is_some() || !s.animations.is_empty() {
-            self.lose("slide transitions and animations");
+        if !s.animations.is_empty() {
+            self.lose("animations");
         }
         kids.push(drawing);
         kids.push(atom(rt::COLOR_SCHEME, 1, &colors));
