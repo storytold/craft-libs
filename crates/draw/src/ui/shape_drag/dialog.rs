@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use super::ShapeKind;
 use super::words::CreateShapeWords;
 use crate::geometry::shape::{SIDES, ShapeGeometry};
+use crate::ui::shape::RADIUS_RANGE;
 
 /// The farthest the click may lie from the origin on either axis, in pixels: the same bound as
 /// a side (PhotoCraft's `MAX_PX`, `shape_dialog.rs:19`, checked at `:111`).
@@ -52,7 +53,7 @@ pub struct CreateShapeOptions {
     /// Width and height in document pixels (100 × 100 by default).
     pub size: (f64, f64),
     /// A rectangle's radii, top-left, top-right, bottom-right, bottom-left (from the tool's corner
-    /// radius).
+    /// radius). A triangle's one corner radius is all four.
     pub radii: [f64; 4],
     /// "Link radii": one radius for all four corners; on by default.
     pub link_radii: bool,
@@ -65,6 +66,9 @@ pub struct CreateShapeOptions {
     pub from_center: bool,
     /// The remembered values are already in (a reopened dialog, a test).
     pub recalled: bool,
+    /// The Width also takes 0, and OK then answers an [`empty`](CreatedShape::empty) shape: Photoshop's Create
+    /// Rectangle (storytold/photocraft#13339). Off, every side takes [`SIZE`](Self::SIZE).
+    pub zero_width: bool,
 }
 
 impl Default for CreateShapeOptions {
@@ -92,6 +96,7 @@ impl CreateShapeOptions {
             star_ratio: 1.0,
             from_center: false,
             recalled: false,
+            zero_width: false,
         }
     }
 
@@ -102,7 +107,7 @@ impl CreateShapeOptions {
         self
     }
 
-    /// The tool's corner radius (all four corners), sides and star ratio.
+    /// The tool's corner radius (all four corners; a triangle's three), sides and star ratio.
     #[must_use]
     pub fn tool(mut self, corner_radius: f64, sides: u32, star_ratio: f64) -> Self {
         self.radii = [corner_radius; 4];
@@ -115,6 +120,13 @@ impl CreateShapeOptions {
     #[must_use]
     pub fn recalled(mut self) -> Self {
         self.recalled = true;
+        self
+    }
+
+    /// The Width also takes 0, which creates nothing ([`zero_width`](Self::zero_width)).
+    #[must_use]
+    pub fn zero_width(mut self) -> Self {
+        self.zero_width = true;
         self
     }
 }
@@ -130,6 +142,9 @@ pub struct CreatedShape {
     pub geometry: ShapeGeometry,
     /// Whether From Center was on.
     pub from_center: bool,
+    /// The Width was 0 ([`CreateShapeOptions::zero_width`]): OK closes the dialog and the app creates nothing. The
+    /// geometry is then a rectangle 0 wide.
+    pub empty: bool,
 }
 
 /// The remembered values of one kind. The ratio is the field's percentage.
@@ -149,8 +164,9 @@ struct Memory {
 ///   picked for a field is not remembered, storytold/photocraft#7786). Rectangle and Rounded
 ///   Rectangle: four radii Top Left, Top Right, Bottom Left, Bottom Right in two columns under one
 ///   "Radius" label, with the "Link radii" toggle between the columns (`LinkMode::Equal`, on by
-///   default). Polygon and Star: Sides (3–100) and Star Ratio (1–100 %, default 100); the Polygon drag
-///   keeps ratio 1. Then "From Center".
+///   default). Triangle: one "Radius" for its three corners (0 to 150,000 px, from the Triangle tool's own radius;
+///   storytold/photocraft#13355). Polygon and Star: Sides (3–100) and Star Ratio (1–100 %, default 100); the Polygon
+///   drag keeps ratio 1. Then "From Center".
 /// - A width or height typed past [`CreateShapeOptions::SIZE`] keeps the nearest end and raises the range alert,
 ///   which the app opens from [`take_range_alert`](Self::take_range_alert) (#13358). A size set out of range
 ///   through automation shows [`CreateShapeWords::bad_size`] under the fields and disables OK; so does a click
@@ -192,14 +208,14 @@ fn shown_places(value: f64, unit: UnitKind) -> f64 {
 fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Result<CreatedShape, String> {
     // pc: crates/ui-egui/src/dialogs/shape_dialog.rs:102-138 `geometry` (from the fields: at the
     // rounded `__at`, centred with From Center, radii, sides, star ratio), :42 `valid`, :19 `MAX_PX`.
-    let side = |value: f64, caption: &str| {
-        if value.is_finite() && CreateShapeOptions::SIZE.contains(&value) {
+    let side = |value: f64, caption: &str, zero: bool| {
+        if value.is_finite() && (CreateShapeOptions::SIZE.contains(&value) || (zero && value == 0.0)) {
             return Ok(value);
         }
         let max = units.number(*CreateShapeOptions::SIZE.end(), 0..=0);
         Err(words.bad_size.fill(&[("field", caption), ("max", &max)]))
     };
-    let (w, h) = (side(o.size.0, words.width.as_str())?, side(o.size.1, words.height.as_str())?);
+    let (w, h) = (side(o.size.0, words.width.as_str(), o.zero_width)?, side(o.size.1, words.height.as_str(), false)?);
     let at = Point::new(o.at.x.round(), o.at.y.round());
     if !(at.x.abs() <= MAX_POSITION && at.y.abs() <= MAX_POSITION) {
         return Err(words.bad_position.as_str().to_owned());
@@ -208,20 +224,26 @@ fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Re
     let rect = Rect::new(x0, y0, x0 + w, y0 + h);
     let sides = o.sides.clamp(*SIDES.start(), *SIDES.end());
     let geometry = match o.kind {
+        ShapeKind::Line | ShapeKind::Custom => return Err(String::new()),
+        // An empty answer is a rectangle 0 wide whatever the kind ([`CreatedShape::empty`]).
+        _ if w == 0.0 => ShapeGeometry::Rect { rect, radii: [0.0; 4] },
         ShapeKind::Rectangle | ShapeKind::RoundedRectangle => {
             let most = w.min(h) / 2.0;
             let radii = o.radii.map(|r| if r.is_finite() { r.clamp(0.0, most) } else { 0.0 });
             ShapeGeometry::Rect { rect, radii }
         }
         ShapeKind::Ellipse => ShapeGeometry::Ellipse { rect },
-        ShapeKind::Triangle => ShapeGeometry::Triangle { rect },
+        ShapeKind::Triangle => {
+            let radius = o.radii[0];
+            let corner_radius = if radius.is_finite() { radius.clamp(*RADIUS_RANGE.start(), *RADIUS_RANGE.end()) } else { 0.0 };
+            ShapeGeometry::Triangle { rect, corner_radius }
+        }
         ShapeKind::Polygon | ShapeKind::Star => {
             let ratio = if o.star_ratio.is_finite() { o.star_ratio.clamp(0.01, 1.0) } else { 1.0 };
             ShapeGeometry::Polygon { rect, sides, star_ratio: ratio }
         }
-        ShapeKind::Line | ShapeKind::Custom => return Err(String::new()),
     };
-    Ok(CreatedShape { kind: o.kind, geometry, from_center: o.from_center })
+    Ok(CreatedShape { kind: o.kind, geometry, from_center: o.from_center, empty: w == 0.0 })
 }
 
 /// The dialog's title for `kind`.
@@ -330,11 +352,19 @@ impl CreateShapeDialog {
     }
 }
 
+/// Which size field: `axis` 0 is Width, 1 Height; `zero` where it also takes 0.
+#[derive(Clone, Copy)]
+struct SizeSide {
+    axis: usize,
+    zero: bool,
+}
+
 /// One size field (`axis` 0 is Width, 1 Height) in its unit; sets `size` when the number changed. The range alert
-/// of a typed number past [`CreateShapeOptions::SIZE`].
+/// of a typed number past [`CreateShapeOptions::SIZE`]. With `zero` the field also takes 0, and a size between 0 and
+/// 1 px becomes 1 px as below the range.
 fn size_field(
     ui: &mut Ui,
-    axis: usize,
+    SizeSide { axis, zero }: SizeSide,
     caption: &Label,
     unit: &mut UnitKind,
     size: &mut (f64, f64),
@@ -344,7 +374,7 @@ fn size_field(
     let extent = extent_of(document, axis);
     let shown = shown_size(document, axis, *unit, *size);
     let (low, high) = (
-        document.from_pixels(*CreateShapeOptions::SIZE.start(), *unit, extent),
+        document.from_pixels(if zero { 0.0 } else { *CreateShapeOptions::SIZE.start() }, *unit, extent),
         document.from_pixels(*CreateShapeOptions::SIZE.end(), *unit, extent),
     );
     let mut field = UnitSelect::new(caption.clone(), Bind::given(Some(shown)), Bind::given(*unit), entries).id_salt(("size", axis));
@@ -359,6 +389,10 @@ fn size_field(
         && shown_places(value, *unit) != shown_places(shown, *unit)
     {
         set_size(document, axis, *unit, size, value);
+        let side = if axis == 0 { &mut size.0 } else { &mut size.1 };
+        if zero && *side > 0.0 && *side < *CreateShapeOptions::SIZE.start() {
+            *side = *CreateShapeOptions::SIZE.start();
+        }
     }
     out.out_of_range
 }
@@ -378,7 +412,9 @@ fn shown_size(document: &GuideUnits, axis: usize, unit: UnitKind, size: (f64, f6
 /// `false` and nothing changes when `value` does not convert.
 fn set_size(document: &GuideUnits, axis: usize, unit: UnitKind, size: &mut (f64, f64), value: f64) -> bool {
     let Some(px) = document.to_pixels(length(value, unit), extent_of(document, axis)) else { return false };
-    let px = thousandths(px);
+    // A size that is not 0 does not round to 0, which a Width with `zero_width` would take for an empty shape: it
+    // stays as given, so the answer refuses it (or the field lifts it to 1 px), as before 0 was taken.
+    let px = if px != 0.0 && thousandths(px) == 0.0 { px } else { thousandths(px) };
     if axis == 0 {
         size.0 = px;
     } else {
@@ -416,7 +452,8 @@ fn body(
         let (width, height) = (Label::from(words.width.as_str().to_owned()), Label::from(words.height.as_str().to_owned()));
         for (axis, caption) in [(0, &width), (1, &height)] {
             Field::new(caption.clone()).show(ui, |ui, _| {
-                if let Some(alert) = size_field(ui, axis, caption, &mut units[axis], &mut values.size, &document, &entries) {
+                let zero = axis == 0 && values.zero_width;
+                if let Some(alert) = size_field(ui, SizeSide { axis, zero }, caption, &mut units[axis], &mut values.size, &document, &entries) {
                     *typed = Some(alert);
                 }
             });
@@ -438,6 +475,20 @@ fn body(
                 if let Some([Mixed::Same(Some(tl)), Mixed::Same(Some(bl)), Mixed::Same(Some(tr)), Mixed::Same(Some(br))]) = out.edit.value().copied()
                 {
                     values.radii = [tl, tr, br, bl];
+                }
+            });
+        }
+        if kind == ShapeKind::Triangle {
+            Field::new(Label::from(words.radius.as_str().to_owned())).show(ui, |ui, _| {
+                let radius = values.radii[0];
+                let field = NumberField::new(words.radius.as_str().to_owned(), Bind::given(Some(radius)))
+                    .range(RADIUS_RANGE)
+                    .unit(numbers.symbol(UnitKind::Pixels))
+                    .commit_decimals(2);
+                if let Some(value) = field.show(ui).value().copied().flatten()
+                    && value != radius
+                {
+                    values.radii = [value.clamp(*RADIUS_RANGE.start(), *RADIUS_RANGE.end()); 4];
                 }
             });
         }
@@ -487,7 +538,7 @@ impl StackDialog for CreateShapeDialog {
     type Result = CreatedShape;
 
     /// `width` and `height` in the unit their field shows, `widthUnit` and `heightUnit`, `radii` (top-left,
-    /// top-right, bottom-right, bottom-left, in pixels), `linkRadii`, `sides`, `starRatio` (in percent, as its
+    /// top-right, bottom-right, bottom-left, in pixels), `linkRadii`, a triangle's `cornerRadius` (pixels), `sides`, `starRatio` (in percent, as its
     /// field shows it) and `fromCenter`.
     fn json_fields(&self) -> Option<Value> {
         let o = &self.options;
@@ -499,15 +550,16 @@ impl StackDialog for CreateShapeDialog {
             "heightUnit": self.units[1],
             "radii": o.radii,
             "linkRadii": o.link_radii,
+            "cornerRadius": o.radii[0],
             "sides": o.sides,
             "starRatio": (o.star_ratio * 100.0).clamp(1.0, 100.0),
             "fromCenter": o.from_center,
         }))
     }
 
-    /// Sets a field as its row does, from the remembered values on. The radius rows answer only for a rectangle, and
-    /// Sides and Star Ratio only for a polygon or star; elsewhere they refuse as inactive. Linked radii take four
-    /// equal values.
+    /// Sets a field as its row does, from the remembered values on. The radius rows answer only for a rectangle,
+    /// `cornerRadius` only for a triangle, and Sides and Star Ratio only for a polygon or star; elsewhere they refuse
+    /// as inactive. Linked radii take four equal values.
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         self.recall(ctx);
         let rejects = || FieldRefusal::Rejects(&value).message(field);
@@ -516,6 +568,7 @@ impl StackDialog for CreateShapeDialog {
         let polygon = matches!(kind, ShapeKind::Polygon | ShapeKind::Star);
         let shown = match field {
             "radii" | "linkRadii" => rect,
+            "cornerRadius" => kind == ShapeKind::Triangle,
             "sides" | "starRatio" => polygon,
             _ => true,
         };
@@ -545,6 +598,10 @@ impl StackDialog for CreateShapeDialog {
                 o.radii = radii.map(|radius| radius.clamp(0.0, MAX_RADIUS));
             }
             "linkRadii" => o.link_radii = value.as_bool().ok_or_else(rejects)?,
+            "cornerRadius" => {
+                let radius = value.as_f64().filter(|radius| radius.is_finite()).ok_or_else(rejects)?;
+                o.radii = [radius.clamp(*RADIUS_RANGE.start(), *RADIUS_RANGE.end()); 4];
+            }
             "sides" => {
                 let sides = value.as_f64().ok_or_else(rejects)?;
                 o.sides = sides.round().clamp(f64::from(*SIDES.start()), f64::from(*SIDES.end())) as u32;

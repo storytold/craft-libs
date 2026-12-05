@@ -2,7 +2,7 @@
 //! it opened with, writes the bind as the body edits, settles the footer (OK and Reset) in the pass the body ran and
 //! answers with the accepted value. `ParamDialog` is a `FormDialog<DialogFields>`.
 
-use super::dialog::ResetFooter;
+use super::dialog::{ResetFooter, ResetPick, accepts_button, extra_button};
 use super::host_requests::HostRequests;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, BodyCx, Props as _, Remember as _, Show as _, ShowContainer as _, pressed};
@@ -157,7 +157,7 @@ pub struct FormOutput<V> {
     /// [`extra_buttons`](FormDialog::extra_buttons) from 2 on. A [`FormCx::accept`] that leaves the dialog open is
     /// OK's pick, 0. Without OK ([`FormButtons::Close`]) Close is 1 and the extras keep their indexes.
     pub picked: Option<usize>,
-    /// The value, the pass the dialog closed as OK while it could be accepted.
+    /// The value accepted by OK or a closing extra button, including a settled held answer.
     pub accepted: Option<V>,
     /// The value after the pass when it differs from the bind's at the start of the pass or the dialog opened in this
     /// pass: a bind that does not write through applies it.
@@ -385,10 +385,12 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
-    /// Footer buttons after OK and Cancel, which keep the dialog open: the caller acts on
-    /// [`FormOutput::picked`].
+    /// Footer buttons after OK and Cancel. Each keeps the dialog open and reports its pick, except an `Alternative`
+    /// without `stays_open(true)`, which closes and accepts the value, and a `Cancel`, which closes and cancels the
+    /// form. An `Accept` extra is disabled while OK is, so Enter does not pick it; use `DialogRole::Other` for an
+    /// action that stays available. The caller reads the button's semantic index from [`FormOutput::picked`].
     pub fn extra_buttons(mut self, buttons: impl IntoIterator<Item = FooterButton>) -> Self {
-        self.extra_buttons = buttons.into_iter().map(|button| button.stays_open(true)).collect();
+        self.extra_buttons = buttons.into_iter().map(extra_button).collect();
         self
     }
 
@@ -477,12 +479,14 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
 
         // A form without OK has its one closing button and the extras; Enter goes to the enabled Accept-role extra.
         let no_ok = buttons == FormButtons::Close;
+        let accepting_extras: Vec<bool> = extra_buttons.iter().map(accepts_button).collect();
         let enter_extra = extra_buttons.iter().any(|button| button.role() == DialogRole::Accept && button.is_enabled());
         let close = no_ok.then(|| {
             let label = cancel_label.clone().unwrap_or_else(|| env.words::<FormDialogWords>().close.clone());
             std::iter::once(FooterButton::new(label, DialogRole::Cancel)).chain(extra_buttons.iter().cloned()).collect::<Vec<_>>()
         });
-        let reset = ResetFooter::new(ui, cancel_label, alt_resets).extra(extra_buttons);
+        let reset = ResetFooter::new(ui, cancel_label, alt_resets).extra(extra_buttons).holding(hold.is_some());
+        let footer_pick = reset.clone();
         let mut accept = FooterButton::new(ok_label.unwrap_or_else(|| common.ok.clone()), DialogRole::Accept)
             .enabled(ok_enabled)
             .stays_open(accept_stays_open_button);
@@ -514,7 +518,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             .outer_gesture(outer_gesture)
             .button_place(button_place);
         dialog = match close {
-            Some(close) => dialog.buttons(close),
+            Some(close) => reset.install_close(dialog, close),
             None => reset.install(dialog, accept, restore),
         };
         if let Some(open) = open {
@@ -646,8 +650,15 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         let DialogOutput { response, closed, picked } = shown.output;
         // Without OK the dialog's buttons start at Close, which keeps index 1, and the extras keep theirs from 2.
         let picked = if no_ok { picked.map(|at| at + 1) } else { picked.or(body_pick.get().then_some(0)) };
+        let accepting_extra = match footer_pick.pick(picked) {
+            Some(ResetPick::Extra(at)) => accepting_extras.get(at).copied().unwrap_or(false),
+            _ => false,
+        };
+        let accepting_pick = picked == Some(0) || accepting_extra;
         let mut accepted = match closed {
-            Some(CloseReason::Enter | CloseReason::Activated) if accepts.get() && hold.is_none() && !no_ok => work.borrow().clone(),
+            Some(CloseReason::Enter | CloseReason::Activated) if accepts.get() && hold.is_none() && (!no_ok || accepting_extra) => {
+                work.borrow().clone()
+            }
             _ => None,
         };
         if let Some(held) = hold {
@@ -659,8 +670,8 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             {
                 held.clear_refusal();
             }
-            // The pass reports a press only in the pass that took the input, so a second pass of the frame files nothing.
-            if let (false, true, Some(0), Some(values)) = (measuring_run, accepts.get(), picked, values.as_ref())
+            // dialog/frame.rs forwards FooterBar's per-pass pick, so a second pass files no additional answer.
+            if let (false, true, true, Some(values)) = (measuring_run, accepts.get(), accepting_pick, values.as_ref())
                 && !held.is_waiting()
             {
                 held.file(values.clone());

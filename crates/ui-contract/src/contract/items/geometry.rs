@@ -1,9 +1,9 @@
 //! Where rows sit: the rows' rect and scroll range, which rows a pass builds, and rows on the screen.
 
-use super::ItemsHooks;
-use crate::contract::{Collection, Cx};
-use craft_behavior::{Flow, ItemLayout, ScrollPos, SelectionModel};
-use egui::{Pos2, Rect};
+use super::{ItemsHooks, ROW};
+use crate::contract::{Collection, Cx, PartsCx};
+use craft_behavior::{Flow, HitLevel, HitPriority, ItemLayout, ScrollPos, SelectionModel};
+use egui::{Context, Id, Pos2, Rect};
 
 impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The rect of the rows: the content rect below the header row.
@@ -15,9 +15,23 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         self.below_header(cx.core.content_rect)
     }
 
+    /// Declares each item row's `ROW` part over its rect in the rows' view: hover only, above the collection's
+    /// background and below its other parts and every row's own shapes.
+    pub(super) fn row_parts(&self, pcx: &mut PartsCx<'_, C>) {
+        for &(hash, _, rect) in &self.row_parts {
+            pcx.part(ROW.at(hash), rect).exact_hit().priority(HitPriority::new(HitLevel::Background, 1));
+        }
+    }
+
+    /// The item row whose `ROW` part, of the collection `id`, contains the pointer this pass, on top or not.
+    pub(super) fn row_under_pointer(&self, ctx: &Context, id: Id) -> Option<usize> {
+        let part = crate::runtime::pointer::parts_under(ctx, id).into_iter().find(|part| part.key == ROW)?;
+        self.row_parts.iter().find(|(hash, ..)| part.index == Some(*hash)).map(|&(_, at, _)| at)
+    }
+
     /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height.
     pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && self.content.y > view.height()
+        self.scrolls && !self.in_view && self.content.y > view.height()
     }
 
     /// The rows' rect `view` less the scroll bar's track while the bar shows.
@@ -33,8 +47,14 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         }
     }
 
+    /// How far the rows scroll down in a view `view` high: nowhere in a view's body, which pans them instead.
     pub(super) fn max_offset(&self, view: f32) -> f64 {
-        f64::from((self.content.y - view).max(0.0))
+        if self.in_view { 0.0 } else { f64::from((self.content.y - view).max(0.0)) }
+    }
+
+    /// How far the rows scroll sideways in a view `view` wide: nowhere in a view's body, as `max_offset`.
+    pub(super) fn max_offset_x(&self, view: f32) -> f64 {
+        if self.in_view { 0.0 } else { f64::from((self.content.x - view).max(0.0)) }
     }
 
     pub(super) fn page_rows(&self, layout: &C::ItemLayout, view: f32) -> usize {
@@ -52,9 +72,26 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The rows in view and the positions the pass builds: the rows in view (out-of-view content runs nowhere,
     /// `runtime::lazy`), then the rows kept alive while scrolled out (the lead, the anchor, the renaming row and the
     /// grabbed row).
-    pub(super) fn built(&self, layout: &C::ItemLayout, view: Rect, offset: ScrollPos) -> (Vec<usize>, Vec<usize>) {
+    ///
+    /// `xf` is the body transform the rows are shown through: the layout culls in item space, so the screen viewport
+    /// is mapped into it and its moved min folded into the scroll offset.
+    pub(super) fn built(
+        &self,
+        layout: &C::ItemLayout,
+        view: Rect,
+        offset: ScrollPos,
+        xf: Option<crate::runtime::egui::areas::LayerMap>,
+    ) -> (Vec<usize>, Vec<usize>) {
+        let (offset, size) = match xf {
+            Some(map) => {
+                let seen = Rect::from_two_pos(map.to_layer(view.min), map.to_layer(view.max));
+                let moved = seen.min - view.min;
+                (ScrollPos { x: offset.x + f64::from(moved.x), y: offset.y + f64::from(moved.y) }, seen.size())
+            }
+            None => (offset, view.size()),
+        };
         let mut shown = Vec::new();
-        layout.visible(offset, view.size(), &mut shown);
+        layout.visible(offset, size, &mut shown);
         let mut order = shown.clone();
         let keep = [self.lead.key.as_ref(), self.selection.anchor(), self.renaming.key.as_ref(), self.drags.grabbed.as_ref()];
         // An item of a closed group has no rect: it is never built.
