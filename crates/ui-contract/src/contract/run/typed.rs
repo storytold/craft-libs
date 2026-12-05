@@ -833,6 +833,7 @@ pub(crate) fn paint_face<C: Show>(
         baseline,
         value: access.value,
         color: access.color,
+        orientation: access.orientation,
     };
     (baseline, Some(record))
 }
@@ -1007,6 +1008,7 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
     sub.value = access.value.clone();
     sub.color = access.color;
     sub.numeric = access.numeric.clone();
+    sub.orientation = access.orientation;
     sub.expanded = access.expanded;
     sub.position = Some(node.position);
     sub.flags = node.flags | (core.state.flags & Flags::READ_ONLY);

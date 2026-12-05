@@ -27,6 +27,7 @@ pub mod graph;
 pub mod layout_components;
 pub mod list;
 pub mod menu;
+pub mod meter;
 pub mod notices;
 pub mod pickers;
 pub mod popover;
