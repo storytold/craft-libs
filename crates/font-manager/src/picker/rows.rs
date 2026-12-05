@@ -686,6 +686,25 @@ fn empty_message<'w>(words: &'w FontPickerWords, narrowing: &FontFilters, favori
     }
 }
 
+/// What the list shows above its rows or in their place: the loading line, the note that Show Similar Fonts has no
+/// reference to compare with, and, when `empty` holds the message for no rows (and whether it is italic), that message
+/// unless font information is still loading. True when the list has no rows to show.
+fn list_notices(ui: &mut egui::Ui, words: &FontPickerWords, information_loading: bool, no_similar: bool, empty: Option<(&str, bool)>) -> bool {
+    if information_loading {
+        Text::new(words.information_loading.clone()).show(ui);
+    }
+    if no_similar {
+        Text::new(words.no_similar.clone()).show(ui);
+    }
+    let Some((message, italic)) = empty else { return false };
+    if !information_loading {
+        let message = Text::new(message.to_owned());
+        let message = if italic { message.italic() } else { message };
+        message.show(ui);
+    }
+    true
+}
+
 /// Announces the loading line when the open list starts waiting on font information, and once it loads, `empty`, the
 /// message the list shows for no rows, or that the list is ready. The two change away from focus, so each
 /// change is announced once. A closed list announces nothing and forgets that it was loading.
@@ -823,19 +842,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     class_column(ui, filters, &words);
                 }
                 Stack::new().show(ui, |ui, _| {
-                    if information_loading {
-                        Text::new(words.information_loading.clone()).show(ui);
-                    }
-                    if narrowing.similar.is_some() && !comparable {
-                        Text::new(words.no_similar.clone()).show(ui);
-                    }
-                    if slots.is_empty() {
-                        if information_loading {
-                            return;
-                        }
-                        let message = Text::new(empty_message.to_owned());
-                        let message = if narrowing.favorites && favorites_empty { message } else { message.italic() };
-                        message.show(ui);
+                    let empty = slots.is_empty().then_some((empty_message, !(narrowing.favorites && favorites_empty)));
+                    if list_notices(ui, &words, information_loading, narrowing.similar.is_some() && !comparable, empty) {
                         return;
                     }
                     let source = Slots { slots: &slots, row: sample_size.row };
