@@ -724,10 +724,20 @@ fn click_step(
     }
     let limit = if out { minimum } else { maximum };
     let at_limit = (if out { current <= limit } else { current >= limit }) || (current / limit - 1.0).abs() <= 1e-9;
-    if at_limit {
+    // The host may store its zoom in f32, so a view read back at the floor can be rounded to either side.
+    let steps_up_from_minimum = out && options.zoom_out_click_toggles_minimum && (current / minimum - 1.0).abs() <= f64::from(f32::EPSILON);
+    if at_limit && !steps_up_from_minimum {
         return Some(ZoomClick::AtLimit);
     }
-    let next = scheme.step(current, if out { -1 } else { 1 }, size);
+    let next = if steps_up_from_minimum {
+        let next = scheme.step(minimum, 1, size);
+        if next <= minimum {
+            return Some(ZoomClick::AtLimit);
+        }
+        next
+    } else {
+        scheme.step(current, if out { -1 } else { 1 }, size)
+    };
     if !next.is_finite() || next <= 0.0 {
         return None;
     }
