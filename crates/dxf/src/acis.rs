@@ -859,18 +859,24 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
     let at = |p: P3| {
         let p = flat(xf.point(p));
         let near: Vec<_> = segs.iter().enumerate().map(|(i, s)| (s.nearest(p, 1e-9), i)).collect();
-        let (n, i) = near.iter().min_by(|a, b| a.0.distance_sq.total_cmp(&b.0.distance_sq))?;
+        let (n, i_near) = near.iter().min_by(|a, b| a.0.distance_sq.total_cmp(&b.0.distance_sq))?;
         let along = |i: usize, t: f64| lengths[i] + segs[i].subsegment(0.0..t).arclen(1e-9);
         let tolerance = 1e-6 * (1.0 + size) + rounding(p);
         // A match is measured at the size of its own segment plus that segment's error of
         // fitting the spline with cubics, so a long part of the curve elsewhere does not widen it.
         // A match also lies about as near as the nearest one, so a part of the curve that only
-        // passes close by does not count beside parts that reach the point.
+        // passes close by does not count beside parts that reach the point. "About as near" is
+        // the endpoint tolerance at the smaller of the two segments' sizes, so a return that
+        // misses the point by less than the file's endpoint tolerance is still a visit.
         let best = n.distance_sq.sqrt();
-        let matches = |q: Point, i: usize| {
+        let seg_size = |i: usize| {
             let r = segs[i].bounding_box();
+            r.width().max(r.height())
+        };
+        let matches = |q: Point, i: usize| {
             let d = p.distance(q);
-            (!endpoints_apart(p, q, r.width().max(r.height())) || d <= 2.0 * fit[i]) && d <= best + 2.0 * fit[i] + 1e-9 + rounding(p)
+            let slack = 1e-6 * (1.0 + seg_size(i).min(seg_size(*i_near))) + rounding(p);
+            (!endpoints_apart(p, q, seg_size(i)) || d <= 2.0 * fit[i]) && d <= best + 2.0 * fit[i] + slack
         };
         let mut locations: Vec<_> =
             near.iter().filter(|(n, i)| matches(segs[*i].eval(n.t), *i)).map(|(n, i)| (*i as f64 + n.t, along(*i, n.t), *i)).collect();
@@ -906,7 +912,7 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
         if ring && locations.len() > 1 && (total - (locations.last()?.1 - locations.first()?.1)).abs() <= 4.0 * tolerance {
             locations.pop();
         }
-        Some((*i as f64 + n.t, locations))
+        Some((*i_near as f64 + n.t, locations))
     };
     let mut ambiguous = false;
     let bounds = if closed && ring {

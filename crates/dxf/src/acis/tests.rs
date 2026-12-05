@@ -580,6 +580,13 @@ fn a_closed_spline_edge_keeps_its_small_loop_beside_a_long_unused_tail() {
         assert!(clean(&o), "{a}: {o:?}");
         check(&o, &[[7.0, 3.0]], &[[0.0, 1000.0], [3.0, 7.0]]);
     }
+    // A return that misses (0, 0) by 1e-8, inside the endpoint tolerance, is the second visit.
+    let curve =
+        "intcurve-curve $-1 -1 $-1 forward { exactcur 0 nubs 1 open 6 0 2 1 1 2 1 3 1 4 1 5 2 0 0 0 10 0 0 10 10 0 0 1e-8 0 0 10 0 -10 10 0 } I I";
+    let edge = E { a: [0.0, 0.0], b: [0.0, 0.0], curve: Curve::Raw(curve.into()), flip: false, against: false };
+    let o = text_outline(&sat(&[vec![edge]], None)).unwrap();
+    assert!(clean(&o), "{o:?}");
+    check(&o, &[[7.0, 3.0]], &[[3.0, 7.0], [-5.0, 6.0]]);
 }
 
 #[test]
