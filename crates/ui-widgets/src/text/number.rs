@@ -937,20 +937,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// The number the pending draft stands for (`has_pending`), in the shown unit: a step's own number while the draft
-    /// is the text the step put in, else what the draft reads as. `None` with no pending draft or one that is no number.
+    /// is the text the step put in and the number is in the range, else what the draft reads as. `None` with no pending draft or one that is no number.
     fn pending_number(&self, cx: &Cx<'_, Self>) -> Option<f64> {
         if !self.has_pending(cx) {
             return None;
         }
         let draft = cx.text(&text_part::<V>())?.draft.clone()?;
-        if let Some((text, number)) = cx.recall::<SteppedDraft>().0
-            && text == draft
-        {
-            return Some(self.to_shown(number));
-        }
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         let start = cx.value().cloned().or_else(V::blank).unwrap_or_else(|| V::of_number(self.rule().blank()));
-        let read = self.ruled(&cx.env, false, names).parse(&draft, &start).ok()?;
+        let mut ruled = self.ruled(&cx.env, false, names);
+        ruled.stepped = cx.recall::<SteppedDraft>().0;
+        let read = ruled.parse(&draft, &start).ok()?;
         self.shown_number(Some(&read))
     }
 
@@ -1311,7 +1308,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         if let Some(wheel) = cx.take_wheel() {
             // A focused field that applies on commit steps a pending draft as its keys do: from the draft, in the text.
-            let pending = self.drafted.or_else(|| self.pending_number(cx));
+            // A draft that reads as no number (all of it deleted) steps from the value, still in the text.
+            let drafting = self.drafted.is_some() || self.has_pending(cx);
+            let pending = if drafting { self.drafted.or_else(|| self.pending_number(cx)) } else { None };
             let from = pending.or_else(|| self.shown_number(cx.value())).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };
             let steps = ValueSteps::new(from - origin, rule.low - origin, rule.high - origin, rule.step, rule.step * LARGE_STEPS)
@@ -1332,13 +1331,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 _ => None,
             };
             self.stepped |= next.is_some();
-            match (pending, next) {
-                (Some(_), Some(next)) => {
+            match (drafting, next) {
+                (true, Some(next)) => {
                     self.put_draft(cx, next);
                     cx.wheel_run(wheel.phase, None);
                 }
-                (Some(_), None) => cx.wheel_run(wheel.phase, None),
-                (None, next) => cx.wheel_run(wheel.phase, next.map(V::of_number)),
+                (true, None) => cx.wheel_run(wheel.phase, None),
+                (false, next) => cx.wheel_run(wheel.phase, next.map(V::of_number)),
             }
         }
         if let Some(next) = cx.intents().take_set_value().filter(|v| !self.round_trip_f32 || (v.is_finite() && (*v as f32).is_finite())) {
