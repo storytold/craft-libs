@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-drawingml
+
+- `wordart`: WordArt styles as app-neutral data (`styles()`, `style(id)`): fill, line, shadow, glow and
+  reflection in theme-colour slots, with an optional preset text warp. The eight styles are WordCraft's
+  table, so WordCraft and DeckCraft can share one gallery (craft-libs#3114).
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
