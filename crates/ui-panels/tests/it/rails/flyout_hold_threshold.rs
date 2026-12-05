@@ -6,7 +6,7 @@ use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::rails::FlyoutButton;
 use craft_ui::runtime::commands::{CommandRef, EditCommands};
 use craft_ui::runtime::frame::take_output;
-use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Frames, trial};
 use egui::{Event, Rect};
 
@@ -76,6 +76,28 @@ fn a_tool_slot_held_to_155_ms_opens_before_selection_and_respects_its_release_mo
         let expected: Vec<CommandRef> = if click { vec![] } else { vec![EditCommands::Undo.into()] };
         assert_eq!(fired, expected, "hold_selects fires the shown tool once on release; a deferred click stays suppressed");
     }
+}
+
+#[trial]
+fn a_secondary_press_held_past_155_ms_opens_no_flyout_until_it_is_released() {
+    let mut frames = Frames::new();
+    frames.still_clock();
+    let mut selected = Vec::new();
+    let mut rect = Rect::NOTHING;
+    for _ in 0..3 {
+        rect = rail_frame(&mut frames, vec![], false, &mut selected);
+    }
+    let at = rect.center();
+    rail_frame(&mut frames, vec![moved(at)], false, &mut selected);
+    rail_frame(&mut frames, vec![secondary(at, true)], false, &mut selected);
+    frames.advance(0.3);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    assert!(frames.tree().with_role(Role::MENU).is_empty(), "only a primary press counts toward the slot's hold");
+    rail_frame(&mut frames, vec![secondary(at, false)], false, &mut selected);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    assert!(!frames.tree().with_role(Role::MENU).is_empty(), "the right click still opens the flyout");
+    assert!(selected.is_empty(), "a right click selects no tool");
 }
 
 #[trial]
