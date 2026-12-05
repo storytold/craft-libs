@@ -286,6 +286,7 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
     row = match item.kind {
         ItemKind::Plain => row,
         ItemKind::Check(on) => row.check(checked(ui, &item.command).unwrap_or(on)),
+        ItemKind::Mixed => row.check(true).mixed(),
         ItemKind::Radio(on) => row.radio_mark(on),
     };
     if let Some(shortcut) = shortcut {

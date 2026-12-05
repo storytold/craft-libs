@@ -568,3 +568,86 @@ fn a_menu_row_stands_a_menu_row_high() {
     assert!(menu > standard + 10.0, "a taller menu row raises the row: {standard} then {menu}");
     assert!((control - menu).abs() < 0.5, "a row follows the control height when the app sets no menu row: {control} and {menu}");
 }
+
+/// The stroke inside `row` that is a flat two-point line: the mixed dash, when the row paints one. Its left edge
+/// stays in the row's mark column, before the label.
+fn dash_in(shapes: &[egui::Shape], row: Rect) -> Option<Rect> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Path(path) if !path.closed && path.points.len() == 2 && path.points[0].y == path.points[1].y => {
+            let dash = Rect::from_two_pos(path.points[0], path.points[1]).expand(path.stroke.width / 2.0);
+            (row.contains_rect(dash) && dash.min.x - row.min.x < 40.0).then_some(dash)
+        }
+        _ => None,
+    })
+}
+
+/// A mixed row paints the framework's mixed dash in its mark column and reports the mixed state, where a checked
+/// row paints the tick and reports On: checked, but not in use.
+#[trial]
+fn a_mixed_menu_row_paints_the_dash_and_reports_mixed() {
+    use craft_behavior::Mixed;
+    use craft_ui::testing::access::NodeKey;
+    let ids = Rc::new(Cell::new((egui::Id::NULL, egui::Id::NULL)));
+    let seen = ids.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Menu::inline("View").show(ui, |ui, _| {
+            let mixed = MenuItem::new("Snap").check(true).mixed().show(ui).response.id;
+            let on = MenuItem::new("Rulers").check(true).show(ui).response.id;
+            seen.set((mixed, on));
+        });
+    });
+    fixture.settle();
+    let (mixed, on) = ids.get();
+    let tree = fixture.tree();
+    assert_eq!(tree.toggled_of(NodeKey::of(mixed)), Some(Mixed::Mixed), "the mixed row reports the mixed state");
+    assert_eq!(tree.toggled_of(NodeKey::of(on)), Some(Mixed::Same(true)), "a checked row still reports checked");
+    let shapes = fixture.frame_shapes();
+    let (snap, rulers) = (fixture.by_label("Snap").expect("the mixed row").rect, fixture.by_label("Rulers").expect("the checked row").rect);
+    let dash = dash_in(&shapes, snap).expect("the mixed row paints the dash in its mark column");
+    assert!(dash.width() >= 4.0 && dash.height() <= 4.0, "the mark is a dash, not a tick: {dash:?}");
+    assert!(dash_in(&shapes, rulers).is_none(), "the checked row paints no dash");
+}
+
+/// The mark decides what the row says: a row given both a radio mark and the mixed mark paints the radio, so it
+/// reports checked rather than mixed. `flags` follows the mark it actually paints.
+#[trial]
+fn a_radio_mark_wins_over_the_mixed_mark_in_look_and_state() {
+    use craft_behavior::Mixed;
+    use craft_ui::testing::access::NodeKey;
+    let ids = Rc::new(Cell::new((egui::Id::NULL, egui::Id::NULL)));
+    let seen = ids.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Menu::inline("View").show(ui, |ui, _| {
+            let both = MenuItem::new("Snap").radio_mark(true).mixed().show(ui).response.id;
+            let dashed = MenuItem::new("Rulers").mixed().show(ui).response.id;
+            seen.set((both, dashed));
+        });
+    });
+    fixture.settle();
+    let (both, dashed) = ids.get();
+    let tree = fixture.tree();
+    assert_eq!(tree.toggled_of(NodeKey::of(both)), Some(Mixed::Same(true)), "the row showing the radio reports checked");
+    assert_eq!(tree.toggled_of(NodeKey::of(dashed)), Some(Mixed::Mixed), "a mixed row on its own still reports mixed");
+    let shapes = fixture.frame_shapes();
+    let (snap, rulers) = (fixture.by_label("Snap").expect("the row with both marks").rect, fixture.by_label("Rulers").expect("the mixed row").rect);
+    assert!(dash_in(&shapes, snap).is_none(), "the radio mark wins the mark column, so no dash is painted");
+    assert!(dash_in(&shapes, rulers).is_some(), "the mixed row on its own paints the dash");
+}
+
+/// The flags a row reports, straight from `flags`: Mixed is set and Checked cleared for a mixed row, even one whose
+/// props say checked, and a row whose radio mark won says Checked with no Mixed. The a11y emit maps Mixed first, so
+/// only these flags pin the clearing.
+#[trial]
+fn a_mixed_row_flags_mixed_and_clears_checked() {
+    use craft_ui::contract::Component as _;
+    use craft_ui::style::Flags;
+    let mixed = MenuItem::new("Snap").check(true).mixed().flags();
+    assert!(mixed.contains(Flags::MIXED), "the mixed row sets Mixed");
+    assert!(!mixed.contains(Flags::CHECKED), "the mixed row clears Checked, as its mark is the dash");
+    let on = MenuItem::new("Rulers").check(true).flags();
+    assert!(on.contains(Flags::CHECKED) && !on.contains(Flags::MIXED), "a checked row says Checked and nothing else");
+    let radio = MenuItem::new("Fit").radio_mark(true).mixed().flags();
+    assert!(radio.contains(Flags::CHECKED) && !radio.contains(Flags::MIXED), "the row showing the radio says Checked, not Mixed");
+    let plain = MenuItem::new("Show Grid").flags();
+    assert!(!plain.intersects(Flags::CHECKED | Flags::MIXED), "a plain row says neither");
+}
