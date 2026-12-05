@@ -5,7 +5,7 @@ use craft_cms::convert::CmykConverter;
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{IconButton, PopupMark};
-use craft_ui::contract::{Entry, Gap, Outcome as _, Pattern, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{BodyCx, Entry, Gap, Outcome as _, Pattern, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Divider, Icon, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::{CellAlign, GridFit};
@@ -21,7 +21,7 @@ use super::SamplerReadout;
 pub(crate) mod stories;
 
 /// What a missing value shows.
-const DASH: &str = "â€“";
+const DASH: &str = "–";
 
 /// A block's two halves, equal in width.
 const HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
@@ -51,9 +51,9 @@ craft_ui::words! {
         /// A protractor's second arm.
         length2: "info.length2" = "L2";
         /// A move's horizontal offset.
-        delta_x: "info.deltaX" = "Î”X";
+        delta_x: "info.deltaX" = "ΔX";
         /// A move's vertical offset.
-        delta_y: "info.deltaY" = "Î”Y";
+        delta_y: "info.deltaY" = "ΔY";
         /// The group of a drag's start point, read by assistive technology.
         drag_start: "info.dragStart" = "Drag start";
         /// Said when a drag's start point appears or moves.
@@ -321,25 +321,30 @@ fn drag_start_block(ui: &mut Ui, left: &[Cell], group: Label, start: &[Cell]) {
     });
 }
 
-/// Announces a drag's start point once, politely, when it appears or moves; forgets it when the drag ends, so the next
-/// drag from the same point is announced again. A measuring run neither announces nor remembers.
-fn announce_drag_start(ui: &Ui, said: Option<String>) {
+/// Announces a drag's start point once, politely, when it appears or moves. The start is remembered in the panel's own
+/// slot, so two panels keep theirs apart. It is forgotten when the drag ends and when the panel's readouts come back
+/// after a time away (the no-document notice in their place), so the next drag from the same point is announced again.
+/// A measuring run neither announces nor remembers.
+fn announce_drag_start(ui: &Ui, cx: &mut BodyCx<'_>, said: Option<String>) {
     use craft_ui::contract::{Politeness, announce};
     use craft_ui::runtime::measure;
-    use craft_ui::runtime::memory::{SaveKey, run_value, set_run_value};
 
     let ctx = ui.ctx();
     if measure::active(ctx) {
         return;
     }
-    let key = SaveKey::named("color_ui.info.drag_start");
-    if run_value::<Option<String>>(ctx, &key) == said {
+    let back = cx.appeared();
+    let remembered = cx.memory::<Option<String>>();
+    if back {
+        *remembered = None;
+    }
+    if *remembered == said {
         return;
     }
     if let Some(text) = &said {
         announce(ctx, text.clone(), Politeness::Polite);
     }
-    set_run_value(ctx, &key, said);
+    *remembered = said;
 }
 
 /// A block: two equal halves, which stay beside each other in a narrow panel.
@@ -410,7 +415,7 @@ impl<'a> InfoPanel<'a> {
         let mut picked = None;
         let response = Stack::new()
             .label(label)
-            .show(ui, |ui, _| {
+            .show(ui, |ui, cx| {
                 let color = readings.color;
                 let rgb = rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect();
                 let cmyk = cmyk_names.iter().enumerate().map(|(at, name)| (name.clone(), percent(color.map(|color| color.cmyk[at])))).collect();
@@ -419,7 +424,7 @@ impl<'a> InfoPanel<'a> {
                     Some(InfoMeasure::DragStart { at }) => Some(at),
                     _ => None,
                 };
-                announce_drag_start(ui, drag_start.map(|at| words.drag_start_at.fill(&[("x", at[0].as_str()), ("y", at[1].as_str())])));
+                announce_drag_start(ui, cx, drag_start.map(|at| words.drag_start_at.fill(&[("x", at[0].as_str()), ("y", at[1].as_str())])));
                 let mut blocks = if let Some(InfoMeasure::Move { delta, angle, length }) = &readings.measure {
                     let offsets = [(name(&words.delta_x), Some(delta[0].clone())), (name(&words.delta_y), Some(delta[1].clone()))];
                     let measure = [(name(&words.angle), Some(angle.clone())), (name(&words.length), Some(length.clone()))];
