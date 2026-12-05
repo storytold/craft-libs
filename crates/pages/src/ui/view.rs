@@ -22,10 +22,10 @@ use crate::layout::{
 };
 use craft_behavior::geometry::{SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
-use craft_behavior::{Axis, CanvasView, NavMove, PressPhase, ZoomScheme};
+use craft_behavior::{Axis, CanvasView, MoveMods, NavMove, PressPhase, ZoomScheme};
 use craft_keymap::Mods;
 use craft_ui::canvas::{
-    BodyKeys, Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor,
+    BodyKeys, Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, HandTap, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor,
     PasteboardOutput, Rulers, ShownBars, Snap, ToolPass, ToolRegion, TurnAxis, canvas_space, pixel_aligned, tool_pass, wheel_turn, with_canvas_space,
 };
 use craft_ui::contract::{Bind, BodyCx, Held, Props as _, Show as _, ShowContainer as _};
@@ -1393,7 +1393,16 @@ impl Pending {
         let (vw, vh) = (build.viewport.width, build.viewport.height);
         let count = build.sizes.len();
         let options = build.layout_options(&state);
-        let keys = KeyMoves::of(space.keys(), space.take_nudge(ctx), &state, &geo, &options, inputs.rect, f64::from(inputs.navigation.key_line));
+        // A tap of the Hand's key (with the app's `Momentary::taps` on) moves as Page Down does, and a tap back as Page
+        // Up, unless a page key of this pass already moves the view.
+        let mut body_keys = space.keys();
+        if let Some(tap) = space.take_hand_tap(ctx)
+            && body_keys.page.is_none()
+        {
+            let step = if tap == HandTap::Back { NavMove::PageUp } else { NavMove::PageDown };
+            body_keys.page = Some((step, MoveMods::PLAIN));
+        }
+        let keys = KeyMoves::of(body_keys, space.take_nudge(ctx), &state, &geo, &options, inputs.rect, f64::from(inputs.navigation.key_line));
         seen.scrolled |= keys.moves();
         want.0 += keys.pan.0;
         want.1 = if keys.to_end { f64::INFINITY } else { want.1 + keys.pan.1 };

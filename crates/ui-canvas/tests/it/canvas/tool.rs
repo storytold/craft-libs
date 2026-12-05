@@ -7,9 +7,9 @@ use craft_behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, Gesture
 use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
-    Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryTool,
-    NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer, ToolRegion,
-    canvas_space, tool_pass,
+    Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTap, HandTool, Momentary, MomentaryCommands, MomentaryShift,
+    MomentaryTool, NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer,
+    ToolRegion, canvas_space, tool_pass,
 };
 use craft_ui::canvas_controls::Measure;
 use craft_ui::contract::tooltip::DELAY;
@@ -1461,6 +1461,110 @@ fn a_click_under_alt_space_zooms_out() {
     let after = view.get().expect("the canvas ran").zoom;
     assert!(after < before, "Alt+Space and a click zoom out: {before} -> {after}");
     assert!(log.borrow().is_empty(), "the selected tool sees nothing: {:?}", log.borrow());
+}
+
+/// The fixture, the app's view, the taps each pass reported and the canvas's centre.
+type TapRig = (Fixture, Rc<Cell<Option<CanvasView>>>, Rc<RefCell<Vec<HandTap>>>, Pos2);
+
+/// A canvas whose host's momentary set reports taps of the Hand's key, Shift doing `shift`: returns the fixture, the
+/// app's view, the taps each pass reported and the canvas's centre, with the pointer over it.
+fn tapping_canvas(shift: MomentaryShift) -> TapRig {
+    let log = Log::default();
+    let main = RefCell::new(Probe::new("main", &log));
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let taps = Rc::new(RefCell::new(Vec::new()));
+    let (shown_view, reported) = (Rc::clone(&view), Rc::clone(&taps));
+    let mut set = Momentary::new(NavigationOptions::default()).shift(shift).taps(true);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
+        let mut reply = None;
+        let shown = Canvas::new("Document").document(DOCUMENT).view(current).show(ui, |ui, cx| {
+            if let Some(pass) = tool_pass(&cx.env) {
+                reply = Some(ToolHost::new().momentary(&mut set).run(ui, &pass, &mut *main.borrow_mut()));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        reported.borrow_mut().extend(reply.hand_tap);
+        shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
+    });
+    fixture.settle();
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    (fixture, view, taps, at)
+}
+
+/// The host reports a tap of Space only when nothing joins the key: Alt+Space is the momentary Zoom Out (a click under
+/// it zooms out) and no tap, and a press on the canvas or a lost window focus while Space is down ends the tap. Under
+/// `MomentaryShift::RotateView`, a release that carries Shift (let go in that same pass) is Rotate View, not a tap. The
+/// key events' own modifiers count apart from the pass's: Shift at the press, and only then, makes a tap back, and Cmd,
+/// Ctrl or Alt that the release carries ends the tap.
+#[trial]
+fn a_tap_of_space_ends_with_alt_a_canvas_press_a_lost_focus_or_a_rotating_shift() {
+    let none = Modifiers::NONE;
+    let (mut fixture, view, taps, at) = tapping_canvas(MomentaryShift::default());
+    let tap = |fixture: &mut Fixture, mods: Modifiers| {
+        fixture.hold(mods).frame(vec![key_press(Key::Space, mods)]);
+        fixture.frame(vec![key_release(Key::Space, mods)]);
+        fixture.hold(Modifiers::NONE).settle();
+    };
+    tap(&mut fixture, none);
+    assert_eq!(taps.borrow_mut().drain(..).collect::<Vec<_>>(), [HandTap::Forward], "a plain tap of Space");
+
+    tap(&mut fixture, Modifiers::ALT);
+    assert!(taps.borrow().is_empty(), "Alt+Space is no tap: {:?}", taps.borrow());
+    let before = view.get().expect("the canvas ran").zoom;
+    fixture.hold(Modifiers::ALT).frame(vec![key_press(Key::Space, Modifiers::ALT)]);
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
+    fixture.frame(vec![key_release(Key::Space, Modifiers::ALT)]);
+    fixture.hold(none).settle();
+    let after = view.get().expect("the canvas ran").zoom;
+    assert!(after < before, "Alt+Space and a click zoom out: {before} -> {after}");
+    assert!(taps.borrow().is_empty(), "nor is Alt+Space with a click: {:?}", taps.borrow());
+
+    // A click on the canvas with Space held, no drag: the press joins the key.
+    fixture.frame(vec![key_press(Key::Space, none)]);
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
+    fixture.frame(vec![key_release(Key::Space, none)]);
+    fixture.settle();
+    assert!(taps.borrow().is_empty(), "a press on the canvas ends the tap: {:?}", taps.borrow());
+
+    // The window loses its focus with Space down, and has it again before the key comes up.
+    fixture.frame(vec![key_press(Key::Space, none)]);
+    fixture.frame(vec![pointer::window_blurred()]);
+    fixture.frame(vec![Event::WindowFocused(true), pointer::moved(at)]);
+    fixture.frame(vec![key_release(Key::Space, none)]);
+    fixture.settle();
+    assert!(taps.borrow().is_empty(), "a lost window focus ends the tap: {:?}", taps.borrow());
+
+    tap(&mut fixture, none);
+    assert_eq!(taps.borrow_mut().drain(..).collect::<Vec<_>>(), [HandTap::Forward], "a tap after them all is one again");
+
+    // The key events' own modifiers, apart from the pass's: Shift at the press sets the direction, and Cmd, Ctrl or
+    // Alt that the release carries ends the tap.
+    fixture.frame(vec![key_press(Key::Space, Modifiers::SHIFT)]);
+    fixture.frame(vec![key_release(Key::Space, none)]);
+    fixture.settle();
+    assert_eq!(taps.borrow_mut().drain(..).collect::<Vec<_>>(), [HandTap::Back], "Shift+Space's chord with no Shift in the pass");
+    fixture.hold(Modifiers::SHIFT).frame(vec![key_press(Key::Space, none)]);
+    fixture.hold(none).frame(vec![key_release(Key::Space, none)]);
+    fixture.settle();
+    assert_eq!(taps.borrow_mut().drain(..).collect::<Vec<_>>(), [HandTap::Forward], "Shift that comes down after Space in its pass");
+    for mods in [Modifiers::COMMAND, Modifiers::CTRL, Modifiers::ALT] {
+        fixture.frame(vec![key_press(Key::Space, none)]);
+        fixture.frame(vec![]);
+        fixture.frame(vec![key_release(Key::Space, mods)]);
+        fixture.settle();
+        assert!(taps.borrow().is_empty(), "a release that carries {mods:?} is no tap: {:?}", taps.borrow());
+    }
+
+    let (mut fixture, _, taps, _) = tapping_canvas(MomentaryShift::RotateView);
+    fixture.frame(vec![key_press(Key::Space, none)]);
+    fixture.frame(vec![]);
+    // Shift comes down and goes up again within the release's pass: the pass's own modifiers show none.
+    fixture.frame(vec![key_release(Key::Space, Modifiers::SHIFT)]);
+    fixture.settle();
+    assert!(taps.borrow().is_empty(), "a release that carries Shift is Rotate View: {:?}", taps.borrow());
 }
 
 /// A held Space pans over a session member on the canvas's body: a drag on a crop corner pans the view with the Hand

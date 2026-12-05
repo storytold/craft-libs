@@ -5,9 +5,9 @@ use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{Axis, CancelReason, CanvasView, GESTURE_GAP, MotionMode, PixelSize, ZoomFloor, ZoomScheme};
 use craft_keymap::{Mods, Platform};
 use craft_ui::canvas::{
-    Autoscroll, Canvas, CanvasSpace, CanvasTool, Guide, GuideKey, MiddleAutoscrollFeel, MiddleButton, Momentary, MomentaryCommands, MomentaryTool,
-    NavigationOptions, PixelRect, RasterSource, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewCommands, ViewRequest, WheelAction,
-    WheelNavigation, WheelScheme, tool_pass,
+    Autoscroll, Canvas, CanvasSpace, CanvasTool, Guide, GuideKey, HandTap, MiddleAutoscrollFeel, MiddleButton, Momentary, MomentaryCommands,
+    MomentaryShift, MomentaryTool, NavigationOptions, PixelRect, RasterSource, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer,
+    ViewCommands, ViewRequest, WheelAction, WheelNavigation, WheelScheme, tool_pass,
 };
 use craft_ui::canvas_controls::Guides;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -120,6 +120,55 @@ fn space_is_the_hand_and_cmd_or_alt_added_in_any_order_switch_to_zoom() {
     assert_eq!(momentary.tool(Mods::NONE, true), Some(MomentaryTool::ZoomOut), "a drag keeps the tool it began with");
     momentary.fired(MomentaryCommands::ZoomIn, FirePhase::Release);
     assert_eq!(momentary.tool(Mods::NONE, false), None);
+}
+
+/// With taps on, the Hand's key pressed and let go with nothing between is a tap, back with Shift; a hold that begins
+/// with repeats, one that Cmd or a drag joins, and Shift that turns the Hand into Rotate View are none. Taps are off by
+/// default.
+#[trial]
+fn a_tap_of_the_hands_key_is_reported_only_when_nothing_joins_it() {
+    // Pressed and released over passes with the pass's modifiers, then the tap taken.
+    let tap = |momentary: &mut Momentary, phases: &[(Option<FirePhase>, Mods, bool)]| {
+        for &(phase, mods, dragging) in phases {
+            if let Some(phase) = phase {
+                momentary.fired(MomentaryCommands::Hand, phase);
+            }
+            momentary.tool(mods, dragging);
+        }
+        momentary.take_tap()
+    };
+    let (none, shift) = (Mods::NONE, Mods { shift: true, ..Mods::NONE });
+    let plain = [(Some(FirePhase::Press), none, false), (Some(FirePhase::Release), none, false)];
+    let taps = || Momentary::new(NavigationOptions::default()).taps(true);
+
+    assert_eq!(tap(&mut Momentary::new(NavigationOptions::default()), &plain), None, "off by default");
+    assert_eq!(tap(&mut taps(), &plain), Some(HandTap::Forward));
+    let mut momentary = taps();
+    momentary.fired(MomentaryCommands::Hand, FirePhase::Press);
+    momentary.fired(MomentaryCommands::Hand, FirePhase::Release);
+    momentary.tool(none, false);
+    assert_eq!(momentary.take_tap(), Some(HandTap::Forward), "pressed and released in one pass");
+    assert_eq!(momentary.take_tap(), None, "a tap is taken once");
+    assert_eq!(tap(&mut taps(), &[(Some(FirePhase::Press), shift, false), (Some(FirePhase::Release), shift, false)]), Some(HandTap::Back));
+    let repeats = [(Some(FirePhase::Repeat), none, false), (Some(FirePhase::Repeat), none, false), (Some(FirePhase::Release), none, false)];
+    assert_eq!(tap(&mut taps(), &repeats), None, "a hold that begins with repeats");
+    let held = [(Some(FirePhase::Press), none, false), (Some(FirePhase::Repeat), none, false), (Some(FirePhase::Release), none, false)];
+    assert_eq!(tap(&mut taps(), &held), Some(HandTap::Forward), "repeats after the press keep the tap");
+    let cmd = [(Some(FirePhase::Press), none, false), (None, Mods::CMD, false), (Some(FirePhase::Release), none, false)];
+    assert_eq!(tap(&mut taps(), &cmd), None, "Cmd joined: a zoom");
+    let cmd_at_release = [(Some(FirePhase::Press), none, false), (None, none, false), (Some(FirePhase::Release), Mods::CMD, false)];
+    assert_eq!(tap(&mut taps(), &cmd_at_release), None, "Cmd that comes down in the release's pass");
+    let mut off = taps();
+    off.fired(MomentaryCommands::Hand, FirePhase::Press);
+    off.tool(none, false);
+    let mut off = off.taps(false);
+    off.fired(MomentaryCommands::Hand, FirePhase::Release);
+    off.tool(none, false);
+    assert_eq!(off.take_tap(), None, "taps turned off while the key is down");
+    let drag = [(Some(FirePhase::Press), none, false), (None, none, true), (Some(FirePhase::Release), none, false)];
+    assert_eq!(tap(&mut taps(), &drag), None, "a drag joined: a pan");
+    let mut rotating = Momentary::new(NavigationOptions::default()).shift(MomentaryShift::RotateView).taps(true);
+    assert_eq!(tap(&mut rotating, &[(Some(FirePhase::Press), shift, false), (Some(FirePhase::Release), shift, false)]), None, "Shift is Rotate View");
 }
 
 #[trial]
