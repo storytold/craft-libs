@@ -212,8 +212,11 @@ pub struct StateColors {
 /// Canvas overlays: selection paths, handles, guides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OverlayColors {
-    /// Marks drawn over `halo` (the rotate cursor); handle outlines follow it.
+    /// Marks drawn over `halo`; handle outlines follow it.
     pub stroke: Rgba,
+    /// A painted pointer's marks over `halo`, a tool's icon included (the circle and crosshair keep their own ink);
+    /// follows `stroke` unless pinned.
+    pub cursor: Rgba,
     /// Bare lines on the canvas: a transform box, path outlines, a pen draft, warp boundaries.
     /// The accent itself, with no halo and no contrast pair, as guides are.
     pub line: Rgba,
@@ -227,6 +230,10 @@ pub struct OverlayColors {
     pub marquee: Rgba,
     /// Ruler guides, unless the host gives a guide its own colour.
     pub guide: Rgba,
+    /// The line that follows the pointer while a ruler guide is dragged, whatever colour the guides have.
+    pub guide_drag: Rgba,
+    /// The selected ruler guide, whatever colour the guides have, so it stands apart from them.
+    pub guide_selected: Rgba,
     /// Canvas grid.
     pub grid: Rgba,
     /// The light cells of the transparency checkerboard.
@@ -363,12 +370,15 @@ impl ColorTokens {
             },
             overlay: OverlayColors {
                 stroke: c,
+                cursor: c,
                 line: c,
                 halo: c,
                 handle_fill: c,
                 handle_stroke: c,
                 marquee: c,
                 guide: c,
+                guide_drag: c,
+                guide_selected: c,
                 grid: c,
                 checker_light: c,
                 checker_dark: c,
@@ -583,6 +593,8 @@ color_tokens! {
     StateStripe = "state.stripe" => state.stripe;
     /// `overlay.stroke`
     OverlayStroke = "overlay.stroke" => overlay.stroke;
+    /// `overlay.cursor`
+    OverlayCursor = "overlay.cursor" => overlay.cursor;
     /// `overlay.line`
     OverlayLine = "overlay.line" => overlay.line;
     /// `overlay.halo`
@@ -595,6 +607,10 @@ color_tokens! {
     OverlayMarquee = "overlay.marquee" => overlay.marquee;
     /// `overlay.guide`
     OverlayGuide = "overlay.guide" => overlay.guide;
+    /// `overlay.guide_drag`
+    OverlayGuideDrag = "overlay.guide_drag" => overlay.guide_drag;
+    /// `overlay.guide_selected`
+    OverlayGuideSelected = "overlay.guide_selected" => overlay.guide_selected;
     /// `overlay.grid`
     OverlayGrid = "overlay.grid" => overlay.grid;
     /// `overlay.checker_light`

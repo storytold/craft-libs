@@ -1,4 +1,4 @@
-//! `CompareTile`, `CompareCaption` and the compare arrangements (`ComparePair`, `survey_columns`, `survey_cell`).
+//! `CompareTile`, `CompareCaption` and the compare arrangements (`ComparePair`, `survey_cell`).
 //!
 //! ```ignore
 //! let [left, right] = ComparePair::new(space).rtl(rtl).rects(area);
@@ -19,7 +19,7 @@ pub(crate) mod stories;
 mod style;
 pub(crate) mod tile;
 
-pub use arrange::{ArrangeSpace, ComparePair, survey_cell, survey_columns};
+pub use arrange::{ArrangeSpace, ComparePair, survey_cell};
 pub use caption::CompareCaption;
 pub use style::CompareTileStyle;
 pub use tile::{CompareImage, CompareOutput, CompareTile, RenderState};

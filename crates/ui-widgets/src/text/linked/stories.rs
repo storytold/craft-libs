@@ -44,6 +44,18 @@ fn linked_fields_percent(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+#[story(LinkedFields<'static, 2>, covers = [], drive = Drive::Type("150"))]
+fn linked_fields_with_scales(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (state, at) = data.value_at("dimensions with scales", (Mixed::each([Some(100.0), Some(200.0)]), false));
+    LinkedFields::new("Size", at.bind(&mut state.0), at.bind(&mut state.1))
+        .captions(["Height", "Width"])
+        .layout(LinkedLayout::Column)
+        .range(0.01..=1000.0)
+        .scales([100.0, 200.0], ["Scale Height".into(), "Scale Width".into()])
+        .show(ui)
+        .into()
+}
+
 #[story(LinkedFields<'static, 2>, covers = [], drive = Drive::Never)]
 fn linked_fields_link_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let linked = *data.value("linked", true);

@@ -4,7 +4,7 @@ use super::model::{Curve, CurveRules, follow_corners};
 use super::ramp::ToneRamp;
 use super::words::CurveWords;
 use crate::ui::histogram::{ChannelColor, HistogramData, HistogramInks, HistogramLook, PlotFrame, paint_bins, paint_frame};
-use craft_behavior::{HitLevel, HitPriority, Input, Metrics, NavMove, PartKey, PointerButton, PressPhase, PressState, Sense};
+use craft_behavior::{HitLevel, HitPriority, Input, Metrics, NavMove, PartKey, PointerButton, PressPhase, PressState, Proposal, Sense};
 use craft_keymap::{Chord, Key, Mods};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome, PaintUi, PartsCx,
@@ -32,6 +32,9 @@ const PLUS: [Chord; 3] = [Chord::plain(Key::Plus), Chord::plain(Key::Equals), Ch
 const MINUS: Chord = Chord::plain(Key::Minus);
 const INSERT: [Chord; 3] = [Chord::plain(Key::Insert), Chord::new(Mods::CMD, Key::Enter), Chord::new(Mods::CTRL, Key::Enter)];
 const DELETE: [Chord; 2] = [Chord::plain(Key::Delete), Chord::plain(Key::Backspace)];
+/// The next and the previous point with [`CurveGraph::tab_steps`].
+const NEXT_POINT: Chord = Chord::new(Mods::CTRL, Key::Tab);
+const PREVIOUS_POINT: Chord = Chord::new(Mods { ctrl: true, shift: true, ..Mods::NONE }, Key::Tab);
 
 /// Levels one arrow key moves a point, and with Shift.
 const NUDGE: f32 = 1.0;
@@ -135,9 +138,9 @@ pub struct PlotLook {
     inks: HistogramInks,
     baseline: StyleColor,
     /// The curve in each channel's colour, in `ChannelColor::ALL` order.
-    curves: [StyleColor; 7],
+    curves: [StyleColor; ChannelColor::ALL.len()],
     /// The curves of the other channels: each colour faded towards the plot.
-    others: [StyleColor; 7],
+    others: [StyleColor; ChannelColor::ALL.len()],
     /// How far in from the border the value area starts.
     pad: f32,
 }
@@ -224,6 +227,9 @@ pub struct CurveGraphStyle {
     /// The least and the greatest side of the graph, tone bars included; between them it takes the room it is given.
     least: f32,
     most: f32,
+    /// The side the graph narrows to, at the least, where it is offered less room than `least` (a narrow panel's
+    /// column): the standard plot height.
+    narrowest: f32,
     /// Thickness of the tone bars and the gap between them and the plot.
     bar: f32,
     bar_gap: f32,
@@ -238,7 +244,7 @@ pub struct CurveGraphStyle {
     chosen_fill: StyleColor,
     halo: StyleColor,
     /// The light end of the tone bars per channel, in `ChannelColor::ALL` order. Image data, so a data colour.
-    bar_ends: [DataColor; 7],
+    bar_ends: [DataColor; ChannelColor::ALL.len()],
 }
 
 fn bar_end(color: ChannelColor, cx: &StyleCx<'_>) -> DataColor {
@@ -300,6 +306,8 @@ pub struct CurveGraphOutput {
     pub edit: EditResponse<Curve>,
     /// The selected point after the pass.
     pub selected: Option<usize>,
+    /// The input level under the pointer this pass, in whole levels, while the pointer is over the plot.
+    pub hover: Option<f32>,
 }
 
 impl Outcome for CurveGraphOutput {
@@ -355,6 +363,9 @@ pub struct CurveGraph<'a> {
     /// Points can be corner points.
     #[prop(flag)]
     corners: bool,
+    /// How the points' handles are drawn.
+    #[prop]
+    handles: PointHandles,
     /// Accessible values in percent of the levels.
     #[prop(flag)]
     percent: bool,
@@ -367,8 +378,16 @@ pub struct CurveGraph<'a> {
     /// The selected point.
     #[prop]
     selection: Option<usize>,
+    /// Ctrl+Tab and Ctrl+Shift+Tab select the next and the previous point, wrapping round, while a point is selected.
+    #[prop(flag)]
+    tab_steps: bool,
+    /// Delete and Backspace on an end point, which stays, deselect it.
+    #[prop(flag)]
+    end_delete_deselects: bool,
     /// The selection after `update`, for the output.
     chosen: Option<usize>,
+    /// The input under the pointer after `update`, for the output.
+    hovered: Option<f32>,
 }
 
 impl<'a> CurveGraph<'a> {
@@ -385,11 +404,15 @@ impl<'a> CurveGraph<'a> {
             bars: true,
             pencil: false,
             corners: false,
+            handles: PointHandles::Square,
             percent: false,
             histogram: None,
             overlays: &[],
             selection: None,
+            tab_steps: false,
+            end_delete_deselects: false,
             chosen: None,
+            hovered: None,
         }
         .label(label)
     }
@@ -516,6 +539,7 @@ impl Component for CurveGraph<'_> {
             look: PlotLook::new(cx),
             least,
             most: (tokens.size.plot.width * MOST_IN_PLOTS).max(least),
+            narrowest: tokens.size.plot.height.min(least),
             bar: tokens.size.icon.sm,
             bar_gap: tokens.space.gap.inline,
             hit: tokens.size.hit.target * GRAB_TARGETS,
@@ -530,7 +554,15 @@ impl Component for CurveGraph<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.picture_size(cx.style.least, cx.style.most, |width| width)
+        let style = cx.style;
+        // Offered less room than its least side, the graph narrows to that room, down to the narrowest, rather than
+        // run past the end of the column it sits in.
+        let least = match (cx.proposal, cx.room) {
+            (Proposal::Min, _) => style.narrowest,
+            (_, Some(room)) if room < style.least => room.max(style.narrowest),
+            _ => style.least,
+        };
+        cx.picture_size(least, style.most, |width| width)
     }
 
     fn sense(&self) -> Sense {
@@ -540,7 +572,7 @@ impl Component for CurveGraph<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let frame = self.frame(rect, cx.style);
         cx.part(PLOT, frame.plot)
-            .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
+            .sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
             .value_part()
             .pointer_only("the point keys and the arrow keys edit the points");
         let shown = cx.value().cloned();
@@ -548,7 +580,7 @@ impl Component for CurveGraph<'_> {
             for (i, p) in points.iter().enumerate() {
                 let reach = Rect::from_center_size(frame.map.screen(*p), Vec2::splat(2.0 * cx.style.hit));
                 cx.part(POINT.at(i as u64), reach)
-                    .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
+                    .sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
                     .priority(HitPriority::new(HitLevel::Body, 0))
                     .pointer_only("the plot's point keys select and move the points");
             }
@@ -562,9 +594,11 @@ impl Component for CurveGraph<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(mut curve) = cx.value().cloned() else {
             self.chosen = None;
+            self.hovered = None;
             return;
         };
         let frame = self.frame(cx.rect, cx.style);
+        self.hovered = cx.hover_pos(PLOT).map(|pos| frame.map.value_at(pos)[0].round());
         let mut selected = self.selection;
         if self.pencil {
             self.pencil_update(cx, &frame, &curve);
@@ -669,6 +703,11 @@ impl Component for CurveGraph<'_> {
         for chord in PLUS.into_iter().chain([MINUS]).chain(INSERT).chain(DELETE) {
             cx.claim(chord);
         }
+        // Only with a point selected, after this pass's keys: otherwise Ctrl+Tab stays the app's.
+        if self.tab_steps && selected.is_some() {
+            cx.claim(NEXT_POINT);
+            cx.claim(PREVIOUS_POINT);
+        }
         self.chosen = selected;
     }
 
@@ -724,7 +763,7 @@ impl Component for CurveGraph<'_> {
                 paint_line(&draw, &outputs(curve, self.sampler.as_ref(), self.levels), frame.map, style.look.curve(color));
                 if let (true, Some(points)) = (self.points_mode(Some(curve)), curve.points()) {
                     for (i, p) in points.iter().enumerate() {
-                        let smooth = self.corners && !curve.is_corner(i);
+                        let smooth = (self.corners || self.handles == PointHandles::Round) && !curve.is_corner(i);
                         point(&draw, style, frame.map.screen(*p), smooth, self.selection == Some(i));
                     }
                 }
@@ -738,11 +777,24 @@ impl Component for CurveGraph<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> CurveGraphOutput {
-        CurveGraphOutput { selected: self.chosen, edit: cx.edit_response() }
+        CurveGraphOutput { selected: self.chosen, hover: self.hovered, edit: cx.edit_response() }
     }
 }
 
-/// A point's handle: round for a smooth point when corners are on, square otherwise; the selected one filled.
+/// How a curve graph draws its points' handles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PointHandles {
+    /// Square handles, and round ones for the smooth points while corners are on: an image editor's tone curves,
+    /// where the shape tells a smooth point from a corner.
+    #[default]
+    Square,
+    /// Round handles for every smooth point, corners on or off: a value curve whose points are all smooth.
+    Round,
+}
+
+/// A point's handle: round for a smooth point when corners are on or the handles are round, square otherwise; the
+/// selected one filled.
 fn point(draw: &Draw<'_>, style: &CurveGraphStyle, center: Pos2, smooth: bool, selected: bool) {
     let side = Vec2::splat(style.handle);
     let shape = |grow: f32| match smooth {
@@ -765,37 +817,38 @@ impl CurveGraph<'_> {
         if n == 0 {
             return selected;
         }
-        let mut plus = 0;
-        for chord in PLUS {
-            while cx.take_claimed(chord) {
-                plus += 1;
-            }
-        }
-        for _ in 0..plus {
-            selected = Some(selected.map_or(0, |i| (i + 1).min(n - 1)));
-        }
-        while cx.take_claimed(MINUS) {
-            selected = Some(selected.map_or(n - 1, |i| i.saturating_sub(1)));
-        }
-        let mut insert = false;
-        for chord in INSERT {
-            while cx.take_claimed(chord) {
-                insert = true;
-            }
-        }
-        if insert {
-            // A gap too narrow for a point adds nothing and keeps the selection.
-            let drawn = curve.points().map(|points| self.samples(points, &curve.corner_flags())).unwrap_or_default();
-            if let Some((next, i)) = rules.inserted(curve, selected, &drawn) {
-                cx.set(next.clone());
-                *curve = next;
-                selected = Some(i);
-            }
-        }
-        let mut delete = false;
-        for chord in DELETE {
-            while cx.take_claimed(chord) {
-                delete = true;
+        // The claimed keys in the order they were pressed, each as if it came alone: a Delete and then a Ctrl+Tab in
+        // one frame delete the point that was selected, not the next one.
+        let chords: Vec<Chord> = PLUS.into_iter().chain([MINUS, NEXT_POINT, PREVIOUS_POINT]).chain(INSERT).chain(DELETE).collect();
+        while let Some(chord) = cx.take_first_claimed(&chords) {
+            let n = curve.points().map_or(0, <[_]>::len);
+            if PLUS.contains(&chord) {
+                selected = Some(selected.map_or(0, |i| (i + 1).min(n - 1)));
+            } else if chord == MINUS {
+                selected = Some(selected.map_or(n - 1, |i| i.saturating_sub(1)));
+            } else if chord == NEXT_POINT {
+                selected = selected.map(|i| (i + 1) % n);
+            } else if chord == PREVIOUS_POINT {
+                selected = selected.map(|i| (i + n - 1) % n);
+            } else if INSERT.contains(&chord) {
+                // A gap too narrow for a point adds nothing and keeps the selection.
+                let drawn = curve.points().map(|points| self.samples(points, &curve.corner_flags())).unwrap_or_default();
+                if let Some((next, i)) = rules.inserted(curve, selected, &drawn) {
+                    cx.set(next.clone());
+                    *curve = next;
+                    selected = Some(i);
+                }
+            } else if let Some(at) = selected {
+                match CurveRules::deleted(curve, at) {
+                    Some(next) => {
+                        cx.set(next.clone());
+                        *curve = next;
+                        selected = None;
+                    }
+                    // An end point stays, and so does the selection on it unless `end_delete_deselects`.
+                    None if self.end_delete_deselects => selected = None,
+                    None => {}
+                }
             }
         }
         let rtl = cx.flow.is_rtl();
@@ -816,13 +869,6 @@ impl CurveGraph<'_> {
             by = [by[0] + dx * steps, by[1] + dy * steps];
         }
         let Some(at) = selected else { return selected };
-        if delete {
-            // An end point stays, and so does the selection on it.
-            let Some(next) = CurveRules::deleted(curve, at) else { return selected };
-            cx.set(next.clone());
-            *curve = next;
-            return None;
-        }
         if by != [0.0, 0.0]
             && let Some(next) = rules.nudged(curve, at, by)
         {
