@@ -7,7 +7,7 @@ use std::rc::Rc;
 use craft_behavior::Mixed;
 use craft_theme::Srgba;
 use craft_ui::choice::{RadioGroup, Swatch, SwatchShape};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::drag;
@@ -99,6 +99,25 @@ fn a_secondary_click_on_a_swatch_reports_its_context_request() {
         Reports { first_context: false, first_clicked: true, second_context: false },
         "a primary click activates the swatch and asks for no menu"
     );
+}
+
+/// A secondary click on a disabled swatch reports no `context`, as a disabled control opens no context menu.
+#[trial]
+fn a_secondary_click_on_a_disabled_swatch_reports_no_context_request() {
+    let context = Rc::new(Cell::new(false));
+    let seen = context.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let output = Swatch::new("Off", Srgba::rgb(0.2, 0.4, 0.8)).enabled(false).show(ui);
+        seen.set(seen.get() | output.context);
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    context.set(false);
+    let at = fixture.by_label("Off").expect("the disabled swatch").rect.center();
+
+    fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert!(!context.get(), "a secondary click on a disabled swatch asks for no menu");
 }
 
 /// Shift+F10 on the focused swatch reports `context` on it, not on the swatch beside it.

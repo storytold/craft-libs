@@ -228,7 +228,7 @@ pub struct SwatchOutput {
     pub activation: Option<Activation>,
     /// The request for the host's colour picker, set on a click of a `picker` swatch; it has no colour while the swatch is `Mixed`.
     pub pick_color: Option<ColorRequest>,
-    /// The swatch was asked for its context menu this pass: a secondary click on it, Shift+F10 (or the Menu key off
+    /// The enabled swatch was asked for its context menu this pass: a secondary click on it, Shift+F10 (or the Menu key off
     /// macOS) while it has focus, or an AccessKit `ShowContextMenu`. The swatch's access node offers `ShowContextMenu`
     /// only when a `Trigger::Context` opener is registered on it or the host calls `offer_context_menu` for its id in
     /// that pass.
@@ -603,7 +603,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             clicked: self.activation.is_some(),
             activation: self.activation,
             pick_color,
-            context: cx.context_requested(),
+            context: cx.resolved.enabled && cx.context_requested(),
         }
     }
 }
