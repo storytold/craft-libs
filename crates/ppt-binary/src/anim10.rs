@@ -381,10 +381,10 @@ impl Markup<'_> {
                     // Every paragraph: the whole text, which the model holds as the shape.
                     (Some(0), Some(b)) if b > 0 && Some(b + 1) == self.paragraphs(spid) => {}
                     (Some(a), Some(b)) => {
-                        let _ = write!(self.out, r#"<p:txEl><p:pRg st="{a}" en="{b}"/></p:txEl>"#);
+                        let _ = write!(self.out, r#"<p:txEl><p:pRg st="{a}" end="{b}"/></p:txEl>"#);
                     }
                     _ => {
-                        let _ = write!(self.out, r#"<p:txEl><p:charRg st="{st}" en="{en}"/></p:txEl>"#);
+                        let _ = write!(self.out, r#"<p:txEl><p:charRg st="{st}" end="{en}"/></p:txEl>"#);
                     }
                 }
             }
