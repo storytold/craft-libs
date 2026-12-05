@@ -221,8 +221,17 @@ pub const RELIST_AFTER: Duration = Duration::from_secs(1);
 pub struct ListingWindows {
     list: Box<dyn Fn() -> Option<Vec<Monitor>> + Send + Sync>,
     now: Box<dyn Fn() -> Instant + Send + Sync>,
+    listed: Mutex<Listed>,
+}
+
+/// The listing state of [`ListingWindows`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Listed {
     /// When the monitors were last listed, and the last listing that succeeded.
-    listed: Mutex<Option<(Instant, Vec<Monitor>)>>,
+    last: Option<(Instant, Vec<Monitor>)>,
+    /// The count of listings that succeeded, which tells a failed listing whether another one succeeded while it ran.
+    stores: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -230,7 +239,7 @@ impl ListingWindows {
     /// Lists the monitors with `list`, which returns `None` when a listing fails (a display went away while it was
     /// listed, or the window is gone).
     pub fn new(list: impl Fn() -> Option<Vec<Monitor>> + Send + Sync + 'static) -> Self {
-        Self::timed(move || list().map(for_placement), Instant::now)
+        Self::timed(move || list().and_then(for_placement), Instant::now)
     }
 
     /// Lists the monitors with `list` as they come, timed by `now`.
@@ -272,34 +281,76 @@ impl WindowSystem for ListingWindows {
     /// listing. A listing that fails keeps the monitors listed before it.
     fn monitors(&self) -> Vec<Monitor> {
         let now = (self.now)();
-        // A poisoned lock still holds consistent plain data.
-        let mut listed = self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let kept = match listed.take() {
-            Some((at, monitors)) if now.saturating_duration_since(at) < RELIST_AFTER => {
-                *listed = Some((at, monitors.clone()));
-                return monitors;
-            }
-            Some((_, monitors)) => monitors,
-            None => Vec::new(),
+        // A poisoned lock still holds consistent plain data. The listing runs with the lock released: on macOS it waits
+        // for the main thread, which may be asking for the monitors at the same time.
+        let (kept, stored) = match &*self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            Listed { last: Some((at, monitors)), .. } if now.saturating_duration_since(*at) < RELIST_AFTER => return monitors.clone(),
+            Listed { last: Some((_, monitors)), stores } => (monitors.clone(), *stores),
+            Listed { last: None, stores } => (Vec::new(), *stores),
         };
-        let monitors = (self.list)().unwrap_or(kept);
-        *listed = Some((now, monitors.clone()));
+        let listing = (self.list)();
+        let mut listed = self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let monitors = match listing {
+            Some(monitors) => {
+                listed.stores = listed.stores.wrapping_add(1);
+                monitors
+            }
+            // A listing that failed after another caller's listing succeeded keeps that caller's monitors.
+            None if listed.stores != stored => match &listed.last {
+                Some((_, monitors)) => return monitors.clone(),
+                None => kept,
+            },
+            None => kept,
+        };
+        listed.last = Some((now, monitors.clone()));
         monitors
     }
 }
 
 /// `monitors` as placement reads them on the running platform: on Windows with each one's work area, on macOS none
-/// unless every display has the same scale.
+/// unless every display has the same scale. `None` when a display's area no longer matches the listing.
 #[cfg(not(target_arch = "wasm32"))]
-fn for_placement(monitors: Vec<Monitor>) -> Vec<Monitor> {
+fn for_placement(monitors: Vec<Monitor>) -> Option<Vec<Monitor>> {
     let monitors = if cfg!(target_os = "macos") { one_scale_only(monitors) } else { monitors };
+    for_placement_with(monitors, monitor_areas_px)
+}
+
+/// `monitors`, each with the work area `areas` gives for its corner. `areas` returns the area and the work area of the
+/// display that now shows that pixel; `None` when a display there has an area other than the listed one, since the
+/// displays changed after the listing.
+#[cfg(not(target_arch = "wasm32"))]
+fn for_placement_with(monitors: Vec<Monitor>, areas: impl Fn([i32; 2]) -> Option<(PixelArea, PixelArea)>) -> Option<Vec<Monitor>> {
     monitors
         .into_iter()
-        .map(|monitor| match work_area_px(monitor.pos_px) {
-            Some((pos, size)) => monitor.with_work_px(pos, size),
-            None => monitor,
+        .map(|monitor| match areas(monitor.pos_px) {
+            Some((area, _)) if area != (monitor.pos_px, monitor.size_px) => None,
+            Some((_, (pos, size))) => Some(monitor.with_work_px(pos, size)),
+            None => Some(monitor),
         })
         .collect()
+}
+
+/// A pixel rectangle as its top-left corner and size.
+#[cfg(not(target_arch = "wasm32"))]
+type PixelArea = ([i32; 2], [u32; 2]);
+
+/// The area and the work area (the part the taskbar leaves free) of the monitor that shows the desktop pixel `pos_px`,
+/// in desktop pixels. Windows only, through `GetMonitorInfo`; `None` elsewhere, and where no monitor shows that pixel.
+#[cfg(not(target_arch = "wasm32"))]
+fn monitor_areas_px(pos_px: [i32; 2]) -> Option<(PixelArea, PixelArea)> {
+    #[cfg(windows)]
+    {
+        use winsafe::{HMONITOR, POINT, co};
+        let [x, y] = pos_px;
+        let info = HMONITOR::MonitorFromPoint(POINT { x, y }, co::MONITOR::DEFAULTTONULL).GetMonitorInfo().ok()?;
+        let (area, work) = (info.rcMonitor, info.rcWork);
+        Some((from_edges(area.left, area.top, area.right, area.bottom)?, from_edges(work.left, work.top, work.right, work.bottom)?))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pos_px;
+        None
+    }
 }
 
 /// `monitors` when they all have the same scale, else none.
@@ -309,24 +360,6 @@ fn one_scale_only(monitors: Vec<Monitor>) -> Vec<Monitor> {
     match scales.next() {
         Some(first) if scales.all(|scale| scale == first) => monitors,
         _ => Vec::new(),
-    }
-}
-
-/// The work area of the monitor that shows the desktop pixel `pos_px`: the part the taskbar leaves free, as its
-/// top-left corner and size in desktop pixels. Windows only, through `GetMonitorInfo`; `None` elsewhere, and where no
-/// monitor shows that pixel.
-pub fn work_area_px(pos_px: [i32; 2]) -> Option<([i32; 2], [u32; 2])> {
-    #[cfg(windows)]
-    {
-        use winsafe::{HMONITOR, POINT, co};
-        let [x, y] = pos_px;
-        let work = HMONITOR::MonitorFromPoint(POINT { x, y }, co::MONITOR::DEFAULTTONULL).GetMonitorInfo().ok()?.rcWork;
-        from_edges(work.left, work.top, work.right, work.bottom)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = pos_px;
-        None
     }
 }
 
@@ -451,7 +484,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     mod listing {
-        use super::super::{ListingWindows, RELIST_AFTER, WindowSystem, from_edges, one_scale_only};
+        use super::super::{ListingWindows, RELIST_AFTER, WindowSystem, for_placement_with, from_edges, one_scale_only};
         use craft_behavior::{Monitor, MonitorKey};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
@@ -532,6 +565,96 @@ mod tests {
             let (_, now) = clock();
             let system = ListingWindows::timed(|| None, now);
             assert!(system.monitors().is_empty());
+        }
+
+        /// The listing runs with the cache unlocked, so a thread that asks for the monitors while another one lists them
+        /// is not held up behind it (on macOS winit lists on the main thread).
+        #[test]
+        fn the_cache_is_unlocked_while_the_monitors_are_listed() {
+            let listing: Arc<std::sync::OnceLock<std::sync::Weak<ListingWindows>>> = Arc::default();
+            let unlocked = Arc::new(Mutex::new(Vec::new()));
+            let (seen, record) = (Arc::clone(&listing), Arc::clone(&unlocked));
+            let (_, now) = clock();
+            let system = Arc::new(ListingWindows::timed(
+                move || {
+                    if let Some(system) = seen.get().and_then(std::sync::Weak::upgrade) {
+                        record.lock().unwrap().push(system.listed.try_lock().is_ok());
+                    }
+                    Some(vec![monitor("A", [0, 0], [1920, 1080], 1.0)])
+                },
+                now,
+            ));
+            listing.set(Arc::downgrade(&system)).unwrap();
+            assert_eq!(names(system.monitors()), ["A"]);
+            assert_eq!(*unlocked.lock().unwrap(), [true]);
+        }
+
+        /// A display whose area no longer matches the listing (the displays changed while they were listed) fails the
+        /// whole listing, so the work area of one display is never attached to another; a matching one gets its work
+        /// area.
+        /// A listing that another caller's listing overtook keeps that caller's monitors: a slower listing that fails
+        /// does not put back the monitors listed before both.
+        #[test]
+        fn an_overtaken_listing_keeps_the_newer_monitors() {
+            let listing: Arc<std::sync::OnceLock<std::sync::Weak<ListingWindows>>> = Arc::default();
+            let listings = Arc::new(AtomicUsize::new(0));
+            let (seen, count) = (Arc::clone(&listing), Arc::clone(&listings));
+            let (_, now) = clock();
+            let system = Arc::new(ListingWindows::timed(
+                move || match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        // Another caller lists the monitors while this listing runs, and this listing then fails.
+                        let system = seen.get().and_then(std::sync::Weak::upgrade).unwrap();
+                        assert!(system.listed.try_lock().is_ok(), "the cache is unlocked while the monitors are listed");
+                        assert_eq!(names(system.monitors()), ["B"]);
+                        None
+                    }
+                    _ => Some(vec![monitor("B", [0, 0], [2560, 1440], 1.0)]),
+                },
+                now,
+            ));
+            listing.set(Arc::downgrade(&system)).unwrap();
+            assert_eq!(names(system.monitors()), ["B"], "the overtaken listing returns the newer monitors");
+            assert_eq!(names(system.monitors()), ["B"], "and leaves them listed");
+            assert_eq!(listings.load(Ordering::SeqCst), 2);
+        }
+
+        /// A listing that succeeds is kept even when another caller's listing failed while it ran.
+        #[test]
+        fn a_listing_overtaken_by_a_failed_one_keeps_its_monitors() {
+            let listing: Arc<std::sync::OnceLock<std::sync::Weak<ListingWindows>>> = Arc::default();
+            let listings = Arc::new(AtomicUsize::new(0));
+            let (seen, count) = (Arc::clone(&listing), Arc::clone(&listings));
+            let (_, now) = clock();
+            let system = Arc::new(ListingWindows::timed(
+                move || match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        // Another caller's listing fails while this one runs, and this one then succeeds.
+                        let system = seen.get().and_then(std::sync::Weak::upgrade).unwrap();
+                        assert!(system.listed.try_lock().is_ok(), "the cache is unlocked while the monitors are listed");
+                        assert!(system.monitors().is_empty());
+                        Some(vec![monitor("A", [0, 0], [1920, 1080], 1.0)])
+                    }
+                    _ => None,
+                },
+                now,
+            ));
+            listing.set(Arc::downgrade(&system)).unwrap();
+            assert_eq!(names(system.monitors()), ["A"], "the successful listing returns its monitors");
+            assert_eq!(names(system.monitors()), ["A"], "and leaves them listed");
+            assert_eq!(listings.load(Ordering::SeqCst), 2);
+        }
+
+        #[test]
+        fn a_work_area_is_kept_only_for_the_display_that_was_listed() {
+            let area = ([0, 0], [1920, 1080]);
+            let work = ([0, 0], [1920, 1040]);
+            let listed = for_placement_with(vec![monitor("A", [0, 0], [1920, 1080], 1.0)], |_| Some((area, work)));
+            assert_eq!(listed.map(|monitors| monitors[0].work_px), Some(Some(work)));
+            let moved = for_placement_with(vec![monitor("A", [0, 0], [2560, 1440], 1.0)], |_| Some((area, work)));
+            assert!(moved.is_none(), "a display that now has another size fails the listing");
+            let none = for_placement_with(vec![monitor("A", [0, 0], [1920, 1080], 1.0)], |_| None);
+            assert_eq!(none.map(|monitors| monitors[0].work_px), Some(None), "no work area where the platform has none");
         }
 
         #[test]
