@@ -31,10 +31,38 @@ pub enum WellFill {
     Color(Srgba),
     /// The mixed mark: the values differ.
     Mixed,
+    /// The mixed mark as a question mark in `text.muted`: the values differ.
+    Question,
     /// The sunken "no colour" diagonal in `status.bad`.
     None,
     /// The sunken well with no mark: the base of a swatch icon.
     Empty,
+}
+
+/// The mark a well shows for a mixed value: the dash, or a question mark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MixedMark {
+    /// A dash across the middle of the well.
+    #[default]
+    Dash,
+    /// A question mark in the middle of the well.
+    Question,
+}
+
+impl MixedMark {
+    /// The well of a mixed value with this mark.
+    pub const fn fill(self) -> WellFill {
+        match self {
+            MixedMark::Dash => WellFill::Mixed,
+            MixedMark::Question => WellFill::Question,
+        }
+    }
+
+    /// The well of `color`, or of a mixed value with this mark for `None`.
+    pub fn well(self, color: Option<Srgba>) -> WellFill {
+        color.map_or(self.fill(), WellFill::Color)
+    }
 }
 
 impl From<Option<Srgba>> for WellFill {
@@ -729,7 +757,8 @@ impl<'a> Draw<'a> {
     }
 
     /// Paints the well of a colour swatch over `well` with corners `radius`: the colour, over a checkerboard where it is
-    /// translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed`, a `status.bad`
+    /// translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed` or question mark for
+    /// `Question`, a `status.bad`
     /// diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
     /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, swatch icons and the paint
     /// chip paint their wells with it and add their own edges.
@@ -762,6 +791,12 @@ impl<'a> Draw<'a> {
                 self.paint(shape, sunken, None);
                 let dash = Stroke::new(self.width(StrokeWidth::Medium), crate::style::rgba_color(colors.text.muted));
                 self.paint(&super::glyph::dash(bounds), None, Some(dash));
+            }
+            WellFill::Question => {
+                self.paint(shape, sunken, None);
+                let run = TextRun::new("?").role(TypeRole::Caption).color(StyleColor(crate::style::rgba_color(colors.text.muted)));
+                let layout = self.layout(&run, f32::INFINITY);
+                self.galley(bounds.center() - layout.size() / 2.0, &layout);
             }
             WellFill::None => {
                 self.paint(shape, sunken, None);
