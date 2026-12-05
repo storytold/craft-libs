@@ -16,6 +16,7 @@ log = "0.4"
 miniz_oxide = "0.9"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 unicode-normalization = "0.1"
+unicode-script = "0.5"
 
 [dev-dependencies]
 craft-testkit = { workspace = true }

@@ -97,6 +97,7 @@ pub mod id;
 pub mod indic;
 pub mod it;
 pub mod lang;
+pub mod language_detection;
 mod languages;
 mod pack_lang;
 pub mod packs;

@@ -12,7 +12,7 @@
 //! usual system locations. On the web there are only the first and the packs.
 
 mod decode;
-mod search;
+pub(super) mod search;
 
 use std::path::Path;
 

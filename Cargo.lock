@@ -3969,6 +3969,7 @@ dependencies = [
  "proptest",
  "toml",
  "unicode-normalization",
+ "unicode-script",
 ]
 
 [[package]]
