@@ -305,6 +305,17 @@ impl Reader {
                     self.st.fmt.link = link.as_deref().and_then(model::kept_link);
                 }
             }
+            // The document's facing pages, mirrored margins and default tab stop.
+            _ => self.setting_word(w, pv, on),
+        }
+    }
+
+    /// `\facingp`, `\margmirror` and `\deftab`.
+    fn setting_word(&mut self, w: &str, pv: i32, on: bool) {
+        match w {
+            "facingp" => self.facing_pages = on,
+            "margmirror" => self.mirror_margins = on,
+            "deftab" if pv > 0 => self.deftab = pv,
             _ => {}
         }
     }
