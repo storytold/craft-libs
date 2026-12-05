@@ -341,11 +341,10 @@ pub(super) const MAX_FOLDER_NAME: usize = 255;
 /// with 20-character names take about 3 MB.
 pub(super) const MAX_FOLDER_BYTES: usize = 16 << 20;
 
-/// Reads the `phry` token stream into one folder path per preset (`presets` of them, the count
-/// read from `desc`), in order. Paths are built only for those presets, within
-/// [`MAX_FOLDER_BYTES`]: a small section can't make the reader allocate more than that. `None`
-/// (with a warning) when the section is unreadable.
-pub(super) fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<Vec<Vec<String>>> {
+/// Reads the `phry` token stream in preset order. Count every marker against `presets`
+/// but retain at most `retained` paths, charging each name and its `name_overhead`
+/// against [`MAX_FOLDER_BYTES`]. Returns `None` with a warning for an unreadable section.
+pub(super) fn read_phry(data: &[u8], presets: usize, retained: usize, name_overhead: usize, warnings: &mut Vec<String>) -> Option<Vec<Vec<String>>> {
     let vd = match VersionedDescriptor::parse_prefix(data) {
         Ok((vd, _)) => vd,
         Err(e) => {
@@ -360,8 +359,9 @@ pub(super) fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>)
     let mut stack: Vec<String> = Vec::new();
     // Folders opened past MAX_FOLDER_DEPTH: their `groupEnd`s close nothing on `stack`.
     let mut overflow = 0usize;
-    let mut out = Vec::with_capacity(presets.min(MAX_BRUSHES));
-    // Preset tokens seen (only counted past `presets`), and the bytes held by `out`'s paths.
+    let retained = retained.min(presets);
+    let mut out = Vec::with_capacity(retained);
+    // Count every preset token but charge only paths we retain.
     let (mut listed, mut bytes) = (0usize, 0usize);
     let (mut unbalanced, mut too_deep, mut too_big) = (false, false, false);
     for v in items {
@@ -386,10 +386,10 @@ pub(super) fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>)
             }
         } else if d.class_id.is("preset") {
             listed = listed.saturating_add(1);
-            if out.len() >= presets {
+            if out.len() >= retained {
                 continue;
             }
-            let size = stack.iter().map(|n| n.len().saturating_add(size_of::<String>())).fold(0usize, usize::saturating_add);
+            let size = stack.iter().map(|n| n.len().saturating_add(name_overhead)).fold(0usize, usize::saturating_add);
             match bytes.checked_add(size).filter(|&b| b <= MAX_FOLDER_BYTES) {
                 Some(b) if !too_big => {
                     bytes = b;
@@ -416,7 +416,7 @@ pub(super) fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>)
             "brush folders (phry) list {listed} brushes but the file holds {presets}; {}",
             if listed > presets { "the extra entries were ignored" } else { "the rest were imported at the top level" }
         ));
-        out.resize(presets, Vec::new());
+        out.resize(retained, Vec::new());
     }
     Some(out)
 }
@@ -424,7 +424,8 @@ pub(super) fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>)
 /// Pairs the `phry` section's preset tokens with the presets read from `desc`, in order.
 fn apply_hierarchy(out: &mut AbrFile, phry: Option<&[u8]>) {
     let Some(data) = phry else { return };
-    let Some(folders) = read_phry(data, out.presets.len(), &mut out.warnings) else { return };
+    let count = out.presets.len();
+    let Some(folders) = read_phry(data, count, count, size_of::<String>(), &mut out.warnings) else { return };
     if folders.iter().any(|f| !f.is_empty()) {
         out.folders = folders;
     }

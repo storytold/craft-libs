@@ -13,6 +13,8 @@ use crate::error::{PsdError, Result};
 
 /// Most gradients read from one file.
 pub const MAX_GRADIENTS: usize = 10_000;
+/// GRD charges the same per-name overhead on every target, matching a 64-bit String.
+const FOLDER_NAME_OVERHEAD: usize = 24;
 /// Most stops read per gradient.
 pub const MAX_STOPS: usize = 1_000;
 
@@ -215,7 +217,7 @@ pub fn parse_with_folders(data: &[u8]) -> Result<GrdFile> {
         let size = u32::from_be_bytes(*size) as usize;
         let body = body.get(..size).ok_or_else(|| PsdError::invalid("truncated gradient folder section"))?;
         let mut warnings = Vec::new();
-        let paths = read_phry(body, slots, &mut warnings)
+        let paths = read_phry(body, items.len(), slots, FOLDER_NAME_OVERHEAD, &mut warnings)
             .filter(|_| warnings.is_empty())
             .ok_or_else(|| PsdError::invalid("invalid gradient preset hierarchy"))?;
         for (item, path) in items.iter().zip(paths) {
@@ -306,10 +308,10 @@ pub fn write_with_folders(gradients: &[GrdGradient], folders: &[Vec<String>]) ->
             return Err(PsdError::invalid("gradient folders are nested too deeply"));
         }
         for name in path {
-            if name.trim().is_empty() || name.trim() != name.as_str() || name.chars().count() > MAX_FOLDER_NAME {
+            if name.trim().is_empty() || name.trim() != name.as_str() || name.ends_with('\0') || name.chars().count() > MAX_FOLDER_NAME {
                 return Err(PsdError::invalid("invalid gradient folder name"));
             }
-            folder_bytes += name.len() + size_of::<String>();
+            folder_bytes += name.len() + FOLDER_NAME_OVERHEAD;
             if folder_bytes > MAX_FOLDER_BYTES {
                 return Err(PsdError::invalid("gradient folder paths are too large"));
             }
@@ -382,6 +384,38 @@ mod tests {
         assert!(tail.starts_with(b"8BIMphry"), "older readers still see the flat list first");
         assert_eq!(parse(&encoded).unwrap(), gradients);
         assert_eq!(parse_with_folders(&encoded).unwrap(), GrdFile { gradients, folders });
+    }
+
+    #[test]
+    fn grouped_read_counts_every_slot_but_keeps_only_the_import_limit() {
+        let item = Value::Descriptor(Descriptor::new("Grdn").with("Grad", Value::Descriptor(Descriptor::new("Grdn"))));
+        let items = vec![item; MAX_GRADIENTS + 1];
+        let descriptor = VersionedDescriptor::new(Descriptor::new("null").with("GrdL", Value::List(items))).to_bytes();
+        let files = |count| {
+            let folders = vec![vec!["Warm".into()]; count];
+            let hierarchy = VersionedDescriptor::new(hierarchy_descriptor(&folders)).to_bytes();
+            let mut encoded = b"8BGR\0\x05".to_vec();
+            encoded.extend_from_slice(&descriptor);
+            encoded.extend_from_slice(b"8BIMphry");
+            encoded.extend_from_slice(&u32::try_from(hierarchy.len()).unwrap().to_be_bytes());
+            encoded.extend_from_slice(&hierarchy);
+            encoded
+        };
+
+        let grouped = parse_with_folders(&files(MAX_GRADIENTS + 1)).unwrap();
+        assert_eq!(grouped.gradients.len(), MAX_GRADIENTS);
+        assert_eq!(grouped.folders.len(), grouped.gradients.len());
+        assert!(grouped.folders.iter().all(|path| path == &["Warm"]));
+        assert!(parse_with_folders(&files(MAX_GRADIENTS)).is_err());
+    }
+
+    #[test]
+    fn a_folder_name_that_would_lose_its_trailing_nul_is_rejected() {
+        let gradients = sample();
+        for name in ["\0", "Warm\0"] {
+            let folders = vec![vec![name.into()]; gradients.len()];
+            assert!(write_with_folders(&gradients, &folders).is_err());
+        }
     }
 
     #[test]
