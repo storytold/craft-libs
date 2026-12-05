@@ -24,6 +24,8 @@ const MAX_MERGES: usize = 100_000;
 const MAX_DRAWING: usize = 256 << 20;
 /// Pictures placed on one sheet at most.
 const MAX_PICTURES: usize = 65_536;
+/// Filtered columns kept on one sheet at most (a sheet has 256 columns).
+const MAX_FILTER_COLUMNS: usize = 256;
 /// Comments kept on one sheet at most.
 const MAX_NOTES: usize = 65_536;
 /// The Workbook stream is read whole; larger ones are refused.
@@ -505,6 +507,8 @@ struct SheetState<'g> {
     drawing: Vec<u8>,
     /// The sheet has an AutoFilterInfo record: its filter is on.
     filtered: bool,
+    /// Between UserSViewBegin and UserSViewEnd: a saved custom view, whose filter is not the sheet's.
+    in_view: bool,
 }
 
 impl SheetState<'_> {
@@ -555,7 +559,7 @@ impl SheetState<'_> {
 }
 
 /// RK number ([MS-XLS] 2.5.217): a 30-bit integer or the top of an IEEE double, maybe ×100.
-fn rk(v: u32) -> Value {
+pub(crate) fn rk(v: u32) -> Value {
     let n = if v & 2 != 0 { f64::from((v as i32) >> 2) } else { f64::from_bits(u64::from(v & !3) << 32) };
     Value::number(if v & 1 != 0 { n / 100.0 } else { n })
 }
@@ -665,6 +669,7 @@ fn worksheet<'g>(
         palette: g.styles.color_table(),
         drawing: vec![],
         filtered: false,
+        in_view: false,
     };
     let mut depth = 1usize;
     while let Some(rec) = recs.next_record()? {
@@ -896,6 +901,24 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             r => r?,
         },
         0x009D => st.filtered = true,
+        // AutoFilter: a column's criteria. A record that cannot be read leaves that column unfiltered.
+        0x01AA => st.in_view = true,
+        0x01AB => st.in_view = false,
+        0x009E if !st.in_view && st.sheet.filter_columns.len() < MAX_FILTER_COLUMNS => {
+            if let Ok(Some(f)) = crate::filter::column(&mut c) {
+                // The text of its operands counts against the workbook's text allowance.
+                let compare = match &f.criteria {
+                    crate::FilterCriteria::Compare { first, second, .. } => Some((first, second.as_ref())),
+                    crate::FilterCriteria::Top10 { .. } => None,
+                };
+                for cond in compare.into_iter().flat_map(|(a, b)| [Some(a), b]).flatten() {
+                    if let crate::FilterValue::Text(t) = &cond.value {
+                        budget.text(t.len())?;
+                    }
+                }
+                st.sheet.filter_columns.push(f);
+            }
+        }
         0x01B0 => match cond::condfmt(&mut c) {
             Ok(cf) => st.cf = Some(cf),
             Err(_) => {

@@ -113,8 +113,46 @@ pub struct Sheet {
     /// Pictures placed on the sheet, in drawing order.
     pub pictures: Vec<Picture>,
     /// The AutoFilter's range: the sheet's `_FilterDatabase` name, when the sheet has an
-    /// AutoFilterInfo record (the name can outlive the filter). The criteria are not read.
+    /// AutoFilterInfo record (the name can outlive the filter).
     pub autofilter: Option<Range>,
+    /// The criteria of the AutoFilter's filtered columns (AutoFilter records), in file order.
+    pub filter_columns: Vec<FilterColumn>,
+}
+
+/// The criteria of one column of an AutoFilter (AutoFilter record, [MS-XLS] 2.4.6).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilterColumn {
+    /// The column as an offset into the filter's range.
+    pub column: u16,
+    pub criteria: FilterCriteria,
+}
+
+/// What a filtered column keeps.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilterCriteria {
+    /// The `count` highest (`top`) or lowest items, or that percent of the items.
+    Top10 { top: bool, percent: bool, count: u16 },
+    /// One or two comparisons, joined by OR when `or` and by AND otherwise.
+    Compare { first: FilterCondition, second: Option<FilterCondition>, or: bool },
+}
+
+/// One comparison of a [`FilterColumn`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilterCondition {
+    /// `Equal` to [`FilterValue::Blanks`] is "blanks" and `NotEqual` to [`FilterValue::NonBlanks`] is "non-blanks".
+    pub op: Operator,
+    pub value: FilterValue,
+}
+
+/// The operand of a [`FilterCondition`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilterValue {
+    Number(f64),
+    Text(String),
+    Bool(bool),
+    Error(CellError),
+    Blanks,
+    NonBlanks,
 }
 
 /// A cell comment (Note, [MS-XLS] 2.4.179, with the TxO text of its object).
