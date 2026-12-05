@@ -602,6 +602,87 @@ pub fn transparency(percent: f64, merge: u8) -> (u32, Vec<u8>) {
     (8000, out)
 }
 
+/// One record of a `bmp ` chunk: its color model, bits a pixel, size and palette (blue, green and
+/// red each), and its rows of pixels from the top, without padding.
+#[derive(Clone, Debug)]
+pub struct Bitmap {
+    pub model: u32,
+    pub bpp: u32,
+    pub width: u32,
+    pub height: u32,
+    pub palette: Vec<[u8; 3]>,
+    pub rows: Vec<Vec<u8>>,
+}
+
+impl Bitmap {
+    /// The record (R78): its rows stored from the bottom up, each padded to 4 bytes (R80).
+    pub fn record(&self) -> Vec<u8> {
+        let line = (self.width as usize * self.bpp as usize).div_ceil(8).div_ceil(4) * 4;
+        let mut pixels = Vec::new();
+        for row in self.rows.iter().rev() {
+            let mut r = row.clone();
+            r.resize(line, 0);
+            pixels.extend(r);
+        }
+        let mut palette = Vec::new();
+        if !self.palette.is_empty() {
+            palette.extend([0, 0]);
+            palette.extend((self.palette.len() as u16).to_le_bytes());
+            palette.extend(self.palette.iter().flatten());
+        }
+        let head = 78 + palette.len();
+        let mut out = 0x4952u16.to_le_bytes().to_vec();
+        let len = head + pixels.len();
+        for v in [len, 0, head, self.model as usize, 1, self.width as usize, self.height as usize, 1, self.bpp as usize, line, pixels.len()] {
+            out.extend((v as u32).to_le_bytes());
+        }
+        out.extend([0; 32]);
+        out.extend(palette);
+        out.extend(pixels);
+        out
+    }
+}
+
+/// A `bmp ` chunk of version 6 on (R78) holding bitmap `id`: the id, 4 bytes from version 7, the
+/// header with the offsets of the color record and of the alpha record when there is one, then
+/// the records.
+pub fn bmp(v: V, id: u32, color: &Bitmap, alpha: Option<&Bitmap>) -> Node {
+    let color = color.record();
+    let alpha = alpha.map(Bitmap::record).unwrap_or_default();
+    let mut out = id.to_le_bytes().to_vec();
+    if v.0 >= 700 {
+        out.extend(1u32.to_le_bytes());
+    }
+    let alpha_at = if alpha.is_empty() { 0 } else { 32 + color.len() };
+    out.extend(0x4955u16.to_le_bytes());
+    out.extend([0, 0]);
+    for f in [32 + color.len() + alpha.len(), 0, 32, alpha_at, 0, 2, 0xff] {
+        out.extend((f as u32).to_le_bytes());
+    }
+    out.extend(color);
+    out.extend(alpha);
+    chunk(b"bmp ", out)
+}
+
+/// A bitmap object (object type 5) showing bitmap `id` in the box from `top_left` to
+/// `bottom_right` (points), placed by `matrix` (R79).
+pub fn bitmap_object(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f64), matrix: Option<[f64; 6]>) -> Node {
+    bitmap_object_with(v, id, top_left, bottom_right, matrix, &[])
+}
+
+/// A bitmap object as [`bitmap_object`] builds it, with the arguments `extra` after argument 30.
+pub fn bitmap_object_with(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f64), matrix: Option<[f64; 6]>, extra: &[(u32, Vec<u8>)]) -> Node {
+    let mut arg = Vec::new();
+    for c in [top_left.0, top_left.1, bottom_right.0, bottom_right.1] {
+        arg.extend(v.coord(c));
+    }
+    arg.extend([0; 32]);
+    arg.extend(id.to_le_bytes());
+    arg.extend([0; 20]);
+    let args: Vec<(u32, Vec<u8>)> = std::iter::once((30, arg)).chain(extra.iter().cloned()).collect();
+    object(v, 5, &args, matrix)
+}
+
 /// A property list (R11, R12) of 12-byte color `color` and, when `name` is given, a type 8
 /// property with that library name.
 pub fn properties(color: &[u8; 12], name: Option<&str>) -> Vec<u8> {
