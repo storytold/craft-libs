@@ -14,7 +14,7 @@ use crate::contract::{Common, OpenChange, RowHeight, RowPressed, RowState, Show}
 use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Span, TextRun};
 use crate::runtime::env::Label;
 use crate::style::DataColor;
-use craft_behavior::{ColumnKey, Cursor};
+use craft_behavior::{ColumnKey, Cursor, PartRef};
 use craft_i18n::Word;
 use craft_theme::variant::Tone;
 use craft_theme::{LabelColor, TypeRole};
@@ -41,11 +41,11 @@ pub use placement::indent_steps;
 #[doc(hidden)]
 pub use placement::placement_under_fixed_sizes;
 pub use placement::{TreeLeaves, tree_steps};
-pub use style::{CommandHighlight, ListRowStyle, RowStyleCx, ThumbRows};
+pub use style::{CommandHighlight, ListRowStyle, RowStyleCx, ThumbRows, TreeIndent};
 pub(crate) use thumb::RowThumb;
 pub(super) use thumb::Thumb;
 use thumb::ThumbPayload;
-pub use thumb::{ThumbAspect, ThumbPaint, ThumbSize, ThumbTarget, ThumbTargets};
+pub use thumb::{ThumbAspect, ThumbPaint, ThumbPoints, ThumbSize, ThumbTarget, ThumbTargets};
 use trailing::Hosted;
 pub(super) use trailing::{Trailing, TrailingItem};
 pub use trailing::{TrailingFace, TrailingPart};
@@ -117,6 +117,9 @@ pub enum RowInk {
     Muted,
     /// `text.faint`: a hidden layer.
     Dimmed,
+    /// `accent.text` for the label, with the icon and the text cells in `text.normal`: a row that reads as a link,
+    /// such as a start page's recent file.
+    Accent,
 }
 
 /// The part of a row that a colour from data inks.
@@ -360,6 +363,12 @@ pub struct ListRow<'a> {
     /// A second line under the label in the caption role and `text.faint`.
     #[prop(into)]
     pub(super) detail: Option<Label>,
+    /// The detail follows the label on the label's line, a gap after it, instead of taking a second line: a one-line
+    /// row such as a recent file with its folder. The label is cut first to the band and the detail to the room left.
+    /// A row of document text (`List::document_rows`) and a row whose label column holds a cell field (`cell_field`)
+    /// keep the detail on the second line.
+    #[prop(flag)]
+    pub(super) detail_after: bool,
     /// Secondary text under the detail line, wrapped to the label band's width. The row's height follows the
     /// wrapped lines.
     #[prop(into)]
@@ -399,6 +408,9 @@ pub struct ListRow<'a> {
     pub(super) toggle_columns: Vec<ColumnKey>,
     /// The keys of those toggle columns that have one, from the same facts: their cells show the key in the tooltip.
     pub(super) toggle_keys: Vec<(ColumnKey, craft_keymap::Chord)>,
+    /// The toggle columns whose cell in this row does not flip, from the same facts: their cells paint inactive and
+    /// show no hover.
+    pub(super) closed_toggles: Vec<ColumnKey>,
     pub(super) toggles: Vec<ToggleCell>,
     pub(super) texts: Vec<TextCell>,
     /// The status cells (`cell_status`), in the order added.
@@ -467,6 +479,11 @@ pub struct ListRow<'a> {
     /// The row's menu button was clicked: its rect, where the menu hangs.
     pub(super) menu: Option<Rect>,
     pub(super) label_rect: Rect,
+    /// The lead fill resolved during paint, when the row's state is available.
+    pub(super) lead_fill: Option<craft_theme::Rgba>,
+    pub(super) lead_focus_bounds: Option<egui::Rect>,
+    /// The placed rect of each cell node, by the node's part: the access step reads them as the cells' bounds.
+    pub(super) cell_bounds: Vec<(PartRef, Rect)>,
 }
 
 impl<'a> ListRow<'a> {
@@ -522,6 +539,7 @@ impl<'a> ListRow<'a> {
             cursors: Vec::new(),
             leading_first: false,
             detail: None,
+            detail_after: false,
             lines: None,
             line_limit: None,
             hue: None,
@@ -536,6 +554,7 @@ impl<'a> ListRow<'a> {
             selectable: Vec::new(),
             toggle_columns: Vec::new(),
             toggle_keys: Vec::new(),
+            closed_toggles: Vec::new(),
             toggles: Vec::new(),
             texts: Vec::new(),
             statuses: Vec::new(),
@@ -564,6 +583,9 @@ impl<'a> ListRow<'a> {
             open: None,
             menu: None,
             label_rect: Rect::NOTHING,
+            lead_fill: None,
+            lead_focus_bounds: None,
+            cell_bounds: Vec::new(),
         }
         .label(label)
     }
