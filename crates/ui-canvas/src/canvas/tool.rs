@@ -642,19 +642,24 @@ impl<'a> ToolContext<'a> {
     }
 
     /// Hands `payload` to a drag session shown with `preview`: the content of the gesture the tool runs. The gesture
-    /// goes on; the tool keeps its `drag` calls until the release. When the app stops showing the canvas for a pass,
-    /// the tool's gesture ends with a `CancelReason::Removed` cancel once the canvas shows again, and the session runs
-    /// on until its button is released.
+    /// goes on; the tool keeps its `drag` calls until the gesture ends. When the app stops showing the canvas for a
+    /// pass, the tool's gesture ends with a `CancelReason::Removed` cancel once the canvas shows again, and the session
+    /// runs on past it, until its button is released. Escape, a blur, a disabled host and [`ToolHost::cancel`] end the
+    /// session before that, also after a `Removed` cancel.
+    ///
+    /// [`ToolHost::cancel`]: super::tool_host::ToolHost::cancel
     pub fn start_drag<P: Clone + Send + Sync + 'static>(&mut self, payload: P, preview: DragPreview) {
         self.requests.drag = Some(DragRequest { payload: Arc::new(payload), also: None, preview });
     }
 
-    /// [`start_drag`](Self::start_drag) with `also`, extra content that some targets read beside the payload.
+    /// [`start_drag`](Self::start_drag) with `also`, extra content that some targets read beside the payload. The
+    /// session ends as `start_drag` describes.
     pub fn start_drag_also<P: Clone + Send + Sync + 'static>(&mut self, payload: P, also: Arc<dyn Any + Send + Sync>, preview: DragPreview) {
         self.requests.drag = Some(DragRequest { payload: Arc::new(payload), also: Some(also), preview });
     }
 
-    /// While a drag session this tool started runs, whether a target would take it at the pointer now.
+    /// While the gesture of a drag session this tool started runs, whether a target would take it at the pointer now.
+    /// It reads false once the gesture ended with a `CancelReason::Removed` cancel, though the session runs on.
     pub fn over_drop_target(&self) -> bool {
         self.over_drop_target
     }

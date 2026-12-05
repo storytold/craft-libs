@@ -547,8 +547,9 @@ impl<'m> ToolHost<'m> {
         ToolHost::default()
     }
 
-    /// Whether the host runs the tool. A disabled host cancels a running gesture and delivers nothing; the press it
-    /// was disabled during stays spent, so enabling the host mid-press starts no gesture.
+    /// Whether the host runs the tool. A disabled host cancels a running gesture and delivers nothing, and ends the
+    /// drag session a `CancelReason::Removed` cancel left running on its canvas, with no gesture running too; the press
+    /// it was disabled during stays spent, so enabling the host mid-press starts no gesture.
     #[must_use]
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.disabled = !enabled;
@@ -865,6 +866,11 @@ impl<'m> ToolHost<'m> {
     /// momentary tool the press latched, else `selected`). Call it before the app replaces its tools; it runs against
     /// the canvas of the last pass. Returns whether a gesture was cancelled and its ordered URL requests.
     /// The caller opens each returned URL once through `Cx::open_url` or `BodyCx::open_url`.
+    ///
+    /// It also ends the drag session a `CancelReason::Removed` cancel left running on this canvas, with no gesture
+    /// running too; the response then reports no cancelled gesture. Only a session the canvas started ends, and no
+    /// press with it. When the gesture asked for a session while another source's session was running, that session
+    /// and its press run on.
     pub fn cancel(self, ctx: &Context, canvas: Id, selected: &mut dyn CanvasTool, reason: CancelReason) -> ToolHostResponse {
         let ToolHost { mut momentary, command_stand_in, alt_stand_in, .. } = self;
         // The press is still held: its later moves and release are not the next gesture's.

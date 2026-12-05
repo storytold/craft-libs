@@ -316,7 +316,8 @@ struct Ended {
 pub(crate) struct Board {
     session: Option<Session>,
     ended: Option<Ended>,
-    /// The sessions started on this context, for tests.
+    /// The sessions started on this context. [`end_detached`] compares it, so a later session is not ended for an
+    /// earlier one.
     started: u64,
 }
 
@@ -483,8 +484,8 @@ pub(crate) fn active_of(ctx: &Context, payload: TypeId) -> Option<Arc<dyn Any + 
     also.into_iter().find(|also| Any::type_id(&**also) == payload)
 }
 
-/// How many sessions have started on this context.
-#[doc(hidden)]
+/// How many sessions have started on this context: the count a host records to end its own session later with
+/// [`end_detached`].
 pub fn started(ctx: &Context) -> u64 {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     board(ctx, |board| board.started)
@@ -548,8 +549,8 @@ pub fn cancel(ctx: &Context, reason: CancelReason) {
     frame::note_cancelled_press(ctx);
 }
 
-/// Ends the running session without a drop as [`cancel`] does, when `source` started it. A session another source
-/// started runs on, and so does every press. Returns whether a session ended.
+/// Ends the running session without a drop as [`cancel`] does, when `source` started it; its press ends with it. A
+/// session another source started runs on, and so does the press. Returns whether a session ended.
 pub fn cancel_from(ctx: &Context, source: Id, reason: CancelReason) -> bool {
     if !board(ctx, |board| board.session.as_ref().is_some_and(|session| session.source == source)) {
         return false;
