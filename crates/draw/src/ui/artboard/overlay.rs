@@ -481,8 +481,15 @@ impl Component for ArtboardOverlay<'_> {
                         .pointer_only("the board's own stop selects it and the arrows move it");
                 }
             }
+            // A label hidden while a press is open (zoomed out, renamed to nothing) stays declared, empty, at the
+            // board's corner: the press on it still gets its release or cancel, and no new press lands on it.
+            let held = cx.press_slot::<Held>().is_some();
             for (index, item) in self.items.iter().enumerate() {
-                let Some(rect) = label_rect(cx, &view, item) else { continue };
+                let rect = match label_rect(cx, &view, item) {
+                    Some(rect) => rect,
+                    None if held => Rect::from_min_size(view.to_screen(Point::new(item.rect.abs().x0, item.rect.abs().y0)), Vec2::ZERO),
+                    None => continue,
+                };
                 cx.part(LABEL.at(index as u64), rect)
                     .sense(Sense::DRAG | Sense::CLICK)
                     .priority(HitPriority::new(HitLevel::Body, 1))

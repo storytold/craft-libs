@@ -129,6 +129,7 @@ struct Overlay {
     fixture: ToolFixture<Driven>,
     id: Rc<Cell<Option<egui::Id>>>,
     log: Rc<RefCell<Vec<ArtboardEvent>>>,
+    items: Rc<RefCell<Vec<craft_draw::ui::ArtboardItem>>>,
 }
 
 const BOARD: craft_behavior::kurbo::Rect = craft_behavior::kurbo::Rect::new(100.0, 80.0, 300.0, 250.0);
@@ -140,25 +141,25 @@ fn overlay() -> Overlay {
     use craft_ui::contract::Show as _;
     let mut item = ArtboardItem::new("Artboard 1", BOARD);
     item.content = vec![CONTENT];
-    let items = vec![item];
+    let items = Rc::new(RefCell::new(vec![item]));
     let (id, log) = (Rc::new(Cell::new(None)), Rc::new(RefCell::new(Vec::new())));
     let mut tool = ArtboardTool::new();
-    tool.items(&items);
+    tool.items(&items.borrow());
     let driven = Driven { tool, placing: Rc::new(Cell::new(None)), log: Rc::clone(&log) };
-    let (id_seen, log_seen) = (Rc::clone(&id), Rc::clone(&log));
+    let (id_seen, log_seen, items_seen) = (Rc::clone(&id), Rc::clone(&log), Rc::clone(&items));
     let mut fixture = ToolFixture::with_view(
         "Artboard",
         driven,
         |room| CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0),
         move |ui, body| {
-            let output = ArtboardOverlay::new("Artboards", &items, &[]).show_at(ui, body.rect);
+            let output = ArtboardOverlay::new("Artboards", &items_seen.borrow(), &[]).show_at(ui, body.rect);
             id_seen.set(Some(output.response.id));
             log_seen.borrow_mut().extend(output.events);
         },
     );
     fixture.forget();
     log.borrow_mut().clear();
-    Overlay { fixture, id, log }
+    Overlay { fixture, id, log, items }
 }
 
 impl Overlay {
@@ -218,4 +219,19 @@ fn a_board_moves_by_its_label_and_its_content_and_a_press_off_its_content_hands_
     let events = rig.drag(rig.screen(Point::new(20.0, 20.0)), by);
     assert!(events.iter().any(|event| matches!(event, ArtboardEvent::Draw(EditEvent::Commit { .. }))), "a drag on the pasteboard draws: {events:?}");
     assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::HandOff { .. })), "{events:?}");
+}
+
+/// A label drag whose label hides before the release (the board renamed to nothing, as zooming out hides it) still
+/// ends: the release reaches the held label and commits the move.
+#[trial]
+fn a_label_drag_ends_when_the_label_hides_during_it() {
+    let mut rig = overlay();
+    let label =
+        rig.fixture.fixture().part_rect(rig.id.get().expect("the overlay's id"), craft_behavior::PartKey::new("label").at(0)).expect("a label area");
+    let by = Vec2::new(30.0, 20.0);
+    rig.fixture.press_at(label.center()).move_to(label.center() + by * 0.5);
+    rig.items.borrow_mut()[0].name.clear();
+    rig.fixture.move_to(label.center() + by).release_at(label.center() + by);
+    let events: Vec<ArtboardEvent> = rig.log.borrow_mut().drain(..).collect();
+    assert!(moved_by(&events).is_some_and(|offset| offset.x > 0.0 && offset.y > 0.0), "the move commits on the release: {events:?}");
 }

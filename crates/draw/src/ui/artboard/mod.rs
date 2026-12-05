@@ -97,7 +97,8 @@ pub struct ArtboardRules {
     /// The "+" buttons beside the selected board.
     pub plus_buttons: bool,
     /// Shift-click toggles a board in the selection; Shift-drag on the pasteboard is a marquee over boards; Shift-drag
-    /// inside a board draws a new one.
+    /// inside a board draws a new one, except under [`move_by_label`](Self::move_by_label), where a press inside a
+    /// board off its content hands over, Shift or not.
     pub multi_select: bool,
     /// A double click inside a board reports `OpenOptions` (Illustrator's Artboard Options).
     pub open_on_double_click: bool,
@@ -111,7 +112,8 @@ pub struct ArtboardRules {
     pub arrow_step: f64,
     /// A drag on a board's name label moves the board; a press inside a board off its
     /// [`content`](ArtboardItem::content) goes to the [`ArtboardTool`], which reports [`ArtboardEvent::HandOff`]
-    /// instead of moving the board.
+    /// instead of moving the board, with any modifier: the hand-over wins over [`multi_select`](Self::multi_select)'s
+    /// Shift-drag inside a board.
     pub move_by_label: bool,
 }
 
