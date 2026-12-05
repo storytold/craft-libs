@@ -4,6 +4,7 @@
 
 use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
+use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use craft_ui::bars::{Bar, BarKind, BreadcrumbBar, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues, path_crumbs};
 use craft_ui::buttons::{Button, IconButton, Link};
@@ -155,6 +156,39 @@ fn bar(width: f32, buttons: usize) -> (Rect, Rect) {
     });
     fixture.room(Vec2::new(width, 80.0)).settle();
     seen.get()
+}
+
+/// The bar and its first two icon buttons, in a tool bar whose members are at `size`.
+fn tool_bar(size: Option<ControlSize>) -> (Rect, [Rect; 2]) {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, [Rect::NOTHING; 2])));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut bar = Bar::new("Tools", BarKind::Tool);
+        if let Some(size) = size {
+            bar = bar.control_size(size);
+        }
+        let mut buttons = [Rect::NOTHING; 2];
+        let shown = bar.show(ui, |ui, _| {
+            for (at, name) in ["frame", "grid"].into_iter().enumerate() {
+                buttons[at] = IconButton::new(IconId::new(name)).label(name).show(ui).rect;
+            }
+        });
+        out.set((shown.output.response.rect, buttons));
+    });
+    fixture.room(Vec2::new(400.0, 80.0)).settle();
+    seen.get()
+}
+
+/// A tool bar given the small control size sets its buttons at a shorter pitch in a lower bar, each button whole inside it.
+#[trial]
+fn a_bar_of_small_controls_sets_its_buttons_closer_in_a_lower_bar() {
+    let (standard, [a, b]) = tool_bar(None);
+    let (small, [c, d]) = tool_bar(Some(ControlSize::Sm));
+    assert!(d.min.x - c.min.x + SLACK < b.min.x - a.min.x, "the small buttons sit closer: {c:?} {d:?} against {a:?} {b:?}");
+    assert!(small.height() + SLACK < standard.height(), "the bar is lower: {small:?} against {standard:?}");
+    for button in [c, d] {
+        assert!(button.is_positive() && small.expand(SLACK).contains_rect(button), "each button shows whole in {small:?}: {button:?}");
+    }
 }
 
 #[trial]

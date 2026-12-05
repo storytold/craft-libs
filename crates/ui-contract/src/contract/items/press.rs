@@ -57,6 +57,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let at = xf.map_or(at, |map| map.to_layer(at)) - rect.min.to_vec2();
             if layout.mirrors() && rtl { flow.to_physical(Rect::from_min_size(at, Vec2::ZERO)).min } else { at }
         };
+        // Whether a screen point is below the header, over the rows: read on screen, since under a body transform an
+        // item's layer point can lie above the rows' rect (a graph node at a negative document y).
+        let in_rows = |at: Pos2| at.y >= rect.min.y;
         let mods_now = crate::runtime::pointer::frame_raw(&ctx).mods;
         // What a click decides and reports reads the modifiers of its release, which a quick click can let go of in the
         // same frame.
@@ -65,7 +68,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // collection (a dropdown's list) stay open.
         if cx.core.activation.as_ref().is_some_and(|activation| !activation.by_key)
             && let Some(pos) = crate::runtime::pointer::frame_raw(&ctx).pos
-            && local(pos).y >= 0.0
+            && in_rows(pos)
             && layout
                 .hit(local(pos), offset)
                 .is_some_and(|at| !self.source.enabled(at) || (self.source.is_section(at) && !self.source.section_stop(at)))
@@ -74,7 +77,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         self.pressed = match cx.core.press.phase {
             PressPhase::Down { start, .. } | PressPhase::Held { start, .. }
-                if start.button == craft_behavior::PointerButton::Primary && local(start.origin).y >= 0.0 =>
+                if start.button == craft_behavior::PointerButton::Primary && in_rows(start.origin) =>
             {
                 let origin = local(start.origin);
                 layout.hit(origin, offset).filter(|&at| self.source.enabled(at) && layout.shown(at)).and_then(|at| {
@@ -91,7 +94,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // (`CollectionEvent::MiddleClick`: a tab strip closes the tab), so the press picks no row there either.
         let middle_clicks = cx.core.root_sense.contains(craft_behavior::Sense::MIDDLE_CLICK);
         if let PressPhase::Down { start, .. } = cx.core.press.phase
-            && local(start.origin).y >= 0.0
+            && in_rows(start.origin)
             && !(start.button == PointerButton::Middle && (props.middle_button == MiddleButton::AutoScroll || middle_clicks))
         {
             // A second press, slow or not, ends the wait of the first.
@@ -169,7 +172,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
             } else {
                 if primary && start.clicks == 2 {
-                    self.events.push(CollectionEvent::EmptyActivated);
+                    self.events.push(CollectionEvent::EmptyActivated { at: start.origin });
                 }
                 if primary
                     && props.allow_empty
@@ -184,18 +187,26 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // A press that a part of an item won leaves the selection alone and moves the lead to its row. A press on the
         // part of a section row (`section_part`) is the section's own, so the lead goes to it as well. Key focus goes
         // to the collection's stop with the lead, as a press on the row's own area takes it, unless the part takes
-        // focus itself or keeps it where it is.
+        // focus itself or keeps it where it is. A press on a part of the collection's own outside the rows (a graph's
+        // wire) takes key focus the same way.
         let outcome = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id));
         if let (Some(PressPhase::Down { start, .. }), Some(target)) = (outcome.phase, outcome.target)
             && target.part.is_some()
-            && local(start.origin).y >= 0.0
-            && let Some(at) = layout.hit(local(start.origin), offset).filter(|&at| self.source.enabled(at) && layout.shown(at))
-            && (target.owner != cx.core.id || target.part.is_some_and(|part| part.key == SECTION))
+            && in_rows(start.origin)
         {
-            let key = self.source.key(at);
-            self.drags.part_press = Some((key.clone(), self.lead.key.as_ref() == Some(&key)));
-            self.move_lead(at, LeadSource::Pointer);
-            if props.focus_on_press && !target.sense.intersects(Sense::TAKE_FOCUS | Sense::KEEP_FOCUS) {
+            let row = layout
+                .hit(local(start.origin), offset)
+                .filter(|&at| self.source.enabled(at) && layout.shown(at))
+                .filter(|_| target.owner != cx.core.id || target.part.is_some_and(|part| part.key == SECTION));
+            if let Some(at) = row {
+                let key = self.source.key(at);
+                self.drags.part_press = Some((key.clone(), self.lead.key.as_ref() == Some(&key)));
+                self.move_lead(at, LeadSource::Pointer);
+            }
+            if (row.is_some() || target.owner == cx.core.id)
+                && props.focus_on_press
+                && !target.sense.intersects(Sense::TAKE_FOCUS | Sense::KEEP_FOCUS)
+            {
                 focus::request_now(&ctx, focus::FocusTarget::Id(cx.core.id));
             }
         }
@@ -232,7 +243,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && start.button == craft_behavior::PointerButton::Primary
             && target.part.is_some()
             && target.sense.contains(Sense::PICKS_ITEM)
-            && local(start.origin).y >= 0.0
+            && in_rows(start.origin)
             && let Some(at) = layout.hit(local(start.origin), offset).filter(|&at| self.source.enabled(at) && layout.shown(at))
         {
             // A modified click is a command on the thumbnail (load as selection, and so on), not a pick.
@@ -285,7 +296,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 if click
                     && start.button == PointerButton::Middle
                     && props.middle_button != MiddleButton::AutoScroll
-                    && local(start.origin).y >= 0.0
+                    && in_rows(start.origin)
                     && let Some(at) = layout.hit(local(start.origin), offset).filter(|&at| self.source.enabled(at) && layout.shown(at))
                 {
                     self.events.push(CollectionEvent::MiddleClick(self.source.key(at)));
@@ -336,7 +347,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 })
                 .is_none()
         {
-            released.pos.filter(|pos| rect.contains(xf.map_or(*pos, |map| map.to_layer(*pos))))
+            // On screen, as `in_rows`: under a body transform a shown row's layer point can lie outside `rect`.
+            released.pos.filter(|pos| rect.contains(*pos))
         } else {
             None
         };
