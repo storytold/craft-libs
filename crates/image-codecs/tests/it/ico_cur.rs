@@ -266,6 +266,18 @@ fn a_corrupt_largest_frame_falls_back_to_a_smaller_valid_one() {
 }
 
 #[test]
+fn a_decodable_frame_ignores_a_later_oversized_one() {
+    let good = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 7)), Format::Png, &EncodeOptions::default()).unwrap();
+    let big = encode(&rgba_image(8, 8, &rgba_pixels(8, 8, 9)), Format::Png, &EncodeOptions::default()).unwrap();
+    // The first entry declares the larger frame, the second is over the caller's limits: the
+    // decode stops at the first success without validating the rest.
+    let bytes = multi_container(1, &[(16, 16, (0, 0), &good), (8, 8, (0, 0), &big)]);
+    let opts = DecodeOptions { limits: Limits { max_width: 4, max_height: 4, ..Limits::default() }, ..DecodeOptions::default() };
+    let back = decode_as_with(Format::Ico, &bytes, &opts).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+}
+
+#[test]
 fn paletted_dib_frame_uses_its_palette_and_and_mask() {
     let palette = [[255u8, 0, 0], [0, 255, 0], [0, 0, 255]];
     let dib = dib_8(2, 2, &[0, 1, 2, 0], &palette);
