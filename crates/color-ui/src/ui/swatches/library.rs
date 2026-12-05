@@ -977,7 +977,8 @@ pub(crate) mod tests {
 
     /// Moving every swatch of 20 groups of 100 into the first group, or every other group of 2,000 empty groups to the
     /// middle of the rest, reads each name a few times, not once per moved name for each row: for the edits and for
-    /// the library's own reorder.
+    /// the library's own reorder. Each path reads every moved name into the set and checks every moved row against it,
+    /// so it reads at least two names per moved row.
     #[trial]
     fn reordering_many_rows_reads_each_name_a_few_times() {
         let swatch_library = SwatchLibrary::new(large_library());
@@ -992,17 +993,20 @@ pub(crate) mod tests {
 
         for (library, mv) in [(swatch_library, swatch_move), (group_library, group_move)] {
             let rows = flat(&library.groups).len();
+            let moved = mv.keys.len();
             name_reads::take();
             let edits = reorder_edits(&library.groups, &mv);
             let reads = name_reads::take();
-            assert_eq!(edits.len(), mv.keys.len(), "one edit per moved row");
-            assert!(reads < 5 * rows, "names read for the edits of {} moved rows over {rows} rows: {reads}", mv.keys.len());
+            assert_eq!(edits.len(), moved, "one edit per moved row");
+            assert!(reads >= 2 * moved, "names read for the edits of {moved} moved rows, at least two per moved row: {reads}");
+            assert!(reads < 5 * rows, "names read for the edits of {moved} moved rows over {rows} rows: {reads}");
 
             let mut expected = library.clone();
             name_reads::take();
             assert!(expected.apply_reorder(&mv));
             let reads = name_reads::take();
-            assert!(reads < 5 * rows, "names read to reorder {} rows over {rows} rows: {reads}", mv.keys.len());
+            assert!(reads >= 2 * moved, "names read to reorder {moved} rows, at least two per moved row: {reads}");
+            assert!(reads < 5 * rows, "names read to reorder {moved} rows over {rows} rows: {reads}");
 
             let mut applied = library.clone();
             for edit in &edits {
@@ -1010,6 +1014,19 @@ pub(crate) mod tests {
             }
             assert_eq!(applied, expected, "the edits give the library's reorder");
         }
+    }
+
+    /// A slot past the names that stay places the moved names at the end, as the slot of the last staying name does.
+    #[trial]
+    fn a_slot_past_the_staying_names_places_the_moved_names_at_the_end() {
+        let order = ["A", "B", "C", "D"];
+        let moved = ["A", "C"];
+        let names = name_set(&moved);
+        assert_eq!(move_slots(&order, &moved, &names, 2), [3, 3], "slot 2 is after D, the last staying name");
+        for slot in [3, 9] {
+            assert_eq!(move_slots(&order, &moved, &names, slot), [3, 3], "slot {slot} places A and C after D");
+        }
+        assert_eq!(move_slots(&order, &["B"], &name_set(&["B"]), 5), [3], "slot 5 places B after A, C and D");
     }
 
     /// 20 groups of 100 swatches each.
