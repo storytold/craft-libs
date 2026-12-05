@@ -9,7 +9,6 @@ use craft_behavior::{EditEvent, IconId, Mixed, RulerUnits};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::IconButton;
 use craft_ui::canvas::RulerText;
-use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, BodyCx, Entry, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Divider;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
@@ -77,10 +76,10 @@ impl<W> Outcome for TransformBarOutput<W> {
 /// The options bar of an open [`TransformSession`]: its own options `Bar` with the commit and cancel buttons of the
 /// phase.
 ///
-/// - Box phase, in Tab order: the [`TransformFields`] strip (reference point, X, Y, W, link, H, angle, H and V skew,
-///   interpolation), the Show Reference Point check and the app's [`extra`](Self::extra) group; then, pinned at the
-///   reading end, cancel, commit, a rule and the Free Transform / Warp switch (an icon button, pressed in the Warp
-///   phase).
+/// - Box phase, in Tab order: the [`TransformFields`] strip (the unlabelled Show Reference Point check, the reference
+///   point, disabled while the check is off, X, Y, W, link, H, angle, H and V skew, interpolation) and the app's
+///   [`extra`](Self::extra) group; then, pinned at the reading end, cancel, commit, a rule and the Free Transform /
+///   Warp switch (an icon button, pressed in the Warp phase).
 /// - Warp phase: the app's [`warp_fields`](Self::warp_fields) group in place of the fields; then cancel, commit, Reset
 ///   warp, a rule and the switch.
 /// - [`groups`](Self::groups) narrows the strip. The switch is hidden for content that cannot warp (Content-Aware
@@ -130,7 +129,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         self
     }
 
-    /// The app's own group after the Show Reference Point check.
+    /// The app's own group after the fields.
     pub fn extra(mut self, slot: BarSlot<'a>) -> Self {
         self.extra = Some(slot);
         self
@@ -195,18 +194,12 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                     .relative(Bind::given(current.relative_position))
                     .rulers(craft_ui::canvas::CanvasRulers::new(units.0, units.1, craft_behavior::kurbo::Point::ZERO))
                     .size_unit(size_unit_of(unit, units.0, points))
-                    .interpolation(Bind::given(session.interpolation()));
+                    .interpolation(Bind::given(session.interpolation()))
+                    .reference_toggle(Bind::given(session.reference_point()));
                 if let Some(entries) = &entries {
                     fields = fields.size_units(entries);
                 }
                 Self::fields(ui, fields, &mut edits, &mut next, &mut unit_picked);
-                if groups.reference {
-                    let check = Checkbox::new(Bind::given(session.reference_point())).label(words.show_reference_point.clone()).show(ui);
-                    if let Some(on) = check.value().copied() {
-                        edits.push(TransformEdit::ReferencePoint(on));
-                        next.show_reference_point = on;
-                    }
-                }
                 if let Some(slot) = extra.as_mut() {
                     slot.show(ui);
                 }
@@ -228,7 +221,8 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         }
     }
 
-    /// Shows `fields` and collects what they report: the row's edit, the aspect link, the interpolation and the unit.
+    /// Shows `fields` and collects what they report: the row's edit, Show Reference Point, the aspect link, the
+    /// interpolation and the unit.
     fn fields(
         ui: &mut Ui,
         fields: TransformFields<'_>,
@@ -238,6 +232,10 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
     ) {
         let shown = fields.show(ui);
         edits.extend(shown.events.into_iter().map(TransformEdit::Fields));
+        if let Some(on) = shown.reference_shown {
+            edits.push(TransformEdit::ReferencePoint(on));
+            settings.show_reference_point = on;
+        }
         if let Some(on) = shown.linked {
             settings.aspect_linked = on;
         }
