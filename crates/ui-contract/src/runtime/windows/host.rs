@@ -562,6 +562,13 @@ pub(super) fn scale_of(ctx: &Context, facts: &viewports::Facts) -> Option<f32> {
     facts.native_scale.or_else(|| monitor_of(ctx, facts).map(|monitor| monitor.scale))
 }
 
+/// The factor that takes a window's rects from its points to the desktop space all the app's windows share. On macOS
+/// a window's points are already the shared desktop points, whatever the backing scale of its display; elsewhere the
+/// shared space is physical pixels, at the window's own scale.
+pub(super) fn desktop_scale_of(ctx: &Context, facts: &viewports::Facts) -> f32 {
+    if super::shell::os_of(ctx) == craft_host::target::Os::Mac { 1.0 } else { scale_of(ctx, facts).unwrap_or(1.0) }
+}
+
 /// Records the pointer of the viewport a drag runs in, `local` in that viewport's coordinates, as a desktop
 /// position: the fallback where the platform tells no system pointer. While the app moves that viewport's window the
 /// move's own pointer counts ([`note_moved_pointer`]). `None` keeps the last position.
