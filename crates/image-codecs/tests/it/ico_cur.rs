@@ -269,12 +269,23 @@ fn a_corrupt_largest_frame_falls_back_to_a_smaller_valid_one() {
 fn a_decodable_frame_ignores_a_later_oversized_one() {
     let good = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 7)), Format::Png, &EncodeOptions::default()).unwrap();
     let big = encode(&rgba_image(8, 8, &rgba_pixels(8, 8, 9)), Format::Png, &EncodeOptions::default()).unwrap();
-    // The first entry declares the larger frame, the second is over the caller's limits: the
-    // decode stops at the first success without validating the rest.
-    let bytes = multi_container(1, &[(16, 16, (0, 0), &good), (8, 8, (0, 0), &big)]);
+    // Both entries declare the same size, so the first decodes before the second (whose payload
+    // is over the caller's limits) is even checked.
+    let bytes = multi_container(1, &[(2, 2, (0, 0), &good), (2, 2, (0, 0), &big)]);
     let opts = DecodeOptions { limits: Limits { max_width: 4, max_height: 4, ..Limits::default() }, ..DecodeOptions::default() };
     let back = decode_as_with(Format::Ico, &bytes, &opts).unwrap();
     assert_eq!(back.dimensions(), (2, 2));
+}
+
+#[test]
+fn a_frame_must_match_its_declared_size_to_be_selected() {
+    let small = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 5)), Format::Png, &EncodeOptions::default()).unwrap();
+    let medium = encode(&rgba_image(4, 4, &rgba_pixels(4, 4, 6)), Format::Png, &EncodeOptions::default()).unwrap();
+    // The first entry declares 8x8 for a 2x2 payload, so it is not accepted; the 4x4 frame is.
+    let bytes = multi_container(1, &[(8, 8, (0, 0), &small), (4, 4, (0, 0), &medium)]);
+    let back = decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (4, 4));
+    assert_eq!(probe_size(&bytes).unwrap(), (4, 4));
 }
 
 #[test]

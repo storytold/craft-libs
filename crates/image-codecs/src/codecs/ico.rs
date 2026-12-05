@@ -101,11 +101,16 @@ fn entries(format: Format, bytes: &[u8]) -> Result<Vec<IconEntry>, CodecError> {
     Ok(result)
 }
 
-/// The frame area an entry declares: `0` in the width or height field means the platform's 256.
+/// The frame size an entry declares: `0` in the width or height field means the platform's 256.
+fn declared_dimensions(entry: &IconEntry) -> (u32, u32) {
+    let width = if entry.width == 0 { MAX_ICON_DIMENSIONS } else { u32::from(entry.width) };
+    let height = if entry.height == 0 { MAX_ICON_DIMENSIONS } else { u32::from(entry.height) };
+    (width, height)
+}
+
 fn declared_area(entry: &IconEntry) -> usize {
-    let width = if entry.width == 0 { MAX_ICON_DIMENSIONS as usize } else { u32::from(entry.width) as usize };
-    let height = if entry.height == 0 { MAX_ICON_DIMENSIONS as usize } else { u32::from(entry.height) as usize };
-    width * height
+    let (width, height) = declared_dimensions(entry);
+    width as usize * height as usize
 }
 
 /// Indices of the entries, largest frame first.
@@ -134,7 +139,10 @@ fn try_frames<T>(
         }
         let payload = entry_payload(format, bytes, &entry)?;
         match frame_dimensions(format, payload, limits) {
-            Ok(_) => {}
+            // The directory entry offers a frame of its declared size; a payload that reports
+            // another size is not that image, so fall through to the next candidate.
+            Ok(size) if size == declared_dimensions(&entry) => {}
+            Ok(_) => continue,
             // A frame the caller's limits exclude is not a reason to read a smaller one: the
             // declared image is over budget, so refuse it.
             Err(error @ CodecError::LimitExceeded(_)) => return Err(error),
