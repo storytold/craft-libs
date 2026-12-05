@@ -110,6 +110,10 @@ pub struct SampleGroup {
     pub descriptions: Vec<Vec<u8>>,
 }
 
+/// Seconds from 1904-01-01, where the creation times of ISO BMFF and QuickTime files count from, to
+/// 1970-01-01, where Unix time does.
+pub const SECONDS_FROM_1904_TO_1970: u64 = 2_082_844_800;
+
 /// A demuxed track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {
@@ -127,6 +131,9 @@ pub struct Track {
     pub duration: u64,
     /// Track duration in the movie timescale (`tkhd`).
     pub tkhd_duration: u64,
+    /// When the track's media was created (`mdhd`, else the track's own time in `tkhd`), counted
+    /// like [`Mp4File::creation_time`].
+    pub creation_time: Option<u64>,
     /// ISO 639-2/T language code (e.g. `und`, `eng`).
     pub language: String,
     /// `tkhd` presentation size (16.16 fixed point converted to integer pixels, rounded down).
@@ -310,6 +317,10 @@ pub struct Mp4File {
     pub timescale: u32,
     /// Movie duration in the movie timescale (`mvhd`; for fragmented files, the longest track).
     pub duration: u64,
+    /// When the movie was created (`mvhd`), in seconds since 1904-01-01 00:00 UTC
+    /// ([`SECONDS_FROM_1904_TO_1970`] earlier than Unix time); `None` when the file leaves it 0.
+    /// Some cameras store local time here.
+    pub creation_time: Option<u64>,
     /// Tracks in `trak` order. The track indices taken by other methods refer to this list.
     pub tracks: Vec<Track>,
     /// Text metadata from `udta`.
@@ -445,6 +456,7 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         is_quicktime: true,
         timescale: 0,
         duration: 0,
+        creation_time: None,
         tracks: Vec::new(),
         metadata: Metadata::default(),
         fragmented: false,
@@ -472,12 +484,11 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
             b"mvhd" => {
                 let mut c = Cur::labeled(b.payload, "mvhd");
                 let (v, _) = c.full_header()?;
+                file.creation_time = creation_time(&mut c, v)?;
                 if v == 1 {
-                    c.skip(16)?;
                     file.timescale = c.u32()?;
                     file.duration = c.u64()?;
                 } else {
-                    c.skip(8)?;
                     file.timescale = c.u32()?;
                     file.duration = c.u32()? as u64;
                 }
@@ -582,6 +593,14 @@ struct Trex {
     flags: u32,
 }
 
+/// Read the creation and modification times that `mvhd`, `tkhd` and `mdhd` start with, 64 bits each
+/// in version 1 and 32 bits otherwise; returns the creation time, `None` for 0.
+fn creation_time(c: &mut Cur, version: u8) -> Result<Option<u64>> {
+    let created = if version == 1 { c.u64()? } else { u64::from(c.u32()?) };
+    c.skip(if version == 1 { 8 } else { 4 })?;
+    Ok((created != 0).then_some(created))
+}
+
 fn parse_language(code: u16) -> String {
     if code < 0x400 {
         // QuickTime Macintosh language code.
@@ -608,6 +627,7 @@ fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget
         timescale: 0,
         duration: 0,
         tkhd_duration: 0,
+        creation_time: None,
         language: "und".into(),
         width: 0,
         height: 0,
@@ -635,13 +655,13 @@ fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget
                 let mut c = Cur::labeled(b.payload, "tkhd");
                 let (v, flags) = c.full_header()?;
                 t.enabled = flags & 1 != 0;
+                // `mdhd` comes later, in `mdia`, and has the last word
+                t.creation_time = creation_time(&mut c, v)?;
                 if v == 1 {
-                    c.skip(16)?;
                     t.id = c.u32()?;
                     c.skip(4)?;
                     t.tkhd_duration = c.u64()?;
                 } else {
-                    c.skip(8)?;
                     t.id = c.u32()?;
                     c.skip(4)?;
                     t.tkhd_duration = c.u32()? as u64;
@@ -686,12 +706,11 @@ fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget
             b"mdhd" => {
                 let mut c = Cur::labeled(b.payload, "mdhd");
                 let (v, _) = c.full_header()?;
+                t.creation_time = creation_time(&mut c, v)?.or(t.creation_time);
                 if v == 1 {
-                    c.skip(16)?;
                     t.timescale = c.u32()?;
                     t.duration = c.u64()?;
                 } else {
-                    c.skip(8)?;
                     t.timescale = c.u32()?;
                     t.duration = c.u32()? as u64;
                 }
