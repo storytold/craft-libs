@@ -85,7 +85,8 @@ pub(crate) struct FooterSlotOf {
 /// it, whether the view runs in a least measure, the
 /// axes a scrolling body leaves unbounded, whether it fills a beside label's cell, whether its leaves fit the view's
 /// room (`Scoped::view_fits`), and where the view stands in that body's flow: whether it starts the flow, after a rule
-/// or not (`layout::flow_start`), and the gap a `Stack` body leaves before it (`Scoped::flow_gap`). A measuring run of a
+/// or not (`layout::flow_start`), the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and the width of the
+/// `Grid` cell it takes (`Scoped::view_cell`). A measuring run of a
 /// container or a row lays the view out under other facts than its real run, so they are a fact of the view's place,
 /// which each kind of run compares on its own (`lazy::Place`, `lazy::Measured`), not of its key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,13 +103,21 @@ pub(crate) struct Flow {
     start: Option<bool>,
     /// The bits of the gap, so the facts compare exactly.
     gap: Option<u32>,
+    /// The bits of the width of the `Grid` cell the view takes (`Scoped::view_cell`).
+    cell: Option<u32>,
 }
 
 impl Flow {
+    /// The width of the grid cell whose span the view's direct children take.
+    pub(crate) fn cell_width(self) -> Option<f32> {
+        self.cell.map(f32::from_bits)
+    }
+
     /// These facts for a view that stands at `start` in the flow of the body around it (`layout::flow_start`), with
-    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`).
-    pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>) -> Flow {
-        Flow { start, gap: gap.map(f32::to_bits), ..self }
+    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the width of the `Grid` cell it takes
+    /// (`layout::view_cell_width`).
+    pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<f32>) -> Flow {
+        Flow { start, gap: gap.map(f32::to_bits), cell: cell.map(f32::to_bits), ..self }
     }
 }
 
@@ -195,6 +204,9 @@ pub struct Scoped {
     /// (`layout::open_view_flow`), and each one follows the gap a `Stack` body left before the view (`stack_gap`), as
     /// the same children shown in that body without the view would.
     pub(crate) view_flow: Option<Id>,
+    /// The width of the `Grid` cell a memoized view takes, when the view is a cell of a grid: the scope's direct children
+    /// take the cell's width, as the same children shown in the cell without the view would (`layout::take_in_flow`).
+    pub(crate) view_cell: Option<f32>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
     pub(crate) after_rule: bool,
@@ -538,6 +550,7 @@ impl Scoped {
         self.first_line = None;
         self.flow_body = None;
         self.view_flow = None;
+        self.view_cell = None;
         self.column_row = false;
         self.fill_body = None;
         self.fill_share = None;
@@ -560,6 +573,7 @@ impl Scoped {
             || self.first_line.is_some()
             || self.flow_body.is_some()
             || self.view_flow.is_some()
+            || self.view_cell.is_some()
             || self.column_row
             || self.fill_body.is_some()
             || self.fill_share.is_some()
@@ -585,8 +599,9 @@ impl Scoped {
     ///
     /// `fills` is the body's measuring axis for separate content-fill bookkeeping (`layout::view_fill_axis`).
     /// `flow` is the flow the content's direct children go on with (`view_flow`, from `layout::open_view_flow`): they
-    /// keep the gap a `Stack` body around the view leaves before it.
-    pub(crate) fn start_view_room(&mut self, view: Id, flow: Option<Id>, fills: Option<craft_behavior::Axis>) {
+    /// keep the gap a `Stack` body around the view leaves before it. `cell` is the width of the `Grid` cell the view
+    /// takes (`view_cell`, from `layout::view_cell_width`): its direct children take that width, as in the cell.
+    pub(crate) fn start_view_room(&mut self, view: Id, (flow, cell): (Option<Id>, Option<f32>), fills: Option<craft_behavior::Axis>) {
         let fits = self.view_fits();
         let row_unit = matches!(self.shrink, Some(Shrink::Count(_) | Shrink::Least(_) | Shrink::Apply(_)));
         let shares = self.shares();
@@ -600,6 +615,7 @@ impl Scoped {
         (self.content_column, self.given_column, self.egui_cell) = (content_column, given_column, egui_cell);
         self.row_line = line;
         self.view_flow = flow;
+        self.view_cell = cell;
         self.stack_gap = flow.zip(gap);
         self.fill_view = shares.map(|axis| (view, axis));
         self.content_fill_view = fills.map(|axis| (view, axis));
@@ -698,6 +714,7 @@ impl Scoped {
             egui_cell: self.egui_cell,
             start: None,
             gap: None,
+            cell: None,
         }
     }
 
@@ -855,6 +872,7 @@ impl Env {
                 flow_body: None,
                 stack_gap: None,
                 view_flow: None,
+                view_cell: None,
                 after_rule: false,
                 column_row: false,
                 bracket: None,
