@@ -35,7 +35,7 @@ use craft_host::{PickKind, Picked};
 
 #[cfg(feature = "ui")]
 use crate::ui::FileChooser;
-use crate::{Answer, Dialogs, FileDialog, Filter, Kind, Message, MessageButtons, MessageLevel, MessageResult, probe};
+use crate::{Answer, Dialogs, FileDialog, Filter, Kind, Message, MessageButtons, MessageLevel, MessageResult, SaveHint, probe};
 
 /// The words of the Replace question: a native message box, so they come from the app's catalog
 /// (see `ReplaceLabels` in the `ui` feature) instead of `words!` at draw time.
@@ -186,6 +186,13 @@ pub(crate) fn normal(ext: &str) -> String {
     ext.trim_start_matches('.').to_ascii_lowercase()
 }
 
+/// Whether the file name `name` ends with the extension `ext` after a stem, in any letter case:
+/// `backup.tar.gz` ends with `gz` and with `tar.gz`, `.gz` ends with neither.
+pub(crate) fn ends_with_extension(name: &str, ext: &str) -> bool {
+    let (name, ext) = (name.to_ascii_lowercase(), normal(ext));
+    !ext.is_empty() && name.strip_suffix(ext.as_str()).and_then(|rest| rest.strip_suffix('.')).is_some_and(|stem| !stem.is_empty())
+}
+
 /// `path` with the extension of the file type picked in the Save panel (`chosen`, its extensions
 /// without the dot), where the panel left the name alone: the format follows the extension, and
 /// the GTK file chooser keeps the typed name when another type is picked. Only a name that still
@@ -194,19 +201,41 @@ pub(crate) fn normal(ext: &str) -> String {
 /// type stays (`.psb` for PSD), and so does one that any of the request's `filters` lists
 /// (`art.png` with the PSD type untouched): the user typed a type the app saves. Any other
 /// extension (`scan.2024`) is part of the name, and the type's extension is added after it. With
-/// no type picked the path is as typed. Extensions compare in any letter case.
+/// no type picked the path is as typed. Extensions compare in any letter case, and an extension a
+/// filter lists with a dot in it (`tar.gz`) is compared whole, so a name that already ends with
+/// the picked type's extension is left as it is.
 // PLAN: fl.F9 says `&[Filter]`; `settled_save_path` holds a `PickRequest`, whose filters are `FileFilter`s
 // pc: apps/photocraft/src/services.rs:161 with_chosen_type
 pub(crate) fn with_chosen_type(path: &Path, opened_with: Option<&str>, chosen: &[String], filters: &[FileFilter]) -> PathBuf {
     let Some(first) = chosen.first() else { return path.to_path_buf() };
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    let opened_ext = opened_with.and_then(|n| Path::new(n).extension()).and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     let first = normal(first);
-    let lists = |ext: &str| filters.iter().any(|f| f.extensions.iter().any(|e| normal(e) == ext));
-    match ext {
-        Some(ext) if chosen.iter().any(|e| normal(e) == ext) => path.to_path_buf(),
-        Some(ext) if opened_ext.as_ref() == Some(&ext) => path.with_extension(first),
-        Some(ext) if lists(&ext) => path.to_path_buf(),
+    let listed = || chosen.iter().chain(filters.iter().flat_map(|f| f.extensions.iter()));
+    let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // The extension a name ends with: the longest one listed (`tar.gz` over `gz`), else the part
+    // after the last dot.
+    let suffix = |p: &Path| {
+        let name = file_name(p);
+        listed()
+            .filter(|e| ends_with_extension(&name, e))
+            .map(|e| normal(e))
+            .max_by_key(String::len)
+            .or_else(|| p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase))
+    };
+    let name = file_name(path);
+    let opened_ext = opened_with.and_then(|n| suffix(Path::new(n)));
+    if chosen.iter().any(|e| ends_with_extension(&name, e)) {
+        return path.to_path_buf();
+    }
+    match suffix(path) {
+        Some(ext) if opened_ext.as_ref() == Some(&ext) => {
+            // Each dot inside a compound extension is one more extension to take off.
+            let stem = (0..=ext.matches('.').count()).fold(path.to_path_buf(), |p, _| p.with_extension(""));
+            let mut name = stem.into_os_string();
+            name.push(".");
+            name.push(first);
+            PathBuf::from(name)
+        }
+        Some(_) if filters.iter().any(|f| f.extensions.iter().any(|e| ends_with_extension(&name, e))) => path.to_path_buf(),
         _ => {
             let mut name = path.as_os_str().to_owned();
             name.push(".");
@@ -774,7 +803,7 @@ impl FilePanels {
                 // Only a native panel's answer comes from the portal; a forced answer and the
                 // in-app chooser's are settled as before, without a panel the caller did not ask for.
                 if from_panel && settled != path && in_document_portal(&path) {
-                    self.ask_again(id, request, bytes, &path, &settled);
+                    self.ask_again(id, request, bytes, &path, &settled, filter);
                     return None;
                 }
                 if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
@@ -813,15 +842,17 @@ impl FilePanels {
 
     /// Opens the Save panel of pick `id` again, in the folder of the document portal's answer
     /// `answered`, suggesting the `settled` name with its extension: the portal grants only the name
-    /// its panel answered. The pick stays pending, and the new panel's answer settles it.
-    fn ask_again(&mut self, id: PickId, request: PickRequest, bytes: Option<Vec<u8>>, answered: &Path, settled: &Path) {
+    /// its panel answered. The new panel starts on the file type picked in the last one (`picked`),
+    /// so accepting its name keeps that type. The pick stays pending, and the new panel's answer
+    /// settles it.
+    fn ask_again(&mut self, id: PickId, request: PickRequest, bytes: Option<Vec<u8>>, answered: &Path, settled: &Path, picked: Option<usize>) {
         let mut dialog = self.file_dialog(&request, None);
         let name = settled.file_name().map(|n| n.to_string_lossy().into_owned());
         dialog.directory = answered.parent().map(Path::to_path_buf);
         dialog.file_name = name.clone();
-        dialog.keeps_extension = true;
+        let hint = SaveHint { keeps_extension: true, filter: chosen_type(&request.filters, picked) };
         lock(&self.inner).pending.insert(id, Pending { request, forgotten: false, awaiting_replace: None, bytes, asked_name: name });
-        self.dialogs.ask(dialog, id);
+        self.dialogs.ask_save_again(dialog, hint, id);
     }
 
     /// Ends the pick whose replace question has been answered: the settled path on Replace,
@@ -1056,11 +1087,11 @@ pub(crate) mod service_tests {
         assert_eq!(saved_as(&service, &mut panels, add_only), path("/x/Photo.png"));
     }
 
-    /// The Save dialog of a logged request: its folder, its suggested name, and whether it shows the
-    /// extension.
-    fn save_panel(log: &Log, at: usize) -> (Option<PathBuf>, Option<String>, bool) {
+    /// The Save dialog of a logged request: its folder, its suggested name, and how it is shown.
+    fn save_panel(log: &Log, panels: &FilePanels, at: usize) -> (Option<PathBuf>, Option<String>, SaveHint) {
+        let hint = panels.dialogs.hints_shown.get(at).copied().unwrap_or_else(|| panic!("no hint at {at}"));
         match log.borrow().get(at) {
-            Some(Request::File(d)) => (d.directory.clone(), d.file_name.clone(), d.keeps_extension),
+            Some(Request::File(d)) => (d.directory.clone(), d.file_name.clone(), hint),
             other => panic!("no Save panel at {at}: {other:?}"),
         }
     }
@@ -1080,7 +1111,9 @@ pub(crate) mod service_tests {
             panels.pump(NONE);
             assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.png"), file_type: None });
             assert_eq!(log.borrow().len(), 2, "the Save panel opens again");
-            assert_eq!(save_panel(&log, 1), (Some(folder.clone()), Some("poster.png".into()), true));
+            let shown = SaveHint { keeps_extension: true, filter: None };
+            assert_eq!(save_panel(&log, &panels, 1), (Some(folder.clone()), Some("poster.png".into()), shown));
+            assert_eq!(save_panel(&log, &panels, 0).2, SaveHint::default(), "the first panel shows the request as asked");
         }
 
         let folder = PathBuf::from("/run/user/1000/doc/a1b2c3d4");
@@ -1090,9 +1123,27 @@ pub(crate) mod service_tests {
         let (service, mut panels, log) = service_with(vec![saved("Untitled-1.png", 1), saved("Untitled-1.pdf", 0), Answer::Cancelled]);
         let id = service.pick(PickRequest::save("export").file_name("Untitled-1.png").filter("PNG", &["png"]).filter("PDF", &["pdf"]));
         panels.pump(NONE);
-        assert_eq!(save_panel(&log, 1).1.as_deref(), Some("Untitled-1.pdf"), "the picked type's extension");
-        assert_eq!(save_panel(&log, 2).1.as_deref(), Some("Untitled-1.png"));
+        assert_eq!(save_panel(&log, &panels, 1).1.as_deref(), Some("Untitled-1.pdf"), "the picked type's extension");
+        assert_eq!(save_panel(&log, &panels, 1).2.filter, Some(1), "the panel starts on the type picked");
+        assert_eq!(save_panel(&log, &panels, 2).1.as_deref(), Some("Untitled-1.png"));
+        assert_eq!(save_panel(&log, &panels, 2).2.filter, Some(0));
         assert_eq!(answered(&service, id), Picked::Cancelled, "Cancel in a later panel ends the pick");
+
+        // Accepting the name a later panel suggests settles the pick: an extension with a dot in it
+        // (`tar.gz`) is compared whole, so it is not added again.
+        let (service, mut panels, log) = service_with(vec![saved("backup", 0), saved("backup.tar.gz", 0)]);
+        let id = service.pick(PickRequest::save("export").filter("Archive", &["tar.gz"]).filter("Zip", &["zip"]));
+        panels.pump(NONE);
+        assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("backup.tar.gz"), file_type: Some(0) });
+        assert_eq!(log.borrow().len(), 2);
+
+        // Two types that list the same extension: the later panel starts on the one picked, not on
+        // the first that lists the name's extension.
+        let (service, mut panels, log) = service_with(vec![saved("poster", 1), saved("poster.png", 1)]);
+        let id = service.pick(PickRequest::save("export").filter("PNG", &["png"]).filter("PNG, web", &["png"]));
+        panels.pump(NONE);
+        assert_eq!(save_panel(&log, &panels, 1).2.filter, Some(1));
+        assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.png"), file_type: Some(1) });
 
         // A forced answer is settled without opening a panel.
         let (service, mut panels, log) = service_with(vec![]);
@@ -1300,9 +1351,13 @@ pub(crate) mod service_tests {
     fn the_picked_file_type_gives_a_bare_name_its_extension_and_a_typed_extension_wins() {
         let two = [FileFilter::new("Photoshop", &["psd", "psb"]), FileFilter::new("PNG", &["png"])];
         let only = [FileFilter::new("Swatches", &["aco"])];
+        let archives = [FileFilter::new("Archive", &["tar.gz"]), FileFilter::new("Zip", &["zip"])];
         // (path, opened with, filters, picked type, expected path)
         type Case<'a> = (&'a str, Option<&'a str>, &'a [FileFilter], Option<usize>, &'a str);
-        let table: [Case; 8] = [
+        let table: [Case; 11] = [
+            ("/s/backup", None, &archives, Some(0), "/s/backup.tar.gz"),
+            ("/s/backup.tar.gz", Some("backup.tar.gz"), &archives, Some(0), "/s/backup.tar.gz"),
+            ("/s/my.backup.TAR.GZ", Some("my.backup.tar.gz"), &archives, Some(1), "/s/my.backup.zip"),
             ("/s/Untitled", Some("Untitled.psd"), &two, Some(1), "/s/Untitled.png"),
             ("/s/Untitled.psd", Some("Untitled.psd"), &two, Some(1), "/s/Untitled.png"),
             ("/s/art.png", Some("art.psd"), &two, Some(0), "/s/art.png"),
