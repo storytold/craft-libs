@@ -956,6 +956,58 @@ fn magnetic_fastens_every_spacing_and_walks_jumps() {
     assert_eq!(log.snaps.get(), 1 + 256, "the start, then 256 steps");
 }
 
+/// An image of 400 x 300 with no edges, as an app's tracer sees it: points off the image are kept on its rim, and
+/// the border runs along the pointer's trail.
+struct Rim;
+
+fn onto_image(p: Point) -> Point {
+    Point::new(p.x.clamp(0.0, 400.0), p.y.clamp(0.0, 300.0))
+}
+
+impl EdgeTracer for Rim {
+    fn snap(&mut self, at: Point, _search: EdgeSearch) -> Option<Point> {
+        Some(onto_image(at))
+    }
+
+    fn trace(&mut self, from: Point, to: Point, guide: &[Point], _search: EdgeSearch) -> Vec<Point> {
+        std::iter::once(from).chain(guide.iter().map(|&q| onto_image(q))).chain(std::iter::once(to)).map(onto_image).collect()
+    }
+
+    fn place(&self, p: Point) -> Point {
+        onto_image(p)
+    }
+}
+
+// The pointer wanders off the image while an outline is open (#20640 in storytold/photocraft): out past the right
+// edge, down and up beside it, back over the image and out again. Points fasten along the rim the pointer runs beside,
+// not thousands in one place, and the live segment keeps following the pointer.
+#[trial]
+fn magnetic_off_the_image_follows_the_rim() {
+    let mut rig = rig("Magnetic Lasso", MagneticLassoTool::new(Rim), Fake::empty());
+    rig.fixture().room(egui::vec2(800.0, 400.0)).frame(Vec::new());
+    focus(&mut rig);
+    click(&mut rig, (300.0, 100.0), NONE);
+    let wander: [(f64, f64); 7] = [(380.0, 100.0), (460.0, 120.0), (470.0, 260.0), (450.0, 140.0), (360.0, 160.0), (470.0, 200.0), (440.0, 60.0)];
+    let mut from = (300.0, 100.0);
+    let mut travelled = 0.0;
+    for to in wander {
+        let n = (to.0 - from.0).hypot(to.1 - from.1).div_euclid(3.0).max(1.0) as usize;
+        for k in 1..=n {
+            let t = k as f64 / n as f64;
+            inject(&mut rig, ToolInput::moved(at((from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t))));
+        }
+        travelled += Point::new(from.0, from.1).distance(Point::new(to.0, to.1));
+        from = to;
+    }
+    let mut tool = rig.tool_mut();
+    let spacing = tool.tool().settings().spacing(1.0);
+    let o = tool.tool().outline().expect("the outline is still open");
+    // At most a point per spacing of the pointer's path, with room for the walk's rounding.
+    assert!(o.anchors.len() as f64 <= 2.0 + 2.0 * travelled / spacing, "{} anchors for {travelled:.0} px of pointer path", o.anchors.len());
+    let end = o.live.last().copied().expect("a live segment");
+    assert!(end.distance(onto_image(Point::new(from.0, from.1))) < 1.0, "the live segment ends at {end:?}, beside the pointer");
+}
+
 /// The points of the one `Commit` with the operation New in `events`.
 fn committed_polygon(events: &[SelectEvent]) -> Vec<Point> {
     match events {
