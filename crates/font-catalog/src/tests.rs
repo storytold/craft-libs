@@ -433,6 +433,7 @@ fn repeated_name_records_are_bounded_before_pairing() {
         names.push((1, format!("Family {}", i % 1000)));
         names.push((2, format!("Style {}", i % 1000)));
     }
+    names.push((4, "Typo Family Regular".into()));
     names.push((16, "Typo Family".into()));
     names.push((17, "Regular".into()));
     let mut records = Vec::new();
@@ -660,4 +661,1080 @@ fn adding_fonts_does_not_wait_for_the_installed_fonts() {
     assert_eq!(cat.remove_added(Source::Bundled), 2);
     assert_eq!(cat.rescan(), with_added - 1, "only the added face no installed file has was counted");
     assert!(cat.versions(&bold[0]).is_empty());
+}
+
+fn font_with_names(mut records: Vec<NameRecord>, weight: u16, italic: bool) -> Vec<u8> {
+    records.sort_by_key(|r| (r.platform_id, r.encoding_id, r.language_id, r.name_id));
+    let mut builder = FontBuilder::new();
+    builder.add_table(&Name::new(records)).unwrap();
+    let os2 = Os2 {
+        us_weight_class: weight,
+        us_width_class: 5,
+        fs_type: 0,
+        fs_selection: if italic { SelectionFlags::ITALIC } else { SelectionFlags::REGULAR },
+        ul_code_page_range_1: Some(1),
+        ul_code_page_range_2: Some(0),
+        ..Default::default()
+    };
+    builder.add_table(&os2).unwrap();
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    builder.build()
+}
+
+fn font_with_raw_name(name_table: Vec<u8>) -> Vec<u8> {
+    let mut builder = FontBuilder::new();
+    builder.add_raw(Tag::new(b"name"), name_table);
+    let os2 = Os2 {
+        us_weight_class: 400,
+        us_width_class: 5,
+        fs_type: 0,
+        fs_selection: SelectionFlags::REGULAR,
+        ul_code_page_range_1: Some(1),
+        ul_code_page_range_2: Some(0),
+        ..Default::default()
+    };
+    builder.add_table(&os2).unwrap();
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    builder.build()
+}
+
+fn utf16be(s: &str) -> Vec<u8> {
+    s.encode_utf16().flat_map(u16::to_be_bytes).collect()
+}
+
+fn raw_name_table(entries: &[(u16, u16, u16, u16, &[u8])], lang_tags: &[&str]) -> Vec<u8> {
+    let format: u16 = if lang_tags.is_empty() { 0 } else { 1 };
+    let lang_section = if lang_tags.is_empty() { 0 } else { 2 + 4 * lang_tags.len() };
+    let storage_offset = u16::try_from(6 + 12 * entries.len() + lang_section).unwrap();
+    let mut out = Vec::new();
+    out.extend_from_slice(&format.to_be_bytes());
+    out.extend_from_slice(&u16::try_from(entries.len()).unwrap().to_be_bytes());
+    out.extend_from_slice(&storage_offset.to_be_bytes());
+    let mut storage = Vec::new();
+    let mut intern = |bytes: &[u8]| -> (u16, u16) {
+        if let Some(pos) = (!bytes.is_empty()).then(|| storage.windows(bytes.len()).position(|w| w == bytes)).flatten() {
+            return (u16::try_from(bytes.len()).unwrap(), u16::try_from(pos).unwrap());
+        }
+        let off = u16::try_from(storage.len()).unwrap();
+        storage.extend_from_slice(bytes);
+        (u16::try_from(bytes.len()).unwrap(), off)
+    };
+    for &(plat, enc, lang, nid, bytes) in entries {
+        let (len, off) = intern(bytes);
+        for v in [plat, enc, lang, nid, len, off] {
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+    }
+    if !lang_tags.is_empty() {
+        out.extend_from_slice(&u16::try_from(lang_tags.len()).unwrap().to_be_bytes());
+        for tag in lang_tags {
+            let bytes = utf16be(tag);
+            let (len, off) = intern(&bytes);
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(&off.to_be_bytes());
+        }
+    }
+    out.extend_from_slice(&storage);
+    out
+}
+
+#[test]
+fn forked_thai_it9_family_coexists_with_parent_in_both_path_orders() {
+    let styles = [
+        ("Regular", "Regular", 400u16, false),
+        ("Bold", "Bold", 700, false),
+        ("Italic", "Italic", 400, true),
+        ("Bold Italic", "BoldItalic", 700, true),
+    ];
+    let make_it9 = |style: &str, weight: u16, italic: bool| {
+        let records = vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "TH SarabunIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), style.to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "THSarabunIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "THSarabunIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "TH SarabunPSK".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), style.to_string().into()),
+            NameRecord::new(1, 0, 0, NameId::new(1), "TH SarabunPSK".to_string().into()),
+            NameRecord::new(1, 0, 0, NameId::new(2), style.to_string().into()),
+            NameRecord::new(1, 0, 0, NameId::new(4), "TH SarabunPSK".to_string().into()),
+            NameRecord::new(1, 0, 0, NameId::new(6), "TH SarabunPSK".to_string().into()),
+            NameRecord::new(1, 0, 0, NameId::new(16), "TH SarabunPSK".to_string().into()),
+            NameRecord::new(1, 0, 0, NameId::new(17), style.to_string().into()),
+        ];
+        font_with_names(records, weight, italic)
+    };
+
+    let it9_regular = make_it9("Regular", 400, false);
+    let sfnt_faces = crate::sfnt::read_faces_bytes(&it9_regular);
+    assert_eq!(sfnt_faces.len(), 1);
+    assert_eq!(sfnt_faces[0].family, "TH SarabunIT๙");
+
+    for (label, it9_dir, psk_dir) in [("it9-first", "a_users", "z_windows"), ("psk-first", "z_users", "a_windows")] {
+        let root = temp(&format!("thai-it9-{label}"));
+        let dir = root.join("fonts");
+        for &(style, tag, weight, italic) in &styles {
+            write(&dir.join(it9_dir).join(format!("THSarabunIT9-{tag}.ttf")), make_it9(style, weight, italic));
+            write(&dir.join(psk_dir).join(format!("THSarabunPSK-{tag}.ttf")), font(&Spec { italic, ..spec("TH SarabunPSK", style, weight) }));
+        }
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+        cat.set_app_dirs(vec![dir.clone()]);
+
+        let families = cat.families();
+        assert!(families.iter().any(|f| f == "TH SarabunIT๙"), "{label}: IT๙ family missing");
+        assert!(families.iter().any(|f| f == "TH SarabunPSK"), "{label}: PSK family missing");
+        assert_eq!(cat.styles("TH SarabunIT๙").len(), 4, "{label}: IT๙ should have 4 styles");
+        assert_eq!(cat.styles("TH SarabunPSK").len(), 4, "{label}: PSK should have 4 styles");
+
+        for &(style, tag, _, _) in &styles {
+            let expected_it9 = dir.join(it9_dir).join(format!("THSarabunIT9-{tag}.ttf"));
+            let (it9, m) = cat.resolve("TH SarabunIT๙", style).unwrap();
+            assert_eq!(m, Match::Exact, "{label}: IT๙ {style}");
+            assert_eq!(it9.family, "TH SarabunIT๙");
+            assert_eq!(it9.path.as_deref(), Some(expected_it9.as_path()));
+            assert!(it9.localized_families.is_empty(), "{label}: Mac PSK must not leak into IT๙ localized_families");
+
+            let expected_psk = dir.join(psk_dir).join(format!("THSarabunPSK-{tag}.ttf"));
+            let (psk, m) = cat.resolve("TH SarabunPSK", style).unwrap();
+            assert_eq!(m, Match::Exact, "{label}: PSK {style}");
+            assert_eq!(psk.family, "TH SarabunPSK");
+            assert_eq!(psk.path.as_deref(), Some(expected_psk.as_path()));
+        }
+
+        let ps = cat.by_postscript_name("THSarabunPSK-Regular").unwrap();
+        assert_eq!(ps.family, "TH SarabunPSK", "{label}: PSK PostScript lookup");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn trailing_whitespace_and_stale_mac_ps_name_keep_fork_merged_and_distinct() {
+    let root = temp("niramit-trim");
+    let dir = root.join("fonts");
+
+    let it9_reg_bytes = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "TH NiramitIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "TH NiramitIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "THNiramitIT9-Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "TH Niramit AS".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+        ],
+        400,
+        false,
+    );
+    let it9_bi_bytes = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "TH NiramitIT๙ ".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Bold Italic".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "TH NiramitIT๙ Bold Italic".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "TH Niramit AS".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Bold Italic".to_string().into()),
+            NameRecord::new(1, 0, 0, NameId::new(6), "THNiramitAS-BoldItalic".to_string().into()),
+        ],
+        700,
+        true,
+    );
+    let as_bi_bytes = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "TH Niramit AS".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Bold Italic".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "TH Niramit AS Bold Italic".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "THNiramitAS-BoldItalic".to_string().into()),
+        ],
+        700,
+        true,
+    );
+
+    let it9_reg_path = dir.join("a_it9/THNiramitIT9-Regular.ttf");
+    let it9_bi_path = dir.join("a_it9/THNiramitIT9-BoldItalic.ttf");
+    let as_bi_path = dir.join("z_as/THNiramitAS-BoldItalic.ttf");
+    write(&it9_reg_path, it9_reg_bytes);
+    write(&it9_bi_path, it9_bi_bytes);
+    write(&as_bi_path, as_bi_bytes);
+
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+
+    let families = cat.families();
+    let it9_families: Vec<_> = families.iter().filter(|f| f.trim() == "TH NiramitIT๙").map(String::as_str).collect();
+    assert_eq!(it9_families, vec!["TH NiramitIT๙"]);
+
+    let styles = cat.styles("TH NiramitIT๙");
+    assert_eq!(styles.len(), 2);
+    let style_names: HashSet<_> = styles.iter().map(|f| f.style.as_str()).collect();
+    assert_eq!(style_names, HashSet::from(["Regular", "Bold Italic"]));
+
+    let (it9_bi, m) = cat.resolve("TH NiramitIT๙", "Bold Italic").unwrap();
+    assert_eq!(m, Match::Exact);
+    assert_eq!(it9_bi.family, "TH NiramitIT๙");
+    assert_eq!(it9_bi.path.as_deref(), Some(it9_bi_path.as_path()));
+    assert_eq!(cat.versions(&it9_bi).len(), 1);
+
+    let (as_bi, m) = cat.resolve("TH Niramit AS", "Bold Italic").unwrap();
+    assert_eq!(m, Match::Exact);
+    assert_eq!(as_bi.family, "TH Niramit AS");
+    assert_eq!(as_bi.path.as_deref(), Some(as_bi_path.as_path()));
+    assert_eq!(cat.versions(&as_bi).len(), 1);
+    assert_eq!(cat.by_postscript_name("THNiramitAS-BoldItalic").map(|f| f.family), Some("TH Niramit AS".into()));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn typographic_family_matches_keeps_legitimate_families_and_rejects_stale_forks() {
+    let check = |id16, id1, id2, id17, id4, has_named_instances| {
+        crate::scan::typographic_family_matches(&crate::scan::NameFields { id16, id1, id2, id17, id4, has_named_instances })
+    };
+
+    // Legitimate subfamilies and legacy naming conventions.
+    assert!(check("Roboto", "Roboto Light", Some("Regular"), Some("Light"), Some("Roboto Light"), false));
+    assert!(check("DejaVu Sans", "DejaVu Sans ExtraLight", Some("Regular"), Some("ExtraLight"), Some("DejaVu Sans ExtraLight"), false));
+    assert!(check("Candara", "Candara Light", Some("Regular"), Some("Light"), Some("Candara Light"), false));
+    assert!(check("Noto Sans Georgian", "Noto Sans Georgian Bold", Some("Bold"), Some("Bold"), Some("Noto Sans Georgian Bold"), false));
+    assert!(check("Noto Sans", "Noto Sans Bold Italic", Some("BoldItalic"), Some("BoldItalic"), Some("Noto Sans Bold Italic"), false));
+    assert!(check("MyVar", "MyVar Light", Some("Regular"), None, Some("MyVar Light"), true));
+    assert!(check("Very Long Super Typographic Family Name", "Very Long Super Typographic Fam", Some("Regular"), Some("Regular"), None, false));
+    assert!(check("Times New Roman Pro", "Times New Roman", Some("Regular"), Some("Regular"), Some("Times New Roman Pro Regular"), false));
+    assert!(check(
+        "Neue Haas Grotesk Text Pro",
+        "NHaasGroteskTXPro-55Rg",
+        Some("Regular"),
+        Some("55 Roman"),
+        Some("Neue Haas Grotesk Text Pro 55 Roman"),
+        false,
+    ));
+    assert!(check("Neue Haas Grotesk Text Pro", "NHaasGroteskTXPro-55Rg", Some("Regular"), Some("55 Roman"), None, false));
+
+    // Stale parent-family forks.
+    assert!(!check("TH SarabunPSK", "TH SarabunIT๙", Some("Regular"), Some("Regular"), Some("THSarabunIT๙"), false));
+    assert!(!check("TH SarabunPSK", "TH SarabunIT๙ Light", Some("Regular"), Some("Light"), Some("TH SarabunIT๙ Light"), false));
+    assert!(!check("TH SarabunPSK", "TH SarabunPSK IT๙", Some("Regular"), Some("Regular"), Some("TH SarabunPSK IT๙ Regular"), false));
+    assert!(!check("TH SarabunPSK", "TH SarabunPSK IT๙", Some("Bold Italic"), Some("BoldItalic"), Some("TH SarabunPSK IT๙ Bold Italic"), false));
+    assert!(!check("Garuda", "GarudaIT๙", Some("Regular"), Some("Regular"), Some("Garuda"), false));
+    assert!(!check("TH SarabunPSK", "TH Sarabun", Some("Regular"), Some("Regular"), Some("TH Sarabun Regular"), false));
+
+    // OpenType format-1 language_id 0x8009 (langTagRecord index 9) must neither outrank 0x0409 nor
+    // be misclassified as a Windows English sublanguage against 0x0809 (en-GB).
+    let tags = ["aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh", "ii", "th"];
+    let tag_name = utf16be("Format1 NonEnglish");
+    let tag_ucs4 = utf16be("Format1 Ucs4");
+    let en_us = utf16be("Real EnUS");
+    let en_gb = utf16be("Real EnGB");
+    let reg = utf16be("Regular");
+
+    let vs_us = font_with_raw_name(raw_name_table(&[(3, 1, 0x8009, 1, &tag_name), (3, 1, 0x0409, 1, &en_us), (3, 1, 0x0409, 2, &reg)], &tags));
+    assert_eq!(crate::scan::data_faces(&vs_us, 1, None, Source::System)[0].info.family, "Real EnUS");
+    assert_eq!(crate::sfnt::read_faces_bytes(&vs_us)[0].family, "Real EnUS");
+
+    let vs_gb = font_with_raw_name(raw_name_table(
+        &[(3, 1, 0x8009, 1, &tag_name), (3, 1, 0x0809, 1, &en_gb), (3, 10, 0x8009, 1, &tag_ucs4), (3, 1, 0x0809, 2, &reg)],
+        &tags,
+    ));
+    assert_eq!(crate::scan::data_faces(&vs_gb, 1, None, Source::System)[0].info.family, "Real EnGB");
+    assert_eq!(crate::sfnt::read_faces_bytes(&vs_gb)[0].family, "Real EnGB");
+}
+
+#[test]
+fn stale_postscript_and_full_names_do_not_hijack_parent_family() {
+    let root = temp("stale-ps-full");
+    let dir = root.join("fonts");
+
+    let garuda_it9 = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "GarudaIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "Garuda-Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+        ],
+        400,
+        false,
+    );
+    let garuda_real = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Garuda Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "Garuda-Regular".to_string().into()),
+        ],
+        400,
+        false,
+    );
+
+    let it9_path = dir.join("a_first/GarudaIT9.ttf");
+    let real_path = dir.join("z_second/Garuda.ttf");
+    write(&it9_path, garuda_it9);
+    write(&real_path, garuda_real);
+
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+
+    let (garuda, m) = cat.resolve("Garuda", "Regular").unwrap();
+    assert_eq!(m, Match::Exact);
+    assert_eq!(garuda.family, "Garuda");
+    assert_eq!(garuda.path.as_deref(), Some(real_path.as_path()));
+
+    let ps = cat.by_postscript_name("Garuda-Regular").unwrap();
+    assert_eq!(ps.family, "Garuda");
+    assert_eq!(ps.path.as_deref(), Some(real_path.as_path()));
+
+    let (it9, m) = cat.resolve("GarudaIT๙", "Regular").unwrap();
+    assert_eq!(m, Match::Exact);
+    assert_eq!(it9.family, "GarudaIT๙");
+    assert_eq!(it9.path.as_deref(), Some(it9_path.as_path()));
+    assert_eq!(it9.full_name, None);
+    assert_eq!(it9.postscript_name, None);
+
+    // An ASCII-transliterated PostScript name on a prefix-overlapping Thai fork (such as
+    // `GarudaIT9-Regular` on `GarudaIT๙` with stale `id16 = "Garuda"`) must be kept intact.
+    let translit = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "GarudaIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "GarudaIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "GarudaIT9-Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+        ],
+        400,
+        false,
+    );
+    let faces = crate::scan::data_faces(&translit, 1, None, Source::System);
+    assert_eq!(faces[0].info.family, "GarudaIT๙");
+    assert_eq!(faces[0].info.postscript_name.as_deref(), Some("GarudaIT9-Regular"));
+
+    // Both `scan` and `sfnt` rank Windows UCS-4 (3, 10, 0x0409) ahead of BMP (3, 1, 0x0409).
+    let bmp = utf16be("Bmp Family");
+    let ucs4 = utf16be("Ucs4 Family");
+    let reg = utf16be("Regular");
+    let ucs4_font = font_with_raw_name(raw_name_table(&[(3, 1, 0x0409, 1, &bmp), (3, 10, 0x0409, 1, &ucs4), (3, 1, 0x0409, 2, &reg)], &[]));
+    assert_eq!(crate::scan::data_faces(&ucs4_font, 1, None, Source::System)[0].info.family, "Ucs4 Family");
+    assert_eq!(crate::sfnt::read_faces_bytes(&ucs4_font)[0].family, "Ucs4 Family");
+
+    // Space-free RIBBI suffix ("Foo BoldItalic") keeps typographic family "Foo".
+    assert!(crate::scan::typographic_family_matches(&crate::scan::NameFields {
+        id16: "Foo",
+        id1: "Foo BoldItalic",
+        id2: Some("Bold Italic"),
+        id17: Some("Bold Italic"),
+        id4: Some("Foo Bold Italic"),
+        has_named_instances: false,
+    }));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn hostile_whitespace_name_records_stay_bounded() {
+    let spaces3 = utf16be("   ");
+    let spaces64 = utf16be(&" ".repeat(64));
+    let real = utf16be("Bounded Font");
+    let reg = utf16be("Regular");
+
+    // Within MAX_NAME_RECORD_DECODES: 255 whitespace-only Windows English records followed by the real name.
+    let mut within_entries: Vec<(u16, u16, u16, u16, &[u8])> = vec![(3, 1, 0x0409, 1, &spaces3); crate::scan::MAX_NAME_RECORD_DECODES - 1];
+    within_entries.push((3, 1, 0x0409, 1, &real));
+    within_entries.push((3, 1, 0x0409, 2, &reg));
+    let within_font = font_with_raw_name(raw_name_table(&within_entries, &[]));
+    assert_eq!(crate::scan::data_faces(&within_font, 1, None, Source::System)[0].info.family, "Bounded Font");
+    assert_eq!(crate::sfnt::read_faces_bytes(&within_font)[0].family, "Bounded Font");
+
+    // Hostile table: 2,000 64-space Windows English records followed by the real name hits the
+    // decode cap cleanly without panic or unbounded work.
+    let mut hostile_entries: Vec<(u16, u16, u16, u16, &[u8])> = vec![(3, 1, 0x0409, 1, &spaces64); 2_000];
+    hostile_entries.push((3, 1, 0x0409, 1, &real));
+    hostile_entries.push((3, 1, 0x0409, 2, &reg));
+    let hostile_font = font_with_raw_name(raw_name_table(&hostile_entries, &[]));
+    assert!(crate::scan::data_faces(&hostile_font, 1, None, Source::System).is_empty());
+    assert!(crate::sfnt::read_faces_bytes(&hostile_font).is_empty());
+}
+
+fn variable_font_with_names(mut records: Vec<NameRecord>, instances: Vec<InstanceRecord>) -> Vec<u8> {
+    records.sort_by_key(|r| (r.platform_id, r.encoding_id, r.language_id, r.name_id));
+    let mut builder = FontBuilder::new();
+    builder.add_table(&Name::new(records)).unwrap();
+    let os2 = Os2 {
+        us_weight_class: 400,
+        us_width_class: 5,
+        fs_type: 0,
+        fs_selection: SelectionFlags::REGULAR,
+        ul_code_page_range_1: Some(1),
+        ul_code_page_range_2: Some(0),
+        ..Default::default()
+    };
+    builder.add_table(&os2).unwrap();
+    let axis = VariationAxisRecord {
+        axis_tag: Tag::new(b"wght"),
+        min_value: Fixed::from_f64(100.0),
+        default_value: Fixed::from_f64(400.0),
+        max_value: Fixed::from_f64(900.0),
+        flags: 0,
+        axis_name_id: NameId::new(255),
+    };
+    builder.add_table(&Fvar::new(AxisInstanceArrays::new(vec![axis], instances))).unwrap();
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    builder.build()
+}
+
+#[test]
+fn typographic_family_matching_handles_suffix_abbreviations_marks_and_gdi_limits() {
+    let check = |id16, id1, id2, id17, id4, has_named_instances| {
+        crate::scan::typographic_family_matches(&crate::scan::NameFields { id16, id1, id2, id17, id4, has_named_instances })
+    };
+
+    // Prefix forks that carry a non-RIBBI style suffix alongside a fork tag must still be rejected.
+    assert!(!check("Garuda", "GarudaIT๙ Light", Some("Regular"), Some("Light"), Some("GarudaIT๙ Light"), false));
+    assert!(!check("TH Sarabun", "TH SarabunIT๙ Light", Some("Regular"), Some("Light"), Some("TH SarabunIT๙ Light"), false));
+    assert!(!check("Garuda", "GarudaIT๙", Some("Regular"), None, Some("GarudaIT๙"), true));
+
+    // Legitimate prefix + subfamily combinations remain accepted.
+    assert!(check("Roboto", "Roboto Light", Some("Italic"), Some("Light Italic"), Some("Roboto Light Italic"), false));
+    assert!(check(
+        "Bahnschrift",
+        "Bahnschrift SemiLight SemiConde",
+        Some("Regular"),
+        Some("SemiLight SemiCondensed"),
+        Some("Bahnschrift SemiLight SemiCondensed"),
+        false,
+    ));
+
+    // Abbreviated legacy family + abbreviated legacy ID 4 still keeps the typographic family.
+    assert!(check(
+        "Neue Haas Grotesk Text Pro",
+        "NHaasGroteskTXPro-55Rg",
+        Some("Regular"),
+        Some("55 Roman"),
+        Some("NHaasGroteskTXPro-55Rg Regular"),
+        false,
+    ));
+
+    // Combining marks (such as Thai tone marks) distinguish family names.
+    assert!(!check("กา", "ก่า", Some("Regular"), Some("Regular"), Some("ก่า Regular"), false));
+    assert!(!check("ก่า", "กา", Some("Regular"), Some("Regular"), Some("กา Regular"), false));
+
+    // Reverse-prefix without ID 4 confirmation only accepts the 30..=31 UTF-16 GDI window.
+    assert!(!check("Acme Studio Professional Family XY", "Acme Studio Professional Family X", Some("Regular"), Some("Regular"), None, false));
+}
+
+#[test]
+fn compact_stale_aliases_and_mac_fallback_preserve_valid_fork_postscript_names() {
+    // Compact compound stale aliases are stripped while valid fork aliases survive.
+    let semi_oblique = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "GarudaIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Garuda-DemiBoldOblique".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "Garuda-SemiboldOblique".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+        ],
+        600,
+        true,
+    );
+    let faces = crate::scan::data_faces(&semi_oblique, 1, None, Source::System);
+    assert_eq!(faces[0].info.family, "GarudaIT๙");
+    assert_eq!(faces[0].info.full_name, None);
+    assert_eq!(faces[0].info.postscript_name, None);
+    assert!(faces[0].keys.full_names.is_empty());
+    assert!(faces[0].keys.postscript.is_empty());
+
+    // Face's own non-standard style suffix on the rejected family is also treated as stale.
+    let own_style_stale = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "GarudaIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "W3".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "Garuda-W3".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "W3".to_string().into()),
+        ],
+        300,
+        false,
+    );
+    let faces = crate::scan::data_faces(&own_style_stale, 1, None, Source::System);
+    assert_eq!(faces[0].info.postscript_name, None);
+
+    // Stale Windows ID 6 + valid Mac ID 6 recovers the Mac PostScript name after filtering.
+    let root = temp("mac-fallback-ps");
+    let dir = root.join("fonts");
+    let win_stale_mac_valid = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "GarudaIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "GarudaIT๙ Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "Garuda-Regular".to_string().into()),
+            NameRecord::new(1, 0, 0, NameId::new(6), "GarudaIT9-Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+        ],
+        400,
+        false,
+    );
+    write(&dir.join("GarudaIT9.ttf"), win_stale_mac_valid);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+
+    let (face, m) = cat.resolve("GarudaIT๙", "Regular").unwrap();
+    assert_eq!(m, Match::Exact);
+    assert_eq!(face.postscript_name.as_deref(), Some("GarudaIT9-Regular"));
+    assert_eq!(cat.by_postscript_name("GarudaIT9-Regular").map(|f| f.family), Some("GarudaIT๙".into()));
+    assert_eq!(cat.by_postscript_name("Garuda-Regular"), None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn missing_id16_preserves_typographic_subfamily_id17() {
+    let root = temp("id17-without-id16");
+    let dir = root.join("fonts");
+    let bytes = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "Example Sans".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Example Sans Book".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "ExampleSans-Book".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Book".to_string().into()),
+        ],
+        400,
+        false,
+    );
+
+    let scan_faces = crate::scan::data_faces(&bytes, 1, None, Source::System);
+    assert_eq!(scan_faces[0].info.family, "Example Sans");
+    assert_eq!(scan_faces[0].info.style, "Book");
+
+    let sfnt_faces = crate::sfnt::read_faces_bytes(&bytes);
+    assert_eq!(sfnt_faces[0].family, "Example Sans");
+    assert_eq!(sfnt_faces[0].style, "Book");
+
+    write(&dir.join("ExampleSans-Book.ttf"), bytes);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+    let (face, m) = cat.resolve("Example Sans", "Book").unwrap();
+    assert_eq!(m, Match::Exact);
+    assert_eq!(face.family, "Example Sans");
+    assert_eq!(face.style, "Book");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn variable_fork_filters_stale_id25_and_instance_postscript_names() {
+    let root = temp("var-fork-stale-ps");
+    let dir = root.join("fonts");
+    let var_fork = variable_font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "GarudaIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "Garuda-Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(25), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(256), "Bold".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(257), "Garuda-Bold".to_string().into()),
+        ],
+        vec![InstanceRecord {
+            subfamily_name_id: NameId::new(256),
+            flags: 0,
+            coordinates: vec![Fixed::from_f64(700.0)],
+            post_script_name_id: Some(NameId::new(257)),
+        }],
+    );
+    write(&dir.join("GarudaIT9-VF.ttf"), var_fork);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+
+    let (bold, m) = cat.resolve("GarudaIT๙", "Bold").unwrap();
+    assert_eq!(m, Match::Exact);
+    assert_eq!(bold.family, "GarudaIT๙");
+    assert_eq!(bold.postscript_name.as_deref(), Some("GarudaIT๙-Bold"));
+    assert_eq!(cat.by_postscript_name("Garuda-Bold"), None);
+    assert_eq!(cat.by_postscript_name("GarudaIT๙-Bold").map(|f| (f.family, f.style)), Some(("GarudaIT๙".into(), "Bold".into())));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sfnt_reads_fvar_instance_count_and_agrees_with_scan_when_zero_instances() {
+    let garuda_zero_inst = variable_font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "GarudaIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+        ],
+        vec![],
+    );
+    assert_eq!(crate::scan::data_faces(&garuda_zero_inst, 1, None, Source::System)[0].info.family, "GarudaIT๙");
+    assert_eq!(crate::sfnt::read_faces_bytes(&garuda_zero_inst)[0].family, "GarudaIT๙");
+
+    // A variable font with 1 axis and 0 named instances must not trigger the named-instance bypass
+    // in `sfnt` when `scan` sees zero named instances.
+    let myvar_zero_inst = variable_font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "MyVar Light".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "MyVar".to_string().into()),
+        ],
+        vec![],
+    );
+    assert_eq!(crate::scan::data_faces(&myvar_zero_inst, 1, None, Source::System)[0].info.family, "MyVar Light");
+    assert_eq!(crate::sfnt::read_faces_bytes(&myvar_zero_inst)[0].family, "MyVar Light");
+
+    // Once `fvar` has at least one named instance, both `scan` and `sfnt` accept the typographic family.
+    let myvar_with_inst = variable_font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "MyVar Light".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "MyVar".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(256), "Light".to_string().into()),
+        ],
+        vec![InstanceRecord { subfamily_name_id: NameId::new(256), flags: 0, coordinates: vec![Fixed::from_f64(300.0)], post_script_name_id: None }],
+    );
+    assert_eq!(crate::scan::data_faces(&myvar_with_inst, 1, None, Source::System)[0].info.family, "MyVar");
+    assert_eq!(crate::sfnt::read_faces_bytes(&myvar_with_inst)[0].family, "MyVar");
+
+    // Truncated 16-byte `fvar` claiming 1 axis and 1 instance without payload must be rejected by
+    // `sfnt` just like `skrifa`/`scan`.
+    let mut trunc_fvar = Vec::new();
+    for v in [1u16, 0, 16, 2, 1, 20, 1, 8] {
+        trunc_fvar.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut builder = FontBuilder::new();
+    let mut recs = vec![
+        NameRecord::new(3, 1, 0x0409, NameId::new(1), "MyVar SemiLight".to_string().into()),
+        NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+        NameRecord::new(3, 1, 0x0409, NameId::new(16), "MyVar".to_string().into()),
+    ];
+    recs.sort_by_key(|r| (r.platform_id, r.encoding_id, r.language_id, r.name_id));
+    builder.add_table(&Name::new(recs)).unwrap();
+    builder.add_raw(Tag::new(b"fvar"), trunc_fvar);
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    let trunc_bytes = builder.build();
+    assert_eq!(crate::scan::data_faces(&trunc_bytes, 1, None, Source::System)[0].info.family, "MyVar SemiLight");
+    assert_eq!(crate::sfnt::read_faces_bytes(&trunc_bytes)[0].family, "MyVar SemiLight");
+}
+
+#[test]
+fn abbreviation_guards_reject_shorter_or_hyphenated_forks_and_keep_omitted_id17_subfamily() {
+    // Shorter-named non-RIBBI fork ("TH Sarabun Light" from "TH SarabunPSK") must not collapse.
+    assert!(!crate::scan::typographic_family_matches(&crate::scan::NameFields {
+        id16: "TH SarabunPSK",
+        id1: "TH Sarabun Light",
+        id2: Some("Regular"),
+        id17: Some("Light"),
+        id4: Some("TH Sarabun Light"),
+        has_named_instances: false,
+    }));
+    // Hyphenated fork tag ("TH Sarabun-IT๙") must not bypass abbreviation checks.
+    assert!(!crate::scan::typographic_family_matches(&crate::scan::NameFields {
+        id16: "TH SarabunPSK",
+        id1: "TH Sarabun-IT๙",
+        id2: Some("Regular"),
+        id17: Some("Light"),
+        id4: Some("TH Sarabun-IT๙ Light"),
+        has_named_instances: false,
+    }));
+    // Omitted id17 when id2 carries the non-RIBBI subfamily ("Test Gothic W3" / id2="W3").
+    assert!(crate::scan::typographic_family_matches(&crate::scan::NameFields {
+        id16: "Test Gothic",
+        id1: "Test Gothic W3",
+        id2: Some("W3"),
+        id17: None,
+        id4: Some("Test Gothic W3"),
+        has_named_instances: false,
+    }));
+    // `SemiLight` is recognized as a style atom for variable fonts omitting id17 and stale aliases.
+    assert!(crate::scan::typographic_family_matches(&crate::scan::NameFields {
+        id16: "MyVar",
+        id1: "MyVar SemiLight",
+        id2: Some("Regular"),
+        id17: None,
+        id4: None,
+        has_named_instances: true,
+    }));
+    let stale_semilight = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "GarudaIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "Garuda-SemiLight".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+        ],
+        400,
+        false,
+    );
+    assert_eq!(crate::scan::data_faces(&stale_semilight, 1, None, Source::System)[0].info.postscript_name, None);
+}
+
+#[test]
+fn canonical_nfc_equivalence_and_combining_marks() {
+    let root = temp("nfc-equivalence");
+    let dir = root.join("fonts");
+
+    // NFD id1 ("Cafe\u{0301} Sans") matches NFC id16 ("Café Sans") across scan, sfnt, and Catalog::resolve.
+    let cafe = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "Cafe\u{0301} Sans".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Cafe\u{0301} Sans Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Caf\u{00E9} Sans".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+        ],
+        400,
+        false,
+    );
+    assert_eq!(crate::scan::data_faces(&cafe, 1, None, Source::System)[0].info.family, "Caf\u{00E9} Sans");
+    assert_eq!(crate::sfnt::read_faces_bytes(&cafe)[0].family, "Caf\u{00E9} Sans");
+
+    write(&dir.join("CafeSans.ttf"), cafe);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+
+    let (nfc_hit, m1) = cat.resolve("Caf\u{00E9} Sans", "Regular").unwrap();
+    assert_eq!(m1, Match::Exact);
+    assert_eq!(nfc_hit.family, "Caf\u{00E9} Sans");
+    let (nfd_hit, m2) = cat.resolve("Cafe\u{0301} Sans", "Regular").unwrap();
+    assert_eq!(m2, Match::Exact);
+    assert_eq!(nfd_hit.family, "Caf\u{00E9} Sans");
+
+    // NFD prefix + style suffix still matches NFC typographic family.
+    let cafe_light = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "Cafe\u{0301} Sans Light".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Cafe\u{0301} Sans Light".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Caf\u{00E9} Sans".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Light".to_string().into()),
+        ],
+        300,
+        false,
+    );
+    assert_eq!(crate::scan::data_faces(&cafe_light, 1, None, Source::System)[0].info.family, "Caf\u{00E9} Sans");
+    assert_eq!(crate::sfnt::read_faces_bytes(&cafe_light)[0].family, "Caf\u{00E9} Sans");
+
+    // Combining tone marks in Thai stay distinct even after NFC normalization.
+    let check = |id16, id1| {
+        crate::scan::typographic_family_matches(&crate::scan::NameFields {
+            id16,
+            id1,
+            id2: Some("Regular"),
+            id17: Some("Regular"),
+            id4: None,
+            has_named_instances: false,
+        })
+    };
+    assert!(!check("กา", "ก่า"));
+    assert!(!check("ก่า", "กา"));
+    assert!(!check("ก", "ก่"));
+    assert!(!check("ก", "ก่ Regular"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn variable_font_omitting_id17_accepts_id2_subfamily_and_rejects_fork() {
+    let check = |id16, id1, id2| {
+        crate::scan::typographic_family_matches(&crate::scan::NameFields {
+            id16,
+            id1,
+            id2: Some(id2),
+            id17: None,
+            id4: None,
+            has_named_instances: true,
+        })
+    };
+    assert!(check("Test Gothic", "Test Gothic W3", "W3"));
+    assert!(check("MyVar", "MyVar Light", "Regular"));
+    assert!(!check("MyVar", "MyVarIT9 Light", "Regular"));
+
+    let test_gothic = variable_font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "Test Gothic W3".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "W3".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Test Gothic".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(256), "W3".to_string().into()),
+        ],
+        vec![InstanceRecord { subfamily_name_id: NameId::new(256), flags: 0, coordinates: vec![Fixed::from_f64(300.0)], post_script_name_id: None }],
+    );
+    assert_eq!(crate::scan::data_faces(&test_gothic, 1, None, Source::System)[0].info.family, "Test Gothic");
+    assert_eq!(crate::sfnt::read_faces_bytes(&test_gothic)[0].family, "Test Gothic");
+}
+
+#[test]
+fn resolved_fork_postscript_names_are_preserved_while_stale_parent_aliases_drop() {
+    let root = temp("fork-ps-keep");
+    let dir = root.join("fonts");
+
+    let garuda_book = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "Garuda Book".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Garuda Book Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "GarudaBook-Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+        ],
+        400,
+        false,
+    );
+    let acme_light = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "Acme-Light".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Acme-Light".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "Acme-Light".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Acme".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+        ],
+        300,
+        false,
+    );
+    write(&dir.join("GarudaBook.ttf"), garuda_book);
+    write(&dir.join("Acme-Light.ttf"), acme_light);
+
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+
+    let (gb, m) = cat.resolve("Garuda Book", "Regular").unwrap();
+    assert_eq!(m, Match::Exact);
+    assert_eq!(gb.postscript_name.as_deref(), Some("GarudaBook-Regular"));
+    assert_eq!(cat.by_postscript_name("GarudaBook-Regular").map(|f| f.family), Some("Garuda Book".into()));
+
+    let (al, m) = cat.resolve("Acme-Light", "Regular").unwrap();
+    assert_eq!(m, Match::Exact);
+    assert_eq!(al.postscript_name.as_deref(), Some("Acme-Light"));
+    assert_eq!(cat.by_postscript_name("Acme-Light").map(|f| f.family), Some("Acme-Light".into()));
+
+    assert!(!crate::scan::is_stale_alias("GarudaBook-Regular", Some("Garuda"), "Garuda Book", "Regular"));
+    assert!(crate::scan::is_stale_alias("Garuda-Regular", Some("Garuda"), "Garuda Book", "Regular"));
+    assert!(!crate::scan::is_stale_alias("Acme-Light", Some("Acme"), "Acme-Light", "Regular"));
+    assert!(crate::scan::is_stale_alias("Acme-Regular", Some("Acme"), "Acme-Light", "Regular"));
+    assert!(crate::scan::is_stale_alias("THSarabunLight-Regular", Some("TH Sarabun Light"), "TH Sarabun", "Regular"));
+    assert!(crate::scan::is_stale_alias("AcmeLight", Some("Acme Light"), "Acme", "Light"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn hyphen_tail_digits_missing_id4_and_gdi_contradicting_id4() {
+    let check = |id16, id1, id2, id17, id4| {
+        crate::scan::typographic_family_matches(&crate::scan::NameFields { id16, id1, id2, id17, id4, has_named_instances: false })
+    };
+
+    // Numeric hyphen tail must only accept recognized style abbreviations, not arbitrary fork tags.
+    assert!(!check(
+        "Neue Haas Grotesk Text Pro",
+        "NHaasGroteskTXPro-55Fork",
+        Some("Regular"),
+        Some("55 Roman"),
+        Some("NHaasGroteskTXPro-55Fork Regular"),
+    ));
+    assert!(!check("Neue Haas Grotesk Text Pro", "NHaasGroteskTXPro-55Ra", Some("Regular"), Some("55 Roman"), None));
+    assert!(check("Neue Haas Grotesk Text Pro", "NHaasGroteskTXPro-55Rg", Some("Regular"), Some("55 Roman"), Some("NHaasGroteskTXPro-55Rg Regular")));
+    assert!(check("Neue Haas Grotesk Text Pro", "NHaasGroteskTXPro-55Rm", Some("Regular"), Some("55 Roman"), None));
+    assert!(check("Neue Haas Grotesk Text Pro", "NHaasGroteskTXPro-75BdIt", Some("Regular"), Some("75 Bold Italic"), None));
+
+    // Missing ID 4 must not unconditionally accept unrelated forks, while legitimate abbreviations pass.
+    assert!(!check("TH SarabunPSK", "TH Sarabun Light", Some("Regular"), Some("Light"), None));
+    assert!(check("Adobe Garamond Pro", "AGaramondPro", Some("Regular"), Some("Semibold"), None));
+    let no_id4_fork = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "TH Sarabun Light".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "TH SarabunPSK".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Light".to_string().into()),
+        ],
+        300,
+        false,
+    );
+    assert_eq!(crate::scan::data_faces(&no_id4_fork, 1, None, Source::System)[0].info.family, "TH Sarabun Light");
+    assert_eq!(crate::sfnt::read_faces_bytes(&no_id4_fork)[0].family, "TH Sarabun Light");
+
+    // 31-char GDI window respects contradicting ID 4 while accepting confirming or absent ID 4.
+    assert_eq!("Acme Studio Professional Family".encode_utf16().count(), 31);
+    assert!(!check(
+        "Acme Studio Professional Family Pro",
+        "Acme Studio Professional Family",
+        Some("Regular"),
+        Some("Regular"),
+        Some("Acme Studio Professional Family Regular"),
+    ));
+    assert!(check(
+        "Acme Studio Professional Family Pro",
+        "Acme Studio Professional Family",
+        Some("Regular"),
+        Some("Regular"),
+        Some("Acme Studio Professional Family Pro Regular"),
+    ));
+    assert!(check("Acme Studio Professional Family Pro", "Acme Studio Professional Family", Some("Regular"), Some("Regular"), None));
+}
+
+#[test]
+fn sfnt_truncated_fvar_eof_stale_id4_format1_lang_and_decode_budget() {
+    // 1. Truncated file ending 16 bytes into a declared 44-byte `fvar` table: both scan and sfnt reject `MyVar`.
+    let complete = variable_font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "MyVar Light".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "MyVar".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(256), "Light".to_string().into()),
+        ],
+        vec![InstanceRecord { subfamily_name_id: NameId::new(256), flags: 0, coordinates: vec![Fixed::from_f64(300.0)], post_script_name_id: None }],
+    );
+    assert_eq!(crate::scan::data_faces(&complete, 1, None, Source::System)[0].info.family, "MyVar");
+    assert_eq!(crate::sfnt::read_faces_bytes(&complete)[0].family, "MyVar");
+
+    let mut eof_trunc = complete.clone();
+    let num_tables = usize::from(u16::from_be_bytes([eof_trunc[4], eof_trunc[5]]));
+    let mut patched = false;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        if &eof_trunc[rec..rec + 4] == b"fvar" {
+            let old_off = u32::from_be_bytes(eof_trunc[rec + 8..rec + 12].try_into().unwrap()) as usize;
+            let declared_len = u32::from_be_bytes(eof_trunc[rec + 12..rec + 16].try_into().unwrap());
+            assert_eq!(declared_len, 44);
+            let fvar_header = eof_trunc[old_off..old_off + 16].to_vec();
+            let new_off = u32::try_from(eof_trunc.len()).unwrap();
+            eof_trunc.extend_from_slice(&fvar_header);
+            eof_trunc[rec + 8..rec + 12].copy_from_slice(&new_off.to_be_bytes());
+            patched = true;
+            break;
+        }
+    }
+    assert!(patched);
+    assert_eq!(crate::scan::data_faces(&eof_trunc, 1, None, Source::System)[0].info.family, "MyVar Light");
+    assert_eq!(crate::sfnt::read_faces_bytes(&eof_trunc)[0].family, "MyVar Light");
+
+    // 2. Stale preferred Windows ID 4 falls back to a second non-stale Unicode ID 4 in both scan and sfnt.
+    let stale_id4_fallback = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "GarudaIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Garuda Regular".to_string().into()),
+            NameRecord::new(0, 3, 0, NameId::new(4), "GarudaIT๙ Edition".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+        ],
+        400,
+        false,
+    );
+    assert_eq!(crate::scan::data_faces(&stale_id4_fallback, 1, None, Source::System)[0].info.full_name.as_deref(), Some("GarudaIT๙ Edition"));
+    assert_eq!(crate::sfnt::read_faces_bytes(&stale_id4_fallback)[0].full_name, "GarudaIT๙ Edition");
+
+    // 3. Windows format-1 English language tag outranks preceding Windows Japanese record.
+    let ja = utf16be("日本語フォント");
+    let en_fmt1 = utf16be("Format1 English");
+    let reg = utf16be("Regular");
+    for tag in ["en-US", "en-GB"] {
+        let fmt1_font = font_with_raw_name(raw_name_table(&[(3, 1, 0x0411, 1, &ja), (3, 1, 0x8000, 1, &en_fmt1), (3, 1, 0x0409, 2, &reg)], &[tag]));
+        assert_eq!(crate::scan::data_faces(&fmt1_font, 1, None, Source::System)[0].info.family, "Format1 English");
+        assert_eq!(crate::sfnt::read_faces_bytes(&fmt1_font)[0].family, "Format1 English");
+    }
+
+    // 4. 256 blank Unicode-platform (0, 3, 0) records cannot starve a later Windows English (3, 1, 0x0409) record.
+    let spaces = utf16be("   ");
+    let real = utf16be("Budget Fair Font");
+    let mut entries: Vec<(u16, u16, u16, u16, &[u8])> = vec![(0, 3, 0, 1, &spaces); crate::scan::MAX_NAME_RECORD_DECODES];
+    entries.push((3, 1, 0x0409, 1, &real));
+    entries.push((3, 1, 0x0409, 2, &reg));
+    let budget_font = font_with_raw_name(raw_name_table(&entries, &[]));
+    assert_eq!(crate::scan::data_faces(&budget_font, 1, None, Source::System)[0].info.family, "Budget Fair Font");
+    assert_eq!(crate::sfnt::read_faces_bytes(&budget_font)[0].family, "Budget Fair Font");
+}
+
+#[test]
+fn sfnt_scan_fallback_parity_style_synonyms_and_thai_vowels() {
+    // 1. Fork ID 4 fallback parity: language-less Unicode (0, 3, 0) outranks Windows Japanese (3, 1, 0x0411)
+    //    after stale Windows English (3, 1, 0x0409) is rejected.
+    let stale_vs_ja = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "GarudaIT๙".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Garuda Regular".to_string().into()),
+            NameRecord::new(3, 1, 0x0411, NameId::new(4), "GarudaIT๙ 日本語".to_string().into()),
+            NameRecord::new(0, 3, 0, NameId::new(4), "GarudaIT๙ Edition".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Regular".to_string().into()),
+        ],
+        400,
+        false,
+    );
+    assert_eq!(crate::scan::data_faces(&stale_vs_ja, 1, None, Source::System)[0].info.full_name.as_deref(), Some("GarudaIT๙ Edition"));
+    assert_eq!(crate::sfnt::read_faces_bytes(&stale_vs_ja)[0].full_name, "GarudaIT๙ Edition");
+
+    // 2. CJK font with Mac English (1, 0, 0) + Windows Japanese (3, 1, 0x0411) selects Mac English in both scan and sfnt.
+    let cjk = font_with_names(
+        vec![
+            NameRecord::new(1, 0, 0, NameId::new(1), "Gothic Pro".to_string().into()),
+            NameRecord::new(3, 1, 0x0411, NameId::new(1), "ゴシック Pro".to_string().into()),
+            NameRecord::new(3, 1, 0x0411, NameId::new(2), "Regular".to_string().into()),
+        ],
+        400,
+        false,
+    );
+    assert_eq!(crate::scan::data_faces(&cjk, 1, None, Source::System)[0].info.family, "Gothic Pro");
+    assert_eq!(crate::sfnt::read_faces_bytes(&cjk)[0].family, "Gothic Pro");
+
+    // 3. 256 stale Windows English (3, 1, 0x0409) ID 4 records must not starve Pass 2 from finding (0, 3, 0).
+    let id1 = utf16be("GarudaIT๙");
+    let reg = utf16be("Regular");
+    let stale_id16 = utf16be("Garuda");
+    let stale_id4 = utf16be("Garuda Regular");
+    let valid_id4 = utf16be("GarudaIT๙ Edition");
+    let mut entries: Vec<(u16, u16, u16, u16, &[u8])> = vec![(3, 1, 0x0409, 4, &stale_id4); crate::scan::MAX_NAME_RECORD_DECODES];
+    entries.push((0, 3, 0, 4, &valid_id4));
+    entries.push((3, 1, 0x0409, 1, &id1));
+    entries.push((3, 1, 0x0409, 2, &reg));
+    entries.push((3, 1, 0x0409, 16, &stale_id16));
+    entries.push((3, 1, 0x0409, 17, &reg));
+    let pass2_starve = font_with_raw_name(raw_name_table(&entries, &[]));
+    assert_eq!(crate::scan::data_faces(&pass2_starve, 1, None, Source::System)[0].info.full_name.as_deref(), Some("GarudaIT๙ Edition"));
+    assert_eq!(crate::sfnt::read_faces_bytes(&pass2_starve)[0].full_name, "GarudaIT๙ Edition");
+
+    // 4. Canonical style synonyms (Oblique/Italic, Roman/Regular) preserve resolved fork PostScript names.
+    let root = temp("fork-ps-synonyms");
+    let dir = root.join("fonts");
+    let garuda_book_italic = font_with_names(
+        vec![
+            NameRecord::new(3, 1, 0x0409, NameId::new(1), "Garuda Book".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(2), "Italic".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(4), "Garuda Book Italic".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(6), "GarudaBook-Oblique".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(16), "Garuda".to_string().into()),
+            NameRecord::new(3, 1, 0x0409, NameId::new(17), "Italic".to_string().into()),
+        ],
+        400,
+        true,
+    );
+    write(&dir.join("GarudaBook-Oblique.ttf"), garuda_book_italic);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+    let (face, m) = cat.resolve("Garuda Book", "Italic").unwrap();
+    assert_eq!(m, Match::Exact);
+    assert_eq!(face.postscript_name.as_deref(), Some("GarudaBook-Oblique"));
+    assert_eq!(cat.by_postscript_name("GarudaBook-Oblique").map(|f| f.family), Some("Garuda Book".into()));
+
+    assert!(!crate::scan::is_stale_alias("GarudaBook-Oblique", Some("Garuda"), "Garuda Book", "Italic"));
+    assert!(!crate::scan::is_stale_alias("GarudaBook-BoldOblique", Some("Garuda"), "Garuda Book", "Bold Italic"));
+    assert!(!crate::scan::is_stale_alias("GarudaBook-Roman", Some("Garuda"), "Garuda Book", "Regular"));
+    assert!(crate::scan::is_stale_alias("Garuda-Oblique", Some("Garuda"), "Garuda Book", "Italic"));
+    assert!(crate::scan::is_stale_alias("Garuda-BoldOblique", Some("Garuda"), "Garuda Book", "Bold Italic"));
+    assert!(crate::scan::is_stale_alias("THSarabunLight-Regular", Some("TH Sarabun Light"), "TH Sarabun", "Regular"));
+    assert!(crate::scan::is_stale_alias("AcmeLight", Some("Acme Light"), "Acme", "Light"));
+    let _ = std::fs::remove_dir_all(&root);
+
+    // 5. Thai combining vowels (Mn: ิ, ี, etc.) distinguish family names.
+    let check_vowel = |id16, id1| {
+        crate::scan::typographic_family_matches(&crate::scan::NameFields {
+            id16,
+            id1,
+            id2: Some("Regular"),
+            id17: Some("Regular"),
+            id4: None,
+            has_named_instances: false,
+        })
+    };
+    assert!(!check_vowel("กิ", "กี"));
+    assert!(!check_vowel("กี", "กิ"));
+    assert!(!check_vowel("ก", "กิ"));
+    assert!(!check_vowel("กิ", "ก"));
+    assert!(!check_vowel("ก", "กี"));
+    assert!(!check_vowel("กี", "ก"));
 }
