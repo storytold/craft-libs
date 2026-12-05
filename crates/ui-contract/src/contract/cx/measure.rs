@@ -207,6 +207,36 @@ impl<C: Component> MeasureCx<'_, C> {
         crate::contract::run::measure_face(&mut face, self.ui, id, proposal, &self.under())
     }
 
+    /// The size `measure` gives, kept across passes: a later call of the same component with an equal `key` takes the
+    /// kept size and does not run `measure`. `key` holds what `measure` reads besides what the call keys on itself:
+    /// whether the proposal is `Min` (what [`face`](Self::face) reads of it), the resolved `enabled`, `size` and
+    /// sizing, the ink, the scope's style and inherited values, and egui's fonts. A `measure` that reads the room, or
+    /// more of the proposal than whether it is `Min`, feeds what it reads into `key`. A scope whose key cannot follow
+    /// its inputs (an item's facts, an inside label) keeps nothing, and `measure` runs on every call. Each component
+    /// keeps the sizes of its last two keys, so a component asked at its least and its ideal in turn keeps both. A
+    /// `measure` that reads the width of the column around it (`column_room`, `picture_size`) is not kept: a kept size
+    /// reads nothing.
+    pub fn kept(&self, key: impl Hash, measure: impl FnOnce() -> Vec2) -> Vec2 {
+        let (scope, follows) = self.scope.scope_key(self.ui.ctx());
+        if !follows {
+            return measure();
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        (scope, self.scope.key, self.ink, self.enabled_size, self.resolved.sizing.as_ref().map(std::mem::discriminant)).hash(&mut hasher);
+        (self.proposal == Proposal::Min).hash(&mut hasher);
+        let key = std::hash::Hasher::finish(&hasher);
+        let ctx = self.ui.ctx();
+        let fonts = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());
+        let pass = ctx.cumulative_pass_nr();
+        if let Some(size) = crate::runtime::egui::memory::with::<KeptMeasures, _>(ctx, |kept| kept.get(self.id, key, &fonts, pass)) {
+            return size;
+        }
+        let size = measure();
+        crate::runtime::egui::memory::with::<KeptMeasures, _>(ctx, |kept| kept.keep(self.id, KeptMeasure { key, fonts, size, used: pass }));
+        size
+    }
+
     /// The icon side of the component's size.
     pub fn icon(&self) -> f32 {
         self.env.control(self.resolved.size).icon
@@ -215,5 +245,53 @@ impl<C: Component> MeasureCx<'_, C> {
     /// The gap between the component's items.
     pub fn gap(&self) -> f32 {
         self.style.metrics().gap
+    }
+}
+
+/// Passes a kept size stays without being read.
+const KEPT_UNUSED_PASSES: u64 = 60;
+
+/// A size `MeasureCx::kept` keeps: the key it was measured under, egui's fonts then, and the pass that last read it.
+#[derive(Clone)]
+struct KeptMeasure {
+    key: u64,
+    fonts: egui::epaint::text::FontCacheRevision,
+    size: Vec2,
+    used: u64,
+}
+
+/// The sizes `MeasureCx::kept` keeps, by component: the last two keys of each, the newer first.
+#[derive(Default)]
+struct KeptMeasures {
+    by_id: egui::IdMap<[Option<KeptMeasure>; 2]>,
+    /// The pass of the last prune.
+    pass: u64,
+}
+
+impl KeptMeasures {
+    /// The size kept for `id` under `key` with `fonts`, marked read in `pass`.
+    fn get(&mut self, id: Id, key: u64, fonts: &egui::epaint::text::FontCacheRevision, pass: u64) -> Option<Vec2> {
+        if self.pass != pass {
+            self.pass = pass;
+            self.by_id.retain(|_, slots| {
+                for slot in slots.iter_mut() {
+                    if slot.as_ref().is_some_and(|kept| pass.saturating_sub(kept.used) >= KEPT_UNUSED_PASSES) {
+                        *slot = None;
+                    }
+                }
+                slots.iter().any(Option::is_some)
+            });
+        }
+        let kept = self.by_id.get_mut(&id)?.iter_mut().flatten().find(|kept| kept.key == key && kept.fonts == *fonts)?;
+        kept.used = pass;
+        Some(kept.size)
+    }
+
+    /// Keeps `kept` as `id`'s newest size; the older of its two goes.
+    fn keep(&mut self, id: Id, kept: KeptMeasure) {
+        let slots = self.by_id.entry(id).or_default();
+        let [first, second] = std::mem::take(slots);
+        let older = first.filter(|old| old.key != kept.key).or_else(|| second.filter(|old| old.key != kept.key));
+        *slots = [Some(kept), older];
     }
 }

@@ -857,6 +857,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             underline,
             now,
             caret_placed,
+            selected: caret_placed || access_selected || select_all,
         },
     );
     // Focus that moved to another part of the component leaves the text part like a focus loss: the draft commits.
@@ -1034,7 +1035,7 @@ fn begin_pass(
     if text.window_blur && state.end == Some(End::Blur) {
         state.end = None;
     }
-    if part.options.holds_drafts {
+    if part.options.holds_drafts && !part.options.holds_as_typed {
         // A press the focus service held for this part keeps focus; the draft shows as its value would.
         if state.end.is_none() && crate::runtime::focus::held_draft(&core.ctx) == Some(core.id) {
             state.end = Some(End::Rewrite { refuses: false });
