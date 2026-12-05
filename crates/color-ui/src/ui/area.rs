@@ -72,6 +72,9 @@ pub struct ColorArea<'a> {
     /// a dark line under a light one along the edges between shaded and unshaded cells; drawn under the marker.
     #[prop]
     gamut: Option<Gamut<'a>>,
+    /// Hide the point marker while this color area owns a held primary press.
+    #[prop]
+    hide_marker_while_pressed: bool,
 }
 
 /// The size of a [`ColorArea`] that does not fill its room.
@@ -89,7 +92,18 @@ pub enum AreaShape {
 impl<'a> ColorArea<'a> {
     /// An area named `label` ("Saturation and brightness") showing `values`, values of `mode`'s model.
     pub fn new(label: impl Into<Label>, mode: AreaMode, values: Bind<'a, ModelValues>) -> Self {
-        ColorArea { common: Common::new(), mode, values, quantize: None, names: None, shape: AreaShape::Plot, gamut: None }.label(label).ltr_axis()
+        ColorArea {
+            common: Common::new(),
+            mode,
+            values,
+            quantize: None,
+            names: None,
+            shape: AreaShape::Plot,
+            gamut: None,
+            hide_marker_while_pressed: false,
+        }
+        .label(label)
+        .ltr_axis()
     }
 
     /// The across and down channels of the mode's model.
@@ -241,7 +255,7 @@ impl Component for ColorArea<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let shading = self.shading(&self.base(cx.value()), cx.style);
-        let picker = self.picker(cx.value(), true, shading).label(cx.label());
+        let picker = self.picker(cx.value(), true, shading).label(cx.label()).hide_marker_while_pressed(self.hide_marker_while_pressed);
         let edit = ui.inner("picker", cx.rect, picker);
         let start = ModelValues::new(self.mode.model().id(), &[]);
         cx.adopt(&edit, &start, |point, mine| self.settle_into(mine, [0, 1].map(|axis| point[axis].same().copied())));
@@ -350,3 +364,7 @@ fn flat_cells(mesh: &mut Mesh, plot: Rect, at: &dyn Fn(f32, f32) -> Srgba, level
         }
     }
 }
+
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "area_marker_drag_tests.rs"]
+pub(crate) mod area_marker_drag_tests;
