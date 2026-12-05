@@ -781,6 +781,15 @@ fn a_very_long_first_page_keeps_the_strip_card_at_the_largest_zoom_and_card() {
                 "zoom {zoom}, {width} x {height}: the card {tile:?} is as wide as the zoomed side"
             );
         }
+        if zoom < 1.0 {
+            // The card is measured at the zoomed side, so it is no wider than that and its padding (a few points). Its height is the strip's card
+            // ratio (`MAX_CARD_RATIO`, 64) of that side; measured at the unzoomed 512 the limit would be
+            // `ratio_limit(512)` = 56 (32768 * 7/8 / 512), a card 56 sides tall. Over 60 sides is only the zoomed side.
+            assert!(
+                tile.is_some_and(|tile| tile.width() <= 512.0 * zoom as f32 + 16.0 && tile.height() > 512.0 * zoom as f32 * 60.0),
+                "zoom {zoom}, {width} x {height}: the card {tile:?} is measured at the zoomed side"
+            );
+        }
     }
 }
 
