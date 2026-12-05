@@ -2809,6 +2809,63 @@ fn note_separators_and_continuation_notice_round_trip() {
     check(&craft_docx::read(&out).unwrap());
 }
 
+// Synthetic numbering parts written from ISO/IEC 29500-1 §17.9.25, not a third-party document.
+fn list_start_fixture(start: &str, instance_override: &str) -> Document {
+    let numbering = format!(
+        r#"<w:numbering {W_NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">{start}<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/>{instance_override}</w:num></w:numbering>"#
+    );
+    let body = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>"#.repeat(3);
+    craft_docx::read(&docx(&body, &[("rId1", "numbering", "numbering.xml")], &[("word/numbering.xml", &numbering)])).unwrap()
+}
+
+fn list_start_labels(doc: &Document) -> Vec<String> {
+    let mut counters = craft_wordmodel::numbering::Counters::default();
+    paras(doc).iter().filter_map(|p| p.props.numbering).map(|n| counters.next_label(&doc.numbering, n.num, n.level).unwrap().0).collect()
+}
+
+#[test]
+fn missing_list_start_reads_as_zero_and_round_trips() {
+    for (start, first) in [("", 0), (r#"<w:start w:val="0"/>"#, 0), (r#"<w:start w:val="1"/>"#, 1)] {
+        let doc = list_start_fixture(start, "");
+        let expected: Vec<_> = (first..first + 3).map(|n| format!("{n}.")).collect();
+        assert_eq!(list_start_labels(&doc), expected, "{start}");
+        let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        assert_eq!(list_start_labels(&back), expected, "{start}");
+    }
+}
+
+#[test]
+fn missing_list_start_keeps_instance_overrides() {
+    for (definition, explicit_override, first) in [
+        ("", "", 0),
+        ("", r#"<w:startOverride w:val="0"/>"#, 0),
+        ("", r#"<w:startOverride w:val="1"/>"#, 1),
+        (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 0),
+        (r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 1),
+        (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, r#"<w:startOverride w:val="5"/>"#, 5),
+    ] {
+        let instance = format!(r#"<w:lvlOverride w:ilvl="0">{explicit_override}{definition}</w:lvlOverride>"#);
+        let doc = list_start_fixture("", &instance);
+        let expected: Vec<_> = (first..first + 3).map(|n| format!("{n}.")).collect();
+        assert_eq!(list_start_labels(&doc), expected, "{instance}");
+        let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        assert_eq!(list_start_labels(&back), expected, "{instance}");
+    }
+}
+
+#[test]
+fn malformed_present_list_start_keeps_existing_fallback() {
+    for start in ["<w:start/>", r#"<w:start w:val=""/>"#, r#"<w:start w:val="bad"/>"#] {
+        assert_eq!(list_start_labels(&list_start_fixture(start, "")), ["1.", "2.", "3."], "{start}");
+    }
+    // This import-only default must not change the starts authored by the native model.
+    let mut doc = Document::new();
+    let num = Arc::make_mut(&mut doc.numbering).add_list(craft_wordmodel::numbering::ListKind::Numbered);
+    let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+    let label = craft_wordmodel::numbering::Counters::default().next_label(&back.numbering, num, 0).unwrap().0;
+    assert_eq!(label, "1.");
+}
+
 /// Issue #534: East Asian number formats are read, labelled and written back as they were; a
 /// value the format doesn't define is decimal, and a level without `w:ind` has no indent.
 #[test]
