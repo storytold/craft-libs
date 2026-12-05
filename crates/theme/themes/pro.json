@@ -109,6 +109,7 @@
         "accent.strong": "#2f6bdf",
         "accent.text": "#4096f3",
         "data.clip_neutral": "#3a3a46",
+        "data.luma": "#ffffff",
         "line.border": "#303030",
         "line.control_edge": "#505050",
         "line.divider": "#303030",

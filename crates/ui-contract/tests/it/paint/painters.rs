@@ -101,6 +101,49 @@ fn selected_handles_keep_their_geometry_and_disabled_handles_keep_the_disabled_l
     }
 }
 
+/// A canvas handle lights under the pointer and while pressed by default; at an app's `HandleHover::Plain` it keeps its
+/// resting fill in both, and selection still shows.
+#[trial]
+fn a_plain_handle_keeps_its_resting_fill_under_the_pointer_and_still_shows_selection() {
+    use craft_theme::{Contrast, ControlSize, Mode, Variant};
+    use craft_ui::primitives::HandleShape;
+    use craft_ui::runtime::env::{AppValues, Direction};
+    use craft_ui::style::{Flags, HandleHover, Ink, State, StateMix, StateSet};
+    use craft_ui::testing::{Frames, style};
+    use egui::Shape;
+
+    let tokens = style::tokens(Mode::Dark, Contrast::Standard);
+    let mut frames = Frames::new();
+    let look_at = |frames: &Frames, hover: HandleHover| {
+        let mut values = AppValues::default();
+        values.set(hover);
+        style::with_cx_values(&frames.ctx, &tokens, &values, Variant::SECONDARY, ControlSize::Md, |cx| cx.handle())
+    };
+    let (tint, plain) = (look_at(&frames, HandleHover::Tint), look_at(&frames, HandleHover::Plain));
+    let fill = |frames: &mut Frames, look: &craft_ui::style::HandleLook, state: &StateSet| {
+        let shapes = style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.handle(look, HandleShape::Square, pos2(70.0, 80.0), state);
+        })
+        .0;
+        shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(rect) => Some(rect.fill),
+                _ => None,
+            })
+            .expect("the handle has a fill")
+    };
+    let rest = StateSet::default();
+    let hover = StateSet::new(State::Hover, Flags::empty(), StateMix::new(1.0, 0.0, 0.0));
+    let pressed = StateSet::new(State::Pressed, Flags::empty(), StateMix::new(0.0, 1.0, 0.0));
+    let selected = StateSet::new(State::Rest, Flags::SELECTED, StateMix::REST);
+    assert_ne!(fill(&mut frames, &tint, &rest), fill(&mut frames, &tint, &hover), "a tinted handle lights under the pointer");
+    let plain_rest = fill(&mut frames, &plain, &rest);
+    assert_eq!(plain_rest, fill(&mut frames, &plain, &hover), "a plain handle keeps its fill under the pointer");
+    assert_eq!(plain_rest, fill(&mut frames, &plain, &pressed), "a plain handle keeps its fill while pressed");
+    assert_ne!(plain_rest, fill(&mut frames, &plain, &selected), "a plain handle still shows its selection");
+}
+
 #[trial]
 fn delegated_handles_keep_content_clips_and_dim_disabled_data() {
     use craft_ui::primitives::{ContentPainterCx, HandleShape};
