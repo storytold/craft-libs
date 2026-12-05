@@ -91,7 +91,7 @@ fn replace(path: &std::path::Path, content: &str) {
     std::fs::rename(&temp, path).unwrap();
 }
 
-// The same bytes put back as a new file change every part of the stamp but the length; the
+// The same bytes put back as a new file change the stamp (a new inode) but not the length; the
 // comparison reads the file on a thread and finds no difference against the digest known_now
 // took on another. Other bytes of the same length, or the bytes of an older version, are a
 // difference.

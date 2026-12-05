@@ -326,8 +326,8 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
     /// its bytes differ from `saved` or, without `saved`, from the digest
     /// [`known_now`](Self::known_now) took. The file is read on a thread of its own, which first
     /// waits for a digest still being taken, and calls the watcher's [`Wake`] once it has the
-    /// answer. Answered at once when the stamps are equal, the lengths differ or no digest of
-    /// `path` was recorded.
+    /// answer. Answered at once when the stamps are equal, the lengths differ, or neither `saved`
+    /// nor a digest of `path` is there to compare with.
     pub fn check_disk(&self, key: &K, path: &Path, saved: Option<Arc<Vec<u8>>>) -> DiskCheck {
         let (Some(now), Some((own, basis))) = (FileStamp::at(path), self.basis.get(key)) else { return DiskCheck::answered(false) };
         if own != path || now == *basis {
@@ -396,8 +396,8 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
     }
 
     /// Tests: waits for the digest of `key`'s version, as a comparison does; whether one was
-    /// taken.
-    #[cfg(test)]
+    /// taken. Unix only, as are the tests that call it.
+    #[cfg(all(test, unix))]
     pub(crate) fn wait_for_digest(&self, key: &K) -> bool {
         self.basis.get(key).is_some_and(|(path, _)| self.contents.recorded(key, path, true).is_some())
     }
@@ -727,7 +727,11 @@ fn digest_file(path: &Path, stamp: FileStamp) -> Option<[u8; 32]> {
     let mut buffer = vec![0u8; 64 * 1024];
     let mut read = 0u64;
     loop {
-        let n = file.read(&mut buffer).ok()?;
+        let n = match file.read(&mut buffer) {
+            Ok(n) => n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
         if n == 0 {
             break;
         }

@@ -105,7 +105,7 @@ pub enum SaveStep<D> {
         /// The document whose save was cancelled.
         key: D,
     },
-    /// Another save of this flow is still running (a picker, a question or a write); nothing
+    /// Another save of this flow is still running (a picker, a comparison, a question or a write); nothing
     /// started. The app shows [`SAVE_IN_PROGRESS`].
     Busy,
 }
@@ -172,7 +172,10 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     }
 
     /// Starts a save. [`SaveTarget::InPlace`] of a document with a file (not a mail temporary
-    /// copy) goes straight to the changed-on-disk check, then [`SaveStep::Write`]; anything else
+    /// copy) goes straight to the changed-on-disk check: [`SaveStep::Write`] or
+    /// [`SaveStep::AskChangedOnDisk`] when it answers at once, else [`SaveStep::Picking`] while
+    /// the comparison runs (see
+    /// [`take_pick`](Self::take_pick)); anything else
     /// opens the save picker in [`save_dialog_folder`] with `name` (its extension made
     /// `extension`) suggested.
     // pdfcraft: crates/ui-egui/src/editing/save.rs:41 save_then, :125 save_doc_to_then
@@ -192,7 +195,8 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     /// path is the document's own file, else [`SaveStep::Write`]; a cancelled pick is
     /// [`SaveStep::Cancelled`]. Also the comparison's answer once it has finished: the question
     /// when the file's bytes changed, else [`SaveStep::Write`]. `None` while the picker is still
-    /// open or the comparison still runs, or when neither is pending. Call it every pass while
+    /// open or the comparison still runs, or when neither is pending; [`SaveStep::Picking`] when
+    /// a pick of the document's own file starts a comparison. Call it every pass while
     /// [`is_busy`](Self::is_busy).
     // pc: crates/ui-egui/src/app/files.rs:205 pick_save continuation
     pub fn take_pick(&mut self, files: &dyn Files, watch: &FileWatch<D>) -> Option<SaveStep<D>> {
