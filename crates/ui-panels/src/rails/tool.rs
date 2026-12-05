@@ -127,6 +127,8 @@ enum RailEvent<T> {
     TornOff(TornOff<SlotId>),
     /// The Edit Toolbar button's response in the run.
     EditToolbar(Response),
+    /// A measuring response, used only when no real response is available.
+    MeasuredEditToolbar(Response),
     /// The Edit Toolbar row of the Extra Tools flyout ran.
     EditToolbarRow,
 }
@@ -505,7 +507,9 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         // of the rail's view stays a focus stop and an accessibility node.
                                         let view = MemoView::new(("slot", slot.id), props, slot_button::<T>).shown_out_of_view();
                                         let shown = view.show(ui).flatten();
-                                        if let Some(rect) = shown {
+                                        if let Some(rect) = shown
+                                            && !crate::runtime::measure::active(ui.ctx())
+                                        {
                                             shown_at.push((*index, rect));
                                         }
                                         for event in events {
@@ -526,7 +530,11 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             None => {
                                                 let more = IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui);
                                                 edit_toolbar = Some(more.response.id);
-                                                sent.send(RailEvent::EditToolbar(more.response));
+                                                if !crate::runtime::measure::active(ui.ctx()) {
+                                                    sent.send(RailEvent::EditToolbar(more.response));
+                                                } else {
+                                                    sent.send(RailEvent::MeasuredEditToolbar(more.response));
+                                                }
                                             }
                                         }
                                     }
@@ -734,7 +742,8 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             edit_toolbar = edit;
             *laid.borrow_mut() = slots;
         });
-        let (mut select, mut double_clicked, mut flyout, mut dropped, mut torn_off, mut ran) = (None, None, None, None, None, None);
+        let (mut select, mut double_clicked, mut flyout, mut dropped, mut torn_off, mut ran, mut measured) =
+            (None, None, None, None, None, None, None);
         let mut edit_toolbar_row = false;
         for event in events {
             match event {
@@ -744,6 +753,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
                 RailEvent::Dropped(drop) => dropped = Some(drop),
                 RailEvent::TornOff(torn) => torn_off = Some(torn),
                 RailEvent::EditToolbar(response) => ran = Some(response),
+                RailEvent::MeasuredEditToolbar(response) => measured = Some(response),
                 RailEvent::EditToolbarRow => edit_toolbar_row = true,
             }
         }
@@ -751,7 +761,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             select,
             double_clicked,
             // A replayed grid sends nothing: its button is shown again, and its response is read back.
-            edit_toolbar: ran.or_else(|| edit_toolbar.and_then(|id| crate::contract::response_of(ui, id))),
+            edit_toolbar: ran.or_else(|| edit_toolbar.and_then(|id| crate::contract::response_of(ui, id))).or(measured),
             edit_toolbar_row,
             flyout,
             dropped: dropped.or(shown.output.dropped),
