@@ -46,6 +46,10 @@ const MARK_WIDTH_SHARE: f32 = 0.06;
 const BADGE_GLYPH_SHARE: f32 = 0.28;
 /// The side of a shape badge's anchor point, as a share of the badge.
 const ANCHOR_SHARE: f32 = 0.25;
+/// The width of a film strip's sprocket rail, as a share of the strip.
+const FILM_RAIL_SHARE: f32 = 0.28;
+/// The side of a sprocket hole, as a share of its rail.
+const FILM_HOLE_SHARE: f32 = 0.5;
 /// The kind glyph's share of the tile's shorter side.
 const KIND_GLYPH_SHARE: f32 = 0.64;
 /// A type layer's tile is ink on paper, the same in every theme, as the checkerboard is.
@@ -120,7 +124,9 @@ fn kind_icon(kind: LayerKind) -> Option<IconId> {
 
 /// The row's description for assistive technology: its kind, its flags and its target.
 pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target: Option<LayerPart>) -> String {
+    // The film-strip badge is painted, with no access node of its own: the row names the layer a video layer.
     let kind = match info.kind {
+        _ if info.thumb_badge == Some(ThumbBadge::Video) => &words.kind_video,
         LayerKind::Pixel => &words.kind_pixel,
         LayerKind::Group => &words.kind_group,
         LayerKind::Adjustment => &words.kind_adjustment,
@@ -223,6 +229,7 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
     let (area, ink) = badge_box(painter, rect);
     let badge = area.width();
     match mark {
+        ThumbBadge::Video => paint_film_strip(painter, area, ink),
         ThumbBadge::SmartObject => {
             let side = painter.style_cx().tokens.size.icon.glyph_sm.min(badge);
             let glyph = Rect::from_center_size(area.center(), vec2(side, side));
@@ -235,6 +242,27 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
             for corner in [path.left_top(), path.right_top(), path.right_bottom(), path.left_bottom()] {
                 painter.painter.rect_filled(Rect::from_center_size(corner, anchor), 0.0, ink);
             }
+        }
+    }
+}
+
+/// A video layer's badge in the badge box `area`: an upright strip of film in `ink`, a frame window in its middle and
+/// a column of sprocket holes down each side, punched in the badge's well colour.
+/// Provenance: our own drawing, made here from filled rects; it traces no icon set or other product's artwork.
+fn paint_film_strip(painter: &ContentPainterCx<'_>, area: Rect, ink: Color32) {
+    let badge = area.width();
+    let strip = area.shrink(badge * CROSS_INSET_SHARE);
+    painter.painter.rect_filled(strip, 0.0, ink);
+    let cx = painter.style_cx();
+    let hole = cx.color(cx.tokens.color.surface.sunken).egui();
+    let rail = strip.width() * FILM_RAIL_SHARE;
+    let window = Rect::from_min_max(pos2(strip.left() + rail, strip.top() + rail * 0.5), pos2(strip.right() - rail, strip.bottom() - rail * 0.5));
+    painter.painter.rect_filled(window, 0.0, hole);
+    let side = rail * FILM_HOLE_SHARE;
+    for x in [strip.left() + rail * 0.5, strip.right() - rail * 0.5] {
+        for step in [1.0, 3.0, 5.0] {
+            let y = strip.top() + strip.height() * step / 6.0;
+            painter.painter.rect_filled(Rect::from_center_size(pos2(x, y), vec2(side, side)), 0.0, hole);
         }
     }
 }

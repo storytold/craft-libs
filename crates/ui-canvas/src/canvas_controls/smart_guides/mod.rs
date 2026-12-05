@@ -4,15 +4,16 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use crate::canvas::{CanvasRulers, canvas_space};
+use crate::canvas::{CanvasRulers, CanvasSpace, canvas_space};
 use crate::contract::{Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Role};
 use crate::primitives::{ContentPainterCx, Dashes, PaintShape, Rule, StrokeWidth, TextRun};
 use crate::runtime::env::{Env, Units};
 use crate::style::{ComponentStyle, DataColor, RuleLook, RuleWidth, StyleColor, StyleCx, TypeRole, UiTokens};
-use craft_behavior::geometry::SnapLine;
+use craft_behavior::geometry::{EqualGap, SnapLine};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, CanvasView, Metrics, Sense};
 use craft_theme::{Rgba, contrast_ratio};
+use egui::emath::GuiRounding as _;
 use egui::{Color32, CornerRadius, Pos2, Response, Vec2};
 
 /// An alignment line of [`SmartGuides`], in document coordinates.
@@ -75,13 +76,22 @@ pub struct Measure {
     pub b: Point,
     /// The app's text in place of the distance in the canvas's units.
     pub label: Option<String>,
+    /// An equal gap ([`Measure::gap`]): no end caps, the label beside the line instead of on it.
+    pub gap: bool,
 }
 
 impl Measure {
     /// The distance from `a` to `b`, labelled in the canvas's ruler units (`24 px`) along the axis it runs more
     /// along.
     pub fn new(a: Point, b: Point) -> Self {
-        Self { a, b, label: None }
+        Self { a, b, label: None, gap: false }
+    }
+
+    /// The line across an equal gap of a move ([`SnapTargets::equal_gaps`](craft_behavior::geometry::SnapTargets::equal_gaps)),
+    /// without end caps, its label beside it: below a line that runs across the screen, left of one that runs down it.
+    pub fn gap(gap: &EqualGap) -> Self {
+        let (a, b) = gap.ends();
+        Self { a, b, label: None, gap: true }
     }
 
     /// The same distance labelled `label`.
@@ -123,6 +133,8 @@ pub struct SmartGuidesStyle {
     cap: f32,
     /// Around a distance's label.
     pad: Vec2,
+    /// From an equal gap's line to its label.
+    beside: f32,
     /// The least height of a distance's label.
     label_height: f32,
     /// Between the line through a distance's middle and the left edge of its label.
@@ -164,33 +176,13 @@ impl<'a> SmartGuides<'a> {
     ) {
         let style = Self::style(style, self.style_key());
         let view = &space.view;
-        let fill = self.color.map_or(style.smart.egui(), |color| color.0);
-        let ppp = painter.pixels_per_point();
-        let line = RuleLook { color: fill, width: RuleWidth::Points(style.width) };
         painter.with_draw(|draw| {
             if let Some(bounds) = self.bounds {
                 draw.stroke(&PaintShape::Polygon(view.quad(bounds).to_vec()), StrokeWidth::Thin, style.bounds);
             }
-            paint_lines(painter, view, self.lines, &style, self.color);
-            let ink = if contrast(fill, style.ink_dark) >= contrast(fill, style.ink_light) { style.ink_dark } else { style.ink_light };
-            let (rulers, numbers) = (space.rulers(), env.units());
-            for measure in self.measures {
-                let (a, b) = (view.to_screen(measure.a), view.to_screen(measure.b));
-                painter.painter.extend(Rule::shapes(&line, a, b, ppp));
-                let along = (b - a).normalized();
-                let cap = Vec2::new(-along.y, along.x) * (style.cap / 2.0);
-                for end in [a, b] {
-                    painter.painter.extend(Rule::shapes(&line, end - cap, end + cap, ppp));
-                }
-                let text = measure.text(&rulers, &numbers);
-                let run = TextRun::new(text.as_str()).role(TypeRole::Caption).color(ink);
-                let layout = draw.layout(&run, f32::INFINITY);
-                let pill = label_rect(a.lerp(b, 0.5), layout.size() + 2.0 * style.pad, &style, ppp);
-                painter.painter.rect_filled(pill, style.radius, fill);
-                let at: Pos2 = pill.center() - layout.size() / 2.0;
-                draw.galley(at, &layout);
-            }
         });
+        paint_lines(painter, view, self.lines, &style, self.color);
+        paint_measures(painter, space, self.measures, &style, self.color, &env.units());
     }
 
     /// Shows `lines` and `measures`; both are in document coordinates.
@@ -243,6 +235,56 @@ pub(crate) fn paint_lines(
     }
 }
 
+/// The distance loop of [`SmartGuides`]'s paint: a line per measure with end caps and its label on a pill over its
+/// middle, or for an equal gap no caps and the pill beside the line. The tool host paints the measures a tool added
+/// through it.
+pub(crate) fn paint_measures(
+    painter: &ContentPainterCx<'_>,
+    space: &CanvasSpace,
+    measures: &[Measure],
+    style: &SmartGuidesStyle,
+    color: Option<DataColor>,
+    numbers: &Units,
+) {
+    if measures.is_empty() {
+        return;
+    }
+    let view = &space.view;
+    let fill = color.map_or(style.smart.egui(), |color| color.0);
+    let ppp = painter.pixels_per_point();
+    let line = RuleLook { color: fill, width: RuleWidth::Points(style.width) };
+    let ink = if contrast(fill, style.ink_dark) >= contrast(fill, style.ink_light) { style.ink_dark } else { style.ink_light };
+    let rulers = space.rulers();
+    painter.with_draw(|draw| {
+        for measure in measures {
+            let (a, b) = (view.to_screen(measure.a), view.to_screen(measure.b));
+            painter.painter.extend(Rule::shapes(&line, a, b, ppp));
+            if !measure.gap {
+                let along = (b - a).normalized();
+                let cap = Vec2::new(-along.y, along.x) * (style.cap / 2.0);
+                for end in [a, b] {
+                    painter.painter.extend(Rule::shapes(&line, end - cap, end + cap, ppp));
+                }
+            }
+            let text = measure.text(&rulers, numbers);
+            let run = TextRun::new(text.as_str()).role(TypeRole::Caption).color(ink);
+            let layout = draw.layout(&run, f32::INFINITY);
+            let size = layout.size() + 2.0 * style.pad;
+            let middle = a.lerp(b, 0.5);
+            let pill = if !measure.gap {
+                label_rect(middle, size, style, ppp)
+            } else if (b.x - a.x).abs() >= (b.y - a.y).abs() {
+                egui::Rect::from_center_size(middle + Vec2::new(0.0, style.beside + size.y / 2.0), size).round_to_pixels(ppp)
+            } else {
+                egui::Rect::from_center_size(middle - Vec2::new(style.beside + size.x / 2.0, 0.0), size).round_to_pixels(ppp)
+            };
+            painter.painter.rect_filled(pill, style.radius, fill);
+            let at: Pos2 = pill.center() - layout.size() / 2.0;
+            draw.galley(at, &layout);
+        }
+    });
+}
+
 fn contrast(fill: Color32, ink: StyleColor) -> f64 {
     let rgba = |color: Color32| Rgba(color.to_array());
     contrast_ratio(rgba(ink.egui()), rgba(fill))
@@ -271,6 +313,7 @@ impl Component for SmartGuides<'_> {
             gap: tokens.stroke.dash_gap,
             cap: tokens.space.gap.tight,
             pad: Vec2::new(tokens.space.pad.control, tokens.space.gap.tight),
+            beside: tokens.space.gap.item + tokens.stroke.thin,
             label_height: tokens.size.control.sm,
             label_gap: tokens.space.gap.item,
             radius: UiTokens::corner(tokens.shape.radius.control),
