@@ -1,6 +1,6 @@
 //! AccessKit nodes and requests of item rows, section rows and toggle cells.
 
-use super::{ITEM_NODE, ItemsHooks, Placement, SECTION, TOGGLE_CELL, key_hash, section_part};
+use super::{ITEM_NODE, ItemsHooks, Placement, TOGGLE_CELL, key_hash, section_part};
 use crate::contract::collection::{ActivateOn, CollectionEvent, LeadSource, OpenChange};
 use crate::contract::cx::Pointer as _;
 use crate::contract::{Collection, Cx};
@@ -28,7 +28,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 (false, true) => Role::CHECK_BOX,
                 (false, false) => Role::SWITCH,
             };
-            let mut node = access::SubNode::new(TOGGLE_CELL.at(key_hash(&(key, &column))), role);
+            let mut node = access::SubNode::new(TOGGLE_CELL.at(key_hash(&(super::members::item_hash(ctx, id, key), &column))), role);
             node.name = access::Name::Text(cell.name);
             node.flags.set(crate::style::Flags::CHECKED, self.source.toggled(at, &column));
             node.flags.set(crate::style::Flags::MIXED, cell.mixed);
@@ -91,27 +91,33 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         place: Placement,
     ) {
         use craft_behavior::AccessAction;
-        if !cx.core.resolved.enabled {
+        if !cx.core.resolved.enabled || !cx.core.intents.has_targeted_access() {
             return;
         }
         let (_, built) = self.built(layout, place.rect, place.offset, self.xf);
-        let rows: Vec<(u64, usize)> = built
+        let built: Vec<usize> = built
             .into_iter()
             .filter(|&at| {
                 !self.source.section_stop(at)
                     || self.source.selectable_section(at)
                     || cx.part_if_declared(section_part(&self.source.key(at))).is_none()
             })
-            .map(|at| (key_hash(&self.source.key(at)), at))
             .collect();
-        let wanted = |request: &craft_behavior::AccessRequest| {
-            request.target.is_some_and(|part| {
-                (part.key == ITEM_NODE || part.key == SECTION) && part.index.is_some_and(|hash| rows.iter().any(|(held, _)| *held == hash))
-            })
-        };
+        // Each row's parts: an item row's node is its `ITEM_NODE` part, a section row's its `section_part`. The keys are
+        // read without recording them: the rows the pass builds take their places.
+        let source = &*self.source;
+        let rows: Vec<(craft_behavior::PartRef, usize)> = super::members::with_item_hashes(&cx.core.ctx, cx.core.id, |hash| {
+            built
+                .into_iter()
+                .flat_map(|at| {
+                    let key = source.key(at);
+                    [(ITEM_NODE.at(hash(&key)), at), (section_part(&key), at)]
+                })
+                .collect()
+        });
+        let wanted = |request: &craft_behavior::AccessRequest| request.target.is_some_and(|part| rows.iter().any(|(held, _)| *held == part));
         while let Some(request) = cx.core.intents.take_access_where(wanted) {
-            let Some(at) = request.target.and_then(|part| part.index).and_then(|hash| rows.iter().find(|(held, _)| *held == hash)).map(|(_, at)| *at)
-            else {
+            let Some(at) = request.target.and_then(|part| rows.iter().find(|(held, _)| *held == part)).map(|(_, at)| *at) else {
                 continue;
             };
             if !self.source.enabled(at) {
@@ -164,12 +170,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         while let Some(request) = cx.core.intents.take_access_where(wanted) {
             let Some(part) = request.target else { continue };
             let (_, built) = self.built(layout, place.rect, place.offset, self.xf);
-            let found = built.into_iter().filter(|&at| self.source.enabled(at)).find_map(|at| {
-                let key = self.source.key(at);
-                self.header
-                    .toggle_columns()
-                    .find(|(column, _)| TOGGLE_CELL.at(key_hash(&(&key, column))) == part)
-                    .map(|(column, toggle)| (at, column, toggle))
+            // Section stops have no toggle cells, and the keys are read without recording them.
+            let (source, header) = (&*self.source, &self.header);
+            let found = super::members::with_item_hashes(&cx.core.ctx, cx.core.id, |hash| {
+                built.into_iter().filter(|&at| source.enabled(at) && !source.section_stop(at)).find_map(|at| {
+                    let item = hash(&source.key(at));
+                    header
+                        .toggle_columns()
+                        .find(|(column, _)| TOGGLE_CELL.at(key_hash(&(item, column))) == part)
+                        .map(|(column, toggle)| (at, column, toggle))
+                })
             });
             if let Some((at, column, toggle)) = found {
                 self.flip_toggle(cx, at, column, toggle);

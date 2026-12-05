@@ -4,7 +4,8 @@
 //! canvas's press, hover and keys to the trait's calls; pointer positions are screen points, and the tool maps
 //! them to document units with the canvas's view ([`ToolContext::space`]), so it holds no copy of the view.
 
-use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, march_shift};
+use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
+use crate::canvas_controls::Measure;
 use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
@@ -238,6 +239,7 @@ pub(crate) struct ToolRequests {
     pub(crate) view: Option<CanvasView>,
     pub(crate) ease: Option<ViewEase>,
     pub(crate) snapped: Vec<SnapLine>,
+    pub(crate) measures: Vec<Measure>,
     pub(crate) autoscroll_at: Option<Pos2>,
     /// The pan's scroll-all-windows choice, from [`ToolContext::pan_view`].
     pub(crate) pan: Option<bool>,
@@ -280,6 +282,7 @@ pub struct ToolContext<'a> {
     /// Other callbacks receive false. A viewless tool applies this only to wheel zoom, not to pan or drag zoom.
     pub invert_wheel_zoom: bool,
     space: Option<CanvasSpace>,
+    view_target: Option<ViewTarget>,
     gesture: Option<GestureId>,
     down: &'a [Key],
     painter: Option<&'a ContentPainterCx<'a>>,
@@ -337,6 +340,7 @@ impl<'a> ToolContext<'a> {
             time: 0.0,
             slop: 0.0,
             space,
+            view_target: None,
             gesture: None,
             down: &[],
             caps_lock: false,
@@ -350,6 +354,20 @@ impl<'a> ToolContext<'a> {
             over_drop_target: false,
             pointer_moved: false,
         }
+    }
+
+    /// Fit on Screen under this canvas's fit policy, margins and zoom scheme.
+    pub fn fit_view(&self) -> Option<CanvasView> {
+        let space = self.space?;
+        let target = self.view_target.or_else(|| space.document().map(ViewTarget::new))?;
+        let mut view = space.target();
+        ViewCommands::FitOnScreen.apply(&mut view, &target, None, space.pixels_per_point, &space.zoom_scheme());
+        Some(view)
+    }
+
+    pub(crate) fn view_target(mut self, target: Option<ViewTarget>) -> Self {
+        self.view_target = target;
+        self
     }
 
     /// The pointer's last sample.
@@ -503,6 +521,13 @@ impl<'a> ToolContext<'a> {
         Point::new(self.snap_along(Axis::Y, point.x), self.snap_along(Axis::X, point.y))
     }
 
+    /// [`snap`](Self::snap) to the targets of a kind in `kinds` only: a drawn marquee or shape corner that leaves out
+    /// other layers' edges. Unlike [`snap_of`](Self::snap_of), a target's span does not limit it, as in `snap`.
+    pub fn snap_to(&self, point: Point, kinds: SnapKinds) -> Point {
+        let along = |axis, position| self.snap.map_or(position, |snap| snap.apply_of(axis, position, self.mods, kinds));
+        Point::new(along(Axis::Y, point.x), along(Axis::X, point.y))
+    }
+
     /// [`snap`](Self::snap) to the targets of a kind in `kinds` only, with no lines: a click that selects at the point
     /// leaves out the selection it replaces.
     pub fn snap_of(&self, point: Point, kinds: SnapKinds) -> Point {
@@ -550,6 +575,12 @@ impl<'a> ToolContext<'a> {
     /// Adds the snap lines a canvas control the tool shows snapped this pass, handed to the host in the same pass.
     pub fn add_snapped(&mut self, lines: impl IntoIterator<Item = SnapLine>) {
         self.requests.snapped.extend(lines);
+    }
+
+    /// Adds distances the tool shows this pass (the equal gaps of a move, [`Measure::gap`]): the host paints them with
+    /// the snapped lines, in the smart guide colour and only with Smart Guides on.
+    pub fn add_measures(&mut self, measures: impl IntoIterator<Item = Measure>) {
+        self.requests.measures.extend(measures);
     }
 
     /// Sets the view for a pan (as [`set_view`](Self::set_view)); the host reports it as [`ViewPan`](super::ViewPan).
@@ -699,6 +730,8 @@ pub struct ToolClaims {
     /// Decrement on the tool's node and turns them into [`ToolKey::Nudge`], so a tool that claims the nudges
     /// describes what they move in [`CanvasTool::access`]. The arrows reach [`CanvasTool::key`] either way.
     pub nudges: bool,
+    /// An active gesture owns the view and suppresses canvas wheel navigation.
+    pub(crate) freeze_wheel: bool,
     /// The tool takes a lone Alt tap, delivered as [`ToolKey::AltTap`].
     pub alt_tap: bool,
     /// Single chords the tool takes while the rest of the keyboard stays the app's, delivered as [`ToolKey::Kept`].
@@ -707,7 +740,7 @@ pub struct ToolClaims {
 
 impl ToolClaims {
     /// No keys: every key stays the app's.
-    pub const NONE: ToolClaims = ToolClaims { keyboard: false, deletes: false, nudges: false, alt_tap: false, keys: &[] };
+    pub const NONE: ToolClaims = ToolClaims { keyboard: false, deletes: false, nudges: false, alt_tap: false, freeze_wheel: false, keys: &[] };
 
     /// The same claims with the single chords `keys`.
     #[must_use]
