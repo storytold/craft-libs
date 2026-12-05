@@ -91,3 +91,18 @@ fn a_crop_with_both_corners_on_the_same_horizontal_guide_cancels() {
     assert!(near(&rig.crop(), &original));
     assert_eq!(rig.events().last(), Some(&"cancel"));
 }
+
+#[trial]
+fn a_crop_whose_end_snaps_back_onto_its_snapped_start_cancels() {
+    let mut setup = Setup::untouched();
+    setup.snap = Some(targets(true));
+    let original = CropBox::upright(RECT);
+    let mut rig = Rig::new(original, setup);
+    let (from, away, back) = (rig.at(147.0, 163.0), rig.at(253.0, 213.0), rig.at(146.0, 162.0));
+    rig.press(from);
+    rig.move_to(away);
+    rig.move_to(back);
+    rig.release(back);
+    assert!(near(&rig.crop(), &original), "{:?}", rig.rect());
+    assert_eq!(rig.events().last(), Some(&"cancel"));
+}

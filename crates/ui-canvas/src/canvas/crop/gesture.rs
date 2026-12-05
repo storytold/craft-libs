@@ -138,7 +138,9 @@ impl Rules {
                 }
                 *last = to;
                 if *anchor == *cur {
-                    return None;
+                    // Both corners on one point (a corner that snapped back onto the snapped start): a frame with no
+                    // size, which the release cancels, instead of the last frame with a size.
+                    return Some(CropBox::upright(Rect::from_points(*anchor, *cur)));
                 }
                 (CropBox::upright(drawn(*anchor, *cur, self.ratio, mods)), true, self.ratio.is_some() || mods.shift)
             }
