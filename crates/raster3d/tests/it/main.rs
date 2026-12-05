@@ -6,6 +6,7 @@ mod aux_outputs;
 mod bounds;
 mod camera;
 mod differential;
+mod headless;
 mod moved;
 mod near_plane;
 mod opacity;

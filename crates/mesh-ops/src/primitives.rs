@@ -89,17 +89,33 @@ impl Builder {
 }
 
 /// A UV sphere of `radius` centered at the origin. The seam endpoints have identical positions
-/// at each ring. Vertices at each pole share one position.
+/// at each ring. Vertices at each pole share one position. Each vertex's tangent points along its
+/// column's direction of increasing U around the vertical axis.
 pub fn sphere(radius: f32, segments: usize, rings: usize) -> Mesh {
+    let (segs, rings) = (segments.max(3), rings.max(2));
     let mut b = Builder::default();
-    sphere_into(&mut b, Vec3::ZERO, radius, segments.max(3), rings.max(2), UvRect::FULL);
-    b.finish("Sphere")
+    sphere_into(&mut b, Vec3::ZERO, radius, segs, rings, UvRect::FULL);
+    let mut m = b.into_mesh("Sphere");
+    // The pole rows' collapsed triangles make the general tangent pass scan every corner
+    m.tangents = (0..m.positions.len())
+        .map(|index| {
+            let phi = sphere_column_angle(index % (segs + 1), segs);
+            Vec3::new(-phi.sin(), 0.0, -phi.cos()).extend(1.0)
+        })
+        .collect();
+    m
+}
+
+/// The longitude of grid column `j` of a sphere with `segs` segments; the last column repeats the
+/// first column's angle.
+fn sphere_column_angle(j: usize, segs: usize) -> f32 {
+    if j == segs { PI * 1.5 } else { j as f32 / segs as f32 * TAU + PI * 1.5 }
 }
 
 fn sphere_into(b: &mut Builder, center: Vec3, radius: f32, segs: usize, rings: usize, r: UvRect) {
     b.grid(rings, segs, |i, j| {
         let (u, v) = (j as f32 / segs as f32, i as f32 / rings as f32);
-        let (theta, phi) = (v * PI, if j == segs { PI * 1.5 } else { u * TAU + PI * 1.5 });
+        let (theta, phi) = (v * PI, sphere_column_angle(j, segs));
         let n = if i == 0 {
             Vec3::Y
         } else if i == rings {
@@ -229,6 +245,8 @@ const ORB_PANEL_VALLEY: f32 = 0.88;
 /// meets the body) and plain rounded corners (gradients). Faces +Z (front), -X (left) and +Y (top)
 /// carry the panels, so the shape is made to be seen from the front left, slightly from above.
 /// The body takes the top 79 % of the UV square, the base the bottom 19 %.
+/// The body's seam endpoints have identical positions and normals at each row, and the vertices at
+/// each pole share one position and normal.
 pub fn preview_orb() -> Mesh {
     // Grid rows (columns: twice as many); fewer blur the panel walls, more cost bake time
     const ROWS: usize = 300;
@@ -243,10 +261,17 @@ pub fn preview_orb() -> Mesh {
     let mut b = Builder::default();
     b.grid(ROWS, ROWS * 2, |i, j| {
         let (u, v) = (j as f32 / (ROWS * 2) as f32, i as f32 / ROWS as f32);
-        let (theta, phi) = (v * PI, u * TAU + PI * 1.5);
-        let dir = Vec3::new(theta.sin() * phi.cos(), theta.cos(), -theta.sin() * phi.sin());
+        let (theta, phi) = (v * PI, if j == ROWS * 2 { PI * 1.5 } else { u * TAU + PI * 1.5 });
+        let dir = if i == 0 {
+            Vec3::Y
+        } else if i == ROWS {
+            -Vec3::Y
+        } else {
+            Vec3::new(theta.sin() * phi.cos(), theta.cos(), -theta.sin() * phi.sin())
+        };
         (dir * preview_orb_radius(dir), dir, Vec2::new(u, v * BODY_UV_HEIGHT))
     });
+    let body_width = ROWS * 2 + 1;
 
     // Base: a thin disc with a rounded rim (a half circle from its top face to its bottom face)
     let mut profile = vec![(0.0, BASE_HALF_HEIGHT)];
@@ -260,6 +285,17 @@ pub fn preview_orb() -> Mesh {
     let mut m = b.into_mesh("Preview");
     // Normals from the triangles: the panel walls are too steep for the sphere's directions
     m.compute_normals();
+    // Each seam row's two vertices, and each pole's vertices, take the sum of their one-sided normals
+    for row in 0..=ROWS {
+        let columns = if row == 0 || row == ROWS { (0..body_width).collect::<Vec<_>>() } else { vec![0, body_width - 1] };
+        let indices: Vec<usize> = columns.into_iter().map(|column| row * body_width + column).collect();
+        let joined = indices.iter().filter_map(|&index| m.normals.get(index)).copied().sum::<Vec3>().try_normalize().unwrap_or(Vec3::Y);
+        for index in indices {
+            if let Some(normal) = m.normals.get_mut(index) {
+                *normal = joined;
+            }
+        }
+    }
     // Body and base both run U around the vertical axis, at a constant rate per grid column. The
     // base is a surface of revolution, so its tangent is the direction around the axis (a fraction
     // of the cost of the general tangent pass on this many triangles). The body's radius changes
@@ -427,7 +463,8 @@ pub fn plane(size: f32, subdivisions: usize) -> Mesh {
 }
 
 /// Two planes side by side on UV tiles 1001 and 1002 (UDIM): one material, 4 × 2 units.
-pub fn udim_plane() -> Mesh {
+/// Fails only when memory for the second plane cannot be reserved.
+pub fn udim_plane() -> Result<Mesh> {
     let mut m = plane(2.0, 16);
     let mut right = m.clone();
     for p in &mut m.positions {
@@ -441,16 +478,17 @@ pub fn udim_plane() -> Mesh {
     }
     right.materials.clear();
     right.submeshes.clear();
-    m.append(&right);
+    m.append(&right)?;
     let count = m.indices.len() as u32;
     if let Some(s) = m.submeshes.first_mut() {
         s.count = count;
     }
-    m
+    Ok(m)
 }
 
 /// The default project mesh: a ball on a beveled pedestal, two materials ("Ball", "Base").
-pub fn material_ball() -> Mesh {
+/// Fails only when memory for the pedestal cannot be reserved.
+pub fn material_ball() -> Result<Mesh> {
     let mut ball = Builder::default();
     sphere_into(&mut ball, Vec3::new(0.0, 1.32, 0.0), 1.0, 128, 64, UvRect::FULL);
     let mut ball = ball.finish("Ball");
@@ -477,19 +515,20 @@ pub fn material_ball() -> Mesh {
     disk_into(&mut base, Vec3::new(0.0, top + 0.06, 0.0), 0.42, true, 128, UvRect { o: Vec2::new(0.0, 0.5), s: Vec2::splat(0.5) }.inset(0.01));
     disk_into(&mut base, Vec3::new(0.0, bot, 0.0), r - bev, false, 128, UvRect { o: Vec2::new(0.5, 0.5), s: Vec2::splat(0.5) }.inset(0.01));
     let base = base.finish("Base");
-    ball.append(&base);
-    ball
+    ball.append(&base)?;
+    Ok(ball)
 }
 
 /// A small showcase scene: a beveled crate with a rounded lid and a cylinder handle, in three
-/// materials (used for demo projects and tests of multiple texture sets).
-pub fn crate_scene() -> Mesh {
+/// materials (used for demo projects and tests of multiple texture sets). Fails only when memory
+/// for the lid or the handle cannot be reserved.
+pub fn crate_scene() -> Result<Mesh> {
     let mut body = Builder::default();
     rounded_box_into(&mut body, Vec3::new(0.0, 0.8, 0.0), Vec3::new(1.2, 0.8, 0.8), 0.12, UvRect::FULL);
     let mut m = body.finish("Crate");
     let mut lid = Builder::default();
     rounded_box_into(&mut lid, Vec3::new(0.0, 1.72, 0.0), Vec3::new(1.28, 0.12, 0.88), 0.08, UvRect::FULL);
-    m.append(&lid.finish("Lid"));
+    m.append(&lid.finish("Lid"))?;
     let mut handle = torus(0.32, 0.07, 64, 24);
     for p in &mut handle.positions {
         *p = Vec3::new(p.x, p.z, -p.y) + Vec3::new(0.0, 1.84, 0.0);
@@ -502,22 +541,22 @@ pub fn crate_scene() -> Mesh {
         s.name = "Handle".into();
     }
     handle.compute_tangents();
-    m.append(&handle);
-    m
+    m.append(&handle)?;
+    Ok(m)
 }
 
 /// Built-in mesh by id (`builtin:<id>` in project files).
 pub fn builtin(id: &str) -> Option<Mesh> {
     Some(match id {
-        "material_ball" | "materialball" | "ball" => material_ball(),
+        "material_ball" | "materialball" | "ball" => material_ball().ok()?,
         "sphere" => sphere(1.0, 128, 64),
         "cube" => cube(2.0).ok()?,
         "rounded_cube" | "roundedcube" | "box" => rounded_box(Vec3::ONE, 0.15).ok()?,
         "cylinder" => cylinder(1.0, 2.0, 96),
         "torus" => torus(1.0, 0.35, 128, 48),
         "plane" => plane(2.0, 16),
-        "crate" => crate_scene(),
-        "udim_plane" | "udimplane" => udim_plane(),
+        "crate" => crate_scene().ok()?,
+        "udim_plane" | "udimplane" => udim_plane().ok()?,
         // Not offered for new projects (not in BUILTINS): the smart mask preview session's mesh
         "preview_orb" => preview_orb(),
         _ => return None,
@@ -654,6 +693,44 @@ mod tests {
                 assert_eq!(mesh.positions[a], mesh.positions[b], "seam row {row}");
                 assert_eq!(mesh.normals[a], mesh.normals[b], "seam normal row {row}");
                 assert_eq!((mesh.uvs[a].x, mesh.uvs[b].x), (0.0, 1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn sphere_tangents_follow_each_column_around_the_vertical_axis() {
+        for (segments, rings) in [(3, 2), (7, 5), (32, 16)] {
+            let mesh = sphere(1.0, segments, rings);
+            let width = segments + 1;
+            assert_eq!(mesh.tangents.len(), mesh.positions.len());
+            for row in 0..=rings {
+                let (a, b) = (row * width, row * width + segments);
+                assert_eq!(mesh.tangents[a], mesh.tangents[b], "seam tangent row {row}");
+            }
+            for (row, pole) in [(0, Vec3::Y), (rings, -Vec3::Y)] {
+                for column in 0..width {
+                    let tangent = mesh.tangents[row * width + column];
+                    let phi = column as f32 / segments as f32 * TAU + PI * 1.5;
+                    let along = Vec3::new(-phi.sin(), 0.0, -phi.cos());
+                    assert!(tangent.truncate().dot(along) > 0.9999, "pole row {row} column {column}: {tangent:?}");
+                    assert_eq!(tangent.truncate().dot(pole), 0.0, "pole row {row} column {column}: {tangent:?}");
+                    assert_eq!(tangent.w, 1.0);
+                }
+            }
+            // Away from the poles of a finely divided sphere, the frames agree with the general
+            // tangent pass (on coarse ones it follows the flat faces)
+            if segments < 32 {
+                continue;
+            }
+            let mut general = mesh.clone();
+            general.compute_tangents();
+            for row in 1..rings {
+                for column in 0..width {
+                    let index = row * width + column;
+                    let (ours, theirs) = (mesh.tangents[index], general.tangents[index]);
+                    assert_eq!(ours.w, theirs.w, "vertex {index}");
+                    assert!(ours.truncate().dot(theirs.truncate()) > 0.99, "vertex {index}: {ours:?} vs {theirs:?}");
+                }
             }
         }
     }
@@ -799,7 +876,7 @@ mod tests {
             check(&m, if id == "udim_plane" { 2.0 } else { 1.0 });
         }
         assert!(builtin("nope").is_none());
-        assert_eq!(udim_plane().uv_tiles(0).into_iter().collect::<Vec<_>>(), vec![(0, 0), (1, 0)]);
+        assert_eq!(udim_plane().unwrap().uv_tiles(0).into_iter().collect::<Vec<_>>(), vec![(0, 0), (1, 0)]);
     }
 
     #[test]
@@ -816,6 +893,42 @@ mod tests {
         let rim = (1.0 - ORB_CUT * ORB_CUT).sqrt() / ORB_CUT;
         let (dome, valley) = (front_depth(0.2), front_depth(rim * ORB_PANEL_VALLEY));
         assert!(dome > ORB_CUT && valley < ORB_CUT - 0.05, "dome {dome}, valley {valley}");
+    }
+
+    #[test]
+    fn preview_orb_body_closes_its_seam_and_poles_exactly() {
+        let mesh = preview_orb();
+        // The body grid's first row is the only one at v = 0; the base starts lower in the UV square
+        let width = mesh.uvs.iter().filter(|uv| uv.y == 0.0).count();
+        let (cols, rows) = (width - 1, (width - 1) / 2);
+        for row in 0..=rows {
+            let (a, b) = (row * width, row * width + cols);
+            assert_eq!(mesh.positions[a], mesh.positions[b], "seam row {row}");
+            assert_eq!(mesh.normals[a], mesh.normals[b], "seam normal row {row}");
+            assert_eq!(mesh.tangents[a], mesh.tangents[b], "seam tangent row {row}");
+            assert_eq!((mesh.uvs[a].x, mesh.uvs[b].x), (0.0, 1.0));
+        }
+        for row in [0, rows] {
+            let first = row * width;
+            assert!(mesh.positions[first].x == 0.0 && mesh.positions[first].z == 0.0, "pole row {row}: {:?}", mesh.positions[first]);
+            for column in 1..=cols {
+                assert_eq!(mesh.positions[first + column], mesh.positions[first], "pole row {row} column {column}");
+                assert_eq!(mesh.normals[first + column], mesh.normals[first], "pole normal row {row} column {column}");
+            }
+        }
+
+        let seams = mesh.uv_seam_edges();
+        let is_seam = |a: usize, b: usize| {
+            seams[0].iter().any(|&(from, to)| {
+                let (from, to) = (from as usize, to as usize);
+                (from.min(to), from.max(to)) == (a.min(b), a.max(b))
+            })
+        };
+        for row in 0..rows {
+            let (top, bottom) = (row * width, (row + 1) * width);
+            assert!(is_seam(top, bottom), "u = 0 meridian edge below row {row} is not a seam");
+            assert!(is_seam(top + cols, bottom + cols), "u = 1 meridian edge below row {row} is not a seam");
+        }
     }
 
     #[test]
@@ -876,7 +989,7 @@ mod tests {
 
     #[test]
     fn material_ball_has_two_materials() {
-        let m = material_ball();
+        let m = material_ball().unwrap();
         assert_eq!(m.materials, vec!["Ball".to_string(), "Base".to_string()]);
         assert!(m.triangles_of(0).count() > 0 && m.triangles_of(1).count() > 0);
     }
