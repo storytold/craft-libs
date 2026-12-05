@@ -239,6 +239,47 @@ fn a_changed_placement_reaches_its_file_off_the_pass() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The process ending cuts a placement write thread off, and a change the write interval holds back has no write yet:
+/// the app's exit hook brings the file up to date, so the next start restores the window where it was left.
+#[trial]
+fn the_exit_hook_writes_the_last_placement() {
+    let dir = std::env::temp_dir().join(format!("craft-placement-exit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join(craft_window::restore::FILE_NAME);
+    let store = Arc::new(Mutex::new(Store::at(&path)));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).placement(store.clone()));
+    let sized = |width: f32| {
+        let rect = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(width, 700.0));
+        windows.root_info(ViewportInfo {
+            inner_rect: Some(rect),
+            outer_rect: Some(rect),
+            native_pixels_per_point: Some(1.0),
+            ..ViewportInfo::default()
+        });
+    };
+    let frames = |count: usize| {
+        for _ in 0..count {
+            windows.frame(vec![], vec![], |_| {});
+        }
+    };
+    let written = || Store::at(&path).get(craft_window::restore::MAIN).map(|placement| placement.normal.size[0]);
+    // A change inside the write interval: no write has started.
+    sized(900.0);
+    frames(30);
+    craft_ui::runtime::windows::finish_placement_writes(&windows.ctx);
+    assert_eq!(written(), Some(900.0), "the held-back placement reached the file");
+    assert!(!store.lock().unwrap().is_dirty(), "the store knows it did");
+    // A change while the frames' write of an earlier one may still run.
+    sized(1000.0);
+    frames(61);
+    sized(1100.0);
+    frames(1);
+    craft_ui::runtime::windows::finish_placement_writes(&windows.ctx);
+    assert_eq!(written(), Some(1100.0), "the last placement reached the file, after the write in flight");
+    assert!(!store.lock().unwrap().is_dirty(), "the store knows it did");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An idle app runs no pass on its own, so a placement that has to wait for the write interval (or for the write in
 /// flight) would stay unsaved until the next input, and an exit before it would lose it: the app asks for the pass that
 /// writes it, and once the write has started, for the pass that learns how it ended. Through the interval, the write
