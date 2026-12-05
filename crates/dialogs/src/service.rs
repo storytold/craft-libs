@@ -17,7 +17,9 @@
 //! extension of the file type picked in the panel (`with_chosen_type`): the GTK file chooser keeps
 //! the typed name when another type is picked, and the format follows the extension. In a sandbox
 //! the panel answers a path in the document portal, which places only that exact name in the folder
-//! picked, so a name the policy would change is asked for again in a second Save panel.
+//! picked, so a name the policy would change is asked for again in a second Save panel. A Save panel
+//! can only suggest a UTF-8 name, so a changed name that is not UTF-8 is not suggested: the pick
+//! keeps the name the panel answered, without the policy's change.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -168,17 +170,18 @@ pub(crate) fn in_document_portal(path: &Path) -> bool {
     if parts.next() != Some(Component::RootDir) {
         return false;
     }
-    let names: Vec<&str> = parts.map(|c| if let Component::Normal(n) = c { n.to_str().unwrap_or("") } else { "" }).collect();
-    let rest = match names.as_slice() {
-        ["var", rest @ ..] => rest,
-        rest => rest,
-    };
-    let below_doc = match rest {
-        ["run", "user", uid, "doc", below @ ..] if !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()) => below,
-        ["run", "flatpak", "doc", below @ ..] => below,
+    // Only the mount's own names need to be text; the names below it may be any bytes.
+    let names: Vec<Option<&std::ffi::OsStr>> = parts.map(|c| if let Component::Normal(n) = c { Some(n) } else { None }).collect();
+    let text = |at: usize| names.get(at).copied().flatten().and_then(|n| n.to_str());
+    let start = usize::from(text(0) == Some("var"));
+    let uid = text(start + 2).is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()));
+    let below_doc = match (text(start), text(start + 1), text(start + 3)) {
+        (Some("run"), Some("user"), Some("doc")) if uid => start + 4,
+        (Some("run"), Some("flatpak"), _) if text(start + 2) == Some("doc") => start + 3,
         _ => return false,
     };
-    below_doc.len() >= 2 && below_doc.iter().all(|n| !n.is_empty())
+    let below = names.get(below_doc..).unwrap_or_default();
+    below.len() >= 2 && below.iter().all(|n| n.is_some_and(|n| !n.is_empty()))
 }
 
 /// An extension as compared: without the dot, in lower case.
@@ -803,6 +806,9 @@ impl FilePanels {
                 };
                 // Only a native panel's answer comes from the portal; a forced answer and the
                 // in-app chooser's are settled as before, without a panel the caller did not ask for.
+                // A later panel can only suggest a UTF-8 name; any other name keeps the answered one.
+                let suggestable = settled.file_name().is_some_and(|n| n.to_str().is_some());
+                let settled = if from_panel && !suggestable && in_document_portal(&path) { path.clone() } else { settled };
                 if from_panel && settled != path && in_document_portal(&path) {
                     self.ask_again(id, request, bytes, &path, &settled, filter);
                     return None;
@@ -1146,6 +1152,19 @@ pub(crate) mod service_tests {
         assert_eq!(save_panel(&log, &panels, 1).2.filter, Some(1));
         assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.png"), file_type: Some(1) });
 
+        // A name that is not UTF-8 cannot be suggested in a later panel, so the name the panel
+        // answered is kept as it is.
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let typed = folder.join(std::ffi::OsStr::from_bytes(b"poster\xff"));
+            let (service, mut panels, log) = service_with(vec![Answer::Saved { path: typed.clone(), filter: None }]);
+            let id = service.pick(PickRequest::save("export").suggested_extension("png"));
+            panels.pump(NONE);
+            assert_eq!(answered(&service, id), Picked::Saved { path: typed, file_type: None });
+            assert_eq!(log.borrow().len(), 1, "no second panel");
+        }
+
         // A forced answer is settled without opening a panel.
         let (service, mut panels, log) = service_with(vec![]);
         assert_eq!(service.answer_next(Picked::Saved { path: folder.join("poster"), file_type: None }), Ok(()));
@@ -1189,6 +1208,13 @@ pub(crate) mod service_tests {
         assert!(!in_document_portal(Path::new("/run/user/me/doc/a1b2/poster.pdf")), "the user id is a number");
         assert!(!in_document_portal(Path::new("/home/me/run/user/1000/doc/a1b2/poster.pdf")));
         assert!(!in_document_portal(Path::new("run/user/1000/doc/a1b2/poster.pdf")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let raw = |bytes: &[u8]| PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+            assert!(in_document_portal(&raw(b"/run/user/1000/doc/a1b2/poster\xff.pdf")), "a name that is not UTF-8");
+            assert!(!in_document_portal(&raw(b"/run/user/1000/doc/a1b2/\xff/../")), "a parent component is not a name");
+        }
     }
 
     // A forced answer answers the next pick with no panel, through the same settling: the folder
