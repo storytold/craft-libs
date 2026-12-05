@@ -1,14 +1,18 @@
-//! The drawing the chunk index holds: pages, layers, objects and the fills and outlines they name
-//! (R19 to R23). Records are decoded only when an object refers to them.
+//! The drawing the chunk index holds: pages, layers, objects and the fills, outlines and bitmaps
+//! they name (R19 to R23, R79). Records are decoded only when an object refers to them.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use crate::bitmap::{self, Fault};
 use crate::bytes::Rd;
 use crate::geometry;
 use crate::inline;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
-use crate::model::{Blend, Color, Drawing, Flags, Geometry, Guideline, Layer, LayerKind, Matrix, Object, Outline, Page, Pt, Shape};
+use crate::model::{
+    Blend, Color, Drawing, Flags, Geometry, Guideline, Image, Layer, LayerKind, Matrix, Mono, Object, Outline, Page, Pixels, Pt, Raster, Shape,
+};
 use crate::records::{self, Loda};
 use crate::riff::{Chunk, Index, push};
 use crate::styles::Styles;
@@ -18,6 +22,7 @@ use crate::{Error, Warning};
 const RECTANGLE: u32 = 1;
 const ELLIPSE: u32 = 2;
 const CURVE: u32 = 3;
+const BITMAP: u32 = 5;
 const POLYGON: u32 = 0x14;
 const GUIDELINE: u32 = 0x16;
 const PATH: u32 = 0x25;
@@ -34,6 +39,9 @@ const ARG_POLYGON: u32 = 11000;
 const ARG_WINDING: u32 = 14001;
 const ARG_GUIDE: u32 = 16000;
 const ARG_PAGE_SIZE: u32 = 19130;
+/// Where a bitmap object's image id lies in its argument 30: after four coordinates and 32 bytes
+/// (R79).
+const BITMAP_ID_AT: usize = 48;
 
 /// What a RIFF file that names a version before 3 is refused as.
 const BEFORE_3: &str = "RIFF files of versions before 3";
@@ -49,6 +57,15 @@ struct Ctx<'a, 'b> {
     outline_chunks: HashMap<u32, &'b [u8]>,
     fills: HashMap<u32, Option<Color>>,
     outlines: HashMap<u32, Option<Outline>>,
+    /// The `bmp ` chunks in file order, the first whose id is not yet in `bitmap_chunks`, and
+    /// those already looked at by image id (R78). The chunks are looked at in file order only as
+    /// far as the bitmap an object names: none when no object names a bitmap, and none after the
+    /// last one named. Only the bitmaps objects name are decoded.
+    bitmap_list: Vec<&'b Chunk>,
+    bitmap_next: usize,
+    bitmap_chunks: HashMap<u32, &'b [u8]>,
+    /// Bitmaps by image id, decoded on first use.
+    bitmaps: HashMap<u32, Option<Arc<Raster>>>,
     /// The styles objects name in argument 200 (R45): `Err` when the file's style table doesn't
     /// parse.
     styles: Result<Styles, ()>,
@@ -120,6 +137,10 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         outline_chunks: HashMap::new(),
         fills: HashMap::new(),
         outlines: HashMap::new(),
+        bitmap_list: std::mem::take(&mut found.bitmaps),
+        bitmap_next: 0,
+        bitmap_chunks: HashMap::new(),
+        bitmaps: HashMap::new(),
         styles,
         clips: HashMap::new(),
         open_clips: Vec::new(),
@@ -172,6 +193,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
 struct Found<'i> {
     fills: Vec<&'i Chunk>,
     outlines: Vec<&'i Chunk>,
+    bitmaps: Vec<&'i Chunk>,
     mcfg: Option<&'i Chunk>,
     guid: Option<&'i Chunk>,
     stlt: Option<&'i Chunk>,
@@ -179,14 +201,15 @@ struct Found<'i> {
     pages: Vec<&'i Chunk>,
 }
 
-/// Every fill, outline, `LIST clpt` and page in file order, and the first `mcfg`, `guid` and
-/// `LIST stlt`; pages are not looked into.
+/// Every fill, outline, bitmap, `LIST clpt` and page in file order, and the first `mcfg`, `guid`
+/// and `LIST stlt`; pages are not looked into.
 fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
     let mut stack: Vec<&Chunk> = ix.children(root).iter().rev().collect();
     while let Some(c) = stack.pop() {
         match &c.id {
             b"fild" | b"fill" => found.fills.push(c),
             b"outl" => found.outlines.push(c),
+            b"bmp " => found.bitmaps.push(c),
             b"mcfg" => found.mcfg = found.mcfg.or(Some(c)),
             b"guid" => found.guid = found.guid.or(Some(c)),
             // Before version 7 the list holds chunks, which are looked through.
@@ -285,6 +308,7 @@ fn flag_bits([b0, b1, _, _]: [u8; 4]) -> Flags {
 fn inherit(o: &mut Object, f: Flags) {
     let own = match o {
         Object::Shape(s) => &mut s.flags,
+        Object::Image(i) => &mut i.flags,
         Object::Group { flags, .. } => flags,
         Object::Clip { container, .. } => &mut container.flags,
     };
@@ -596,33 +620,31 @@ impl<'a, 'b> Ctx<'a, 'b> {
             guides.extend(loda.arg(ARG_GUIDE).and_then(|b| guideline(b, &self.p)).map(|g| Guideline { hidden: flags.hidden, ..g }));
             return None;
         }
+        // Bitmaps are read from version 6 (R79); earlier ones are left out as objects not read.
+        if loda.kind == BITMAP
+            && let Some(head) = self.p.bmp_head
+        {
+            return self.image(&loda, list, head, flags);
+        }
         if self.p.inline_styles {
             return self.inline_object(&loda, outer, flags);
         }
         let geometry = self.geometry(&loda)?;
-        // A uniform transparency from version 13 applies (R47); a lens, and a transparency of
-        // another kind or version, is not applied: the shape shows opaque.
-        let (opacity, blend) = match loda.arg(ARG_LENS) {
-            None => (1.0, Blend::Normal),
-            Some(b) => match records::transparency(b).filter(|_| self.p.tagged) {
-                Some(t) => t,
-                None => {
-                    push(self.warn, Warning::Lenses);
-                    (1.0, Blend::Normal)
-                }
-            },
-        };
+        let (opacity, blend) = self.see_through(&loda);
         let nonzero = self.nonzero(&loda);
-        // A transform that is there but can't be read is damage; the shape stays where it is.
-        let matrix = match self.own(list, Own::Trfd)? {
-            None => Matrix::IDENTITY,
-            Some(c) => self.trfd(c).unwrap_or_else(|| {
-                push(self.warn, Warning::Damaged);
-                Matrix::IDENTITY
-            }),
-        };
-        // Without a fill or outline argument of its own, an object takes its style's (R45). The
-        // style id is a u16 in files of 16-bit fields.
+        let matrix = self.own_matrix(list)?;
+        let (fill, outline) = self.paint(&loda);
+        let shape = Box::new(Shape { geometry, matrix, fill, outline, nonzero, opacity, blend, flags });
+        // A container clips the group its argument 8005 names (R46).
+        Some(match loda.arg(ARG_CONTAINER).and_then(|b| self.id(b)) {
+            Some(id) => self.clip(shape, id, guides),
+            None => Object::Shape(shape),
+        })
+    }
+
+    /// An object's fill and outline. Without a fill or outline argument of its own, an object
+    /// takes its style's (R45). The style id is a u16 in files of 16-bit fields.
+    fn paint(&mut self, loda: &Loda) -> (Option<Color>, Option<Outline>) {
         let style = loda.arg(ARG_STYLE).and_then(|b| if self.p.short { self.short_id(b) } else { self.id(b) });
         let fill_id = match loda.arg(ARG_FILL) {
             Some(b) => self.id(b),
@@ -634,12 +656,135 @@ impl<'a, 'b> Ctx<'a, 'b> {
         };
         let fill = fill_id.and_then(|id| self.fill(id));
         let outline = outline_id.and_then(|id| self.outline(id));
-        let shape = Box::new(Shape { geometry, matrix, fill, outline, nonzero, opacity, blend, flags });
-        // A container clips the group its argument 8005 names (R46).
-        Some(match loda.arg(ARG_CONTAINER).and_then(|b| self.id(b)) {
-            Some(id) => self.clip(shape, id, guides),
-            None => Object::Shape(shape),
+        (fill, outline)
+    }
+
+    /// An object's opacity and blend mode. A uniform transparency from version 13 applies (R47); a
+    /// lens, and a transparency of another kind or version, is not applied: the object shows
+    /// opaque.
+    fn see_through(&mut self, loda: &Loda) -> (f32, Blend) {
+        match loda.arg(ARG_LENS) {
+            None => (1.0, Blend::Normal),
+            Some(b) => match records::transparency(b).filter(|_| self.p.tagged) {
+                Some(t) => t,
+                None => {
+                    push(self.warn, Warning::Lenses);
+                    (1.0, Blend::Normal)
+                }
+            },
+        }
+    }
+
+    /// The transform an object keeps in its `trfd` (R8). One that is there but can't be read is
+    /// damage; the object stays where it is. `None` when the search for it stopped at the clipped
+    /// chunk limit.
+    fn own_matrix(&mut self, list: &'b Chunk) -> Option<Matrix> {
+        Some(match self.own(list, Own::Trfd)? {
+            None => Matrix::IDENTITY,
+            Some(c) => self.trfd(c).unwrap_or_else(|| {
+                push(self.warn, Warning::Damaged);
+                Matrix::IDENTITY
+            }),
         })
+    }
+
+    /// A bitmap object (R79): the bitmap that its argument 30 names, in the box from its first
+    /// corner (the bitmap's top left) to its second (the bottom right), then placed by its own
+    /// transform. An argument that is missing or short, an empty box, or a bitmap that isn't
+    /// there or can't be read is damage; a bitmap of a model not read or past the bitmap limits
+    /// is left out with that warning. `head` is where the `bmp ` chunk's header lies after its
+    /// image id (R78).
+    fn image(&mut self, loda: &Loda, list: &'b Chunk, head: usize, flags: Flags) -> Option<Object> {
+        let place = loda.arg(ARG_COORDS).and_then(|b| {
+            let mut r = Rd::new(b);
+            let corners = [
+                records::coord(&mut r, &self.p)?,
+                records::coord(&mut r, &self.p)?,
+                records::coord(&mut r, &self.p)?,
+                records::coord(&mut r, &self.p)?,
+            ];
+            Some((corners, Rd::at(b, BITMAP_ID_AT).u32()?))
+        });
+        let Some(([x1, y1, x2, y2], id)) = place.filter(|([x1, y1, x2, y2], _)| x1 != x2 && y1 != y2) else {
+            push(self.warn, Warning::Damaged);
+            return None;
+        };
+        let raster = self.bitmap(id, head)?;
+        let (w, h) = (f64::from(raster.width), f64::from(raster.height));
+        let fit = Matrix([(x2 - x1) / w, 0.0, 0.0, (y2 - y1) / h, x1, y1]);
+        let (opacity, blend) = self.see_through(loda);
+        let matrix = self.own_matrix(list)?.after(&fit);
+        let (fill, outline) = self.paint(loda);
+        // A bitmap does not clip: a group its argument 8005 names is left out as objects not read.
+        if loda.arg(ARG_CONTAINER).is_some() {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
+        // A 1-bit bitmap's black pixels take the outline's color and its white pixels the fill
+        // (R79). Black and white are the defaults only when the object carries no fill, no
+        // outline and no style; otherwise a paint it resolves to none of leaves those pixels clear.
+        let mono = matches!(raster.pixels, Pixels::Mono(_)).then(|| {
+            if [ARG_FILL, ARG_OUTLINE, ARG_STYLE].iter().any(|&a| loda.arg(a).is_some()) {
+                Mono { foreground: outline.as_ref().map(|o| o.color.clone()), background: fill.clone() }
+            } else {
+                Mono { foreground: Some(Color::Gray(1.0)), background: Some(Color::Gray(0.0)) }
+            }
+        });
+        Some(Object::Image(Box::new(Image { raster, matrix, fill, outline, mono, opacity, blend, flags })))
+    }
+
+    /// The bitmap of image `id`, decoded once however many objects show it; `None` with a
+    /// warning when it can't be read.
+    fn bitmap(&mut self, id: u32, head: usize) -> Option<Arc<Raster>> {
+        if let Some(read) = self.bitmaps.get(&id) {
+            return read.clone();
+        }
+        let read = match self.bitmap_chunk(id) {
+            None => {
+                push(self.warn, Warning::Damaged);
+                None
+            }
+            Some(b) => match bitmap::read(b, head, |bytes| self.budget.take_bitmap(bytes)) {
+                Ok(read) => {
+                    if read.damaged {
+                        push(self.warn, Warning::Damaged);
+                    }
+                    Some(Arc::new(read.raster))
+                }
+                Err(Fault::Damaged) => {
+                    push(self.warn, Warning::Damaged);
+                    None
+                }
+                Err(Fault::Unsupported) => {
+                    push(self.warn, Warning::UnsupportedObjects);
+                    None
+                }
+                Err(Fault::Limit) => {
+                    push(self.warn, Warning::TooDeep);
+                    None
+                }
+            },
+        };
+        self.bitmaps.insert(id, read.clone());
+        read
+    }
+
+    /// The first `bmp ` chunk of image `id`: one already looked at, or the next in file order
+    /// whose id it is, the ids of those passed on the way kept.
+    fn bitmap_chunk(&mut self, id: u32) -> Option<&'b [u8]> {
+        if let Some(b) = self.bitmap_chunks.get(&id) {
+            return Some(b);
+        }
+        while let Some(&c) = self.bitmap_list.get(self.bitmap_next) {
+            self.bitmap_next += 1;
+            let b = self.ix.data(c);
+            if let Some(k) = bitmap::id(b) {
+                let first = *self.bitmap_chunks.entry(k).or_insert(b);
+                if k == id {
+                    return Some(first);
+                }
+            }
+        }
+        None
     }
 
     /// `container` and the objects of the clipped group `id`, which keep their own transforms.
@@ -900,6 +1045,10 @@ mod tests {
             outline_chunks: HashMap::from([(1, record.as_slice())]),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             open_clips: Vec::new(),

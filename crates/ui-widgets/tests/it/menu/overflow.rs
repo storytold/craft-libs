@@ -67,9 +67,8 @@ fn until(fixture: &mut Fixture, frames: usize, events: impl Fn() -> Vec<egui::Ev
 
 /// [`until`] with the clock moved on by `step` before each frame, beyond the frame's own.
 fn until_stepped(fixture: &mut Fixture, frames: usize, step: f64, events: impl Fn() -> Vec<egui::Event>, done: impl Fn(&Fixture) -> bool) -> bool {
-    for frame in 0..frames {
+    for _ in 0..frames {
         if done(fixture) {
-            eprintln!("DIAG overflow until: held after {frame} frames");
             return true;
         }
         fixture.advance(step).frame(events());

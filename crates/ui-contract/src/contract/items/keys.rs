@@ -204,7 +204,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if !(forward || back) {
             return;
         }
-        if props.delete_target == crate::contract::DeleteTarget::FocusOrHover {
+        if props.hover_keys.delete {
             let picked = self.placed().rows();
             if !picked.is_empty() {
                 self.events.push(CollectionEvent::Delete(self.keys_at(&picked)));
