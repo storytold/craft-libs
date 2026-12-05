@@ -701,3 +701,83 @@ fn a_distance_label_sits_beside_the_middle_and_a_dotted_extension_alternates_dot
         }
     }
 }
+
+/// A tool that paints, in [`MEASURED`], a level distance along y 200 from x 100 to 300 with an arrowhead at its end,
+/// an upright one down x 400 from y 100 to 300 with an arrowhead at its start, and a plain level one along y 260.
+struct EdgeMeasured;
+
+impl CanvasTool for EdgeMeasured {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, cx: &ToolContext<'_>) {
+        let measures = [
+            Measure::new(Point::new(100.0, 200.0), Point::new(300.0, 200.0)).with_end_arrowhead(),
+            Measure::new(Point::new(400.0, 100.0), Point::new(400.0, 300.0)).with_start_arrowhead(),
+            Measure::new(Point::new(100.0, 260.0), Point::new(300.0, 260.0)),
+        ];
+        cx.paint_smart_guides(&SmartGuides::new(&[], &measures).color(DataColor::new(MEASURED)));
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the guide commands")
+    }
+}
+
+/// The slanted segments stroked in `color` among `shapes`.
+fn slanted_in(shape: &egui::Shape, color: egui::Color32, legs: &mut Vec<[Pos2; 2]>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| slanted_in(shape, color, legs)),
+        egui::Shape::LineSegment { points, stroke } if stroke.color == color && (points[1] - points[0]).abs().min_elem() > 0.5 => {
+            legs.push(*points);
+        }
+        _ => {}
+    }
+}
+
+// A distance marked to end in an arrowhead there (photocraft#19848, a distance to the canvas edge) gets an open head
+// at that end only: two legs from a tip on the end, one each side of the line, reaching back along it as far as across
+// it, the same size in points at every zoom and display scale. Unmarked ends and distances keep their caps.
+#[trial]
+fn a_marked_distance_end_gets_an_open_arrowhead_of_one_size_at_every_zoom() {
+    let mut reach = Vec::new();
+    for (zoom, ppp) in [(1.0, 1.0), (2.0, 1.0), (0.5, 2.0)] {
+        let mut fixture = ToolFixture::with_view("Document", EdgeMeasured, view_at(zoom), |_, _| {});
+        fixture.fixture().pixels_per_point(ppp);
+        let mut legs = Vec::new();
+        for shape in &fixture.fixture().frame_shapes() {
+            slanted_in(shape, MEASURED, &mut legs);
+        }
+        assert_eq!(legs.len(), 4, "two legs at each of the two marked ends, none elsewhere, at {zoom} {ppp}: {legs:?}");
+        // Each leg runs from a tip it shares with one other leg, at 45 degrees to the line.
+        let mut heads: Vec<(Pos2, Vec<Vec2>)> = Vec::new();
+        for leg in &legs {
+            let tip = [leg[0], leg[1]]
+                .into_iter()
+                .find(|p| legs.iter().filter(|other| other[0].distance(*p) < 0.01 || other[1].distance(*p) < 0.01).count() == 2)
+                .unwrap_or_else(|| panic!("each leg meets another at its tip at {zoom} {ppp}: {legs:?}"));
+            let back = if leg[0] == tip { leg[1] - tip } else { leg[0] - tip };
+            assert!((back.x.abs() - back.y.abs()).abs() < 0.05, "45 degrees to the line at {zoom} {ppp}: {back:?}");
+            reach.push(back.x.abs());
+            match heads.iter_mut().find(|(t, _)| t.distance(tip) < 0.01) {
+                Some((_, backs)) => backs.push(back),
+                None => heads.push((tip, vec![back])),
+            }
+        }
+        // The level head (left of the upright one) points right, at the distance's end: its legs open back to the
+        // left, one above the line and one below. The upright head points up, at the distance's start.
+        heads.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        let [(level_tip, level), (upright_tip, upright)] = &heads[..] else { panic!("one head per marked end at {zoom} {ppp}: {heads:?}") };
+        assert!(upright_tip.y < level_tip.y, "the upright head is at its top end: {heads:?}");
+        assert!(level.iter().all(|back| back.x < 0.0) && level[0].y * level[1].y < 0.0, "{level:?}");
+        assert!(upright.iter().all(|back| back.y > 0.0) && upright[0].x * upright[1].x < 0.0, "{upright:?}");
+    }
+    assert!(reach.iter().all(|r| *r > 2.0 && (r - reach[0]).abs() < 0.05), "one size in points at every zoom and scale: {reach:?}");
+}
