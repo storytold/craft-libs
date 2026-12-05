@@ -687,8 +687,9 @@ pub fn width(ctx: &Context, id: Id) -> Option<f32> {
 }
 
 /// The texts and widths a memoized view's sizing run handed forward ([`emit_text`], [`emit_width`]), in the order it
-/// did: content outside the view reads them in the pass, so a sizing run that takes the view's kept measure in place
-/// of running hands them forward again ([`hand_forward_again`]).
+/// did, and the leasts of its leaves it noted for the body around it (`note_least`, with whether the call read inputs
+/// besides the room): content outside the view reads them in the pass, so a sizing run that takes the view's kept
+/// measure in place of running hands them forward again ([`hand_forward_again`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Handed(Arc<[(Id, Recorded)]>, Arc<[(Id, Least)]>);
 
@@ -1006,7 +1007,10 @@ pub(crate) fn probing<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
 /// answer). A measuring run adds them to the innermost body's transcript. A real run inside a body whose records a
 /// kept transcript gave checks each call the transcript holds for the component, once per pass: a kept call this run
 /// made too (same proposal and room, no inputs read besides the room) compares with this run's answer, and any other
-/// is asked again (`ask`) under the inputs it read. `ask` runs outside the memory's lock.
+/// is asked again (`ask`) under the inputs it read. A measuring run of a leaf with no entry open (one behind a memoized
+/// view's boundary) notes its `Proposal::Min` answer as the body's least for it (`note_least`); a real run also checks
+/// that kept least (`check_least`), which asks the leaf for `Proposal::Min` again when the run made no such call.
+/// `ask` runs outside the memory's lock.
 pub(crate) fn leaf_call(ctx: &Context, id: Id, calls: &mut [Call], mut ask: impl FnMut(Proposal, Option<f32>) -> Vec2) {
     let moment = Moment::of(ctx);
     if !real(ctx) {
@@ -1125,7 +1129,8 @@ pub(crate) fn leaf_fill(ctx: &Context, id: Id, body: Id, axis: Axis) {
 /// body's first sweep asked of it (`layout::counting_fills`), as the transcript of that body holds it. A measuring run
 /// reads the transcript open now; a real run the one its content scope is checked against, or the one this pass's
 /// measuring run left. 0 when the body asked it none. The answer is the transcript's, so it is asked again only when
-/// the body measures again.
+/// the body measures again; for a leaf behind a memoized view's boundary the answer is the least the body noted apart
+/// from the transcript's leaves (`note_least`), which a real run of the leaf asks again (`check_least`).
 pub(crate) fn fill_least(ctx: &Context, id: Id, axis: Axis) -> f32 {
     fn least_of(leaf: &Leaf, axis: Axis) -> Option<f32> {
         let call = leaf.calls.iter().find(|call| call.proposal == Proposal::Min)?;

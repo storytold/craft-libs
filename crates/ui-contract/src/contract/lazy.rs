@@ -324,13 +324,18 @@ fn open_record(ctx: &egui::Context, audited: bool) {
 
 /// The flow facts of the body around a child shown under `env` (`Place::flow`). A memoized view's also hold where it
 /// stands in that body's flow, which its content goes on with (`layout::open_view_flow`), and the row line its children
-/// take their slots on (`children_on_line`) of the view `id` in a run of this kind (`sizing`).
+/// take their slots on (`children_on_line`) of the view `id` in a run of this kind (`sizing`), and the share of the body
+/// its filling children take, when its content filled the axis that body shares.
 fn flow_around(ctx: &egui::Context, env: &Env, memo: bool, id: egui::Id, sizing: bool) -> Flow {
     if !memo {
         return env.flow();
     }
     let line = env.row_line.filter(|_| children_on_line(ctx, env, id, sizing)).map(|line| (line.centre, line.height));
-    env.flow().in_flow(crate::layout::flow_start(ctx, env), env.flow_gap()).on_line(line)
+    // Only a view whose content filled the axis the body shares takes the body's share into its place.
+    let share = env
+        .shares()
+        .and_then(|axis| lazy::fills(ctx, id, sizing).filter(|(along, _)| *along == axis).and_then(|_| crate::layout::fill_share(env, axis)));
+    env.flow().in_flow(crate::layout::flow_start(ctx, env), env.flow_gap()).with_share(share).on_line(line)
 }
 
 /// Where content of `size` starts in `region`: at its start edge, the right one in a right-to-left layout.
@@ -393,7 +398,9 @@ fn place_view(ui: &mut Ui, env: &Env, rect: Rect) -> Rect {
 /// whole pixels that put the centre of the extent it took (in this pass's measuring run, else its last real run) there.
 /// A view taller than that reaches, and a view no run measured yet, stays at the row's top. The room keeps its size, so a
 /// kept run replays moved with it. Only a direct child of the row moves (`RowLine::places`): a view nested in another
-/// view's content stands in the room the outer view already moved.
+/// view's content stands in the room the outer view already moved. A view whose children take their slots on the line
+/// (`children_on_line`) does not move: its room stays unmoved, and its children, which are the row's own children that
+/// fill it, sit on the line themselves.
 fn on_row_line(ui: &Ui, env: &Env, id: egui::Id, room: Rect) -> Rect {
     if children_on_line(ui.ctx(), env, id, ui.is_sizing_pass()) {
         return room;

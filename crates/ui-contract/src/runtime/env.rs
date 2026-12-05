@@ -85,7 +85,10 @@ pub(crate) struct FooterSlotOf {
 /// it, whether the view runs in a least measure, the
 /// axes a scrolling body leaves unbounded, whether it fills a beside label's cell, whether its leaves fit the view's
 /// room (`Scoped::view_fits`), and where the view stands in that body's flow: whether it starts the flow, after a rule
-/// or not (`layout::flow_start`), and the gap a `Stack` body leaves before it (`Scoped::flow_gap`). A measuring run of a
+/// or not (`layout::flow_start`), and the gap a `Stack` body leaves before it (`Scoped::flow_gap`). For a view whose
+/// content fills the shared axis it also holds the share of one weight the body gives its filling children
+/// (`Flow::with_share`), and for a view whose children take their slots on the row line, the centre and height of that
+/// line (`Flow::on_line`): a new share or a moved line runs the view. A measuring run of a
 /// container or a row lays the view out under other facts than its real run, so they are a fact of the view's place,
 /// which each kind of run compares on its own (`lazy::Place`, `lazy::Measured`), not of its key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,7 +98,8 @@ pub(crate) struct Flow {
     content: (bool, bool),
     shares: Option<craft_behavior::Axis>,
     /// The bits of the share of one weight the body gives the children that fill it (`Scoped::fill_share`), while it
-    /// shares: a memoized view's filling children take it, so a new share, or the body's counting sweep, runs it.
+    /// shares and the view's content filled the shared axis in its last run (`Flow::with_share`): its filling children
+    /// take it, so a new share, or the body's counting sweep, runs it. `None` for a view whose content fills nothing.
     share: Option<u32>,
     least: bool,
     unbounded: (bool, bool),
@@ -115,6 +119,13 @@ impl Flow {
     /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`).
     pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>) -> Flow {
         Flow { start, gap: gap.map(f32::to_bits), ..self }
+    }
+
+    /// These facts for a view whose content fills the axis the body shares, with `share` the share of one weight the
+    /// body gives the children that fill it (`layout::fill_share`). A view whose content fills nothing there does not
+    /// compare it.
+    pub(crate) fn with_share(self, share: Option<f32>) -> Flow {
+        Flow { share: share.map(f32::to_bits), ..self }
     }
 
     /// These facts for a view whose children take their slots on the row line `line` (`centre`, `height`).
@@ -421,8 +432,9 @@ pub(crate) struct RowLine {
     /// gives `centre` and `height` but is not settled.
     pub(crate) settled: bool,
     /// Whether the children placed in flow under the line take their slots on it and report their lines to the row:
-    /// the row's direct children. The content of a levelled unit stands on the line only to fill it (`fill_size`,
-    /// `line_height`).
+    /// the row's direct children, and the content of a memoized view whose filling children are the row's own
+    /// (`start_view_room`, `children_on_line`). The content of a levelled unit stands on the line only to fill it
+    /// (`fill_size`, `line_height`).
     pub(crate) places: bool,
 }
 
@@ -714,10 +726,7 @@ impl Scoped {
             given_column: self.given_column,
             content: self.content,
             shares: self.shares(),
-            share: match (self.fill_body, self.fill_share) {
-                (Some(_), Some(share)) => Some(share.to_bits()),
-                _ => None,
-            },
+            share: None,
             least: self.least,
             unbounded: self.unbounded,
             cell_fills: self.cell_fills,
