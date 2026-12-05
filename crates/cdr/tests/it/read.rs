@@ -1,7 +1,7 @@
 //! Reading synthetic drawings of every version the reader takes, plain and compressed, and
 //! hostile files.
 
-use craft_cdr::model::{Blend, Cap, Color, Flags, Geometry, Join, LayerKind, Matrix, Object, Segment};
+use craft_cdr::model::{Align, Blend, Cap, Color, Flags, Geometry, Join, LayerKind, Matrix, Object, Segment, Text};
 use craft_cdr::synth::{self, V, chunk, list};
 use craft_cdr::{Error, Limits, Warning, preview, read};
 use proptest::prelude::*;
@@ -12,6 +12,7 @@ fn shapes(objects: &[Object]) -> Vec<&craft_cdr::model::Shape> {
     while let Some(o) = stack.pop() {
         match o {
             Object::Shape(s) => out.push(&**s),
+            Object::Text(_) => {}
             Object::Group { objects: kids, .. } => stack.extend(kids.iter().rev()),
             Object::Clip { container, objects } => {
                 out.push(&**container);
@@ -1197,7 +1198,10 @@ fn graphic_style_drawing(version: u16, table: synth::Node) -> Vec<u8> {
 /// argument wins over the style's.
 #[test]
 fn objects_without_their_own_fill_or_outline_take_their_styles() {
-    let styles = [synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200 }, synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0 }];
+    let styles = [
+        synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200, indent: None },
+        synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0, indent: None },
+    ];
     for version in [700, 800, 801, 900, 1000, 1100, 1200, 1300, 1400, 1500] {
         for text in [false, true] {
             let table = synth::stlt(V(version), &[(0x100, 1)], &[(0x200, 2)], &styles, text);
@@ -1219,7 +1223,10 @@ fn objects_without_their_own_fill_or_outline_take_their_styles() {
 /// version that chunk names.
 #[test]
 fn a_style_table_before_the_version_chunk_reads_by_that_version() {
-    let styles = [synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200 }, synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0 }];
+    let styles = [
+        synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200, indent: None },
+        synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0, indent: None },
+    ];
     let table = synth::stlt(V(1000), &[(0x100, 1)], &[(0x200, 2)], &styles, true);
     let mut file = graphic_style_drawing(1000, chunk(b"junk", vec![]));
     // The drawing's chunks, the table put first, ahead of `vrsn`.
@@ -1239,7 +1246,10 @@ fn a_style_table_before_the_version_chunk_reads_by_that_version() {
 /// the object is drawn with what it holds itself.
 #[test]
 fn a_style_table_that_does_not_parse_is_damage_when_an_object_needs_it() {
-    let styles = [synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200 }, synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0 }];
+    let styles = [
+        synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200, indent: None },
+        synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0, indent: None },
+    ];
     let mut body = synth::stlt_body(V(1000), &[(0x100, 1)], &[(0x200, 2)], &styles, true);
     body.push(0);
     let table = chunk(b"LIST", [b"stlt".to_vec(), body].concat());
@@ -1567,6 +1577,7 @@ fn flags_hide_and_lock_layers_groups_and_objects() {
             .iter()
             .map(|o| match o {
                 Object::Shape(s) => s.flags,
+                Object::Text(t) => t.flags,
                 Object::Group { flags, .. } => *flags,
                 Object::Clip { container, .. } => container.flags,
             })
@@ -1634,7 +1645,10 @@ fn a_winding_flag_fills_nonzero() {
 /// table is read with the 8.01 layout.
 #[test]
 fn a_cdr8_file_whose_version_chunk_names_800_reads_as_801() {
-    let styles = [synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200 }, synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0 }];
+    let styles = [
+        synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200, indent: None },
+        synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0, indent: None },
+    ];
     for named in [800u16, 900, 1300] {
         let table = synth::stlt(V(801), &[(0x100, 1)], &[(0x200, 2)], &styles, true);
         let mut file = graphic_style_drawing(801, table);
@@ -2285,4 +2299,318 @@ fn disp_body(width: u32, rows: u32, bits: u16) -> Vec<u8> {
     let stride = (width * u32::from(bits)).div_ceil(32) * 4;
     b.extend((0..stride * rows).map(|i| (i * 3) as u8));
     b
+}
+
+/// A drawing of `version` (7 to 15) with fonts, a black fill (1) and a red one (7), a style table
+/// whose style 0x30 gives 18-point font record 2 and center alignment and whose style 0x31 names
+/// nothing and takes 0x30's, and one layer of `objects`.
+fn text_drawing(version: u16, objects: Vec<synth::Node>) -> Vec<u8> {
+    text_drawing_with(version, Vec::new(), objects)
+}
+
+/// A [`text_drawing`] whose document list also holds `extra`.
+fn text_drawing_with(version: u16, extra: Vec<synth::Node>, objects: Vec<synth::Node>) -> Vec<u8> {
+    let v = V(version);
+    let mut settings = extra;
+    settings.extend([
+        synth::mcfg(v, 612.0, 792.0),
+        list(
+            b"fntt",
+            vec![synth::font_record(v, 2, 0, "Serif A"), synth::font_record(v, 2, 204, "Serif A Cyr"), synth::font_record(v, 5, 0, "Sans B")],
+        ),
+        list(b"filt", vec![chunk(b"fild", v.fill(1, &synth::color(2, [0, 0, 0, 100]))), chunk(b"fild", v.fill(7, &synth::color(5, [0, 0, 255, 0])))]),
+        synth::stlt_text(
+            v,
+            &[(0x40, 1)],
+            &[synth::FontRow { id: 0x10, font: 2, charset: 0, size: 18.0, style: 0x40 }],
+            &[(0x20, 2)],
+            &[
+                synth::TextStyle { id: 0x30, parent: 0, fill: 0x40, font: 0x10, align: 0x20 },
+                synth::TextStyle { id: 0x31, parent: 0x30, fill: 0, font: 0, align: 0 },
+            ],
+        ),
+    ]);
+    let doc = list(b"doc ", settings);
+    synth::file_of(version, vec![doc, synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)])])
+}
+
+/// The text objects of the first layer of `d`.
+fn texts(d: &craft_cdr::Drawing) -> Vec<&Text> {
+    d.pages[0].layers[0].objects.iter().filter_map(|o| if let Object::Text(t) = o { Some(&**t) } else { None }).collect()
+}
+
+/// The versions whose text layouts differ (R78): 7, 8, 8.01, 10, 12, 13, 14 and 15.
+const TEXT_VERSIONS: [u16; 8] = [700, 800, 801, 1000, 1200, 1300, 1400, 1500];
+
+/// Artistic text of versions 7 to 15 opens as text: each character takes the font, size and
+/// alignment its paragraph's style gives, with what its character style sets over it; bytes read
+/// in their font's character set, the font named by its record in that set; a carriage return
+/// becomes a line break; the object's fill and transform apply unless a character style names
+/// another fill.
+#[test]
+fn artistic_text_opens_with_its_fonts_sizes_and_colors() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    for version in TEXT_VERSIONS {
+        let v = V(version);
+        let bytes = |s: &[u8], style: u8| s.iter().map(move |b| (style, TxChar::Byte(*b))).collect::<Vec<_>>();
+        let mut chars = bytes(b"Hi ", 0);
+        chars.extend(bytes(&[0xD2, 0xC5], 1));
+        chars.extend(bytes(b"\r", 0));
+        chars.extend(bytes(b"B", 2));
+        let styles = vec![
+            CharStyle::default(),
+            CharStyle { font: Some((2, 204)), ..CharStyle::default() },
+            CharStyle { style: Some(0x1000), size: Some(24.0), fill: Some(7), ..CharStyle::default() },
+        ];
+        let paras = vec![TxPara { style: 0x30, styles, chars }, TxPara::plain(0x31, "x")];
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras };
+        let args = [(20, 1u32.to_le_bytes().to_vec()), (200, 0x30u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())];
+        let object = synth::text_object(v, 4, &args, Some([1.0, 0.0, 0.0, 1.0, 10.0, -20.0]), &t);
+        let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert_eq!(d.warnings, Vec::<Warning>::new(), "{version}");
+        let [text] = texts(&d)[..] else { panic!("{version}: {:?}", d.pages[0].layers[0].objects) };
+        assert_eq!(text.frame, None, "{version}");
+        let [_, _, _, _, x, y] = text.matrix.0;
+        assert!((x - 10.0).abs() < 0.01 && (y + 20.0).abs() < 0.01, "{version}: {:?}", text.matrix);
+        let [first, second] = text.paragraphs.as_slice() else { panic!("{version}: {:?}", text.paragraphs) };
+        assert_eq!((first.align, second.align), (Align::Center, Align::Center), "{version}");
+        let runs: Vec<(&str, Option<&str>, u16)> = first.runs.iter().map(|r| (r.text.as_str(), r.font.as_deref(), r.weight)).collect();
+        assert_eq!(
+            runs,
+            [("Hi ", Some("Serif A"), 400), ("ТЕ", Some("Serif A Cyr"), 400), ("\n", Some("Serif A"), 400), ("B", Some("Serif A"), 700)],
+            "{version}"
+        );
+        let sizes: Vec<f64> = first.runs.iter().map(|r| (r.size.unwrap() * 100.0).round() / 100.0).collect();
+        assert_eq!(sizes, [18.0, 18.0, 18.0, 24.0], "{version}");
+        assert_eq!(first.runs[0].fill, Some(Color::Cmyk([0.0, 0.0, 0.0, 1.0])), "{version}");
+        assert!(matches!(first.runs[3].fill, Some(Color::Rgb([r, _, b])) if r > 0.99 && b < 0.01), "{version}: {:?}", first.runs[3].fill);
+        // A style that names no font takes its parent's.
+        let only: Vec<(&str, Option<&str>, Option<f64>)> =
+            second.runs.iter().map(|r| (r.text.as_str(), r.font.as_deref(), r.size.map(f64::round))).collect();
+        assert_eq!(only, [("x", Some("Serif A"), Some(18.0))], "{version}");
+    }
+}
+
+/// Underline in a character style and script position in a paragraph font entry are reported
+/// as not read (R79, R81, R82). Explicit character flags replace paragraph flags; case alone
+/// does not give the unsupported-objects warning.
+#[test]
+fn discarded_text_formatting_is_reported_from_the_flags_the_run_takes() {
+    use synth::{CharStyle, FontRow, TextStyle, TxPara, TxText};
+    let v = V(1100);
+    for (own, base, warns) in
+        [(Some(0x4_0040), 0x40, true), (None, 0x1000_0040, true), (Some(0x40), 0x4_0040, false), (Some(0x2000_0040), 0x40, false)]
+    {
+        let mut para = TxPara::plain(0x30, "text");
+        para.styles[0] = CharStyle { style: own, ..CharStyle::default() };
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
+        let table = synth::stlt_text(
+            v,
+            &[],
+            &[FontRow { id: 0x10, font: 2, charset: 0, size: 18.0, style: base }],
+            &[],
+            &[TextStyle { id: 0x30, parent: 0, fill: 0, font: 0x10, align: 0 }],
+        );
+        let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t);
+        let d = read(&text_drawing_with(1100, vec![table], vec![object]), Limits::default()).unwrap();
+        let run = &texts(&d)[0].paragraphs[0].runs[0];
+        assert_eq!((run.text.as_str(), run.weight), ("text", 400));
+        let expected = if warns { vec![Warning::UnsupportedObjects] } else { vec![] };
+        assert_eq!(d.warnings, expected, "own: {own:?}, base: {base:#x}");
+    }
+}
+
+/// Nonzero paragraph indents, including inherited ones, are reported as not read (R81); an
+/// explicit entry of all zeros overrides the parent's indents without a warning of its own.
+#[test]
+fn discarded_paragraph_indents_are_reported() {
+    use synth::{Style, TxPara, TxText};
+    let v = V(1100);
+    for left in [10.0, 0.0] {
+        let table = synth::stlt(
+            v,
+            &[],
+            &[],
+            &[
+                Style { id: 0x50, parent: 0, fill: 0, outline: 0, indent: Some((0x60, left)) },
+                Style { id: 0x51, parent: 0x50, fill: 0, outline: 0, indent: None },
+                Style { id: 0x52, parent: 0x50, fill: 0, outline: 0, indent: Some((0x61, 0.0)) },
+            ],
+            false,
+        );
+        for style in [0x50, 0x51, 0x52] {
+            let paras = vec![TxPara::plain(style, "text")];
+            let t = TxText { frame: 9, artistic: false, on_path: false, frame_34: false, paras };
+            let object = synth::text_object(v, 6, &[synth::frame_arg(v, 200.0, 100.0)], None, &t);
+            let d = read(&text_drawing_with(1100, vec![table.clone()], vec![object]), Limits::default()).unwrap();
+            let content: String = texts(&d)[0].paragraphs[0].runs.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(content, "text");
+            let expected = if left != 0.0 && style != 0x52 { vec![Warning::UnsupportedObjects] } else { vec![] };
+            assert_eq!(d.warnings, expected, "style: {style:#x}, left: {left}");
+        }
+    }
+}
+
+/// Paragraph text opens in its frame, which hangs from the origin; a version 8 frame laid out as
+/// version 8.01 lays it out reads too.
+#[test]
+fn paragraph_text_opens_in_its_frame() {
+    use synth::{TxPara, TxText};
+    for (version, frame_34) in TEXT_VERSIONS.iter().map(|v| (*v, false)).chain([(800, true)]) {
+        let v = V(version);
+        let t = TxText { frame: 9, artistic: false, on_path: false, frame_34, paras: vec![TxPara::plain(0x30, "one"), TxPara::plain(0x30, "two")] };
+        let object = synth::text_object(v, 6, &[(200, 0x30u32.to_le_bytes().to_vec()), synth::frame_arg(v, 200.0, 100.0)], None, &t);
+        let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert_eq!(d.warnings, Vec::<Warning>::new(), "{version} {frame_34}");
+        let [text] = texts(&d)[..] else { panic!("{version} {frame_34}: {:?}", d.pages[0].layers[0].objects) };
+        let (w, h) = text.frame.unwrap();
+        assert!((w - 200.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "{version}: {w} {h}");
+        let words: Vec<&str> = text.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.text.as_str())).collect();
+        assert_eq!(words, ["one", "two"], "{version} {frame_34}");
+    }
+}
+
+/// A container whose clipped group holds only text clips that text.
+#[test]
+fn a_container_clips_a_group_of_text_alone() {
+    use synth::{TxPara, TxText};
+    for version in [700, 1500] {
+        let v = V(version);
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "inside")] };
+        let text = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], Some([1.0, 0.0, 0.0, 1.0, 5.0, 6.0]), &t);
+        let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+        let file = text_drawing_with(version, vec![synth::clpt(vec![(0x77, vec![text])])], vec![container]);
+        let d = read(&file, Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        let objects = &d.pages[0].layers[0].objects;
+        let [Object::Clip { objects: clipped, .. }] = objects.as_slice() else { panic!("{version}: {objects:?}") };
+        let [Object::Text(text)] = clipped.as_slice() else { panic!("{version}: {clipped:?}") };
+        assert_eq!(text.paragraphs[0].runs[0].text, "inside", "{version}");
+        assert!(d.warnings.is_empty(), "{version}: {:?}", d.warnings);
+    }
+}
+
+/// From version 12 a character marked wide is a UTF-16 unit; units of a surrogate pair join, also
+/// when they name two character styles that look the same.
+#[test]
+fn wide_characters_from_version_12_read_as_utf16() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    for version in [1200, 1500] {
+        let v = V(version);
+        let chars = vec![(0, TxChar::Byte(b'a')), (0, TxChar::Wide(0x0416)), (0, TxChar::Wide(0xD83D)), (1, TxChar::Wide(0xDE00))];
+        let t = TxText {
+            frame: 9,
+            artistic: true,
+            on_path: false,
+            frame_34: false,
+            paras: vec![TxPara { style: 0x30, styles: vec![CharStyle::default(), CharStyle::default()], chars }],
+        };
+        let d = read(&text_drawing(version, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]), Limits::default())
+            .unwrap();
+        assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "aЖ😀", "{version}");
+    }
+}
+
+/// The units of a surrogate pair that name two character styles of different looks still read
+/// as one character, in the look of the first unit.
+#[test]
+fn a_surrogate_pair_across_a_style_boundary_reads_as_one_character() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    for version in [1200, 1500] {
+        let v = V(version);
+        let chars = vec![(0, TxChar::Wide(0xD83D)), (1, TxChar::Wide(0xDE00)), (1, TxChar::Byte(b'b'))];
+        let styles = vec![CharStyle { size: Some(10.0), ..CharStyle::default() }, CharStyle { size: Some(20.0), ..CharStyle::default() }];
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara { style: 0x30, styles, chars }] };
+        let d = read(&text_drawing(version, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]), Limits::default())
+            .unwrap();
+        let runs: Vec<(&str, Option<f64>)> = texts(&d)[0].paragraphs[0].runs.iter().map(|r| (r.text.as_str(), r.size.map(f64::round))).collect();
+        assert_eq!(runs, [("😀", Some(10.0)), ("b", Some(20.0))], "{version}");
+    }
+}
+
+/// A `txsm` chunk cut short is damage and its text is left out; a paragraph text without its
+/// frame is damage too. Text past the characters a read takes is left out with the limit warning.
+#[test]
+fn damaged_text_and_text_past_the_limit_are_left_out() {
+    use synth::{TxPara, TxText};
+    let v = V(1100);
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "four")] };
+    let mut body = synth::txsm(v, &t);
+    body.pop();
+    let cut = synth::object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None);
+    let cut = match cut {
+        synth::Node::List(form, mut kids) => {
+            kids.push(chunk(b"txsm", body));
+            synth::Node::List(form, kids)
+        }
+        other => other,
+    };
+    let frameless = synth::text_object(v, 6, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &TxText { artistic: false, ..t.clone() });
+    for object in [cut, frameless] {
+        let d = read(&text_drawing(1100, vec![object]), Limits::default()).unwrap();
+        assert!(texts(&d).is_empty());
+        assert_eq!(d.warnings, [Warning::Damaged]);
+    }
+    let file = text_drawing(1100, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]);
+    // One character style and four characters.
+    let d = read(&file, Limits { text: 4, ..Limits::default() }).unwrap();
+    assert!(texts(&d).is_empty());
+    assert_eq!(d.warnings, [Warning::TooDeep]);
+    let d = read(&file, Limits { text: 5, ..Limits::default() }).unwrap();
+    assert_eq!(texts(&d).len(), 1);
+    // A paragraph text without its frame is damage before its characters are read, so the
+    // character limit is not reached.
+    let frameless = synth::text_object(v, 6, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &TxText { artistic: false, ..t });
+    let d = read(&text_drawing(1100, vec![frameless]), Limits { text: 4, ..Limits::default() }).unwrap();
+    assert!(texts(&d).is_empty());
+    assert_eq!(d.warnings, [Warning::Damaged]);
+}
+
+/// Every run of text counts its outline's dashes toward the read's dashes; past them its outline
+/// is solid, with the limit warning. A turned or shifted character is reported as not read.
+#[test]
+fn text_runs_count_their_dashes_and_moved_characters_are_reported() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    let v = V(1100);
+    let pen = synth::Pen { line_type: 4, width: 1.0, cap: 0, join: 0 };
+    let dashed = list(b"otlt", vec![chunk(b"outl", v.outline(3, pen, &synth::color(2, [0, 0, 0, 100]), &[3, 1]))]);
+    // The first two runs take the object's outline, the last two their style's.
+    let styles = vec![
+        CharStyle { size: Some(10.0), ..CharStyle::default() },
+        CharStyle { size: Some(20.0), ..CharStyle::default() },
+        CharStyle { size: Some(10.0), outline: Some(3), ..CharStyle::default() },
+        CharStyle { size: Some(20.0), outline: Some(3), ..CharStyle::default() },
+    ];
+    let chars = [0, 1, 2, 3].iter().map(|s| (*s, TxChar::Byte(b'a'))).collect();
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara { style: 0x30, styles, chars }] };
+    let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec()), (10, 3u32.to_le_bytes().to_vec())], None, &t);
+    let file = text_drawing_with(1100, vec![dashed], vec![object]);
+    let dashes = |d: &craft_cdr::Drawing| texts(d)[0].paragraphs[0].runs.iter().map(|r| r.outline.as_ref().unwrap().dashes.len()).collect::<Vec<_>>();
+    let d = read(&file, Limits::default()).unwrap();
+    assert_eq!((dashes(&d), d.warnings.clone()), (vec![2, 2, 2, 2], vec![]));
+    let d = read(&file, Limits { dashes: 8, ..Limits::default() }).unwrap();
+    assert_eq!((dashes(&d), d.warnings.clone()), (vec![2, 2, 2, 2], vec![]));
+    let d = read(&file, Limits { dashes: 7, ..Limits::default() }).unwrap();
+    assert_eq!(dashes(&d), [2, 2, 2, 0]);
+    assert_eq!(d.warnings, [Warning::TooDeep]);
+    let mut para = TxPara::plain(0x30, "up");
+    para.styles[0].shift = Some((0, 40));
+    let moved = TxText { paras: vec![para], ..t };
+    let d =
+        read(&text_drawing(1100, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &moved)]), Limits::default()).unwrap();
+    assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "up");
+    assert_eq!(d.warnings, [Warning::UnsupportedObjects]);
+}
+
+/// Text set along a path comes in as straight text, with the unsupported-objects warning.
+#[test]
+fn text_on_a_path_reads_as_straight_text() {
+    use synth::{TxPara, TxText};
+    for version in [700, 1300] {
+        let v = V(version);
+        let t = TxText { frame: 9, artistic: true, on_path: true, frame_34: false, paras: vec![TxPara::plain(0x30, "curve")] };
+        let d = read(&text_drawing(version, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]), Limits::default())
+            .unwrap();
+        assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "curve", "{version}");
+        assert_eq!(d.warnings, [Warning::UnsupportedObjects], "{version}");
+    }
 }
