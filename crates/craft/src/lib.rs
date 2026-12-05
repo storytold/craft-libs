@@ -12,10 +12,16 @@ pub use craft_aaf as aaf;
 pub use craft_aep as aep;
 #[cfg(feature = "affinity")]
 pub use craft_affinity as affinity;
+#[cfg(feature = "agent-bridge")]
+pub use craft_agent_bridge as agent_bridge;
 #[cfg(feature = "ai")]
 pub use craft_ai as ai;
+#[cfg(feature = "ai-assistant-dialog")]
+pub use craft_ai_assistant_dialog as ai_assistant_dialog;
 #[cfg(feature = "ai-core")]
 pub use craft_ai_core as ai_core;
+#[cfg(feature = "ai-decomposer")]
+pub use craft_ai_decomposer as ai_decomposer;
 #[cfg(feature = "android-res")]
 pub use craft_android_res as android_res;
 #[cfg(feature = "anicraft-format")]
@@ -173,6 +179,8 @@ pub use craft_gpu_wgpu as gpu_wgpu;
 pub use craft_gpu_yuv as gpu_yuv;
 #[cfg(feature = "gridcraft-format")]
 pub use craft_gridcraft_format as gridcraft_format;
+#[cfg(feature = "guide")]
+pub use craft_guide as guide;
 #[cfg(feature = "gzip")]
 pub use craft_gzip as gzip;
 #[cfg(feature = "har")]
@@ -321,6 +329,8 @@ pub use craft_press_print as press_print;
 pub use craft_print as print;
 #[cfg(feature = "proof")]
 pub use craft_proof as proof;
+#[cfg(feature = "proof-hybrid")]
+pub use craft_proof_hybrid as proof_hybrid;
 #[cfg(feature = "proto")]
 pub use craft_proto as proto;
 #[cfg(feature = "ps")]
@@ -381,6 +391,8 @@ pub use craft_stencilcraft_document as stencilcraft_document;
 pub use craft_stencilcraft_format as stencilcraft_format;
 #[cfg(feature = "stream-codecs")]
 pub use craft_stream_codecs as stream_codecs;
+#[cfg(feature = "studio-director")]
+pub use craft_studio_director as studio_director;
 #[cfg(feature = "suite-account")]
 pub use craft_suite_account as suite_account;
 #[cfg(feature = "svg")]
