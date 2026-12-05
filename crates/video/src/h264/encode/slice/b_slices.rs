@@ -3,6 +3,9 @@ use super::{
     sad16, satd,
 };
 
+/// A macroblock's luma and chroma predictions.
+type Pred<P> = ([P; 256], [P; 64], [P; 64]);
+
 impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     // ------------------------------------------------------------------ B slices
 
@@ -164,6 +167,52 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         Some(c)
     }
 
+    /// The direct-mode prediction (luma and chroma) of macroblock (`mx`, `my`) from each quadrant's references and
+    /// vectors (`dref`, `dmv` from [`Self::direct_spatial`]), or `None` when a vector points out of the padded reference.
+    fn direct_pred(&self, mx: usize, my: usize, dref: &[[i8; 4]; 2], dmv: &[[Mv; 4]; 2]) -> Option<Box<Pred<P>>> {
+        let lists = [&self.f.l0[..], &self.f.l1[..]];
+        let (px, py) = (mx * 16, my * 16);
+        for q in 0..4 {
+            let rect = Part::P8x8.rect(q);
+            for l in 0..2 {
+                if dref[l][q] >= 0 && !self.mv_ok(px + rect.0, py + rect.1, 8, 8, dmv[l][q]) {
+                    return None;
+                }
+            }
+        }
+        let mut out = Box::new(([P::default(); 256], [P::default(); 64], [P::default(); 64]));
+        let (y, u, v) = &mut *out;
+        let mut ty = [P::default(); 256];
+        let mut tu = [P::default(); 64];
+        let mut tv = [P::default(); 64];
+        for q in 0..4 {
+            let rect = Part::P8x8.rect(q);
+            let (u0, u1) = (dref[0][q] >= 0, dref[1][q] >= 0);
+            let (r0, r1) =
+                (lists[0][(dref[0][q].max(0) as usize).min(lists[0].len() - 1)], lists[1][(dref[1][q].max(0) as usize).min(lists[1].len() - 1)]);
+            if u0 {
+                self.pred_block(r0, (px, py), rect, dmv[0][q], PredOut { y, u, v });
+            }
+            if u1 {
+                if u0 {
+                    self.pred_block(r1, (px, py), rect, dmv[1][q], PredOut { y: &mut ty, u: &mut tu, v: &mut tv });
+                    let (x, yy, w, h) = rect;
+                    for rr in 0..h {
+                        avg_into(&mut y[(yy + rr) * 16 + x..(yy + rr) * 16 + x + w], &ty[(yy + rr) * 16 + x..(yy + rr) * 16 + x + w]);
+                    }
+                    for rr in 0..h / 2 {
+                        let o = (yy / 2 + rr) * 8 + x / 2;
+                        avg_into(&mut u[o..o + w / 2], &tu[o..o + w / 2]);
+                        avg_into(&mut v[o..o + w / 2], &tv[o..o + w / 2]);
+                    }
+                } else {
+                    self.pred_block(r1, (px, py), rect, dmv[1][q], PredOut { y, u, v });
+                }
+            }
+        }
+        Some(out)
+    }
+
     pub(super) fn analyse_b(&self, mx: usize, my: usize, qp: u8, av: Avail, e: &MbEdges<P>, src: &Src<P>) -> Box<Cand<P>> {
         let f = self.f;
         // B slices always have both references; without them the macroblock is coded intra.
@@ -175,48 +224,9 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let (px, py) = (mx * 16, my * 16);
         // --- direct
         let (dref, dmv) = self.direct_spatial(mx, my);
-        let mut direct_ok = true;
-        for q in 0..4 {
-            let rect = Part::P8x8.rect(q);
-            for l in 0..2 {
-                if dref[l][q] >= 0 && !self.mv_ok(px + rect.0, py + rect.1, 8, 8, dmv[l][q]) {
-                    direct_ok = false;
-                }
-            }
-        }
+        let dpred = self.direct_pred(mx, my, &dref, &dmv);
         let mut best: Option<Box<Cand<P>>> = None;
-        if direct_ok {
-            let mut y = [P::default(); 256];
-            let mut u = [P::default(); 64];
-            let mut v = [P::default(); 64];
-            let mut ty = [P::default(); 256];
-            let mut tu = [P::default(); 64];
-            let mut tv = [P::default(); 64];
-            for q in 0..4 {
-                let rect = Part::P8x8.rect(q);
-                let (u0, u1) = (dref[0][q] >= 0, dref[1][q] >= 0);
-                let (r0, r1) =
-                    (lists[0][(dref[0][q].max(0) as usize).min(lists[0].len() - 1)], lists[1][(dref[1][q].max(0) as usize).min(lists[1].len() - 1)]);
-                if u0 {
-                    self.pred_block(r0, (px, py), rect, dmv[0][q], PredOut { y: &mut y, u: &mut u, v: &mut v });
-                }
-                if u1 {
-                    if u0 {
-                        self.pred_block(r1, (px, py), rect, dmv[1][q], PredOut { y: &mut ty, u: &mut tu, v: &mut tv });
-                        let (x, yy, w, h) = rect;
-                        for rr in 0..h {
-                            avg_into(&mut y[(yy + rr) * 16 + x..(yy + rr) * 16 + x + w], &ty[(yy + rr) * 16 + x..(yy + rr) * 16 + x + w]);
-                        }
-                        for rr in 0..h / 2 {
-                            let o = (yy / 2 + rr) * 8 + x / 2;
-                            avg_into(&mut u[o..o + w / 2], &tu[o..o + w / 2]);
-                            avg_into(&mut v[o..o + w / 2], &tv[o..o + w / 2]);
-                        }
-                    } else {
-                        self.pred_block(r1, (px, py), rect, dmv[1][q], PredOut { y: &mut y, u: &mut u, v: &mut v });
-                    }
-                }
-            }
+        if let Some((y, u, v)) = dpred.as_deref() {
             let mut c = Cand::new();
             c.code.kind = MbKind::BDirect;
             c.code.part = Part::P8x8;
@@ -224,14 +234,20 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             let refs = [[dref[0][0], dref[0][1], dref[0][2], dref[0][3]], [dref[1][0], dref[1][1], dref[1][2], dref[1][3]]];
             Self::cand_inter_info(&mut c, Part::P8x8, refs, dmv, [[Mv::ZERO; 4]; 2]);
             c.code.part = Part::P16x16;
-            c.cost = satd(&src.y, 16, &y, 16, 16, 16) as u64 + ((lam * 2) >> 8) as u64;
-            self.code_inter(src, &y, &u, &v, qp, &mut c);
+            c.cost = satd(&src.y, 16, y, 16, 16, 16) as u64 + ((lam * 2) >> 8) as u64;
+            self.code_inter(src, y, u, v, qp, &mut c);
             if c.code.cbp == 0 {
                 c.code.kind = MbKind::BSkip;
                 c.info.t8x8 = false;
-                // a skip is cheap; accept immediately when the prediction is good
-                let thresh = (f.qt.v4[(qp % 6) as usize][0] << (qp / 6)) as u64 * 24;
-                if sad16(&src.y, 16, &y, 16, 16) as u64 <= thresh {
+                // A skip is cheap: accepted at once when the prediction is good, an absolute difference summed over the
+                // macroblock of up to 24 dequantisation steps (`v4 << qp / 6`, about 16 quantiser steps each). After
+                // rate-distortion optimised quantisation, which drops whatever does not pay for its bits, a residual
+                // quantised to nothing says less: there only an all but exact prediction (about one such step) is
+                // accepted at once. B_Skip taken whenever it was cost 1080p footage at 8 Mbit/s 0.4 VMAF; a vector of
+                // each list, coded or not, often predicts better.
+                let steps = if f.p.rdoq { 6 } else { 120 };
+                let thresh = (f.qt.v4[(qp % 6) as usize][0] << (qp / 6)) as u64 * steps / 5;
+                if sad16(&src.y, 16, y, 16, 16) as u64 <= thresh {
                     return c;
                 }
             }

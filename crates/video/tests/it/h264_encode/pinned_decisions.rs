@@ -52,13 +52,14 @@ fn cfg(profile: Profile, preset: Preset, rate: RateControl) -> EncoderConfig {
 /// The two bitrate cases have changed since, with the one-pass rate control's spread over the GOP (#5350), and the
 /// High cases with rate-distortion optimised quantisation and intra size decisions, and the High VBR case again with
 /// one-pass P and B-frames measured against their references. The Balanced and Quality cases have changed with the
-/// macroblock tree, and the High ones again with B-frames kept as references, and again with inter blocks no longer
-/// decimated after rate-distortion optimised quantisation.
+/// macroblock tree, and the High ones again with B-frames kept as references, again with inter blocks no longer
+/// decimated after rate-distortion optimised quantisation, and again with B_Skip accepted at once only for all but exact
+/// direct predictions.
 #[test]
 fn coded_slices_are_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0xb654_967b_c2e3_ba20u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x32fb_69d1_1f66_adea),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x5d58_ab14_02b3_7450u64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x45b1_2b57_ff29_d098),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x6dae_85ee_6ec3_7bf7),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xb447_51a5_4bc3_e384),
     ];
@@ -73,13 +74,14 @@ fn coded_slices_are_pinned() {
 
 /// FilmCraft's configuration (its writer name, the 16x16 search without the extra starts). The High cases no longer give
 /// FilmCraft's own values (0x6223db8241eb7da1, 0x721d6e683f965bf1): rate-distortion optimised quantisation and intra
-/// size decisions changed them, and the macroblock tree, B-frames kept as references and inter blocks no longer decimated
-/// after rate-distortion optimised quantisation the Balanced and Quality ones again.
+/// size decisions changed them, and the macroblock tree, B-frames kept as references, inter blocks no longer decimated
+/// after rate-distortion optimised quantisation and B_Skip accepted at once only for all but exact direct predictions
+/// the Balanced and Quality ones again.
 #[test]
 fn filmcraft_writer_keeps_shared_search_decisions_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x251e_2b78_9fee_9666u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x5b89_fb65_98fe_9eff),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x058b_de97_0c56_eec8u64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xfa63_d0b6_a89e_18f7),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x7772_91d5_4c75_c320),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xd28f_9b62_d405_dc59),
     ];
