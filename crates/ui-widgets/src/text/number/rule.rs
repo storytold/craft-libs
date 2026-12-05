@@ -153,6 +153,9 @@ pub(super) struct Ruled<V> {
     pub(super) defer_plain: bool,
     /// Typed text applies on commit only (`NumberField::applies_on_commit`).
     pub(super) on_commit: bool,
+    /// The text a focused step put in the draft and the stored number it stands for: that text reads as that number,
+    /// without the rounding or snapping of typed text (`SteppedDraft`).
+    pub(super) stepped: Option<(String, f64)>,
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
     pub(super) stored_range: Option<RangeInclusive<f64>>,
@@ -180,6 +183,7 @@ impl<V> Clone for Ruled<V> {
             snap: self.snap,
             defer_plain: self.defer_plain,
             on_commit: self.on_commit,
+            stepped: self.stepped.clone(),
             round_trip_f32: self.round_trip_f32,
             stored_range: self.stored_range.clone(),
             truncate: self.truncate,
@@ -282,6 +286,11 @@ impl<V: NumberValue> Codec for Ruled<V> {
     fn parse_tagged(&self, text: &str, start: &V) -> Result<(V, ParseNote), NotAValue> {
         if let Some(name) = self.name_of(text) {
             return Ok((name, ParseNote::default()));
+        }
+        if let Some((stepped, number)) = &self.stepped
+            && stepped == text
+        {
+            return Ok((V::of_number(*number), ParseNote::default()));
         }
         if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
             return Err(NotAValue);
