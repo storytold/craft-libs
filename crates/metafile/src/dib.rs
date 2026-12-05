@@ -123,6 +123,9 @@ pub(crate) fn compressed_size(bytes: &[u8]) -> Option<(usize, usize)> {
 /// RGBA. The size comes from the file's header first, so an image over the side or pixel cap is
 /// refused before any pixel is decoded, and the decoder's own allocations are capped too.
 pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
+    if image::guess_format(bytes).is_ok_and(|f| !f.reading_enabled()) {
+        return substitute(bytes);
+    }
     let reader = || {
         let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
         let mut limits = image::Limits::default();
@@ -143,6 +146,40 @@ pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
     DECODE_LEFT.with(|d| d.set(left));
     let img = reader()?.decode().ok()?.to_rgba8();
     Some(Rgba { w, h, px: img.into_raw() })
+}
+
+/// The caller's bitmap for an image file this build has no decoder for, held to the same caps.
+fn substitute(bytes: &[u8]) -> Option<Rgba> {
+    let hook = SUBSTITUTE.with(|s| s.borrow().clone())?;
+    let d = hook(bytes)?;
+    let (w, h) = (d.width as usize, d.height as usize);
+    if w == 0 || h == 0 || w.checked_mul(h)? > MAX_PIXELS || d.rgba.len() != w.checked_mul(h)?.checked_mul(4)? {
+        return None;
+    }
+    let left = DECODE_LEFT.with(std::cell::Cell::get).checked_sub((w * h) as u64)?;
+    DECODE_LEFT.with(|c| c.set(left));
+    Some(Rgba { w, h, px: d.rgba })
+}
+
+thread_local! {
+    /// The hook [`crate::parse_with`] set for the parse running on this thread.
+    static SUBSTITUTE: std::cell::RefCell<Option<std::rc::Rc<crate::Substitute>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Puts back the hook that was set before, when a [`crate::parse_with`] call ends.
+pub(crate) struct HookGuard(Option<std::rc::Rc<crate::Substitute>>);
+
+impl HookGuard {
+    pub(crate) fn set(hook: std::rc::Rc<crate::Substitute>) -> Self {
+        Self(SUBSTITUTE.with(|s| s.replace(Some(hook))))
+    }
+}
+
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        SUBSTITUTE.with(|s| *s.borrow_mut() = prev);
+    }
 }
 
 /// Pixels that the JPEG and PNG images of one file (nested metafiles included) may decode to.

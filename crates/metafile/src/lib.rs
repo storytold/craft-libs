@@ -259,6 +259,41 @@ pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
     parse_nested(bytes, 0)
 }
 
+/// A bitmap a caller decoded for an image file inside a metafile: RGBA8 rows top-down, straight alpha.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decoded {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Decodes an image file this build has no decoder for (TIFF without the `tiff` feature, WebP).
+pub type Substitute = dyn Fn(&[u8]) -> Option<Decoded>;
+
+/// [`parse`], asking `substitute` for every image file inside (EMF+ images, nested ones too) that
+/// this build can't decode. A host that converts such pictures itself hands its copies back here.
+pub fn parse_with(bytes: &[u8], substitute: std::rc::Rc<Substitute>) -> Result<Picture, Error> {
+    let _guard = dib::HookGuard::set(substitute);
+    parse(bytes)
+}
+
+/// The image files inside a metafile that this build can't decode, each once, in drawing order.
+pub fn undecodable_images(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let found = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Vec<u8>>::new()));
+    let sink = found.clone();
+    let _ = parse_with(
+        bytes,
+        std::rc::Rc::new(move |img: &[u8]| {
+            let mut v = sink.borrow_mut();
+            if !v.iter().any(|x| x == img) {
+                v.push(img.to_vec());
+            }
+            None
+        }),
+    );
+    found.take()
+}
+
 /// [`parse`] for a metafile inside the one being parsed: it draws on the same budgets.
 pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
     if depth > MAX_NESTED_DEPTH {
