@@ -155,6 +155,31 @@ fn picked_color(rgb: [f64; 3]) -> Result<Capture, ScreenError> {
     Ok(Capture::Color(rgb.map(|v| v as f32)))
 }
 
+/// The browser EyeDropper's `sRGBHex` answer, `#rrggbb`, as sRGB, 0 to 1 each. `None` for any other text.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "browser")))]
+fn eyedropper_color(hex: &str) -> Option<[f32; 3]> {
+    let digits = hex.strip_prefix('#')?;
+    // `from_str_radix` accepts a leading '+', so require plain hex digits first.
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let channel = |i: usize| digits.get(i..i + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()).map(|v| f32::from(v) / 255.0);
+    Some([channel(0)?, channel(2)?, channel(4)?])
+}
+
+/// The colour in the portal's `PickColor` answer, a `(ddd)` structure; `None` for a value of another shape.
+#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+fn portal_color(value: &zbus::zvariant::Value<'_>) -> Option<[f64; 3]> {
+    use zbus::zvariant::Value;
+    match value {
+        Value::Structure(s) => match s.fields() {
+            [Value::F64(r), Value::F64(g), Value::F64(b)] => Some([*r, *g, *b]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The most pixels one monitor image may hold (64 M); larger captures fail with `Failed`.
 pub const MAX_PIXELS: usize = 64 * 1024 * 1024;
 
@@ -231,7 +256,10 @@ fn unpack_rgba(
 
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod backend {
-    use super::{Arc, AtomicBool, Capture, MAX_MONITORS, Ordering, ScreenError, ScreenImage, add_to_budget, picked_color, pixel_count, usable_scale};
+    use super::{
+        Arc, AtomicBool, Capture, MAX_MONITORS, Ordering, ScreenError, ScreenImage, add_to_budget, picked_color, pixel_count, portal_color,
+        usable_scale,
+    };
 
     const MAX_ICC_PROFILE_BYTES: usize = 1024 * 1024;
     /// Length limit of the property reads, in 32-bit units.
@@ -437,8 +465,7 @@ mod backend {
             _ => return Err(failed("the desktop color picker could not sample this screen")),
         }
         let value = values.get("color").ok_or_else(|| failed("the desktop color picker returned no color"))?;
-        let (r, g, b): (f64, f64, f64) = value.try_clone().map_err(failed)?.try_into().map_err(|e: zbus::zvariant::Error| failed(e))?;
-        picked_color([r, g, b])
+        picked_color(portal_color(value).ok_or_else(|| failed("the desktop color picker returned no color"))?)
     }
 }
 
@@ -479,60 +506,66 @@ mod backend {
 #[cfg(target_os = "macos")]
 mod backend {
     use super::{Arc, AtomicBool, MAX_MONITORS, Ordering, ScreenError, ScreenImage, add_to_budget, checked_stride, pixel_count, unpack_rgba};
-    use core_graphics2::{display::get_active_display_list, image::CGImageAlphaInfo as Alpha, window};
+    use craft_appkit::display::{active_displays, with_image_bytes};
+    use objc2_core_graphics::{
+        CGColorSpace, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsMain, CGDisplayMode, CGImage, CGImageAlphaInfo as Alpha,
+        CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowImageOption, CGWindowListOption, kCGNullWindowID,
+    };
 
     /// Captures each display's composed image at native resolution. Without the Screen Recording
     /// permission the system prompt is shown once; a refusal is `Denied`.
     pub fn capture(stop: &AtomicBool) -> Result<Vec<ScreenImage>, ScreenError> {
         let failed = |m: &str| ScreenError::Failed(m.into());
-        if !window::preflight_screen_capture_access() && !window::request_screen_capture_access() {
+        if !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() {
             return Err(ScreenError::Denied);
         }
-        let mut displays = get_active_display_list(MAX_MONITORS + 1).ok_or_else(|| failed("could not enumerate the displays"))?;
+        let mut displays = active_displays(MAX_MONITORS + 1).ok_or_else(|| failed("could not enumerate the displays"))?;
         if displays.is_empty() || displays.len() > MAX_MONITORS {
             return Err(failed("no supported screen is available"));
         }
-        displays.sort_by_key(|d| !d.is_main());
+        displays.sort_by_key(|&d| !CGDisplayIsMain(d));
         let mut total = 0usize;
-        for display in &displays {
-            let mode = display.copy_display_mode().ok_or_else(|| failed("the display mode is unavailable"))?;
-            total = add_to_budget(total, mode.pixel_width(), mode.pixel_height())?;
+        for &display in &displays {
+            let mode = CGDisplayCopyDisplayMode(display).ok_or_else(|| failed("the display mode is unavailable"))?;
+            total = add_to_budget(total, CGDisplayMode::pixel_width(Some(&mode)), CGDisplayMode::pixel_height(Some(&mode)))?;
         }
         let mut images = Vec::new();
         for (n, display) in displays.into_iter().enumerate() {
             if stop.load(Ordering::Relaxed) {
                 return Err(ScreenError::Cancelled);
             }
-            let bounds = display.bounds();
+            let bounds = CGDisplayBounds(display);
             let (w, h) = (bounds.size.width, bounds.size.height);
             let (x, y) = (bounds.origin.x, bounds.origin.y);
             if ![w, h, x, y].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
                 return Err(failed("invalid display geometry"));
             }
-            let image = window::new_image(
+            #[allow(deprecated, reason = "deprecated in favor of ScreenCaptureKit")]
+            let retained = objc2_core_graphics::CGWindowListCreateImage(
                 bounds,
-                window::CGWindowListOption::OnScreenOnly,
-                window::kCGNullWindowID,
-                window::CGWindowImageOption::BestResolution | window::CGWindowImageOption::ShouldBeOpaque,
+                CGWindowListOption::OptionOnScreenOnly,
+                kCGNullWindowID,
+                CGWindowImageOption::BestResolution | CGWindowImageOption::ShouldBeOpaque,
             )
             .ok_or(ScreenError::Denied)?;
-            let (width, height) = (image.width(), image.height());
+            let image = Some(&*retained);
+            let (width, height) = (CGImage::width(image), CGImage::height(image));
             pixel_count(width, height)?;
-            let profile = image.color_space().and_then(|space| space.copy_icc_data());
+            let profile = CGColorSpace::icc_data(CGImage::color_space(image).as_deref());
             if profile.as_ref().is_some_and(|p| p.len() > 1024 * 1024) {
                 return Err(failed("the display profile exceeds the memory budget"));
             }
-            let info = image.bitmap_info().bits();
-            if image.bits_per_component() != 8 || image.bits_per_pixel() != 32 || info & (1 << 8) != 0 {
+            let info = CGImage::bitmap_info(image).0;
+            if CGImage::bits_per_component(image) != 8 || CGImage::bits_per_pixel(image) != 32 || info & (1 << 8) != 0 {
                 return Err(failed("unsupported screen capture pixel format"));
             }
-            let (first, premultiplied, opaque) = match image.alpha_info() {
-                Alpha::AlphaPremultipliedFirst => (true, true, false),
-                Alpha::AlphaPremultipliedLast => (false, true, false),
-                Alpha::AlphaFirst => (true, false, false),
-                Alpha::AlphaLast => (false, false, false),
-                Alpha::AlphaNoneSkipFirst => (true, false, true),
-                Alpha::AlphaNoneSkipLast => (false, false, true),
+            let (first, premultiplied, opaque) = match CGImage::alpha_info(image) {
+                Alpha::PremultipliedFirst => (true, true, false),
+                Alpha::PremultipliedLast => (false, true, false),
+                Alpha::First => (true, false, false),
+                Alpha::Last => (false, false, false),
+                Alpha::NoneSkipFirst => (true, false, true),
+                Alpha::NoneSkipLast => (false, false, true),
                 _ => return Err(failed("unsupported screen capture alpha layout")),
             };
             let little = match info & 0x7000 {
@@ -547,18 +580,18 @@ mod backend {
                 (false, true) => [3, 2, 1, 0],
                 (false, false) => [0, 1, 2, 3],
             };
-            let stride = image.bytes_per_row();
+            let stride = CGImage::bytes_per_row(image);
             checked_stride(width, height, stride)?;
-            let bytes = image.data_provider().and_then(|p| p.copy_data()).ok_or_else(|| failed("the screen image has no pixels"))?;
-            let rgba = unpack_rgba(bytes.bytes(), width, height, stride, order, premultiplied, opaque)?;
+            let rgba = with_image_bytes(&retained, |bytes| unpack_rgba(bytes, width, height, stride, order, premultiplied, opaque))
+                .ok_or_else(|| failed("the screen image has no pixels"))??;
             let scale = width as f32 / w as f32;
             images.push(ScreenImage {
                 origin: [(x as f32 * scale).round() as i32, (y as f32 * scale).round() as i32],
                 size: [width as u32, height as u32],
                 scale,
                 rgba: Arc::new(rgba),
-                icc_profile: profile.map(|p| Arc::new(p.bytes().to_vec())),
-                name: if display.is_main() { "Main Display".into() } else { format!("Display {}", n + 1) },
+                icc_profile: profile.map(|p| Arc::new(p.to_vec())),
+                name: if CGDisplayIsMain(display) { "Main Display".into() } else { format!("Display {}", n + 1) },
             });
         }
         Ok(images)
@@ -571,8 +604,7 @@ mod backend {
 /// future executor is needed.
 #[cfg(all(target_arch = "wasm32", feature = "browser"))]
 mod web {
-    use super::{Arc, AtomicBool, Capture, CaptureHandle, Ordering, ScreenError, Wake};
-    use craft_theme::Srgba;
+    use super::{Arc, AtomicBool, Capture, CaptureHandle, Ordering, ScreenError, Wake, eyedropper_color};
     use js_sys::{Array, Function, Object, Promise, Reflect};
     use std::sync::mpsc::Sender;
     use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -666,8 +698,8 @@ mod web {
         if field(entry, "status").as_string().as_deref() == Some("fulfilled") {
             return field(&field(entry, "value"), "sRGBHex")
                 .as_string()
-                .and_then(|hex| Srgba::from_hex(&hex))
-                .map(|c| Capture::Color([c.r, c.g, c.b]))
+                .and_then(|hex| eyedropper_color(&hex))
+                .map(Capture::Color)
                 .ok_or_else(|| ScreenError::Failed("the browser eyedropper returned an invalid color".into()));
         }
         let reason = field(entry, "reason");
@@ -723,5 +755,37 @@ mod tests {
         // Truncated buffers and oversized strides fail.
         assert!(unpack_rgba(&[0; 3], 1, 1, 4, [0, 1, 2, 3], false, true).is_err());
         assert!(checked_stride(1, 1, usize::MAX).is_err());
+    }
+
+    /// The EyeDropper's `#rrggbb` reads as its three channels, either case; any other text gives no colour.
+    #[test]
+    fn eyedropper_hex_reads_as_its_channels() {
+        assert_eq!(eyedropper_color("#ff8000"), Some([1.0, 128.0 / 255.0, 0.0]));
+        assert_eq!(eyedropper_color("#00FFaa"), Some([0.0, 1.0, 170.0 / 255.0]));
+        for text in ["ff8000", "#f80", "#ff8000ff", "#ff80", "#ff800g", "#+f8000", "# ff8000", "", "#", "#ff8000 "] {
+            assert_eq!(eyedropper_color(text), None, "{text:?}");
+        }
+    }
+
+    /// A `color` of another shape than `(ddd)` (a structure with fewer, other or more fields, a string, an array)
+    /// gives no colour; a `(ddd)` value gives its channels.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    #[test]
+    fn a_color_of_another_shape_is_not_read() {
+        use zbus::zvariant::Value;
+        let malformed = [
+            Value::from((0.5f64,)),
+            Value::from((0.5f64, 0.25f64)),
+            Value::from((0.5f64, 0.25f64, 1u32)),
+            Value::from(("red".to_string(), 0.25f64, 0.75f64)),
+            Value::from((0.5f64, 0.25f64, 0.75f64, 1.0f64)),
+            Value::from("red"),
+            Value::from(vec![0.5f64, 0.25, 0.75]),
+        ];
+        for color in malformed {
+            let shape = color.value_signature().to_string();
+            assert_eq!(portal_color(&color), None, "{shape}");
+        }
+        assert_eq!(portal_color(&Value::from((0.5f64, 0.25f64, 0.75f64))), Some([0.5, 0.25, 0.75]));
     }
 }

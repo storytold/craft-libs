@@ -150,6 +150,9 @@ impl<'de> Deserialize<'de> for BranchIndex {
 pub struct Header {
     pub version: Option<u64>,
     pub images: Option<Vec<String>>,
+    /// Stored dimensions, retained even when a consumer cannot decode an image's codec.
+    /// These are untrusted metadata, not permission to allocate a pixel buffer.
+    pub image_dimensions: std::collections::BTreeMap<String, (u32, u32)>,
 }
 
 pub fn read_header(text: &str) -> Result<Header, serde_json::Error> {
@@ -170,10 +173,20 @@ impl<'de> Deserialize<'de> for Header {
                     match k.as_str() {
                         "version" => h.version = m.next_value::<Value>()?.as_u64(),
                         "imageIndex" => {
-                            h.images = m
-                                .next_value::<Value>()?
+                            let value = m.next_value::<Value>()?;
+                            h.images =
+                                value.as_array().map(|a| a.iter().filter_map(|v| v.get("hash").and_then(Value::as_str).map(str::to_owned)).collect());
+                            h.image_dimensions = value
                                 .as_array()
-                                .map(|a| a.iter().filter_map(|v| v.get("hash").and_then(Value::as_str).map(str::to_owned)).collect())
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|v| {
+                                    let hash = v.get("hash")?.as_str()?.to_owned();
+                                    let width = u32::try_from(v.get("width")?.as_u64()?).ok()?;
+                                    let height = u32::try_from(v.get("height")?.as_u64()?).ok()?;
+                                    Some((hash, (width, height)))
+                                })
+                                .collect();
                         }
                         _ => {
                             m.next_value::<IgnoredAny>()?;
@@ -324,6 +337,17 @@ pub fn write_document_json<D: Serialize, W: std::io::Write>(doc: &D, images: &[I
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn image_dimensions_survive_the_native_envelope() {
+        let images = [super::ImageIndexEntry { hash: "original-image".into(), width: 731, height: 419 }];
+        let mut json = Vec::new();
+        super::write_document_json(&serde_json::json!({"name":"original fixture"}), &images, &mut json).unwrap();
+        let header = super::read_header(std::str::from_utf8(&json).unwrap()).unwrap();
+        assert_eq!(header.image_dimensions.get(&images[0].hash), Some(&(images[0].width, images[0].height)));
+        let legacy = super::read_header(r#"{"imageIndex":[{"hash":"legacy"},{"hash":"overflow","width":4294967296,"height":1}]}"#).unwrap();
+        assert_eq!(legacy.images.unwrap().len(), 2);
+        assert!(legacy.image_dimensions.is_empty());
+    }
     use super::*;
 
     #[test]
@@ -437,8 +461,8 @@ mod tests {
     }
     #[test]
     fn newer_version_is_reported_before_document_decode() {
-        assert_eq!(check_version(&Header { version: Some(2), images: None }), Err(NewerVersion(2)));
-        assert_eq!(check_version(&Header { version: Some(u64::MAX), images: None }), Err(NewerVersion(u32::MAX)));
+        assert_eq!(check_version(&Header { version: Some(2), ..Header::default() }), Err(NewerVersion(2)));
+        assert_eq!(check_version(&Header { version: Some(u64::MAX), ..Header::default() }), Err(NewerVersion(u32::MAX)));
 
         #[derive(Deserialize)]
         struct Payload {

@@ -3,11 +3,13 @@
 pub(crate) mod fixes;
 pub(crate) mod gesture;
 pub(crate) mod hit_order;
+pub(crate) mod inspect_region;
 pub(crate) mod level;
 pub(crate) mod memo_key;
 pub(crate) mod memo_row;
 pub(crate) mod pages;
 pub(crate) mod pointer;
+pub(crate) mod reset;
 pub(crate) mod style;
 pub(crate) mod tracked_bind;
 pub(crate) mod visited_type;

@@ -112,7 +112,7 @@ impl StackDialog for MarkerDialog {
         let extras = [(Extra::Delete, &words.delete), (Extra::Previous, &words.previous), (Extra::Next, &words.next)];
         let shown = FormDialog::new(words.title.clone(), Bind::bound(&mut self.draft))
             .outer_gesture(true)
-            .extra_buttons(extras.iter().map(|(_, label)| FooterButton::new((*label).clone(), DialogRole::Other)))
+            .extra_buttons(extras.iter().map(|(_, label)| FooterButton::new((*label).clone(), DialogRole::Other).stays_open(true)))
             .shaped(|dialog| dialog.button_place(ButtonPlace::Side))
             .show(ui, |ui, form, draft| {
                 let timeline_words = Env::of(ui).words::<TimelineWords>();

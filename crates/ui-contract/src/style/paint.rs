@@ -27,7 +27,7 @@ pub struct RuleLook {
 }
 
 /// The width of a rule.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum RuleWidth {
     /// One physical pixel at every scale.
@@ -115,7 +115,7 @@ pub fn resize_line_look(tokens: &UiTokens) -> ResizeLineLook {
 pub struct HandleLook {
     /// The side or diameter.
     pub side: f32,
-    /// The fill per state.
+    /// The fill per state; `Flags::SELECTED` opts into the attached handle's solid accent fill.
     pub fill: Stateful<StyleColor>,
     /// The stroke colour.
     pub stroke: StyleColor,
@@ -125,12 +125,14 @@ pub struct HandleLook {
 
 pub(crate) fn handle_look(tokens: &UiTokens) -> HandleLook {
     let c = &tokens.color;
-    let fill = Stateful::new(style_color(c.overlay.handle_fill)).off(craft_theme::States::new(
-        style_color(c.overlay.handle_fill),
-        style_color(c.accent.hover),
-        style_color(c.accent.pressed),
-        style_color(c.state.disabled_fill),
-    ));
+    let fill = Stateful::new(style_color(c.overlay.handle_fill))
+        .off(craft_theme::States::new(
+            style_color(c.overlay.handle_fill),
+            style_color(c.accent.hover),
+            style_color(c.accent.pressed),
+            style_color(c.state.disabled_fill),
+        ))
+        .when(craft_theme::Flags::SELECTED, style_color(c.accent.solid));
     HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin }
 }
 
@@ -315,6 +317,7 @@ pub fn ink_color(tokens: &UiTokens, ink: super::key::Ink) -> Color32 {
         super::key::Ink::OnPanel => text.normal,
         super::key::Ink::OnDark => text.on_strong,
         super::key::Ink::Accent => tokens.color.accent.text,
+        super::key::Ink::Muted => text.muted,
     })
 }
 
