@@ -637,9 +637,10 @@ const MAX_TILE_RATIO: f64 = 128.0;
 const PICTURE_SHARE: f64 = 0.875;
 
 /// The most a tile may be tall over wide when its picture is `side` points wide (the width it is measured and drawn at:
-/// the card thumbnail, times the zoom for the strip, whose cell is the card times the zoom): [`MAX_TILE_RATIO`], or less where `side / ratio` would pass
-/// [`PICTURE_SHARE`] of `MAX_EXTENT`. A tile is `(width - column) / ratio + caption` tall: the caption column adds to its
-/// width, not its height, and the caption and the padding sit in the eighth of `MAX_EXTENT` that [`PICTURE_SHARE`] leaves.
+/// the card thumbnail, times the zoom for the strip, whose cell is the card times the zoom): [`MAX_TILE_RATIO`], or
+/// less where `side / ratio` would pass [`PICTURE_SHARE`] of `MAX_EXTENT`. A tile is `(width - column) / ratio +
+/// caption` tall: the caption column adds to its width, not its height, and the caption and the padding sit in the
+/// eighth of `MAX_EXTENT` that [`PICTURE_SHARE`] leaves.
 fn ratio_limit(side: f32) -> f64 {
     (f64::from(craft_ui::contract::MAX_EXTENT) * PICTURE_SHARE / f64::from(side).max(1.0)).clamp(1.0, MAX_TILE_RATIO)
 }

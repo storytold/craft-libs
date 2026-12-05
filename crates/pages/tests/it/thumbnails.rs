@@ -579,7 +579,7 @@ fn frame_of_second_page(
 
 /// The frame of the unselected second page when its picture failed, and the placeholder in its place: every visible
 /// line as long as a page's edge is one rect (no second outline), and the placeholder fills it. Also asserts the page
-/// reached `Failed` (the warning icon is painted, no wider than the placeholder's short side, at its centre) and that nothing painted
+/// reached `Failed` (the warning icon is painted, a square no wider than the placeholder's short side, at its centre) and that nothing painted
 /// is NaN or infinite. Returns the frame.
 fn one_outline_filled_by_the_placeholder(label: &str, pages: SizedPages, arrangement: ThumbnailArrangement) -> egui::Rect {
     one_outline_filled_by_the_placeholder_at(label, pages, arrangement, View::default())
@@ -606,10 +606,16 @@ fn one_outline_filled_by_the_placeholder_at(label: &str, pages: SizedPages, arra
         .rect;
     let off = off_by(placeholder, first);
     assert!(off.iter().all(|gap| gap.abs() <= 1.0), "{label}: the placeholder {placeholder:?} fills the frame {first:?} (off by {off:?})");
-    // The icon is drawn no wider than the placeholder's short side (a full-width fill mesh on a non-square placeholder
-    // is wider), so on a narrow placeholder it can be exactly as wide.
+    // The icon is a square no wider than the placeholder's short side, centred, and smaller than the placeholder in at
+    // least one direction (so a fill mesh as big as the placeholder is not taken for it). On a narrow placeholder it can
+    // be exactly as wide as the placeholder.
     let short_side = placeholder.width().min(placeholder.height());
-    let warning = meshes.iter().find(|mesh| mesh.width() <= short_side + 0.5 && (mesh.center() - placeholder.center()).length() <= 1.0);
+    let warning = meshes.iter().find(|mesh| {
+        (mesh.center() - placeholder.center()).length() <= 1.0
+            && (mesh.width() - mesh.height()).abs() <= 0.5
+            && mesh.width() <= short_side + 0.5
+            && (mesh.width() < placeholder.width() - 0.5 || mesh.height() < placeholder.height() - 0.5)
+    });
     // A sliver of a page leaves no room for an icon; every other placeholder carries it.
     assert!(
         placeholder.height().min(placeholder.width()) < 8.0 || warning.is_some(),
@@ -758,10 +764,10 @@ fn first_card_height(first: kurbo::Size) -> f32 {
 
 /// A very long first page keeps the strip's card at the strip's largest zoom and the theme's largest card thumbnail:
 /// the card is drawn at the card thumbnail times the zoom (in a room wide enough for it), so the ratio limit follows
-/// that side, not the card thumbnail alone.
+/// that side, not the card thumbnail alone. At a zoom below 1 the card is still found: the measure stays at card x zoom.
 #[trial]
 fn a_very_long_first_page_keeps_the_strip_card_at_the_largest_zoom_and_card() {
-    for (zoom, width, height) in [(1.5, 1.0, 64.0), (1.5, 1.0, 1000.0)] {
+    for (zoom, width, height) in [(1.5, 1.0, 64.0), (1.5, 1.0, 1000.0), (0.5, 1.0, 1000.0)] {
         let view = View { zoom, card: Some(512.0), room: vec2(4000.0, 6000.0) };
         let tile = first_card(kurbo::Size::new(width, height), view);
         assert!(
