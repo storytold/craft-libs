@@ -2126,6 +2126,55 @@ mod tests {
         assert_eq!(count_sei(&second[0]), 1);
     }
 
+    /// Picture `t` of a camera-like test clip: gradients, edges and grain over a pan of `t` samples.
+    fn camera(w: usize, h: usize, t: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let noise = |i: usize| ((i as u32).wrapping_mul(2_654_435_761) >> 27) as f64;
+        let y = (0..w * h)
+            .map(|i| {
+                let (x, yy) = ((i % w + t) as f64, (i / w) as f64);
+                let v = 128.0
+                    + 60.0 * (x / 13.0).sin() * (yy / 9.0).cos()
+                    + if (x as usize / 24 + yy as usize / 16).is_multiple_of(2) { 30.0 } else { -30.0 };
+                (v + noise(i * 31 + t)).clamp(0.0, 255.0) as u8
+            })
+            .collect();
+        let c = |k: usize| (0..w * h / 4).map(|i| (128 + ((i % (w / 2) + t / 2) * (3 + k)) % 40) as u8).collect();
+        (y, c(0), c(1))
+    }
+
+    /// SSD + lambda * bits over a few pictures (an I and P/B ones) of [`camera`] at QP 30, with rate-distortion
+    /// optimised quantisation and intra size decisions on or off.
+    fn picture_cost(rdoq: bool) -> f64 {
+        let (w, h) = (128usize, 96usize);
+        let mut cfg = EncoderConfig::new(w as u32, h as u32, 30, 1);
+        cfg.rate = RateControl::Qp(30);
+        cfg.threads = 1;
+        let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
+        core.params.rdoq = rdoq;
+        core.set_recon_capture(true);
+        let frames: Vec<_> = (0..4).map(|t| camera(w, h, t)).collect();
+        let mut bits = 0usize;
+        for (t, (y, u, v)) in frames.iter().enumerate() {
+            let f = YuvFrame { y, u, v, y_stride: w, uv_stride: w / 2 };
+            bits += core.try_encode(Source::Eight(&f), t as i64).unwrap().iter().map(|p| p.data.len() * 8).sum::<usize>();
+        }
+        bits += core.flush().iter().map(|p| p.data.len() * 8).sum::<usize>();
+        let ssd: u64 = core
+            .take_recon()
+            .iter()
+            .map(|r| r.y.iter().zip(&frames[r.pts as usize].0).map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2)).sum::<u64>())
+            .sum();
+        ssd as f64 + 0.85 * 2f64.powf((30.0 - 12.0) / 3.0) * bits as f64
+    }
+
+    /// Rate-distortion optimised quantisation and intra size decisions do what they are for: the same pictures at the
+    /// same QP cost less in squared error plus lambda times bits.
+    #[test]
+    fn rate_distortion_optimisation_lowers_the_coded_cost() {
+        let (on, off) = (picture_cost(true), picture_cost(false));
+        assert!(on < off * 0.98, "with {on:.0}, without {off:.0}");
+    }
+
     /// A recycled `MbInfo` buffer must come back as all-default entries, whatever the previous picture left in it.
     #[test]
     fn recycled_mb_buffers_are_cleared() {

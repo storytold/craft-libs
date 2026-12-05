@@ -50,12 +50,12 @@ fn cfg(profile: Profile, preset: Preset, rate: RateControl) -> EncoderConfig {
 /// gave exactly those with the 16x16 search's extra start candidates (skip, zero and co-located
 /// vectors) left out and FilmCraft's writer name in the SEI (whose size the bitrate modes count).
 /// The two bitrate cases have changed since, with the one-pass rate control's spread over the GOP (#5350), and the
-/// High cases with rate-distortion optimised quantisation.
+/// High cases with rate-distortion optimised quantisation and intra size decisions.
 #[test]
 fn coded_slices_are_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x395b_ec70_2d58_d56au64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xf140_3875_857b_8db3),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0xa6e9_27a3_b5ca_3fc5u64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x1c89_728f_e2de_bb0b),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x6dae_85ee_6ec3_7bf7),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xe30b_a686_1859_cba6),
     ];
@@ -69,13 +69,13 @@ fn coded_slices_are_pinned() {
 }
 
 /// FilmCraft's configuration (its writer name, the 16x16 search without the extra starts). The High cases no longer give
-/// FilmCraft's own values (0x6223db8241eb7da1, 0x721d6e683f965bf1): rate-distortion optimised quantisation changed
-/// them.
+/// FilmCraft's own values (0x6223db8241eb7da1, 0x721d6e683f965bf1): rate-distortion optimised quantisation and intra
+/// size decisions changed them.
 #[test]
 fn filmcraft_writer_keeps_shared_search_decisions_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x17dc_605e_1e9f_94b1u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xd6eb_b86c_fb42_7180),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x6978_c45f_15fc_366au64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x433e_0de9_5ff1_9b11),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x7772_91d5_4c75_c320),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x267e_bfd0_47bf_c063),
     ];

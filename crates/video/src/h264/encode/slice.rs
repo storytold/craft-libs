@@ -43,7 +43,8 @@ pub struct EncParams {
     /// Extra quarter-pel refinement rounds.
     pub subpel_rounds: u8,
     pub rd: bool,
-    /// Rate-distortion optimised quantisation of luma residuals (CABAC only).
+    /// Rate-distortion optimised quantisation of luma residuals (CABAC only), and every intra size coded in full in I
+    /// slices, the best kept by rate-distortion cost.
     pub rdoq: bool,
     pub chroma_qp_offset: i32,
     pub decimate: bool,
