@@ -3,7 +3,7 @@
 //! precision (`NumberPrecision::Measured`).
 
 use craft_ui::contract::{Bind, Props as _, Show as _};
-use craft_ui::runtime::env::{LengthUnits, UnitKind};
+use craft_ui::runtime::env::{InchSpelling, LengthUnits, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{NumberField, NumberLook, NumberPrecision};
 use egui::{Id, Key, Modifiers, Rect};
@@ -84,6 +84,31 @@ fn an_inline_field_edits_its_whole_run_and_commits_the_number() {
     assert_eq!(inline.value.get(), Some(46.0), "the number edited inside the run commits without its unit");
 }
 
+/// Whether the latest frame painted a shape over the whole of `rect`: the field's box.
+fn boxed(fixture: &Fixture, rect: Rect) -> bool {
+    fixture.shape_bounds().iter().any(|shape| shape.expand(1.0).contains_rect(rect) && rect.expand(1.0).contains_rect(*shape))
+}
+
+/// The plain look paints the value at the field's end with no box at rest; focus, an edit, shows the box.
+#[trial]
+fn a_plain_field_shows_its_value_at_its_end_and_its_box_only_in_an_edit() {
+    let field = Rc::new(Cell::new((Id::NULL, Rect::NOTHING)));
+    let f = field.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Scale", Bind::bound(&mut Some(0.5))).range(0.0..=1.0).id_salt("scale").show(ui);
+        f.set((out.response.id, out.response.rect));
+    });
+    fixture.root_value(NumberLook::Plain);
+    fixture.settle();
+    let (_, rect) = field.get();
+    let run = fixture.texts().iter().find(|run| run.text.starts_with("0")).map(|run| run.rect).unwrap_or(Rect::NOTHING);
+    assert!(rect.contains_rect(run) && run.center().x > rect.center().x, "the value ends at the field's end: {run:?} in {rect:?}");
+    assert!(!boxed(&fixture, rect), "no box at rest");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert!(boxed(&fixture, field.get().1), "the focused field shows its box");
+}
+
 /// At the measured precision a percentage reads whole where the standard precision writes one decimal: the same
 /// field shows fewer digits.
 #[trial]
@@ -127,4 +152,63 @@ fn a_length_at_the_measured_precision_shows_finer_decimals() {
     assert!(digits(&measured) > digits(&standard), "the measured length shows more decimals: {measured:?}, standard {standard:?}");
     let whole = number(720.0, Some(NumberPrecision::Measured));
     assert!(!whole.is_empty() && whole == number(720.0, None), "a whole length shows no trailing zeros: {whole:?}");
+}
+
+/// At the hundredths precision a point size shows the second decimal the standard precision rounds away, an inch
+/// length drops the standard's third, and a percentage reads whole.
+#[trial]
+fn the_hundredths_precision_shows_two_decimals_and_whole_percents() {
+    let shown = |value: f64, kind: UnitKind, precision: Option<NumberPrecision>| {
+        let mut fixture = Fixture::new(move |ui| {
+            if kind == UnitKind::Percent {
+                NumberField::new("Opacity", Bind::bound(&mut Some(value))).unit_kind(kind).range(0.0..=100.0).show(ui);
+            } else {
+                NumberField::length("X", Bind::bound(&mut Some(value)), LengthUnits::new(kind, kind, 72.0)).show(ui);
+            }
+        });
+        if let Some(precision) = precision {
+            fixture.root_value(precision);
+        }
+        fixture.settle();
+        let tree = fixture.tree();
+        let decimals = tree
+            .keys()
+            .into_iter()
+            .find_map(|key| tree.value_of(key).filter(|text| text.starts_with(&value.trunc().to_string())).map(str::to_owned))
+            .unwrap_or_default();
+        decimals.split(['.', ',']).nth(1).map_or(0, |after| after.chars().take_while(char::is_ascii_digit).count())
+    };
+    let hundredths = Some(NumberPrecision::Hundredths);
+    assert!(shown(0.75, UnitKind::Points, hundredths) > shown(0.75, UnitKind::Points, None), "a point size keeps its hundredths");
+    assert!(shown(2.7778, UnitKind::Inches, hundredths) < shown(2.7778, UnitKind::Inches, None), "an inch length drops its thousandths");
+    assert!(shown(60.4, UnitKind::Percent, hundredths) < shown(60.4, UnitKind::Percent, None), "a percentage reads whole");
+}
+
+/// Under the inch mark a length in inches is written with the mark, not the abbreviation, and a typed abbreviation
+/// still reads as inches.
+#[trial]
+fn inches_under_the_inch_mark_read_and_write_with_it() {
+    let value = Rc::new(Cell::new(Some(144.0)));
+    let v = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = v.get();
+        let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+        NumberField::length("Height", Bind::bound(&mut shown), lengths).show(ui);
+        v.set(shown);
+    });
+    fixture.root_value(NumberLook::Inline);
+    fixture.root_value(InchSpelling::Mark);
+    fixture.settle();
+    let text = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        tree.keys().into_iter().find_map(|key| tree.value_of(key).filter(|text| text.starts_with('2') || text.starts_with('3')).map(str::to_owned))
+    };
+    let shown = text(&fixture).unwrap_or_default();
+    assert!(shown.contains('″') && !shown.contains("in"), "inches show the mark: {shown:?}");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("3 in");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(value.get(), Some(216.0), "a typed abbreviation reads as inches");
 }

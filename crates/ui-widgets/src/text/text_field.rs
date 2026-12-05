@@ -6,13 +6,13 @@ pub(crate) mod stories;
 use super::adorn::{self, Adornment};
 use super::{FieldStyle, completions, lines_inset, text_part, words};
 use crate::contract::{
-    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, OverlayUi, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing,
-    Styled as _, WordSetCx as _,
+    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, OverlayUi, PaintUi, PartsCx, Pointer as _, Props as _,
+    Role, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{Completer, IconSpec, SubmitKey, TabKey, TextOptions, TextRun, Wrap};
 use crate::runtime::env::{Label, Message};
-use crate::style::{FieldLook, Span};
-use craft_behavior::{Codec, EditEvent, IconId, Mixed, PartKey, PlainText, Proposal, Sense};
+use crate::style::{FieldLook, Span, TypeRole};
+use craft_behavior::{Codec, EditEvent, Granularity, IconId, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
 use egui::{Id, Rect, Vec2};
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -93,6 +93,12 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     /// length (`size.length.field`).
     #[style_key]
     width_chars: Option<u16>,
+    /// The type role whose face the text is drawn in, which `width_chars` counts characters in: the field's role, or
+    /// `TypeRole::Mono` for a monospace field (`TextField::mono`).
+    #[style_key]
+    face: TypeRole,
+    reports_empty_backspace: bool,
+    empty_backspace: bool,
 }
 
 impl<'a> TextField<'a, PlainText> {
@@ -126,11 +132,13 @@ impl<'a> TextField<'a, PlainText> {
 impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
     /// A field named `label` that shows `value` through `codec`.
     pub fn with_codec(label: impl Into<Label>, value: Bind<'a, C::Value>, codec: C) -> Self {
+        let options = TextOptions::default();
         TextField {
             common: Common::new(),
             value,
             codec,
-            options: TextOptions::default(),
+            face: options.role,
+            options,
             limit: Limit::Default,
             empty: None,
             search: false,
@@ -142,6 +150,8 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             caret: None,
             max_lines: None,
             width_chars: None,
+            reports_empty_backspace: false,
+            empty_backspace: false,
         }
         .label(label)
     }
@@ -150,6 +160,13 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
     #[must_use]
     pub fn placeholder(mut self, placeholder: impl Into<Label>) -> Self {
         self.options.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// A focused empty field takes Backspace and reports it in `EditResponse::empty_backspace`.
+    #[must_use]
+    pub fn reports_empty_backspace(mut self) -> Self {
+        self.reports_empty_backspace = true;
         self
     }
 
@@ -194,6 +211,14 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// A layer that opens on this multi-line field puts its caret at the start with nothing selected, so the text
+    /// reads from its first line. Off by default: an opening layer selects the whole text.
+    #[must_use]
+    pub fn open_at_start(mut self) -> Self {
+        self.options.open_at_start = true;
+        self
+    }
+
     /// With `on`, selects the whole text in this pass, so typing replaces it, unless the field is composing text; a
     /// request made during a composition is dropped.
     #[must_use]
@@ -202,10 +227,12 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
-    /// Monospace text.
+    /// Monospace text. The field measures its text, and counts [`width_chars`](Self::width_chars), in the
+    /// monospace face it draws.
     #[must_use]
     pub fn mono(mut self) -> Self {
         self.options.mono = true;
+        self.face = TypeRole::Mono;
         self
     }
 
@@ -223,6 +250,25 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// A multi-line field from one line: it shows one line (or [`lines`](Self::lines)), wraps its text at its width
+    /// and grows with it, and Enter breaks the line. A paragraph edited in place (an outline's body text).
+    #[must_use]
+    pub fn wraps(mut self) -> Self {
+        self.options.wraps = true;
+        self
+    }
+
+    /// The type role the text is set in, and that [`width_chars`](Self::width_chars) counts characters in: the body
+    /// role unless set. A [`mono`](Self::mono) field keeps the monospace face.
+    #[must_use]
+    pub fn role(mut self, role: TypeRole) -> Self {
+        self.options.role = role;
+        if !self.options.mono {
+            self.face = role;
+        }
+        self
+    }
+
     /// A multi-line field grows with its text up to `lines` lines, then scrolls inside with the caret in view; never
     /// fewer lines than [`lines`](Self::lines) shows. A field sized `Sizing::Fill` takes its whole room instead.
     #[must_use]
@@ -232,7 +278,8 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
     }
 
     /// The field asks for the width of `chars` characters instead of the field length (`size.length.field`): `chars`
-    /// times the width of a `0` in the field's body face, as CSS's `ch` unit, plus the field's padding. The width
+    /// times the width of a `0` in the face the field draws (the body face, or the monospace face of a
+    /// [`mono`](Self::mono) field), as CSS's `ch` unit, plus the field's padding. The width
     /// follows the text size and the face, as the field length does. It is the width the field asks for, not a fixed
     /// one: a row that lacks room still narrows it, and a field sized `Sizing::Content` or `Sizing::FillWidth` takes
     /// its own width as before. `0` keeps the field length.
@@ -270,6 +317,16 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
     #[must_use]
     pub fn own_context_menu(mut self) -> Self {
         self.options.own_menu = true;
+        self
+    }
+
+    /// Identifies the target of this field's edit, for a control reused across drawings or selections.
+    /// Changing the key discards the previous draft, editor Undo/Redo and input-method composition even when the
+    /// two bound values are equal, so a later Enter or blur does not commit it to the new target.
+    /// The field keeps its identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.options.edit_target = Some(egui::IdSalt::new(key));
         self
     }
 
@@ -314,6 +371,18 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// Colours stretches of the text: `ranges` gives them for the text it is called with, as byte ranges in order,
+    /// each in a theme ink ([`RangeInk`](crate::primitives::RangeInk)) that keeps the text contrast minimum on the
+    /// field. The rest of the text keeps the field's ink. It is called each frame the field shows, with the text as
+    /// typed, and not for a text longer than [`COLORED_TEXT_LIMIT`](crate::primitives::COLORED_TEXT_LIMIT), which shows
+    /// uncoloured. Colour is display only: editing, the caret, selection, wrapping and what assistive technology reads are
+    /// as without it. The field knows no language: the app finds the ranges (a script's keywords, strings and comments).
+    #[must_use]
+    pub fn color_ranges(mut self, ranges: impl Fn(&str) -> Vec<crate::primitives::ColorRange> + 'static) -> Self {
+        self.options.color_ranges = Some(Arc::new(ranges));
+        self
+    }
+
     /// `text` replaces the selection in this pass: at the caret it inserts. Set it for one pass only.
     #[must_use]
     pub fn replace_selection(mut self, text: impl Into<String>) -> Self {
@@ -347,7 +416,7 @@ impl<C: Codec + Clone + 'static> TextField<'_, C> {
 }
 
 impl<C: Codec + Clone + 'static> TextField<'_, C> {
-    /// `text` as the editor sets it.
+    /// `text` as the field draws it: in its role, in the monospace face for a [`mono`](Self::mono) field.
     fn run<'t>(&self, text: impl Into<Cow<'t, str>>) -> TextRun<'t> {
         if self.options.mono { TextRun::spans(vec![Span::new(text).mono()]) } else { TextRun::new(text).role(self.options.role) }
     }
@@ -368,11 +437,13 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     fn style(cx: &crate::style::StyleCx<'_>, key: TextFieldStyleKey<C>) -> FieldStyle {
         let mut style = FieldStyle::at(cx);
         if let Some(chars) = key.width_chars {
-            style = style.held_at(FieldStyle::chars_width(cx, chars));
+            style = style.held_at(FieldStyle::chars_width_in(cx, key.face, chars));
         }
         style.metrics = style.metrics.min_size(Vec2::new(0.0, style.metrics.min_size.y));
-        if key.look == FieldLook::Quiet {
-            style.surface = cx.quiet_field();
+        match key.look {
+            FieldLook::Quiet => style.surface = cx.quiet_field(),
+            FieldLook::Inline => style.surface = cx.inline_field(),
+            _ => {}
         }
         style
     }
@@ -382,19 +453,26 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     }
 
     /// The text, and the room the adornments take; a search field keeps the room of its clear button while the text is
-    /// empty, so the field does not change width as the button comes and goes.
+    /// empty, so the field does not change width as the button comes and goes. The codec's sample is measured in the
+    /// face the text is drawn in (the monospace face of a [`mono`](Self::mono) field), so a content-sized field shows
+    /// all of it; the placeholder, which the editor draws in the proportional face, is measured in the field's role.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let sample: Cow<'_, str> = match cx.value() {
             Some(value) => self.codec.sample(value),
             None => Cow::Borrowed(""),
         };
-        let text = if sample.is_empty() { self.options.placeholder.as_ref().map_or("", Label::as_str) } else { sample.as_ref() };
-        let mut size = cx.field_text(&TextRun::new(text).role(self.options.role));
+        let run = if sample.is_empty() {
+            TextRun::new(self.options.placeholder.as_ref().map_or("", Label::as_str)).role(self.options.role)
+        } else {
+            self.run(sample.as_ref())
+        };
+        let mut size = cx.field_text(&run);
         // A multi-line field takes the height of its lines, and grows past them with longer text, as the editor does, up
         // to `max_lines`; past that its text scrolls inside it (the text part is its scroll owner). The rows are the
         // field's own text wrapped as the editor wraps it, not the codec's width sample, which a plain field leaves
         // empty.
-        if let Some(lines) = self.options.lines.filter(|_| self.options.multiline()) {
+        if self.options.multiline() {
+            let lines = self.options.lines.unwrap_or(1);
             let line = self.line(cx);
             let height = |lines: usize| 2.0 * lines_inset(&cx.style.metrics, line) + line * lines as f32;
             let shown = cx.value().map(|value| self.codec.format(value)).unwrap_or_default();
@@ -456,7 +534,9 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
                 Some(Mixed::Same(at)) => Some(at),
                 _ => None,
             });
-            let options = TextOptions { mixed: value.is_none(), limit, caret, look: self.look, ..self.options.clone() };
+            // A multi-line field's text starts at the top of its box, below the inset its first line keeps.
+            let options =
+                TextOptions { mixed: value.is_none(), limit, caret, top: self.options.multiline(), look: self.look, ..self.options.clone() };
             cx.text(text_part::<C::Value>(), placed.text, &self.codec, start, &options);
         }
     }
@@ -466,6 +546,23 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let text = cx.text(&text_part::<C::Value>());
+        let empty = match text.and_then(|text| text.draft.as_deref()) {
+            Some(draft) => draft.is_empty(),
+            None => cx.value().is_none_or(|value| self.codec.format(value).is_empty()),
+        };
+        // The editor reports composition in character coordinates; a composing Backspace belongs to it.
+        // Only this pass's untaken intent can report, so a rerun cannot repeat the report.
+        if self.reports_empty_backspace
+            && cx.is_focused()
+            && cx.active_part().is_none()
+            && text.is_none_or(|text| !text.composing)
+            && empty
+            // A deletion that emptied this pass's draft is still a real text edit, not an empty-field request.
+            && cx.edit_response().events.is_empty()
+        {
+            self.empty_backspace = cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));
+        }
         if let Some(list) = self.drives {
             let empty = cx.value().is_none_or(|value| self.codec.format(value).is_empty());
             crate::runtime::focus::registration::drive(&cx.core.ctx, cx.core.id, list, empty);
@@ -501,7 +598,8 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     /// The caret the user moved goes back through its binding: a caret that differs from the bound value after the
     /// pass was moved in the field, as one the app wrote differs before it.
     fn finish(mut self, mut cx: Cx<'_, Self>) -> EditResponse<C::Value> {
-        let response = cx.edit_response();
+        let mut response = cx.edit_response();
+        response.empty_backspace = self.empty_backspace;
         if let (Some(bind), Some(at)) = (self.caret.as_mut(), response.caret) {
             let before = bind.reborrow().read(&mut cx);
             if before != Some(Mixed::Same(at)) {

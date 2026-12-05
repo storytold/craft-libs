@@ -1,10 +1,11 @@
 //! Tokens, the authentication handshake and the limits every transport applies.
 //!
-//! A connection authenticates within [`AUTH_DEADLINE`] ([`ServerHandshake`]): with the challenge
+//! A connection authenticates within `ServerLimits::auth_deadline` ([`AUTH_DEADLINE`] by default;
+//! [`ServerHandshake`]): with the challenge
 //! handshake, which never sends the token, or with the one-frame
 //! `{"id": 1, "method": "auth", "params": {"token": "<64 hex>"}}`. Until then nothing else is
-//! answered. A request line is at most
-//! [`MAX_REQUEST_BYTES`]; a transport serves at most [`MAX_CONNECTIONS`] at once; a connection
+//! answered. Before authentication, a request line stays capped at [`MAX_REQUEST_BYTES`]; afterwards
+//! `ServerLimits::max_request` sets the cap, with the same default. A transport serves at most [`MAX_CONNECTIONS`] at once; a connection
 //! idle for [`IO_TIMEOUT`] is closed. Tokens are 64 hex characters in either case, kept
 //! lower-cased by the server and compared in constant time with hex letters folded. None of this depends on the transport: the TCP server and a test channel share it.
 
@@ -26,7 +27,8 @@ use sha2::Sha256;
 pub const AUTH_METHOD: &str = "auth";
 /// The first frame of challenge authentication: it carries a client nonce, never the token.
 pub const CHALLENGE_METHOD: &str = "auth.challenge";
-/// Longest request line, in bytes; a longer one gets an error reply and the connection closes.
+/// Default `ServerLimits::max_request` and the fixed pre-authentication cap, in bytes including the newline.
+/// A longer line gets an error reply and the connection closes.
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
 /// Connections served at once; the next one gets `connection limit reached` and is closed.
 pub const MAX_CONNECTIONS: usize = 16;
@@ -34,8 +36,8 @@ pub const MAX_CONNECTIONS: usize = 16;
 pub const MAX_BATCH_STEPS: usize = 256;
 /// Read and write timeout on a connection.
 pub const IO_TIMEOUT: Duration = Duration::from_secs(30);
-/// A connection that has not authenticated this long after connecting is closed, however much it
-/// sent meanwhile.
+/// Default `ServerLimits::auth_deadline`: a connection unauthenticated this long after connecting
+/// is closed, however much it sent meanwhile.
 pub const AUTH_DEADLINE: Duration = Duration::from_secs(10);
 /// Token length in hex characters (32 random bytes).
 pub const TOKEN_HEX_LEN: usize = 64;
@@ -60,22 +62,23 @@ pub enum LineRead {
     Line,
     /// The stream ended before a newline; `line` holds what arrived.
     Eof,
-    /// More than [`MAX_REQUEST_BYTES`] arrived without a newline; `line` holds the bytes read so
+    /// More than the cap passed to [`read_bounded_line`] arrived; `line` holds the bytes read so
     /// far, lossily decoded, and the rest of the line is still unread unless `line` ends with a
     /// newline (see [`discard_rest_of_line`]).
     TooLong,
 }
 
-/// Read one line into `line` (cleared first), never buffering more than [`MAX_REQUEST_BYTES`]
-/// plus one byte. A line within the limit that is not UTF-8 is an `InvalidData` error, and the
-/// whole line has been consumed.
-pub fn read_bounded_line(reader: &mut impl BufRead, line: &mut String) -> std::io::Result<LineRead> {
+/// Read one line into `line` (cleared first), buffering at most `max` plus one byte.
+/// The server supplies `ServerLimits::max_request` after authentication and [`MAX_REQUEST_BYTES`] before it.
+/// A line within the limit that is not UTF-8 is an `InvalidData` error, and the whole line has been consumed.
+pub fn read_bounded_line(reader: &mut impl BufRead, line: &mut String, max: usize) -> std::io::Result<LineRead> {
     line.clear();
     let mut bytes = Vec::new();
-    let n = std::io::Read::take(&mut *reader, (MAX_REQUEST_BYTES + 1) as u64).read_until(b'\n', &mut bytes)?;
+    let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    let n = std::io::Read::take(&mut *reader, limit).read_until(b'\n', &mut bytes)?;
     if n == 0 {
         Ok(LineRead::Eof)
-    } else if n > MAX_REQUEST_BYTES {
+    } else if n > max {
         // A cut can split a multi-byte character; the length, not the text, decides.
         line.push_str(&String::from_utf8_lossy(&bytes));
         Ok(LineRead::TooLong)
@@ -487,20 +490,41 @@ pub fn configure_stream(stream: &std::net::TcpStream) -> std::io::Result<()> {
     stream.set_write_timeout(Some(IO_TIMEOUT))
 }
 
-/// A read wrapper that fails once [`AUTH_DEADLINE`] passes without [`Self::authenticated`] being
-/// called, whatever the client sends meanwhile; after that only [`IO_TIMEOUT`] applies.
-#[derive(Debug)]
+/// The time an [`AuthDeadlineStream`] reads its deadline against: [`Instant::now`] in a server, or a time a test sets
+/// by hand.
+pub type DeadlineClock = std::sync::Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// The real clock, [`Instant::now`].
+pub fn real_clock() -> DeadlineClock {
+    std::sync::Arc::new(Instant::now)
+}
+
+/// A read wrapper that fails once the supplied `ServerLimits::auth_deadline` ([`AUTH_DEADLINE`] by default)
+/// passes without [`Self::authenticated`] being called, whatever the client sends meanwhile;
+/// after that only [`IO_TIMEOUT`] applies.
 pub struct AuthDeadlineStream {
     inner: std::net::TcpStream,
     deadline: Option<std::time::Instant>,
+    clock: DeadlineClock,
+}
+
+impl std::fmt::Debug for AuthDeadlineStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthDeadlineStream").field("inner", &self.inner).field("deadline", &self.deadline).finish_non_exhaustive()
+    }
 }
 
 impl AuthDeadlineStream {
     /// Wraps `inner`; reads fail once `auth_deadline` has passed unauthenticated.
     pub fn new(inner: std::net::TcpStream, auth_deadline: Duration) -> Self {
+        Self::with_clock(inner, auth_deadline, real_clock())
+    }
+
+    /// [`Self::new`] with the deadline read against `clock` instead of the real clock.
+    pub fn with_clock(inner: std::net::TcpStream, auth_deadline: Duration, clock: DeadlineClock) -> Self {
         // A limit too large to represent expires at once rather than never.
-        let now = Instant::now();
-        Self { inner, deadline: Some(now.checked_add(auth_deadline).unwrap_or(now)) }
+        let now = clock();
+        Self { inner, deadline: Some(now.checked_add(auth_deadline).unwrap_or(now)), clock }
     }
 
     /// The handshake succeeded: lift the deadline and restore the idle timeout.
@@ -513,7 +537,7 @@ impl AuthDeadlineStream {
 impl std::io::Read for AuthDeadlineStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if let Some(deadline) = self.deadline {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = deadline.saturating_duration_since((self.clock)());
             if left.is_zero() {
                 return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "not authenticated in time"));
             }

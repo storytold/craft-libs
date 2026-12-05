@@ -3,7 +3,7 @@
 
 use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, SIDE_BUTTONS};
 use crate::contract::Remember as _;
-use crate::contract::overlay::{FloatPlace, OverlayFit, Place};
+use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place};
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, HeaderRegion, Mount, Overlay, Pad,
     Props as _, Role, SaveKey, Show as _, ShowContainer as _,
@@ -133,10 +133,10 @@ impl<'a> Dialog<'a> {
         Dialog::on(title, overlay, HEADER.band(DragBand::Move))
     }
 
-    /// A prompt titled `title`: a dialog centred with its content capped, fixed in place and
-    /// not remembered.
+    /// A prompt titled `title`: a dialog centred with its content capped and not remembered. It moves by its title band,
+    /// as every dialog does, so it can be moved off what the user needs to see while answering it.
     pub fn prompt(title: impl Into<Label>) -> Self {
-        Dialog::on(title, Overlay::dialog().movable(false).resizable(false), HEADER)
+        Dialog::on(title, Overlay::dialog().resizable(false), HEADER.band(DragBand::Move))
     }
 
     fn on(title: impl Into<Label>, overlay: Overlay, header: HeaderRegion) -> Self {
@@ -190,10 +190,36 @@ impl<'a> Dialog<'a> {
         Dialog { props: self.props.mount(mount), ..self }
     }
 
+    /// [`viewport`](Self::viewport), with the OS window opening as `spec` says.
+    #[must_use]
+    pub fn viewport_with(self, spec: windows::WindowSpec) -> Self {
+        let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
+        let mount = Mount::viewport_with(overlay, spec);
+        Dialog { props: self.props.mount(mount), ..self }
+    }
+
+    /// A window of the app rather than a dialog: the body fills the window edge to edge, unpadded, and where the dialog
+    /// stands in an OS window of its own with the OS's frame, the OS title bar stands for its title row
+    /// (`HeaderRegion::os_title`). As a layer it keeps the title row.
+    #[must_use]
+    pub fn fills_os_window(mut self) -> Self {
+        self.props.pad = Pad::None;
+        self.props.header = self.props.header.map(|header| header.os_title(true));
+        self
+    }
+
     /// A tool window: no modal layer and no backdrop; its edits are the app's normal edits.
     #[must_use]
     pub fn modeless(self) -> Self {
         self.overlay(Overlay::modeless)
+    }
+
+    /// How much of the dialog stays inside the window when the user moves it by its title band: the whole dialog
+    /// ([`DragBounds::Inside`], the default), or only a strip of its title ([`DragBounds::TitleVisible`]), so a dialog
+    /// that previews its change in the document behind it moves mostly aside and is taken back by its title.
+    #[must_use]
+    pub fn drag_bounds(self, bounds: DragBounds) -> Self {
+        self.overlay(|overlay| overlay.drag_bounds(bounds))
     }
 
     /// What is drawn behind a modal dialog.
@@ -519,6 +545,11 @@ impl Component for Dialog<'_> {
 }
 
 impl Container for Dialog<'_> {
+    /// Only side buttons can move from their column into a row.
+    fn footer_reflow_labels(&self) -> Option<Vec<Label>> {
+        (self.place == ButtonPlace::Side && !self.buttons.is_empty()).then(|| self.buttons.iter().map(|button| button.label().clone()).collect())
+    }
+
     fn open(&mut self) -> Option<BindMut<'_, bool>> {
         self.open.as_mut().map(Bind::reborrow)
     }
@@ -558,15 +589,25 @@ impl Container for Dialog<'_> {
         } else {
             &self.buttons[..]
         };
-        frame::footer_in(
+        // Side buttons in a window too short for their column stand in a row.
+        let column = match self.place {
+            ButtonPlace::Foot => false,
+            ButtonPlace::Side => !cx.footer_across(),
+            ButtonPlace::Body => true,
+        };
+        let shown = frame::footer_in(
             ui,
             cx,
             &mut self.footer,
             buttons,
             self.enter,
             frame::FooterHost { picked: &mut self.picked, guard: &mut self.guard, on_pick: &mut self.on_pick, settle: &mut self.settle },
-            self.place != ButtonPlace::Foot,
+            frame::FooterLayout { column, record_labels: self.place == ButtonPlace::Side },
         );
+        // Side buttons move between a column and a row, so their fit keys on the labels they showed.
+        if self.place == ButtonPlace::Side {
+            cx.shown_footer_labels(shown);
+        }
         if let (Some(at), Some(0)) = (close, self.picked) {
             self.picked = Some(at);
         }

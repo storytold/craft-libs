@@ -2,7 +2,7 @@
 //! picked stop, and a table row's column borders.
 
 use super::items::FIRST;
-use super::{RulerValues, TabAlign, TabLeader, TabStop, TextRuler};
+use super::{ParagraphModel, RulerNumbers, RulerValues, TabAlign, TabLeader, TabStop, TextRuler};
 use crate::ui::length::DocUnit;
 use craft_behavior::Mixed;
 use craft_ui::canvas::Rulers;
@@ -44,11 +44,8 @@ fn inches() -> DocUnit {
     DocUnit::new(UnitKind::Inches, 96.0)
 }
 
-#[story(TextRuler<'static>, covers = [Default], drive = Drive::Drag(Grip::new(FIRST)))]
-fn with_stops_and_indents(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let kind = *data.value("kind", TabAlign::Left);
-    let (values, values_at) = data.value_at("values", word());
-    // The selector shows in the corner the host gives, here at the band's start edge in the interface's direction.
+/// The selector continues the band at the interface's start edge.
+fn strip_and_corner(ui: &mut Ui) -> (egui::Rect, egui::Rect) {
     let stage = craft_ui::testing::stage(ui);
     let (strip, _, corner) = Rulers::strips(ui, stage);
     let band = strip.union(corner);
@@ -57,6 +54,14 @@ fn with_stops_and_indents(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     } else {
         corner
     };
+    (band, corner)
+}
+
+#[story(TextRuler<'static>, covers = [Default], drive = Drive::Drag(Grip::new(FIRST)))]
+fn with_stops_and_indents(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let kind = *data.value("kind", TabAlign::Left);
+    let (values, values_at) = data.value_at("values", word());
+    let (band, corner) = strip_and_corner(ui);
     let out = TextRuler::new("Ruler", values_at.bind(&mut *values), COLUMN).unit(inches()).kind(kind).corner(corner).show_at(ui, band);
     if let Some(next) = out.kind {
         *data.value("kind", TabAlign::Left) = next;
@@ -155,4 +160,37 @@ fn three_column_gaps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn table_column_borders(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (values, values_at) = data.value_at("values", RulerValues::default());
     TextRuler::new("Ruler", values_at.bind(&mut *values), COLUMN).unit(inches()).columns(&[0.0, 156.0, 312.0, COLUMN]).show(ui).into()
+}
+
+/// The text-box ruler with four tab kinds and no right-indent marker.
+#[story(TextRuler<'static>, covers = [], drive = Drive::Never)]
+fn text_box_model(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let kind = *data.value("kind", TabAlign::Left);
+    let (values, values_at) = data.value_at("values", RulerValues::default());
+    let (band, corner) = strip_and_corner(ui);
+    let out = TextRuler::new("Ruler", values_at.bind(&mut *values), COLUMN)
+        .model(ParagraphModel::TextBox)
+        .unit(inches())
+        .kind(kind)
+        .corner(corner)
+        .show_at(ui, band);
+    if let Some(next) = out.kind {
+        *data.value("kind", TabAlign::Left) = next;
+    }
+    out.into()
+}
+
+/// The text-box ruler over a box that starts two inches into a slide, numbered from the slide's edge, as a slide
+/// editor's ruler is: the numbers at the box start from 2.
+#[story(TextRuler<'static>, covers = [], drive = Drive::Never)]
+fn text_box_document_numbers(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (values, values_at) = data.value_at("values", RulerValues::default());
+    let (band, corner) = strip_and_corner(ui);
+    TextRuler::new("Ruler", values_at.bind(&mut *values), COLUMN)
+        .model(ParagraphModel::TextBox)
+        .unit(inches())
+        .numbers(RulerNumbers::document(144.0))
+        .corner(corner)
+        .show_at(ui, band)
+        .into()
 }
