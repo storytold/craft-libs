@@ -678,6 +678,47 @@ fn card_tile_in_narrow_room_caps_icon_at_picture_rect() {
     assert!(paper_rect.expand(0.5).contains_rect(icon_bounds), "icon {icon_bounds:?} is inside narrow paper {paper_rect:?}");
 }
 
+/// A source card's glyph leads from the picture's top corner at the reading start: in a picture taller than the glyph,
+/// the room left open lies under the glyph, between it and the name, not above it.
+#[trial]
+fn a_source_cards_glyph_stands_at_the_top_of_its_picture() {
+    use craft_behavior::{IconId, keyed};
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::list::ThumbSize;
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::testing::Fixture;
+    use craft_ui::tile_grid::{GridZoom, TileGrid};
+    // Five glyphs wide and two high: the picture is taller than its glyph.
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TileGrid::new("Sources")
+            .card()
+            .card_text(CardText::Source)
+            .thumb_size(ThumbSize::Large)
+            .zoom(GridZoom::Fixed(5.0))
+            .aspect(2.5)
+            .detail_line()
+            .natural_height(true)
+            .show_items(ui, &source, &mut |_, _| Tile::new("Browse files").icon(IconSpec::svg(IconId::new("folder"))).detail("From disk"));
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    let tile = fixture.by_role(craft_ui::contract::Role::LIST_ITEM).first().expect("the card shows").rect;
+    let shapes = fixture.frame_shapes();
+    let glyph = shapes
+        .iter()
+        .filter(|s| matches!(s, Shape::Mesh(_)))
+        .map(Shape::visual_bounding_rect)
+        .filter(|rect| tile.contains_rect(*rect))
+        .fold(Rect::NOTHING, |a, b| a.union(b));
+    let name = fixture.texts().iter().find(|line| line.text == "Browse files").expect("the name is painted").rect;
+    assert!(glyph.is_positive(), "the glyph is painted on the card {tile:?}");
+    let (above, under) = (glyph.top() - tile.top(), name.top() - glyph.bottom());
+    // A glyph centred in the picture would split the open room evenly round it; at the top, the room lies under it.
+    assert!(under > 2.0 * above, "the open room lies under the glyph ({under}), not round it ({above} above): {glyph:?} over {name:?} in {tile:?}");
+    assert!(glyph.left() - tile.left() < tile.right() - glyph.right(), "the glyph leads at the reading start: {glyph:?} in {tile:?}");
+}
+
 /// A page card's name wraps onto a second line, centred, where one line would cut it, and the detail follows the name
 /// inside the card, whether the name took one line or two.
 #[trial]

@@ -438,7 +438,8 @@ impl<K: Clone + Eq + Hash> Walk<'_, K> {
 }
 
 /// `entries` with bins before items, each kind in the model's order or sorted by `sort` in the interface
-/// language's order.
+/// language's order. Items sort by the column, items with the same value by name. A bin has no value in an item's
+/// column, so sorted bins stand in name order, and take the sort's direction only under the Name column.
 pub(super) fn sort_entries<K: Clone, M: BinModel<K> + ?Sized>(
     model: &M,
     sort: Option<&ColumnSort>,
@@ -447,15 +448,21 @@ pub(super) fn sort_entries<K: Clone, M: BinModel<K> + ?Sized>(
 ) -> Vec<BinEntry<K>> {
     let (mut bins, mut items): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| matches!(entry, BinEntry::Bin(_)));
     if let Some(sort) = sort {
-        let text = |entry: &BinEntry<K>| {
+        let by_name = sort.key == NAME;
+        let keys = |entry: &BinEntry<K>| {
             let (BinEntry::Bin(key) | BinEntry::Item(key)) = entry;
-            if sort.key == NAME { item_of(model, key).name } else { model.cell(key, &sort.key) }
+            let name = item_of(model, key).name;
+            let value = match entry {
+                BinEntry::Item(key) if !by_name => model.cell(key, &sort.key),
+                _ => String::new(),
+            };
+            (value, name)
         };
-        for group in [&mut bins, &mut items] {
-            let mut keyed: Vec<(String, BinEntry<K>)> = group.drain(..).map(|entry| (text(&entry), entry)).collect();
+        for (group, follows) in [(&mut bins, by_name), (&mut items, true)] {
+            let mut keyed: Vec<((String, String), BinEntry<K>)> = group.drain(..).map(|entry| (keys(&entry), entry)).collect();
             keyed.sort_by(|a, b| {
-                let order = collator.compare(&a.0, &b.0);
-                if sort.descending { order.reverse() } else { order }
+                let order = collator.compare(&a.0.0, &b.0.0).then_with(|| collator.compare(&a.0.1, &b.0.1));
+                if sort.descending && follows { order.reverse() } else { order }
             });
             group.extend(keyed.into_iter().map(|(_, entry)| entry));
         }
