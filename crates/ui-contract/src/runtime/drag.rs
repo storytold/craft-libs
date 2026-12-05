@@ -534,18 +534,24 @@ pub(crate) fn delivering(ctx: &Context) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() || session.released.is_some()))
 }
 
-/// Ends the session without a drop; the source's press ends with it, so nobody gets a drop.
+/// Ends the session without a drop; the source's press ends with it, in the window the session started in, so nobody
+/// gets a drop. A pass of another window may call it.
 pub fn cancel(ctx: &Context, reason: CancelReason) {
-    if board(ctx, |board| board.session.take()).is_none() {
+    let Some(session) = board(ctx, |board| board.session.take()) else {
         return;
-    }
+    };
     let press = match reason {
         CancelReason::Escape => PressCancel::Escape,
         CancelReason::Removed => PressCancel::Removed,
         _ => PressCancel::FocusLost,
     };
-    pointer::cancel_press(ctx, press);
-    frame::note_cancelled_press(ctx);
+    // A pass of the source's window waiting under an immediate child's pass may have run the source's press already,
+    // or may run it after this: the source's arena ends the press at its next lifecycle run, whichever pass that is.
+    let outer = crate::runtime::pass_state::outer_running(ctx, session.viewport);
+    if !(outer && crate::primitives::sensing::cancel_open_press_in(ctx, session.viewport, session.source, press)) {
+        pointer::cancel_press_in(ctx, session.viewport, press);
+    }
+    frame::note_cancelled_press_in(ctx, session.viewport);
 }
 
 /// Ends the session `source` started without a drop, for a host that ends `source`'s press
