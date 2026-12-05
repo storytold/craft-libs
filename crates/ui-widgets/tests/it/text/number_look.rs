@@ -84,6 +84,31 @@ fn an_inline_field_edits_its_whole_run_and_commits_the_number() {
     assert_eq!(inline.value.get(), Some(46.0), "the number edited inside the run commits without its unit");
 }
 
+/// Whether the latest frame painted a shape over the whole of `rect`: the field's box.
+fn boxed(fixture: &Fixture, rect: Rect) -> bool {
+    fixture.shape_bounds().iter().any(|shape| shape.expand(1.0).contains_rect(rect) && rect.expand(1.0).contains_rect(*shape))
+}
+
+/// The plain look paints the value at the field's end with no box at rest; focus, an edit, shows the box.
+#[trial]
+fn a_plain_field_shows_its_value_at_its_end_and_its_box_only_in_an_edit() {
+    let field = Rc::new(Cell::new((Id::NULL, Rect::NOTHING)));
+    let f = field.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Scale", Bind::bound(&mut Some(0.5))).range(0.0..=1.0).id_salt("scale").show(ui);
+        f.set((out.response.id, out.response.rect));
+    });
+    fixture.root_value(NumberLook::Plain);
+    fixture.settle();
+    let (_, rect) = field.get();
+    let run = fixture.texts().iter().find(|run| run.text.starts_with("0")).map(|run| run.rect).unwrap_or(Rect::NOTHING);
+    assert!(rect.contains_rect(run) && run.center().x > rect.center().x, "the value ends at the field's end: {run:?} in {rect:?}");
+    assert!(!boxed(&fixture, rect), "no box at rest");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert!(boxed(&fixture, field.get().1), "the focused field shows its box");
+}
+
 /// At the measured precision a percentage reads whole where the standard precision writes one decimal: the same
 /// field shows fewer digits.
 #[trial]
