@@ -702,6 +702,7 @@ impl<P: Pixel> Core<P> {
                 decimate: true,
                 adaptive_t8: false,
                 rd_t8: false,
+                b_skip_rd: false,
                 always_intra: false,
                 cavlc_clamp: !cabac,
                 extra_motion_search_starts,
@@ -728,6 +729,7 @@ impl<P: Pixel> Core<P> {
                 decimate: !cabac,
                 adaptive_t8: high,
                 rd_t8: high,
+                b_skip_rd: true,
                 always_intra: false,
                 cavlc_clamp: !cabac,
                 extra_motion_search_starts,
@@ -754,6 +756,7 @@ impl<P: Pixel> Core<P> {
                 decimate: !cabac,
                 adaptive_t8: high,
                 rd_t8: high,
+                b_skip_rd: true,
                 always_intra: true,
                 cavlc_clamp: !cabac,
                 extra_motion_search_starts,
@@ -2635,6 +2638,30 @@ mod tests {
         };
         let (on, off) = (picture_cost_with(tiles, 8, quality, |p| p.rd = true), picture_cost_with(tiles, 8, quality, |p| p.rd = false));
         assert!(on < off * 0.99, "with {on:.0}, without {off:.0}");
+    }
+
+    /// Picture `t` of a still texture under new grain (up to 8 levels either way) in every picture.
+    fn grainy_still(w: usize, h: usize, t: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let grain = |i: usize| ((i as u32).wrapping_mul(2_654_435_761) ^ (t as u32).wrapping_mul(40_503)).wrapping_mul(2_246_822_519) >> 28;
+        let y = (0..w * h)
+            .map(|i| {
+                let (x, yy) = ((i % w) as f64, (i / w) as f64);
+                let v = 128.0 + 50.0 * (x / 7.0).sin() * (yy / 5.0).cos() + f64::from(grain(i)) - 8.0;
+                v.clamp(0.0, 255.0) as u8
+            })
+            .collect();
+        (y, vec![128; w * h / 4], vec![128; w * h / 4])
+    }
+
+    /// B macroblocks whose direct prediction is worth more without its residual are coded B_Skip: B-pictures of a still
+    /// texture under grain cost less in squared error plus lambda times bits than when only a residual quantised to
+    /// nothing makes a B_Skip.
+    #[test]
+    fn b_skip_by_rate_distortion_lowers_the_coded_cost() {
+        let b = |c: &mut EncoderConfig| c.bframes = 2;
+        let cost = |on: bool| picture_cost_with(grainy_still, 10, b, |p| p.b_skip_rd = on);
+        let (on, off) = (cost(true), cost(false));
+        assert!(on < off * 0.995, "with {on:.0}, without {off:.0}");
     }
 
     /// Inter macroblocks coded with both transform sizes, the one of lower rate-distortion cost kept, cost less in

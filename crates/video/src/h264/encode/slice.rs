@@ -58,6 +58,9 @@ pub struct EncParams {
     /// With the adaptive decision, the inter macroblock kept is coded with both transform sizes and the one of lower
     /// rate-distortion cost taken.
     pub rd_t8: bool,
+    /// A B macroblock whose direct prediction leaves a residual is still coded B_Skip (no residual) when that costs
+    /// less by rate-distortion cost than the macroblock chosen (see `or_b_skip`).
+    pub b_skip_rd: bool,
     /// Always try intra in P/B frames (otherwise only when inter looks poor).
     pub always_intra: bool,
     /// Maximum CAVLC level magnitude (Baseline).

@@ -489,12 +489,42 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         }
         let ctx = MbCtx { mx, my, qp, av, e, src };
         if let Some(intra) = self.better_intra_candidate(&ctx, &best, lam) {
-            return intra;
+            return self.or_b_skip(mx, my, qp, src, intra, &dref, &dmv, dpred.as_deref());
         }
         if deferred {
             self.code_inter_rd(mx, my, src, &py_, &pu, &pv, qp, &mut best);
         }
-        best
+        self.or_b_skip(mx, my, qp, src, best, &dref, &dmv, dpred.as_deref())
+    }
+
+    /// `chosen`, or B_Skip when the direct prediction without a residual costs less by rate-distortion cost: a residual
+    /// that survives quantisation is not always worth what coding the macroblock costs beyond B_Skip's one flag.
+    #[allow(clippy::too_many_arguments)]
+    fn or_b_skip(
+        &self,
+        mx: usize,
+        my: usize,
+        qp: u8,
+        src: &Src<P>,
+        chosen: Box<Cand<P>>,
+        dref: &[[i8; 4]; 2],
+        dmv: &[[Mv; 4]; 2],
+        dpred: Option<&Pred<P>>,
+    ) -> Box<Cand<P>> {
+        let Some((y, u, v)) = dpred else { return chosen };
+        if !self.f.p.b_skip_rd || chosen.code.kind.is_skip() {
+            return chosen;
+        }
+        let mut sc = Cand::new();
+        sc.code.kind = MbKind::BSkip;
+        sc.code.part = Part::P8x8;
+        Self::cand_inter_info(&mut sc, Part::P8x8, *dref, *dmv, [[Mv::ZERO; 4]; 2]);
+        sc.info.direct8x8 = 0xf;
+        sc.code.part = Part::P16x16;
+        sc.ry = *y;
+        sc.ru = *u;
+        sc.rv = *v;
+        if self.rd_cost(mx, my, &sc, src, qp) < self.rd_cost(mx, my, &chosen, src, qp) { sc } else { chosen }
     }
 
     fn better_intra_candidate(&self, ctx: &MbCtx<'_, P>, best: &Cand<P>, lam: u32) -> Option<Box<Cand<P>>> {
