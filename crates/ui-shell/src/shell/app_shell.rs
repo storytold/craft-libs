@@ -883,8 +883,11 @@ impl<'a, S> AppShell<'a, S> {
             let pointer = pointer::frame(&ctx);
             let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::Keys);
             let rtl = cx.env.direction().is_rtl();
+            // The top strip reveals in body-only mode, but not in Full Screen nor after Tab in Standard: there only the
+            // start and end edges do, and the bars come back with Tab.
+            let top = only && mode != ScreenMode::FullScreen;
             if !paged {
-                kept.reveal.track(Tracking::new(only || bars, allow_reveal, edge_reveal), Aim::new(pointer.pos, frozen, cx.rect, rtl));
+                kept.reveal.track(Tracking::new(only || bars, top, allow_reveal, edge_reveal), Aim::new(pointer.pos, frozen, cx.rect, rtl));
             }
 
             // Every shown slot's rect and the body's, before any slot runs. Slots that a reveal shows in body-only mode

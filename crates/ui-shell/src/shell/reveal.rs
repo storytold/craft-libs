@@ -36,6 +36,9 @@ pub(crate) struct Reveal {
 pub(crate) struct Tracking {
     /// The window shows the body only.
     pub(crate) only: bool,
+    /// The pointer at the top edge reveals: off in Standard after Tab and in Full Screen, where only the start and end
+    /// edges do.
+    pub(crate) top: bool,
     /// The reveal works at all; off for a presentation.
     pub(crate) allow_reveal: bool,
     /// The pointer at an edge reveals (the Auto-Show Hidden Panels preference).
@@ -65,8 +68,8 @@ const fn at(edge: RevealEdge) -> usize {
 
 impl Tracking {
     /// The reveal's inputs for one pass.
-    pub(crate) const fn new(only: bool, allow_reveal: bool, edge_reveal: bool) -> Self {
-        Tracking { only, allow_reveal, edge_reveal }
+    pub(crate) const fn new(only: bool, top: bool, allow_reveal: bool, edge_reveal: bool) -> Self {
+        Tracking { only, top, allow_reveal, edge_reveal }
     }
 }
 
@@ -184,7 +187,7 @@ impl Reveal {
 
     /// Updates the reveal at the start of a pass. A held button or an open popup freezes the edge reveal and a pinned
     /// edge: they neither start nor end. Hidden panels reveal from the start and end strips as body-only mode does; the
-    /// top strip is body-only mode's alone.
+    /// top strip reveals only where `mode.top` says so.
     pub(crate) fn track(&mut self, mode: Tracking, aim: Aim) {
         if !mode.allow_reveal || !(mode.only || self.panels_hidden()) {
             self.end_reveal();
@@ -217,7 +220,7 @@ impl Reveal {
         }
         let pointer = aim.pointer.filter(|point| aim.window.contains(*point));
         for edge in EDGES {
-            if !mode.only && edge == RevealEdge::Top {
+            if !mode.top && edge == RevealEdge::Top {
                 self.edges[at(edge)] = false;
                 continue;
             }
