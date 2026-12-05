@@ -11,7 +11,7 @@ use craft_ui::contract::{
 use craft_ui::layout::BodyLayout;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::layout::Block;
-use craft_ui::testing::{Fixture, Frames, is_measuring, pointer, trial};
+use craft_ui::testing::{Fixture, Frames, MemoRun, is_measuring, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{Panel, PlainStyle, Probe, Seen};
 use egui::{Pos2, Rect, Response, Vec2};
@@ -598,6 +598,48 @@ fn a_memoized_filling_leaf_takes_a_raised_least_from_new_props() {
         fixture.settle();
         let leaf = floored_length(stack);
         assert!(leaf >= LEAST - 0.5, "stack {stack}: the leaf takes its raised least: {leaf}");
+    }
+}
+
+/// A view whose content is one content-sized block: it fills nothing its body shares.
+#[derive(MemoProps)]
+struct RigidContent {
+    version: u32,
+}
+
+/// A memoized view whose content fills nothing replays when a sibling's new weight gives the body a new share: its
+/// layout does not read the share.
+#[trial]
+fn a_memoized_view_that_fills_nothing_replays_when_the_share_changes() {
+    for stack in [true, false] {
+        let weight = Rc::new(Cell::new(1.0_f32));
+        let shown = Rc::clone(&weight);
+        let (after, other) = (Rc::new(RefCell::new(Seen::default())), Rc::new(RefCell::new(Seen::default())));
+        let (seen, seen_other) = (Rc::clone(&after), Rc::clone(&other));
+        let (layout, sizing) = (if stack { BodyLayout::stack() } else { BodyLayout::row() }, floored_sizing(stack));
+        let mut fixture = Fixture::new(move |ui| {
+            Panel::new().layout(layout.clone()).sizing(Sizing::Fill).id_salt("body").show(ui, |ui, _| {
+                let _ = MemoView::new("rigid", RigidContent { version: 1 }, |_: &mut RigidContent, ui: &mut egui::Ui| {
+                    Block::new(Vec2::new(40.0, 20.0)).show(ui);
+                })
+                .show(ui);
+                Floored { common: Common::new(), least: 0.0, seen: &seen }.sizing(sizing).fill_weight(shown.get()).id_salt("after").show(ui);
+                Floored { common: Common::new(), least: 0.0, seen: &seen_other }.sizing(sizing).id_salt("other").show(ui);
+            });
+        });
+        let length = |rect: Rect| if stack { rect.height() } else { rect.width() };
+        fixture.room(Vec2::splat(400.0)).settle();
+        let before = length(other.borrow().rect);
+        weight.set(3.0);
+        fixture.frame(Vec::new());
+        let now = length(other.borrow().rect);
+        assert!(now < before - 1.0, "stack {stack}: the body's share changes: {before} then {now}");
+        let runs = last_frame_memo_runs(fixture.ctx());
+        let rigid: Vec<_> = runs.iter().filter(|(name, _, _)| name.contains("igid")).collect();
+        assert!(
+            !rigid.is_empty() && rigid.iter().all(|(_, _, run)| *run == MemoRun::Replayed),
+            "stack {stack}: a new share replays the view: {runs:?}"
+        );
     }
 }
 
