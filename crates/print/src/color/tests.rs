@@ -1,0 +1,147 @@
+use super::*;
+use craft_cms::Curve;
+use craft_ui::testing::trial;
+
+/// A source longer than the limit is refused after reading one byte past it, not read whole.
+#[trial]
+fn a_profile_read_stops_one_byte_past_the_limit() {
+    let source = [7u8; 100];
+    assert_eq!(read_limited(&source[..], 100).map(|b| b.len()), Ok(100));
+    let mut rest = &source[..];
+    assert!(read_limited(&mut rest, 10).is_err());
+    assert_eq!(rest.len(), 89, "read the limit and one byte more");
+}
+
+/// A FIFO named like a profile is neither listed nor opened: opening it for reading would wait
+/// for a writer that never comes.
+#[cfg(unix)]
+#[trial]
+fn a_fifo_named_like_a_profile_is_skipped() {
+    let dir = std::env::temp_dir().join(format!("craft-print-color-fifo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fifo = dir.join("printer.icc");
+    let _ = std::fs::remove_file(&fifo);
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success());
+    if !made {
+        eprintln!("mkfifo is unavailable; skipped");
+        return;
+    }
+    // On a thread, so that a read which blocks fails the test instead of hanging it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (folders, path) = (vec![dir.clone()], fifo.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send((installed_profiles_in(&folders).len(), PrinterProfile::read(&path).err()));
+    });
+    let outcome = rx.recv_timeout(std::time::Duration::from_secs(10));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (listed, refused) = outcome.expect("reading the FIFO blocked");
+    assert_eq!(listed, 0, "the listing skipped the FIFO");
+    assert!(refused.is_some_and(|e| e.contains("not a regular file")), "the FIFO was refused before it was opened");
+}
+
+/// A FIFO swapped in between the path check and the open is refused, without the open waiting
+/// for a writer: the open is nonblocking and the opened handle is checked again.
+#[cfg(unix)]
+#[trial]
+fn a_fifo_swapped_in_after_the_check_is_refused_without_blocking() {
+    let dir = std::env::temp_dir().join(format!("craft-print-color-swap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("printer.icc");
+    std::fs::write(&path, b"a regular file at the check").unwrap();
+    let probe = dir.join("probe");
+    if !std::process::Command::new("mkfifo").arg(&probe).status().is_ok_and(|s| s.success()) {
+        let _ = std::fs::remove_dir_all(&dir);
+        eprintln!("mkfifo is unavailable; skipped");
+        return;
+    }
+    // On a thread, so that an open which blocks fails the test instead of hanging it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let swap = path.clone();
+    std::thread::spawn(move || {
+        let read = PrinterProfile::read_checked(&swap, || {
+            std::fs::remove_file(&swap).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(&swap).status().unwrap().success());
+        });
+        let _ = tx.send(read.err());
+    });
+    let outcome = rx.recv_timeout(std::time::Duration::from_secs(10));
+    let _ = std::fs::remove_dir_all(&dir);
+    let refused = outcome.expect("opening the swapped-in FIFO blocked");
+    assert!(refused.as_deref().is_some_and(|e| e.contains("not a regular file")), "{refused:?}");
+}
+
+/// A gray printer profile whose darkest black is a light charcoal (8% luminance, L* 34): what a
+/// matte paper or a worn toner gives. Synthetic, from the built-in sGray.
+fn lifted_black_gray() -> Vec<u8> {
+    let mut p = Builtin::SGray.profile().clone();
+    p.gray_trc = Some(Curve::Table((0..=255).map(|i| 0.08 + 0.92 * (i as f32 / 255.0)).collect()));
+    p.black_point = None;
+    p.description = "Lifted black gray".into();
+    p.with_encoded_bytes().to_bytes().to_vec()
+}
+
+fn convert(profile: &[u8], bpc: bool, rgba: &[u8]) -> Vec<u8> {
+    let color = ManagedColor { profile: PrinterProfile::from_bytes(profile).unwrap(), intent: Intent::RelativeColorimetric, black_point: bpc };
+    let mut out = rgba.to_vec();
+    color.convert(&mut out).unwrap();
+    out
+}
+
+/// Dark sRGB grays below the printer's black: without compensation they all clip to its black;
+/// with it they stay apart and in order.
+#[trial]
+fn black_point_compensation_keeps_dark_shadows_apart() {
+    let profile = lifted_black_gray();
+    let darks = [20u8, 40, 60].iter().flat_map(|&v| [v, v, v, 255]).collect::<Vec<u8>>();
+    let clipped = convert(&profile, false, &darks);
+    assert_eq!((clipped[0], clipped[4], clipped[8]), (0, 0, 0), "{clipped:?}");
+    let kept = convert(&profile, true, &darks);
+    assert!(kept[0] < kept[4] && kept[4] < kept[8], "{kept:?}");
+    assert!(kept.as_chunks::<4>().0.iter().all(|&[r, g, b, a]| r == g && g == b && a == 255), "gray written to R, G and B: {kept:?}");
+}
+
+/// An RGB printer profile changes the values (sRGB's green is not the profile's green) and keeps
+/// alpha.
+#[trial]
+fn rgb_profiles_convert_the_values_and_keep_alpha() {
+    let wide = Builtin::AdobeRgbCompat.profile().to_bytes().to_vec();
+    let out = convert(&wide, true, &[0, 255, 0, 128, 255, 255, 255, 255]);
+    assert!(out[0] > 100 && out[1] > 240 && out[2] > 20, "sRGB green inside a wider gamut: {out:?}");
+    assert_eq!(out[3], 128);
+    assert!(out[4..7].iter().all(|&v| v >= 254), "white stays white: {out:?}");
+    let same = convert(&Builtin::Srgb.profile().to_bytes(), true, &[10, 120, 230, 255]);
+    assert!(same.iter().zip([10u8, 120, 230, 255]).all(|(a, b)| a.abs_diff(b) <= 1), "sRGB into sRGB: {same:?}");
+}
+
+#[trial]
+fn cmyk_and_other_bytes_are_refused() {
+    let cmyk = Builtin::CoatedCmyk.profile().to_bytes();
+    assert!(PrinterProfile::from_bytes(&cmyk).is_err_and(|e| e.contains("RGB or grey")));
+    assert!(PrinterProfile::from_bytes(b"not a profile").is_err());
+    assert!(PrinterProfile::from_bytes(&[]).is_err());
+}
+
+/// The listing finds RGB and gray profiles one folder deep, by description, and skips CMYK
+/// profiles, other files and broken ones; a name finds one by description or file name.
+#[trial]
+fn installed_profiles_are_rgb_and_gray_ones() {
+    let dir = std::env::temp_dir().join(format!("craft-print-color-profiles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("vendor").join("deeper")).unwrap();
+    std::fs::write(dir.join("office.ICC"), Builtin::Srgb.profile().to_bytes().as_slice()).unwrap();
+    std::fs::write(dir.join("vendor").join("matte.icm"), lifted_black_gray()).unwrap();
+    std::fs::write(dir.join("vendor").join("deeper").join("hidden.icc"), Builtin::Srgb.profile().to_bytes().as_slice()).unwrap();
+    std::fs::write(dir.join("press.icc"), Builtin::CoatedCmyk.profile().to_bytes().as_slice()).unwrap();
+    std::fs::write(dir.join("broken.icc"), b"acsp?").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"hello").unwrap();
+    let found = installed_profiles_in(std::slice::from_ref(&dir));
+    let names: Vec<(&str, bool)> = found.iter().map(|p| (p.name.as_str(), p.gray)).collect();
+    assert_eq!(names.len(), 2, "{found:?}");
+    assert!(names.contains(&("Lifted black gray", true)), "{names:?}");
+    assert!(found.iter().any(|p| !p.gray && p.path.ends_with("office.ICC")), "{found:?}");
+    assert!(find_installed(&found, "lifted BLACK gray").is_some_and(|p| p.gray));
+    assert!(find_installed(&found, "matte").is_some_and(|p| p.gray), "by file stem");
+    assert!(find_installed(&found, "office.icc").is_some_and(|p| !p.gray), "by file name");
+    assert!(find_installed(&found, "press").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
