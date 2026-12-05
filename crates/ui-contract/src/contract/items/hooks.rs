@@ -394,7 +394,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             });
         }
         if let Some(at) = self.page_reveal.take().filter(|&at| layout.shown(at)) {
-            cx.core.reveal = Some(self.screen(&layout, rect, at, ScrollPos::default(), rtl));
+            // A row shown through a view's transform reveals where it shows.
+            let row = self.screen(&layout, rect, at, ScrollPos::default(), rtl);
+            cx.core.reveal = Some(self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max))));
         }
     }
 
