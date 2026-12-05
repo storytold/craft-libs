@@ -264,9 +264,10 @@ fn tinted_theme(pinned: bool) -> Arc<ThemeDef> {
     Arc::new(format::parse(json.as_bytes()).expect("the trial's theme parses").theme)
 }
 
-/// A painted pointer is drawn in `overlay.cursor`: a theme that pins it gets a tool's icon and the pointer's own marks
-/// in the pin, with no pixel in `overlay.stroke`, and a theme that does not gets them in `overlay.stroke`, which the
-/// cursor colour follows.
+/// A painted pointer is drawn in `overlay.cursor`: a theme that pins it gets the pointer's own marks in the pin, with no
+/// pixel in `overlay.stroke`, and a theme that does not gets them in `overlay.stroke`, which the cursor colour follows. A
+/// tool's pointer (its icon alone, or an arrow or crosshair with it) is black on a white halo in either theme, as the
+/// system's pointers are, with no pixel in either overlay colour.
 #[trial]
 fn a_painted_pointer_is_drawn_in_the_cursor_colour() {
     let appearance =
@@ -278,17 +279,59 @@ fn a_painted_pointer_is_drawn_in_the_cursor_colour() {
         assert_eq!(ink == stroke, !pinned, "pinned {pinned}: the cursor colour follows overlay.stroke unless pinned");
         let mut frames = frames(linux(), 1.0);
         frames.root(RootEnv::new().library_theme(def).mode(ModeChoice::Dark));
+        let drawn_in =
+            |image: &CustomCursorImage, colour: Rgba| image.rgba.chunks(4).any(|p| p[3] == 255 && (0..3).all(|i| p[i].abs_diff(colour.0[i]) <= 2));
+        let image = painted(&mut frames, PaintedCursor::Hand).image.unwrap();
+        assert!(drawn_in(&image, ink), "pinned {pinned}: the hand is drawn in overlay.cursor");
+        if pinned {
+            assert!(!drawn_in(&image, stroke), "the hand has no pixel in overlay.stroke");
+        }
         for cursor in [
             PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), None),
             PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new("lasso")),
-            PaintedCursor::Hand,
+            PaintedCursor::pointer_tool(PointerGlyph::Crosshair, IconId::new("crop")),
         ] {
             let image = painted(&mut frames, cursor.clone()).image.unwrap();
-            let drawn_in = |colour: Rgba| image.rgba.chunks(4).any(|p| p[3] == 255 && (0..3).all(|i| p[i].abs_diff(colour.0[i]) <= 2));
-            assert!(drawn_in(ink), "pinned {pinned}, {cursor:?}: drawn in overlay.cursor");
-            if pinned {
-                assert!(!drawn_in(stroke), "{cursor:?}: no pixel in overlay.stroke");
+            assert!(drawn_in(&image, Rgba::BLACK) && drawn_in(&image, Rgba::WHITE), "pinned {pinned}, {cursor:?}: black and white");
+            for colour in [ink, stroke].into_iter().filter(|c| *c != Rgba::WHITE) {
+                assert!(!drawn_in(&image, colour), "pinned {pinned}, {cursor:?}: no pixel in the overlay colour {colour:?}");
             }
+            // Antialiased edges blend the two, so every visible pixel is a grey.
+            let grey = image.rgba.chunks(4).filter(|p| p[3] > 0).all(|p| p[0].abs_diff(p[1]) <= 2 && p[1].abs_diff(p[2]) <= 2);
+            assert!(grey, "pinned {pinned}, {cursor:?}: no tinted pixel");
+        }
+    }
+}
+
+/// The arrow and the tool's icon beside it read as two shapes: no black pixel the icon adds to the plain arrow lies
+/// within two pixels of the arrow's black body, so the arrow's white edge and the icon's white halo run between them.
+#[trial]
+fn an_arrow_and_its_tool_icon_do_not_touch() {
+    let dark = |p: [u8; 4]| p[3] > 128 && p[0] < 128;
+    for scale in [1.0, 1.25, 2.0] {
+        let mut frames = frames(linux(), scale);
+        let plain = painted(&mut frames, PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new("no_such_icon"))).image.unwrap();
+        for icon in ["lasso", "paint_bucket", "ruler", "protractor"] {
+            let with = painted(&mut frames, PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new(icon))).image.unwrap();
+            // The images centre on the hotspot, so a pixel of one is found in the other by its offset from it.
+            let ([px, py], [wx, wy]) = (plain.hotspot.map(i32::from), with.hotspot.map(i32::from));
+            let arrow = |x: i32, y: i32| {
+                let (x, y) = (x - wx + px, y - wy + py);
+                let inside = (0..i32::from(plain.size[0])).contains(&x) && (0..i32::from(plain.size[1])).contains(&y);
+                if inside { pixel(&plain, x, y) } else { [0; 4] }
+            };
+            let mut inked = 0;
+            for y in 0..i32::from(with.size[1]) {
+                for x in 0..i32::from(with.size[0]) {
+                    if !dark(pixel(&with, x, y)) || arrow(x, y)[3] > 0 {
+                        continue;
+                    }
+                    inked += 1;
+                    let near = (-2..=2).any(|dy| (-2..=2).any(|dx| dark(arrow(x + dx, y + dy))));
+                    assert!(!near, "{scale} {icon}: the icon's black pixel ({x}, {y}) is beside the arrow's");
+                }
+            }
+            assert!(inked > 0, "{scale} {icon}: the icon is drawn in black");
         }
     }
 }
