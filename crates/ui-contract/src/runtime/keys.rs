@@ -29,8 +29,10 @@ pub use claims::claim;
 #[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
+pub use claims::take_first_claimed;
+#[doc(hidden)]
 pub use claims::{claim_alt_tap, take_alt_tap};
-pub(crate) use claims::{fire_claimed, hold_escape, take_first_claimed};
+pub(crate) use claims::{fire_claimed, hold_escape};
 /// The types `Intents` reads and returns, for an app that reads the window's intents (`with_window_intents`).
 pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
 pub use input::held;
@@ -65,6 +67,37 @@ pub enum MenuKey {
     Focus,
     /// Alt and a letter: open the menu with that mnemonic.
     Letter(char),
+}
+
+/// The item keys a collection also takes while the pointer is over it, whatever has the keyboard focus, as long as no
+/// text editor or modal owns the keys. Delete and Backspace (on a `deletable` collection) act on the picked rows, or on
+/// the current row when none are picked, falling back to the collection lead; the rename key (on a `rename` collection) and Enter
+/// act on the collection lead, as they do while the collection has focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HoverKeys {
+    /// Delete and Backspace.
+    pub delete: bool,
+    /// The platform's rename key (F2).
+    pub rename: bool,
+    /// Enter, which activates the collection lead.
+    pub activate: bool,
+}
+
+crate::stays!(HoverKeys);
+
+impl HoverKeys {
+    /// Only while the collection has keyboard focus.
+    pub const NONE: HoverKeys = HoverKeys { delete: false, rename: false, activate: false };
+    /// Delete and Backspace under the pointer (a tile grid's).
+    pub const DELETE: HoverKeys = HoverKeys { delete: true, rename: false, activate: false };
+    /// Delete, the rename key and Enter under the pointer (a project tree's).
+    pub const ALL: HoverKeys = HoverKeys { delete: true, rename: true, activate: true };
+
+    /// Whether any key is taken under the pointer.
+    pub const fn any(self) -> bool {
+        self.delete || self.rename || self.activate
+    }
 }
 
 /// Tab and F6 moves the input hook stripped: `true` is forward.
@@ -342,8 +375,8 @@ pub(crate) struct Stage {
     alt_claims: Vec<Id>,
     /// The claimer of the lone Alt tap that ended in this pass.
     alt_tapped: Option<Id>,
-    /// Collections that accept Delete under the pointer in the next pass.
-    hover_deletes: Vec<Id>,
+    /// Collections that take item keys under the pointer in the next pass, with the keys they take.
+    hover_keys: Vec<(Id, HoverKeys)>,
     /// The state-dependent claims the running pass holds: those registered in the pass before.
     last_claims: Vec<(Id, Chord)>,
     /// The claimed chords fired commands stand for (`fire_claimed`), for their owners in the next pass.
@@ -438,11 +471,11 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
     with(ctx, crate::runtime::egui::pass::current_viewport(ctx), f)
 }
 
-pub(crate) fn register_hover_delete(ctx: &Context, id: Id) {
-    crate::runtime::replay::journal(ctx, || id, |ctx, &id| register_hover_delete(ctx, id));
+pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
+    crate::runtime::replay::journal(ctx, || (id, keys), |ctx, &(id, keys)| register_hover_keys(ctx, id, keys));
     current(ctx, |stage| {
-        if !stage.hover_deletes.contains(&id) {
-            stage.hover_deletes.push(id);
+        if !stage.hover_keys.iter().any(|(held, _)| *held == id) {
+            stage.hover_keys.push((id, keys));
         }
     });
 }
