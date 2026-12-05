@@ -357,6 +357,42 @@ fn an_app_editor_s_later_reset_ends_the_fence() {
     assert!(editor.borrow().composing, "the editor composes again");
 }
 
+/// The completion of the app editor's later reset that the key stage holds after Tab keeps the fence up until it
+/// replays: the late commit held back before it never reaches egui's input, and the completion does.
+#[trial]
+fn an_app_editor_s_reset_completion_held_after_tab_keeps_the_late_commit_before_it_fenced() {
+    let (editor, mut draw, mut frames) = composing_resetting_editor(false);
+    let outside = Pos2::new(500.0, 400.0);
+    frames.frame(press_with_late_ime(outside), &mut draw);
+    frames.frame(vec![release(outside)], &mut draw);
+    editor.borrow_mut().ask = true;
+    frames.frame(Vec::new(), &mut draw);
+    let later = editor.borrow().reset;
+    assert!(later.is_some(), "the editor asks for its own reset");
+    let Some(later) = later else { return };
+    let late = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&late);
+    let events = vec![
+        key_press(Key::A, Modifiers::NONE),
+        key_release(Key::A, Modifiers::NONE),
+        key_press(Key::Tab, Modifiers::NONE),
+        key_release(Key::Tab, Modifiers::NONE),
+        Event::Ime(ImeEvent::Commit("Q".to_owned())),
+        Event::ImeResetCompleted { request_id: later },
+    ];
+    let commit = events.iter().find(|event| matches!(event, Event::Ime(ImeEvent::Commit(text)) if text == "Q")).cloned();
+    assert!(commit.is_some(), "the frame carries the late commit");
+    let mut show = move |ui: &mut Ui| {
+        seen.set(seen.get() || ui.input(|input| commit.as_ref().is_some_and(|late| input.events.contains(late))));
+        draw(ui);
+    };
+    frames.frame(events, &mut show);
+    assert_eq!(editor.borrow().reset, Some(later), "the key stage holds the completion after Tab for the next frame");
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(editor.borrow().reset, None, "the held completion reaches the editor");
+    assert!(!late.get(), "the late commit held before the completion stays fenced");
+}
+
 /// A framework text field of `id`, as a text component's part draws it: a text stop that takes the IME edits meant for
 /// it and notes its caret.
 fn framework_field(ui: &mut Ui, id: Id) {
@@ -438,6 +474,120 @@ fn an_app_editor_s_reset_asked_at_the_press_on_it_while_a_framework_field_compos
     assert_eq!(editor.borrow().reset, None, "the completion of its request reaches the editor");
     frames.frame(vec![Event::Ime(ImeEvent::Commit("X".to_owned()))], &mut show);
     assert_eq!(editor.borrow().text, "X", "the field's late commit is fenced and the editor takes the commit after the completion");
+}
+
+/// The app's editor receives its reset completion after the key stage holds it with a focus-moving Tab while a
+/// framework field owns the IME.
+#[trial]
+fn an_app_editor_s_reset_completion_held_after_tab_reaches_it_in_the_next_frame() {
+    let (framework, _, editor, mut show, mut frames) = framework_field_composing_beside_an_app_editor();
+    let generation = frames.ime().map(|ime| ime.generation);
+    editor.borrow_mut().ask = true;
+    frames.frame(Vec::new(), &mut show);
+    let own = editor.borrow().reset;
+    assert!(own.is_some(), "the editor asked for its own reset");
+    assert_eq!(frames.ime().and_then(|ime| ime.reset), own, "the published output carries the editor's request");
+    let Some(own) = own else { return };
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the framework field owns the IME before the completion arrives");
+    assert_eq!(frames.ime().map(|ime| ime.generation), generation, "the reset stays in the framework field's published context");
+    assert_eq!(egui_focused(&frames.ctx), Some(framework), "the reset request keeps focus on the framework field");
+    let mut passes = 0;
+    frames.frame(
+        vec![
+            key_press(Key::A, Modifiers::NONE),
+            key_release(Key::A, Modifiers::NONE),
+            key_press(Key::Tab, Modifiers::NONE),
+            key_release(Key::Tab, Modifiers::NONE),
+            Event::ImeResetCompleted { request_id: own },
+        ],
+        |ui| {
+            passes += 1;
+            show(ui);
+            if passes == 1 {
+                ui.ctx().request_discard("the frame deferring the host completion runs twice");
+            }
+        },
+    );
+    assert!(passes > 1, "the deferring frame reruns before the completion is replayed");
+    assert_eq!(editor.borrow().reset, Some(own), "the key stage holds the completion after Tab for the next frame");
+    assert_eq!(egui_focused(&frames.ctx), Some(framework), "the key stage holds the focus move after the earlier key input");
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the framework field still owns the IME before replay");
+    assert_eq!(
+        crate::runtime::frame::held_for(&frames.ctx, ViewportId::ROOT, frames.ctx.cumulative_frame_nr_for(ViewportId::ROOT)),
+        vec![key_press(Key::Tab, Modifiers::NONE), key_release(Key::Tab, Modifiers::NONE), Event::ImeResetCompleted { request_id: own }],
+        "the key stage holds Tab, its release, and the host completion in arrival order",
+    );
+    let mut delivered = false;
+    frames.frame(Vec::new(), |ui| {
+        delivered |= ui.input(|input| input.events.contains(&Event::ImeResetCompleted { request_id: own }));
+        show(ui);
+    });
+    assert!(delivered, "the replayed host completion stays in egui's input while the framework field owns the IME");
+    assert_eq!(editor.borrow().reset, None, "the held completion reaches the app's editor");
+    assert_eq!(egui_focused(&frames.ctx), Some(host_editor_id()), "the replayed Tab moves focus to the app's editor");
+}
+
+/// The app's reset completion that the key stage holds after Tab ends the fence on the framework field's interrupted
+/// composition when it is replayed: once the field takes the focus back, its next commit reaches it.
+#[trial]
+fn an_app_editor_s_reset_completion_held_after_tab_ends_the_fence_when_replayed() {
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&edits);
+    let editor = Rc::new(RefCell::new(fixture::ResettingEditor::default()));
+    let held = Rc::clone(&editor);
+    let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), egui::vec2(200.0, 30.0));
+    let framework = named_id("framework field");
+    let mut show = move |ui: &mut Ui| {
+        let field = widget(ui, framework);
+        register_stop(ui.ctx(), Stop::new(framework, KeyUse::of(Input::Text)).text());
+        log.borrow_mut().extend(ime::take(ui.ctx(), framework, false));
+        ime::note_caret(ui.ctx(), framework, field, field, false);
+        fixture::host_resetting_ime_editor(ui, host_editor_id(), rect, &mut held.borrow_mut());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    request(&frames.ctx, FocusTarget::Id(framework));
+    frames.frame(Vec::new(), &mut show);
+    frames.frame(vec![Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None })], &mut show);
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the framework field composes");
+    editor.borrow_mut().ask = true;
+    frames.frame(Vec::new(), &mut show);
+    let own = editor.borrow().reset;
+    assert!(own.is_some(), "the editor asked for its own reset");
+    let Some(own) = own else { return };
+    let texts = |edits: &RefCell<Vec<EditorInput>>| -> Vec<String> {
+        edits.borrow().iter().filter_map(|edit| if let EditorInput::Text(text) = edit { Some(text.to_string()) } else { None }).collect()
+    };
+    edits.borrow_mut().clear();
+    let mut passes = 0;
+    frames.frame(
+        vec![
+            Event::Ime(ImeEvent::Commit("Q".to_owned())),
+            key_press(Key::A, Modifiers::NONE),
+            key_release(Key::A, Modifiers::NONE),
+            key_press(Key::Tab, Modifiers::NONE),
+            key_release(Key::Tab, Modifiers::NONE),
+            Event::ImeResetCompleted { request_id: own },
+        ],
+        |ui| {
+            passes += 1;
+            show(ui);
+            if passes == 1 {
+                ui.ctx().request_discard("the frame deferring the host completion runs twice");
+            }
+        },
+    );
+    assert_eq!(editor.borrow().reset, Some(own), "the key stage holds the completion after Tab for the next frame");
+    assert!(texts(&edits).is_empty(), "the late commit before Tab stays fenced: {:?}", texts(&edits));
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(editor.borrow().reset, None, "the held completion reaches the app's editor");
+    assert!(texts(&edits).is_empty(), "the field receives no late commit when the completion is replayed: {:?}", texts(&edits));
+    request(&frames.ctx, FocusTarget::Id(framework));
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the framework field takes the IME back");
+    edits.borrow_mut().clear();
+    frames.frame(vec![Event::Ime(ImeEvent::Commit("Z".to_owned()))], &mut show);
+    assert_eq!(texts(&edits), ["Z"], "the replayed completion ended the fence, so the field's next commit reaches it");
 }
 
 /// The app's editor asks for its own reset while a framework field keeps the focus and composes, so the field's

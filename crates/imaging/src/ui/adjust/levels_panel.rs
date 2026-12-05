@@ -28,9 +28,13 @@ impl Levels {
     ///
     /// PhotoCraft's rule, copied exactly: `clip = total / 1000` (integer); from the bottom, add
     /// bins while `lo < 253` and the running sum plus the next bin stays `<= clip`; from the top
-    /// likewise while `hi > lo + 2`. The loops alone decide: an all-empty histogram gives 253
-    /// and 255.
+    /// likewise while `hi > lo + 2`. A histogram with no sample ([`has_samples`](Self::has_samples):
+    /// a selection or mask that excludes every pixel) has nothing to measure, and the levels come back
+    /// unchanged (the loops alone would put the inputs at 253 and 255 whatever they were).
     pub fn auto(&self, counts: &[u32; 256]) -> Levels {
+        if !Self::has_samples(counts) {
+            return *self;
+        }
         // pc: crates/ui-egui/src/dialogs/adjust_editors/levels.rs:42-57 `auto_levels`, :78-85 (gamma
         // to 1).
         let total: u64 = counts.iter().map(|&n| u64::from(n)).sum();
@@ -46,6 +50,14 @@ impl Levels {
             hi -= 1;
         }
         Levels { in_black: lo as f64, gamma: 1.0, in_white: hi as f64, ..*self }
+    }
+}
+
+impl Levels {
+    /// Whether `counts` holds any sample: an all-zero histogram (a selection or mask that excludes every pixel) has nothing
+    /// for [`auto`](Self::auto) to measure. [`LevelsPanel`] disables its Auto button without.
+    pub fn has_samples(counts: &[u32; 256]) -> bool {
+        counts.iter().any(|&n| n > 0)
     }
 }
 
@@ -87,7 +99,8 @@ impl Outcome for LevelsPanelOutput {
 ///    a [`stale`](Self::stale) histogram shows the stale mark.
 ///
 /// - **Auto** sets the shown channel to [`Levels::auto`] of its histogram as one `Set`; without a
-///   histogram it is disabled.
+///   histogram, or with one that holds no sample ([`Levels::has_samples`]), it is disabled and does nothing,
+///   so the levels stay as they were.
 /// - **Edits**: the editor's events pass through for the shown channel, mapped onto the per-channel
 ///   values.
 /// - **Keyboard**: Tab visits the pickers, the Channel select, Auto, then the editor.
@@ -207,6 +220,8 @@ impl<'a> LevelsPanel<'a> {
             let channel = commanded.min(channels.len().saturating_sub(1));
             let value = all.get(channel).copied().unwrap_or_else(|| Levels::identity(0.0..=255.0));
             let counts = histograms.get(channel);
+            // Nothing to measure in an all-zero histogram: Auto would only move the inputs to 253 and 255.
+            let measurable = counts.filter(|counts| Levels::has_samples(counts));
             let color = channels.as_slice().get(channel).map_or(ChannelColor::Neutral, |c| c.color());
             let data = counts.map(|counts| HistogramData::tone(counts, color));
             let name = channels.as_slice().get(channel).map(|c| c.label(&words)).unwrap_or(craft_ui::runtime::env::Label::Empty);
@@ -222,7 +237,7 @@ impl<'a> LevelsPanel<'a> {
                         picked = at;
                     }
                 }
-                auto = clicked(&Button::new(words.auto.clone()).enabled(counts.is_some()).show(ui));
+                auto = clicked(&Button::new(words.auto.clone()).enabled(measurable.is_some()).show(ui));
             });
 
             let mut editor = LevelsEditor::new(name, Bind::given(value)).channel(color).stale(stale);
@@ -239,7 +254,7 @@ impl<'a> LevelsPanel<'a> {
                 next
             };
             let mut events = shown_edit.edit.events.map(mapped);
-            if let (true, Some(counts)) = (auto, counts) {
+            if let (true, Some(counts)) = (auto, measurable) {
                 events = EditEvent::set(Mixed::Same(all.clone()), mapped(value.auto(counts)), Arc::from("Auto"), None).into();
             }
             for event in &events {

@@ -1102,6 +1102,10 @@ fn run_pass(
             }
         };
         geo = zoom_about(build, &mut state, &geo, rect, pointer, target.zoom / given.zoom);
+        // The anchor rebuilds the zoomed layout. Moving its content with the fingers reduces
+        // the scroll offset, in the same screen units, before the new layout's bounds take effect.
+        let pan = space.pinch_pan();
+        state.offset = (state.offset.0 - f64::from(pan.x), state.offset.1 - f64::from(pan.y));
         let (xs, ys) = (offset_range(geo.doc.x0, geo.doc.x1, vw), geo.y_range(vh));
         state.offset = (state.offset.0.clamp(xs.0, xs.1), state.offset.1.clamp(ys.0, ys.1));
         want = state.offset;
