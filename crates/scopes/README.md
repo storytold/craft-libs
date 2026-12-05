@@ -53,6 +53,15 @@ vectorscope larger than 1023. Summaries leave NaN and infinite samples out.
 - HDR: linear working values (1.0 = 203 cd/m², ITU-R BT.2408) to SMPTE ST 2084 PQ code values; the
   axis is 0…10 000 cd/m². SDR frames on the HDR scale use BT.1886 (γ 2.4, 100 cd/m² white).
 
+## Focus peaking
+
+`peaking::Peaking::fill` reads a frame's luma (BT.709 weights on R'G'B', or the NV12 Y' plane
+normalized with its range) and `is_edge(x, y)` says whether a sample's 3 × 3 Sobel gradient
+magnitude, with the frame's edge repeated outward, passes `peaking::threshold(sensitivity)`:
+0.05^(s / 100) for a sensitivity of 0 to 100 (1.0 at 0, 0.05 at 100). Every sample is used, so a
+crop marks the same samples as the whole frame away from its border. The colour and what is drawn
+under the marks are the app's.
+
 ## Tests
 
 `src/tests.rs` uses generated frames with known values: a flat color lands in exact histogram bins;
@@ -62,7 +71,9 @@ column on its code value and each bar on its vectorscope target cell (BT.601, BT
 to their R'G'B' within 1.5 codes; strided and packed RGBA read the same samples; bad strides, short
 planes and overflowing sizes give errors; the `*_into` functions match the allocating ones and keep
 their buffers across frames; hostile parameters and inconsistent signals stay bounded; HDR bins
-split SDR and stops for any split.
+split SDR and stops for any split. Focus peaking marks a checkerboard's edges and not its flat
+cells, follows its sensitivity on two ramps, marks the same samples in a crop as in the whole frame,
+reads NV12 luma, and refuses a short frame with no samples left.
 
 ## Speed
 
