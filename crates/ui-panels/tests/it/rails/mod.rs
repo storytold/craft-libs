@@ -88,42 +88,46 @@ fn button(rig: &Rig) -> craft_ui::testing::Target {
     rig.fixture.by_role(Role::BUTTON).into_iter().next().expect("the flyout button shows")
 }
 
-/// Opening the active row is opt-in, and a pair beginning on an inactive slot remains a selection pair.
+/// A double-click opens a slot's flyout only when the rail opts in, also when its first click selected the tool, and a
+/// one-tool slot shows a one-row flyout; a single click opens nothing.
 #[trial]
-fn an_opted_in_active_tool_opens_its_checked_group_on_a_double_click() {
+fn an_opted_in_rail_opens_the_checked_group_on_a_double_click() {
     use craft_ui::contract::{ShowContainer as _, Tracked};
     use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
-    for (opted_in, initially_active) in [(false, true), (true, false), (true, true)] {
-        let current = Rc::new(Cell::new(if initially_active { UNDO } else { CUT }));
+    for (opted_in, initially, label, rows) in
+        [(false, UNDO, "Undo", 0), (true, UNDO, "Undo", 2), (true, CUT, "Undo", 2), (true, UNDO, "Cut", 1), (false, UNDO, "Cut", 0)]
+    {
+        let current = Rc::new(Cell::new(initially));
         let picked = Rc::clone(&current);
         let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO])), ToolSlot::new(1, tools(&[CUT]))]);
         let last = Tracked::new(LastUsed::default());
         let mut fixture = Fixture::new(move |ui| {
             let current = picked.get();
             let rail = ToolRail::new("Tools", &slots, &current, &last);
-            let rail = if opted_in { rail.double_click_flyout(Some(&UNDO)) } else { rail };
+            let rail = if opted_in { rail.double_click_flyouts() } else { rail };
             let out = rail.show_rail(ui, |_, _| {});
             if let Some(tool) = out.select {
                 picked.set(tool);
             }
         });
         fixture.room(Vec2::new(500.0, 600.0)).settle();
-        let target = fixture.by_label("Undo").expect("the Undo slot");
+        let target = fixture.by_label(label).expect("the slot");
         fixture.click(&target).idle(2);
         assert!(fixture.by_role(Role::MENU).is_empty(), "a single click never opens the group");
-        assert_eq!(current.get(), UNDO);
+        let tool = if label == "Cut" { CUT } else { UNDO };
+        assert_eq!(current.get(), tool);
         fixture.click(&target).idle(3);
-        let opens = opted_in && initially_active;
-        assert_eq!(!fixture.by_role(Role::MENU).is_empty(), opens, "opted_in={opted_in}, initially_active={initially_active}");
-        if opens {
-            let rows = fixture.by_role(Role::MENU_ITEM_CHECK_BOX);
-            assert_eq!(rows.len(), 2);
-            let checked: Vec<_> = rows
+        let case = format!("opted_in={opted_in}, initially={initially:?}, label={label}");
+        assert_eq!(fixture.by_role(Role::MENU).is_empty(), rows == 0, "{case}");
+        if rows > 0 {
+            let rows_shown = fixture.by_role(Role::MENU_ITEM_CHECK_BOX);
+            assert_eq!(rows_shown.len(), rows, "{case}");
+            let checked: Vec<_> = rows_shown
                 .iter()
                 .filter(|row| fixture.tree().toggled_of(row.node) == Some(Mixed::Same(true)))
                 .map(|row| fixture.tree().name_of(row.node))
                 .collect();
-            assert_eq!(checked, [Some("Undo")]);
+            assert_eq!(checked, [Some(label)], "{case}");
         }
     }
 }
