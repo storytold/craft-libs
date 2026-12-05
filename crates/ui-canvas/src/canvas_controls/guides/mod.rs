@@ -301,8 +301,9 @@ impl<'a> Guides<'a> {
 
     /// The guide a drag is creating or moving in this pass, where the pointer has it. PressMachine::step preserves the
     /// held drag on an input-free pass; Rulers::drag_out publishes that state through ruler_guide. Reading it neither
-    /// begins nor proposes an edit.
-    fn live(cx: &Cx<'_, Self>, space: &CanvasSpace, guides: &[Guide]) -> Option<GuideReading> {
+    /// begins nor proposes an edit. A moved guide reads where the edit keeps it, inside the drag range; with
+    /// `at_pointer` it reads at the pointer instead, past the range, as a guide dragged out of a ruler does.
+    fn live(cx: &Cx<'_, Self>, space: &CanvasSpace, guides: &[Guide], at_pointer: bool) -> Option<GuideReading> {
         let pending = ruler_guide(&cx.env).and_then(|drag| {
             if drag.key.is_some() || !matches!(drag.phase, GesturePhase::Begin | GesturePhase::Update) {
                 return None;
@@ -314,12 +315,20 @@ impl<'a> Guides<'a> {
         pending.or_else(|| {
             guides
                 .iter()
-                .find(|guide| {
-                    cx.part_if_declared(guide.key.part(GUIDE)).is_some_and(|part| {
-                        part.press.phase.button_down() && part.press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
-                    })
+                .find_map(|guide| {
+                    let press = cx.part_if_declared(guide.key.part(GUIDE))?.press;
+                    let held = press.phase.button_down() && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary);
+                    held.then_some((guide, press))
                 })
-                .map(|guide| GuideReading::new(guide.along, guide.position))
+                .map(|(guide, press)| {
+                    let position = match press.phase {
+                        PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } if at_pointer => {
+                            Self::pointer_position(space, canvas_snap(&cx.env).as_ref(), guide.along, pos, press.mods)
+                        }
+                        _ => guide.position,
+                    };
+                    GuideReading::new(guide.along, position)
+                })
         })
     }
 
@@ -604,7 +613,7 @@ impl Component for Guides<'_> {
         if self.readout == GuideReadout::FromCentre
             && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))
             && let Some(at) = crate::runtime::pointer::frame(&cx.ctx).pos
-            && let Some(reading) = Self::live(cx, &space, guides)
+            && let Some(reading) = Self::live(cx, &space, guides, false)
         {
             self.show_readout(cx, &space, at, reading.along, reading.position);
         }
@@ -634,7 +643,7 @@ impl Component for Guides<'_> {
                 painter.painter.extend(FocusRing::shapes(&style.focus, FocusKind::Halo, &footprint(&space, a, b, width), ppp));
             }
         }
-        let live = if dragging { Self::live(cx, &space, guides) } else { None };
+        let live = if dragging { Self::live(cx, &space, guides, true) } else { None };
         if let Some(live) = live
             && let Some([a, b]) = place::segment(&space.view, live.along, live.position, None, cx.rect)
         {

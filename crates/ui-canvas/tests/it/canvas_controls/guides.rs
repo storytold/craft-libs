@@ -443,6 +443,30 @@ fn a_dragged_guide_is_a_dark_line_at_the_pointer_and_a_new_guide_is_not_selected
     assert!(lines_at(&moved, to).is_empty() && !lines_at(&moved, to + 40.0).is_empty(), "the release moves the guide: {moved:?}");
 }
 
+// A guide moved past its bounds onto the pasteboard keeps its edit at the bounds' edge, but the dark line stays at the
+// pointer, beyond that edge, as it does for a guide dragged out of a ruler.
+#[trial]
+fn a_guide_dragged_past_its_bounds_has_the_dark_line_at_the_pointer_beyond_the_edge() {
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::X, 200.0)]));
+    let mut fixture = ruled(1.0, &guides);
+    let (x, edge) = (450.0, BOUNDS.max_y() as f32);
+    let past = edge + 40.0;
+    assert!(fixture.canvas().rect.contains(pos2(x, past)), "the pointer stays on the pasteboard, inside the canvas");
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, 200.0))]);
+    fixture.fixture().frame(vec![pointer::press(pos2(x, 200.0))]);
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, 300.0))]);
+    let dragging = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, past))]));
+    let kept = guides.borrow()[0].position;
+    assert!(kept <= f64::from(edge), "the edit keeps the guide inside the bounds: {kept}");
+    let Some(&(_, guide_color)) = lines_at(&dragging, 200.0).first() else { panic!("the guide stays at its old place: {dragging:?}") };
+    let dark: Vec<f32> = dragging.iter().filter(|(_, _, color)| brightness(*color) < brightness(guide_color)).map(|&(row, ..)| row).collect();
+    assert!(
+        matches!(dark.as_slice(), [row] if (row - past).abs() <= 1.0 && *row > edge),
+        "the dark line is at the pointer, past the edge at {edge}: {dragging:?}"
+    );
+    fixture.fixture().frame(vec![pointer::release(pos2(x, past))]);
+}
+
 // Delete on a focused guide removes it, and the focus the removal hands to the next guide selects nothing: no guide is
 // selected after a delete, as in Photoshop.
 #[trial]
