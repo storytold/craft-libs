@@ -55,9 +55,10 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> RowCopy<K> {
         self.keys.contains(key).then(|| (ctx.graphics(|layers| layers.get(layer).map_or(0, |list| list.next_idx().0)), key.clone()))
     }
 
-    /// Takes the shapes `layer` took since `from` ([`RowCopy::mark`]), the row at `row` in the layer's space: each
-    /// clipped to the row, in screen space.
-    pub(super) fn take(&mut self, ctx: &Context, layer: LayerId, from: Option<(usize, K)>, row: Rect) {
+    /// Takes the shapes `layer` took since `from` ([`RowCopy::mark`]), the row at `row` in the layer's space, painted
+    /// under the rows' `viewport` there: each clipped to the row, in screen space. The copy moves with the pointer, not
+    /// the rows, so a clip edge the viewport set opens to the row's: a row scrolled partly or wholly out still copies whole.
+    pub(super) fn take(&mut self, ctx: &Context, layer: LayerId, from: Option<(usize, K)>, row: Rect, viewport: Rect) {
         let Some((from, key)) = from else { return };
         let to_screen = areas::layer_to_screen(ctx, layer);
         self.taken.push((key, (to_screen * row).min));
@@ -66,7 +67,7 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> RowCopy<K> {
             for clipped in list.all_entries().skip(from) {
                 let mut shape = clipped.shape.clone();
                 shape.transform(to_screen);
-                self.shapes.push((to_screen * clipped.clip_rect.intersect(row), shape));
+                self.shapes.push((to_screen * unclip(clipped.clip_rect, viewport, row), shape));
             }
         });
     }
@@ -100,6 +101,17 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> RowCopy<K> {
             painter.with_clip_rect(clip.translate(by)).add(shape);
         }
     }
+}
+
+/// `clip` with each edge the rows' `viewport` set moved out to the `row`'s, then clipped to the row: a clip of the row's
+/// own (a cell, a column) keeps its other edges.
+fn unclip(clip: Rect, viewport: Rect, row: Rect) -> Rect {
+    let open = |edge: f32, set: f32, out: f32| if (edge - set).abs() < 0.5 { out } else { edge };
+    Rect::from_min_max(
+        Pos2::new(open(clip.min.x, viewport.min.x, row.min.x), open(clip.min.y, viewport.min.y, row.min.y)),
+        Pos2::new(open(clip.max.x, viewport.max.x, row.max.x), open(clip.max.y, viewport.max.y, row.max.y)),
+    )
+    .intersect(row)
 }
 
 /// Where the collection `list` keeps the rows its running drag grabbed.

@@ -91,7 +91,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
             ui.set_clip_rect(row_clip);
             let copied = copy.mark(ctx, ui.layer_id(), &key);
             let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node);
-            copy.take(ctx, ui.layer_id(), copied, row);
+            copy.take(ctx, ui.layer_id(), copied, row, row_clip);
             ui.set_clip_rect(clip);
             if tip.is_some() {
                 cx.core.member_tip = tip;

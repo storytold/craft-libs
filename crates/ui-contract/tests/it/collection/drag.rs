@@ -372,3 +372,37 @@ fn a_copy_of_the_dragged_rows_keeps_its_grab_offset_when_the_rows_scroll() {
     );
     let_go(&mut frames, held, &mut show);
 }
+
+/// A dragged row that scrolls out of the rows' view under a held drag still shows its copy whole by the pointer: the
+/// copy is not cut where the row it was taken from is.
+#[trial]
+fn a_copy_of_a_dragged_row_scrolled_out_of_view_still_shows() {
+    const WORDS: [&str; 30] = [
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliett", "kilo", "lima", "mike", "november", "oscar",
+        "papa", "quebec", "romeo", "sierra", "tango", "uniform", "victor", "whiskey", "xray", "yankee", "zulu", "one", "two", "three", "four",
+    ];
+    let words = Words::flat(&WORDS);
+    for rows in [2.5, 4.0] {
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, PANEL), |ui| {
+                List::new(SelectMode::None)
+                    .reorder()
+                    .drag_preview(RowPreview::Rows)
+                    .show_items(ui, &words, &mut |key, _| Row::new().text(words.words[*key]));
+            });
+        };
+        frames.idle(3, &mut show);
+        let home = frames.texts().iter().find(|run| run.text == "charlie").map(|run| run.rect).unwrap();
+        let from = home.center() + Vec2::new(5.0, 0.0);
+        let held = from + Vec2::new(40.0, 60.0);
+        pull(&mut frames, from, held, &mut show);
+        frames.frame(vec![pointer::wheel(-rows * ROW_H)], &mut show);
+        frames.idle(3, &mut show);
+        let want = home.min + (held - from);
+        let copy = frames.texts().iter().find(|run| run.text == "charlie" && run.rect.min.distance(want) < 1.0).cloned();
+        let copy = copy.unwrap_or_else(|| panic!("scrolled {rows} rows, the copy still paints at its grab offset {want:?}"));
+        assert!(copy.clip.contains_rect(copy.rect), "scrolled {rows} rows, the copy shows whole: {:?} cut by {:?}", copy.rect, copy.clip);
+        let_go(&mut frames, held, &mut show);
+    }
+}

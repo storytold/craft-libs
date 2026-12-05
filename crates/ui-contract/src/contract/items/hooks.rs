@@ -707,7 +707,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     Some(tip) => item.show_at_with_tip(&mut row_ui, leaf, tip),
                     None => item.show_at(&mut row_ui, leaf),
                 };
-                copy.take(&ctx, row_ui.layer_id(), copied, leaf);
+                copy.take(&ctx, row_ui.layer_id(), copied, leaf, clip);
                 if row_focus && state.lead {
                     let clip = row_ui.clip_rect();
                     let bounds = out.lead_focus_bounds().unwrap_or(leaf).intersect(clip);
