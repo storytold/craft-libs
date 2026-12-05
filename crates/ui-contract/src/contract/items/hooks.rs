@@ -490,7 +490,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let members_ui = C::MEMBERS.then(|| {
                 let builder = UiBuilder::new().max_rect(rect).layout(child::column_layout(rtl)).scope_id(sub(id, "members"));
                 let members_ui = alloc::child(ui, builder);
-                let installed = Env::install_for(&members_ui, base_env.derive_local(|scoped| scoped.member = true));
+                let installed = Env::install_for(&members_ui, base_env.derive_local(|_| {}));
                 (members_ui, installed)
             });
             let mut members = Vec::new();
@@ -1198,7 +1198,6 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
     (offset.clamp(0.0, maximum), unpaged)
 }
 
-/// Record the scrolled rows and their header at the same horizontal offset.
 /// Installs on `members_ui` the facts of the member `item` while the item step measures it there.
 fn install_member_facts(members_ui: &Ui, item: Id, flags: crate::style::Flags, position: access::SetPosition) -> crate::runtime::env::Installed {
     let facts = ItemFacts {
@@ -1216,6 +1215,7 @@ fn install_member_facts(members_ui: &Ui, item: Id, flags: crate::style::Flags, p
     Env::install_for(members_ui, Env::of(members_ui).derive_local(|scoped| scoped.item_facts = Some(Arc::new(facts))))
 }
 
+/// Record the scrolled rows and their header at the same horizontal offset.
 fn note_scroll_regions(ui: &Ui, rect: Rect, content_size: Vec2, offset: ScrollPos, rtl: bool, header: Option<Rect>) {
     let size = content_size.max(rect.size());
     let left = if rtl { rect.max.x + offset.x as f32 - size.x } else { rect.min.x - offset.x as f32 };

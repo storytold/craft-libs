@@ -680,7 +680,9 @@ struct Pass<'p, 'r, 'a> {
     size: Vec2,
     /// The parent `Ui`: a host that runs the pass in a `Ui` of its own gives the room the root fills there.
     parent: Id,
+    /// The component asked to be inert (`Component::inert`).
     explicitly_inert: bool,
+    /// The root takes no input: its measured size failed the guard, or its row dropped it.
     inert: bool,
     /// The row around the leaf gave it no width: it takes no place in the flow (`layout::shrink_cap`).
     dropped: bool,
@@ -1072,7 +1074,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     if cut {
         ui.set_clip_rect(Rect::NOTHING);
     }
-    let silent = p.dropped || (inert && facts.input == Input::Display && e.shape() == ShapeKind::Leaf);
+    let silent = p.dropped;
     let sensed = if silent {
         sensing::RootResult {
             response: steps::inert_response(ui, id),
