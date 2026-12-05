@@ -181,6 +181,9 @@ struct Draft {
     floor: usize,
     /// The innermost transcript outside the draft, by its place in `measuring`, and how many items it held then.
     items: Option<(usize, usize)>,
+    /// How many texts and widths (`handing`) and leasts (`handing_least`) the innermost memoized view's sizing run
+    /// open around the draft held when it began.
+    handing: Option<(usize, usize)>,
     /// What the run changed, in order; taken back in reverse.
     undo: Vec<Undo>,
 }
@@ -447,6 +450,14 @@ impl Entries {
             && let Some(Open::Body { items, .. }) = self.measuring.get_mut(at)
         {
             items.truncate(len);
+        }
+        if let Some((texts, leasts)) = draft.handing {
+            if let Some(handing) = self.handing.last_mut() {
+                handing.truncate(texts);
+            }
+            if let Some(handing) = self.handing_least.last_mut() {
+                handing.truncate(leasts);
+            }
         }
         later
     }
@@ -905,7 +916,8 @@ pub(crate) fn draft<R>(ctx: &Context, run: impl FnOnce() -> R, keep: impl FnOnce
             Open::Body { items, .. } => Some((at, items.len())),
             _ => None,
         });
-        memory.drafts.push(Draft { floor, items, undo: Vec::new() });
+        let handing = memory.handing.last().map(Vec::len).zip(memory.handing_least.last().map(Vec::len));
+        memory.drafts.push(Draft { floor, items, handing, undo: Vec::new() });
     });
     let out = run();
     let kept = keep(&out);
@@ -1448,6 +1460,26 @@ pub fn forget_kept(ctx: &Context) {
         memory.kept.clear();
         memory.served.clear();
     });
+}
+
+/// Runs `f` as a memoized view's sizing run and returns the ids of the texts and widths it handed forward and the
+/// leasts it noted, in order.
+#[cfg(feature = "testing")]
+pub fn sizing_run_hands<R>(ctx: &Context, f: impl FnOnce() -> R) -> (R, Vec<Id>, Vec<(Id, Vec2)>) {
+    let (out, handed) = handing_forward(ctx, f);
+    (out, handed.0.iter().map(|(id, _)| *id).collect(), handed.1.iter().map(|(id, (took, _))| (*id, *took)).collect())
+}
+
+/// Notes `took` as the least of the leaf `id`, as a filling leaf that measured behind a memoized view's boundary does.
+#[cfg(feature = "testing")]
+pub fn note_leaf_least(ctx: &Context, id: Id, took: Vec2) {
+    with(ctx, &Moment::of(ctx), |memory| memory.note_least(id, (took, false)));
+}
+
+/// Runs `f` as a draft and takes it back.
+#[cfg(feature = "testing")]
+pub fn taken_back_draft<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+    draft(ctx, f, |_| false).0
 }
 
 /// How many component entries the valid kept measurements hold, each body counting only the components directly in
