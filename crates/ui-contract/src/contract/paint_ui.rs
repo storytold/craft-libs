@@ -69,6 +69,7 @@ impl PaintUi<'_> {
         )
         .text_direction(self.env.text_direction)
         .data(self.data)
+        .owned_by(self.id)
     }
 
     /// Shows the selection part `part` (`PartsCx::selectable_text`): `run` in `rect`, painted as `Draw::text`

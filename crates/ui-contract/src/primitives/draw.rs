@@ -9,12 +9,14 @@ use super::text::{TextEnv, TextLayout, TextRun};
 use crate::fonts::document::DocumentFaces;
 use crate::fonts::stack_facts;
 use crate::fonts::{FaceBytes, FaceState, FontRef};
+use crate::runtime::egui::memory;
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
 use craft_i18n::Direction;
 use craft_theme::Srgba;
 use egui::epaint::{CircleShape, RectShape};
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::cell::RefCell;
+use std::sync::Arc;
 
 /// The "no colour" diagonal of a well stops this share of the well's height short of its edges.
 const NONE_DIAGONAL_INSET: f32 = 0.15;
@@ -301,12 +303,21 @@ pub struct Draw<'a> {
     data: DataMode,
     /// The paragraph direction of text: the env's direction unless the caller sets the interface's.
     text_direction: Direction,
+    /// The component painting, whose eviction drops the meshes [`Draw::kept_mesh`] keeps; `None` outside a
+    /// component's paint.
+    owner: Option<egui::Id>,
 }
 
 impl<'a> Draw<'a> {
     #[doc(hidden)]
     pub fn new(painter: &'a Painter, record: &'a RefCell<PaintRecord>, env: DrawEnv<'a>) -> Self {
-        Draw { painter, record, env, data: DataMode::Full, text_direction: env.direction }
+        Draw { painter, record, env, data: DataMode::Full, text_direction: env.direction, owner: None }
+    }
+
+    /// The same painter painting for the component `owner`: the meshes it keeps go when `owner` is evicted.
+    pub(crate) fn owned_by(mut self, owner: egui::Id) -> Self {
+        self.owner = Some(owner);
+        self
     }
 
     /// The same painter with `direction` as the paragraph direction of its text, while `env.direction` stays the
@@ -848,7 +859,14 @@ impl<'a> Draw<'a> {
     /// under a frozen band, a bracket cut at a lane's edge.
     pub fn clipped(&self, rect: Rect, paint: impl FnOnce(&Draw<'_>)) {
         let painter = self.painter.with_clip_rect(rect);
-        paint(&Draw { painter: &painter, record: self.record, env: self.env, data: self.data, text_direction: self.text_direction });
+        paint(&Draw {
+            painter: &painter,
+            record: self.record,
+            env: self.env,
+            data: self.data,
+            text_direction: self.text_direction,
+            owner: self.owner,
+        });
     }
 
     /// Runs `paint` with a `Draw` whose fills, strokes, text runs, icons and pictures are all `share` as opaque as
@@ -857,7 +875,14 @@ impl<'a> Draw<'a> {
     /// clamped and a non-finite one leaves the opacity as it was.
     pub fn faded(&self, share: f32, paint: impl FnOnce(&Draw<'_>)) {
         let painter = faded_painter(self.painter, share);
-        paint(&Draw { painter: &painter, record: self.record, env: self.env, data: self.data, text_direction: self.text_direction });
+        paint(&Draw {
+            painter: &painter,
+            record: self.record,
+            env: self.env,
+            data: self.data,
+            text_direction: self.text_direction,
+            owner: self.owner,
+        });
     }
 
     /// Paints `shape` with its stroke where [`stroke`](Self::stroke) puts it.
@@ -866,6 +891,14 @@ impl<'a> Draw<'a> {
     }
 
     fn paint_placed(&self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>, place: StrokePlace) {
+        self.shapes_placed(shape, fill, stroke, place, |shape| {
+            self.painter.add(shape);
+        });
+    }
+
+    /// The egui shapes of `shape` with its stroke `place`d, in paint order, each passed to `out`: what `paint_placed`
+    /// adds to the painter and what [`MeshShapes`] collects.
+    fn shapes_placed(&self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>, place: StrokePlace, mut out: impl FnMut(Shape)) {
         let fill_color = fill.unwrap_or(Color32::TRANSPARENT);
         let stroke = stroke.unwrap_or(Stroke::NONE);
         let kind = match place {
@@ -884,7 +917,7 @@ impl<'a> Draw<'a> {
                     StrokePlace::Outside => 0.0,
                 };
                 if offset != 0.0 && fill.is_some() {
-                    self.painter.add(Shape::Circle(CircleShape { center: *center, radius: *radius, fill: fill_color, stroke: Stroke::NONE }));
+                    out(Shape::Circle(CircleShape { center: *center, radius: *radius, fill: fill_color, stroke: Stroke::NONE }));
                 }
                 let fill_color = if offset == 0.0 { fill_color } else { Color32::TRANSPARENT };
                 let radius = (*radius + offset).max(0.0);
@@ -892,12 +925,14 @@ impl<'a> Draw<'a> {
             }
             PaintShape::Polygon(points) => {
                 if fill.is_some() {
-                    let feather = self.painter.ctx().tessellation_options(|options| {
-                        if options.feathering { options.feathering_size_in_pixels / self.painter.pixels_per_point() } else { 0.0 }
-                    });
+                    let pixels_per_point = self.painter.pixels_per_point() * self.layer_scale();
+                    let feather = self
+                        .painter
+                        .ctx()
+                        .tessellation_options(|options| if options.feathering { options.feathering_size_in_pixels / pixels_per_point } else { 0.0 });
                     let mesh = super::kit::fill_polygon(points, fill_color, feather);
                     if !mesh.is_empty() {
-                        self.painter.add(Shape::mesh(mesh));
+                        out(Shape::mesh(mesh));
                     }
                 }
                 if stroke.is_empty() {
@@ -909,8 +944,136 @@ impl<'a> Draw<'a> {
             }
             PaintShape::Path(points) => Shape::line(points.clone(), stroke),
         };
-        self.painter.add(shape);
+        out(shape);
     }
+
+    /// Paints the shapes `build` adds as one mesh, which the context keeps under `id` with `key`. A later call with the
+    /// same `id` and an equal `key` paints the kept mesh without calling `build` while the pixels per point, the
+    /// tessellation options, the theme's stroke widths and the way this `Draw` paints data colors stay the same. Use it
+    /// for many small marks that rarely change (the anchors and handles of thousands of paths): `key` must stand for
+    /// everything `build` reads. The context keeps one mesh for each `id`, and drops it with the shown state of the
+    /// component painting. A `Draw` from a face or from outside a component's paint keeps it until `id` is painted no
+    /// more and its grace runs out, as a component's shown state goes.
+    ///
+    /// The shapes are tessellated with the context's options, except that a small filled circle is a polygon rather
+    /// than a disc from the font atlas, and they are not culled one by one against the clip. On a layer the context
+    /// scales, they are tessellated for the scaled size, so the edges stay as soft as the layer's other shapes.
+    pub fn kept_mesh<K>(&self, id: egui::Id, key: &K, build: impl FnOnce(&mut MeshShapes<'_, 'a>))
+    where
+        K: Clone + PartialEq + Send + Sync + 'static,
+    {
+        let ctx = self.painter.ctx();
+        // A face registers no id of its own, so its mesh lives by its own id as one painted outside a component does.
+        let owner = match self.owner {
+            Some(owner) if crate::runtime::memory::owner_pass(ctx, owner).is_some() => owner,
+            _ => {
+                crate::runtime::memory::register_owner(ctx, id);
+                id
+            }
+        };
+        // egui moves a transformed layer's shapes before it tessellates them, so a mesh made in the layer's points
+        // would have its feathering scaled with them.
+        let pixels_per_point = self.painter.pixels_per_point() * self.layer_scale();
+        let options = ctx.tessellation_options(|options| *options);
+        let widths =
+            [StrokeWidth::Hairline, StrokeWidth::Thin, StrokeWidth::Medium, StrokeWidth::Thick, StrokeWidth::Heavy].map(|width| self.width(width));
+        let inactive = crate::style::rgba_color(self.env.tokens.color.state.disabled_fill);
+        let made = KeptMeshFor { pixels_per_point, options, widths, data: self.data, inactive };
+        let mesh = match memory::peek_with(ctx, id, |kept: Option<&KeptMesh<K>>| {
+            kept.filter(|kept| kept.made == made && kept.key == *key).map(|kept| Arc::clone(&kept.mesh))
+        }) {
+            Some(mesh) => mesh,
+            None => {
+                let mut shapes = MeshShapes { draw: self, shapes: Vec::new() };
+                build(&mut shapes);
+                // Without the font atlas's prepared discs a small filled circle is tessellated as a polygon, so the
+                // mesh holds no texture coordinates that a later change to the atlas would leave wrong.
+                let mut tessellator = egui::epaint::Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
+                let mut mesh = egui::Mesh::default();
+                for shape in shapes.shapes {
+                    tessellator.tessellate_shape(shape, &mut mesh);
+                }
+                let mesh = Arc::new(mesh);
+                #[cfg(feature = "testing")]
+                memory::with(ctx, |builds: &mut KeptMeshBuilds| builds.0 += 1);
+                memory::put(ctx, id, KeptMesh { key: key.clone(), made, mesh: Arc::clone(&mesh) });
+                crate::runtime::memory::adopt::<KeptMesh<K>>(ctx, owner, id);
+                mesh
+            }
+        };
+        if !mesh.is_empty() {
+            self.painter.add(Shape::Mesh(mesh));
+        }
+    }
+
+    /// How much the context scales this painter's layer, 1 for a layer it does not transform.
+    fn layer_scale(&self) -> f32 {
+        let transform = self.painter.ctx().layer_transform_to_global(self.painter.layer_id());
+        transform.map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
+    }
+}
+
+/// The shapes [`Draw::kept_mesh`] tessellates into one mesh, added in paint order with the widths and colors the
+/// `Draw` methods of the same names give them.
+pub struct MeshShapes<'d, 'a> {
+    draw: &'d Draw<'a>,
+    shapes: Vec<Shape>,
+}
+
+impl MeshShapes<'_, '_> {
+    /// Fills `shape`, as [`Draw::fill`] does.
+    pub fn fill(&mut self, shape: &PaintShape, color: StyleColor) {
+        self.add(shape, Some(color.egui()), None);
+    }
+
+    /// Fills `shape` with a color from data, as [`Draw::data_fill`] does.
+    pub fn data_fill(&mut self, shape: &PaintShape, color: DataColor) {
+        let fill = self.draw.data_color(color);
+        self.add(shape, Some(fill), None);
+    }
+
+    /// Strokes `shape`, as [`Draw::stroke`] does.
+    pub fn stroke(&mut self, shape: &PaintShape, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
+        let line = self.draw.line(width.into(), color.into());
+        self.add(shape, None, Some(line));
+    }
+
+    fn add(&mut self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>) {
+        let shapes = &mut self.shapes;
+        self.draw.shapes_placed(shape, fill, stroke, shape.stroke_place(), |shape| shapes.push(shape));
+    }
+}
+
+/// What a kept mesh was tessellated under besides its key.
+#[derive(Clone, Copy, PartialEq)]
+struct KeptMeshFor {
+    pixels_per_point: f32,
+    options: egui::epaint::TessellationOptions,
+    widths: [f32; 5],
+    data: DataMode,
+    /// The theme's disabled fill, which an inactive part paints its data colors in.
+    inactive: Color32,
+}
+
+/// The mesh [`Draw::kept_mesh`] keeps in the context's memory from frame to frame, with its key and the conditions it
+/// was made for.
+#[derive(Clone)]
+struct KeptMesh<K> {
+    key: K,
+    made: KeptMeshFor,
+    mesh: Arc<egui::Mesh>,
+}
+
+/// How many meshes [`Draw::kept_mesh`] has tessellated in a context.
+#[cfg(feature = "testing")]
+#[derive(Default)]
+struct KeptMeshBuilds(usize);
+
+/// The meshes [`Draw::kept_mesh`] tessellated in `ctx` since the last call, for tests that check a kept mesh is reused.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn take_kept_mesh_builds(ctx: &egui::Context) -> usize {
+    memory::with(ctx, |builds: &mut KeptMeshBuilds| std::mem::take(&mut builds.0))
 }
 
 /// Paints the part `uv` of `texture` into `rect` with corners `radius` as data in `mode`: tinted as `mode` maps a
