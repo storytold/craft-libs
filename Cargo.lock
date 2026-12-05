@@ -3422,6 +3422,7 @@ dependencies = [
  "craft-color",
  "craft-frame",
  "craft-media",
+ "craft-media-testkit",
  "craft-time",
  "craft-video",
  "craft-y4m",

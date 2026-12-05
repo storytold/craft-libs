@@ -685,6 +685,7 @@ media-vmd = ["media", "craft-media/vmd"]
 media-catalog = ["dep:craft-media-catalog"]
 
 media-source = ["dep:craft-media-source"]
+media-source-mpeg-es = ["media-source", "craft-media-source/mpeg-es"]
 media-source-y4m = ["media-source", "craft-media-source/y4m"]
 
 menu = ["dep:craft-menu"]

@@ -250,6 +250,50 @@ fn program_stream_units_round_trip() {
     assert_eq!(u0.len(), 1792);
 }
 
+/// An MPEG-2 video elementary stream file: stuffing zeros, then decode order I0 P3 B1 B2 (B1 a
+/// field pair) and a second GOP's I picture. The first sequence header gets a sequence extension
+/// unless `mpeg1`. Returns the file and each coded frame's bytes.
+pub(super) fn video_es_file(mpeg1: bool) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let mut frames: Vec<Vec<u8>> = [(1u8, 0u16, false, 700), (2, 3, false, 900), (3, 1, true, 500), (3, 2, false, 300), (1, 2, false, 1200)]
+        .iter()
+        .map(|&(t, tref, fields, filler)| mpeg2_frame(t, tref, fields, filler))
+        .collect();
+    if !mpeg1 {
+        // sequence_extension: Main@Main, progressive_sequence 0, 4:2:0 (H.262 §6.2.2.3)
+        frames[0].splice(12..12, [0, 0, 1, 0xB5, 0x14, 0x82, 0x00, 0x01, 0x00, 0x00]);
+    }
+    let mut es = vec![0u8; 5];
+    es.extend(frames.concat());
+    (es, frames)
+}
+
+#[test]
+fn video_elementary_stream_units_read_back_whatever_the_scan_chunk() {
+    let (es, frames) = video_es_file(false);
+    // chunks of 1 and 7 bytes cut every start code; the default reads the file in one chunk
+    for chunk in [1, 7, 4096, 1 << 20] {
+        let v = video_es::scan(&es, chunk).unwrap();
+        assert_eq!(v.codec, Codec::Mpeg2Video);
+        assert!(v.warnings.is_empty(), "{:?}", v.warnings);
+        assert_eq!(v.units.len(), frames.len(), "chunk {chunk}");
+        for (i, (u, bytes)) in v.units.iter().zip(&frames).enumerate() {
+            assert_eq!(&v.read_unit(&es, i).unwrap(), bytes, "chunk {chunk} unit {i}");
+            let p = u.picture.unwrap();
+            assert_eq!((u.key, u.disposable, u.pts, u.dts), (p.coding_type == 1, p.coding_type == 3, None, None));
+        }
+        assert_eq!(v.units[2].picture.unwrap().structure, 1, "field pair in one unit");
+        assert!(v.read_unit(&es, frames.len()).is_err());
+    }
+    assert_eq!(open_video_es(&video_es_file(true).0).unwrap().codec, Codec::Mpeg1Video);
+    // a cut file reports the cut unit instead of returning fewer bytes
+    let v = open_video_es(&es).unwrap();
+    let cut = es[..es.len() - 1].to_vec();
+    assert!(v.read_unit(&cut, frames.len() - 1).is_err());
+    // the system-stream reader and the elementary-stream reader do not take each other's files
+    assert!(matches!(open(&es), Err(Error::NotMpeg)));
+    assert!(matches!(open_video_es(&[0u8, 0, 1, 0xBA, 0x44, 0, 4, 0, 4, 1, 1, 0x89, 0xC3, 0xF8][..]), Err(Error::NotMpeg)));
+}
+
 fn a_count(ps: &[u8]) -> usize {
     ps.windows(4).filter(|w| *w == [0, 0, 1, 0xBD]).count()
 }
