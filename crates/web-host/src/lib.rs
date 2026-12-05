@@ -107,9 +107,10 @@ pub enum FontsProblem {
     /// mode one from the app page's own realm). A field
     /// that is `undefined` or `null` counts as absent.
     BadEntry,
-    /// `bytes` that are empty or were transferred away (a detached buffer reads as empty).
+    /// `bytes` that are empty, were transferred away (a detached buffer reads as empty), or can no
+    /// longer be read when the app copies them (a view its resizable buffer shrank past).
     NoBytes,
-    /// `bytes` over [`MAX_FONT_INDEX_BYTES`].
+    /// `bytes` over [`MAX_FONT_INDEX_BYTES`], or more than the app's memory can hold.
     TooLarge,
     /// A `url` that is not a string, is not lowercase `https://` with something after it, is over
     /// [`MAX_FONT_INDEX_URL_BYTES`], or holds a control character, whitespace or `\`. The bridge does
@@ -133,8 +134,8 @@ impl std::fmt::Display for FontsProblem {
                 Self::NoIndexes => "`indexes` is empty: give one or more font indexes".to_string(),
                 Self::TooMany => format!("`indexes` has more than {MAX_FONT_INDEXES} entries"),
                 Self::BadEntry => "an index is `{bytes}` or `{url, sha256}`, one of them, where `bytes` is an ArrayBuffer or Uint8Array".to_string(),
-                Self::NoBytes => "an index's `bytes` are empty or were transferred away".to_string(),
-                Self::TooLarge => format!("an index's `bytes` is over {} MiB", MAX_FONT_INDEX_BYTES >> 20),
+                Self::NoBytes => "an index's `bytes` are empty, were transferred away, or can no longer be read".to_string(),
+                Self::TooLarge => format!("an index's `bytes` is over {} MiB, or more than the app's memory can hold", MAX_FONT_INDEX_BYTES >> 20),
                 Self::BadUrl => format!(
                     "an index's `url` is a lowercase https:// URL string with something after https://, of at most {MAX_FONT_INDEX_URL_BYTES} bytes, without whitespace, control characters or backslashes"
                 ),
