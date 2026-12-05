@@ -19,6 +19,9 @@ use crate::{
     check_font_index_url, cleaned_name, file_name, message_type,
 };
 
+mod provider;
+pub use provider::{ProviderMessage, ProviderRequest};
+
 /// A file the host passes in, not yet copied into the app's memory: check its size first.
 pub enum FileData {
     /// `bytes`: an `ArrayBuffer` or `Uint8Array`, viewed in place.
@@ -167,17 +170,31 @@ impl Host {
     /// `saved` for the `save` the handler just posted), and wasm-bindgen refuses to re-enter an
     /// `FnMut` closure before its body runs, so the message would never reach the queue.
     pub fn listen(&self, handler: impl FnMut(Message) + 'static) {
-        let app = self.0.app;
+        self.listen_messages(&Incoming::ALL, Incoming::kind, read, handler);
+    }
+
+    fn listen_messages<K: Copy + 'static, M: 'static>(
+        &self,
+        kinds: &[K],
+        kind_name: fn(K) -> &'static str,
+        read: fn(K, &JsValue) -> Option<M>,
+        handler: impl FnMut(M) + 'static,
+    ) {
+        let kinds = kinds.iter().copied().map(|kind| (kind, message_type(self.0.app, kind_name(kind))));
         let inbox = Rc::new(Inbox::new(handler));
         match &self.0.transport {
             Transport::Parent { window, parent, origin } => {
-                let (parent, origin, inbox) = (parent.clone(), origin.clone(), inbox.clone());
-                let on_message = Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
-                    if !same_source(&event, &parent, &origin) {
+                let (parent, origin) = (parent.clone(), origin.clone());
+                let kinds: Vec<_> = kinds.map(|(kind, name)| (kind, JsValue::from(name))).collect();
+                let on_message = Closure::<dyn Fn(web_sys::Event)>::new(move |event: web_sys::Event| {
+                    let Some(event) = event.dyn_ref::<web_sys::MessageEvent>() else { return };
+                    if !same_source(event, &parent, &origin) {
                         return;
                     }
                     let data = event.data();
-                    let Some(kind) = string(&data, "type").and_then(|t| Incoming::parse(app, &t)) else { return };
+                    // Compare the wire type on the JS side without copying arbitrary strings.
+                    let name = get(&data, "type");
+                    let Some(kind) = kinds.iter().find_map(|(kind, expected)| (name == *expected).then_some(*kind)) else { return };
                     if let Some(message) = read(kind, &data) {
                         inbox.deliver(message);
                     }
@@ -187,14 +204,18 @@ impl Host {
                 }
             }
             Transport::Page { canvas } => {
-                for kind in Incoming::ALL {
+                for (kind, name) in kinds {
                     let inbox = inbox.clone();
-                    let on_event = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
+                    let target = canvas.clone();
+                    let on_event = Closure::<dyn Fn(web_sys::Event)>::new(move |event: web_sys::Event| {
+                        if !event.target().is_some_and(|sender| js_sys::Object::is(&sender, &target)) {
+                            return;
+                        }
+                        let Some(event) = event.dyn_ref::<web_sys::CustomEvent>() else { return };
                         if let Some(message) = read(kind, &event.detail()) {
                             inbox.deliver(message);
                         }
                     });
-                    let name = message_type(app, kind.kind());
                     if canvas.add_event_listener_with_callback(&name, on_event.as_ref().unchecked_ref()).is_ok() {
                         on_event.forget();
                     }
@@ -220,12 +241,15 @@ impl Host {
     /// `id`, the host answers [`Message::Saved`] once it is stored; without one the save is done
     /// once it is posted. The bytes go as a transferred `ArrayBuffer`.
     pub fn post_save(&self, name: &str, bytes: &[u8], id: Option<&str>, save_as: bool) -> Result<(), String> {
-        let buffer = js_sys::Uint8Array::from(bytes).buffer();
-        let mut fields =
-            vec![("name", JsValue::from(file_name(Some(name), "document"))), ("bytes", buffer.clone().into()), ("saveAs", save_as.into())];
+        let mut fields = vec![("name", file_name(Some(name), "document").into()), ("saveAs", save_as.into())];
         if let Some(id) = id {
             fields.push(("id", id.into()));
         }
+        self.post_save_buffer(fields, js_sys::Uint8Array::from(bytes).buffer())
+    }
+
+    fn post_save_buffer(&self, mut fields: Vec<(&str, JsValue)>, buffer: js_sys::ArrayBuffer) -> Result<(), String> {
+        fields.push(("bytes", buffer.clone().into()));
         self.post(Outgoing::Save, &fields, Some(&buffer))
     }
 
@@ -248,8 +272,11 @@ impl Host {
     }
 
     fn post(&self, kind: Outgoing, fields: &[(&str, JsValue)], transfer: Option<&js_sys::ArrayBuffer>) -> Result<(), String> {
-        let message_type = message_type(self.0.app, kind.kind());
-        let error = |e: JsValue| e.as_string().unwrap_or_else(|| format!("{e:?}"));
+        self.post_kind(kind.kind(), fields, transfer)
+    }
+
+    fn post_kind(&self, kind: &str, fields: &[(&str, JsValue)], transfer: Option<&js_sys::ArrayBuffer>) -> Result<(), String> {
+        let message_type = message_type(self.0.app, kind);
         match &self.0.transport {
             Transport::Parent { parent, origin, .. } => {
                 let message = object(&[("type", message_type.as_str().into())], fields)?;
@@ -267,6 +294,10 @@ impl Host {
             }
         }
     }
+}
+
+fn error(e: JsValue) -> String {
+    e.as_string().unwrap_or_else(|| format!("{e:?}"))
 }
 
 /// Whether `event` came from `source` at `origin`.
@@ -412,7 +443,11 @@ pub(crate) fn object(head: &[(&str, JsValue)], fields: &[(&str, JsValue)]) -> Re
 }
 
 fn get(data: &JsValue, key: &str) -> JsValue {
-    js_sys::Reflect::get(data, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
+    field(data, key).unwrap_or(JsValue::UNDEFINED)
+}
+
+fn field(data: &JsValue, key: &str) -> Option<JsValue> {
+    js_sys::Reflect::get(data, &JsValue::from_str(key)).ok()
 }
 
 /// Reads a string field without coercing malformed message data.
