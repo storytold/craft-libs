@@ -44,7 +44,7 @@ Other settings:
 | `Dialog::prompt` | A prompt: centred, content capped, fixed in place, not remembered. |
 | `modeless` | A tool window: no modal layer and no backdrop. |
 | `viewport` | Shows the dialog in its own OS window, with the layer as the fallback where windows are unavailable. |
-| `resizable` | Edge grips resize it; the size is saved with `remember`. |
+| `resizable` | A `Dialog::new` has grips on its sides and bottom by default. `resizable(true)` puts grips on every edge and saves the size with `remember`; `resizable(false)` keeps the size its content gives. |
 | `remember` | Saves placement and size under a `SaveKey`. |
 | `initial_focus` | What takes focus when it opens (`runtime::focus::Initial`). |
 | `backdrop` | What is drawn behind a modal dialog (`runtime::overlay::Backdrop`). |
