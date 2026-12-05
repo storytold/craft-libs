@@ -138,7 +138,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.drags = stage.session::<Drags<C::Key>>(sub(id, "drags")).clone();
         self.lead = stage.session::<Lead<C::Key>>(sub(id, "lead")).clone();
         // A collection in a layer starts from `lead_on_open` at every opening of the layer, not only the first.
-        if overlay::drawing_parent(&ctx).is_some_and(|layer| overlay::opening(&ctx, layer)) {
+        let opening = overlay::drawing_parent(&ctx).is_some_and(|layer| overlay::opening(&ctx, layer));
+        if opening {
             self.lead = Lead::default();
         }
         let stamp = comp.items().rows_stamp;
@@ -158,12 +159,19 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.follow_lead_source(comp);
         }
         (self.lead_at_read, self.renaming_at_read) = (self.lead.key.clone(), self.renaming.key.clone());
+        let reset_scroll = self.scrolls && opening && comp.items().reset_scroll_on_open;
         let scrolled = match comp.scroll() {
             Some(bind) => match bind.get() {
                 Some(Mixed::Same(pos)) => Scrolled { y: pos.y, x: pos.x, anchor: None },
                 _ => Scrolled::default(),
             },
-            None => stage.session::<Scrolled>(sub(id, "scroll")).clone(),
+            None => {
+                let held = stage.session::<Scrolled>(sub(id, "scroll"));
+                if reset_scroll {
+                    *held = Scrolled::default();
+                }
+                held.clone()
+            }
         };
         (self.offset, self.offset_x) = if self.scrolls { (scrolled.y, scrolled.x) } else { (0.0, 0.0) };
         self.anchor = scrolled.anchor.filter(|_| self.scrolls);

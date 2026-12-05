@@ -7,7 +7,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Preview, Selection, SizeHint};
+use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, PointerButton, Preview, Selection, SizeHint};
 use craft_font_catalog::Catalog;
 use craft_theme::variant::Variant;
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
@@ -24,6 +24,7 @@ use craft_ui::pickers::Select;
 use craft_ui::primitives::{FacesCx, IconSpec};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::memory::StageAccess;
+use craft_ui::runtime::pointer;
 
 use super::banner::FontPreviewBanner;
 use super::rank::{FamilyInfos, Language, Listing, host_rows, list, shown_name};
@@ -589,6 +590,37 @@ pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontP
     }
 }
 
+/// Saves the settings changed by the popup's stars and preview controls.
+fn write_popup_settings<'a>(
+    picker: &mut FontPicker<'a>,
+    cx: &mut Cx<'_, FontPicker<'a>>,
+    settings: Option<&FontPickerSettings>,
+    stars: &[(String, bool)],
+    preview_size: Option<FontPreviewSize>,
+    sample_key: Option<String>,
+) {
+    if let Some(mut changed) = settings.cloned() {
+        for (family, on) in stars {
+            changed.set_favorite(family, *on);
+        }
+        if let Some(size) = preview_size {
+            changed.preview = size;
+        }
+        let sample_changed = sample_key != changed.sample_text;
+        changed.sample_text = sample_key;
+        if Some(&changed) != settings {
+            let label = if !stars.is_empty() {
+                "Favorite font"
+            } else if sample_changed {
+                "Font sample text"
+            } else {
+                "Font preview size"
+            };
+            write(&mut picker.settings, cx, changed, label);
+        }
+    }
+}
+
 /// The list popup: the host rows above, one option row per family, the current row selected, and the styles of the
 /// open families under their rows. A pick comes back as `Activate` (Enter, Tab or a click), a family row the lead
 /// moves to is reported as the preview (the field's value and text stay), and a star flips a favourite. A host face
@@ -623,6 +655,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let (found, comparable) = list(catalog, &infos, &listing, &Language { folder: &folder, collator: &collator }, true);
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
     let shown_host = host_rows(picker.host, &query, &folder);
+    let has_recents = !plain && found.first().is_some_and(|row| row.recent);
     let slots = slots(catalog, picker.host, &shown_host, found, &expanded, &layout);
     let current = match picker.current_host.as_deref() {
         Some(key) => slots.iter().position(|slot| matches!(slot, Slot::Host { row, .. } if row.key == key)),
@@ -717,6 +750,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         .columns(columns.clone())
                         .header(false)
                         .selection(Bind::given(selection))
+                        .reset_scroll_on_open(has_recents)
                         .rows_stamp(stamp.finish())
                         .show_items(ui, &source, &mut |_, item| match &slots[item.at] {
                             Slot::Gap(_) => ListRow::separator(),
@@ -768,6 +802,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         events
     });
     let mut picked: Option<SlotKey> = None;
+    let secondary = !plain && pointer::press_state(&cx.response.ctx).release == Some(PointerButton::Secondary);
     for event in events.into_iter().flatten() {
         match event {
             CollectionEvent::LeadMoved { key, by } => {
@@ -794,6 +829,16 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 }
             }
             CollectionEvent::Activate(key) => picked = Some(key),
+            // The library uses a secondary click on a font to pick it. The collection also sends context requests
+            // from the keyboard and from row controls, so take only a pointer release on the font row itself.
+            CollectionEvent::ContextMenu(request)
+                if secondary
+                    && request.column.as_ref().is_some_and(|column| column != &STAR)
+                    && request.part.is_none()
+                    && matches!(&request.key, SlotKey::Family { .. } | SlotKey::Style { .. }) =>
+            {
+                picked = Some(request.key);
+            }
             CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if part == SIMILAR => {
                 if let (Some(filters), Some(Slot::Family { row, .. })) = (filters.as_mut(), slot_of(&slots, &key)) {
                     filters.similar = Some(row.family.clone());
@@ -828,26 +873,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     {
         show_preview(picker, cx, family, true);
     }
-    if let Some(mut changed) = settings.clone() {
-        for (family, on) in &stars {
-            changed.set_favorite(family, *on);
-        }
-        if let Some(size) = preview_size {
-            changed.preview = size;
-        }
-        let sample_changed = sample_key != changed.sample_text;
-        changed.sample_text = sample_key;
-        if Some(&changed) != settings.as_ref() {
-            let label = if !stars.is_empty() {
-                "Favorite font"
-            } else if sample_changed {
-                "Font sample text"
-            } else {
-                "Font preview size"
-            };
-            write(&mut picker.settings, cx, changed, label);
-        }
-    }
+    write_popup_settings(picker, cx, settings.as_ref(), &stars, preview_size, sample_key);
     if has_filters
         && filters != Some(narrowing)
         && let Some(filters) = filters
