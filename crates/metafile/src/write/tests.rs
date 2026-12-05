@@ -471,6 +471,25 @@ fn pict_writer_round_trips_through_the_reader() {
 }
 
 #[test]
+fn pict_writer_sets_a_black_foreground_before_a_pixel_map() {
+    // CopyBits colorizes a pixel map with the foreground color, so a pixel map after a red
+    // polygon is preceded by an RGBFgCol of black, and the next red polygon sets red again.
+    let mut w = PictWriter::new(100, 100, 1).unwrap();
+    assert!(w.paint_poly(RED, &[&square_fig(0, 0, 9, 9)]));
+    assert!(w.direct_bits(1, 1, &[BLUE], [0, 0, 1, 1]));
+    assert!(w.paint_poly(RED, &[&square_fig(0, 0, 9, 9)]));
+    let bytes = w.finish();
+    let black = [0x00, 0x1A, 0, 0, 0, 0, 0, 0];
+    let red = [0x00, 0x1A, 0xFF, 0xFF, 0, 0, 0, 0];
+    let at = |pat: &[u8], from: usize| bytes[from..].windows(pat.len()).position(|b| b == pat).map(|i| i + from);
+    let first_red = at(&red, 0).unwrap();
+    let black_at = at(&black, first_red).expect("a black foreground before the pixel map");
+    let bits = at(&[0x00, 0x9A], black_at).expect("the pixel map after it");
+    assert!(at(&red, bits).is_some(), "the next polygon sets red again");
+    assert!(crate::parse_pict(&bytes).is_ok());
+}
+
+#[test]
 fn pict_writer_refuses_what_its_records_cannot_hold() {
     assert!(PictWriter::new(0, 10, 1).is_none());
     assert!(PictWriter::new(10, 10, 0).is_none());

@@ -22,11 +22,14 @@ pub const PICT_MAX_PIXMAP_SIDE: usize = 0x3FFF / 4;
 
 /// Points in the polygon [`PictWriter::paint_poly`] writes for figures of `lens` points: each
 /// figure adds its points, its closing point and one return point (the first figure has none).
-/// `None` at the first figure that takes the total past [`PICT_MAX_POLY_POINTS`], so the count
-/// cannot overflow.
+/// `None` at the first figure with no points or that takes the total past
+/// [`PICT_MAX_POLY_POINTS`], so the count cannot overflow.
 pub(super) fn poly_point_count(lens: impl Iterator<Item = usize>) -> Option<usize> {
     let mut count = 0usize;
     for len in lens {
+        if len == 0 {
+            return None;
+        }
         count = count.checked_add(len)?.checked_add(2)?;
         if count - 1 > PICT_MAX_POLY_POINTS {
             return None;
@@ -96,7 +99,7 @@ impl PictWriter {
     /// changes nothing. False, with nothing written, when there are no figures, a figure has no
     /// points, or the polygon would hold more than [`PICT_MAX_POLY_POINTS`] points.
     pub fn paint_poly(&mut self, rgb: [u8; 3], figures: &[&[[i16; 2]]]) -> bool {
-        if figures.is_empty() || figures.iter().any(|f| f.is_empty()) {
+        if figures.is_empty() {
             return false;
         }
         let Some(count) = poly_point_count(figures.iter().map(|f| f.len())) else {
@@ -135,6 +138,9 @@ impl PictWriter {
         }
         let row_bytes = 4 * width;
         let (tw, th) = (width as i16, height as i16);
+        // CopyBits colorizes a pixel map with the foreground color, so it must be black (the
+        // background is never changed from white).
+        self.color([0, 0, 0]);
         self.align();
         self.u16(DIRECT_BITS_RECT);
         self.u32(0xFF);
