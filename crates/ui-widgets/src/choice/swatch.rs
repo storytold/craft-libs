@@ -228,6 +228,10 @@ pub struct SwatchOutput {
     pub activation: Option<Activation>,
     /// The request for the host's colour picker, set on a click of a `picker` swatch; it has no colour while the swatch is `Mixed`.
     pub pick_color: Option<ColorRequest>,
+    /// The swatch was asked for its context menu this pass: a secondary click on it, the Menu key or Shift+F10 while
+    /// it has focus, or an AccessKit `ShowContextMenu`. The host opens its menu for the swatch; the click is not an
+    /// activation, so `clicked` stays false.
+    pub context: bool,
 }
 
 impl Outcome for SwatchOutput {
@@ -253,7 +257,8 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// [`SwatchFill`]: a before and after pair, the hue wheel, a picture or an empty well. An [`optional`](Swatch::optional)
 /// swatch of no colour shows the sunken well with a diagonal and reads "None". An [`icon`](Swatch::icon) swatch shows
 /// its glyph on the empty well, as a palette's Other… cell does. A click reports `clicked` and the
-/// `activation`. A swatch with a `picker` key also files a `ColorRequest` for that key, opened at the swatch's colour
+/// `activation`; a secondary click, or the Menu key or Shift+F10 on the focused swatch, reports `context` instead,
+/// for the host's context menu. A swatch with a `picker` key also files a `ColorRequest` for that key, opened at the swatch's colour
 /// and titled with its label, as `pick_color`; the host opens its colour picker and answers with the picked colour. A
 /// `Mixed` swatch files a request with no colour: the host's picker opens empty and the first pick sets the colour.
 /// The host writes the pick to every target. A swatch given a payload with [`drag`](Swatch::drag) drags it to the
@@ -591,7 +596,13 @@ impl<T: Value + 'static> Component for Swatch<T> {
             _ => None,
         };
         let pick_color = self.picker.filter(|_| self.activation.is_some()).map(|key| ColorRequest::new(key, color).title(cx.label()));
-        SwatchOutput { response: cx.response.clone(), clicked: self.activation.is_some(), activation: self.activation, pick_color }
+        SwatchOutput {
+            response: cx.response.clone(),
+            clicked: self.activation.is_some(),
+            activation: self.activation,
+            pick_color,
+            context: cx.context_requested(),
+        }
     }
 }
 
