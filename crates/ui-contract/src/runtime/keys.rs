@@ -92,6 +92,18 @@ pub fn key_without_command_mods(ctx: &Context, place: usize) -> Option<bool> {
     current(ctx, |stage| stage.key_plain.iter().find(|(at, _)| *at == place).map(|(_, plain)| *plain))
 }
 
+/// Whether the key press at `place` among this pass's events is an auto-repeat of a held key; `None` when no key press
+/// has that place.
+pub fn key_repeat_at(ctx: &Context, place: usize) -> Option<bool> {
+    current(ctx, |stage| input::press_repeat_at(&stage.events, place))
+}
+
+/// Whether `key` is down now and its release will be routed, named as a [`release`] names it: by its physical key, or
+/// its typed key when the platform reports no physical key.
+pub fn key_down(ctx: &Context, key: Key) -> bool {
+    current(ctx, |stage| stage.pressed.iter().any(|(held, _)| *held == key))
+}
+
 /// The places among this pass's events of the Escape presses that are not repeats, in arrival order.
 pub fn escape_places(ctx: &Context) -> Vec<usize> {
     current(ctx, |stage| stage.escape_places.clone())

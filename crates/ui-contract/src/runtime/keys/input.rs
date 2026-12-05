@@ -1006,6 +1006,13 @@ fn released_at(pressed: &[(Key, Option<Key>)], input: &KeyInput) -> Option<usize
     }
 }
 
+/// Whether the event at `place` among `events` is a key press that auto-repeats; `None` when no key press has that
+/// place.
+pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> Option<bool> {
+    let (_, event) = events.iter().find(|(at, _)| *at == place)?;
+    matches!(event, egui::Event::Key { pressed: true, .. }).then(|| matches!(event, egui::Event::Key { repeat: true, .. }))
+}
+
 /// Updates the keys held after `event`: a press adds its key, a release removes it, and the window losing focus
 /// (which also reads as the right Alt coming up) forgets them all, since their releases go to another window.
 fn note_down(down: &mut Vec<Key>, event: &KeyEvent) {

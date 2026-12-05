@@ -464,10 +464,14 @@ pub struct RadialMenu<'a> {
     at: Option<Pos2>,
     /// The ring opened in this pass: it starts with the first enabled item highlighted.
     fresh: bool,
-    /// The key the ring was opened by, still held down when the ring opens. Releasing it picks the item in the direction
-    /// the pointer moved from the open point. The ring stays open when that item is disabled, when the pointer has not
-    /// moved, or when
-    /// the arrows or Tab moved the highlight before the release; Enter then picks.
+    /// The key the ring was opened by, still held down when the ring opens. Releasing it picks the item the pointer
+    /// points at from the drawn ring's center, once the pointer has moved from where it was when the ring opened. The
+    /// ring stays open when that item is disabled, when the pointer has not moved, or when the arrows or Tab moved the
+    /// highlight before the release; Enter then picks. A key that is no longer down when the ring opens picks nothing.
+    ///
+    /// The key is compared with the physical key of the release, named by its position on a US layout, or with the
+    /// typed key when the platform reports no physical key. On a layout such as AZERTY, pass the physical key (Q for
+    /// the key that types A).
     #[prop(into)]
     held_key: Option<Key>,
 }
@@ -614,6 +618,7 @@ impl Component for RadialMenu<'_> {
                 fresh,
                 held,
                 origin: at,
+                center,
             }
             .label(menu.clone())
             .show(ui)
@@ -741,6 +746,12 @@ struct RingMemory {
     arrows: Vec<Key>,
     /// The key the ring was opened with, kept from the pass it opened in until its release.
     opener: Option<Key>,
+    /// Where the pointer was when the ring opened, on the screen: a release flicks only after the pointer left it.
+    start: Option<Pos2>,
+    /// Assistive technology focused the close button since the highlight last moved: Enter closes the ring.
+    close_focused: bool,
+    /// Enter or Space was down when the ring opened and has not come up since: its presses are repeats and pick nothing.
+    stale_activate: bool,
 }
 
 /// The ring reads navigation, activation, and key releases in arrival order.
@@ -788,7 +799,9 @@ fn ring_steps(
             Intent::Release { key, pointer, .. } => Some(Step::Up(key, pointer)),
             Intent::Activate => {
                 let allowed = place.and_then(|place| crate::runtime::keys::key_without_command_mods(ctx, place)).unwrap_or(true);
-                Some(Step::Activate(allowed))
+                // An auto-repeat comes from an Enter or Space held since before the ring opened: it picks nothing.
+                let repeat = place.and_then(|place| crate::runtime::keys::key_repeat_at(ctx, place)).unwrap_or(false);
+                Some(Step::Activate(allowed && !repeat))
             }
             Intent::Access(request) if request.action == craft_behavior::AccessAction::Click => request.target.map(Step::Click),
             Intent::Access(request) => request.target.map(Step::Focus),
@@ -864,8 +877,11 @@ struct Ring<'a> {
     fresh: bool,
     /// The key the ring was opened with while it is held.
     held: Option<Key>,
-    /// The point the ring was opened around, before it was kept on screen: a flick aims from here.
+    /// The point the ring was opened around, before it was kept on screen: where the pointer is taken to start when it
+    /// moved in the pass the ring opened.
     origin: Pos2,
+    /// The ring's center on the screen after it was kept on screen: a flick aims from here.
+    center: Pos2,
 }
 
 impl Ring<'_> {
@@ -1042,7 +1058,17 @@ impl Ring<'_> {
         if !cx.resolved.enabled || cx.resolved.read_only || memory.acted || dismissed || close.is_some() {
             return None;
         }
-        let aim = pointer.map(|at| at - self.origin).filter(|aim| aim.length() >= self.size.flick())?;
+        let pointer = pointer?;
+        // The pointer has to move from where it was when the ring opened; it aims from the drawn center, which a point
+        // near an edge moved in, so the release picks the item the pointer points at on the screen.
+        if (pointer - memory.start.unwrap_or(self.origin)).length() < self.size.flick() {
+            return None;
+        }
+        // A release over the close button in the middle picks no command.
+        let aim = pointer - self.center;
+        if aim.length() <= self.size.inner_radius() {
+            return None;
+        }
         let at = sector(mirrored(aim, cx.flow.is_rtl()), self.items.len())?;
         let item = self.items.get(at)?;
         (item.enabled && memory.ids.get(at) == Some(&item.id)).then_some(at)
@@ -1057,6 +1083,11 @@ impl Ring<'_> {
         let start = from.unwrap_or(if forward { count - 1 } else { 0 });
         (1..=count).map(|n| if forward { (start + n) % count } else { (start + count * 2 - n) % count }).find(|at| self.items[*at].enabled)
     }
+}
+
+/// Whether Enter or Space is down now.
+fn activate_down(ctx: &egui::Context) -> bool {
+    crate::runtime::keys::key_down(ctx, Key::Enter) || crate::runtime::keys::key_down(ctx, Key::Space)
 }
 
 /// Whether an egui button event and a press record name the same button.
@@ -1146,15 +1177,27 @@ impl Component for Ring<'_> {
         let first = self.first_enabled();
         let ids: Vec<String> = self.items.iter().map(|item| item.id.clone()).collect();
         let mut memory = cx.memory::<RingMemory>().clone();
+        let events = crate::runtime::keys::pass_events(&cx.core.ctx);
         if self.fresh || !memory.placed {
+            // A pointer that moves in the opening pass is taken to start at the open point.
+            let moved = events.iter().any(|(_, event)| matches!(event, egui::Event::PointerMoved(_)));
+            let start = if moved { Some(self.origin) } else { crate::runtime::pointer::frame(&cx.core.ctx).pos };
+            // The flick is armed only while the opening key is down, or when it went up in this pass: a key that went up
+            // before the ring opened leaves no release to wait for.
+            let ctx = &cx.core.ctx;
+            let holding = self.held.is_some_and(|key| crate::runtime::keys::key_down(ctx, key) || crate::runtime::keys::release(ctx, key).is_some());
             memory = RingMemory {
                 highlight: first,
                 placed: true,
                 ids: ids.clone(),
-                holding: self.held.is_some(),
-                opener: self.held,
+                holding,
+                opener: self.held.filter(|_| holding),
+                start,
+                stale_activate: activate_down(ctx),
                 ..RingMemory::default()
             };
+        } else if memory.stale_activate && !activate_down(&cx.core.ctx) {
+            memory.stale_activate = false;
         }
         // A highlighted item the app disabled hands the highlight on for the next key; a key in this pass was aimed at
         // the item that is now disabled and picks nothing.
@@ -1170,7 +1213,6 @@ impl Component for Ring<'_> {
         let mut moved_on = moved_on || restored;
         // The pointer coming onto an enabled item, or moving over it after the keys moved the highlight, makes it the
         // highlight, so the caption and Enter name one command.
-        let events = crate::runtime::keys::pass_events(&cx.core.ctx);
         self.sync_hover(cx, &mut memory, &enabled, &events);
         // A slot whose command the app replaced since the last pass picks nothing in this pass: the press or the key
         // was aimed at the command drawn before.
@@ -1224,6 +1266,7 @@ impl Component for Ring<'_> {
                     close.get_or_insert(CloseReason::Escape);
                 }
                 Step::Tab(forward) => {
+                    memory.close_focused = false;
                     memory.highlight = self.stepped(memory.highlight, forward);
                     if memory.highlight.is_some() {
                         moved_on = false;
@@ -1232,7 +1275,10 @@ impl Component for Ring<'_> {
                     memory.acted = memory.holding;
                 }
                 Step::Activate(allowed) => {
-                    if key_activation && allowed && !moved_on && close.is_none() {
+                    let allowed = allowed && !memory.stale_activate;
+                    if key_activation && allowed && memory.close_focused {
+                        close.get_or_insert(CloseReason::Requested);
+                    } else if key_activation && allowed && !moved_on && close.is_none() {
                         pick = memory.highlight.filter(|at| enabled.get(*at).copied().unwrap_or(false) && same(*at));
                     }
                 }
@@ -1241,6 +1287,7 @@ impl Component for Ring<'_> {
                     // disabled the item highlighted before.
                     if self.move_pointer(cx, &mut memory, pointer, &enabled, rtl) {
                         moved_on = false;
+                        memory.close_focused = false;
                     }
                 }
                 Step::Button { at, button, pressed } => {
@@ -1258,8 +1305,12 @@ impl Component for Ring<'_> {
                 Step::Focus(part) => {
                     // Assistive technology focusing an enabled item makes it the highlight, so Enter picks the item that
                     // has focus. A slot whose command the app replaced since the last pass keeps the highlight where it is.
-                    if let Some(at) = (0..self.items.len()).find(|at| part == self.item(*at)).filter(|at| enabled[*at] && same(*at)) {
+                    // Focus on the close button makes Enter close the ring.
+                    if part == CLOSE.into() {
+                        memory.close_focused = true;
+                    } else if let Some(at) = (0..self.items.len()).find(|at| part == self.item(*at)).filter(|at| enabled[*at] && same(*at)) {
                         memory.highlight = Some(at);
+                        memory.close_focused = false;
                         moved_on = false;
                         memory.keyed = true;
                         memory.acted = memory.holding;
@@ -1269,6 +1320,7 @@ impl Component for Ring<'_> {
                     self.move_highlight(&mut memory, mv, &enabled, rtl);
                     if arrow_direction(mv).is_some() && memory.highlight.is_some() {
                         moved_on = false;
+                        memory.close_focused = false;
                     }
                 }
                 Step::Up(key, pointer) => {
@@ -1282,7 +1334,8 @@ impl Component for Ring<'_> {
         memory.ids = ids;
         // The focus ring, when the keyboard has focus, goes round the highlight Enter picks, or round the disc.
         let center = cx.rect.center();
-        let (around, radius) = match memory.highlight {
+        let (around, radius) = match memory.highlight.filter(|_| !memory.close_focused) {
+            None if memory.close_focused => (center, self.size.inner_radius()),
             Some(at) => (self.size.item_center(center, at, self.items.len(), rtl), self.size.button / 2.0),
             None => (center, self.size.outer_radius()),
         };
@@ -1298,7 +1351,11 @@ impl Component for Ring<'_> {
     /// The highlighted command, which Enter picks: a screen reader reads it as the menu's value when the arrows or Tab
     /// move it.
     fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {
-        cx.recall::<RingMemory>().highlight.and_then(|at| self.items.get(at)).map(|item| item.label.clone())
+        let memory = cx.recall::<RingMemory>();
+        if memory.close_focused {
+            return Some(self.close.clone());
+        }
+        memory.highlight.and_then(|at| self.items.get(at)).map(|item| item.label.clone())
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -1321,7 +1378,11 @@ impl Component for Ring<'_> {
                     enabled: cx.resolved.enabled && item.enabled,
                     focusable: cx.resolved.enabled && item.enabled,
                     clickable: cx.resolved.enabled && !cx.resolved.read_only && item.enabled,
-                    active: cx.resolved.enabled && item.enabled && cx.is_focused() && cx.recall::<RingMemory>().highlight == Some(index),
+                    active: cx.resolved.enabled
+                        && item.enabled
+                        && cx.is_focused()
+                        && !cx.recall::<RingMemory>().close_focused
+                        && cx.recall::<RingMemory>().highlight == Some(index),
                     face: None,
                     label: &item.label,
                     parent: cx.core.id,

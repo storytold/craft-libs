@@ -7,7 +7,7 @@ use craft_ui::menu::{RadialItem, RadialMenu};
 use craft_ui::runtime::env::Direction;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::testing::focus::key_release;
-use craft_ui::testing::input::key_press;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Vec2, pos2, vec2};
 use std::cell::RefCell;
@@ -1026,6 +1026,119 @@ fn releasing_without_moving_leaves_the_ring_open() {
     assert!(is_open(&state) && picked(&state).is_empty(), "a release with no flick leaves the ring open");
     key(&mut fixture, Key::Enter, Modifiers::NONE);
     assert_eq!(picked(&state), vec!["copy".to_owned()]);
+}
+
+#[trial]
+fn a_release_without_motion_leaves_the_ring_open_when_the_open_point_is_not_the_pointer() {
+    let (mut fixture, state) = opened();
+    key(&mut fixture, Key::Escape, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_press(Key::Q, Modifiers::NONE)]);
+    {
+        let mut state = state.borrow_mut();
+        state.held = Some(KeymapKey::Q);
+        state.open = Some(MIDDLE);
+    }
+    fixture.settle();
+    fixture.frame(vec![key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert!(is_open(&state) && picked(&state).is_empty(), "the pointer did not move, so the release picks nothing: {:?}", picked(&state));
+}
+
+#[trial]
+fn in_a_ring_moved_in_from_an_edge_the_release_picks_the_item_under_the_pointer() {
+    let (mut fixture, state) = opened();
+    key(&mut fixture, Key::Escape, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(pos2(0.0, 0.0)), key_press(Key::Q, Modifiers::NONE)]);
+    {
+        let mut state = state.borrow_mut();
+        state.held = Some(KeymapKey::Q);
+        state.open = Some(pos2(0.0, 0.0));
+    }
+    fixture.settle();
+    let cut = item_center(&fixture, "Cut");
+    fixture.frame(vec![pointer::moved(cut), key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["cut".to_owned()], "the release picks Cut, which the pointer rests on");
+}
+
+#[trial]
+fn a_ring_opened_after_its_key_went_up_does_not_flick() {
+    let (mut fixture, state) = opened();
+    key(&mut fixture, Key::Escape, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(MIDDLE)]);
+    {
+        let mut state = state.borrow_mut();
+        state.held = Some(KeymapKey::Q);
+        state.open = Some(MIDDLE);
+    }
+    fixture.settle();
+    fixture.frame(vec![key_press(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert!(picked(&state).is_empty(), "the ring was armed with Q up, so a later press and release picks nothing: {:?}", picked(&state));
+    assert!(is_open(&state));
+}
+
+#[trial]
+fn an_auto_repeat_of_enter_or_space_picks_nothing() {
+    for held in [Key::Enter, Key::Space] {
+        let (mut fixture, state) = opened();
+        fixture.frame(vec![key_repeat(held, Modifiers::NONE)]);
+        fixture.idle(2);
+        assert!(is_open(&state) && picked(&state).is_empty(), "a repeat of {held:?} held from before the ring opened picks nothing");
+        key(&mut fixture, held, Modifiers::NONE);
+        assert_eq!(picked(&state), vec!["copy".to_owned()], "a fresh press of {held:?} picks");
+    }
+}
+
+#[trial]
+fn an_enter_or_space_held_since_before_the_ring_opened_picks_nothing_until_it_comes_up() {
+    for held in [Key::Enter, Key::Space] {
+        let (mut fixture, state) = opened();
+        key(&mut fixture, Key::Escape, Modifiers::NONE);
+        fixture.frame(vec![key_press(held, Modifiers::NONE)]);
+        state.borrow_mut().open = Some(MIDDLE);
+        fixture.settle();
+        // A native auto-repeat arrives as another press with no repeat flag.
+        fixture.frame(vec![key_press(held, Modifiers::NONE)]);
+        fixture.idle(2);
+        assert!(is_open(&state) && picked(&state).is_empty(), "{held:?} held from before the ring opened picks nothing: {:?}", picked(&state));
+        fixture.frame(vec![key_release(held, Modifiers::NONE)]);
+        fixture.idle(2);
+        key(&mut fixture, held, Modifiers::NONE);
+        assert_eq!(picked(&state), vec!["copy".to_owned()], "a press of {held:?} after it came up picks");
+    }
+}
+
+#[trial]
+fn in_a_ring_moved_in_from_an_edge_a_release_over_the_close_button_picks_nothing() {
+    let (mut fixture, state) = opened();
+    key(&mut fixture, Key::Escape, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(pos2(0.0, 0.0)), key_press(Key::Q, Modifiers::NONE)]);
+    {
+        let mut state = state.borrow_mut();
+        state.held = Some(KeymapKey::Q);
+        state.open = Some(pos2(0.0, 0.0));
+    }
+    fixture.settle();
+    let close = item_center(&fixture, "Close");
+    fixture.frame(vec![pointer::moved(close + vec2(2.0, 0.0)), key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert!(picked(&state).is_empty(), "a release over the close button runs no command: {:?}", picked(&state));
+}
+
+#[trial]
+fn enter_after_an_accessible_focus_on_close_closes_the_ring() {
+    use craft_ui::testing::focus::AccessActionKind;
+
+    let (mut fixture, state) = opened();
+    let close = fixture.by_label("Close").expect("the close button");
+    fixture.access(AccessActionKind::Focus, &close).settle();
+    assert!(is_open(&state), "a focus request does not close the ring");
+    key(&mut fixture, Key::Enter, Modifiers::NONE);
+    assert!(picked(&state).is_empty(), "Enter on the focused close button picks nothing: {:?}", picked(&state));
+    assert!(!is_open(&state), "Enter on the focused close button closes the ring");
 }
 
 #[trial]
