@@ -1411,7 +1411,7 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
         sect_i: 0,
     };
     let mut out = String::new();
-    w.para(&p, false, None, "\\par", &mut out);
+    w.para(&p, 0, None, "\\par", &mut out);
     let mono = w.t.font(model::MONO_FONT);
     assert!(out.contains(&format!("{{\\*\\oldcprops \\f{mono}\\crauth1}}")), "{out}");
 }
@@ -1441,7 +1441,7 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
         sect_i: 0,
     };
     let mut out = String::new();
-    let steps = crate::write::lookup_steps(|| w.para(&p, false, None, "\\par", &mut out));
+    let steps = crate::write::lookup_steps(|| w.para(&p, 0, None, "\\par", &mut out));
     // One lookup each for the font and the colour, and two for a new author: the borrowed
     // lookup, then the insert.
     assert!(steps <= 4 * n, "{steps} steps for {n} runs");
@@ -2434,4 +2434,37 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
             .unwrap();
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+#[test]
+fn nested_table_cells_survive_import_and_round_trip() {
+    // Original fixture based on Microsoft's RTF specification, Tables.
+    let rtf = br"{\rtf1\ansi
+\trowd\cellx4000\cellx6000
+\pard\intbl outer before\par
+\pard\intbl\itap2 inner left\nestcell
+\pard\intbl\itap2 inner right\nestcell
+{\*\nesttableprops\trowd\itap2\cellx1500\cellx3000\nestrow}
+\pard\intbl outer after\cell
+\pard\intbl outer right\cell\row
+\pard after table\par}";
+    let check = |flow: &Flow| {
+        let [FBlock::Table(outer), FBlock::Para(after)] = flow.blocks.as_slice() else {
+            panic!("expected an outer table followed by a paragraph");
+        };
+        assert_eq!(after.text(), "after table");
+        let [left, right] = outer.rows[0].as_slice() else { panic!("expected two outer cells") };
+        assert_eq!(right.text(), "outer right");
+        let [FBlock::Para(before), FBlock::Table(inner), FBlock::Para(after)] = left.blocks.as_slice() else {
+            panic!("expected the nested table between the outer cell paragraphs");
+        };
+        assert_eq!(before.text(), "outer before");
+        assert_eq!(after.text(), "outer after");
+        let [a, b] = inner.rows[0].as_slice() else { panic!("expected two nested cells") };
+        assert_eq!(a.text(), "inner left");
+        assert_eq!(b.text(), "inner right");
+    };
+    check(&parse(rtf).unwrap());
+    let doc = import(rtf).unwrap();
+    check(&parse(export(&doc).as_bytes()).unwrap());
 }
