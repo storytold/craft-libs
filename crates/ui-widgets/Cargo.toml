@@ -43,6 +43,8 @@ serde = { workspace = true }
 craft-svg = { workspace = true, features = ["draw"] }
 # A picture whose SVG is refused says why once, as the icon set does.
 log = { workspace = true }
+# A radial menu item without an icon shows the first grapheme of its label.
+unicode-segmentation = "1.13"
 
 [dev-dependencies]
 craft-ui-widgets = { path = ".", features = ["suite"] }
