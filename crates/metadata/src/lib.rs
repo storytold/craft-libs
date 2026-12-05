@@ -141,6 +141,8 @@ pub struct Metadata {
     pub usage_terms: Option<String>,
     /// Copyright info URL (`xmpRights:WebStatement`).
     pub copyright_url: Option<String>,
+    /// Credit line (`photoshop:Credit`, IPTC-IIM 2:110): who is credited when the photo is published, as a provider or agency.
+    pub credit: Option<String>,
     pub title: Option<String>,
     pub caption: Option<String>,
     /// Accessibility text (`Iptc4xmpCore:AltTextAccessibility`).
@@ -243,6 +245,7 @@ impl Metadata {
             copyright_marked,
             usage_terms,
             copyright_url,
+            credit,
             title,
             caption,
             alt_text,
@@ -271,10 +274,10 @@ impl Metadata {
         }
     }
 
-    /// Replace the user-editable fields (rating, label, title, caption, artist, copyright, keywords, GPS) with
+    /// Replace the user-editable fields (rating, label, title, caption, artist, the rights fields, keywords, GPS) with
     /// `other`'s where `other` has them — the XMP-over-EXIF precedence rule.
     pub fn overlay_user_fields(&mut self, other: &Metadata) {
-        overlay!(self, other, rating, label, title, caption, artist, copyright, copyright_marked, usage_terms, copyright_url, gps);
+        overlay!(self, other, rating, label, title, caption, artist, copyright, copyright_marked, usage_terms, copyright_url, credit, gps);
         if !other.keywords.is_empty() {
             self.keywords = other.keywords.clone();
         }
