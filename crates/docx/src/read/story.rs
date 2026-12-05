@@ -213,5 +213,6 @@ fn placeholder_of(s: &str) -> String {
 }
 
 fn on_off_attr(e: &El, name: &str) -> bool {
+    // `is_off_val` trims, so ` false ` is the token `false`.
     e.attr(name).is_some_and(|v| !crate::units::is_off_val(v))
 }
