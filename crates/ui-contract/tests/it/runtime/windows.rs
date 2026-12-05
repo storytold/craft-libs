@@ -1992,6 +1992,85 @@ fn a_button_the_platform_reports_up_is_released_once() {
     assert!(down.get(), "an injected hold between steps is no lost button");
 }
 
+/// A pen on a pen tablet or a touch screen reaches egui as a touch, which egui turns into the primary press. The
+/// system's mouse button state shows that button up for the whole stroke, so the press stays down until the contact
+/// ends instead of being let go on the first frame of moves. A mouse press the platform reports up after the contact
+/// is still let go.
+#[trial]
+fn a_touch_contacts_press_stays_down_while_the_platform_reports_the_mouse_button_up() {
+    use craft_ui::testing::windows::HeldButtons;
+
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+    let primary = egui::PointerButton::Primary;
+    let down = Cell::new(false);
+    let releases = Cell::new(0_usize);
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| {
+            ui.ctx().input(|input| {
+                down.set(input.pointer.button_down(primary));
+                let released = input.raw.events.iter().filter(|event| matches!(event, Event::PointerButton { pressed: false, .. })).count();
+                releases.set(releases.get() + released);
+            });
+        });
+    };
+    let touch_of = |id: u64, phase: egui::TouchPhase, pos: Pos2| Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(id),
+        phase,
+        pos,
+        force: Some(0.5),
+    };
+    let touch = |phase: egui::TouchPhase, pos: Pos2| touch_of(7, phase, pos);
+    let button = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: primary, pressed, modifiers: egui::Modifiers::NONE };
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let at = Pos2::new(20.0, 20.0);
+    frame(vec![]);
+    frame(vec![touch(egui::TouchPhase::Start, at), moved(at), button(at, true)]);
+    assert!(down.get(), "the contact's press is down");
+
+    for step in 1..=4 {
+        let to = Pos2::new(20.0 + 10.0 * step as f32, 20.0);
+        frame(vec![touch(egui::TouchPhase::Move, to), moved(to)]);
+        assert!(down.get(), "the press stays down while the contact moves (move {step})");
+    }
+    assert_eq!(releases.get(), 0, "nothing is released while the contact is down");
+
+    let end = Pos2::new(70.0, 20.0);
+    frame(vec![touch(egui::TouchPhase::End, end), button(end, false), Event::PointerGone]);
+    assert!(!down.get(), "the contact's end releases the press");
+    assert_eq!(releases.get(), 1, "the one release is the contact's own");
+
+    frame(vec![moved(at)]);
+    frame(vec![button(at, true)]);
+    assert!(down.get(), "a mouse press is down");
+    frame(vec![moved(Pos2::new(40.0, 20.0))]);
+    frame(vec![moved(Pos2::new(50.0, 20.0))]);
+    assert!(!down.get(), "a mouse press the platform reports up after the contact ended is let go");
+    assert_eq!(releases.get(), 2);
+
+    // A contact whose end never arrives: its press is released, and the contact no longer keeps a later mouse press.
+    frame(vec![touch(egui::TouchPhase::Start, at), moved(at), button(at, true)]);
+    frame(vec![button(at, false), Event::PointerGone]);
+    assert_eq!(releases.get(), 3);
+    frame(vec![moved(at)]);
+    frame(vec![button(at, true)]);
+    frame(vec![moved(Pos2::new(40.0, 20.0))]);
+    frame(vec![moved(Pos2::new(50.0, 20.0))]);
+    assert!(!down.get(), "a contact that lost its end does not hold a later mouse press");
+    assert_eq!(releases.get(), 4);
+
+    // A second contact does not hold the press of the pointer contact once that one is canceled, which egui reports
+    // with no release.
+    frame(vec![touch(egui::TouchPhase::Start, at), moved(at), button(at, true)]);
+    frame(vec![touch_of(8, egui::TouchPhase::Start, Pos2::new(90.0, 20.0))]);
+    frame(vec![touch(egui::TouchPhase::Cancel, at), Event::PointerGone]);
+    frame(vec![touch_of(8, egui::TouchPhase::Move, Pos2::new(95.0, 20.0))]);
+    frame(vec![touch_of(8, egui::TouchPhase::Move, Pos2::new(100.0, 20.0))]);
+    assert!(!down.get(), "the canceled pointer contact's press is let go while another contact stays down");
+    assert_eq!(releases.get(), 5);
+}
+
 /// A palette window hides while the root window shows an app-modal layer, returns in the frames after it closes, and
 /// one that opens meanwhile opens hidden.
 #[trial]
