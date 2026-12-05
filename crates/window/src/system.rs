@@ -1,9 +1,11 @@
 //! `WindowSystem`: the OS calls the window host makes outside egui (desktop pointer, mouse button and modifier state,
-//! pointer warp, monitors). egui-free. `SystemWindows` is the running platform's, `FakeSystem` the scripted
-//! implementation for tests.
+//! pointer warp, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running
+//! platform's with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
 
 use craft_behavior::Monitor;
 use std::sync::Mutex;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
 
 /// The mouse buttons the OS reports down, with no egui types.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -206,6 +208,136 @@ impl WindowSystem for SystemWindows {
     }
 }
 
+/// How long [`ListingWindows`] uses one listing of the monitors. Placement asks for the monitors several times a frame;
+/// a display that is added, removed, moved or rescaled shows up in the first listing after this.
+#[cfg(not(target_arch = "wasm32"))]
+pub const RELIST_AFTER: Duration = Duration::from_secs(1);
+
+/// The platform's services of [`SystemWindows`], with the monitors from a listing the app supplies (winit's, for an
+/// eframe app), listed again once [`RELIST_AFTER`] has passed. On Windows each monitor gets the work area the taskbar
+/// leaves free. On macOS no monitors are listed while the displays have different scales: winit gives each display's
+/// position in that display's own scale, so the pixel areas of such displays overlap or leave gaps.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct ListingWindows {
+    list: Box<dyn Fn() -> Option<Vec<Monitor>> + Send + Sync>,
+    now: Box<dyn Fn() -> Instant + Send + Sync>,
+    /// When the monitors were last listed, and the last listing that succeeded.
+    listed: Mutex<Option<(Instant, Vec<Monitor>)>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ListingWindows {
+    /// Lists the monitors with `list`, which returns `None` when a listing fails (a display went away while it was
+    /// listed, or the window is gone).
+    pub fn new(list: impl Fn() -> Option<Vec<Monitor>> + Send + Sync + 'static) -> Self {
+        Self::timed(move || list().map(for_placement), Instant::now)
+    }
+
+    /// Lists the monitors with `list` as they come, timed by `now`.
+    fn timed(list: impl Fn() -> Option<Vec<Monitor>> + Send + Sync + 'static, now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        Self { list: Box::new(list), now: Box::new(now), listed: Mutex::default() }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Debug for ListingWindows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListingWindows").finish_non_exhaustive()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WindowSystem for ListingWindows {
+    fn desktop_pointer(&self) -> Option<[f32; 2]> {
+        SystemWindows.desktop_pointer()
+    }
+
+    fn buttons_held(&self) -> Option<HeldButtons> {
+        SystemWindows.buttons_held()
+    }
+
+    fn discard_marked_text(&self) -> bool {
+        SystemWindows.discard_marked_text()
+    }
+
+    fn command_held(&self) -> Option<bool> {
+        SystemWindows.command_held()
+    }
+
+    fn warp_pointer(&self, to: [f32; 2]) -> bool {
+        SystemWindows.warp_pointer(to)
+    }
+
+    /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
+    /// listing. A listing that fails keeps the monitors listed before it.
+    fn monitors(&self) -> Vec<Monitor> {
+        let now = (self.now)();
+        // A poisoned lock still holds consistent plain data.
+        let mut listed = self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let kept = match listed.take() {
+            Some((at, monitors)) if now.saturating_duration_since(at) < RELIST_AFTER => {
+                *listed = Some((at, monitors.clone()));
+                return monitors;
+            }
+            Some((_, monitors)) => monitors,
+            None => Vec::new(),
+        };
+        let monitors = (self.list)().unwrap_or(kept);
+        *listed = Some((now, monitors.clone()));
+        monitors
+    }
+}
+
+/// `monitors` as placement reads them on the running platform: on Windows with each one's work area, on macOS none
+/// unless every display has the same scale.
+#[cfg(not(target_arch = "wasm32"))]
+fn for_placement(monitors: Vec<Monitor>) -> Vec<Monitor> {
+    let monitors = if cfg!(target_os = "macos") { one_scale_only(monitors) } else { monitors };
+    monitors
+        .into_iter()
+        .map(|monitor| match work_area_px(monitor.pos_px) {
+            Some((pos, size)) => monitor.with_work_px(pos, size),
+            None => monitor,
+        })
+        .collect()
+}
+
+/// `monitors` when they all have the same scale, else none.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn one_scale_only(monitors: Vec<Monitor>) -> Vec<Monitor> {
+    let mut scales = monitors.iter().map(|monitor| monitor.scale);
+    match scales.next() {
+        Some(first) if scales.all(|scale| scale == first) => monitors,
+        _ => Vec::new(),
+    }
+}
+
+/// The work area of the monitor that shows the desktop pixel `pos_px`: the part the taskbar leaves free, as its
+/// top-left corner and size in desktop pixels. Windows only, through `GetMonitorInfo`; `None` elsewhere, and where no
+/// monitor shows that pixel.
+pub fn work_area_px(pos_px: [i32; 2]) -> Option<([i32; 2], [u32; 2])> {
+    #[cfg(windows)]
+    {
+        use winsafe::{HMONITOR, POINT, co};
+        let [x, y] = pos_px;
+        let work = HMONITOR::MonitorFromPoint(POINT { x, y }, co::MONITOR::DEFAULTTONULL).GetMonitorInfo().ok()?.rcWork;
+        from_edges(work.left, work.top, work.right, work.bottom)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pos_px;
+        None
+    }
+}
+
+/// The top-left corner and size of the pixel rectangle with these edges; `None` for an empty or inverted one.
+#[cfg(any(windows, test))]
+fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<([i32; 2], [u32; 2])> {
+    let width = u32::try_from(right.checked_sub(left)?).ok().filter(|width| *width > 0)?;
+    let height = u32::try_from(bottom.checked_sub(top)?).ok().filter(|height| *height > 0)?;
+    Some(([left, top], [width, height]))
+}
+
 /// A scripted system: the pointer, the button and modifier state and the monitors are set by the test, warps are
 /// recorded.
 #[derive(Debug, Default)]
@@ -315,5 +447,109 @@ mod tests {
         assert_eq!(physical_buttons([false, false, true, false, false], true), HeldButtons::MIDDLE);
         assert_eq!(physical_buttons([false, false, false, true, false], false), HeldButtons::EXTRA1);
         assert_eq!(physical_buttons([false, false, false, false, true], false), HeldButtons::EXTRA2);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod listing {
+        use super::super::{ListingWindows, RELIST_AFTER, WindowSystem, from_edges, one_scale_only};
+        use craft_behavior::{Monitor, MonitorKey};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        fn monitor(name: &str, pos: [i32; 2], size: [u32; 2], scale: f32) -> Monitor {
+            Monitor::new(MonitorKey::new(name, size), pos, size, scale)
+        }
+
+        fn names(monitors: Vec<Monitor>) -> Vec<String> {
+            monitors.into_iter().map(|monitor| monitor.key.name).collect()
+        }
+
+        /// A clock the test moves.
+        fn clock() -> (Arc<Mutex<Instant>>, impl Fn() -> Instant + Send + Sync + 'static) {
+            let time = Arc::new(Mutex::new(Instant::now()));
+            let read = Arc::clone(&time);
+            (time, move || *read.lock().unwrap())
+        }
+
+        fn advance(time: &Mutex<Instant>, by: Duration) {
+            *time.lock().unwrap() += by;
+        }
+
+        /// Placement's many calls a frame share one listing, and a display added since shows up in the first listing
+        /// after [`RELIST_AFTER`].
+        #[test]
+        fn monitors_are_listed_once_per_relist_time_and_follow_display_changes() {
+            let listings = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&listings);
+            let (time, now) = clock();
+            let system = ListingWindows::timed(
+                move || {
+                    let mut monitors = vec![monitor("A", [0, 0], [1920, 1080], 1.0)];
+                    if count.fetch_add(1, Ordering::SeqCst) > 0 {
+                        monitors.push(monitor("B", [1920, 0], [2560, 1440], 1.0));
+                    }
+                    Some(monitors)
+                },
+                now,
+            );
+            assert_eq!(names(system.monitors()), ["A"]);
+            advance(&time, RELIST_AFTER - Duration::from_millis(1));
+            assert_eq!(names(system.monitors()), ["A"]);
+            assert_eq!(listings.load(Ordering::SeqCst), 1, "calls within the relist time share one listing");
+            advance(&time, Duration::from_millis(1));
+            assert_eq!(names(system.monitors()), ["A", "B"], "the added display shows up in the next listing");
+            assert_eq!(listings.load(Ordering::SeqCst), 2);
+        }
+
+        /// A listing that fails keeps the monitors listed before it, and the next listing waits the relist time like
+        /// any other.
+        #[test]
+        fn a_failed_listing_keeps_the_last_monitors() {
+            let listings = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&listings);
+            let (time, now) = clock();
+            let system = ListingWindows::timed(
+                move || match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => Some(vec![monitor("A", [0, 0], [1920, 1080], 1.0)]),
+                    1 => None,
+                    _ => Some(vec![monitor("B", [0, 0], [2560, 1440], 1.0)]),
+                },
+                now,
+            );
+            assert_eq!(names(system.monitors()), ["A"]);
+            advance(&time, RELIST_AFTER);
+            assert_eq!(names(system.monitors()), ["A"], "the failed listing keeps the last monitors");
+            assert_eq!(names(system.monitors()), ["A"]);
+            assert_eq!(listings.load(Ordering::SeqCst), 2, "a failed listing is not retried within the relist time");
+            advance(&time, RELIST_AFTER);
+            assert_eq!(names(system.monitors()), ["B"]);
+        }
+
+        /// A first listing that fails lists no monitors.
+        #[test]
+        fn a_failed_first_listing_lists_none() {
+            let (_, now) = clock();
+            let system = ListingWindows::timed(|| None, now);
+            assert!(system.monitors().is_empty());
+        }
+
+        #[test]
+        fn displays_of_different_scales_are_not_listed_together() {
+            let one = monitor("A", [0, 0], [2880, 1800], 2.0);
+            let same = monitor("B", [2880, 0], [3840, 2160], 2.0);
+            let other = monitor("C", [2880, 0], [1920, 1080], 1.0);
+            assert_eq!(names(one_scale_only(vec![one.clone(), same])), ["A", "B"]);
+            assert!(one_scale_only(vec![one, other]).is_empty());
+            assert!(one_scale_only(Vec::new()).is_empty());
+        }
+
+        #[test]
+        fn work_area_edges_give_corner_and_size() {
+            assert_eq!(from_edges(-1920, -200, 0, 840), Some(([-1920, -200], [1920, 1040])));
+            assert_eq!(from_edges(0, 0, 0, 1040), None, "no width");
+            assert_eq!(from_edges(100, 0, 0, 1040), None, "inverted");
+            assert_eq!(from_edges(i32::MIN, 0, i32::MAX, 10), None, "overflowing width");
+        }
     }
 }
