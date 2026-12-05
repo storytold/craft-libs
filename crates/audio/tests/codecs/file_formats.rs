@@ -249,18 +249,20 @@ fn no_audio_gives_an_empty_file() {
 /// The bit rate asked for is the one written, moved to the nearest the format has.
 #[test]
 fn the_bit_rate_is_followed() {
+    let buf = tones(48_000, 2, 12_000);
+    let size = |opts: &EncodeOptions| encode(&buf, opts).unwrap().len();
+    // MP3 at 48 kHz: 24 bytes per frame and kbit/s; ten input frames plus the two-frame flush.
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3)), 12 * 192 * 3);
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(130_000)), 12 * 128 * 3);
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(1)), 12 * 32 * 3);
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(u32::MAX)), 12 * 320 * 3);
+    // AC-3: seven complete packets plus a partial tail, 4 bytes per packet and kbit/s.
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Ac3)), 8 * 192 * 4);
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Ac3).with_bitrate(100_000)), 8 * 96 * 4);
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Eac3).with_bitrate(100_000)), 8 * 100 * 4);
+    // AAC: a second of audio at about the rate asked for, around the 128 kbit/s default.
     let buf = tones(48_000, 2, 48_000);
     let size = |opts: &EncodeOptions| encode(&buf, opts).unwrap().len();
-    // MP3 at 48 kHz: 24 bytes per frame and kbit/s, 43 frames for a second and the delay.
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3)), 43 * 192 * 3);
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(130_000)), 43 * 128 * 3);
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(1)), 43 * 32 * 3);
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(u32::MAX)), 43 * 320 * 3);
-    // AC-3: 32 packets of 1536 frames, 4 bytes per packet and kbit/s.
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Ac3)), 32 * 192 * 4);
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Ac3).with_bitrate(100_000)), 32 * 96 * 4);
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Eac3).with_bitrate(100_000)), 32 * 100 * 4);
-    // AAC: a second of audio at about the rate asked for, around the 128 kbit/s default.
     let (low, default, high) = (
         size(&EncodeOptions::new(EncodeFormat::Aac).with_bitrate(64_000)),
         size(&EncodeOptions::new(EncodeFormat::Aac)),
