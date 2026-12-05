@@ -1061,7 +1061,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 PressPhase::Held { start, .. } => (start, false),
                 _ => continue,
             };
-            if cx.resolved.read_only || !cx.resolved.enabled {
+            if cx.resolved.read_only || !cx.resolved.enabled || crate::contract::edit_target_press_blocked(cx, press) {
                 continue;
             }
             let ctx = cx.response.ctx.clone();

@@ -18,16 +18,17 @@ impl CxCore<'_> {
 
     /// A press on the component or one of its parts is down: the press that carries a gesture.
     pub(crate) fn press_held(&self) -> bool {
-        self.press.phase.button_down() || self.results.values().any(|result| result.press.phase.button_down())
+        let held = |press: craft_behavior::PressState| press.phase.button_down() && !crate::contract::steps::scrub_press_blocked(self, press);
+        held(self.press) || self.results.values().any(|result| held(result.press))
     }
 
     /// The reason a press of the component or one of its parts was cancelled in this pass.
     pub(crate) fn press_cancelled(&self) -> Option<PressCancel> {
-        let reason = |phase: &PressPhase| match phase {
-            PressPhase::Cancel { reason, .. } => Some(*reason),
+        let reason = |press: craft_behavior::PressState| match press.phase {
+            PressPhase::Cancel { reason, .. } if !crate::contract::steps::scrub_press_blocked(self, press) => Some(reason),
             _ => None,
         };
-        reason(&self.press.phase).or_else(|| self.results.values().find_map(|result| reason(&result.press.phase)))
+        reason(self.press).or_else(|| self.results.values().find_map(|result| reason(result.press)))
     }
 }
 
@@ -395,6 +396,9 @@ impl<C: Component> Cx<'_, C> {
         let Some(result) = self.part_if_declared(part) else { return };
         debug_assert!(result.sense.contains(Sense::SETS_ON_PRESS), "follow_press drives a part declared with Sense::SETS_ON_PRESS");
         let press = result.press;
+        if crate::contract::steps::scrub_press_blocked(self.core, press) {
+            return;
+        }
         let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return };
         match press.phase {
             PressPhase::Down { .. } => match at(start.origin) {

@@ -231,12 +231,20 @@ fn a_text_field_target_switch_allocates_no_scrub_tracking_memory() {
     });
     fixture.settle();
     let scrub_ids = [sub(id.get(), "scrub_seen"), sub(id.get(), "scrub_blocked")];
+    let text_press_id = sub(id.get(), "text_press");
+    let part_press_id = sub(id.get(), "part_presses");
+    assert_eq!(slot_records_at(fixture.ctx(), part_press_id), 0, "an unpressed text field stores no part-press slot");
+    assert_eq!(slot_records_at(fixture.ctx(), text_press_id), 0, "an unpressed text field stores no text-press slot");
     for scrub_id in scrub_ids {
         assert_eq!(slot_records_at(fixture.ctx(), scrub_id), 0, "an idle text field stores no scrub-tracking slot");
     }
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    assert_eq!(slot_records_at(fixture.ctx(), text_press_id), 0, "an unpressed target switch stores no text-press slot");
+    assert_eq!(slot_records_at(fixture.ctx(), part_press_id), 0, "an unpressed target switch stores no part-press slot");
     let field = fixture.by_label("Note").expect("the text field");
     fixture.press(&field).settle();
-    target.set(1);
+    target.set(2);
     fixture.frame(Vec::new()).settle();
     for scrub_id in scrub_ids {
         assert_eq!(slot_records_at(fixture.ctx(), scrub_id), 0, "a text field target switch under a held press stores no scrub-tracking slot");
@@ -245,6 +253,67 @@ fn a_text_field_target_switch_allocates_no_scrub_tracking_memory() {
     for scrub_id in scrub_ids {
         assert_eq!(slot_records_at(fixture.ctx(), scrub_id), 0, "a released text field stores no scrub-tracking slot");
     }
+}
+
+/// A text field retires its press slot after release, with or without an edit target.
+#[trial]
+fn a_text_field_retires_text_press_memory_after_release() {
+    use craft_ui::testing::memory::{slot_records_at, sub};
+
+    for configured in [true, false] {
+        let id = Rc::new(Cell::new(Id::NULL));
+        let shown_id = id.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let field = TextField::new("Note", Bind::given("starting note".to_owned())).id_salt("note");
+            let field = if configured { field.edit_target(0usize) } else { field };
+            shown_id.set(field.show(ui).response.id);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Note").expect("the text field");
+        fixture.click(&field).idle(3).settle();
+        assert_eq!(
+            slot_records_at(fixture.ctx(), sub(id.get(), "text_press")),
+            0,
+            "a text field retires its text-press slot after release replay (edit target: {configured})"
+        );
+    }
+}
+
+/// A search clear press belongs to its original target through release, without allocating scrub tracking.
+#[trial]
+fn changing_a_search_fields_edit_target_blocks_a_held_clear_button() {
+    use craft_ui::testing::memory::{slot_records_at, sub};
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new(RefCell::new(["first query".to_owned(), "second query".to_owned()]));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (shown_target, shown_values, shown_id) = (target.clone(), values.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut values = shown_values.borrow_mut();
+        let out =
+            TextField::search("Search", Bind::bound(&mut values[shown_target.get()])).id_salt("search").edit_target(shown_target.get()).show(ui);
+        shown_id.set(out.response.id);
+    });
+    fixture.settle();
+    let part_press_id = sub(id.get(), "part_presses");
+    assert_eq!(slot_records_at(fixture.ctx(), part_press_id), 0, "an unpressed search field stores no part-press slot");
+    let clear = fixture.part(id.get(), CLEAR).expect("the first nonempty target has a clear button");
+    fixture.press(&clear).settle();
+    assert_eq!(values.borrow()[0], "first query", "pressing clear waits for release");
+    assert!(slot_records_at(fixture.ctx(), part_press_id) > 0, "the held clear press has a part-press slot");
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    fixture.release(&clear).settle();
+    assert_eq!(values.borrow()[1], "second query", "the old clear press cannot erase the new target's text");
+    for scrub_id in [sub(id.get(), "scrub_seen"), sub(id.get(), "scrub_blocked")] {
+        assert_eq!(slot_records_at(fixture.ctx(), scrub_id), 0, "a search clear press allocates no scrub-tracking slot");
+    }
+    fixture.idle(1).settle();
+    assert_eq!(slot_records_at(fixture.ctx(), part_press_id), 0, "the released clear press retires its part-press slot");
+    let clear = fixture.part(id.get(), CLEAR).expect("the new target still has its clear button");
+    fixture.click(&clear).settle();
+    assert!(values.borrow()[1].is_empty(), "a fresh clear click empties the new target");
+    assert_eq!(values.borrow()[0], "first query", "the old target keeps its text");
 }
 
 /// Where a field's text is painted, found by a piece of it no label holds: the whole text, scrolled past the field's

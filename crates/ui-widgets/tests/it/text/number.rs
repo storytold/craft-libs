@@ -1249,6 +1249,198 @@ fn changing_a_number_fields_edit_target_blocks_its_slider_chevron_scrub_until_re
     }
 }
 
+/// A slider chevron's old click cannot open presets through the new target's root activation.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_held_slider_chevrons_preset_click() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::PresetClick;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let shown_target = target.clone();
+    let presets: Vec<Entry<NumberPick>> = [8, 12, 18].map(|n| Entry::new(NumberPick::Number(f64::from(n)), format!("{n}"))).to_vec();
+    let mut fixture = Fixture::new(move |ui| {
+        NumberField::new("Size", Bind::given(Some(START)))
+            .id_salt("size")
+            .edit_target(shown_target.get())
+            .presets(&presets)
+            .preset_click(PresetClick::OpensList)
+            .popup_slider(0.0..=100.0)
+            .show(ui);
+    });
+    fixture.in_room(craft_ui::testing::Room::Window).settle();
+    // Presets precede the slider in the field's chevron order.
+    let chevron = fixture.by_role(Role::BUTTON).get(1).cloned().expect("the slider chevron");
+    fixture.press(&chevron).settle();
+    assert!(fixture.by_label("12").is_none(), "pressing the slider chevron leaves presets closed");
+
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    fixture.release(&chevron).settle();
+    assert!(fixture.by_label("12").is_none(), "the old slider chevron's click cannot open presets on the new target");
+}
+
+/// A body click from the old target is absent from the new target's returned edit response.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_held_body_click_in_the_edit_response() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_clicks) = (target.clone(), clicks.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).show(ui);
+        if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+            shown_clicks.borrow_mut().push(out.edit.response.clicked());
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.press(&field).settle();
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    clicks.borrow_mut().clear();
+    fixture.release(&field).settle();
+    assert!(!clicks.borrow().is_empty(), "the release returns an edit response");
+    assert!(!clicks.borrow().iter().any(|clicked| *clicked), "the old body press's release reports no click on the new target");
+}
+
+/// A press in already focused text cannot open the next target's presets.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_held_text_preset_click() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, press};
+    use craft_ui::text::PresetClick;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let shown_target = target.clone();
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let presets: Vec<Entry<NumberPick>> = [8, 12, 18].map(|n| Entry::new(NumberPick::Number(f64::from(n)), format!("{n}"))).to_vec();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Size", Bind::given(Some(START)))
+            .id_salt("size")
+            .edit_target(shown_target.get())
+            .presets(&presets)
+            .preset_click(PresetClick::OpensList)
+            .show(ui);
+        shown_id.set(out.response.id);
+    });
+    fixture.in_room(craft_ui::testing::Room::Window).settle();
+    let widget = craft_ui::testing::text::widget_id(id.get(), super::kit::TEXT);
+    fixture.ctx().memory_mut(|memory| memory.request_focus(widget));
+    fixture.frame(Vec::new()).settle();
+    assert!(fixture.focused_stop().is_some_and(|(stop, _)| stop == id.get()), "the field is focused before the text press");
+    let text = fixture.texts().iter().find(|text| text.text == "10").expect("the editable value").rect.center();
+    fixture.frame(vec![moved(text)]);
+    fixture.frame(vec![press(text)]).settle();
+    assert!(fixture.by_label("12").is_none(), "pressing inside focused text leaves presets closed");
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    fixture.release_at(text).settle();
+    assert!(fixture.by_label("12").is_none(), "the old text press's release cannot open presets on the new target");
+}
+
+/// A fresh text press can open presets even when it shares a frame with an old target's release.
+#[trial]
+fn changing_a_number_fields_edit_target_allows_a_text_press_after_a_release_in_the_same_frame() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, press, release};
+    use craft_ui::text::PresetClick;
+    use std::rc::Rc;
+
+    for (carry_old_press, complete_fresh_click) in [(false, false), (true, false), (true, true)] {
+        let target = Rc::new(Cell::new(0));
+        let shown_target = target.clone();
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let shown_id = id.clone();
+        let presets: Vec<Entry<NumberPick>> = [8, 12, 18].map(|n| Entry::new(NumberPick::Number(f64::from(n)), format!("{n}"))).to_vec();
+        let mut fixture = Fixture::new(move |ui| {
+            let out = NumberField::new("Size", Bind::given(Some(START)))
+                .id_salt("size")
+                .edit_target(shown_target.get())
+                .presets(&presets)
+                .preset_click(PresetClick::OpensList)
+                .show(ui);
+            shown_id.set(out.response.id);
+        });
+        fixture.in_room(craft_ui::testing::Room::Window).settle();
+        let widget = craft_ui::testing::text::widget_id(id.get(), super::kit::TEXT);
+        fixture.ctx().memory_mut(|memory| memory.request_focus(widget));
+        fixture.frame(Vec::new()).settle();
+        let text = fixture.texts().iter().find(|text| text.text == "10").expect("the editable value").rect.center();
+        fixture.frame(vec![moved(text)]);
+        if carry_old_press {
+            fixture.frame(vec![press(text)]).settle();
+            target.set(1);
+            fixture.frame(Vec::new()).settle();
+            if complete_fresh_click {
+                fixture.frame(vec![release(text), press(text), release(text)]).settle();
+                assert!(fixture.by_label("12").is_some(), "a fresh text click completed in the old release's frame opens the new target's presets");
+            } else {
+                fixture.frame(vec![release(text), press(text)]).settle();
+                assert!(fixture.by_label("12").is_none(), "the old text release leaves the new target's presets closed");
+                assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the fresh text press is held after the old release");
+            }
+        } else {
+            fixture.frame(vec![press(text)]).settle();
+        }
+        if !complete_fresh_click {
+            fixture.release_at(text).settle();
+            assert!(
+                fixture.by_label("12").is_some(),
+                "the fresh text click opens presets, including after an old target's release in its press frame"
+            );
+        }
+    }
+}
+
+/// A step arrow's old press cannot publish a click or step the next target.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_held_step_arrow_click() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, press};
+    use craft_ui::text::StepArrows;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = [Rc::new(Cell::new(Some(START))), Rc::new(Cell::new(Some(START)))];
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let (shown_target, shown_values, shown_clicks) = (target.clone(), values.clone(), clicks.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let value = &shown_values[shown_target.get()];
+        let mut now = value.get();
+        let out =
+            NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").edit_target(shown_target.get()).step_arrows(StepArrows::Leading).show(ui);
+        shown_id.set(out.response.id);
+        value.set(now);
+        if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+            shown_clicks.borrow_mut().push(out.edit.response.clicked());
+        }
+    });
+    fixture.settle();
+    let arrow = fixture.part_rect(id.get(), NumberField::STEP_UP).expect("the up step arrow").center();
+    fixture.frame(vec![moved(arrow)]);
+    fixture.frame(vec![press(arrow)]);
+    assert!(values[0].get().is_some_and(|value| value > START), "the arrow press steps the old target");
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    fixture.advance(craft_behavior::HoldRepeat::DELAY).idle(1);
+    assert_eq!(values[1].get(), Some(START), "the held arrow cannot repeat on the new target after the hold delay");
+    fixture.advance(3.0 * craft_behavior::HoldRepeat::INTERVAL).idle(1);
+    assert_eq!(values[1].get(), Some(START), "the held arrow cannot repeat on the new target at later intervals");
+    clicks.borrow_mut().clear();
+    fixture.release_at(arrow).settle();
+    assert!(!clicks.borrow().is_empty(), "the arrow release returns an edit response");
+    assert_eq!(values[1].get(), Some(START), "the old arrow press does not step the new target");
+    assert!(!clicks.borrow().iter().any(|clicked| *clicked), "the old arrow press's release reports no click on the new target");
+}
+
 /// Hiding a held scrub's chevron before the target switch keeps the old press blocked when it returns.
 #[trial]
 fn a_temporarily_hidden_slider_chevron_cannot_scrub_a_new_number_target() {
@@ -1794,6 +1986,49 @@ fn changing_a_number_fields_edit_target_blocks_its_pending_body_scrub_until_rele
     assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "a fresh body press scrubs the new binding");
     assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a fresh body press commits its scrub");
     assert_eq!(values[0].get(), Some(START), "body input leaves the previous binding unchanged");
+}
+
+/// A canceled body press from the previous target cannot revert typing kept on window blur for the new target.
+#[trial]
+fn a_blocked_body_press_losing_window_focus_keeps_the_new_number_targets_typed_draft() {
+    use craft_behavior::EditEvent;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::window_blurred;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let mut value = shown_values[current].get();
+        let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).show(ui);
+        shown_values[current].set(value);
+        shown_events.borrow_mut().extend(out.edit.events);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.press(&field).settle();
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("23").settle();
+    assert_eq!(values[1].get(), Some(23.0), "typing previews on the new target while the old body press stays held");
+    assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the old body press is held until window focus is lost");
+    events.borrow_mut().clear();
+
+    fixture.frame(vec![window_blurred()]).settle();
+    assert_eq!(values[1].get(), Some(23.0), "the old body's focus-lost cancel must keep the new target's typed draft instead of reverting it");
+    assert!(fixture.texts().iter().any(|text| text.text == "23"), "window blur keeps the new target's visible draft");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. } | EditEvent::Commit { .. })),
+        "the old body's focus-lost cancel neither cancels nor commits the new typing gesture"
+    );
+    assert_eq!(values[0].get(), Some(START), "typing and window blur leave the old target unchanged");
+    fixture.frame(vec![Event::WindowFocused(true)]).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values[1].get(), Some(23.0), "the kept draft can still be committed after window focus returns");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "Enter commits the kept typing gesture");
 }
 
 /// A blocked body press keeps keyboard focus on the field after the target changes and the pointer moves.

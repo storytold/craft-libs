@@ -98,6 +98,38 @@ pub(crate) fn draft(memory: &mut MemoryStage, id: egui::Id) -> Option<String> {
 #[derive(Clone, Default)]
 struct InEditBeforePress(bool);
 
+/// Starts of presses on the text widget, which the component and its sensed parts do not see.
+#[derive(Clone, Default)]
+struct TextPress {
+    down: Option<craft_behavior::PressStart>,
+    released: Option<(u64, craft_behavior::PressStart)>,
+    blocked: Option<craft_behavior::PressStart>,
+}
+
+/// Blocks only a text press already held when the edit target changes, without allocating scrub tracking.
+pub(crate) fn block_edit_target_press(core: &mut CxCore<'_>) {
+    let id = sub(core.id, "text_press");
+    if let Some(mut press) = core.memory.recall_press::<TextPress>(id)
+        && let Some(start) = press.down
+    {
+        press.blocked = Some(start);
+        *core.memory.press::<TextPress>(id) = Some(press);
+    }
+}
+
+/// The text press whose click this pass can report, including a rerun of its release pass.
+pub(crate) fn click_press(core: &CxCore<'_>) -> Option<craft_behavior::PressStart> {
+    let press = core.memory.recall_press::<TextPress>(sub(core.id, "text_press"))?;
+    let frame = crate::runtime::egui::pass::frame_nr(&core.ctx, crate::runtime::egui::pass::current_viewport(&core.ctx));
+    press.released.filter(|(released, _)| *released == frame).map(|(_, start)| start).or(press.down)
+}
+
+/// The text click belongs to a press that went down for an earlier edit target.
+pub(crate) fn press_blocked(core: &CxCore<'_>) -> bool {
+    let press = click_press(core);
+    press.is_some() && core.memory.recall_press::<TextPress>(sub(core.id, "text_press")).is_some_and(|tracked| tracked.blocked == press)
+}
+
 /// What `PartsCx::text` leaves for step 8b.
 #[derive(Default)]
 pub(crate) struct TextStep {
@@ -824,7 +856,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     if arrived_before && !access_selected {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
-    let out = adapter::run(
+    let mut out = adapter::run(
         state,
         adapter::AdapterIn {
             ctx: &ctx,
@@ -855,6 +887,42 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             selected: caret_placed || access_selected || select_all,
         },
     );
+    let text_press_id = sub(id, "text_press");
+    let previous = core.memory.recall_press::<TextPress>(text_press_id);
+    let tracked = previous.is_some();
+    let mut text_press = previous.unwrap_or_default();
+    let frame_nr = crate::runtime::egui::pass::frame_nr(&ctx, crate::runtime::egui::pass::current_viewport(&ctx));
+    let owns_press = ctx.read_response(widget).is_some_and(|response| response.is_pointer_button_down_on() || response.clicked());
+    text_press.released = text_press.released.filter(|(released, _)| *released == frame_nr);
+    // Apply each edge in order: a complete fresh click after the old release belongs to the new target.
+    // Keep the final released identity through reruns, which have no pointer events.
+    crate::runtime::pointer::with_pass_raw(&ctx, |raw| {
+        for event in &raw.events {
+            match event {
+                craft_behavior::PointerEvent::Pressed { button: craft_behavior::PointerButton::Primary, pos, time, clicks, .. } => {
+                    text_press.down = (owns_press && pointer && !on_part && core.visible.contains(*pos))
+                        .then(|| craft_behavior::PressStart::new(*pos, craft_behavior::PointerButton::Primary, *time, *clicks));
+                }
+                craft_behavior::PointerEvent::Released { button: craft_behavior::PointerButton::Primary, .. } => {
+                    text_press.released = text_press.down.take().map(|start| (frame_nr, start));
+                }
+                _ => {}
+            }
+        }
+    });
+    if !frame.buttons.contains(craft_behavior::Buttons::PRIMARY) {
+        text_press.down = None;
+    }
+    text_press.blocked = text_press
+        .blocked
+        .filter(|blocked| text_press.down == Some(*blocked) || text_press.released.is_some_and(|(_, released)| released == *blocked));
+    let active = text_press.down.is_some() || text_press.released.is_some() || text_press.blocked.is_some();
+    if tracked || active {
+        *core.memory.press::<TextPress>(text_press_id) = active.then_some(text_press);
+    }
+    if super::steps::click_blocked(core) {
+        out.clicked = false;
+    }
     // Focus that moved to another part of the component leaves the text part like a focus loss: the draft commits.
     let left_for_part = out.focused && core.active_part().is_some();
     if left_for_part {
