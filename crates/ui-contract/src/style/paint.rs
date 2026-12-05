@@ -74,7 +74,7 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
     match kind {
         RuleKind::Divider => RuleLook { color: color(c.line.divider), width: thin },
         RuleKind::EmphasizedDivider => {
-            let ink = c.line.divider.with_alpha(1.0);
+            let ink = c.line.divider.with_alpha(u8::MAX);
             let minimum = craft_theme::non_text_contrast_min(tokens.contrast());
             RuleLook { color: color(craft_theme::ensure_contrast(ink, c.surface.panel, minimum)), width: thin }
         }
