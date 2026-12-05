@@ -15,7 +15,7 @@ use super::cx::{Decls, PartExtras};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
 use super::{Common, Component, Cx, Props as _, Show, TipFn, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 use crate::primitives::sensing::PartDecl;
-use crate::primitives::{TextRun, Wrap};
+use crate::primitives::{Span, TextRun, Wrap};
 use crate::runtime::access::scope::LabelPatch;
 use crate::runtime::access::{Access, Name};
 use crate::runtime::egui::memory as store;
@@ -426,6 +426,35 @@ impl TipText<'static> {
     }
 }
 
+impl TipText<'_> {
+    fn text_run(&self) -> TextRun<'_> {
+        tooltip_text_run(self.text)
+    }
+}
+
+fn tooltip_text_run(text: &str) -> TextRun<'_> {
+    let first_line = text.lines().next().unwrap_or(text);
+    let Some((label, shortcut)) = first_line.rsplit_once(" (") else {
+        return TextRun::new(text).wrap(Wrap::Wrap);
+    };
+    let is_shortcut = shortcut.strip_suffix(')').is_some_and(|text| {
+        craft_keymap::Chord::parse(text)
+            .is_ok_and(|chord| [craft_keymap::Platform::Windows, craft_keymap::Platform::Mac].into_iter().any(|os| chord.display(os) == text))
+    });
+    if !is_shortcut {
+        return TextRun::new(text).wrap(Wrap::Wrap);
+    }
+    // Inter can raise either parenthesis based on the neighboring characters in a shortcut.
+    // Use the default glyphs for the shortcut and its delimiters, leaving the label and hint alone.
+    let end = first_line.len();
+    TextRun::spans(vec![
+        Span::new(&text[..label.len() + 1]),
+        Span::new(&text[label.len() + 1..end]).without_contextual_alternates(),
+        Span::new(&text[end..]),
+    ])
+    .wrap(Wrap::Wrap)
+}
+
 impl Component for TipText<'_> {
     const ROLE: super::Role = super::Role::TOOLTIP;
     const PARTS: bool = false;
@@ -439,7 +468,7 @@ impl Component for TipText<'_> {
     }
 
     fn measure(&mut self, cx: &super::MeasureCx<'_, Self>) -> Vec2 {
-        cx.layout(&TextRun::new(self.text).wrap(Wrap::Wrap)).size()
+        cx.layout(&self.text_run()).size()
     }
 
     fn sense(&self) -> craft_behavior::Sense {
@@ -452,7 +481,7 @@ impl Component for TipText<'_> {
 
     fn paint(&mut self, ui: &mut super::PaintUi<'_>, cx: &Cx<'_, Self>) {
         let rect: Rect = cx.content_rect;
-        ui.draw().text(rect, &TextRun::new(self.text).wrap(Wrap::Wrap));
+        ui.draw().text(rect, &self.text_run());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {

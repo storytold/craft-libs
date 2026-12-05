@@ -22,9 +22,9 @@ pub(crate) fn span_format(tokens: &UiTokens, fonts: StackFacts, role: TypeRole, 
     if let Some(size) = tokens.optical_size(fonts, role, mono) {
         format.coords.push(*b"opsz", size);
     }
-    if span.tabular {
-        format.font_features = egui::epaint::text::FontFeatures::new([(*b"tnum", 1)]);
-    }
+    let features = [(span.tabular, *b"tnum", 1), (span.no_contextual_alternates, *b"calt", 0)];
+    format.font_features =
+        egui::epaint::text::FontFeatures::new(features.into_iter().filter_map(|(enabled, tag, value)| enabled.then_some((tag, value))));
     format
 }
 
