@@ -30,14 +30,14 @@ serde_json = { workspace = true }
 wayland-client = "0.31"
 x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
 
-# `mac::set_movable` (`NSWindow.movable`), `mac::measure` (button frames, OS version), `system::SystemWindows`
+# `mac::set_movable` (`NSWindow.movable`), `mac::begin_sheet` (`beginSheet:`), `mac::measure` (button frames, OS version), `system::SystemWindows`
 # (`NSEvent` pointer, buttons and modifiers, `NSScreen` for the primary screen),
 # `native_menu` (muda menus, AppKit titles).
 [target.'cfg(target_os = "macos")'.dependencies]
 craft-appkit = { workspace = true, optional = true }
 muda = { version = "0.21.2", default-features = false, optional = true }
 objc2 = { version = "0.6.4", default-features = false, features = ["std"], optional = true }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSTextInputContext", "NSUserInterfaceLayout", "NSView", "NSWindow"], optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSTextInputContext", "NSUserInterfaceLayout", "NSView", "NSWindow"], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSEnumerator", "NSGeometry", "NSLocale", "NSProcessInfo", "NSString"], optional = true }
 
 # `caps_lock`: the toggle bit of the Caps Lock key, through winsafe's safe wrapper (the workspace forbids `unsafe`).
@@ -50,6 +50,18 @@ raw-window-handle = "0.6"
 
 [dev-dependencies]
 tempfile = "3"
+
+# The sheet test makes two AppKit windows on the main thread, so it runs without libtest's harness.
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false
+required-features = ["appkit"]
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSView", "NSViewController", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 
 [lints]
 workspace = true
