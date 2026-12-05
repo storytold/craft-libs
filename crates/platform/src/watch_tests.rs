@@ -183,3 +183,22 @@ fn a_check_answers_at_once_when_it_need_not_read() {
     let mut none = watch.check_disk(&2, &path, None);
     assert_eq!(none.answer(), Some(true), "no digest to compare with");
 }
+
+// A version read without a stamp (the file was missing when its stamp was taken) drops the digest
+// of the version before it: the document no longer holds those bytes, so their return is a
+// difference.
+#[cfg(unix)]
+#[test]
+fn a_version_without_a_stamp_drops_the_earlier_digest() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "first");
+    let mut watch = FileWatch::<u32>::new(Wake::none());
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+
+    replace(&path, "other");
+    watch.known_as(1, &path, None);
+    assert!(!watch.wait_for_digest(&1), "the earlier digest is gone");
+    replace(&path, "first");
+    assert!(watch.check_disk(&1, &path, None).wait(), "the earlier bytes under a new stamp");
+}

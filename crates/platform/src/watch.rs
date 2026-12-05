@@ -275,13 +275,17 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
 
     /// Records `stamp`, taken before the file was read, as the version `key` came from, and
     /// starts the digest of its bytes. A file that no longer has `stamp` when the digest is taken
-    /// gets none, so [`check_disk`](Self::check_disk) counts any change as a difference.
+    /// gets none, so [`check_disk`](Self::check_disk) counts any change as a difference. Without
+    /// `stamp` the digest of the earlier version is dropped, since the document no longer holds
+    /// those bytes.
     // pdfcraft: crates/ui-egui/src/platform/file_watch.rs:301 known_as
     pub fn known_as(&mut self, key: K, path: &Path, stamp: Option<FileStamp>) {
         if let Some(stamp) = stamp {
             self.known.insert(key.clone(), (path.to_path_buf(), stamp));
             self.basis.insert(key.clone(), (path.to_path_buf(), stamp));
             self.take_digest(key.clone(), path, stamp);
+        } else {
+            self.contents.remove(&key);
         }
         let epoch = self.epochs.entry(key).or_default();
         *epoch = epoch.wrapping_add(1);
