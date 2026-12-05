@@ -5,7 +5,9 @@
 //! While a menu is open the pointer moving onto another title switches to that menu, and Left and Right at the top
 //! of the menu move to the previous and next one. Titles that do not fit go into a trailing "…" menu that holds them
 //! as submenus, or all of them into one "Menu". Under `MenuPlacement::ScreenTop` the bar shows nothing: the OS menu
-//! bar takes the same items.
+//! bar takes the same items. A bar that belongs to a view (`in_view`) is always drawn in its window, with the same
+//! hover switching, mnemonics and Tab stop; the app's F10, Alt and Alt+letter keys stay with the app menu, so the
+//! caller turns `keyboard` off on it.
 //!
 //! Keys follow spec 9.7: Alt and a letter open the menu with that mnemonic (also while another is open). F10 or a
 //! lone Alt closes an open menu; with none open it moves focus to the first title, and the next F10 or lone Alt, an
@@ -372,6 +374,10 @@ pub struct MenuBar<'a> {
     /// Whether the bar takes F10, Alt and Alt+letter. Off while a dialog or the shortcut recorder owns the keys.
     #[prop]
     keyboard: bool,
+    /// Whether the bar belongs to a view: it is then drawn in its window under every `MenuPlacement`, including
+    /// `ScreenTop`, which hides the app menu's bar. Off by default.
+    #[prop]
+    in_view: bool,
     open: bool,
     /// The width of every title side by side, from this pass's measure or parts step.
     natural: f32,
@@ -382,11 +388,11 @@ pub struct MenuBar<'a> {
 impl<'a> MenuBar<'a> {
     /// A bar named `label` with one title per menu, in reading order.
     pub fn new(label: impl Into<Label>, titles: Vec<MenuTitle<'a>>) -> Self {
-        MenuBar { common: Common::new(), titles, help: None, keyboard: true, open: false, natural: 0.0, opened: false }.label(label)
+        MenuBar { common: Common::new(), titles, help: None, keyboard: true, in_view: false, open: false, natural: 0.0, opened: false }.label(label)
     }
 
-    fn in_window(env: &EnvView<'_>) -> bool {
-        env.shell().menu() == MenuPlacement::InWindow
+    fn in_window(&self, env: &EnvView<'_>) -> bool {
+        self.in_view || env.shell().menu() == MenuPlacement::InWindow
     }
 
     /// Each title's text without its marker, and its mnemonic: the letter and its character index in the text, none
@@ -514,7 +520,7 @@ impl Component for MenuBar<'_> {
     /// Every title's width; at its least (`Proposal::Min`) the width of the "…" title alone. A row that has less room
     /// than every title needs narrows the bar, and the titles that no longer fit go into "…".
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        if !Self::in_window(&cx.env) {
+        if !self.in_window(&cx.env) {
             return Vec2::ZERO;
         }
         let (widths, height, more) = self.widths(cx);
@@ -528,7 +534,7 @@ impl Component for MenuBar<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        if !Self::in_window(&cx.env) {
+        if !self.in_window(&cx.env) {
             return;
         }
         let (widths, _, more) = self.widths(cx);
@@ -554,7 +560,7 @@ impl Component for MenuBar<'_> {
         let slots = Self::slots(found);
         let texts = self.texts(&cx.env);
         let opened = Self::opened(cx, &slots, found);
-        let keys = if self.keyboard && Self::in_window(&cx.env) {
+        let keys = if self.keyboard && self.in_window(&cx.env) {
             cx.register_menu_bar();
             cx.take_menu_keys()
         } else {
