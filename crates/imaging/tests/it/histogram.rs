@@ -48,6 +48,29 @@ fn the_typical_scale_runs_spikes_off_the_top() {
 }
 
 #[trial]
+fn isolated_spikes_do_not_flatten_levels() {
+    let mut bins = flat(256, 100.0);
+    bins[..5].fill(100_000.0);
+    let heights = tone_heights(&bins, HistogramScale::ClipSpikes);
+    assert!(heights[50] > 0.25);
+    assert!(heights[..5].iter().all(|&height| height == 1.0));
+    bins[5] = 100_000.0;
+    assert!(tone_heights(&bins, HistogramScale::ClipSpikes)[50] < 0.01, "six tall bins count as the peak");
+}
+
+#[trial]
+fn sparse_levels_histograms_keep_the_peak_scale() {
+    let mut bins = flat(256, 0.0);
+    assert_eq!(tone_heights(&bins, HistogramScale::ClipSpikes), bins);
+    bins[10] = 5.0;
+    bins[20] = 7.0;
+    bins[30] = 1_000.0;
+    let heights = tone_heights(&bins, HistogramScale::ClipSpikes);
+    assert_eq!(heights, tone_heights(&bins, HistogramScale::Peak));
+    assert!(heights[10] < 0.01);
+}
+
+#[trial]
 fn crossing_channels_keep_the_overlap_colour_under_both() {
     let rect = rect();
     let colors = [Color32::from_rgb(255, 0, 0), Color32::from_rgb(0, 255, 0), Color32::from_rgb(0, 0, 255)];
