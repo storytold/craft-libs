@@ -6,7 +6,9 @@ use crate::contract::{
     Pointer as _, Props as _, Role, Styled as _,
 };
 use crate::primitives::{Draw, HAlign, PaintShape, StrokeWidth, TextRun};
-use crate::style::{ComponentStyle, Corners, Flags, HandleLook, RuleKind, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TypeRole};
+use crate::style::{
+    ComponentStyle, Corners, DataColor, Flags, HandleLook, RuleKind, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TypeRole,
+};
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, HitShape, Insets, Metrics, PartKey, PointerButton, PressPhase, PressState, Sense};
 use craft_theme::Rgba;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
@@ -415,23 +417,44 @@ impl<E: 'static> Component for Node<'_, E> {
                 );
                 ui.with_style(variant, |scx| self.kind.paint_body(&draw, body, scx));
                 match &header {
-                    // An overlay header clears while the pointer is over the node, so the whole body shows.
-                    Some(header) if header.overlay && hovered => {
-                        below.min.y = rect.top() + header.height + style.pad;
-                    }
                     Some(header) => {
                         let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header.height));
-                        let radius = CornerRadius { sw: 0, se: 0, ..style.surface.radius };
-                        draw.data_fill(&PaintShape::Rect(band, radius), header.tone);
-                        draw.rule(RuleKind::Divider, band.left_bottom(), band.right_bottom());
+                        // An overlay header clears while the pointer is over the node, so the whole body shows.
+                        let cleared = header.overlay && hovered;
                         let mut title = band.shrink2(Vec2::new(style.pad, 0.0));
-                        if let Some(icon) = &header.icon {
-                            let mark = Rect::from_min_max(Pos2::new(title.right() - band.height(), band.top()), title.right_bottom());
-                            draw.icon(mark, icon);
-                            title.max.x = mark.left();
+                        if !cleared {
+                            let radius = CornerRadius { sw: 0, se: 0, ..style.surface.radius };
+                            draw.data_fill(&PaintShape::Rect(band, radius), header.tone);
+                            draw.rule(RuleKind::Divider, band.left_bottom(), band.right_bottom());
+                            if let Some(icon) = &header.icon {
+                                let mark = Rect::from_min_max(Pos2::new(title.right() - band.height(), band.top()), title.right_bottom());
+                                draw.icon(mark, icon);
+                                title.max.x = mark.left();
+                            }
                         }
-                        let ink = ui.with_style(variant, |scx| scx.ink_on(header.tone));
-                        draw.text(title, &TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale).color(ink).elide());
+                        if !cleared || header.keeps_title {
+                            let mut run = TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale).elide();
+                            if header.centered {
+                                run = run.align(HAlign::Center);
+                            }
+                            let ink = match header.ink {
+                                Some(ink) => ink.0,
+                                None => ui.with_style(variant, |scx| scx.ink_on(header.tone)).egui(),
+                            };
+                            if cleared {
+                                // A coarse shadow of the opposite lightness rings the title, so it reads on any picture.
+                                let shade = if egui::Rgba::from(ink).intensity() > 0.5 {
+                                    egui::Color32::from_black_alpha(220)
+                                } else {
+                                    egui::Color32::from_white_alpha(220)
+                                };
+                                let shadow = run.clone().data_color(DataColor::new(shade));
+                                for (x, y) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                                    draw.text(title.translate(Vec2::new(x, y)), &shadow);
+                                }
+                            }
+                            draw.text(title, &run.data_color(DataColor::new(ink)));
+                        }
                         below.min.y = band.bottom() + style.pad;
                     }
                     None => {

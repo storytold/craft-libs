@@ -38,6 +38,9 @@ struct Kind {
     overlay: bool,
     /// Its footer sits under the card (`NodeFooter::below`).
     below: bool,
+    /// Its overlay header is a light band whose title is white, centred and kept while hovered
+    /// (`NodeHeader::ink`, `centered`, `keeps_title`).
+    white_title: bool,
 }
 
 impl Kind {
@@ -53,6 +56,7 @@ impl Kind {
             any: false,
             overlay: false,
             below: false,
+            white_title: false,
         }
     }
 }
@@ -103,6 +107,10 @@ impl NodeKind for Kind {
     }
 
     fn header(&self, _cx: &StyleCx<'_>) -> Option<NodeHeader> {
+        if self.white_title {
+            let band = NodeHeader::new(DataColor::new(egui::Color32::from_rgb(240, 220, 120)), 18.0).overlay();
+            return Some(band.ink(DataColor::new(egui::Color32::WHITE)).centered().keeps_title());
+        }
         self.overlay.then(|| NodeHeader::new(DataColor::new(egui::Color32::from_rgb(40, 120, 140)), 18.0).overlay())
     }
 }
@@ -774,4 +782,46 @@ fn an_overlay_header_clears_while_the_pointer_is_over_its_node() {
 
     rig.fixture.frame(vec![pointer::moved(card.center())]).settle();
     assert!(shown_text(&rig, "Blur").is_none(), "the band and its title clear while hovered");
+}
+
+/// The inks of the text runs reading `text` that a new frame paints.
+fn inks_of(rig: &mut Rig, text: &str) -> Vec<egui::Color32> {
+    let ink = |shape: &egui::epaint::TextShape| {
+        shape
+            .galley
+            .job
+            .sections
+            .first()
+            .map(|section| section.format.color)
+            .filter(|color| *color != egui::Color32::PLACEHOLDER)
+            .unwrap_or(shape.fallback_color)
+    };
+    rig.fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(run) if run.galley.text() == text => Some(ink(run)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A header asked for a white, centred title that it keeps paints it white and centred on a light band, where the
+/// theme's ink would be dark, and keeps it white over a dark shadow while the band clears under the pointer.
+#[trial]
+fn a_header_that_keeps_a_white_title_shows_it_centred_and_shadowed_while_hovered() {
+    let kinds = vec![Kind { white_title: true, ..Kind::new("Blur", ["Blur in", "Blur out"]) }];
+    let mut rig = rig(Setup::cards(kinds, vec![Pos2::new(120.0, 60.0)]));
+    let card = rig.fixture.by_label("Blur").expect("the node shows").rect;
+    let title = shown_text(&rig, "Blur").expect("the title shows at rest");
+    assert!((title.center().x - card.center().x).abs() < 1.0, "the title {title:?} centres on the card {card:?}");
+    assert_eq!(inks_of(&mut rig, "Blur"), vec![egui::Color32::WHITE], "one white title on the light band");
+
+    rig.fixture.frame(vec![pointer::moved(card.center())]).settle();
+    let title = shown_text(&rig, "Blur").expect("the title stays while hovered");
+    assert!((title.center().x - card.center().x).abs() < 1.5, "the title {title:?} stays centred");
+    let inks = inks_of(&mut rig, "Blur");
+    assert_eq!(inks.last(), Some(&egui::Color32::WHITE), "the title is painted white, over its shadow: {inks:?}");
+    let dark = |ink: &&egui::Color32| egui::Rgba::from(**ink).intensity() < 0.5;
+    assert!(inks.iter().filter(dark).count() > 1, "a dark shadow rings the title: {inks:?}");
 }
