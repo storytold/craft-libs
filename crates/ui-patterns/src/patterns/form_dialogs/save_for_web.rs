@@ -326,6 +326,7 @@ struct Live {
     clock: f64,
     revision: u64,
     reported: u64,
+    pending_variant: Option<PendingVariant>,
     /// The selection of the Color Table's cells.
     table: Selection<usize>,
     /// The Shift and Unshift focus targets from the table's last frame.
@@ -341,6 +342,13 @@ struct Live {
     optimize: OptimizeRows,
 }
 
+#[derive(Clone)]
+struct PendingVariant {
+    index: usize,
+    revision: u64,
+    deadline: f64,
+}
+
 impl Default for Live {
     fn default() -> Self {
         Live {
@@ -354,6 +362,7 @@ impl Default for Live {
             clock: 0.0,
             revision: 1,
             reported: 0,
+            pending_variant: None,
             table: Selection::default(),
             table_actions: [None; 2],
             recover_table_focus: false,
@@ -712,6 +721,7 @@ impl<'a> SaveForWebDialog<'a> {
                     restored = true;
                 }
             }
+            let before = (options.clone(), live.link.pixels(), live.view, live.frame);
             // A measuring run reads the view but never writes it, as `FormDialog` does for its own bind.
             let measuring = crate::runtime::measure::active(ui.ctx());
             if let Some(held) = view_held.as_mut()
@@ -744,7 +754,6 @@ impl<'a> SaveForWebDialog<'a> {
                     _ => {}
                 }
             }
-            let before = (options.clone(), live.link.pixels(), live.view, live.frame);
             options.apply_size(&mut live.link);
             // A frame the host set is a change from the one the last pass showed: the panes are encoded again.
             if let Some(bound) = frame_held.as_mut().and_then(|held| held.read(&mut **cx)) {
@@ -791,7 +800,34 @@ impl<'a> SaveForWebDialog<'a> {
                         Text::new(warning.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
                     }
                 });
-                if let Some(index) = variant_click {
+                // The ready panes were encoded before this pass. A host answer can change the settings
+                // before a click is handled, and a later pass can invalidate a queued click.
+                if (&*options, live.link.pixels(), live.view, live.frame) != (&before.0, before.1, before.2, before.3) || live.view != WebView::FourUp
+                {
+                    live.pending_variant = None;
+                } else if !measuring && let Some(index) = variant_click {
+                    let delay = ui.ctx().options(|options| options.input_options.max_double_click_delay);
+                    live.pending_variant = Some(PendingVariant { index, revision: live.revision, deadline: cx.now() + delay });
+                }
+                let variant = if !measuring {
+                    live.pending_variant.take().and_then(|pending| {
+                        let ready = pictures.variants[pending.index]
+                            .as_ref()
+                            .is_some_and(|variant| variant.revision == pending.revision && variant.picture.is_ok());
+                        if pending.revision != live.revision || !ready {
+                            return None;
+                        }
+                        if cx.now() >= pending.deadline {
+                            return Some(pending.index);
+                        }
+                        cx.wake_at(pending.deadline);
+                        live.pending_variant = Some(pending);
+                        None
+                    })
+                } else {
+                    None
+                };
+                if let Some(index) = variant {
                     let [half, quarter] = four_up_variants(options);
                     let selected = if index == 1 { half } else { quarter };
                     live.selected = WebPane::Encoded(0);

@@ -5,8 +5,8 @@ use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    Animation, ColorTableEdit, ColorTableEvent, HostedSaveForWeb, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions, TableMarks,
-    WebFormat, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTableEdit, ColorTableEvent, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
+    SaveForWebOptions, TableMarks, WebFormat, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -582,7 +582,7 @@ fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
     };
     render(&mut fixture);
 
-    let click_variant = |fixture: &mut Fixture, x: f32| {
+    let point_on_variant = |fixture: &Fixture, x: f32| {
         let tree = fixture.tree();
         let pane = tree
             .keys()
@@ -590,8 +590,11 @@ fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
             .find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with("Optimized 2: ")))
             .and_then(|key| fixture.target(key))
             .expect("the half-quality pane");
-        fixture.advance(1.0);
-        fixture.click_at(pane.rect.center() + vec2(x - IMAGE.width as f32 / 2.0, 0.0)).settle();
+        pane.rect.center() + vec2(x - IMAGE.width as f32 / 2.0, 0.0)
+    };
+    let click_variant = |fixture: &mut Fixture, x: f32| {
+        let point = point_on_variant(fixture, x);
+        fixture.advance(1.0).click_at(point).advance(1.0).settle();
     };
     click_variant(&mut fixture, 50.0);
     assert_eq!(current(&host).quality, 60, "a plain user-slice click does not pick a variant");
@@ -602,6 +605,31 @@ fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
     fixture.hold(Modifiers::NONE);
     assert_eq!(current(&host).quality, 60, "Shift on an automatic slice still selects it");
     assert_eq!(current(&host).slices, WebSlices::Selected(vec![1, 2]));
+    render(&mut fixture);
+    let point = point_on_variant(&fixture, 150.0);
+    fixture.advance(1.0).click_at(point);
+    assert_eq!(current(&host).quality, 60, "the first click must leave time for refit");
+    fixture.click_at(point).advance(1.0).settle();
+    assert_eq!(current(&host).quality, 60, "double-click refits without adopting the encode");
+    let fields = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").json_fields().expect("fields");
+    assert_eq!(fields["zoom"], "fit");
+
+    fixture.click(&actual).settle().advance(1.0);
+    let point = point_on_variant(&fixture, 150.0);
+    let mut optimized = current(&host);
+    optimized.quality = 80;
+    fixture.frame(vec![
+        egui::Event::PointerMoved(point),
+        egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_optimize(Ok(OptimizeAnswer::new(Some(optimized), 1000, 1000, true)));
+    fixture.release_at(point).advance(1.0).settle();
+    assert_eq!(current(&host).quality, 80, "a same-pass optimize answer invalidates the displayed encode");
+
+    let mut original = current(&host);
+    original.quality = 60;
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_optimize(Ok(OptimizeAnswer::new(Some(original), 1000, 1000, true)));
+    fixture.settle();
     render(&mut fixture);
     click_variant(&mut fixture, 150.0);
     assert_eq!(current(&host).quality, 30, "a plain automatic-slice click picks the half-quality encode");

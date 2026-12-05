@@ -74,6 +74,7 @@ struct Reported {
     shown: Option<PreviewView>,
     clicked: Option<WebPane>,
     variant: Option<usize>,
+    refit: bool,
     slice: Option<SliceClick>,
 }
 
@@ -172,6 +173,9 @@ fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option
     if let Some(view) = reported.moved.or(reported.shown) {
         live.shared = view;
     }
+    if reported.refit {
+        live.pending_variant = None;
+    }
     reported.variant
 }
 
@@ -194,6 +198,7 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
             });
         }
         let shown = preview.show(ui);
+        reported.refit |= shown.double_clicked;
         let hit = shown.clicked.and_then(|point| slice_at(panes.slices, point));
         let add = crate::runtime::pointer::mods(ui.ctx()).shift;
         if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
@@ -202,6 +207,7 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
             } else if !add
                 && clicked(&shown.response)
                 && !shown.double_clicked
+                && !shown.response.double_clicked()
                 && !shown.response.triple_clicked()
                 && panes.pictures.variants[index].as_ref().is_some_and(|variant| variant.revision == live.revision && variant.picture.is_ok())
             {
