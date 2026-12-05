@@ -8,6 +8,8 @@ use craft_ui::contract::{
     Bind, CanvasGesture, Common, Component, Cx, MeasureCx, Overlay, OverlayUi, Overlays as _, Pointer as _, Props as _, Role, Sampler as _,
     Show as _, Trigger,
 };
+use craft_ui::runtime::commands::{self, CommandRef};
+use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::sampler;
 use craft_ui::style::StyleCx;
@@ -18,9 +20,13 @@ use craft_ui::testing::{Frames, trial};
 use craft_ui::text::NumberField;
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 const OPENER: Rect = Rect { min: Pos2::new(600.0, 100.0), max: Pos2::new(680.0, 120.0) };
 const CANVAS: Rect = Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(320.0, 260.0) };
+/// A holder's rect inside the canvas, and the command it holds.
+const HELD: Rect = Rect { min: Pos2::new(40.0, 40.0), max: Pos2::new(60.0, 60.0) };
+const HELD_COMMAND: &str = "test.held";
 
 /// What the dialog's body asks of the canvas.
 #[derive(Clone, Copy, PartialEq)]
@@ -265,6 +271,8 @@ impl Scene {
         self.child_dialog.shown.set(false);
         let canvas = self.canvas.borrow().id.unwrap_or(Id::NULL);
         let shown = Surface { common: Common::new(), took: &self.canvas, outside: self.outside.get() }.id_salt("canvas").show_at(ui, CANVAS);
+        // A holder on the canvas's layer, inside the canvas, as a tool slot drawn on the canvas holds its command.
+        commands::holds(ui.ctx(), shown.layer_id, HELD, &Arc::from([CommandRef::new(HELD_COMMAND)]), Label::from("Slot"));
         // The host's entry for its running tool, as `ToolHost::run` calls it each pass.
         if let Some(gesture) = self.tool.get() {
             sampler::pass_tool_gesture(ui.ctx(), shown.id, gesture);
@@ -415,11 +423,14 @@ fn a_modal_over_a_dialog_that_keeps_the_same_canvas_leaves_it_clear_of_both_cove
     scene.drag_with(&mut frames, egui::PointerButton::Middle, Modifiers::NONE, spot, Vec2::new(40.0, 10.0));
     assert!(scene.took(PointerButton::Middle) && scene.dragged_canvas(), "the middle-button pan reached the canvas");
     assert!(scene.dialog.shown.get() && scene.child_dialog.shown.get(), "both dialogs stay open");
+    let held = CommandRef::new(HELD_COMMAND);
+    assert!(commands::shown(&frames.ctx, &held).is_some(), "a holder inside the clear canvas is shown");
     // A child that keeps nothing (an alert) dims and blocks the canvas, though the dialog under it keeps it.
     scene.child.set(Some(Arm::Nothing));
     scene.settle(&mut frames, 3);
     scene.forget_canvas();
     assert!(scene.scrims_at(&mut frames, spot) > 0, "a scrim dims the canvas");
+    assert!(commands::shown(&frames.ctx, &held).is_none(), "the dialog's cover hides the holder again");
     scene.frame(&mut frames, vec![moved(spot)]);
     scene.frame(&mut frames, vec![wheel(-40.0)]);
     scene.settle(&mut frames, 2);

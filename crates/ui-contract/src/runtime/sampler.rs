@@ -353,6 +353,14 @@ pub(crate) fn through(ctx: &Context, viewport: ViewportId, modal: Id) -> Option<
     (armed.modal == modal || clear_modals(ctx, viewport, &armed).iter().any(|shown| shown.id == modal)).then_some(hole.rect)
 }
 
+/// The canvas rect the modal covers in `viewport` leave clear, with the cover layers of every modal that leaves it
+/// clear: a rect inside the canvas is under none of those covers.
+pub(crate) fn clear_covers(ctx: &Context, viewport: ViewportId) -> Option<(Rect, SmallVec<[Layer; 2]>)> {
+    let hole = open_hole(ctx).filter(|hole| hole.viewport == viewport)?;
+    let armed = armed(ctx)?;
+    Some((hole.rect, clear_modals(ctx, viewport, &armed).into_iter().filter_map(|shown| shown.cover).collect()))
+}
+
 /// The input hook's step for the canvas a modal keeps open, on the events of any viewport. It follows where the
 /// pointer stands, keeps Space as held state while the pointer is over the canvas (the key stage hands the press to the canvas's momentary command)
 /// (the primary press then pans), and, when the modal is in the canvas's own viewport, removes the presses on the
