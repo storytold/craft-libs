@@ -152,3 +152,24 @@ fn a_double_click_on_the_extra_tools_cell_reports_its_tool() {
     rig.fixture.idle(3);
     assert_eq!(*rig.doubles.borrow(), [REDO], "the double click reports Redo, the tool the cell selected");
 }
+
+/// Without extra tools the Edit Toolbar button is pressed while the host says its own tool is current
+/// (`edit_toolbar_current`, photocraft#17833), and not pressed otherwise.
+#[trial]
+fn the_edit_toolbar_button_is_pressed_while_its_tool_is_current() {
+    let pressed = |current: bool| {
+        let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO]))]);
+        let extras = Tracked::new(ToolSlot::new(9, tools(&[])));
+        let last = Tracked::new(LastUsed::default());
+        let mut fixture = Fixture::new(move |ui| {
+            let rail = ToolRail::new("Tools", &slots, &UNDO, &last).extras(&extras).edit_toolbar(EDIT);
+            let rail = if current { rail.edit_toolbar_current() } else { rail };
+            let _ = rail.show_rail(ui, |_, _| {});
+        });
+        fixture.room(egui::Vec2::new(300.0, 600.0)).settle();
+        let button = fixture.by_label(EDIT).expect("the rail shows its Edit Toolbar button");
+        fixture.tree().toggled_of(button.node)
+    };
+    assert_eq!(pressed(true), Some(Mixed::Same(true)), "the button is pressed while its tool is current");
+    assert_eq!(pressed(false), Some(Mixed::Same(false)), "and not pressed otherwise");
+}
