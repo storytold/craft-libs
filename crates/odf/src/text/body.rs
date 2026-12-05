@@ -389,7 +389,9 @@ impl<'a> Body<'a> {
     /// paragraphs is (a paragraph's own markup can't say how its list numbers and draws its
     /// labels: a label followed by a space, a picture bullet, an unnumbered header). Not one
     /// continuing another by its `xml:id`, which WordCraft may write anew (one without its own
-    /// is given one, for a list continuing it to name). `None` when it took the event.
+    /// is given one, for a list continuing it to name). Page-anchored drawings before it join its
+    /// first paragraph (see `loose`): their markup is in front of the list's own, as it was read.
+    /// `None` when it took the event.
     fn whole_list(&mut self, ev: Ev, at: (usize, usize)) -> Option<Ev> {
         match &ev {
             Ev::Start(q, a)
@@ -402,13 +404,13 @@ impl<'a> Body<'a> {
                     && self.in_text
                     && self.skip == 0
                     && self.del.is_none()
-                    && self.loose.is_empty()
+                    && (self.loose.is_empty() || (self.loose_whole && self.loose_raw.len() == self.loose.len()))
                     && self.at_body_level() =>
             {
                 self.end_para();
                 let done = self.container().len();
-                self.kept_list =
-                    Some(KeptOpen { from: at.0, depth: self.depth + 1, clean: true, done, comments: KeptComments::default(), prefix: String::new() });
+                let prefix = self.loose_raw.concat();
+                self.kept_list = Some(KeptOpen { from: at.0, depth: self.depth + 1, clean: true, done, comments: KeptComments::default(), prefix });
                 Some(ev)
             }
             Ev::End(q) if q == "text:list" && self.kept_list.as_ref().is_some_and(|k| k.depth == self.depth) => {
@@ -416,8 +418,9 @@ impl<'a> Body<'a> {
                 self.feed(ev);
                 if let Some(k) = k
                     && self.containers.len() == 1
-                    && let Some(xml) = self.raw.get(k.from..at.1).and_then(|b| std::str::from_utf8(b).ok())
+                    && let Some(list) = self.raw.get(k.from..at.1).and_then(|b| std::str::from_utf8(b).ok())
                 {
+                    let xml = format!("{}{list}", k.prefix);
                     let blocks = self.container();
                     let n = blocks.len().saturating_sub(k.done);
                     let whole = |b: &FBlock| matches!(b, FBlock::Para(p) if p.kept.is_some() && p.index.is_none() && p.wrap.is_none());
@@ -425,7 +428,7 @@ impl<'a> Body<'a> {
                         && blocks.get(k.done..).is_some_and(|r| r.iter().all(whole))
                         && let Some(FBlock::Para(p)) = blocks.get_mut(k.done)
                     {
-                        p.index = Some(Box::new((std::sync::Arc::from(xml), n)));
+                        p.index = Some(Box::new((std::sync::Arc::from(xml.as_str()), n)));
                     }
                     // The list kept whole or not, an unnumbered paragraph's markup is only for it.
                     for b in blocks.iter_mut().skip(k.done) {
