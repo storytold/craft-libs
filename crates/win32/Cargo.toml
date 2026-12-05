@@ -8,7 +8,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-winsafe = { version = "0.0.29", default-features = false, features = ["user", "comctl"] }
+winsafe = { version = "0.0.29", default-features = false, features = ["user", "gdi", "comctl"] }
 
 # The workspace table with `unsafe_code` at `deny`: `lib.rs` allows it for this crate's FFI calls, and design-lint's
 # `contract/unsafe-allow` rule names this crate's source as one of the two places that may. Cargo cannot override one
