@@ -433,16 +433,15 @@ impl<'a> Notice<'a> {
         self.actions
             .iter()
             .map(|action| match &action.command {
-                Some(command) => {
-                    cx.resolve_command(command.clone()).map_or(ResolvedAction { label: Label::Empty, enabled: false, shown: false, hint: None }, |resolved| {
-                        ResolvedAction {
-                            label: Label::from(resolved.label.clone()),
-                            enabled: action.enabled && resolved.enabled,
-                            shown: action.enabled && resolved.shows_enabled(cx.env.get::<crate::style::ModalBackdrop>()),
-                            hint: resolved.hint.clone(),
-                        }
-                    })
-                }
+                Some(command) => cx.resolve_command(command.clone()).map_or(
+                    ResolvedAction { label: Label::Empty, enabled: false, shown: false, hint: None },
+                    |resolved| ResolvedAction {
+                        label: Label::from(resolved.label.clone()),
+                        enabled: action.enabled && resolved.enabled,
+                        shown: action.enabled && resolved.shows_enabled(cx.env.get::<crate::style::ModalBackdrop>()),
+                        hint: resolved.hint.clone(),
+                    },
+                ),
                 None => ResolvedAction { label: action.label.clone(), enabled: action.enabled, shown: action.enabled, hint: None },
             })
             .collect()
