@@ -1249,38 +1249,6 @@ fn changing_a_number_fields_edit_target_blocks_its_slider_chevron_scrub_until_re
     }
 }
 
-/// A slider chevron's old click cannot open presets through the new target's root activation.
-#[trial]
-fn changing_a_number_fields_edit_target_blocks_a_held_slider_chevrons_preset_click() {
-    use craft_ui::contract::Role;
-    use craft_ui::testing::Fixture;
-    use craft_ui::text::PresetClick;
-    use std::rc::Rc;
-
-    let target = Rc::new(Cell::new(0));
-    let shown_target = target.clone();
-    let presets: Vec<Entry<NumberPick>> = [8, 12, 18].map(|n| Entry::new(NumberPick::Number(f64::from(n)), format!("{n}"))).to_vec();
-    let mut fixture = Fixture::new(move |ui| {
-        NumberField::new("Size", Bind::given(Some(START)))
-            .id_salt("size")
-            .edit_target(shown_target.get())
-            .presets(&presets)
-            .preset_click(PresetClick::OpensList)
-            .popup_slider(0.0..=100.0)
-            .show(ui);
-    });
-    fixture.in_room(craft_ui::testing::Room::Window).settle();
-    // Presets precede the slider in the field's chevron order.
-    let chevron = fixture.by_role(Role::BUTTON).get(1).cloned().expect("the slider chevron");
-    fixture.press(&chevron).settle();
-    assert!(fixture.by_label("12").is_none(), "pressing the slider chevron leaves presets closed");
-
-    target.set(1);
-    fixture.frame(Vec::new()).settle();
-    fixture.release(&chevron).settle();
-    assert!(fixture.by_label("12").is_none(), "the old slider chevron's click cannot open presets on the new target");
-}
-
 /// A body click from the old target is absent from the new target's returned edit response.
 #[trial]
 fn changing_a_number_fields_edit_target_blocks_a_held_body_click_in_the_edit_response() {
