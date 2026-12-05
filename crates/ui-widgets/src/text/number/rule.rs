@@ -70,11 +70,38 @@ impl Rule {
         self.settle(round_to(multiple * size, decimals_for_step(size)))
     }
 
+    /// The value `notches` steps of `scale` times the step from `from` as it is, without going to a multiple first (an
+    /// options bar's field: 53 up by ten steps of 1 goes to 63), kept in the range. The sum is rounded to
+    /// [`ADDED_DECIMALS`] places, so a step of 0.1 adds no float noise, unless that rounding would move the sum by more
+    /// than noise: a step with digits past those places (1e-13 or 1.5e-12), or a value with them (1.4e-12 up by 1e-12
+    /// stays 2.4e-12, so the step back returns to where it started). That sum stays as it is, so the step still moves
+    /// the value by its size. A sum too large to round (1e300) stays as it is too, and so does a sum whose rounding is not
+    /// past `from` in the step's direction (1.0000000000000002 up by 2e-16 would round back to 1).
+    pub(super) fn added(&self, from: f64, notches: i32, scale: f64) -> f64 {
+        let size = self.step * scale;
+        let sum = from + f64::from(notches) * size;
+        let rounded = round_to(sum, ADDED_DECIMALS);
+        // Noise is a share of the step, or a few units in the last place of a large sum (1234567.1 + 0.1).
+        let noise = (size * ADDED_TOLERANCE).max(sum.abs() * 4.0 * f64::EPSILON);
+        // Rounding must not undo or reverse the step: the rounded sum lies past `from` on the sum's side.
+        let forward = (rounded - from) * (sum - from) > 0.0;
+        self.settle(if rounded.is_finite() && forward && (rounded - sum).abs() <= noise { rounded } else { sum })
+    }
+
     /// `value` on the nearest multiple of the step.
     fn snap(&self, value: f64) -> f64 {
         round_to(snap_to_step(value, self.step, 0.0, f64::NEG_INFINITY..=f64::INFINITY), decimals_for_step(self.step))
     }
 }
+
+/// The places [`Rule::added`] rounds its sum to: the most places a step's decimals are counted to (12), short of float
+/// noise.
+const ADDED_DECIMALS: usize = 12;
+
+/// How far, relative to the step, rounding to [`ADDED_DECIMALS`] places may move a sum for [`Rule::added`] to round
+/// it: float noise (0.001 × 10 is 0.010000000000000002) or a step with no finite decimal form (1/3) passes, a step or
+/// a value with digits past those places (1.5e-12) does not.
+const ADDED_TOLERANCE: f64 = 1e-9;
 
 /// Round to a finite stored f32, choosing the adjacent representable value inward at a range edge.
 /// A range narrower than the gap between f32 values may have no representable value.
