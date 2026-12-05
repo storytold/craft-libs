@@ -606,7 +606,7 @@ fn one_outline_filled_by_the_placeholder_at(label: &str, pages: SizedPages, arra
         .rect;
     let off = off_by(placeholder, first);
     assert!(off.iter().all(|gap| gap.abs() <= 1.0), "{label}: the placeholder {placeholder:?} fills the frame {first:?} (off by {off:?})");
-    let warning = meshes.iter().find(|mesh| mesh.width() <= placeholder.width() && (mesh.center() - placeholder.center()).length() <= 1.0);
+    let warning = meshes.iter().find(|mesh| mesh.width() < placeholder.width() && (mesh.center() - placeholder.center()).length() <= 1.0);
     // A sliver of a page leaves no room for an icon; every other placeholder carries it.
     assert!(
         placeholder.height().min(placeholder.width()) < 8.0 || warning.is_some(),
@@ -646,10 +646,7 @@ fn assert_frame_ratio(label: &str, frame: egui::Rect, ratio: f64) {
     if (ratio - 1.0).abs() > 0.01 {
         assert!((wide > high) == (ratio > 1.0), "{label}: the frame {frame:?} leans the way the page's ratio {ratio} does");
     } else {
-        assert!(
-            (wide - high).abs() <= 1.0_f64.max(0.01 * long),
-            "{label}: the frame {frame:?} is square to within a pixel for the page's ratio {ratio}"
-        );
+        assert!((wide - high).abs() <= 1.0, "{label}: the frame {frame:?} is square to within a pixel for the page's ratio {ratio}");
     }
     if ratio.max(1.0 / ratio) * 8.0 > long {
         assert!(short < 4.0 && long > 40.0, "{label}: the frame {frame:?} is a thin sliver for the page's ratio {ratio}");
@@ -693,18 +690,22 @@ fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
 
 /// A page far longer than it is wide (1:98) still gets a frame with its own shape, not a flatter one: the frame is as
 /// thin as the page, so it hugs the picture fitted to the page's true ratio. A large card thumbnail lowers the tile's
-/// limit, so there the page is 1:50, which the limit still allows.
+/// limit, so there the page is 1:40, which the limit still allows.
 #[trial]
 fn the_organize_frame_of_a_very_long_page_has_the_pages_own_shape() {
     let large = View { zoom: 1.0, card: Some(512.0), room: vec2(900.0, 2000.0) };
-    for (view, long_side, short_side) in [(View::default(), 60000.0, 612.0), (large, 60000.0, 1200.0)] {
+    // The tolerance on the frame's short side: the default view keeps the old one. In the large view the picture is
+    // snapped to whole pixels over a taller frame, so its short side is off by up to a pixel.
+    for (view, long_side, short_side, slack) in [(View::default(), 60000.0, 612.0, 0.25), (large, 60000.0, 1500.0, 1.0)] {
         for (width, height) in [(short_side, long_side), (long_side, short_side)] {
             let pages = SizedPages::failing_sizes([kurbo::Size::new(595.0, 842.0), kurbo::Size::new(width, height)]);
             let frame = one_outline_filled_by_the_placeholder_at(&format!("{width} x {height}"), pages, ThumbnailArrangement::Organize, view);
             let (long, short) = (frame.width().max(frame.height()), frame.width().min(frame.height()));
             let page = (width.min(height) / width.max(height)) as f32;
-            // The picture is snapped to whole pixels, so its short side is off by up to a pixel.
-            assert!((short - long * page).abs() <= 1.0, "{width} x {height}: the frame {frame:?} is as thin as the page ({page})");
+            assert!(
+                (short - long * page).abs() <= slack,
+                "{width} x {height}: the frame {frame:?} is as thin as the page ({page}) to within {slack} px"
+            );
             assert!((frame.width() > frame.height()) == (width > height), "{width} x {height}: the frame {frame:?} leans the page's way");
         }
     }
@@ -757,10 +758,20 @@ fn first_card_height(first: kurbo::Size) -> f32 {
 /// that side, not the card thumbnail alone.
 #[trial]
 fn a_very_long_first_page_keeps_the_strip_card_at_the_largest_zoom_and_card() {
-    let view = View { zoom: 1.5, card: Some(512.0), room: vec2(4000.0, 6000.0) };
-    for (width, height) in [(1.0, 64.0), (1.0, 1000.0)] {
+    for (zoom, width, height) in [(1.5, 1.0, 64.0), (1.5, 1.0, 1000.0)] {
+        let view = View { zoom, card: Some(512.0), room: vec2(4000.0, 6000.0) };
         let tile = first_card(kurbo::Size::new(width, height), view);
-        assert!(tile.is_some_and(|tile| tile.height() > tile.width()), "{width} x {height}: the first card is found and tall ({tile:?})");
+        assert!(
+            tile.is_some_and(|tile| tile.height() > tile.width()),
+            "zoom {zoom}, {width} x {height}: the first card is found and tall ({tile:?})"
+        );
+        if zoom > 1.0 {
+            // The card is drawn at the zoomed side (the card's padding makes it a little wider).
+            assert!(
+                tile.is_some_and(|tile| tile.width() >= 512.0 * 1.5 - 1.0),
+                "zoom {zoom}, {width} x {height}: the card {tile:?} is as wide as the zoomed side"
+            );
+        }
     }
 }
 

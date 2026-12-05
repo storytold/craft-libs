@@ -434,9 +434,10 @@ impl<'a> PageThumbnails<'a> {
             ThumbnailSlider::new(words.size.clone(), Bind::bound(zoom), THUMBNAIL_ZOOM).show(ui);
         }
         // The side a tile's picture is measured at: Organize's tiles take the card thumbnail (their cells are the grid's
-        // portrait frame), the strip's cards are drawn at the card thumbnail times the zoom.
+        // portrait frame), the strip's cards are drawn at the card thumbnail times the zoom. A zoom below 1 never lowers
+        // the side: a tile is measured at the card thumbnail whatever the zoom, so a smaller zoom must not loosen the limit.
         let factor = zoom.as_deref().copied().filter(|zoom| zoom.is_finite() && *zoom > 0.0).unwrap_or(1.0) as f32;
-        let side = env.tokens.tokens().size.thumb.card * if organize { 1.0 } else { factor };
+        let side = env.tokens.tokens().size.thumb.card * if organize { 1.0 } else { factor.max(1.0) };
         let limit = ratio_limit(side);
         let range = if organize { ORGANIZE_ZOOM } else { THUMBNAIL_ZOOM };
         let grid_zoom = match zoom {
@@ -637,7 +638,8 @@ const PICTURE_SHARE: f64 = 0.875;
 
 /// The most a tile may be tall over wide when its picture is `side` points wide (the card thumbnail, times the zoom
 /// where the grid draws its cards at it): [`MAX_TILE_RATIO`], or less where `side / ratio` would pass
-/// [`PICTURE_SHARE`] of `MAX_EXTENT`. The caption column sits beside the picture, so it does not add to the height.
+/// [`PICTURE_SHARE`] of `MAX_EXTENT`. A tile is `(width - column) / ratio + caption` tall: the caption column adds to its
+/// width, not its height, and the caption and the padding sit in the eighth of `MAX_EXTENT` that [`PICTURE_SHARE`] leaves.
 fn ratio_limit(side: f32) -> f64 {
     (f64::from(craft_ui::contract::MAX_EXTENT) * PICTURE_SHARE / f64::from(side).max(1.0)).clamp(1.0, MAX_TILE_RATIO)
 }
