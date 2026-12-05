@@ -247,8 +247,9 @@ pub struct Canvas<'a> {
     /// while typing. The editor keeps its text editing chords. Ignored without [`editor`](Self::editor).
     #[prop]
     editor_command_keys: bool,
-    /// While the canvas has the keyboard (without an editor part) it keeps Tab, as a node graph's `keeps_tab` does:
-    /// the app's Tab binding in a scope around the canvas (a node search) runs instead of the focus moving on.
+    /// While the canvas has the keyboard it keeps Tab, as a node graph's `keeps_tab` does: the app's Tab binding in a
+    /// scope around the canvas (a node search) runs instead of the focus moving on. With an editor part, Tab reaches the
+    /// part as editor input (a word processor's tab).
     #[prop]
     keeps_tab: bool,
     /// The colour the canvas lies on, in place of the theme's `surface.canvas`: a graph editor's own ground, which
@@ -1259,6 +1260,7 @@ impl Component for Canvas<'_> {
         let keys = match self.editor {
             Some(_) => {
                 let keys = KeyUse::of(Input::Editor).with_chrome_key(true).with_moves().with_inactive(self.inactive_edits);
+                let keys = if self.keeps_tab { keys.with_keep(KeepKeys::Tab) } else { keys };
                 if self.editor_command_keys { keys.with_command_keys() } else { keys }
             }
             None => {
