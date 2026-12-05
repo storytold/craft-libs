@@ -1430,6 +1430,34 @@ fn the_timeline_hash_matches_the_builds_written() {
     assert_eq!(hashes, [crate::anim97::hash(&builds)]);
 }
 
+/// Effect sounds go in the document's sound collection, shared with a transition playing the
+/// same one, and read back as that media; a sound the file can't embed is named.
+#[test]
+fn effect_sounds_are_written_to_the_sound_collection_and_read_back() {
+    use craft_pptx::{AnimClass as C, AnimStart as St};
+    let mut p = deck();
+    let chime = p.add_media("chime.wav", "audio/wav", wav(30)).unwrap();
+    let mp3 = p.add_media("song.mp3", "audio/mpeg", b"ID3\x04\0\0\0\0\0\0rest".to_vec()).unwrap();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.transition = Some(craft_pptx::Transition { kind: "fade".into(), duration_ms: 750, sound: Some(chime), ..Default::default() });
+    let with = |a: craft_pptx::Animation, m| craft_pptx::Animation { sound: Some(m), ..a };
+    s.animations = vec![
+        with(anim(1001, C::Entrance, "fly", "l", St::OnClick), chime),
+        anim(1003, C::Emphasis, "spin", "clockwise", St::OnClick),
+        with(anim(1004, C::Exit, "fade", "", St::OnClick), mp3),
+    ];
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert_eq!(lost.iter().filter(|l| l.contains("sound")).collect::<Vec<_>>(), ["animation sounds that aren't embedded WAV or AIFF"]);
+    let mut sounds = 0;
+    each_record(&records(&bytes), &mut |r| sounds += usize::from(r.kind == 0x07E6));
+    assert_eq!(sounds, 1, "the transition and the effect share one sound");
+    let back = read(&bytes);
+    let a = &back.slides[0].animations;
+    assert_eq!(a.iter().map(|a| a.sound.is_some()).collect::<Vec<_>>(), [true, false, false]);
+    assert_eq!(a[0].sound, back.slides[0].transition.as_ref().unwrap().sound);
+    assert_eq!(back.media(a[0].sound.unwrap()).unwrap().data, p.media(chime).unwrap().data);
+}
+
 /// An animation of a paragraph the text no longer has is named for what it is, not as a target
 /// the file can't hold.
 #[test]

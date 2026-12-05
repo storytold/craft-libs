@@ -1,7 +1,7 @@
 //! Slide transitions (`p:transition`) and animations (`p:timing`).
 
 use crate::anim::{AnimClass, AnimStart, Animation, BuildRole, TextBuild, Transition, build_filled, paragraph_build_roles};
-use crate::{Shape, ShapeId, ShapeKind, TextBody, find_shape, find_shape_mut};
+use crate::{MediaId, Shape, ShapeId, ShapeKind, TextBody, find_shape, find_shape_mut};
 
 use super::shapes::IdCtx;
 use super::{Imp, Part, Src, dml};
@@ -240,7 +240,13 @@ pub fn media_settings(timing: &El, ctx: &IdCtx, shapes: &mut [Shape]) {
 }
 
 /// Flatten the timing tree into the Animation Pane list.
-pub fn animations(lookup: &dyn Fn(u32) -> Option<ShapeId>, timing: &El, shapes: &[Shape]) -> Vec<Animation> {
+/// The slide's animations, with `sound` giving the media of an effect sound's `p:sndTgt`.
+pub fn animations(
+    lookup: &dyn Fn(u32) -> Option<ShapeId>,
+    timing: &El,
+    shapes: &[Shape],
+    sound: &mut dyn FnMut(&El) -> Option<MediaId>,
+) -> Vec<Animation> {
     let Some(tn) = timing.child(Local("tnLst")) else { return vec![] };
     let mut found = vec![];
     collect(tn, At { trigger: None, group: 0, offset: 0 }, &mut 0, &mut found, 0);
@@ -297,6 +303,12 @@ pub fn animations(lookup: &dyn Fn(u32) -> Option<ShapeId>, timing: &El, shapes: 
             smooth_start: c.attr_local("accel").and_then(value::to_f64).map(|v| v / 100_000.0).unwrap_or(0.0),
             smooth_end: c.attr_local("decel").and_then(value::to_f64).map(|v| v / 100_000.0).unwrap_or(0.0),
             bounce_end: c.attr_local("bounceEnd").and_then(value::to_f64).map(|v| (v / 100_000.0).clamp(0.0, 1.0)).unwrap_or(0.0),
+            sound: c
+                .child(Local("subTnLst"))
+                .into_iter()
+                .flat_map(|l| l.children(Local("audio")))
+                .find_map(|au| au.path(&[Local("cMediaNode"), Local("tgtEl"), Local("sndTgt")]))
+                .and_then(&mut *sound),
             ..Default::default()
         };
         a.repeat = match c.attr_local("repeatCount") {
@@ -356,7 +368,11 @@ fn plays_as_build(effects: &[&Animation], text: &TextBody) -> bool {
         BuildRole::Unowned => false,
     });
     let Some(first) = effects.first() else { return false };
-    let settings = |a: &Animation| Animation { start: AnimStart::OnClick, paragraph: None, ..a.clone() };
+    // The build's sound plays with its first paragraph only.
+    if effects.iter().skip(1).any(|a| a.sound.is_some()) {
+        return false;
+    }
+    let settings = |a: &Animation| Animation { start: AnimStart::OnClick, paragraph: None, sound: None, ..a.clone() };
     let base = settings(first);
     let mut matched = 0;
     for (k, (i, role)) in expected.enumerate() {

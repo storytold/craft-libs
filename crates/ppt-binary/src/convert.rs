@@ -524,15 +524,17 @@ impl<'a> Ctx<'a> {
         // PowerPoint 2002's time nodes supersede the PowerPoint 97 build settings, unless they are
         // empty (other programs write an empty tree beside the builds).
         let spids = std::mem::take(&mut self.spids);
-        let animations = crate::anim10::read(&s.rec, &shapes, &|f| spids.get(&f).copied()).filter(|a| !a.is_empty()).unwrap_or_else(|| {
-            anims
-                .into_iter()
-                .flat_map(|(_, a, depth)| {
-                    let text = (depth > 1).then(|| find_shape(&shapes, a.shape)).flatten().and_then(|sh| sh.text.as_ref());
-                    text.and_then(|t| crate::anim97::split_levels(&a, depth, t)).unwrap_or_else(|| vec![a])
-                })
-                .collect()
-        });
+        let animations = crate::anim10::read(&s.rec, &shapes, &|f| spids.get(&f).copied(), &mut |id| self.sounds.media(&mut self.p, id))
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| {
+                anims
+                    .into_iter()
+                    .flat_map(|(_, a, depth)| {
+                        let text = (depth > 1).then(|| find_shape(&shapes, a.shape)).flatten().and_then(|sh| sh.text.as_ref());
+                        text.and_then(|t| crate::anim97::split_levels(&a, depth, t)).unwrap_or_else(|| vec![a])
+                    })
+                    .collect()
+            });
         // The slide's own headers and footers, else the document's for every slide but title
         // slides when the document skips those.
         let skip = atom.geom == 0 && self.p.header_footer.hide_on_title;

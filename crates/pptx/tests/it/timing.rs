@@ -94,7 +94,7 @@ fn every_transition_and_animation_survives_writing_and_reading() {
 fn a_delay_on_the_time_node_around_an_effect_holds_it_back() {
     let shape = Shape { id: ShapeId(4), ..Default::default() };
     let xml = br#"<p:timing xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:tnLst><p:par><p:cTn id="1" nodeType="tmRoot"><p:childTnLst><p:seq><p:cTn id="2" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="4"><p:stCondLst><p:cond delay="1000"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="5" presetID="10" presetClass="entr" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="6" dur="500"/><p:tgtEl><p:spTgt spid="4"/></p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#;
-    let anims = craft_pptx::anim::animations_from_timing(xml, &|id| Some(ShapeId(id)), &[shape]);
+    let anims = craft_pptx::anim::animations_from_timing(xml, &|id| Some(ShapeId(id)), &[shape], &mut |_| None);
     assert_eq!(anims.len(), 1, "{anims:?}");
     assert!(anims[0].delay_ms >= 1000, "{anims:?}");
 }
@@ -113,7 +113,7 @@ fn effects_starting_together_under_a_delayed_node_stay_together() {
         effect(5, "clickEffect", 4),
         effect(6, "withEffect", 5)
     );
-    let anims = craft_pptx::anim::animations_from_timing(xml.as_bytes(), &|id| Some(ShapeId(id)), &shapes);
+    let anims = craft_pptx::anim::animations_from_timing(xml.as_bytes(), &|id| Some(ShapeId(id)), &shapes, &mut |_| None);
     assert_eq!(anims.len(), 2, "{anims:?}");
     // Both count from the click, so both wait out the node's delay.
     assert_eq!(anims[1].start, AnimStart::WithPrevious);
@@ -137,7 +137,7 @@ fn a_delayed_first_effect_leaves_the_next_where_its_node_places_it() {
         effect(5, 100, "clickEffect", 4),
         effect(6, 400, "afterEffect", 5)
     );
-    let anims = craft_pptx::anim::animations_from_timing(xml.as_bytes(), &|id| Some(ShapeId(id)), &shapes);
+    let anims = craft_pptx::anim::animations_from_timing(xml.as_bytes(), &|id| Some(ShapeId(id)), &shapes, &mut |_| None);
     assert_eq!(anims.len(), 2, "{anims:?}");
     // Where each plays after the click, the flat way: after the previous end, or with its begin.
     let (mut begin, mut end, mut starts) = (0, 0, vec![]);
@@ -151,4 +151,29 @@ fn a_delayed_first_effect_leaves_the_next_where_its_node_places_it() {
     assert!(starts[0] > 0, "the first is held back: {anims:?}");
     assert!(starts[1] < starts[0] + anims[0].duration_ms, "the second starts before the first ends: {anims:?}");
     assert_eq!(starts[1] - starts[0], 400 - 100, "as far apart as their nodes' delays: {anims:?}");
+}
+
+/// An effect's sound, on a whole-shape effect and on a paragraph build (where it plays with the
+/// first paragraph), reads back as the same media.
+#[test]
+fn effect_sounds_survive_writing_and_reading() {
+    let mut p = deck();
+    let chime = p.add_media("chime.wav", "audio/wav", b"RIFF\x04\0\0\0WAVE".to_vec()).unwrap();
+    let mut s = (*p.slides[0]).clone();
+    s.transition = None;
+    let shape = s.shapes[0].id;
+    let fade = Animation { shape, effect: "fade".into(), duration_ms: 500, sound: Some(chime), ..Default::default() };
+    s.animations = vec![
+        fade.clone(),
+        Animation { text_build: TextBuild::ByParagraph, start: AnimStart::AfterPrevious, ..fade.clone() },
+        Animation { sound: None, ..fade },
+    ];
+    p.slides = vec![Arc::new(s)];
+    let q = craft_pptx::import(&craft_pptx::export(&p, &Plain).unwrap(), &Plain).unwrap();
+    let back = &q.slides[0].animations;
+    assert_eq!(
+        back.iter().map(|a| (a.text_build, a.sound.is_some())).collect::<Vec<_>>(),
+        [(TextBuild::AsOne, true), (TextBuild::ByParagraph, true), (TextBuild::AsOne, false)]
+    );
+    assert_eq!(q.media(back[0].sound.unwrap()).unwrap().data, p.media(chime).unwrap().data);
 }

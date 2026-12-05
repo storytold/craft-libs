@@ -461,8 +461,18 @@ impl Writer<'_> {
         if s.animations.iter().any(|a| !spids.contains_key(&a.shape)) {
             self.lose("animations of shapes the file leaves out");
         }
-        if s.animations.iter().any(|a| a.sound.is_some()) {
-            self.lose("animation sounds");
+        // Each effect sound's id in the document's collection.
+        let mut sounds: HashMap<craft_pptx::MediaId, u32> = HashMap::new();
+        for m in s.animations.iter().filter_map(|a| a.sound) {
+            if sounds.contains_key(&m) {
+                continue;
+            }
+            match self.sounds.id(self.p, m) {
+                Some(id) => {
+                    sounds.insert(m, id);
+                }
+                None => self.lose("animation sounds that aren't embedded WAV or AIFF"),
+            }
         }
         let by_spid: HashMap<u32, ShapeId> = spids.iter().map(|(id, spid)| (*spid, *id)).collect();
         let paragraphs = |spid: u32, st: usize, en: usize| {
@@ -482,7 +492,8 @@ impl Writer<'_> {
         let colour = |name: &str| SchemeSlot::from_xml(name).map(|slot| scheme.get(slot)).map(|c| [c.r, c.g, c.b]);
         let slide = timeline::Slide { paragraphs: &paragraphs, scheme: &colour };
         let records =
-            craft_pptx::anim::timing_markup(&s.animations, &s.shapes, &|id| spids.get(&id).copied()).and_then(|m| timeline::records(&m, &slide));
+            craft_pptx::anim::timing_markup(&s.animations, &s.shapes, &|id| spids.get(&id).copied(), &|m| sounds.get(&m).map(u32::to_string))
+                .and_then(|m| timeline::records(&m, &slide));
         let Some(t) = records else {
             self.lose("animations");
             return vec![];

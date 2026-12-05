@@ -480,16 +480,28 @@ pub static ANIMATIONS: &[AnimationInfo] = &[
 
 /// The animation list a `p:timing` element's markup describes, its shape ids (`spid`) mapped to the
 /// slide's by `lookup`, as a `.pptx` slide's is read. For formats whose timeline has the same tree,
-/// such as the `.ppt` time nodes. Markup that doesn't parse gives none.
-pub fn animations_from_timing(xml: &[u8], lookup: &dyn Fn(u32) -> Option<ShapeId>, shapes: &[crate::Shape]) -> Vec<Animation> {
-    crate::read::animations_from_timing(xml, lookup, shapes)
+/// such as the `.ppt` time nodes, with `sound` giving the media an effect sound's `r:embed` value
+/// names. Markup that doesn't parse gives none.
+pub fn animations_from_timing(
+    xml: &[u8],
+    lookup: &dyn Fn(u32) -> Option<ShapeId>,
+    shapes: &[crate::Shape],
+    sound: &mut dyn FnMut(&str) -> Option<crate::MediaId>,
+) -> Vec<Animation> {
+    crate::read::animations_from_timing(xml, lookup, shapes, sound)
 }
 
 /// The `p:timing` markup a `.pptx` slide would hold for `anims`, with `spid` giving the id each
-/// shape is written with; `None` when no animation is written. The other direction of
-/// [`animations_from_timing`], for formats whose timeline has the same tree.
-pub fn timing_markup(anims: &[Animation], shapes: &[crate::Shape], spid: &dyn Fn(ShapeId) -> Option<u32>) -> Option<String> {
-    crate::write::timing_markup(anims, shapes, spid)
+/// shape is written with and `sound` the `r:embed` value naming each effect sound (an effect
+/// whose sound has none plays silently); `None` when no animation is written. The other
+/// direction of [`animations_from_timing`], for formats whose timeline has the same tree.
+pub fn timing_markup(
+    anims: &[Animation],
+    shapes: &[crate::Shape],
+    spid: &dyn Fn(ShapeId) -> Option<u32>,
+    sound: &dyn Fn(crate::MediaId) -> Option<String>,
+) -> Option<String> {
+    crate::write::timing_markup(anims, shapes, spid, sound)
 }
 
 pub fn animation_info(effect: &str, class: AnimClass) -> Option<&'static AnimationInfo> {

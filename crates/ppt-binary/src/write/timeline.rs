@@ -20,6 +20,7 @@ const TIME_ANIMATION_VALUE_LIST: u16 = 0xF13F;
 const TIME_SEQUENCE_DATA: u16 = 0xF141;
 const TIME_VARIANT: u16 = 0xF142;
 const TIME_ANIMATION_VALUE: u16 = 0xF143;
+const SUB_EFFECT: u16 = 0xF145;
 const VISUAL_SHAPE: u16 = 0x2AFB;
 const VISUAL_PAGE: u16 = 0x2B01;
 const BUILD_LIST: u16 = 0x2B02;
@@ -176,10 +177,26 @@ impl Records<'_, '_> {
             kids.push(self.condition(c, 5));
         }
         kids.extend(modifiers(ctn));
+        for s in ctn.child(Local("subTnLst")).into_iter().flat_map(El::elements) {
+            kids.extend(self.sub_effect(s));
+        }
         for c in ctn.child(Local("childTnLst")).into_iter().flat_map(El::elements) {
             kids.extend(self.node(c, depth + 1));
         }
         Some(container(EXT_TIME_NODE, 1, &kids))
+    }
+
+    /// A sound in `p:subTnLst` as a `SubEffectContainer` that plays as its master node starts;
+    /// `None` for other subordinate nodes.
+    fn sub_effect(&mut self, el: &El) -> Option<Vec<u8>> {
+        let media = el.child(Local("cMediaNode")).filter(|_| el.local() == "audio")?;
+        let target = media.child(Local("tgtEl")).filter(|t| t.child(Local("sndTgt")).is_some()).and_then(|t| self.target(t))?;
+        let ctn = media.child(Local("cTn"))?;
+        let hidden = i32::from(ctn.attr_bool("display") == Some(false));
+        let master = if ctn.attr("masterRel") == Some("sameClick") { 2 } else { 0 };
+        // Display, relation to the master node, and the one subordinate type.
+        let props = [variant_int(0x2, hidden), variant_int(0x5, master), variant_int(0x6, 1)];
+        Some(container(SUB_EFFECT, 1, &[atom(TIME_NODE, 0, &time_node(ctn, 4)), container(TIME_PROPERTY_LIST, 0, &props), target]))
     }
 
     /// A `p:cond` (or `p:endSync`) as a `TimeConditionContainer` of `instance`.
@@ -227,6 +244,12 @@ impl Records<'_, '_> {
     }
 
     fn visual(&self, t: &El) -> Option<Vec<u8>> {
+        if let Some(s) = t.child(Local("sndTgt")) {
+            // A `VisualSoundAtom`: the audio of a sound in the document's collection.
+            let id: u32 = s.attr("r:embed")?.parse().ok()?;
+            let a = le(&[3, 2, id, u32::MAX, u32::MAX]);
+            return Some(container(CLIENT_VISUAL_ELEMENT, 0, &[atom(VISUAL_SHAPE, 0, &a)]));
+        }
         if t.child(Local("sldTgt")).is_some() {
             return Some(container(CLIENT_VISUAL_ELEMENT, 0, &[atom(VISUAL_PAGE, 0, &1u32.to_le_bytes())]));
         }

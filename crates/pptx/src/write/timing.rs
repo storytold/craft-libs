@@ -122,7 +122,12 @@ struct Eff<'a> {
     start: AnimStart,
     paragraph: Option<u32>,
     grp: u32,
+    /// Whether the effect plays the animation's sound (the first paragraph of a build does).
+    sound: bool,
 }
+
+/// An embedded sound's reference (`r:embed`) and file name, as the timing names it.
+pub(crate) type SoundRef<'a> = &'a dyn Fn(crate::MediaId) -> Option<(String, String)>;
 
 struct Ids(u32);
 
@@ -466,7 +471,7 @@ fn behaviors(w: &mut Writer, ids: &mut Ids, e: &Eff) {
     }
 }
 
-fn effect_par(w: &mut Writer, ids: &mut Ids, e: &Eff, first_in_click: bool) {
+fn effect_par(w: &mut Writer, ids: &mut Ids, e: &Eff, first_in_click: bool, sound: SoundRef) {
     let a = e.a;
     let node = match e.start {
         AnimStart::OnClick => "clickEffect",
@@ -491,8 +496,9 @@ fn effect_par(w: &mut Writer, ids: &mut Ids, e: &Eff, first_in_click: bool) {
     let bounce =
         (a.bounce_end.is_finite() && a.bounce_end > 0.0).then(|| (a.bounce_end.clamp(0.0, 1.0) * 100_000.0).round() as i64).filter(|n| *n > 0);
     w.open("p:par", &[]);
+    let id = ids.next();
     w.tag("p:cTn")
-        .attr("id", ids.next())
+        .attr("id", id)
         .attr("presetID", preset)
         .attr("presetClass", a.class.xml())
         .attr("presetSubtype", sub)
@@ -511,6 +517,26 @@ fn effect_par(w: &mut Writer, ids: &mut Ids, e: &Eff, first_in_click: bool) {
     w.open("p:childTnLst", &[]);
     behaviors(w, ids, e);
     w.close();
+    // The effect's sound, played as the effect starts.
+    if let Some((r, name)) = a.sound.filter(|_| e.sound).and_then(sound) {
+        w.open("p:subTnLst", &[]);
+        w.open("p:audio", &[]);
+        w.open("p:cMediaNode", &[]);
+        w.tag("p:cTn").attr("id", ids.next()).attr("display", 0).attr("masterRel", "sameClick").open();
+        w.open("p:stCondLst", &[]);
+        w.tag("p:cond").attr("evt", "onBegin").attr("delay", 0).open();
+        w.tag("p:tn").attr("val", id).empty();
+        w.close();
+        w.close();
+        w.close();
+        w.open("p:tgtEl", &[]);
+        let name = if name.is_empty() { "sound.wav" } else { name.as_str() };
+        w.tag("p:sndTgt").attr("r:embed", r).attr("name", name).empty();
+        w.close();
+        w.close();
+        w.close();
+        w.close();
+    }
     w.close();
     w.close();
 }
@@ -545,7 +571,7 @@ fn group<'a>(effects: Vec<Eff<'a>>) -> Groups<'a> {
     clicks
 }
 
-fn click_pars(w: &mut Writer, ids: &mut Ids, clicks: &Groups, interactive: bool) {
+fn click_pars(w: &mut Writer, ids: &mut Ids, clicks: &Groups, interactive: bool, sound: SoundRef) {
     for (ci, (auto, afters)) in clicks.iter().enumerate() {
         w.open("p:par", &[]);
         w.tag("p:cTn").attr("id", ids.next()).attr("fill", "hold").open();
@@ -571,7 +597,7 @@ fn click_pars(w: &mut Writer, ids: &mut Ids, clicks: &Groups, interactive: bool)
             w.close();
             w.open("p:childTnLst", &[]);
             for (i, e) in g.iter().enumerate() {
-                effect_par(w, ids, e, i == 0);
+                effect_par(w, ids, e, i == 0, sound);
             }
             w.close();
             w.close();
@@ -599,8 +625,9 @@ fn shape_index<'a>(shapes: &'a [Shape], depth: usize, out: &mut std::collections
     }
 }
 
-/// Write `p:timing` for a slide's animations, with `spid_of` the shape id each shape is written with.
-pub fn timing(w: &mut Writer, anims: &[Animation], shapes: &[Shape], spid_of: &dyn Fn(ShapeId) -> Option<u32>) {
+/// Write `p:timing` for a slide's animations, with `spid_of` the shape id each shape is written
+/// with and `sound` naming each embedded sound.
+pub fn timing(w: &mut Writer, anims: &[Animation], shapes: &[Shape], spid_of: &dyn Fn(ShapeId) -> Option<u32>, sound: SoundRef) {
     let mut grp_count: std::collections::HashMap<u32, u32> = Default::default();
     let mut main: Vec<Eff> = vec![];
     let mut triggered: Vec<(u32, Vec<Eff>)> = vec![];
@@ -676,10 +703,10 @@ pub fn timing(w: &mut Writer, anims: &[Animation], shapes: &[Shape], spid_of: &d
                     }
                     break;
                 }
-                effs.push(Eff { a, spid, start, paragraph: Some(pi), grp });
+                effs.push(Eff { a, spid, start, paragraph: Some(pi), grp, sound: effs.is_empty() });
             }
         } else {
-            effs.push(Eff { a, spid, start: a.start, paragraph: a.paragraph, grp });
+            effs.push(Eff { a, spid, start: a.start, paragraph: a.paragraph, grp, sound: true });
         }
         effect_count += effs.len();
         if text_sp && !joins {
@@ -707,7 +734,7 @@ pub fn timing(w: &mut Writer, anims: &[Animation], shapes: &[Shape], spid_of: &d
         w.tag("p:seq").attr("concurrent", 1).attr("nextAc", "seek").open();
         w.tag("p:cTn").attr("id", ids.next()).attr("dur", "indefinite").attr("nodeType", "mainSeq").open();
         w.open("p:childTnLst", &[]);
-        click_pars(w, &mut ids, &clicks, false);
+        click_pars(w, &mut ids, &clicks, false, sound);
         w.close();
         w.close();
         w.open("p:prevCondLst", &[]);
@@ -754,7 +781,7 @@ pub fn timing(w: &mut Writer, anims: &[Animation], shapes: &[Shape], spid_of: &d
         w.tag("p:rtn").attr("val", "all").empty();
         w.close();
         w.open("p:childTnLst", &[]);
-        click_pars(w, &mut ids, &clicks, true);
+        click_pars(w, &mut ids, &clicks, true, sound);
         w.close();
         w.close();
         w.open("p:nextCondLst", &[]);

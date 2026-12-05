@@ -19,6 +19,7 @@ const TIME_BEHAVIOR_CONTAINER: u16 = 0xF12A;
 const CLIENT_VISUAL_ELEMENT: u16 = 0xF13C;
 const TIME_PROPERTY_LIST: u16 = 0xF13D;
 const TIME_VARIANT: u16 = 0xF142;
+const SUB_EFFECT: u16 = 0xF145;
 const VISUAL_SHAPE: u16 = 0x2AFB;
 const VISUAL_PAGE: u16 = 0x2B01;
 const BUILD_LIST: u16 = 0x2B02;
@@ -75,9 +76,15 @@ pub(crate) fn targets(slide: &Rec) -> std::collections::HashSet<u32> {
 
 /// The slide's animations from its time node tree; `None` when it has none, so the PowerPoint 97
 /// build settings apply. `lookup` maps a shape id in the file to the slide's.
-pub(crate) fn read(slide: &Rec, shapes: &[Shape], lookup: &dyn Fn(u32) -> Option<ShapeId>) -> Option<Vec<Animation>> {
+/// The slide's animations, with `sound` giving the media of a sound in the document's collection.
+pub(crate) fn read(
+    slide: &Rec,
+    shapes: &[Shape],
+    lookup: &dyn Fn(u32) -> Option<ShapeId>,
+    sound: &mut dyn FnMut(u32) -> Option<craft_pptx::MediaId>,
+) -> Option<Vec<Animation>> {
     let xml = timing_xml(slide, shapes, lookup)?;
-    Some(craft_pptx::anim::animations_from_timing(xml.as_bytes(), lookup, shapes))
+    Some(craft_pptx::anim::animations_from_timing(xml.as_bytes(), lookup, shapes, &mut |r| r.parse().ok().and_then(&mut *sound)))
 }
 
 /// The slide's time node tree and build list as `p:timing` markup.
@@ -85,7 +92,7 @@ pub(crate) fn timing_xml(slide: &Rec, shapes: &[Shape], lookup: &dyn Fn(u32) -> 
     let records: Vec<Rec> = ppt10(slide)?.collect();
     let root = records.iter().find(|r| r.kind == EXT_TIME_NODE)?;
     let mut w = Markup { out: String::new(), nodes: 0, shapes, lookup };
-    w.out.push_str(r#"<p:timing xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:tnLst>"#);
+    w.out.push_str(r#"<p:timing xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:tnLst>"#);
     w.node(root, 0);
     w.out.push_str("</p:tnLst>");
     if let Some(list) = records.iter().find(|r| r.kind == BUILD_LIST) {
@@ -271,6 +278,20 @@ impl Markup<'_> {
             }
             self.out.push_str("</p:childTnLst>");
         }
+        // Sounds the node plays as it starts; other subordinate nodes aren't read.
+        let sounds: Vec<Rec> = r
+            .children_of(SUB_EFFECT)
+            .filter(|s| s.child(CLIENT_VISUAL_ELEMENT).and_then(|c| c.child(VISUAL_SHAPE)).and_then(|v| v.u32(4)) == Some(2))
+            .collect();
+        if !sounds.is_empty() {
+            self.out.push_str("<p:subTnLst>");
+            for s in sounds {
+                self.out.push_str(r#"<p:audio><p:cMediaNode><p:cTn display="0" masterRel="sameClick"/>"#);
+                self.target(s.child(CLIENT_VISUAL_ELEMENT));
+                self.out.push_str("</p:cMediaNode></p:audio>");
+            }
+            self.out.push_str("</p:subTnLst>");
+        }
         self.out.push_str("</p:cTn>");
     }
 
@@ -371,6 +392,11 @@ impl Markup<'_> {
             return;
         }
         let Some(v) = cve.child(VISUAL_SHAPE) else { return };
+        // A sound of the document's collection (`VisualSoundAtom`), by its id.
+        if v.u32(4) == Some(2) {
+            let _ = write!(self.out, r#"<p:tgtEl><p:sndTgt r:embed="{}"/></p:tgtEl>"#, v.u32(8).unwrap_or(0));
+            return;
+        }
         let spid = v.u32(8).unwrap_or(0);
         let _ = write!(self.out, r#"<p:tgtEl><p:spTgt spid="{spid}">"#);
         match v.u32(0) {

@@ -372,9 +372,14 @@ fn max_cnvpr(el: &El, m: &mut u32) {
 }
 
 /// The animations a `p:timing` element's markup describes; see [`crate::anim::animations_from_timing`].
-pub(crate) fn animations_from_timing(xml: &[u8], lookup: &dyn Fn(u32) -> Option<crate::ShapeId>, shapes: &[crate::Shape]) -> Vec<crate::Animation> {
+pub(crate) fn animations_from_timing(
+    xml: &[u8],
+    lookup: &dyn Fn(u32) -> Option<crate::ShapeId>,
+    shapes: &[crate::Shape],
+    sound: &mut dyn FnMut(&str) -> Option<crate::MediaId>,
+) -> Vec<crate::Animation> {
     match craft_xml::parse(xml) {
-        Ok(t) => timing::animations(lookup, &t, shapes),
+        Ok(t) => timing::animations(lookup, &t, shapes, &mut |e| e.attr_local("r:embed").and_then(&mut *sound)),
         Err(_) => vec![],
     }
 }
@@ -1220,7 +1225,7 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
         s.transition = timing::transition(imp, part, t);
     }
     if let Some(t) = root.child(Local("timing")) {
-        s.animations = timing::animations(&|f| ctx.lookup(f), t, &s.shapes);
+        s.animations = timing::animations(&|f| ctx.lookup(f), t, &s.shapes, &mut |e| dml::media_ref(&mut Src(imp, part), e));
         timing::media_settings(t, &ctx, &mut s.shapes);
     }
     if let Some(ext) = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)) {
