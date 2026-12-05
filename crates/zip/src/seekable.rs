@@ -222,6 +222,21 @@ impl<R: Read + Seek> SeekableArchive<R> {
         Ok(Some((file.size(), file.compressed_size())))
     }
 
+    /// Whether the entry at `index` declares Stored or Deflate compression.
+    ///
+    /// This does not initialize a decoder or spend the expanded-byte budget.
+    /// As with other indexed metadata, missing or unsafe paths return `None`.
+    pub fn entry_is_stored_or_deflated(&mut self, index: usize) -> Result<Option<bool>, Error> {
+        if index >= self.zip.len() {
+            return Ok(None);
+        }
+        let file = self.zip.by_index_raw(index).map_err(|e| Error::NotZip(e.to_string()))?;
+        if has_traversal_component_bytes(file.name_raw()) {
+            return Ok(None);
+        }
+        Ok(Some(matches!(file.compression(), zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated)))
+    }
+
     /// Do two entries' compressed data ranges overlap?
     pub fn has_overlapping_files(&mut self) -> Result<bool, Error> {
         self.zip.has_overlapping_files().map_err(|e| Error::NotZip(e.to_string()))
@@ -435,6 +450,26 @@ mod tests {
     }
 
     #[test]
+    fn seekable_compression_query_can_report_a_different_method() {
+        // Ordinary ZIP_BZIP2 archive generated with Python's zipfile module:
+        // notes.txt, fixed 2020-01-01 timestamp, payload "hello".
+        let bytes = [
+            0x50, 0x4b, 0x03, 0x04, 0x2e, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x21, 0x50, 0x86, 0xa6, 0x10, 0x36, 0x29, 0x00, 0x00, 0x00, 0x05,
+            0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x6e, 0x6f, 0x74, 0x65, 0x73, 0x2e, 0x74, 0x78, 0x74, 0x42, 0x5a, 0x68, 0x39, 0x31, 0x41, 0x59,
+            0x26, 0x53, 0x59, 0x19, 0x31, 0x65, 0x3d, 0x00, 0x00, 0x00, 0x81, 0x00, 0x02, 0x44, 0xa0, 0x00, 0x21, 0x9a, 0x68, 0x33, 0x4d, 0x07, 0x33,
+            0x8b, 0xb9, 0x22, 0x9c, 0x28, 0x48, 0x0c, 0x98, 0xb2, 0x9e, 0x80, 0x50, 0x4b, 0x01, 0x02, 0x2e, 0x03, 0x2e, 0x00, 0x00, 0x00, 0x0c, 0x00,
+            0x00, 0x00, 0x21, 0x50, 0x86, 0xa6, 0x10, 0x36, 0x29, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00, 0x6e, 0x6f, 0x74, 0x65, 0x73, 0x2e, 0x74, 0x78, 0x74, 0x50, 0x4b, 0x05,
+            0x06, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x37, 0x00, 0x00, 0x00, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let limits = SeekableLimits { max_entries: 10, max_metadata_bytes: 4096, max_total_bytes: 1024 };
+        let mut archive = SeekableArchive::open(Cursor::new(bytes), limits).unwrap();
+        assert_eq!(archive.entry_is_stored_or_deflated(0).unwrap(), Some(false));
+        assert_eq!(archive.entry_name(0).unwrap().as_deref(), Some("notes.txt"));
+        assert_eq!(archive.budget().used(), 0);
+    }
+
+    #[test]
     fn seekable_archive_streams_stored_and_deflated_entries_within_limits() {
         let mut writer = crate::Writer::new();
         let big: Vec<u8> = (0..50_000u32).flat_map(|i| (i % 251).to_le_bytes()).collect();
@@ -447,6 +482,10 @@ mod tests {
         assert_eq!(archive.len(), 2);
         assert!(archive.contains("a.bin"));
         assert_eq!(archive.declared_size("a.bin"), Some(big.len() as u64));
+        assert_eq!(archive.entry_is_stored_or_deflated(0).unwrap(), Some(true));
+        assert_eq!(archive.entry_is_stored_or_deflated(1).unwrap(), Some(true));
+        assert_eq!(archive.entry_is_stored_or_deflated(2).unwrap(), None);
+        assert_eq!(archive.budget().used(), 0);
 
         // Stream in small chunks without loading via Vec in one shot.
         let mut reader = archive.open_entry("a.bin", big.len() as u64).unwrap().unwrap();
