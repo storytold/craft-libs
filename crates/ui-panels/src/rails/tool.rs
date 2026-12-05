@@ -185,6 +185,10 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     /// The icon of the Edit Toolbar button; an ellipsis unless set (a settings gear is production's).
     #[prop(into)]
     edit_icon: Option<IconId>,
+    /// The Edit Toolbar button is drawn selected: the host made the button's own tool current (a click on it with no
+    /// extra tools selects a tool that does nothing).
+    #[prop(flag)]
+    edit_toolbar_current: bool,
     /// The toolbar is being edited: the buttons are dragged and take drops, and show no flyouts.
     #[prop(flag)]
     editing: bool,
@@ -250,6 +254,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             opens: Side::End,
             edit_toolbar: None,
             edit_icon: None,
+            edit_toolbar_current: false,
             editing: false,
             hidden: None,
             extras: None,
@@ -326,6 +331,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             editing: self.editing,
             edit_label: self.edit_toolbar.clone(),
             edit_icon: self.edit_icon.clone(),
+            edit_current: self.edit_toolbar_current,
             opens: self.opens,
             columns: self.columns,
             captions: self.captions,
@@ -355,6 +361,7 @@ struct GridProps<'a, T: PlainData> {
     editing: bool,
     edit_label: Option<Label>,
     edit_icon: Option<IconId>,
+    edit_current: bool,
     opens: Side,
     columns: usize,
     captions: bool,
@@ -400,6 +407,7 @@ struct Draw<'a, T: PlainData> {
     editing: bool,
     edit_label: Option<Label>,
     edit_icon: Option<IconId>,
+    edit_current: bool,
     opens: Side,
     columns: usize,
     captions: bool,
@@ -441,6 +449,7 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             editing: self.editing,
             edit_label: self.edit_label.clone(),
             edit_icon: self.edit_icon.clone(),
+            edit_current: self.edit_current,
             opens: self.opens,
             columns: self.columns,
             captions: self.captions,
@@ -458,7 +467,9 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
 /// is the Edit Toolbar button's id, which the rail's output turns into its response, and the host's index and rect of
 /// each slot button, around which the rail takes drops.
 fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut Ui) -> (Option<Id>, Vec<(usize, Rect)>) {
-    let GridProps { slots, current, last_used, hidden, extras, editing, columns, opens, captions, tear_off, tips, mark, reveal, .. } = *props;
+    let GridProps {
+        slots, current, last_used, hidden, extras, editing, edit_current, columns, opens, captions, tear_off, tips, mark, reveal, ..
+    } = *props;
     let tips = tips.map(|tips| tips.tips);
     let visible = visible_slots(slots, hidden_in(hidden));
     let cells = visible.len() + usize::from(props.edit_label.is_some());
@@ -542,17 +553,19 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                                     sent.send(RailEvent::MeasuredEditToolbar(more.response));
                                                 }
                                             }
-                                            // Without extra tools the cell is a slot of its own (photocraft#17831): a click
-                                            // opens the drawer, and a hold, a drag away or a right click opens a flyout of
-                                            // the one Edit Toolbar row.
+                                            // Without extra tools the cell is a slot of its own (photocraft#17831): a click reports
+                                            // `edit_toolbar_clicked`, and a hold, a drag away or a right click opens a flyout of
+                                            // the one Edit Toolbar row. It is drawn selected while the host's tool for it is current
+                                            // (`edit_toolbar_current`, photocraft#17833).
                                             None => {
                                                 let more = FlyoutButton::<T>::new(&[], current)
                                                     .id_salt("edit-toolbar")
                                                     .label(label.clone())
                                                     .opens(opens)
                                                     .lead_row(label)
-                                                    .idle_icon(icon)
-                                                    .show(ui);
+                                                    .idle_icon(icon);
+                                                // Only the host's current tool sets a state; otherwise the cell reports none.
+                                                let more = if edit_current { more.selected(true) } else { more }.show(ui);
                                                 edit_toolbar = Some(more.response.id);
                                                 if more.lead_ran {
                                                     sent.send(RailEvent::EditToolbarRow);

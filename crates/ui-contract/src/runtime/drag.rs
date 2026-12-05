@@ -548,7 +548,7 @@ pub fn cancel(ctx: &Context, reason: CancelReason) {
     // A pass of the source's window waiting under an immediate child's pass may have run the source's press already,
     // or may run it after this: the source's arena ends the press at its next lifecycle run, whichever pass that is.
     let outer = crate::runtime::pass_state::outer_running(ctx, session.viewport);
-    if !(outer && crate::primitives::sensing::cancel_open_press_in(ctx, session.viewport, session.source, press)) {
+    if !(outer && pointer::cancel_open_press_of(ctx, session.viewport, session.source, press)) {
         pointer::cancel_press_in(ctx, session.viewport, press);
     }
     frame::note_cancelled_press_in(ctx, session.viewport);

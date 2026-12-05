@@ -4,7 +4,7 @@
 use craft_behavior::CanvasView;
 use craft_theme::Srgba;
 use craft_ui::canvas_controls::path_runs;
-use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{Draw, MeshShapes, PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::style::{DataColor, HandleLook, StyleColor};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 use kurbo::{BezPath, ParamCurve as _};
@@ -58,11 +58,46 @@ impl<'a> HitMark<'a> {
     }
 }
 
+/// Where the marks paint: straight to a `Draw`, or into the overlay's kept mesh.
+pub(super) trait Paint {
+    fn fill(&mut self, shape: &PaintShape, color: StyleColor);
+    fn data_fill(&mut self, shape: &PaintShape, color: DataColor);
+    fn stroke(&mut self, shape: &PaintShape, width: StrokeWidth, color: StrokeColor);
+}
+
+impl Paint for &Draw<'_> {
+    fn fill(&mut self, shape: &PaintShape, color: StyleColor) {
+        Draw::fill(self, shape, color);
+    }
+
+    fn data_fill(&mut self, shape: &PaintShape, color: DataColor) {
+        Draw::data_fill(self, shape, color);
+    }
+
+    fn stroke(&mut self, shape: &PaintShape, width: StrokeWidth, color: StrokeColor) {
+        Draw::stroke(self, shape, width, color);
+    }
+}
+
+impl Paint for MeshShapes<'_, '_> {
+    fn fill(&mut self, shape: &PaintShape, color: StyleColor) {
+        MeshShapes::fill(self, shape, color);
+    }
+
+    fn data_fill(&mut self, shape: &PaintShape, color: DataColor) {
+        MeshShapes::data_fill(self, shape, color);
+    }
+
+    fn stroke(&mut self, shape: &PaintShape, width: StrokeWidth, color: StrokeColor) {
+        MeshShapes::stroke(self, shape, width, color);
+    }
+}
+
 /// Strokes `shape` in the path's colour, else `fallback`.
-pub(super) fn stroke(draw: &Draw<'_>, shape: &PaintShape, width: StrokeWidth, color: Option<Srgba>, fallback: StyleColor) {
+pub(super) fn stroke(mut draw: impl Paint, shape: &PaintShape, width: StrokeWidth, color: Option<Srgba>, fallback: StyleColor) {
     match color {
-        Some(color) => draw.stroke(shape, width, DataColor::new(color.into())),
-        None => draw.stroke(shape, width, fallback),
+        Some(color) => draw.stroke(shape, width, DataColor::new(color.into()).into()),
+        None => draw.stroke(shape, width, fallback.into()),
     }
 }
 
@@ -73,7 +108,7 @@ pub(super) fn square(at: Pos2, side: f32) -> PaintShape {
 
 /// A hollow anchor (or a handle end, `circle`) centred on `at`, filled with `fill`, outlined in the path's colour or the
 /// look's stroke.
-pub(super) fn paint_handle(draw: &Draw<'_>, look: &HandleLook, circle: bool, at: Pos2, fill: Fill, color: Option<Srgba>) {
+pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, circle: bool, at: Pos2, fill: Fill, color: Option<Srgba>) {
     let shape = if circle { PaintShape::Circle(at, look.side / 2.0) } else { square(at, look.side) };
     match fill {
         Fill::Style(fill) => draw.fill(&shape, fill),
@@ -83,13 +118,68 @@ pub(super) fn paint_handle(draw: &Draw<'_>, look: &HandleLook, circle: bool, at:
         },
     }
     match color {
-        Some(color) => draw.stroke(&shape, StrokeWidth::Thin, DataColor::new(color.into())),
-        None => draw.stroke(&shape, StrokeWidth::Thin, look.stroke),
+        Some(color) => draw.stroke(&shape, StrokeWidth::Thin, DataColor::new(color.into()).into()),
+        None => draw.stroke(&shape, StrokeWidth::Thin, look.stroke.into()),
+    }
+}
+
+/// The looks the overlay's anchors and handles paint with, the same for each of them in a frame.
+#[derive(Clone, PartialEq)]
+pub(super) struct MarkLooks {
+    /// The anchors' look, with the side the path options set.
+    pub(super) anchor: HandleLook,
+    /// The handle ends' look, with the side the handle style sets.
+    pub(super) control: HandleLook,
+    /// The style's line color, for a path without a color of its own.
+    pub(super) line: StyleColor,
+    /// Anchors draw as circles (the Curvature tool's look).
+    pub(super) circles: bool,
+}
+
+/// One anchor or direction handle the overlay draws into its kept mesh.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Mark {
+    /// Its center on screen.
+    pub(super) at: Pos2,
+    /// A handle's anchor on screen, which its line runs from; `None` for an anchor, or a handle whose knot is gone.
+    pub(super) from: Option<Pos2>,
+    /// A handle's end, else an anchor.
+    pub(super) handle: bool,
+    pub(super) fill: Fill,
+    /// The path's color.
+    pub(super) color: Option<Srgba>,
+}
+
+impl Mark {
+    /// Paints the mark with `looks`: a handle's line from its anchor, then its end; or an anchor.
+    pub(super) fn paint(&self, mut draw: impl Paint, looks: &MarkLooks) {
+        if !self.handle {
+            paint_handle(draw, &looks.anchor, looks.circles, self.at, self.fill, self.color);
+            return;
+        }
+        if let Some(from) = self.from {
+            stroke(&mut draw, &PaintShape::Path(vec![from, self.at]), StrokeWidth::Thin, self.color, looks.line);
+        }
+        paint_handle(draw, &looks.control, true, self.at, self.fill, self.color);
+    }
+}
+
+impl<P: Paint> Paint for &mut P {
+    fn fill(&mut self, shape: &PaintShape, color: StyleColor) {
+        P::fill(self, shape, color);
+    }
+
+    fn data_fill(&mut self, shape: &PaintShape, color: DataColor) {
+        P::data_fill(self, shape, color);
+    }
+
+    fn stroke(&mut self, shape: &PaintShape, width: StrokeWidth, color: StrokeColor) {
+        P::stroke(self, shape, width, color);
     }
 }
 
 /// How a handle is filled.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Fill {
     /// The state's fill from the look.
     Style(StyleColor),
