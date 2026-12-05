@@ -200,6 +200,7 @@ pub fn build(source: &[u8], resources: &BTreeMap<String, Vec<u8>>, limits: &Limi
         ids: HashMap::new(),
         resource_bytes: 0,
         bitmap_pixels: 0,
+        png_sizes: HashMap::new(),
         largest_bitmap: 0,
         usages_built: HashSet::new(),
     }
@@ -218,6 +219,8 @@ struct Builder<'a, 'd, 'i> {
     /// Decoded pixels of every bitmap node, and of the largest one.
     bitmap_pixels: u64,
     largest_bitmap: u64,
+    /// The size each picture's header states, by archive file: its chunks are walked once.
+    png_sizes: HashMap<String, (u32, u32)>,
     /// The usages an output node was built for.
     usages_built: HashSet<Usage>,
 }
@@ -520,7 +523,14 @@ impl Builder<'_, '_, '_> {
             }
         }
         // The decoder allocates the whole picture: bound it by the size the header states first.
-        let (width, height) = png_size(bytes).ok_or_else(|| bad(uid, &format!("the picture `{file}` has no PNG header")))?;
+        let (width, height) = match self.png_sizes.get(file) {
+            Some(&size) => size,
+            None => {
+                let size = png_size(bytes).ok_or_else(|| bad(uid, &format!("the picture `{file}` has no PNG header")))?;
+                self.png_sizes.insert(file.to_string(), size);
+                size
+            }
+        };
         let pixels = u64::from(width) * u64::from(height);
         self.largest_bitmap = self.largest_bitmap.max(pixels);
         self.bitmap_pixels = self.bitmap_pixels.saturating_add(pixels);
@@ -538,6 +548,8 @@ impl Builder<'_, '_, '_> {
 /// refused (`None`): the format allows exactly one, and a decoder that took a later one would
 /// otherwise allocate for a size this check never saw.
 fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    #[cfg(test)]
+    tests::PNG_SCANS.with(|n| n.set(n.get() + 1));
     let head = bytes.get(8..24)?;
     if head.get(0..4)? != 13u32.to_be_bytes() || head.get(4..8)? != b"IHDR" {
         return None;

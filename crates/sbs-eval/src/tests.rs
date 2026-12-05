@@ -328,6 +328,35 @@ fn every_bitmap_node_counts_its_decode_and_resources_are_found_by_identifier() {
     assert_eq!(graph.resources.len(), 1);
 }
 
+thread_local! {
+    /// How many times `png_size` walked a picture's chunks on this thread.
+    pub(super) static PNG_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn a_shared_picture_is_scanned_once_and_still_counted_per_node() {
+    let png = craft_material_graph::png::encode(2, 2, &[[0.5; 4]; 4], 8);
+    let res = BTreeMap::from([("resources/a.png".to_string(), png)]);
+    let bitmap = |uid: &str| filter(uid, "bitmap", &[param("bitmapresourcepath", "String", "pkg:///Resources/asset_1")], &[]);
+    let doc = package(
+        1,
+        &[("90", "baseColor")],
+        &[
+            bitmap("10"),
+            bitmap("11"),
+            bitmap("12"),
+            filter("13", "blend", &[param("blendingmode", "Int1", "0")], &[("source", "10"), ("destination", "11")]),
+            output("14", "13", "90"),
+        ],
+        &resource_group("asset_1", "resources/a.png"),
+    );
+    PNG_SCANS.with(|n| n.set(0));
+    // Three nodes (one unused) decode the same 4-pixel picture: 12 pixels, from one header scan.
+    assert!(build(&doc, &res, &Limits { max_bitmap_pixels: 12, ..Limits::default() }).is_ok());
+    assert_eq!(PNG_SCANS.with(|n| n.get()), 1);
+    assert!(matches!(build(&doc, &res, &Limits { max_bitmap_pixels: 11, ..Limits::default() }), Err(Error::BitmapsTooLarge(11))));
+}
+
 #[test]
 fn a_second_header_chunk_is_refused_so_the_decoder_never_sees_another_size() {
     let bitmap = package(
