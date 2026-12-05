@@ -114,6 +114,8 @@ craft-fonts-build = { workspace = true }
 craft-host = { workspace = true }
 craft-i18n = { workspace = true }
 craft-keymap = { workspace = true, features = ["egui"] }
+# A time limit on the trial that a hinter hang would stall (`tests/it/fonts/document.rs`).
+craft-testkit = { workspace = true }
 craft-theme = { workspace = true }
 craft-ui-test-kit = { workspace = true, features = ["suite"] }
 craft-window = { workspace = true }
