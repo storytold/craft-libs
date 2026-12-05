@@ -995,3 +995,16 @@ fn rewriting_shared_style_names_scales_linearly_in_name_lookups() {
     assert!(small > 0);
     assert!(large <= 8 * small, "name lookups grew faster than the input: {small} -> {large}");
 }
+
+#[test]
+fn a_paragraph_anchoring_many_named_text_boxes_is_written_as_read() {
+    let frames: String = (0..100)
+        .map(|i| format!(r#"<draw:frame draw:name="Box {i}" text:anchor-type="as-char" svg:width="1cm" svg:height="1cm"><draw:text-box><text:p>b</text:p></draw:text-box></draw:frame>"#))
+        .collect();
+    let para = format!(r#"<text:p x:unknown="1">{frames}</text:p>"#);
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:x="urn:example:x"><office:body><office:text>{para}</office:text></office:body></office:document-content>"#
+    );
+    let saved = content_of(&export(&import(&package(&content, None)).unwrap()).unwrap());
+    assert!(saved.contains(&para), "the paragraph was rebuilt from the model");
+}

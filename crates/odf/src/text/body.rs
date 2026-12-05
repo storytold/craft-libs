@@ -2013,8 +2013,9 @@ struct KeptComments {
     paras: usize,
 }
 
-/// Most pairs and links a paragraph kept as read has (hostile input).
-const MAX_PAIRS: usize = 64;
+/// Most pairs and links a paragraph kept as read has (hostile input). A page of text boxes
+/// anchored in one paragraph has dozens, each named.
+const MAX_PAIRS: usize = 512;
 
 impl KeptComments {
     /// Element `q` (`a` its attributes, at `depth`) starting in the paragraph, `done`
