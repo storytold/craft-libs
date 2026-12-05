@@ -1,5 +1,6 @@
 //! #17652: size availability belongs to the row, not the preset browser around it.
 use craft_draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, BrushesPanel, brush_row};
+use craft_draw::ui::brush_settings::BrushSizeField;
 use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource, PresetState};
 use craft_ui::primitives::FacePaint;
@@ -134,4 +135,22 @@ fn brushes_size_default_and_restored_availability_show_the_current_value() {
     assert_eq!(fixture.tree().numeric_of(field.node).and_then(|numeric| numeric.value), Some(73.0));
     access_size(&fixture, Some(73.0));
     assert_eq!(host.borrow().size_edits, 0);
+}
+
+#[trial]
+fn brushes_size_available_at_its_only_size_keeps_the_disabled_value() {
+    let diameter = Rc::new(RefCell::new(1.0));
+    let shown = Rc::clone(&diameter);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = BrushSizeField::new("Size", Bind::bound(&mut *shown.borrow_mut()), 1.0).show(ui);
+    });
+    fixture.settle();
+    for role in [Role::SPIN_BUTTON, Role::SLIDER] {
+        let control = named(&fixture, role, "Size");
+        assert!(fixture.tree().is_disabled_key(control.node));
+        assert_eq!(fixture.tree().numeric_of(control.node).and_then(|numeric| numeric.value), Some(1.0));
+    }
+    let field = named(&fixture, Role::SPIN_BUTTON, "Size");
+    assert!(!fixture.tree().value_of(field.node).unwrap_or("").is_empty());
+    assert_eq!(*diameter.borrow(), 1.0);
 }
