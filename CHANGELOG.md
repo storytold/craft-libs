@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-win32: displays and their colour profiles
+
+- `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
+  monitor name, frame in physical pixels and ICC profile file: the one Windows Color System associates with the
+  monitor (current user, then system-wide), else the one GDI colour-manages the display with. It runs in the process,
+  so apps no longer need a script host to read the monitor profile (storytold/photocraft#20947).
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
