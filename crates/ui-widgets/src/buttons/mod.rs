@@ -109,6 +109,10 @@ pub enum ActiveLook {
     /// The `surface.control` fill with no edge, and the glyph in the normal text colour: the open panel's icon of a
     /// dock in VectorCraft 0.24's block look (`PanelTabLook::Block`).
     Control,
+    /// The `surface.inverse` fill with no edge, and the glyph in `text.on_inverse`: a light tile with a dark glyph on a
+    /// dark theme, and the reverse on a light one. It stands apart from the surface by lightness, not by a tint, so
+    /// it reads where the selection fill is too faint to: a dock rail's open panel (`DockConfig::rail_active_look`).
+    Inverted,
 }
 
 /// The look of a push or split button that asks for no variant. An app sets it once at its root (`RootEnv::values`);
