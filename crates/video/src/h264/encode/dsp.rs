@@ -170,6 +170,32 @@ pub fn satd<P: Pixel>(a: &[P], sa: usize, b: &[P], sb: usize, w: usize, h: usize
     total
 }
 
+/// Sum of absolute 8x8 Hadamard-transformed differences of an 8x8 block, scaled (+2 >> 2) to the range of [`satd`].
+pub fn sa8d8<P: Pixel>(a: &[P], sa: usize, b: &[P], sb: usize) -> u32 {
+    let mut d = [[0i32; 8]; 8];
+    for (r, row) in d.iter_mut().enumerate() {
+        for (c, v) in row.iter_mut().enumerate() {
+            *v = a[r * sa + c].get() - b[r * sb + c].get();
+        }
+    }
+    let had = |v: [i32; 8]| -> [i32; 8] {
+        let (a0, a1, a2, a3) = (v[0] + v[1], v[0] - v[1], v[2] + v[3], v[2] - v[3]);
+        let (a4, a5, a6, a7) = (v[4] + v[5], v[4] - v[5], v[6] + v[7], v[6] - v[7]);
+        let (b0, b1, b2, b3) = (a0 + a2, a1 + a3, a0 - a2, a1 - a3);
+        let (b4, b5, b6, b7) = (a4 + a6, a5 + a7, a4 - a6, a5 - a7);
+        [b0 + b4, b1 + b5, b2 + b6, b3 + b7, b0 - b4, b1 - b5, b2 - b6, b3 - b7]
+    };
+    for row in d.iter_mut() {
+        *row = had(*row);
+    }
+    let mut sum = 0u32;
+    for c in 0..8 {
+        let col = had([d[0][c], d[1][c], d[2][c], d[3][c], d[4][c], d[5][c], d[6][c], d[7][c]]);
+        sum += col.iter().map(|v| v.unsigned_abs()).sum::<u32>();
+    }
+    (sum + 2) >> 2
+}
+
 pub fn ssd<P: Pixel>(a: &[P], sa: usize, b: &[P], sb: usize, w: usize, h: usize) -> u64 {
     let mut s = 0u64;
     for r in 0..h {
@@ -221,6 +247,34 @@ mod tests {
                 }
             }
             assert_eq!(satd(&a, 16, &b, 16, w, h), want / 2, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn sa8d_is_the_8x8_hadamard_sum_over_four() {
+        // the 8x8 Sylvester-Hadamard matrix
+        let h = |i: usize, j: usize| if (i & j).count_ones().is_multiple_of(2) { 1i64 } else { -1 };
+        let mut seed = 11u32;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            (seed >> 16) as u8
+        };
+        for _ in 0..50 {
+            let a: Vec<u8> = (0..8 * 12).map(|_| rnd()).collect();
+            let b: Vec<u8> = (0..8 * 10).map(|_| rnd()).collect();
+            let mut sum = 0u64;
+            for u in 0..8 {
+                for v in 0..8 {
+                    let mut t = 0i64;
+                    for y in 0..8 {
+                        for x in 0..8 {
+                            t += h(u, y) * h(v, x) * (i64::from(a[y * 12 + x]) - i64::from(b[y * 10 + x]));
+                        }
+                    }
+                    sum += t.unsigned_abs();
+                }
+            }
+            assert_eq!(u64::from(sa8d8(&a, 12, &b, 10)), (sum + 2) >> 2);
         }
     }
 

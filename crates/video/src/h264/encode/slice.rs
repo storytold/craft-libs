@@ -3,7 +3,7 @@
 use craft_media::bitstream::BitWriter;
 
 use crate::h264::encode::cabac::{BinSink, CabacEncoder, CabacEstimator, Contexts, CostTable};
-use crate::h264::encode::dsp::{sad, sad8, sad16, satd, ssd};
+use crate::h264::encode::dsp::{sa8d8, sad, sad8, sad16, satd, ssd};
 use crate::h264::encode::intra::{Edge4, Edge8, filter8, mode_available, pred_chroma, pred4x4, pred8x8, pred16x16};
 use crate::h264::encode::mbinfo::{MbInfo, MbKind, Mv, Part};
 use crate::h264::encode::nal::{SliceHeader, SliceType, nal};
@@ -21,6 +21,7 @@ mod b_slices;
 mod intra;
 mod macroblock;
 mod motion;
+mod rdoq;
 mod residual;
 
 /// Most active references per list.
@@ -42,6 +43,8 @@ pub struct EncParams {
     /// Extra quarter-pel refinement rounds.
     pub subpel_rounds: u8,
     pub rd: bool,
+    /// Rate-distortion optimised quantisation of luma residuals (CABAC only).
+    pub rdoq: bool,
     pub chroma_qp_offset: i32,
     pub decimate: bool,
     /// Adaptive 4x4/8x8 transform decision for inter macroblocks.
@@ -453,6 +456,70 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             (Some(0), Some(1)) => -2,
             (Some(1), Some(0)) => 2,
             _ => 0,
+        }
+    }
+
+    /// The CABAC context states rate-distortion optimised quantisation prices levels at (`None`: deadzone quantisation).
+    fn rdoq_states(&self) -> Option<&crate::h264::encode::cabac::Contexts> {
+        if !self.f.p.rdoq {
+            return None;
+        }
+        self.cabac.as_ref().map(|c| &c.ctx)
+    }
+
+    /// Quantise a 4x4 luma block (raster) at QP' `qp`: rate-distortion optimised (see [`rdoq`]) when the preset does
+    /// that, else with deadzone `dz`. Returns the number of non-zero levels.
+    fn quant_luma4(&self, t: &mut [i32; 16], qp: u8, dz: Deadzone) -> u32 {
+        match self.rdoq_states() {
+            Some(states) => rdoq::quantise(
+                t,
+                &self.f.qt.mf4[(qp % 6) as usize],
+                15 + u32::from(qp / 6),
+                self.f.p.scan4,
+                0,
+                rdoq::Kind::Luma4x4,
+                self.f.p.field,
+                states,
+                self.f.cost_tab,
+            ),
+            None => quant4(t, self.f.qt, qp, dz, false),
+        }
+    }
+
+    /// Quantise the AC coefficients of an Intra 16x16 luma 4x4 block (raster; the DC coefficient is left as it is) at
+    /// QP' `qp`, like [`Self::quant_luma4`].
+    fn quant_luma_ac4(&self, t: &mut [i32; 16], qp: u8, dz: Deadzone) -> u32 {
+        match self.rdoq_states() {
+            Some(states) => rdoq::quantise(
+                t,
+                &self.f.qt.mf4[(qp % 6) as usize],
+                15 + u32::from(qp / 6),
+                self.f.p.scan4,
+                1,
+                rdoq::Kind::LumaAc,
+                self.f.p.field,
+                states,
+                self.f.cost_tab,
+            ),
+            None => quant4(t, self.f.qt, qp, dz, true),
+        }
+    }
+
+    /// [`Self::quant_luma4`] for an 8x8 block.
+    fn quant_luma8(&self, t: &mut [i32; 64], qp: u8, dz: Deadzone) -> u32 {
+        match self.rdoq_states() {
+            Some(states) => rdoq::quantise(
+                t,
+                &self.f.qt.mf8[(qp % 6) as usize],
+                22 + u32::from(qp / 6),
+                self.f.p.scan8,
+                0,
+                rdoq::Kind::Luma8x8,
+                self.f.p.field,
+                states,
+                self.f.cost_tab,
+            ),
+            None => quant8(t, self.f.qt, qp, dz),
         }
     }
 
