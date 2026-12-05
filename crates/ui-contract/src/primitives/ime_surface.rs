@@ -2,7 +2,6 @@
 //! part an egui focus widget, the IME ownership, the key filter and the edit-command routing; the component reads
 //! `EditorInput` and reports `EditorState`.
 
-use crate::runtime::memory::sub;
 use craft_behavior::PartKey;
 use egui::Id;
 
@@ -15,7 +14,7 @@ pub struct ImeSurface {
 impl ImeSurface {
     /// The surface of the editor part `key` of component `id`.
     pub(crate) fn of(id: Id, key: PartKey) -> Self {
-        ImeSurface { widget: sub(id, ("editor", key)) }
+        ImeSurface { widget: crate::runtime::ime::editor_widget(id, key) }
     }
 
     /// The egui widget that holds key focus and owns the IME.

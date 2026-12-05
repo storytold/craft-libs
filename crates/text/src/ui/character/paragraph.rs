@@ -229,9 +229,9 @@ impl<'a> ParagraphControls<'a> {
     }
 
     /// As [`show`](Self::show), with the host's rows drawn by `between` after the alignment and direction rows and
-    /// before the indents.
-    pub fn show_with(self, ui: &mut Ui, between: impl FnOnce(&mut Ui)) -> ParagraphControlsOutput {
-        let mut between = Some(between);
+    /// before the indents. `between` runs in every run of the controls' body, its measuring runs included, so its rows
+    /// count in the height the controls measure.
+    pub fn show_with(self, ui: &mut Ui, mut between: impl FnMut(&mut Ui)) -> ParagraphControlsOutput {
         let direction_row = self.direction_row;
         let values = self.values;
         let point_text = self.point_text;
@@ -240,7 +240,7 @@ impl<'a> ParagraphControls<'a> {
         let env = Env::of(ui);
         let words = env.words::<ParagraphWords>();
         let units = env.units();
-        let lengths = Lengths { units: &units, unit: self.unit };
+        let lengths = Lengths { units: &units, unit: self.unit, target: None };
 
         let aligns: Vec<Toggle<ParagraphChange>> =
             align_toggles(values, &words, vertical).into_iter().chain(justify_toggles(values, &words, point_text)).collect();
@@ -251,14 +251,13 @@ impl<'a> ParagraphControls<'a> {
         };
 
         let mut edits: Vec<EditEvent<ParagraphChange>> = Vec::new();
-        let shown = Stack::new().label(self.label).show(ui, |ui, _| {
+        // The controls are as wide as the room their fill-width fields lay out in.
+        let shown = Stack::new().fill_width().label(self.label).show(ui, |ui, _| {
             edits.extend(toggle_row(ui, Some(&words.alignment), &aligns));
             if direction_row != DirectionRow::Hidden {
                 edits.extend(toggle_row(ui, Some(&words.direction), &directions));
             }
-            if let Some(between) = between.take() {
-                between(ui);
-            }
+            between(ui);
 
             Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
                 let start = LengthRow {

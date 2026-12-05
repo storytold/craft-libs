@@ -2,19 +2,19 @@
 
 use super::view_words::{EventWords, FindingsWords, UndoWords};
 use super::{
-    EventLevel, EventList, EventLog, EventLogState, Finding, Findings, FindingsList, FindingsSummary, List, ListRow, LogEvent, OpenSet, RowEvent,
-    RowInk, Severity, ThumbSize, ThumbTarget, ToggleCell, UndoList, UndoMark, UndoRows, footer_text,
+    EventLevel, EventList, EventListLayout, EventLog, EventLogState, Finding, Findings, FindingsList, FindingsSummary, List, ListRow, LogEvent,
+    OpenSet, RowEvent, RowInk, Severity, ThumbSize, ThumbTarget, ToggleCell, UndoList, UndoMark, UndoRows, footer_text,
 };
-use crate::buttons::Button;
+use crate::buttons::{Button, ControlPlace};
 use crate::contract::{
-    Bind, CollectionEvent, ColumnSpec, Entry, Props as _, ScrollAnchor, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn, ToggleEdit,
-    WordSetCx as _, request_rename,
+    Bind, CollectionEvent, ColumnSpec, DragScope, DragSelection, Entry, LeastWidth, Props as _, ReorderRule, ScrollAnchor, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, ToggleEdit, WordSetCx as _, request_rename,
 };
 use crate::layout_components::Stack;
 use crate::menu::Menu;
 use crate::popover::Popover;
 use crate::primitives::{ContentPainterCx, IconSpec, Span};
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::{Env, Label, with_env};
 use crate::style::{Corners, SurfaceKind};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, ValueAt, story};
 use crate::tile_grid::GroupHeads;
@@ -53,6 +53,32 @@ fn names(count: usize) -> Vec<String> {
 fn list(ui: &mut Ui, count: usize) -> StoryOutput {
     let names = names(count);
     List::<usize>::new("Layers").empty("No layers").show_items(ui, &Names(&names), &mut |key, _| ListRow::new(names[*key].clone())).into()
+}
+
+/// A page's own list of places beside its content, in the `SideMenu` place: large rows with the large icon and the
+/// large body text, one of them chosen, as a File page's Open places show them.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, title = "In a side menu")]
+fn list_in_side_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let places = [("Home", "home"), ("Browse", "open"), ("Saved", "save")];
+    let names: Vec<String> = places.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let shown = Stack::new().least_width(LeastWidth::SideMenu).show(ui, |ui, _| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(ControlPlace::SideMenu);
+            },
+            |ui| {
+                let selection = data.bind("selection", Selection::single(0_usize));
+                List::<usize>::new("Open from")
+                    .select(SelectMode::Single)
+                    .sizing(Sizing::FillWidth)
+                    .natural_height(true)
+                    .selection(selection)
+                    .show_items(ui, &Names(&names), &mut |key, _| ListRow::new(names[*key].clone()).icon(IconSpec::svg(IconId::new(places[*key].1))));
+            },
+        );
+    });
+    shown.into()
 }
 
 const EYE: ColumnKey = ColumnKey::new("eye");
@@ -444,6 +470,82 @@ fn list_tree_group(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     out.into()
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct SiblingRows {
+    order: Vec<usize>,
+    open: OpenSet<usize>,
+    selection: Selection<usize>,
+}
+
+impl SiblingRows {
+    fn new() -> Self {
+        Self { order: (0..TREE.len()).collect(), open: first_open(), selection: Selection::new(vec![1, 2], Some(2), Some(1)) }
+    }
+
+    fn shown(&self) -> Vec<usize> {
+        let mut closed = None;
+        self.order
+            .iter()
+            .copied()
+            .filter(|&key| {
+                let depth = TREE[key].1;
+                if closed.is_some_and(|held| depth > held) {
+                    return false;
+                }
+                closed = (is_group(key) && !self.open.is_open(&key)).then_some(depth);
+                true
+            })
+            .collect()
+    }
+
+    fn reorder(&mut self, key: usize, to: usize, shown: &[usize]) {
+        let Some(from) = self.order.iter().position(|held| *held == key) else { return };
+        let depth = TREE[key].1;
+        let end = (from + 1..self.order.len()).find(|&at| TREE[self.order[at]].1 <= depth).unwrap_or(self.order.len());
+        let next = shown.iter().copied().filter(|held| *held != key).nth(to);
+        // The flattened destination can name a descendant carried by its group's block: that is no move.
+        if next.is_some_and(|next| self.order[from..end].contains(&next)) {
+            return;
+        }
+        let block: Vec<_> = self.order.drain(from..end).collect();
+        let insert = next.and_then(|key| self.order.iter().position(|held| *held == key)).unwrap_or(self.order.len());
+        self.order.splice(insert..insert, block);
+    }
+}
+
+/// A layers tree that clamps drops to sibling subtrees, selects an unselected row at drag start and carries only
+/// the grabbed row even in a multiple selection. The ordinary tree and layers stories retain their default policies.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, group = "Drag policies", title = "Sibling reorder")]
+fn list_sibling_reorder(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = data.value("siblings", SiblingRows::new());
+    let shown = rows.shown();
+    let out = List::<usize>::new("Layers")
+        .tree(true)
+        .natural_height(true)
+        .reorder(ReorderRule::new().siblings_only())
+        .drag_selection(DragSelection::SelectUnselected)
+        .drag_scope(DragScope::Grabbed)
+        .selection(Bind::bound(&mut rows.selection))
+        .show_items(ui, &TreeNodes { shown: &shown, open: &rows.open }, &mut |key, icx| {
+            let (name, depth) = TREE[*key];
+            let row = ListRow::new(name).depth(depth);
+            if is_group(*key) { row.group(icx.row.open) } else { row }
+        });
+    let groups: Vec<_> = (0..TREE.len()).filter(|&key| is_group(key)).collect();
+    for event in &out.events {
+        match event {
+            CollectionEvent::Open(change) => rows.open.apply(&change.key, change.open, change.all, &groups),
+            CollectionEvent::Reorder(edit) => {
+                if let Some(moved) = edit.value() {
+                    rows.reorder(moved.key, moved.to, &shown);
+                }
+            }
+            _ => {}
+        }
+    }
+    out.into()
+}
+
 /// Rows with the "More" button of `row_menu`, shown on the hovered and the selected row: a click on it opens the host's
 /// row menu, whose rows act on the row the list reports for the open menu (`CollectionResponse::menu`); its Rename
 /// opens that row's rename field.
@@ -600,6 +702,20 @@ fn event_list(ui: &mut Ui, count: usize) -> StoryOutput {
 #[story(EventList<'static>, covers = [Default, Many], drive = Drive::Never)]
 fn event_list_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     event_list(ui, 12)
+}
+
+/// The console layout: one mono line per event, oldest first, in the level's tone, following the newest line.
+#[story(EventList<'static>, covers = [], drive = Drive::Never)]
+fn event_list_console(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let events = events(12);
+    let log = EventLog::new(&events, &EventLogState::default()).oldest_first();
+    EventList::new("Console")
+        .layout(EventListLayout::Console)
+        .show_items(ui, &log, &mut |_, icx| {
+            let Some(event) = log.event(icx.at) else { return ListRow::spacer() };
+            event.console_row(&icx.words::<EventWords>(), icx.format())
+        })
+        .into()
 }
 
 #[story(EventList<'static>, covers = [One], drive = Drive::Never)]

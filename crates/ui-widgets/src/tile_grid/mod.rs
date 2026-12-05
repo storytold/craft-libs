@@ -3,6 +3,7 @@
 //! The data types of a tile (badges, status, marks, the caption's place) live here; `TileGrid` shows tiles in
 //! rows and columns and reads the tile size from the value a `ThumbnailSlider` edits.
 
+mod fit;
 pub(crate) mod grid;
 mod headers;
 mod layout;
@@ -16,10 +17,11 @@ use crate::runtime::env::Label;
 use craft_behavior::IconId;
 use craft_theme::variant::Tone;
 
-pub use grid::{GridEvent, GridZoom, GroupHeads, RatingKeys, TileGrid, TileGridOutput, TileGridStyle};
-pub use layout::{Around, ArrangeSpacing, GridLayout, TailRow, TileArrangement, TileGroup, TileRow, Tiling, arrange, aspects_of};
+pub use fit::fit_columns;
+pub use grid::{ColumnRule, GridEvent, GridZoom, GroupHeads, RatingKeys, TileGrid, TileGridOutput, TileGridStyle};
+pub use layout::{Around, ArrangeSpacing, GridLayout, HeaderScroll, TailRow, TileArrangement, TileGroup, TileRow, Tiling, arrange, aspects_of};
 pub use slider::{ThumbnailSlider, ThumbnailSliderStyle, TileZoom, ZoomStep};
-pub use tile::{StackLook, Tile, TileActionPlace, TileOutput, TilePartEvent, TileStyle};
+pub use tile::{GlyphLayout, PictureEdge, StackLook, Tile, TileActionPlace, TileOutput, TilePartEvent, TileStyle};
 pub use words::TileWords;
 
 /// Where a tile's caption goes.
@@ -29,11 +31,36 @@ pub enum CaptionPlace {
     /// Under the picture.
     #[default]
     Below,
+    /// Under the picture, centred on up to two lines: a long name wraps before it is cut. The band keeps room for
+    /// both lines on every tile, so the tiles of a row stay one height (DeckCraft's New page).
+    BelowWrapped,
     /// In a column at the picture's reading start, top aligned: the name, crossed by a slash on a hidden tile, and
     /// the tile's marks under it, one per line. The tile is that much wider than its picture.
     Start,
     /// No caption: the picture takes the whole tile.
     None,
+}
+
+/// The type of the name under the picture of a tile that is not a card (a card's name follows its [`CardText`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CaptionType {
+    /// Small print in the muted ink: a grid of many pictures, where the name only labels the picture.
+    #[default]
+    Small,
+    /// Body text in the normal ink: a page of a few large choices, each named in reading size (DeckCraft's New and
+    /// Home pages).
+    Body,
+}
+
+impl CaptionType {
+    /// The type role of the name.
+    pub(crate) fn role(self) -> craft_theme::TypeRole {
+        match self {
+            CaptionType::Small => craft_theme::TypeRole::Caption,
+            CaptionType::Body => craft_theme::TypeRole::Body,
+        }
+    }
 }
 
 /// How a framed card (`TileGrid::card`) sets its name and detail.
@@ -44,32 +71,42 @@ pub enum CardText {
     /// reading start.
     #[default]
     File,
-    /// For cards of presets (New Document): a regular name and the detail under it, both centred.
+    /// For cards of presets (New Document): the body type's name and the detail under it, both centred.
     Preset,
+    /// For cards of presets whose name stands out (`PresetCardLook::OutlineStrong`): a strong name and the detail under
+    /// it, both centred.
+    PresetStrong,
     /// For cards of page presets (`Tile::page`: VectorCraft's New Document and start page): a strong name on up to two
     /// lines and the detail right under it, all centred, on a flat card: no fill of its own at rest, the hover fill
     /// under the pointer, and the hover fill with an accent edge while selected.
     Page,
+    /// `Page`'s name, detail, hover fill and selection edge on a resting tile: at rest the card lays a light veil of
+    /// `surface.scrim` over the surface under it.
+    PageTile,
 }
 
 impl CardText {
     /// The type role of the name.
     pub(super) fn name_role(self) -> craft_theme::TypeRole {
         match self {
-            CardText::File => craft_theme::TypeRole::BodyStrong,
+            CardText::File | CardText::PresetStrong | CardText::Page | CardText::PageTile => craft_theme::TypeRole::BodyStrong,
             CardText::Preset => craft_theme::TypeRole::Body,
-            CardText::Page => craft_theme::TypeRole::BodyStrong,
         }
     }
 
     /// Whether the name and detail are centred in the card.
     pub(super) fn centred(self) -> bool {
-        matches!(self, CardText::Preset | CardText::Page)
+        matches!(self, CardText::Preset | CardText::PresetStrong | CardText::Page | CardText::PageTile)
     }
 
     /// The lines the card keeps for the name.
     pub(super) fn name_lines(self) -> u8 {
-        if self == CardText::Page { 2 } else { 1 }
+        if self.page() { 2 } else { 1 }
+    }
+
+    /// Whether the card is a page card (`Page` or `PageTile`).
+    pub(super) fn page(self) -> bool {
+        matches!(self, CardText::Page | CardText::PageTile)
     }
 }
 

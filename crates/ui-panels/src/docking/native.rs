@@ -129,7 +129,7 @@ pub fn waited(ctx: &Context, opening: &Opening, output: &FloatingGroupOutput) {
 /// app window's is recorded, with the rect `kept` gives for the rect the OS shows the window at (outer top-left corner
 /// and inner size, in desktop points), so a collapsed window keeps its expanded rect
 /// ([`WindowColumn::kept`](super::WindowColumn::kept)). `None` while the model already holds what the OS reports, so a
-/// window at rest costs no action.
+/// window at rest costs no action. A caller skips it while the window's move runs ([`FloatingGroupOutput::moving`]).
 #[doc(hidden)]
 pub fn reported<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, kept: impl FnOnce(Rect) -> Rect) -> Option<Action<P>> {
     let panel = window.panels().next()?;
@@ -147,6 +147,24 @@ pub fn reported<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: Viewpor
         near && next == *saved
     });
     (!settled).then(|| Action::set_native(panel.clone(), Some(next)))
+}
+
+/// The action that records the place a drop in the main window moves the native window `window` to: `rect`, the
+/// window's rect in the main window's points the drop marked, at its place on the desktop, the window keeping its own
+/// size. An open window stays at its recorded placement ([`opening`]), so a move of its rect alone would leave it where
+/// it was. `None` for a window with no recorded placement, which opens at its rect ([`restore`]), and while the main
+/// window has not reported its place.
+#[doc(hidden)]
+pub fn dropped<P: Clone>(ctx: &Context, window: &Floating<P>, rect: Rect) -> Option<Action<P>> {
+    let panel = window.panels().next()?;
+    let mut next = window.native.clone()?;
+    let main = WindowHost::of(ctx).facts(ViewportId::ROOT)?;
+    let at = rect.min + main.inner.min.to_vec2();
+    next.normal.pos = at.into();
+    next.position_px = Some([(at.x * next.scale).round() as i32, (at.y * next.scale).round() as i32]);
+    next.maximized = false;
+    next.fullscreen = false;
+    Some(Action::set_native(panel.clone(), Some(next)))
 }
 
 /// Sends the native window shown in `viewport`, which the dock model records at `recorded` (its outer top-left

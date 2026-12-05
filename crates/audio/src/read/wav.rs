@@ -3,11 +3,8 @@
 
 use super::source::Src;
 use crate::pcm::{PcmKind, le_u16, le_u32, le_u64, tag};
-use crate::wav::{GUID_TAIL, WAVE_FORMAT_EXTENSIBLE, WAVE_FORMAT_IEEE_FLOAT, WAVE_FORMAT_PCM};
+use crate::wav::{AMBISONIC_TAIL, GUID_TAIL, WAVE_FORMAT_EXTENSIBLE, WAVE_FORMAT_IEEE_FLOAT, WAVE_FORMAT_PCM};
 use crate::{AudioError, AudioInfo, BwfInfo, ChannelLayout, CodecId, Container, Result, SampleFormat};
-
-/// Tail of the Ambisonic subtype GUIDs {0000000x-0721-11D3-8644-C8C1CA000000}: PCM (x = 1) and float (x = 3) as well.
-const AMBISONIC_TAIL: [u8; 14] = [0x00, 0x00, 0x21, 0x07, 0xD3, 0x11, 0x86, 0x44, 0xC8, 0xC1, 0xCA, 0x00, 0x00, 0x00];
 
 /// Parsed WAV layout (no sample data decoded yet).
 pub(crate) struct WavLayout {
@@ -106,6 +103,12 @@ fn parse_bext(c: &[u8]) -> Option<BwfInfo> {
     let lo = u64::from(le_u32(c, 338)?);
     let hi = u64::from(le_u32(c, 342)?);
     Some(BwfInfo {
+        umid: le_u16(c, 346).filter(|&version| version >= 1).and_then(|_| {
+            let identifier: [u8; 32] = c.get(348..380)?.try_into().ok()?;
+            let source_pack = c.get(380..412)?.try_into().ok()?;
+            (identifier.starts_with(&[6, 10, 43, 52]) && matches!(identifier[12], 0x13 | 0x33))
+                .then(|| Box::new(crate::BwfUmid { identifier, source_pack }))
+        }),
         description: fixed_str(c.get(0..256)?),
         originator: fixed_str(c.get(256..288)?),
         originator_reference: fixed_str(c.get(288..320)?),
@@ -359,7 +362,8 @@ pub(crate) fn parse(src: &Src<'_>) -> Result<WavParse> {
                         ixml_time = ixml_time_reference(&small(IXML_MAX as u64));
                     }
                 }
-                b"ds64" => ds64_data = le_u64(&small(64), 8),
+                // The sizes come from the first `ds64` chunk that holds them.
+                b"ds64" if ds64_data.is_none() => ds64_data = le_u64(&small(64), 8),
                 _ => {}
             }
         }

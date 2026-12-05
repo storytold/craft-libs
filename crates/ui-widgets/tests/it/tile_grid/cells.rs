@@ -2,7 +2,7 @@
 //! changes, and packs tiles without a caption closer than captioned ones.
 
 use craft_behavior::{IconId, keyed};
-use craft_ui::contract::ShowCollection as _;
+use craft_ui::contract::{Props as _, ShowCollection as _, Sizing};
 use craft_ui::primitives::IconSpec;
 use craft_ui::testing::{Fixture, pointer, trial, widest_runs};
 use craft_ui::tile_grid::{CaptionPlace, Tile, TileActionPlace, TileGrid};
@@ -58,6 +58,33 @@ fn content_cells_fit_the_icons_and_keep_their_measure() {
     assert!(widest_runs(cells.ctx()).is_empty(), "a pointer move measured the tiles again: {:?}", widest_runs(cells.ctx()));
 }
 
+/// A content-sized grid of `count` icon cells that asks for nine columns, with an empty text.
+fn nine_columns(count: usize) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&KEYS[..count], |key: &usize| *key);
+        let grid = TileGrid::new("Icons")
+            .caption(CaptionPlace::None)
+            .content_cells()
+            .card_columns(9)
+            .sizing(Sizing::Content)
+            .empty("No icons match.")
+            .rows_stamp(1);
+        let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Icon {key}")).icon(IconSpec::svg(IconId::new("settings"))));
+    });
+    fixture.room(Vec2::new(1600.0, 400.0));
+    fixture.settle();
+    fixture
+}
+
+/// With no tiles there is no cell to size the asked columns from: an empty content-cell grid is no wider than the same
+/// grid with its columns full, not as wide as the columns of thumbnail cards.
+#[trial]
+fn an_empty_content_cell_grid_asks_no_wider_than_its_full_columns() {
+    let width = |fixture: &Fixture| fixture.by_label("Icons").expect("the grid has a node").rect.width();
+    let (full, empty) = (nine_columns(9), nine_columns(0));
+    assert!(width(&empty) <= width(&full), "the empty grid ({}) is wider than its full columns ({})", width(&empty), width(&full));
+}
+
 fn photo_grid(caption: CaptionPlace) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
         let source = keyed(&KEYS, |key: &usize| *key);
@@ -79,4 +106,50 @@ fn bare_tiles_pack_closer_than_captioned_tiles() {
     };
     let (bare, captioned) = (photo_grid(CaptionPlace::None), photo_grid(CaptionPlace::Below));
     assert!(pitch(&bare) < pitch(&captioned), "bare tiles sit closer than captioned ones");
+}
+
+/// A thumbnail grid of `count` tiles with no content version, in a row that does not give it a width when `in_row`,
+/// else on its own with `Sizing::Content`: the fixture, and how many tiles the grid built in one settled frame.
+fn unstamped_grid(count: usize, in_row: bool) -> (Fixture, usize) {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Row;
+    let keys: Vec<usize> = (0..count).collect();
+    let built = Rc::new(Cell::new(0usize));
+    let counted = Rc::clone(&built);
+    let mut fixture = Fixture::new(move |ui| {
+        let show = |ui: &mut egui::Ui| {
+            let source = keyed(&keys, |key: &usize| *key);
+            let grid = TileGrid::new("Glyphs").caption(CaptionPlace::None);
+            let grid = if in_row { grid } else { grid.sizing(Sizing::Content) };
+            let _ = grid.show_items(ui, &source, &mut |key, _| {
+                counted.set(counted.get() + 1);
+                Tile::new(format!("Glyph {key}"))
+            });
+        };
+        if in_row {
+            Row::new().show(ui, |ui, _| show(ui));
+        } else {
+            show(ui);
+        }
+    });
+    fixture.room(Vec2::new(360.0, 600.0)).settle();
+    built.set(0);
+    fixture.frame(Vec::new());
+    (fixture, built.get())
+}
+
+/// Thumbnail cards take their size from the zoom, so a grid that takes its width from its content builds the tiles in
+/// view only: a source ten times longer builds no more tiles in a frame, and the first tile still shows.
+#[trial]
+fn a_thumbnail_grid_sized_from_its_content_builds_only_the_tiles_in_view() {
+    for in_row in [true, false] {
+        let (short, short_built) = unstamped_grid(100, in_row);
+        let (_, long_built) = unstamped_grid(1000, in_row);
+        assert!(short_built > 0, "the frame builds the tiles in view (in a row: {in_row})");
+        assert!(short_built < 100, "a frame builds fewer tiles than the grid's 100: {short_built} (in a row: {in_row})");
+        assert_eq!(long_built, short_built, "a grid of 1000 tiles builds as many tiles in a frame as one of 100 (in a row: {in_row})");
+        let first = short.by_label("Glyph 0").expect("the first tile has a node");
+        assert!(short.visible(&first).is_some(), "the first tile is in view (in a row: {in_row})");
+        assert!(first.rect.width() > 0.0, "the grid gives its first tile room (in a row: {in_row})");
+    }
 }

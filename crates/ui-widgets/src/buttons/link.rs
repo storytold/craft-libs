@@ -2,6 +2,7 @@
 
 use super::ButtonOutput;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, Role, Styled as _};
+use crate::display::Shade;
 use crate::primitives::{Span, TextLayout, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, Stateful, StyleCx, TextLook, TypeRole};
@@ -77,6 +78,16 @@ pub struct Link {
     #[style_key]
     #[prop]
     tone: Option<Tone>,
+    /// The text shade the link takes its colour from, in place of the accent, as `Text` reads it: a status bar's
+    /// readout that opens its setting reads as the text beside it. A tone wins over it.
+    #[style_key]
+    #[prop]
+    shade: Option<Shade>,
+    /// The link sits on the inverse surface (a toast): it reads in `text.on_inverse` in place of the accent, the
+    /// tone or the shade, and stays underlined whatever the app's `LinkLook`.
+    #[style_key]
+    #[prop(flag)]
+    on_inverse: bool,
     /// The text before and after the link when it sits in a sentence.
     sentence: Option<(Label, Label)>,
     laid: Laid,
@@ -86,8 +97,18 @@ impl Link {
     /// A link labelled `label`, in body type.
     pub fn new(label: impl Into<Label>) -> Self {
         use crate::contract::Props as _;
-        Link { common: Common::new(), url: None, role: TypeRole::Body, wrap: Wrap::Line, tone: None, sentence: None, laid: Laid::default() }
-            .label(label)
+        Link {
+            common: Common::new(),
+            url: None,
+            role: TypeRole::Body,
+            wrap: Wrap::Line,
+            tone: None,
+            shade: None,
+            on_inverse: false,
+            sentence: None,
+            laid: Laid::default(),
+        }
+        .label(label)
     }
 
     /// Sets the link in a wrapped paragraph `before` + the label + `after`, in the body ink. Only the link's characters
@@ -141,15 +162,25 @@ impl Component for Link {
     type Output = ButtonOutput;
 
     fn style(cx: &StyleCx<'_>, key: LinkStyleKey) -> LinkStyle {
-        let text = match key.tone {
-            Some(tone) => {
-                let color = cx.tone(tone);
-                TextLook::new(TypeRole::Body, Stateful::new(color).off(States::new(color, color, color, cx.color(cx.tokens.color.text.disabled))))
-            }
+        let ink = &cx.tokens.color.text;
+        let color = match (key.tone, key.shade) {
+            _ if key.on_inverse => Some(cx.color(ink.on_inverse)),
+            (Some(tone), _) => Some(cx.tone(tone)),
+            (None, Some(shade)) => Some(cx.color(match shade {
+                Shade::Muted => ink.muted,
+                Shade::Faint => ink.faint,
+                _ => ink.normal,
+            })),
+            (None, None) => None,
+        };
+        let text = match color {
+            Some(color) => TextLook::new(TypeRole::Body, Stateful::new(color).off(States::new(color, color, color, cx.color(ink.disabled)))),
             // PLAN: `link_look` takes the enabled state while the style is per key, so the off state is the look's own.
             None => cx.link_look(true),
         };
-        LinkStyle { metrics: Metrics::new(), focus: cx.focus_look(), text, underline: cx.env::<super::LinkLook>() == super::LinkLook::Underlined }
+        // On the inverse surface the link reads in the text's own ink, so the underline is its only mark.
+        let underline = key.on_inverse || cx.env::<super::LinkLook>() == super::LinkLook::Underlined;
+        LinkStyle { metrics: Metrics::new(), focus: cx.focus_look(), text, underline }
     }
 
     /// A middle click opens the link in a new tab. In a sentence the node only hovers: its parts take the click.

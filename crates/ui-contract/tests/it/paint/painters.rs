@@ -6,6 +6,432 @@ use egui::{pos2, vec2};
 const EPS: f32 = 1e-3;
 
 #[trial]
+fn content_draw_preserves_clipping_and_dims_disabled_data() {
+    use craft_ui::primitives::{ContentPainterCx, PaintShape};
+    use craft_ui::runtime::env::{Env, with_env};
+    use craft_ui::style::DataColor;
+    use craft_ui::testing::Frames;
+    use egui::{Color32, CornerRadius, Rect, Shape};
+
+    let clip = Rect::from_min_size(pos2(20.0, 30.0), vec2(80.0, 40.0));
+    let data = Color32::from_rgb(30, 170, 210);
+    let mut painted = Vec::new();
+    for enabled in [true, false] {
+        let mut frames = Frames::new();
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            with_env(
+                ui,
+                |scope| scope.enabled = Some(enabled),
+                |ui| {
+                    let env = Env::of(ui);
+                    let content = ContentPainterCx::new(ui.painter().clone(), &env, env.ink);
+                    content.clipped(clip, |cx| {
+                        cx.with_draw(|draw| {
+                            draw.data_fill(&PaintShape::Rect(clip.expand(30.0), CornerRadius::ZERO), DataColor::new(data));
+                        });
+                    });
+                },
+            );
+        });
+        let mut output = frames.take_paint().expect("the content painted");
+        let (actual_clip, fill) = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) if rect.rect.contains_rect(clip) => Some((clipped.clip_rect, rect.fill)),
+                _ => None,
+            })
+            .expect("the data rectangle");
+        assert!(clip.contains_rect(actual_clip), "the supported Draw entry keeps the content clip");
+        assert!(actual_clip.contains(clip.center()), "the clip keeps visible content");
+        painted.push(fill);
+        output.textures_delta.clear();
+    }
+    assert_eq!(painted[0], data, "enabled document colours retain their hue and opacity");
+    assert!(painted[1].a() < painted[0].a(), "disabled data dims through with_draw");
+}
+
+#[trial]
+fn selected_handles_keep_their_geometry_and_disabled_handles_keep_the_disabled_look() {
+    use craft_theme::{Contrast, ControlSize, Mode, Variant};
+    use craft_ui::primitives::HandleShape;
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{Flags, Ink, State, StateMix, StateSet};
+    use craft_ui::testing::{Frames, style};
+    use egui::Shape;
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let mut frames = Frames::new();
+    let look = style::with_cx(&frames.ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| cx.handle());
+    let rest = StateSet::default();
+    let selected = StateSet::new(State::Rest, Flags::SELECTED, StateMix::REST);
+    let disabled = StateSet::new(State::Disabled, Flags::SELECTED, StateMix::REST);
+    for shape in [HandleShape::Square, HandleShape::Circle, HandleShape::Diamond] {
+        let paint = |frames: &mut Frames, state: &StateSet| {
+            style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+                draw.handle(&look, shape, pos2(70.0, 80.0), state);
+            })
+            .0
+        };
+        let base = paint(&mut frames, &rest);
+        let on = paint(&mut frames, &selected);
+        let off = paint(&mut frames, &disabled);
+        assert_eq!(base.iter().map(Shape::visual_bounding_rect).collect::<Vec<_>>(), on.iter().map(Shape::visual_bounding_rect).collect::<Vec<_>>());
+        let fill = |shapes: &[Shape]| {
+            shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Rect(rect) => Some(rect.fill),
+                    Shape::Circle(circle) => Some(circle.fill),
+                    Shape::Path(path) => Some(path.fill),
+                    _ => None,
+                })
+                .expect("the handle has a fill")
+        };
+        assert_ne!(fill(&base), fill(&on), "selection is visible without altering geometry");
+        assert_ne!(fill(&off), fill(&on), "disabled takes priority over selection");
+        let disabled_plain = paint(&mut frames, &StateSet::new(State::Disabled, Flags::empty(), StateMix::REST));
+        assert_eq!(fill(&off), fill(&disabled_plain), "selection cannot replace the disabled look");
+        // A Draw fade must also reach delegated handle geometry.
+        let (faded, _) = style::paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.faded(0.5, |draw| draw.handle(&look, shape, pos2(70.0, 80.0), &selected));
+        });
+        assert!(fill(&faded).a() < fill(&on).a());
+    }
+}
+
+#[trial]
+fn delegated_handles_keep_content_clips_and_dim_disabled_data() {
+    use craft_ui::primitives::{ContentPainterCx, HandleShape};
+    use craft_ui::runtime::env::{Env, with_env};
+    use craft_ui::style::StateSet;
+    use craft_ui::testing::Frames;
+    use egui::{Rect, Shape};
+
+    let clip = Rect::from_min_size(pos2(40.0, 50.0), vec2(30.0, 20.0));
+    for shape in [HandleShape::Square, HandleShape::Circle, HandleShape::Diamond] {
+        let mut fills = Vec::new();
+        for enabled in [true, false] {
+            let mut frames = Frames::new();
+            frames.record_paint();
+            frames.frame(Vec::new(), |ui| {
+                with_env(
+                    ui,
+                    |scope| scope.enabled = Some(enabled),
+                    |ui| {
+                        let env = Env::of(ui);
+                        let content = ContentPainterCx::new(ui.painter().clone(), &env, env.ink);
+                        let look = content.style_cx().handle();
+                        content.clipped(clip, |cx| {
+                            cx.with_draw(|draw| draw.handle(&look, shape, clip.left_center(), &StateSet::default()));
+                        });
+                    },
+                );
+            });
+            let mut output = frames.take_paint().expect("the handle painted");
+            let (actual_clip, bounds, fill) = output
+                .shapes
+                .iter()
+                .find_map(|clipped| {
+                    let bounds = clipped.shape.visual_bounding_rect();
+                    if bounds.center().distance(clip.left_center()) > EPS {
+                        return None;
+                    }
+                    let fill = match &clipped.shape {
+                        Shape::Rect(rect) if rect.fill.a() > 0 => rect.fill,
+                        Shape::Circle(circle) if circle.fill.a() > 0 => circle.fill,
+                        Shape::Path(path) if path.fill.a() > 0 => path.fill,
+                        _ => return None,
+                    };
+                    Some((clipped.clip_rect, bounds, fill))
+                })
+                .expect("the handle has a visible fill");
+            assert!(bounds.left() < clip.left(), "the handle straddles the content clip");
+            assert!(clip.contains_rect(actual_clip) && actual_clip.contains(clip.center()), "delegated geometry keeps the content clip");
+            fills.push(fill);
+            output.textures_delta.clear();
+        }
+        assert!(fills[1].a() < fills[0].a(), "disabled content dims delegated handles through Draw's data path");
+    }
+}
+
+// A kept mesh paints as one shape the triangles its shapes paint when drawn one by one, and the context tessellates it
+// again only for a new key or a new display scale: an equal key reuses the mesh without calling the build.
+#[trial]
+fn a_kept_mesh_paints_its_shapes_and_is_tessellated_again_only_for_a_new_key_or_scale() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::primitives::{PaintShape, StrokeWidth, take_kept_mesh_builds};
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{DataColor, Ink};
+    use craft_ui::testing::{Frames, style};
+    use egui::epaint::{ClippedShape, Primitive};
+    use egui::{Color32, CornerRadius, Id, Rect, Shape};
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let square = |x: f32| PaintShape::Rect(Rect::from_center_size(pos2(x, 40.0), vec2(6.0, 6.0)), CornerRadius::ZERO);
+    let dot = |x: f32| PaintShape::Circle(pos2(x, 60.0), 3.0);
+    let data = DataColor::new(Color32::from_rgb(200, 90, 20));
+    let id = Id::unique("kept marks");
+    let mut frames = Frames::new();
+    let vertices = |frames: &Frames, shapes: Vec<Shape>| {
+        let clipped = shapes.into_iter().map(|shape| ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            shape,
+            transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
+        });
+        let primitives = frames.ctx.tessellate(clipped.collect(), frames.ctx.pixels_per_point());
+        let positions = primitives.into_iter().flat_map(|primitive| match primitive.primitive {
+            Primitive::Mesh(mesh) => mesh.vertices.into_iter().map(|vertex| (vertex.pos, vertex.color)).collect(),
+            Primitive::Callback(_) => Vec::new(),
+        });
+        positions.collect::<Vec<_>>()
+    };
+    let (direct, _) = style::paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+        for x in [20.0, 40.0] {
+            draw.data_fill(&square(x), data);
+            draw.stroke(&square(x), StrokeWidth::Thin, data);
+            draw.stroke(&dot(x), StrokeWidth::Medium, data);
+        }
+    });
+    assert!(direct.len() >= 6, "drawn one by one, each mark is its own shape: {}", direct.len());
+    let kept = |frames: &mut Frames, xs: [f32; 2]| {
+        let (shapes, _) = style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.kept_mesh(id, &xs, |shapes| {
+                for x in xs {
+                    shapes.data_fill(&square(x), data);
+                    shapes.stroke(&square(x), StrokeWidth::Thin, data);
+                    shapes.stroke(&dot(x), StrokeWidth::Medium, data);
+                }
+            });
+        });
+        shapes
+    };
+    let builds = |frames: &Frames| take_kept_mesh_builds(&frames.ctx);
+    builds(&frames);
+    let first = kept(&mut frames, [20.0, 40.0]);
+    assert_eq!(builds(&frames), 1, "the first call tessellates");
+    assert!(matches!(first.as_slice(), [Shape::Mesh(_)]), "one mesh: {first:?}");
+    assert_eq!(vertices(&frames, first.clone()), vertices(&frames, direct), "the mesh is the triangles of its shapes");
+
+    assert_eq!(kept(&mut frames, [20.0, 40.0]), first, "an equal key paints the kept mesh");
+    assert_eq!(builds(&frames), 0, "an equal key builds nothing");
+
+    let moved = kept(&mut frames, [20.0, 50.0]);
+    assert_eq!(builds(&frames), 1, "a new key tessellates again");
+    assert_ne!(moved, first, "and paints the new marks");
+
+    frames.ctx.set_pixels_per_point(2.0);
+    kept(&mut frames, [20.0, 50.0]);
+    assert_eq!(builds(&frames), 1, "a new display scale tessellates again");
+
+    // A filled dot is a polygon of plain color: no vertex samples the font atlas, which text later in the frame can
+    // grow after the mesh is made.
+    let (filled, _) = style::paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+        draw.kept_mesh(Id::unique("kept dot"), &(), |shapes| shapes.data_fill(&PaintShape::Circle(pos2(20.0, 20.0), 2.0), data));
+    });
+    let [Shape::Mesh(mesh)] = filled.as_slice() else { panic!("one mesh: {filled:?}") };
+    assert!(!mesh.vertices.is_empty(), "the dot paints");
+    assert!(mesh.vertices.iter().all(|vertex| vertex.uv == egui::epaint::WHITE_UV), "the dot reads no glyph or disc from the atlas");
+}
+
+// On a layer the context scales, a kept mesh and a filled polygon keep a one-pixel soft edge, as the layer's other
+// shapes do, rather than an edge scaled with the layer.
+#[trial]
+fn a_kept_mesh_on_a_scaled_layer_keeps_a_one_pixel_soft_edge() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::primitives::{Draw, DrawEnv, FlagMark, PaintRecord, PaintShape, take_kept_mesh_builds};
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{DataColor, Ink};
+    use craft_ui::testing::{Frames, style};
+    use egui::emath::TSTransform;
+    use egui::{Color32, Id, Pos2, Shape};
+    use std::cell::RefCell;
+
+    const SCALE: f32 = 4.0;
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let data = DataColor::new(Color32::from_rgb(200, 90, 20));
+    let center = pos2(20.0, 20.0);
+    let radius = 3.0;
+    let square = vec![pos2(40.0, 10.0), pos2(50.0, 10.0), pos2(50.0, 20.0), pos2(40.0, 20.0)];
+    let mut frames = Frames::new();
+    let paint = |frames: &mut Frames, scale: f32| {
+        let record = RefCell::new(PaintRecord::default());
+        frames.frame_shapes(|ui| {
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(scale));
+            let draw = Draw::new(
+                ui.painter(),
+                &record,
+                DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: Ink::default(), mark: FlagMark::default() },
+            );
+            draw.kept_mesh(Id::unique("scaled dot"), &(), |shapes| shapes.data_fill(&PaintShape::Circle(center, radius), data));
+            draw.data_fill(&PaintShape::Polygon(square.clone()), data);
+        })
+    };
+    // The mesh painted around `at` on the scaled layer.
+    let mesh_at = |shapes: &[Shape], at: Pos2| {
+        let at = (at.to_vec2() * SCALE).to_pos2();
+        let meshes = shapes.iter().filter_map(|shape| if let Shape::Mesh(mesh) = shape { Some(mesh) } else { None });
+        let found = meshes.filter(|mesh| mesh.calc_bounds().contains(at)).min_by(|a, b| a.calc_bounds().area().total_cmp(&b.calc_bounds().area()));
+        found.cloned().unwrap_or_else(|| panic!("a mesh covers {at:?}: {shapes:?}"))
+    };
+    take_kept_mesh_builds(&frames.ctx);
+    paint(&mut frames, 1.0);
+    let shapes = paint(&mut frames, SCALE);
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 2, "a new layer scale tessellates the kept mesh again");
+    let dot = mesh_at(&shapes, center);
+    let dot = dot.vertices.iter().map(|vertex| vertex.pos.distance((center.to_vec2() * SCALE).to_pos2())).fold(0.0, f32::max) - radius * SCALE;
+    assert!(dot > 0.0 && dot < 1.0, "the dot's soft edge stays within one pixel on the scaled layer: {dot}");
+    let edge = mesh_at(&shapes, pos2(45.0, 15.0)).calc_bounds().right() - 50.0 * SCALE;
+    assert!(edge > 0.0 && edge < 1.0, "the polygon's soft edge stays within one pixel on the scaled layer: {edge}");
+}
+
+/// A component that paints one kept square.
+#[derive(craft_ui::contract::Component)]
+struct KeptSquare {
+    #[common]
+    common: craft_ui::contract::Common,
+}
+
+impl craft_ui::contract::Component for KeptSquare {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: KeptSquareStyleKey) -> Self::Style {
+        craft_ui_test_kit::contract::PlainStyle::default()
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &craft_ui::contract::Cx<'_, Self>) {
+        use craft_ui::primitives::PaintShape;
+        use craft_ui::style::DataColor;
+        let square = PaintShape::Rect(egui::Rect::from_min_size(cx.rect.min, vec2(12.0, 12.0)), egui::CornerRadius::ZERO);
+        ui.draw().kept_mesh(cx.id.with("kept"), &(), |shapes| shapes.data_fill(&square, DataColor::new(egui::Color32::from_rgb(200, 90, 20))));
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+// A kept mesh goes with the shown state of the component that painted it, and one painted outside a component goes
+// once its id is painted no more: shown again, each is tessellated afresh.
+#[trial]
+fn a_kept_mesh_goes_when_its_painter_is_no_longer_shown() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::contract::{Props as _, Show as _};
+    use craft_ui::primitives::{PaintShape, take_kept_mesh_builds};
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{DataColor, Ink};
+    use craft_ui::testing::{Frames, style};
+    use egui::{Color32, Id};
+
+    let mut frames = Frames::new();
+    let show = |frames: &mut Frames| {
+        frames.frame(vec![], |ui| {
+            let rect = egui::Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 24.0));
+            KeptSquare { common: craft_ui::contract::Common::new() }.id_salt("kept square").show_at(ui, rect);
+        });
+    };
+    take_kept_mesh_builds(&frames.ctx);
+    for _ in 0..3 {
+        show(&mut frames);
+    }
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "a shown component keeps its mesh");
+    for _ in 0..60 {
+        frames.frame(vec![], |_| {});
+    }
+    show(&mut frames);
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "the evicted component's mesh went with it");
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let data = DataColor::new(Color32::from_rgb(200, 90, 20));
+    let id = Id::unique("loose kept dot");
+    let paint = |frames: &mut Frames| {
+        style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.kept_mesh(id, &(), |shapes| shapes.data_fill(&PaintShape::Circle(pos2(20.0, 20.0), 2.0), data));
+        });
+    };
+    for _ in 0..3 {
+        paint(&mut frames);
+    }
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "a mesh painted each frame is kept");
+    for _ in 0..60 {
+        frames.frame(vec![], |_| {});
+    }
+    paint(&mut frames);
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "a mesh no longer painted went");
+}
+
+const INACTIVE_PART: craft_behavior::PartKey = craft_behavior::PartKey::new("inactive marks");
+
+/// An inactive part that paints one square into a kept mesh and one square directly, both in the same data color.
+#[derive(craft_ui::contract::Component)]
+struct InactiveMarks {
+    #[common]
+    common: craft_ui::contract::Common,
+}
+
+impl craft_ui::contract::Component for InactiveMarks {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: InactiveMarksStyleKey) -> Self::Style {
+        craft_ui_test_kit::contract::PlainStyle::default()
+    }
+
+    fn parts(&mut self, rect: egui::Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        cx.part(INACTIVE_PART, rect).sense(craft_behavior::Sense::HOVER).pointer_only("a test surface").inactive(true);
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &craft_ui::contract::Cx<'_, Self>) {
+        use craft_ui::primitives::PaintShape;
+        use craft_ui::style::DataColor;
+        let data = DataColor::new(egui::Color32::from_rgb(200, 90, 20));
+        let square = |x: f32| PaintShape::Rect(egui::Rect::from_min_size(cx.rect.min + vec2(x, 4.0), vec2(12.0, 12.0)), egui::CornerRadius::ZERO);
+        let draw = ui.draw_part(INACTIVE_PART);
+        draw.kept_mesh(cx.id.with("kept"), &(), |shapes| shapes.data_fill(&square(4.0), data));
+        draw.data_fill(&square(40.0), data);
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+// An inactive part's kept mesh paints its data colors in the theme's disabled fill, as its direct fills do, and
+// follows that fill when the theme changes.
+#[trial]
+fn an_inactive_parts_kept_mesh_follows_the_themes_disabled_fill() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::contract::Show as _;
+    use egui::Shape;
+
+    let mut fixture = craft_ui::testing::Fixture::new(|ui| {
+        InactiveMarks { common: craft_ui::contract::Common::new() }.show_at(ui, egui::Rect::from_min_size(pos2(10.0, 10.0), vec2(80.0, 24.0)));
+    });
+    let mut fills = Vec::new();
+    for mode in [Mode::Light, Mode::Dark] {
+        fixture.theme(mode, Contrast::Standard).settle();
+        let shapes = fixture.frame_shapes();
+        let direct = shapes.iter().find_map(|shape| match shape {
+            Shape::Rect(rect) if rect.rect.width() == 12.0 => Some(rect.fill),
+            _ => None,
+        });
+        let direct = direct.unwrap_or_else(|| panic!("{mode:?}: the direct square paints: {shapes:?}"));
+        let kept = shapes.iter().find_map(|shape| match shape {
+            Shape::Mesh(mesh) => Some(mesh.vertices.iter().map(|vertex| vertex.color).collect::<Vec<_>>()),
+            _ => None,
+        });
+        let kept = kept.unwrap_or_else(|| panic!("{mode:?}: the kept square paints: {shapes:?}"));
+        assert!(kept.contains(&direct), "{mode:?}: the kept square is in the direct square's color {direct:?}: {kept:?}");
+        fills.push(direct);
+    }
+    assert_ne!(fills[0], fills[1], "the two themes' disabled fills differ, so the check above can fail");
+}
+
+#[trial]
 fn ellipse_points_lie_on_the_ellipse_whatever_the_conjugate_axes() {
     let center = pos2(50.0, 40.0);
     // A circle of radius 30 turned by 30 degrees and squeezed to a skew: the axes are conjugate, not orthogonal.
