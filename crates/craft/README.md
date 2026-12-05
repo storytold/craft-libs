@@ -35,4 +35,4 @@ Not in the facade, because they are tools or test harnesses: `craft-ui-gallery`,
 
 ## egui fork
 
-`craft::egui_fork::{GIT, REV}` name the egui fork the library is built with, and `check_lockfile(lock)` checks that an app's `Cargo.lock` takes every egui package from it. An app's xtask calls it in its `ci` and `check` commands. The app's workspace must also patch egui to this fork, since `[patch]` applies only at the workspace root.
+`craft::egui_fork::{GIT, REV}` name the egui fork the library is built with, and `check_lockfile(lock)` checks that an app's `Cargo.lock` takes every egui package from it. An app's xtask calls it in its `ci` and `check` commands. The app's workspace must also patch egui to this fork, since `[patch]` applies only at the workspace root. For the same reason it patches skrifa to `vendor/skrifa` with `skrifa = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` at its craft-libs `rev`: epaint draws hinted text with skrifa 0.44, and without the entry the first draw of a tall narrow letter in a face without hinting instructions can fail to return.

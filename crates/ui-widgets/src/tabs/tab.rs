@@ -129,11 +129,13 @@ pub struct TabStyle {
     icon: IconLook,
     /// Under the selected text tab's label: the text colour, the accent under [`TextTabLook::Accent`](super::TextTabLook).
     underline: StyleColor,
-    /// The bar along the selected tab's top edge: the accent in high contrast, none otherwise and on text tabs.
+    /// The bar along the selected tab's top edge: the accent in high contrast and on a document tab in
+    /// [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold), none otherwise and on text tabs.
     indicator: Option<StyleColor>,
     /// A divider at the tab's trailing edge.
     divider: bool,
-    /// The pill a panel tab in [`PanelTabLook::Pill`] shows under its label in place of the surface.
+    /// The pill a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`] shows under its label in place
+    /// of the surface.
     pill: Option<Pill>,
     close_side: CloseSide,
     /// The close glyph's side and its ink at rest and under the pointer under [`TabCloseLook::Glyph`]; none for the icon
@@ -154,8 +156,8 @@ pub struct TabStyle {
     marker_edge: StyleColor,
 }
 
-/// The pill of a panel tab in [`PanelTabLook::Pill`]: its fill in each state, its corners and its height, in the
-/// middle of the tab's height.
+/// The pill of a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`]: its fill in each state, its
+/// corners and its height, in the middle of the tab's height.
 #[derive(Clone, Debug, PartialEq)]
 struct Pill {
     fill: Stateful<StyleColor>,
@@ -405,6 +407,8 @@ impl Component for Tab<'_> {
             key.text_role.unwrap_or(if key.large || accent_text { TypeRole::BodyStrong } else { TypeRole::Body })
         } else if key.large {
             TypeRole::Body
+        } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::PillCaption {
+            TypeRole::SectionCaption
         } else if strong {
             TypeRole::TabTitle
         } else {
@@ -444,16 +448,16 @@ impl Component for Tab<'_> {
         } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Block {
             let control = c(colors.surface.control);
             Stateful::new(c(clear)).off(States::new(c(clear), hover, hover, c(clear))).on(States::new(control, control, control, control))
-        } else if shrinking {
-            // PdfCraft's tabs: an inactive tab under the pointer takes the hover fill, a step short of the selected tab's
-            // panel fill, so hovering never reads as selecting.
+        } else if shrinking || strong {
+            // PdfCraft's and VectorCraft's tabs: an inactive tab under the pointer takes the hover fill, a step short of
+            // the selected tab's panel fill, so hovering never reads as selecting.
             let pressed = c(colors.state.pressed);
             Stateful::new(c(clear)).off(States::new(c(clear), hover, pressed, c(clear))).on(States::new(c(panel), c(panel), c(panel), c(panel)))
         } else {
             Stateful::new(c(clear)).off(States::new(c(clear), c(panel), c(panel), c(clear))).on(States::new(c(panel), c(panel), c(panel), c(panel)))
         };
         // A pill panel tab shows its fill as the pill instead of the surface.
-        let pill = (key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Pill).then(|| {
+        let pill = (key.kind == TabKind::Panel && matches!(key.panel_look, PanelTabLook::Pill | PanelTabLook::PillCaption)).then(|| {
             let control = c(colors.surface.control);
             Pill {
                 fill: Stateful::new(c(clear))
@@ -506,7 +510,7 @@ impl Component for Tab<'_> {
             detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, colors.text.faint)),
             icon: IconLook::new(sizes.icon, label_ink),
             underline: c(if accent_text { colors.accent.solid } else { colors.text.normal }),
-            indicator: (!text_only && cx.contrast() == Contrast::High).then(|| c(colors.accent.solid)),
+            indicator: (!text_only && (strong || cx.contrast() == Contrast::High)).then(|| c(colors.accent.solid)),
             divider: key.kind.trailing_divider(),
             pill,
             close_side: close_side(cx.os, cx.direction.is_rtl()),
