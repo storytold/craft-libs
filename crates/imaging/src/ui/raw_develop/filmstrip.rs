@@ -10,7 +10,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::runtime::env::Env;
 use craft_ui::tile_grid::{Tile, TileGrid, TileMark};
-use egui::{Rect, Response, Ui, load::SizedTexture, pos2};
+use egui::{Rect, Response, Ui, Vec2, load::SizedTexture, pos2};
 
 use super::words::RawDevelopWords;
 
@@ -31,6 +31,17 @@ impl RawFilmItem {
     pub fn new(name: impl Into<String>) -> Self {
         Self { name: name.into(), edited: false, picture: None }
     }
+}
+
+/// The largest rect of the shape of a picture `size` that fits inside `room`, centred in it: a landscape, portrait or square
+/// picture keeps its proportions in the grid's equal cells instead of being stretched to fill them. A picture with no
+/// usable size fills the room.
+fn fit(room: Rect, size: Vec2) -> Rect {
+    if !(size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0) || !(room.width() > 0.0 && room.height() > 0.0) {
+        return room;
+    }
+    let scale = (room.width() / size.x).min(room.height() / size.y);
+    Rect::from_center_size(room.center(), size * scale)
 }
 
 /// The tiles in order, as the grid's item source: the key of a tile is its index.
@@ -94,8 +105,9 @@ impl<'a> RawFilmstrip<'a> {
                     if let Some(picture) = item.picture {
                         let wide = picture.size.x.round().clamp(1.0, f32::from(u16::MAX)) as u16;
                         let high = picture.size.y.round().clamp(1.0, f32::from(u16::MAX)) as u16;
+                        let size = picture.size;
                         tile = tile.thumb(ThumbAspect::new(wide, high), move |cx, rect| {
-                            cx.picture(picture.id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
+                            cx.picture(picture.id, fit(rect, size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
                         });
                     }
                     if item.edited {
