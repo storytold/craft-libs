@@ -44,8 +44,8 @@ pub use labels::AdjustWords;
 pub use levels_editor::{Levels, LevelsClip, LevelsEditor, LevelsEditorOutput, LevelsPart, LevelsWords};
 pub use levels_panel::{LevelsPanel, LevelsPanelOutput};
 pub use mixers::{
-    BlackWhite, BlackWhiteEditor, BlackWhiteOutput, ChannelMixer, ChannelMixerEditor, SelectiveColor, SelectiveColorEditor, SelectiveColorOutput,
-    SelectiveMethod,
+    BlackWhite, BlackWhiteEditor, BlackWhiteOutput, BlackWhitePreset, ChannelMixer, ChannelMixerEditor, SelectiveColor, SelectiveColorEditor,
+    SelectiveColorOutput, SelectiveMethod,
 };
 pub use panel::{AdjustmentsPanel, AdjustmentsPanelOutput};
 pub use session::AdjustSession;

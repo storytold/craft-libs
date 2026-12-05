@@ -6,7 +6,7 @@ pub(crate) mod selective_color;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-pub use black_white::{BlackWhite, BlackWhiteEditor, BlackWhiteOutput};
+pub use black_white::{BlackWhite, BlackWhiteEditor, BlackWhiteOutput, BlackWhitePreset};
 pub use channel_mixer::{ChannelMixer, ChannelMixerEditor};
 pub use selective_color::{SelectiveColor, SelectiveColorEditor, SelectiveColorOutput, SelectiveMethod};
 
