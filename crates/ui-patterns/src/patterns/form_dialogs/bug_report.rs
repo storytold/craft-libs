@@ -32,7 +32,7 @@ craft_ui::words! {
     /// Labels and feedback for the bug report dialog.
     pub struct BugReportWords {
         title: "bugReport.title" = "Report a Bug";
-        description: "bugReport.description" = "What were you trying to do? What went wrong?";
+        description: "bugReport.description" = "What went wrong?";
         kind: "bugReport.kind" = "Issue type";
         performance: "bugReport.performance" = "Performance";
         other: "bugReport.other" = "Other";

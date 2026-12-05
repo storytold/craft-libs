@@ -15,7 +15,7 @@ fn a_failed_submission_keeps_the_description_and_lets_the_reporter_retry_with_de
     let mut fixture = Fixture::new(move |ui| draw.borrow_mut().run(ui));
     fixture.idle(12);
 
-    let description = fixture.by_label("What were you trying to do? What went wrong?").expect("the description");
+    let description = fixture.by_label("What went wrong?").expect("the description");
     let send = fixture.by_label("Send Report").expect("the submit button");
     assert_eq!(access::focused_key(fixture.tree()), description.node, "the report is ready for typing");
     fixture.type_text("  ").idle(2);
