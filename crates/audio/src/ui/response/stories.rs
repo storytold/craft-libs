@@ -1,6 +1,6 @@
 //! Stories of `ResponsePlot`: a parametric equaliser's plot, a graphic equaliser's and a transfer plot.
 
-use super::{NODE, PlotAxis, PlotCurve, PlotNode, ResponsePlot};
+use super::{NODE, PlotAxis, PlotCurve, PlotKind, PlotNode, ResponsePlot};
 use craft_behavior::Mixed;
 use craft_ui::contract::Show as _;
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
@@ -28,7 +28,8 @@ fn bump(frequency: f64) -> Option<f64> {
     (frequency > 25.0).then(|| 6.0 * (-(frequency / 1_000.0).ln().powi(2)).exp())
 }
 
-/// The nine nodes of a parametric equaliser, two of them off; a drag of a node changes its value.
+/// The nine nodes of a parametric equaliser, two of them off, on the editor's taller plot (`PlotKind::Editor`); a drag
+/// of a node changes its value.
 #[story(ResponsePlot<'static>, covers = [Default], drive = Drive::DragChild(Grip::new(NODE)))]
 fn response_parametric_eq(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (values, at) = data.value_at("bands", BANDS.map(|(_, frequency, level)| Mixed::each([frequency, level])));
@@ -43,6 +44,7 @@ fn response_parametric_eq(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .collect();
     ResponsePlot::new("Parametric equaliser", PlotAxis::LogFrequency, -30.0..=30.0)
         .y_step(12.0)
+        .kind(PlotKind::Editor)
         .curve(PlotCurve::new(bump, 0))
         .nodes(nodes)
         .show(ui)

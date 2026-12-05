@@ -533,6 +533,9 @@ pub struct PlotSizes {
     pub width: f32,
     /// Least height.
     pub height: f32,
+    /// The height of a plot that is an editor's main surface, whose points the user drags (a parametric
+    /// equaliser's response). An app that sets `height` and not this keeps its editor plots as tall as its others.
+    pub editor: f32,
     /// The greatest height of a plot that grows with the width it is given (a curve as wide as its panel).
     pub grown: f32,
 }

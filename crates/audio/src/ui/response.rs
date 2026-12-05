@@ -114,6 +114,9 @@ pub struct ResponsePlot<'a> {
     /// The captions of the two corners: the top start and the bottom end.
     #[prop]
     corner_labels: Option<(Label, Label)>,
+    /// Whether the plot is a preview beside its controls or the editor's main surface, which stands taller.
+    #[prop]
+    kind: PlotKind,
     nodes: Vec<PlotNode<'a>>,
     outputs: Vec<NodeOutput>,
 }
@@ -131,6 +134,7 @@ impl<'a> ResponsePlot<'a> {
             series: 0,
             diagonal: false,
             corner_labels: None,
+            kind: PlotKind::default(),
             nodes: Vec::new(),
             outputs: Vec::new(),
         }
@@ -148,6 +152,19 @@ impl<'a> ResponsePlot<'a> {
     fn square(&self) -> bool {
         matches!(&self.x, PlotAxis::Linear(range) if *range == self.y)
     }
+}
+
+/// What a non-square response plot is to its editor, which sets its height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PlotKind {
+    /// A preview beside the editor's controls (a graphic equaliser's response over its band sliders):
+    /// `size.plot.height` high.
+    #[default]
+    Standard,
+    /// The editor's main surface, whose nodes the user drags (a parametric equaliser's response):
+    /// `size.plot.editor` high.
+    Editor,
 }
 
 /// The x axis of a plot.
@@ -290,14 +307,6 @@ fn caption(draw: &Draw<'_>, run: &TextRun<'_>, place: impl FnOnce(Vec2) -> Pos2)
     let _ = draw.text(Rect::from_min_size(place(size), size), run);
 }
 
-/// Where a node at `center` shows its name `size` large: `reach` from the centre, after the ring, or before it where
-/// after it would pass the end of the plot's `area`.
-fn caption_at(center: Pos2, reach: f32, size: Vec2, area: Rect) -> Rect {
-    let after = center.x + reach;
-    let x = if after + size.x <= area.right() { after } else { center.x - reach - size.x };
-    Rect::from_min_size(pos2(x, center.y - size.y / 2.0), size)
-}
-
 impl ResponsePlot<'_> {
     /// The grid, the diagonal and the labels over the sunken surface.
     fn paint_grid(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, map: &Mapper) {
@@ -426,7 +435,10 @@ impl Component for ResponsePlot<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let least = cx.tokens.size.plot.width;
         let square = self.square();
-        let height = cx.tokens.size.plot.height;
+        let height = match self.kind {
+            PlotKind::Standard => cx.tokens.size.plot.height,
+            PlotKind::Editor => cx.tokens.size.plot.editor,
+        };
         let most = if square { least } else { f32::INFINITY };
         cx.picture_size(least, most, |width| if square { width } else { height })
     }
@@ -465,7 +477,6 @@ impl Component for ResponsePlot<'_> {
             }
         }
         let mut outputs = Vec::new();
-        let reach = style.marker.radius + style.gap;
         let ink = cx.resolve(&style.caption.color);
         for node in std::mem::take(&mut self.nodes) {
             let PlotNode { key, automation_key, label: name, value, on, fixed_y, step } = node;
@@ -483,7 +494,8 @@ impl Component for ResponsePlot<'_> {
             // they agree in every pass of a drag, and the node's own rect stays its ring's hit square.
             let center = map.point(map.placed(output.edit.value().unwrap_or(&before)));
             let draw = ui.draw();
-            caption(&draw, &label(shown.as_str(), style.caption.role, ink), |size| caption_at(center, reach, size, map.area).min);
+            // The name stands inside its ring, so close nodes never crowd each other's names.
+            caption(&draw, &label(shown.as_str(), style.caption.role, ink), |size| center - size / 2.0);
             draw.marker(&style.marker, &Marker::hollow(center).selected(on));
             outputs.push(output);
         }
