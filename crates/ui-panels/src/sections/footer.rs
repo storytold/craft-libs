@@ -793,8 +793,9 @@ impl FooterBar {
         self
     }
 
-    /// A footer bar of dialog buttons, in the order of the platform's dialog convention, each at least
-    /// `size.dialog.button` wide (`size.dialog.side_button` in a column). Buttons that do not fit beside each other in
+    /// A footer bar of dialog buttons, in the order of the platform's dialog convention, each as wide as the widest and
+    /// at least `size.dialog.button` wide (in a column, the column's width and at least `size.dialog.side_button`), so
+    /// a long label or translation widens every button, not just its own. Buttons that do not fit beside each other in
     /// the bar continue on a new line. Show it with `show_footer`.
     pub fn buttons(buttons: impl IntoIterator<Item = FooterButton>) -> Self {
         let buttons: Vec<FooterButton> = buttons.into_iter().collect();
@@ -817,7 +818,7 @@ impl FooterBar {
 
     fn show_footer_with<R>(mut self, ui: &mut Ui, mut leading: Option<impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R>) -> (FooterOutput, Option<R>) {
         let content = std::mem::take(&mut self.content);
-        let (enter, column, start) = (self.enter, self.column, self.start);
+        let (enter, column, start, one_line) = (self.enter, self.column, self.start, self.one_line);
         let all_start = matches!(&content, Content::Actions(actions) if start >= actions.len());
         if !self.one_line && !matches!(content, Content::Body) && ((leading.is_none() && start == 0) || all_start) {
             // Actions or buttons that do not fit beside each other continue on a new line inside the bar, after any
@@ -889,6 +890,7 @@ impl FooterBar {
                     let mut order = button_order(buttons, &roles, os == Os::Windows, column);
                     // Stable: the buttons that stand last keep their order after the rest.
                     order.sort_by_key(|&at| column && buttons[at].last);
+                    let mut widgets: Vec<(usize, Button<'static>)> = Vec::with_capacity(order.len());
                     for at in order {
                         let button = &buttons[at];
                         let variant = match button.role {
@@ -921,6 +923,28 @@ impl FooterBar {
                         if let Some(base) = base {
                             widget = widget.id(member_id(base, at));
                         }
+                        widgets.push((at, widget));
+                    }
+                    if !column && !one_line && widgets.len() > 1 {
+                        // Every button in a row is as wide as the widest: each keeps room for the widest one's label, as
+                        // the scope's words show it, so a long translation widens all of them. A column's buttons fill
+                        // the column instead, and side buttons standing in a row in a short window (`one_line`) keep their
+                        // own widths so that the row fits where it can.
+                        let widest = widgets.iter_mut().map(|(at, widget)| (*at, widget.measure_in(ui, Proposal::Ideal).x)).fold(
+                            None,
+                            |widest: Option<(usize, f32)>, (at, width)| match widest {
+                                Some((_, most)) if most >= width => widest,
+                                _ => Some((at, width)),
+                            },
+                        );
+                        if let Some((widest, _)) = widest {
+                            let room = buttons[widest].label.resolved(&Env::of(ui).words);
+                            widgets = widgets.into_iter().map(|(at, widget)| (at, widget.room_for(room.clone()))).collect();
+                        }
+                    }
+                    for (at, widget) in widgets {
+                        let button = &buttons[at];
+                        let live = button.live(armed_for);
                         let clicked = crate::contract::clicked(&widget.show(ui));
                         if live && clicked {
                             shown.picked = Some(at);
