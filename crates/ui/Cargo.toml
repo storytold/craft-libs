@@ -59,6 +59,10 @@ egui = { workspace = true }
 syn = { version = "2", features = ["full"] }
 toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# `examples/chrome_preview`: renders the ribbon, font box and status bar to images for design review.
+egui_kittest = { version = "0.37", features = ["wgpu"] }
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"

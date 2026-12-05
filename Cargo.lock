@@ -4571,6 +4571,7 @@ dependencies = [
  "craft-ui-shell",
  "craft-ui-widgets",
  "egui",
+ "egui_kittest",
  "syn 2.0.119",
  "toml",
 ]
