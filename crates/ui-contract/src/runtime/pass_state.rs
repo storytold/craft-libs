@@ -126,6 +126,7 @@ pass_state! {
         inspect: crate::runtime::inspect::Log,
         recorder: crate::runtime::replay::Recorder,
         pen: crate::runtime::pen::InstalledPen,
+        links: crate::runtime::egui::output::InstalledLinks,
         clipboard: crate::runtime::egui::clipboard::Installed,
         #[cfg(feature = "testing")]
         noted: crate::runtime::egui::widgets::noted::Noted,

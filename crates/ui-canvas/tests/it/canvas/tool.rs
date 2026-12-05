@@ -1825,11 +1825,19 @@ fn gap_shapes(color: Color32, smart: bool, column: bool) -> Vec<Shape> {
     rig.fixture.frame_shapes()
 }
 
-/// The gap lines, the arrowhead legs and the pills in `color` among `shapes`.
+/// The gap lines, the arrowhead legs and the pills in `color` among `shapes`. A pill is painted as a few rects that touch
+/// (one band across it and a shorter one above and below, so each corner is notched); they are joined into one.
 fn gap_parts(shapes: &[Shape], color: Color32) -> (Vec<[Pos2; 2]>, Vec<[Pos2; 2]>, Vec<Rect>) {
-    let (mut segments, mut pills) = (Vec::new(), Vec::new());
+    let (mut segments, mut bands) = (Vec::new(), Vec::new());
     for shape in shapes {
-        collect_in(shape, color, &mut segments, &mut pills);
+        collect_in(shape, color, &mut segments, &mut bands);
+    }
+    let mut pills: Vec<Rect> = Vec::new();
+    for band in bands {
+        match pills.iter_mut().find(|pill| pill.expand(0.01).intersects(band)) {
+            Some(pill) => *pill = pill.union(band),
+            None => pills.push(band),
+        }
     }
     let slanted = |s: &[Pos2; 2]| (s[1].x - s[0].x).abs() > 0.5 && (s[1].y - s[0].y).abs() > 0.5;
     let (legs, lines) = segments.into_iter().partition(slanted);
