@@ -514,6 +514,8 @@ impl<'a> Conv<'a> {
                 let mut story = plain(name, kids);
                 story.attrs.push(("w:type".into(), ty.into()));
                 stories.push(Node::El(story));
+            } else if let Some(section_type) = crate::wordml2003::section_type(k, true) {
+                rest.push(Node::El(section_type));
             } else {
                 rest.extend(self.node(k, rels, "w:sectPr", depth + 1));
             }
