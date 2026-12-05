@@ -31,7 +31,7 @@ pub use caps::DeviceCaps;
 pub use chunk::chunk_buffer;
 pub use context::{GpuContext, ReadOutcome, ReadRequest, WorkerKind};
 #[cfg(feature = "startup")]
-pub use device::configure;
+pub use device::{configure, small_memory_blocks};
 pub use error::GpuFault;
 pub use job::{GpuJob, GpuJobOutcome, GpuJobParams, HandleId};
 pub use provider::GpuProvider;
