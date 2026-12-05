@@ -970,6 +970,8 @@ struct HostStep {
     /// A bar's view cut the member: it shows nothing until the clip is restored.
     cut: bool,
     shown_clip: Rect,
+    /// The effective surrounding clip at sensing, before intersecting it with the component.
+    command_clip: Rect,
     inspected: bool,
     /// The values `content_env` gave the content at step 13.
     values: AppValues,
@@ -1105,7 +1107,8 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     core.flow = flow;
     // A component shows, and takes drops, as far as it paints: a node's port centred on its edge takes a wire on both
     // halves.
-    core.visible = rect.expand(outset).intersect(ui.clip_rect());
+    let command_clip = ui.clip_rect();
+    core.visible = rect.expand(outset).intersect(command_clip);
     // A read-only component takes no activation: the response reports no click either.
     if !steps::takes_activation(resolved) {
         response.flags.remove(egui::response::Flags::CLICKED | egui::response::Flags::FAKE_PRIMARY_CLICKED);
@@ -1181,6 +1184,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         line,
         cut,
         shown_clip,
+        command_clip,
         inspected,
         values: AppValues::default(),
         outer_clip: Rect::NOTHING,
@@ -1393,6 +1397,7 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
         e,
         facts,
         &steps::ReportIn {
+            command_clip: h.command_clip,
             decls: &h.parts.decls,
             sense: h.report_sense,
             live: e.live(),
