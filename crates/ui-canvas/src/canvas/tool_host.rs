@@ -868,7 +868,8 @@ impl<'m> ToolHost<'m> {
     /// The caller opens each returned URL once through `Cx::open_url` or `BodyCx::open_url`.
     ///
     /// It also ends the drag session a `CancelReason::Removed` cancel left running on this canvas, with no gesture
-    /// running too; the response then reports no cancelled gesture. Only a session the canvas started ends, and no
+    /// running too, while the host still records that session; one it no longer records is left to its release. The
+    /// response then reports no cancelled gesture. Only a session the canvas started ends, and no
     /// press with it. When the gesture asked for a session while another source's session was running, that session
     /// and its press run on.
     pub fn cancel(self, ctx: &Context, canvas: Id, selected: &mut dyn CanvasTool, reason: CancelReason) -> ToolHostResponse {

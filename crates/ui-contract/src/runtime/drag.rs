@@ -549,8 +549,9 @@ pub fn cancel(ctx: &Context, reason: CancelReason) {
     frame::note_cancelled_press(ctx);
 }
 
-/// Ends the running session without a drop as [`cancel`] does, when `source` started it; its press ends with it. A
-/// session another source started runs on, and so does the press. Returns whether a session ended.
+/// Ends the running session without a drop as [`cancel`] does, when `source` started it, and asks for the end of every
+/// captured press of the running pass's viewport as [`cancel`] does. A session another source started runs on, and no
+/// press ends then. Returns whether a session ended.
 pub fn cancel_from(ctx: &Context, source: Id, reason: CancelReason) -> bool {
     if !board(ctx, |board| board.session.as_ref().is_some_and(|session| session.source == source)) {
         return false;

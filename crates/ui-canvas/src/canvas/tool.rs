@@ -644,8 +644,8 @@ impl<'a> ToolContext<'a> {
     /// Hands `payload` to a drag session shown with `preview`: the content of the gesture the tool runs. The gesture
     /// goes on; the tool keeps its `drag` calls until the gesture ends. When the app stops showing the canvas for a
     /// pass, the tool's gesture ends with a `CancelReason::Removed` cancel once the canvas shows again, and the session
-    /// runs on past it, until its button is released. Escape, a blur, a disabled host and [`ToolHost::cancel`] end the
-    /// session before that, also after a `Removed` cancel.
+    /// runs on past it, until its button is released. Escape, a blur, a disabled host, [`ToolHost::cancel`] and
+    /// `primitives::cancel_press_of` for the canvas end the session before that, also after a `Removed` cancel.
     ///
     /// [`ToolHost::cancel`]: super::tool_host::ToolHost::cancel
     pub fn start_drag<P: Clone + Send + Sync + 'static>(&mut self, payload: P, preview: DragPreview) {
@@ -658,8 +658,11 @@ impl<'a> ToolContext<'a> {
         self.requests.drag = Some(DragRequest { payload: Arc::new(payload), also: Some(also), preview });
     }
 
-    /// While the gesture of a drag session this tool started runs, whether a target would take it at the pointer now.
-    /// It reads false once the gesture ended with a `CancelReason::Removed` cancel, though the session runs on.
+    /// Once the running gesture has asked for a drag session, whether a target would take the running session at the
+    /// pointer as of the last pass, also when that session is one another source started. The gesture's `release`
+    /// and the host's own cancel of it still read it; [`ToolHost::cancel`](super::ToolHost::cancel) does not. After a
+    /// `CancelReason::Removed` cancel ended the gesture, later passes read false while its session runs on, until
+    /// another gesture asks for a session.
     pub fn over_drop_target(&self) -> bool {
         self.over_drop_target
     }
