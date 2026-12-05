@@ -666,3 +666,167 @@ fn the_writer_counts_mesh_objects_against_max_nodes_as_reading_does() {
         }
     }
 }
+
+/// The archive's time samplings: per sampling, its most samples and its times.
+fn samplings(bytes: &[u8]) -> Vec<(u32, Vec<f64>)> {
+    let block = group_children(bytes, u64_at(bytes, 8))[4] & !DATA_BIT;
+    let len = u64_at(bytes, block) as usize;
+    let b = &bytes[block as usize + 8..block as usize + 8 + len];
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at < b.len() {
+        let most = u32_at(b, at);
+        let n = u32_at(b, at + 12) as usize;
+        let times = (0..n).map(|i| f64::from_le_bytes(b[at + 16 + 8 * i..at + 24 + 8 * i].try_into().unwrap())).collect();
+        out.push((most, times));
+        at += 16 + 8 * n;
+    }
+    out
+}
+
+#[test]
+fn time_samplings_state_the_most_samples_written_on_them() {
+    let limits = Limits::default();
+    // No property at all: no samples on the default sampling.
+    assert_eq!(samplings(&write(&Scene::default(), &limits).unwrap()), [(0, vec![0.0])]);
+    let scene = Scene::from_meshes(vec![tri_mesh()], Vec::new());
+    assert_eq!(samplings(&write(&scene, &limits).unwrap()), [(1, vec![0.0])]);
+    // Sample times with nothing animated: no property is on them.
+    let idle = Animated { times: vec![5.0, 9.0], ..Animated::default() };
+    assert_eq!(samplings(&write_animated(&scene, &idle, &limits).unwrap()), [(1, vec![0.0]), (0, vec![5.0, 9.0])]);
+    let moving = Animated { positions: vec![(0, vec![scene.meshes[0].positions.clone(); 2])], ..idle };
+    assert_eq!(samplings(&write_animated(&scene, &moving, &limits).unwrap()), [(1, vec![0.0]), (2, vec![5.0, 9.0])]);
+}
+
+#[test]
+fn digests_cover_the_sample_times() {
+    let limits = Limits::default();
+    let scene = Scene::from_meshes(vec![tri_mesh()], Vec::new());
+    let mut moved = IDENTITY;
+    moved[12] = 1.0;
+    let at = |times: Vec<f64>| {
+        let bytes = write_animated(&scene, &Animated { times, transforms: vec![(0, vec![IDENTITY, moved])], ..Animated::default() }, &limits).unwrap();
+        object_digests(&bytes, top_object(&bytes))
+    };
+    assert_eq!(at(vec![0.0, 1.0]), at(vec![0.0, 1.0]));
+    assert_ne!(at(vec![0.0, 1.0]), at(vec![0.0, 2.0]), "the same samples at other times");
+}
+
+#[test]
+fn animated_transforms_list_the_matrix_values_that_change() {
+    let limits = Limits::default();
+    let scene = Scene::from_meshes(vec![tri_mesh()], Vec::new());
+    let mut moved = IDENTITY;
+    (moved[12], moved[13]) = (1.0, 2.0);
+    let two = |second: Mat4| Animated { times: vec![0.0, 1.0], transforms: vec![(0, vec![IDENTITY, second])], ..Animated::default() };
+    let bytes = write_animated(&scene, &two(moved), &limits).unwrap();
+    assert_eq!(header_names(&bytes, ".animChans").len(), 1);
+    // One stored sample (key, then the indices 12 and 13).
+    let sample = 24u64.to_le_bytes();
+    let chans = [12u32.to_le_bytes(), 13u32.to_le_bytes()].concat();
+    let found = (0..bytes.len().saturating_sub(32)).any(|i| bytes[i..i + 8] == sample[..] && bytes[i + 24..i + 32] == chans[..]);
+    assert!(found, "no .animChans sample [12, 13]");
+    // A held matrix changes nothing, and a still one is not animated.
+    assert!(header_names(&write_animated(&scene, &two(IDENTITY), &limits).unwrap(), ".animChans").is_empty());
+    assert!(header_names(&write(&scene, &limits).unwrap(), ".animChans").is_empty());
+    read(&bytes, &limits).unwrap();
+}
+
+#[test]
+fn the_writer_counts_depth_as_reading_does() {
+    // A root node with a mesh: reading finds the node at depth 1 and the mesh at depth 2.
+    let scene = Scene::from_meshes(vec![tri_mesh()], Vec::new());
+    let unlimited = write(&scene, &Limits::default()).unwrap();
+    for max_depth in 0..=3 {
+        let limits = Limits { max_depth, ..Limits::default() };
+        match write(&scene, &limits) {
+            Ok(bytes) => {
+                assert!(max_depth >= 2, "max_depth {max_depth}");
+                read(&bytes, &limits).unwrap();
+            }
+            Err(e) => {
+                assert!(max_depth < 2 && matches!(e, Error::TooLarge(_)), "max_depth {max_depth}: {e:?}");
+                assert!(read(&unlimited, &limits).is_err());
+            }
+        }
+    }
+    // A root node alone is at depth 1.
+    let bare = Scene { nodes: vec![Node::default()], roots: vec![0], ..Scene::default() };
+    assert!(matches!(write(&bare, &Limits { max_depth: 0, ..Limits::default() }), Err(Error::TooLarge(_))));
+    let limits = Limits { max_depth: 1, ..Limits::default() };
+    read(&write(&bare, &limits).unwrap(), &limits).unwrap();
+}
+
+#[test]
+fn the_writer_counts_meshes_as_reading_does() {
+    // Two nodes share one mesh: two PolyMesh objects.
+    let mut scene = Scene::from_meshes(vec![tri_mesh()], Vec::new());
+    scene.nodes.push(scene.nodes[0].clone());
+    scene.roots.push(1);
+    let one = Limits { max_meshes: 1, ..Limits::default() };
+    assert!(matches!(write(&scene, &one), Err(Error::TooLarge(_))));
+    assert!(read(&write(&scene, &Limits::default()).unwrap(), &one).is_err());
+    let two = Limits { max_meshes: 2, ..Limits::default() };
+    assert_eq!(read(&write(&scene, &two).unwrap(), &two).unwrap().meshes.len(), 2);
+}
+
+#[test]
+fn positions_too_large_for_the_budget_are_refused_before_they_are_encoded() {
+    let mut mesh = tri_mesh();
+    mesh.positions.resize(10_000, [0.5, 0.5, 0.5]);
+    let scene = Scene::from_meshes(vec![mesh], Vec::new());
+    let frames = vec![scene.meshes[0].positions.clone(); 50];
+    let animated = Animated { times: (0..50).map(f64::from).collect(), positions: vec![(0, frames)], ..Animated::default() };
+    let small = Limits { max_data_bytes: 1 << 20, ..Limits::default() };
+    assert!(matches!(write_animated(&scene, &animated, &small), Err(Error::TooLarge(_))));
+    assert!(write_animated(&scene, &animated, &Limits::default()).is_ok());
+}
+
+#[test]
+fn the_writer_refuses_uvs_that_are_not_finite() {
+    let mut scene = written_scene();
+    scene.meshes[0].uv_sets[0][0] = [f32::NAN, 0.5];
+    assert!(matches!(write(&scene, &Limits::default()), Err(Error::Malformed(_))));
+}
+
+#[test]
+fn face_sets_of_an_animated_mesh_are_on_the_clock_of_their_bounds() {
+    let scene = written_scene();
+    let limits = Limits::default();
+    let still = write(&scene, &limits).unwrap();
+    for at in header_names(&still, ".faces") {
+        // info, then one sample and no time sampling.
+        assert_eq!(u32_at(&still, at - 8) & 0x100, 0);
+        assert_eq!(u32_at(&still, at - 4), 1);
+    }
+    let frames = vec![scene.meshes[0].positions.clone(); 2];
+    let animated = Animated { times: vec![12.0, 24.0], positions: vec![(0, frames)], ..Animated::default() };
+    let bytes = write_animated(&scene, &animated, &limits).unwrap();
+    let faces = header_names(&bytes, ".faces");
+    assert_eq!(faces.len(), 2);
+    for at in faces {
+        assert_ne!(u32_at(&bytes, at - 12) & 0x100, 0);
+        assert_eq!([u32_at(&bytes, at - 8), u32_at(&bytes, at - 4)], [2, 1]);
+    }
+    read_at(&bytes, &limits, 1).unwrap();
+}
+
+#[test]
+fn a_material_has_one_face_set_name_in_every_mesh() {
+    // Materials 0 and 1 share a name. Mesh A uses only material 1; mesh B uses 0, then 1.
+    let mut a = tri_mesh();
+    a.parts[0].material = Some(1);
+    let mut b = tri_mesh();
+    let corners = b.parts[0].corners.clone();
+    b.parts = vec![
+        Part { material: Some(0), corners: corners[..3].to_vec(), ..Part::default() },
+        Part { material: Some(1), corners: corners[3..].to_vec(), ..Part::default() },
+    ];
+    let scene = Scene::from_meshes(vec![a, b], vec![material("paint"), material("paint")]);
+    let limits = Limits::default();
+    let back = read(&write(&scene, &limits).unwrap(), &limits).unwrap();
+    let materials = |m: usize| back.meshes[m].parts.iter().map(|p| p.material).collect::<Vec<_>>();
+    let (in_a, in_b) = (materials(0), materials(1));
+    assert_eq!(in_b.len(), 2);
+    assert_ne!(in_b[0], in_b[1], "two materials stay two");
+    assert_eq!(in_a, [in_b[1]], "one material stays one");
+}

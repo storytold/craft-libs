@@ -1,7 +1,9 @@
 //! Alembic (`.abc` Ogawa) writer: every node as an `AbcGeom_Xform` with one matrix operation
-//! and `.inherits` (plus `isNotConstantIdentity` when it is not always the identity), every mesh
-//! as an `AbcGeom_PolyMesh` below its node's transform (named `<node>Shape`), and the faces of
-//! each material as an `AbcGeom_FaceSet` named after the material.
+//! and `.inherits` (plus `isNotConstantIdentity` when it is not always the identity, and
+//! `.animChans` listing the matrix values that change when it is animated), every mesh as an
+//! `AbcGeom_PolyMesh` below its node's transform (named `<node>Shape`), and the faces of each
+//! material as an `AbcGeom_FaceSet` named after the material (one name per material in the file,
+//! made unique when two materials share one).
 //!
 //! A mesh is written as positions `P` (32-bit floats, with `.selfBnds`), `.faceIndices` and
 //! `.faceCounts` (wound clockwise, as Alembic winds them), per-corner normals `N` when every
@@ -11,11 +13,13 @@
 //!
 //! [`write_animated`] adds samples: the local transforms of some nodes and the positions of some
 //! meshes at each of a list of times, on an acyclic time sampling. Topology, normals and UVs are
-//! written once. Every sample is stored (none is shared with the one before). An animated
+//! written once; a face set of an animated mesh repeats its faces at each time, on the clock of
+//! its bounds. Every sample is stored (none is shared with the one before). An animated
 //! property is on that time sampling even with a single sample.
 //!
 //! Sample keys are a 128-bit digest of the sample's bytes, so equal samples get equal keys; it
-//! is not the MD5 digest other writers use.
+//! is not the MD5 digest other writers use. A property's digest also covers the times of its
+//! time sampling. Each time sampling states the most samples a property written on it has.
 
 use std::collections::{HashMap, HashSet};
 
@@ -56,7 +60,8 @@ pub fn write(scene: &Scene, limits: &Limits) -> Result<Vec<u8>> {
 
 /// Write `scene` as an Alembic Ogawa file whose transforms and positions named in `animated`
 /// change at `animated.times`. The output may be at most `limits.max_data_bytes`, the hierarchy
-/// as deep as `limits.max_depth` and `limits.max_nodes` nodes, else the result is an error.
+/// as deep as `limits.max_depth`, with `limits.max_nodes` nodes and `limits.max_meshes` meshes,
+/// counted as reading counts them, else the result is an error.
 pub fn write_animated(scene: &Scene, animated: &Animated, limits: &Limits) -> Result<Vec<u8>> {
     scene.validate()?;
     let bad = |m: String| Err(Error::Malformed(format!("{KIND}: {m}")));
@@ -87,21 +92,34 @@ pub fn write_animated(scene: &Scene, animated: &Animated, limits: &Limits) -> Re
     }
 
     // The top object counts as a node, as it does when the file is read.
-    let mut w = Writer { b: vec![0; 16], max: limits.max_data_bytes, visits: 1 };
+    let mut definition = ACYCLIC_PER_CYCLE.to_le_bytes().to_vec();
+    definition.extend(f64s(animated.times.iter().copied()));
+    let mut w = Writer {
+        b: vec![0; 16],
+        max: limits.max_data_bytes,
+        visits: 1,
+        meshes: 0,
+        most: [0; 2],
+        times_key: key(&definition),
+        material_names: HashMap::new(),
+        material_taken: Names::default(),
+    };
     let ctx = Ctx { scene, limits, transforms, positions };
     let mut names = Names::default();
     let mut top = Vec::new();
+    // Reading finds the top object at depth 0, so a root node is at depth 1.
     for &r in &scene.roots {
-        let group = w.node(&ctx, r, 0)?;
+        let group = w.node(&ctx, r, 1)?;
         top.push((names.unique(&node_name(scene, r)), XFORM, group));
     }
     let top = w.object(Vec::new(), &top)?.group;
 
+    // Each time sampling states the most samples of the properties written on it.
+    let most = |n: usize| u32::try_from(n).map_err(|_| too_large(KIND, "too many samples"));
     let mut samplings = Vec::new();
-    push_sampling(&mut samplings, 1, 1.0, &[0.0]);
+    push_sampling(&mut samplings, most(w.most[STILL as usize])?, 1.0, &[0.0]);
     if frames > 0 {
-        let most = u32::try_from(frames).map_err(|_| too_large(KIND, "too many samples"))?;
-        push_sampling(&mut samplings, most, ACYCLIC_PER_CYCLE, &animated.times);
+        push_sampling(&mut samplings, most(w.most[ANIMATED as usize])?, ACYCLIC_PER_CYCLE, &animated.times);
     }
     let kids = [
         w.data(&FILE_VERSION.to_le_bytes())?,
@@ -209,6 +227,15 @@ struct Writer {
     max: usize,
     /// Objects written that reading counts against `max_nodes`, the top object included.
     visits: usize,
+    /// `PolyMesh` objects written, which reading counts against `max_meshes`.
+    meshes: usize,
+    /// Per time sampling, the most samples of a property written on it.
+    most: [usize; 2],
+    /// A digest of the animated time sampling's times, part of the digest of every property on it.
+    times_key: [u8; KEY_BYTES],
+    /// The face-set name of each material, the same in every mesh.
+    material_names: HashMap<usize, String>,
+    material_taken: Names,
 }
 
 /// A 128-bit digest of a sample: two 64-bit FNV-1a hashes with different starting values.
@@ -344,7 +371,17 @@ impl Writer {
         children.push(self.data(&header)?);
         let group = self.group(&children)?;
         let mut digest = header;
-        digest.extend(props.iter().flat_map(|p| p.hash));
+        for p in &props {
+            digest.extend_from_slice(&p.hash);
+            if p.info & 3 != 0 {
+                let most = &mut self.most[p.sampling as usize];
+                *most = (*most).max(p.samples);
+            }
+            // The header names the time sampling by index only: the digest covers its times.
+            if p.info & 0x100 != 0 {
+                digest.extend_from_slice(&self.times_key);
+            }
+        }
         Ok(P { name: name.into(), meta: meta.into(), info: 2 << 2, samples: 0, sampling: STILL, group, hash: key(&digest) })
     }
 
@@ -411,11 +448,20 @@ impl Writer {
         if sampling == ANIMATED || frames.iter().any(|m| *m != IDENTITY) {
             props.push(self.property("isNotConstantIdentity", "", false, BOOL, 1, &[vec![1u8]])?);
         }
+        // Readers learn which matrix values change from `.animChans`, not from `.vals`.
+        let changing: Vec<u32> = (0..16u32).filter(|&i| frames.iter().any(|m| m[i as usize] != frames[0][i as usize])).collect();
+        if sampling == ANIMATED && !changing.is_empty() {
+            props.push(self.property(".animChans", "", true, U32, 1, &[u32s(&changing)])?);
+        }
         let xform = self.compound(".xform", "schema=AbcGeom_Xform_v3", props)?;
 
         let mut names = Names::default();
         let mut children = Vec::new();
         if let Some(m) = node.mesh {
+            // Reading finds the mesh one level below its node.
+            if depth + 1 > ctx.limits.max_depth {
+                return Err(too_large(KIND, format!("the hierarchy is deeper than {}", ctx.limits.max_depth)));
+            }
             let group = self.mesh(ctx, m)?;
             children.push((names.unique(&format!("{}Shape", node_name(scene, index))), POLYMESH, group));
         }
@@ -428,6 +474,10 @@ impl Writer {
 
     fn mesh(&mut self, ctx: &Ctx, index: usize) -> Result<Obj> {
         self.count_node(ctx.limits)?;
+        if self.meshes >= ctx.limits.max_meshes {
+            return Err(too_large(KIND, format!("the file would have more than {} meshes", ctx.limits.max_meshes)));
+        }
+        self.meshes += 1;
         let scene = ctx.scene;
         let mesh = scene.meshes.get(index).ok_or_else(|| Error::Malformed(format!("{KIND}: mesh {index} does not exist")))?;
         if i32::try_from(mesh.positions.len()).is_err() {
@@ -473,6 +523,8 @@ impl Writer {
             Some(f) => (f.iter().map(Vec::as_slice).collect(), ANIMATED),
             None => (vec![mesh.positions.as_slice()], STILL),
         };
+        // Every sample holds 12 bytes a point: refuse before encoding any when they cannot all fit.
+        self.room(frames.len().saturating_mul(mesh.positions.len().saturating_mul(12)))?;
         let points: Vec<Vec<u8>> = frames.iter().map(|f| checked_f32s(f, "position")).collect::<Result<_>>()?;
         // The bounds of the points as stored, rounded to 32-bit floats.
         let boxes: Vec<Vec<u8>> = frames.iter().map(|f| f64s(bounds(&as_stored(f)))).collect();
@@ -486,6 +538,9 @@ impl Writer {
             props.push(self.property("N", "geoScope=fvr;interpretation=normal", true, F32, 3, &[checked_f32s(&normals, "normal")?])?);
         }
         if let Some(set) = uv_set.filter(|_| has_uvs) {
+            if set.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(Error::Malformed(format!("{KIND}: a UV value is not finite")));
+            }
             // Readers take the scope from the values, so they carry it as well as the compound.
             let uv_vals = f32s(set.iter().flat_map(|[u, v]| [f64::from(*u), 1.0 - f64::from(*v)]));
             let vals = self.property(".vals", "geoScope=fvr;interpretation=vector", true, F32, 2, &[uv_vals])?;
@@ -494,18 +549,30 @@ impl Writer {
         }
         let geom = self.compound(".geom", "schema=AbcGeom_PolyMesh_v1", props)?;
 
-        let mut names = Names::default();
         let mut children = Vec::new();
         // A material whose part has no faces has no face set.
         for (m, faces) in sets.iter().filter(|(_, faces)| !faces.is_empty()) {
-            let name = scene.materials.get(*m).map(|mat| mat.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("material{m}"));
-            let faces = self.property(".faces", "", true, I32, 1, &[i32s(faces)])?;
+            let name = self.material_name(scene, *m);
+            // On the clock of the bounds, with as many samples: the faces stay the same.
+            let faces = self.property(".faces", "", true, I32, 1, &vec![i32s(faces); boxes.len()])?.on(sampling);
             // The mesh's bounds at every sample: they hold every face of the set.
             let bounds = self.property(".selfBnds", "interpretation=box", false, F64, 6, &boxes)?.on(sampling);
             let set = self.compound(".faceset", "schema=AbcGeom_FaceSet_v1", vec![faces, bounds])?;
             let group = self.object(vec![set], &[])?;
-            children.push((names.unique(&name), FACESET, group));
+            children.push((name, FACESET, group));
         }
         self.object(vec![geom], &children)
+    }
+
+    /// The face-set name of material `m`: its own (or `material<m>`), unique in the file, and the
+    /// same in every mesh, since reading merges face sets of one name into one material.
+    fn material_name(&mut self, scene: &Scene, m: usize) -> String {
+        if let Some(name) = self.material_names.get(&m) {
+            return name.clone();
+        }
+        let own = scene.materials.get(m).map(|mat| mat.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("material{m}"));
+        let name = self.material_taken.unique(&own);
+        self.material_names.insert(m, name.clone());
+        name
     }
 }
