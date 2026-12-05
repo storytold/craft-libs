@@ -28,11 +28,12 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
 | Uniform transparency (version 13 on) and its merge mode | the shape's opacity and blend mode |
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
+| Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. A bitmap that several objects show is read once |
 
-Text, bitmaps, linked groups (blends, contours, brush strokes), B-spline curves, fountain,
-pattern, texture and PostScript fills, outline arrowheads, lenses, transparency other than uniform
-transparency of version 13 and later, and merge modes without a VectorCraft blend mode are not
-read; the drawing's
+Text, bitmaps before version 6 and in other color models, linked groups (blends, contours, brush
+strokes), B-spline curves, fountain, pattern, texture and PostScript fills, outline arrowheads,
+lenses, transparency other than uniform transparency of version 13 and later, merge modes without
+a VectorCraft blend mode, and groups that a bitmap would clip are not read; the drawing's
 `warnings` name each kind it held. Drawings of versions after 27 are refused, and so are packages
 that are encrypted, ZIP64 archives or split across files.
 
@@ -204,7 +205,9 @@ The test inputs are synthetic drawings built by `src/synth.rs` and `src/synth_cm
 
 `Limits` bounds the input size, the bytes inflated from compressed lists and package members, the
 size of one package member, the number of members, the nesting depth, the chunk count, the
-objects, the coordinates and the outline dashes of one read. Past a limit the reader stops with an
+objects, the coordinates, the outline dashes, the bytes that one bitmap decodes to, and the bytes
+that all bitmaps of one read decode to, masks included. A bitmap's sizes are checked against its record's
+bytes and these limits before its pixels are decoded. Past a limit the reader stops with an
 error or leaves the rest out with a warning; it does not recurse and does not panic. Each record
 of a version 1 or 2 file counts toward the chunk count, and the transform entries of a version 3
 object are held to the arguments one record may have. A package's

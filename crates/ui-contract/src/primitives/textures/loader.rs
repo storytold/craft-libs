@@ -300,6 +300,11 @@ impl<K: TextureKey> TextureLoader<K> {
         TextureState::Loading { stand_in, waited: None }
     }
 
+    /// Whether [`submit`](Self::submit) can run the job on the calling thread (`JobQueue::runs_inline`).
+    pub fn runs_inline(&self) -> bool {
+        self.queue.runs_inline()
+    }
+
     /// Stops the loader's queue: waiting jobs are dropped, running ones are cancelled, and the call waits up to
     /// `timeout` for them to end. Returns whether every job has. For an app about to exit the process.
     pub fn shutdown(&self, timeout: std::time::Duration) -> bool {
