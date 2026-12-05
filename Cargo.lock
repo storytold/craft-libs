@@ -4804,6 +4804,7 @@ dependencies = [
  "log",
  "serde",
  "smallvec",
+ "unicode-segmentation",
 ]
 
 [[package]]
