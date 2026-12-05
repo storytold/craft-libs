@@ -180,10 +180,9 @@ mod qoi {
         use craft_image_codecs::cicp::Cicp;
 
         let linear = Cicp { primaries: 2, transfer: Cicp::TRANSFER_LINEAR, matrix: 0, full_range: true };
-        for (src, dst, pixels) in [
-            (ChannelLayout::Gray, ChannelLayout::Rgb, &[128, 128, 128][..]),
-            (ChannelLayout::GrayA, ChannelLayout::Rgba, &[128, 128, 128, 127][..]),
-        ] {
+        for (src, dst, pixels) in
+            [(ChannelLayout::Gray, ChannelLayout::Rgb, &[128, 128, 128][..]), (ChannelLayout::GrayA, ChannelLayout::Rgba, &[128, 128, 128, 127][..])]
+        {
             let input = [128, 127];
             let mut image = Image::from_u8(1, 1, src, input[..src.channels()].to_vec()).unwrap();
             image.cicp = Some(linear);
