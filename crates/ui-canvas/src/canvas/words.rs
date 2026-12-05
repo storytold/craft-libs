@@ -41,6 +41,7 @@ craft_ui::words! {
         navigate_zoom_all_tip: "navigateBar.zoomAllWindowsTip" = "Zoom all open document windows when using the Zoom Tool";
         navigate_scrubby_zoom: "navigateBar.scrubbyZoom" = "Scrubby Zoom";
         navigate_scroll_all: "navigateBar.scrollAllWindows" = "Scroll All Windows";
+        navigate_scroll_all_tooltip: "navigateBar.scrollAllWindowsTooltip" = "Scroll all open document windows when using the hand tool";
         navigate_angle: "navigateBar.angle" = "Angle";
         navigate_reset_view: "navigateBar.resetView" = "Reset View";
         navigate_fit_screen: "navigateBar.fitScreen" = "Fit Screen";
