@@ -336,10 +336,10 @@ pub(super) fn recent_body(
     }
     if lead.is_some() {
         let _ = Menu::context(words.recent_menu.clone(), &response).show(ui, |ui, _| {
-            let _ = MenuItem::command(StartRecentCommands::Open).show(ui);
-            let _ = MenuItem::command(StartRecentCommands::Remove).show(ui);
-            let _ = MenuItem::command(StartRecentCommands::Clear).show(ui);
-            let _ = MenuItem::command(StartRecentCommands::Reveal).show(ui);
+            let _ = MenuItem::command(StartRecentCommands::Open).label(words.recent_open.clone()).show(ui);
+            let _ = MenuItem::command(StartRecentCommands::Remove).label(words.recent_remove.clone()).show(ui);
+            let _ = MenuItem::command(StartRecentCommands::Clear).label(words.recent_clear.clone()).show(ui);
+            let _ = MenuItem::command(StartRecentCommands::Reveal).label(words.recent_reveal.clone()).show(ui);
         });
     }
     cx.keep::<Leads>().recent = lead;

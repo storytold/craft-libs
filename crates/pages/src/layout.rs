@@ -103,17 +103,35 @@ pub struct LayoutOptions {
     /// Page points beside each page for comment and revision balloons (WordCraft's markup area,
     /// 216 pt when shown), or 0.
     pub markup: f64,
+    /// Keep each page centred in its slot when `markup` is set, so adding balloons doesn't push the page off
+    /// centre; the markup area is then split to both sides of the page and the balloon floats beside it. Off by
+    /// default (the markup area stays wholly beside the page, as in a printed margin).
+    pub markup_float: bool,
     /// [`PageDisplay::Columns`]: at least this many pages across.
     pub min_columns: usize,
 }
 
 impl LayoutOptions {
     /// PdfCraft's: single page, continuous, page gaps.
-    pub const ACROBAT: LayoutOptions =
-        LayoutOptions { display: PageDisplay::Single, cover: false, continuous: true, page_gaps: true, markup: 0.0, min_columns: 1 };
+    pub const ACROBAT: LayoutOptions = LayoutOptions {
+        display: PageDisplay::Single,
+        cover: false,
+        continuous: true,
+        page_gaps: true,
+        markup: 0.0,
+        markup_float: false,
+        min_columns: 1,
+    };
     /// WordCraft's: as many across as fit, continuous, page gaps.
-    pub const WORD: LayoutOptions =
-        LayoutOptions { display: PageDisplay::Columns, cover: false, continuous: true, page_gaps: true, markup: 0.0, min_columns: 1 };
+    pub const WORD: LayoutOptions = LayoutOptions {
+        display: PageDisplay::Columns,
+        cover: false,
+        continuous: true,
+        page_gaps: true,
+        markup: 0.0,
+        markup_float: false,
+        min_columns: 1,
+    };
 }
 
 /// The spacing of a page layout: screen points, except [`white_space_pad`](Self::white_space_pad),
@@ -229,7 +247,10 @@ pub fn place_pages(sizes: &[Size], scale: f64, viewport: Size, options: &LayoutO
             for row in shown.chunks(columns).zip(dims.chunks(columns)) {
                 let row_h = row.0.iter().map(|s| s.height).fold(0.0, f64::max);
                 for (i, (size, dim)) in row.0.iter().zip(row.1).enumerate() {
-                    let centred = ((widest - dim.width) * scale / 2.0).max(0.0);
+                    // Normally a narrower page is centred in the page part of its slot, leaving the markup
+                    // wholly beside it. With markup_float the page is centred in the whole slot (page plus
+                    // markup), so adding a balloon column doesn't push the page off centre.
+                    let centred = if options.markup_float { (slot - size.width) / 2.0 } else { ((widest - dim.width) * scale / 2.0).max(0.0) };
                     let x = (content_w - row_w) / 2.0 + i as f64 * (slot + gap) + centred;
                     rects.push(Rect::from_origin_size(Point::new(x, y), *size));
                 }
