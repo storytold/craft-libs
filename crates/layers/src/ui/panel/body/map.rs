@@ -104,9 +104,10 @@ pub(super) fn map_events<T: LayerTree>(
                     || matches!(request.key, LayerRowKey::Effects(..) | LayerRowKey::Filters(..));
                 let selected = cx.selection.layers.contains(&layer);
                 if eye {
-                    let rows = if selected { cx.selection.layers.clone() } else { vec![layer] };
+                    let rows = if selected { cx.selection.layers.clone() } else { vec![layer.clone()] };
                     let current = shared_label(tree, &rows);
-                    session.menu = Some(OpenMenu::Eye { rows, current });
+                    let visible = tree.info(&layer).visible;
+                    session.menu = Some(OpenMenu::Eye { layer, visible, rows, current });
                 } else if plain {
                     if !selected {
                         events.push(LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![layer.clone()]), None).on_row(&request.key)));
