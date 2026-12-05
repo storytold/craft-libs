@@ -107,13 +107,15 @@ fn parse_plf_lst(table: &[u8], fc: u32) -> Vec<ListDef> {
     let at = fc as usize;
     let Some(c_lst) = table.get(at..at.saturating_add(2)).map(|b| u16::from_le_bytes([b[0], b[1]])) else { return Vec::new() };
     let c_lst = c_lst as usize;
-    if c_lst == 0 || c_lst > MAX_LISTS {
+    if c_lst == 0 {
         return Vec::new();
     }
-    let mut defs = Vec::with_capacity(c_lst);
+    // Past the cap only the first MAX_LISTS lists are kept; the LVLs still follow all cLst LSTFs.
+    let kept = c_lst.min(MAX_LISTS);
+    let mut defs = Vec::with_capacity(kept);
     // LSTF: lsid i32, tplc, rgistdPara[9], flags byte (bit 0 = fSimpleList), grfhic.
-    let mut counts = Vec::with_capacity(c_lst);
-    for i in 0..c_lst {
+    let mut counts = Vec::with_capacity(kept);
+    for i in 0..kept {
         let f = at.saturating_add(2).saturating_add(i.saturating_mul(28));
         let lsid = table.get(f..f.saturating_add(4)).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(-1);
         let simple = table.get(f.saturating_add(26)).copied().unwrap_or(0) & 1 != 0;

@@ -1495,6 +1495,32 @@ fn list_numbering_parsed() {
     assert_eq!(c.next_label(&doc.numbering, 1, 0).unwrap().0, "2.");
 }
 
+#[test]
+fn more_than_the_list_cap_keeps_the_first_lists() {
+    // 2001 simple lists: the 2001st is dropped, the numbering of the others stays.
+    let n = 2001usize;
+    let mut plf = (n as u16).to_le_bytes().to_vec();
+    for i in 0..n {
+        plf.extend_from_slice(&(0x1000 + i as i32).to_le_bytes());
+        plf.extend_from_slice(&0u32.to_le_bytes()); // tplc
+        for _ in 0..9 {
+            plf.extend_from_slice(&0x0FFFu16.to_le_bytes());
+        }
+        plf.extend_from_slice(&[1, 0]); // fSimpleList, grfhic
+    }
+    for _ in 0..n {
+        plf.extend_from_slice(&lvl(1, 0x00, &[0x0000, 0x002E], true));
+    }
+    let text = "one\r";
+    let listed = [grpprl(&[(0x260A, &[0x00])]), grpprl(&[(0x460B, &[0x01, 0x00])])].concat();
+    let spec = StructSpec { plf_lst: plf, plf_lfo: plf_lfo(0x1000), ..one_section(text, Vec::new(), vec![(0, 0, listed)]) };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    assert_eq!(doc.numbering.abstracts.len(), 2000);
+    assert_eq!(doc.numbering.level(1, 0).expect("level 0").text, "%1.");
+    let para = doc.body.first().and_then(|b| b.as_para()).expect("paragraph");
+    assert_eq!(para.props.numbering, Some(craft_wordmodel::props::NumRef { num: 1, level: 0 }));
+}
+
 /// The combined D3 fixture: intro paragraph, table, list, two sections, header story.
 fn structured_doc() -> Vec<u8> {
     let def2 = t_def_table(&[0, 2880, 5760]);
