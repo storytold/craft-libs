@@ -312,6 +312,7 @@ impl Track {
             Codec::ProRes { .. } => (Id::ProRes, Vec::new()),
             Codec::Apv { apvc } => (Id::Apv, apvc.clone()),
             Codec::Mjpeg => (Id::Mjpeg, Vec::new()),
+            Codec::H263 => (Id::H263, Vec::new()),
             Codec::Aac { asc } => (Id::Aac, asc.clone()),
             Codec::Opus { head } => (Id::Opus, head.clone()),
             Codec::Vorbis { headers } => (Id::Vorbis, crate::xiph_lace(headers).unwrap_or_default()),
