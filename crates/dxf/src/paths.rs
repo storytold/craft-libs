@@ -313,6 +313,23 @@ fn spline_path(spline: &crate::model::Spline) -> Result<Option<BezPath>, Error> 
     Ok(path)
 }
 
+/// How far [`nurbs`]'s pieces can stray from the curve: 0 when it writes every span exactly
+/// (degree one, or polynomial up to cubic), else its fitting tolerance.
+pub(crate) fn nurbs_fit_error(degree: usize, control: &[[f64; 3]], weights: Option<&[f64]>) -> f64 {
+    let n = control.len();
+    let raw = |i: usize| weights.and_then(|w| w.get(i)).copied().filter(|w| *w > 0.0 && w.is_finite()).unwrap_or(1.0);
+    let max_w = (0..n).map(raw).fold(0.0, f64::max);
+    let weight = |i: usize| (raw(i) / max_w).max(MIN_RELATIVE_WEIGHT);
+    let rational = max_w > 0.0 && (0..n).any(|i| (weight(i) - weight(0)).abs() > 1e-12);
+    if degree == 1 || (degree <= 3 && !rational) {
+        return 0.0;
+    }
+    let (lo, hi) = control.iter().fold((Point::new(f64::MAX, f64::MAX), Point::new(f64::MIN, f64::MIN)), |(lo, hi), p| {
+        (Point::new(lo.x.min(p[0]), lo.y.min(p[1])), Point::new(hi.x.max(p[0]), hi.y.max(p[1])))
+    });
+    ((hi - lo).hypot() * SPLINE_TOLERANCE).max(1e-12)
+}
+
 /// A NURBS curve in x and y as Bézier pieces (`None` for malformed data; `limit_hit` is set when
 /// it needs more pieces than allowed). Also used by [`crate::acis`].
 pub(crate) fn nurbs(degree: usize, knots: &[f64], control: &[[f64; 3]], weights: Option<&[f64]>, limit_hit: &mut bool) -> Option<BezPath> {

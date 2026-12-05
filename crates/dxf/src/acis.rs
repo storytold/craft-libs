@@ -636,15 +636,21 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
 /// when an edge can't be read or the path would pass `max_elements` with the outline so far.
 fn ring_path(m: &Model, ring: &[&Rec], complete: bool, xf: &Xf, o: &mut Outline, max_elements: usize) -> Option<BezPath> {
     let mut bp = BezPath::new();
-    let mut size = 0.0f64;
-    for c in ring {
+    // Each join is checked at the size of the two edges that meet there, so the result does not
+    // depend on which edge the ring starts at.
+    let (mut first_size, mut last_size) = (0.0f64, 0.0f64);
+    for (k, c) in ring.iter().enumerate() {
         let edge = m.get_is(c.ptr(3), "edge")?;
         let (seg, ambiguous) = edge_path(m, edge, c.sense_after(3)?, xf, &mut o.approximated)?;
         o.ambiguous |= ambiguous;
-        size = size.max(extent(&seg));
+        let size = extent(&seg);
         if let (Some(end), Some(start)) = (bp.elements().last().and_then(|e| e.end_point()), seg.elements().first().and_then(|e| e.end_point())) {
-            o.broken |= endpoints_apart(end, start, size);
+            o.broken |= endpoints_apart(end, start, size.max(last_size));
         }
+        if k == 0 {
+            first_size = size;
+        }
+        last_size = size;
         append(&mut bp, &seg);
         if o.path.elements().len().saturating_add(bp.elements().len()) > max_elements {
             return None;
@@ -656,7 +662,7 @@ fn ring_path(m: &Model, ring: &[&Rec], complete: bool, xf: &Xf, o: &mut Outline,
     if complete
         && let (Some(end), Some(start)) = (bp.elements().last().and_then(|e| e.end_point()), bp.elements().first().and_then(|e| e.end_point()))
     {
-        o.broken |= endpoints_apart(end, start, size);
+        o.broken |= endpoints_apart(end, start, first_size.max(last_size));
     }
     // A loop of one curve ending where it starts is split in two: as one segment, its start and
     // end would become one anchor.
@@ -840,6 +846,7 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
     let back = back != curve_back;
     let segs: Vec<PathSeg> = full.segments().collect();
     let size = extent(&full);
+    let fit = crate::paths::nurbs_fit_error(degree, &ctrl, weights.as_deref());
     let (first, last) = (segs.first()?.start(), segs.last()?.end());
     let ring = first.distance(last) <= 1e-9 * (1.0 + size) + rounding(first).max(rounding(last));
     let mut lengths = vec![0.0];
@@ -853,19 +860,47 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
         let (n, i) = near.iter().min_by(|a, b| a.0.distance_sq.total_cmp(&b.0.distance_sq))?;
         let along = |i: usize, t: f64| lengths[i] + segs[i].subsegment(0.0..t).arclen(1e-9);
         let tolerance = 1e-6 * (1.0 + size) + rounding(p);
+        // A match is measured at the size of its own segment plus the error of fitting the
+        // spline with cubics, so a long part of the curve elsewhere does not widen it.
+        // A match also lies about as near as the nearest one, so a part of the curve that only
+        // passes close by does not count beside parts that reach the point.
+        let best = n.distance_sq.sqrt();
+        let matches = |q: Point, s: &PathSeg| {
+            let r = s.bounding_box();
+            let d = p.distance(q);
+            (!endpoints_apart(p, q, r.width().max(r.height())) || d <= 2.0 * fit) && d <= best + 2.0 * fit + 1e-9 + rounding(p)
+        };
         let mut locations: Vec<_> =
-            near.iter().filter(|(n, i)| !endpoints_apart(p, segs[*i].eval(n.t), size)).map(|(n, i)| (*i as f64 + n.t, along(*i, n.t))).collect();
+            near.iter().filter(|(n, i)| matches(segs[*i].eval(n.t), &segs[*i])).map(|(n, i)| (*i as f64 + n.t, along(*i, n.t), *i)).collect();
         for (i, s) in segs.iter().enumerate() {
             if let PathSeg::Cubic(cubic) = s
                 && let Some((a, b)) = cubic_crossing(*cubic)
-                && !endpoints_apart(p, cubic.eval(a), size)
+                && matches(cubic.eval(a), s)
             {
-                locations.extend([a, b].map(|t| (i as f64 + t, along(i, t))));
+                locations.extend([a, b].map(|t| (i as f64 + t, along(i, t), i)));
             }
         }
-        // Nearby ends at a segment joint, or at a closed curve's seam, are one location.
+        // Nearby ends at a segment joint, or at a closed curve's seam, are one location. Matches
+        // with a whole segment between them are separate visits, unless the curve between them
+        // is no longer than rounding.
+        // A run of matches on neighboring segments (several short spans leaving the point) is
+        // one location.
         locations.sort_by(|a, b| a.0.total_cmp(&b.0));
-        locations.dedup_by(|a, b| (a.1 - b.1).abs() <= 4.0 * tolerance);
+        let mut kept: Vec<(f64, f64, usize)> = vec![];
+        let mut previous: Option<(f64, f64, usize)> = None;
+        for l in locations {
+            // On neighboring segments, or at one place on the same segment.
+            let joint = |b: (f64, f64, usize)| l.2.abs_diff(b.2) == 1 || (l.2 == b.2 && (l.0 - b.0).abs() <= 1e-6);
+            let same = kept.last().is_some_and(|k| {
+                let gap = (l.1 - k.1).abs();
+                gap <= 4.0 * (1e-9 + rounding(p)) || (previous.is_some_and(joint) && gap <= 4.0 * tolerance)
+            });
+            if !same {
+                kept.push(l);
+            }
+            previous = Some(l);
+        }
+        let mut locations = kept;
         if ring && locations.len() > 1 && (total - (locations.last()?.1 - locations.first()?.1)).abs() <= 4.0 * tolerance {
             locations.pop();
         }

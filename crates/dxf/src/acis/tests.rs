@@ -536,11 +536,58 @@ fn disconnected_edges_are_broken_wherever_the_body_is_placed() {
 }
 
 #[test]
+fn a_gap_between_small_edges_is_broken_whichever_edge_the_ring_starts_at() {
+    let edges = [line([0.0, 0.0], [1.0, 0.0]), line([1.001, 0.0], [1.0, 1.0]), line([1.0, 1.0], [1e6, 1e6]), line([1e6, 1e6], [0.0, 0.0])];
+    for start in 0..edges.len() {
+        let mut ring = edges.to_vec();
+        ring.rotate_left(start);
+        let o = text_outline(&sat(&[ring], None)).unwrap();
+        assert!(o.broken, "starting at edge {start}: {o:?}");
+    }
+    // Exact joins stay clean in every rotation.
+    let edges = [line([0.0, 0.0], [1.0, 0.0]), line([1.0, 0.0], [1.0, 1.0]), line([1.0, 1.0], [1e6, 1e6]), line([1e6, 1e6], [0.0, 0.0])];
+    for start in 0..edges.len() {
+        let mut ring = edges.to_vec();
+        ring.rotate_left(start);
+        let o = text_outline(&sat(&[ring], None)).unwrap();
+        assert!(clean(&o), "starting at edge {start}: {o:?}");
+    }
+}
+
+#[test]
+fn a_closed_spline_edge_keeps_its_small_loop_beside_a_long_unused_tail() {
+    // The curve visits (0, 0) at its start and again after the triangle (0, 0), (1, 0), (1, 1),
+    // then runs far away.
+    let curve = "intcurve-curve $-1 -1 $-1 forward { exactcur 0 nubs 1 open 6 0 2 1 1 2 1 3 1 4 1 5 2 0 0 0 1 0 0 1 1 0 0 0 0 1000000 0 0 1000000 1000000 0 } I I";
+    let edge = E { a: [0.0, 0.0], b: [0.0, 0.0], curve: Curve::Raw(curve.into()), flip: false, against: false };
+    let o = text_outline(&sat(&[vec![edge]], None)).unwrap();
+    assert!(clean(&o), "{o:?}");
+    check(&o, &[[0.7, 0.3]], &[[500_000.0, 100_000.0], [0.3, 0.7]]);
+    // A tail that only passes near (0, 0) after the loop does not count as a third visit.
+    let curve = "intcurve-curve $-1 -1 $-1 forward { exactcur 0 nubs 1 open 7 0 2 1 1 2 1 3 1 4 1 5 1 6 2 0 0 0 10 0 0 10 10 0 0 0 0 0 0.5 0 0.5 0.5 0 0.5 1000000 0 } I I";
+    let edge = E { a: [0.0, 0.0], b: [0.0, 0.0], curve: Curve::Raw(curve.into()), flip: false, against: false };
+    let o = text_outline(&sat(&[vec![edge]], None)).unwrap();
+    assert!(clean(&o), "{o:?}");
+    check(&o, &[[7.0, 3.0]], &[[0.25, 1000.0], [3.0, 7.0]]);
+    // Several short spans leaving (0, 0) after the loop are one visit, and a tail that starts
+    // near (0, 0) without reaching it is none.
+    for (a, b) in [("2e-7", "4e-7"), ("2e-4", "4e-4")] {
+        let curve = format!(
+            "intcurve-curve $-1 -1 $-1 forward {{ exactcur 0 nubs 1 open 7 0 2 1 1 2 1 3 1 4 1 5 1 6 2 0 0 0 10 0 0 10 10 0 0 0 0 {a} 0 0 {b} 0 0 {b} 1000000 0 }} I I"
+        );
+        let edge = E { a: [0.0, 0.0], b: [0.0, 0.0], curve: Curve::Raw(curve), flip: false, against: false };
+        let o = text_outline(&sat(&[vec![edge]], None)).unwrap();
+        assert!(clean(&o), "{a}: {o:?}");
+        check(&o, &[[7.0, 3.0]], &[[0.0, 1000.0], [3.0, 7.0]]);
+    }
+}
+
+#[test]
 fn an_outline_with_a_point_that_is_not_a_number_is_left_out() {
     // Finite numbers that overflow: x at (2, 2) is 2e308 - 2e308, not a number, while the
     // other corners stay finite, and so does the bounding box.
     let corners = vec![line([0.0, 0.0], [1.0, 0.0]), line([1.0, 0.0], [2.0, 2.0]), line([2.0, 2.0], [0.0, 1.0]), line([0.0, 1.0], [0.0, 0.0])];
-    let text = sat(&[corners.clone()], Some("1e308 0 0 -1e308 1 0 0 0 1 0 0 0 1"));
+    let text = sat(std::slice::from_ref(&corners), Some("1e308 0 0 -1e308 1 0 0 0 1 0 0 0 1"));
     assert!(text_outline(&text).is_none());
     assert!(text_outline(&sat(&[corners], None)).is_some());
 }
