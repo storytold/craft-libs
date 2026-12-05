@@ -149,6 +149,14 @@ pub(super) fn formats(_state: &mut State) -> Vec<String> {
     names
 }
 
+/// Whether the pasteboard holds the type [`encoded`] reads `mime` from, looked for among all of its types, so a type
+/// past the first [`MAX_TYPES`] that [`formats`] lists is still found. `None` for any other type.
+pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
+    let name = pasteboard_type(mime)?;
+    let Some(types) = NSPasteboard::generalPasteboard().types() else { return Some(false) };
+    Some(types.iter().any(|offered| offered.to_string() == name))
+}
+
 pub(super) fn owns(state: &mut State, _owner: &[u8]) -> Option<bool> {
     let Some(recorded) = state.change else { return Some(false) };
     Some(NSPasteboard::generalPasteboard().changeCount() == recorded)

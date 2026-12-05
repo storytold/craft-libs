@@ -228,6 +228,11 @@ pub(super) fn formats(state: &mut State) -> Vec<String> {
     state.targets().map(x11::Targets::offered).unwrap_or_default()
 }
 
+/// Always `None`: [`encoded`] reads only a type that [`formats`] lists, so [`has`](super::has) answers for it.
+pub(super) fn holds_encoded(_state: &mut State, _mime: &str) -> Option<bool> {
+    None
+}
+
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
     if let Some(types) = wayland_types() {
         if matches!(state.mark, Mark::Unmarked) {

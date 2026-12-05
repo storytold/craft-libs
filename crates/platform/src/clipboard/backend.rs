@@ -346,7 +346,7 @@ impl ClipboardBackend for SystemClipboard {
             limit,
             |clipboard, mime| {
                 clipboard.open()?;
-                Ok(offer::has(&mut clipboard.offer, &[mime]))
+                Ok(offer::holds(&mut clipboard.offer, mime))
             },
             SystemClipboard::new,
         )

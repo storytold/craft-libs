@@ -220,6 +220,16 @@ pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     mimes.iter().any(|&mime| holds(&offered, mime))
 }
 
+/// Whether the offer holds `mime`. [`SVG`] and [`PNG`] on Windows, and [`SVG`], [`PDF`] and [`PNG`] on macOS, are
+/// looked up by the one format [`read_encoded`] reads, since [`formats`] lists only the first formats on offer
+/// there, up to a fixed count. Any other type is looked up in [`formats`], as [`has`] does.
+pub(super) fn holds(offer: &mut Offer, mime: &str) -> bool {
+    match platform::holds_encoded(&mut offer.state, mime) {
+        Some(held) => held,
+        None => has(offer, &[mime]),
+    }
+}
+
 /// Whether this process owns the clipboard, by the `owner` marker; `None` when the platform cannot tell.
 pub(super) fn owns(offer: &mut Offer, owner: &[u8]) -> Option<bool> {
     platform::owns(&mut offer.state, owner)
