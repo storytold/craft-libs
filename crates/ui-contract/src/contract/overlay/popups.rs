@@ -310,9 +310,16 @@ impl PopupHandle {
             Trigger::Context => core.intents.take(Intent::ContextMenu) || (core.response.enabled() && crate::contract::steps::secondary_click(core)),
             Trigger::Hover => self.dwell(&ctx, core.memory, "dwell", resting, crate::contract::tooltip::DELAY),
             Trigger::Hold => {
-                let primary = core.press.phase.start().is_some_and(|start| start.button == craft_behavior::PointerButton::Primary);
-                let hold = hold.filter(|_| primary).unwrap_or(HOLD);
-                self.dwell(&ctx, core.memory, "dwell", core.press.phase.is_press(), hold)
+                let phase = core.press.phase;
+                match hold {
+                    // A caller's hold counts only while the button is down: a dwell that comes due again on the
+                    // release pass would reopen a flyout the release closes.
+                    Some(hold) => {
+                        let primary = phase.start().is_some_and(|start| start.button == craft_behavior::PointerButton::Primary);
+                        self.dwell(&ctx, core.memory, "dwell", phase.button_down(), if primary { hold } else { HOLD })
+                    }
+                    None => self.dwell(&ctx, core.memory, "dwell", phase.is_press(), HOLD),
+                }
             }
             Trigger::Manual => false,
         };
