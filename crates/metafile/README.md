@@ -1,6 +1,6 @@
 # craft-metafile
 
-Windows metafiles for the Craft apps: one reader for WMF, EMF and EMF+, and writers for EMF and WMF.
+Windows metafiles for the Craft apps: one reader for WMF, EMF and EMF+, and writers for EMF, WMF and QuickDraw pictures (PICT).
 
 - `parse(bytes) -> Picture` plays a file's records on a model of the GDI device context and
   returns what was drawn: paths, pattern fills, bitmaps and text, each with its clip.
@@ -9,7 +9,8 @@ Windows metafiles for the Craft apps: one reader for WMF, EMF and EMF+, and writ
 - `Picture::fit` and `Picture::place` fit a picture (with crop fractions) into a rectangle for
   callers that draw it; `crop_window` is the crop rule they share with bitmaps (a negative crop
   side pads the picture).
-- `write::emf` and `write::wmf` (feature `write`) write a list of drawing operations.
+- `write::emf` and `write::wmf` (feature `write`) write a list of drawing operations, and
+  `write::PictWriter` writes a QuickDraw picture's polygons and pixel maps.
 
 The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
 (PNG, JPEG, GIF, TIFF and BMP decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`
@@ -127,7 +128,19 @@ and `Unclip`. `region` is the part of that space the picture covers.
   inch, fewer for large pictures), and returns what it could not hold in `write::Wmf`
   (`translucent_images`, `turned_images`, `clips_ignored`, `oversized_images`).
 
-The reader reads back what the writers write; the tests round-trip both formats.
+`write::PictWriter` writes a QuickDraw version 2 picture (PICT) record by record, in device units
+of 1 to 16 a point. `PictWriter::new(width, height, units)` starts a picture of `width` × `height`
+points with the extended version 2 header, whose device frame is the frame in points times
+`units`. `paint_poly(rgb, figures)` writes one `PaintPoly` of several figures joined into one
+polygon (QuickDraw fills it even-odd), at most `PICT_MAX_POLY_POINTS` (8,189) points.
+`direct_bits(width, height, pixels, dst)` writes one `DirectBitsRect` of 24-bit pixels, rows packed
+with PackBits, at most `PICT_MAX_PIXMAP_SIDE` (4,095) pixels a side. A record the format cannot hold
+returns false and writes nothing. `finish()` ends the picture and returns the file with its 512
+bytes of application data. Flattening curves, filling non-zero paths, outlining strokes and
+compositing transparency are the caller's.
+
+The reader reads back what the writers write; the tests round-trip EMF and WMF through `parse` and
+PICT through `parse_pict`.
 
 ## Limits
 
