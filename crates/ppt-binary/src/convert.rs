@@ -434,7 +434,7 @@ impl<'a> Ctx<'a> {
         };
         let scheme = if atom.follow_master_scheme { master_scheme } else { scheme_of(&s.rec).unwrap_or(master_scheme) };
         let layout = title_layout.or_else(|| {
-            let kind = layout_kind(atom.geom);
+            let kind = layout_kind(atom.geom, &atom.placeholders);
             let (kinds, first) = find.layouts.get(index)?;
             kinds.iter().find(|(k, _)| *k == kind).map(|(_, id)| *id).or(*first)
         })?;
@@ -468,7 +468,9 @@ impl<'a> Ctx<'a> {
         if let Some(hf) = doc::headers_footers(&s.rec, 0).or_else(|| doc::headers_footers(&d.document, 3)) {
             self.footers(&mut shapes, &hf);
         }
-        let hidden = s.rec.child(rt::SLIDE_SHOW_SLIDE_INFO).and_then(|i| i.u16(10)).is_some_and(|f| f & 0x4 != 0);
+        let info = s.rec.child(rt::SLIDE_SHOW_SLIDE_INFO);
+        let hidden = info.and_then(|i| i.u16(10)).is_some_and(|f| f & crate::transition::HIDDEN != 0);
+        let transition = info.and_then(|i| crate::transition::read(i.data));
         let notes = find
             .notes_of
             .get(&s.slide_id)
@@ -476,7 +478,17 @@ impl<'a> Ctx<'a> {
             .and_then(|&i| d.notes.get(i))
             .map(|n| self.notes(n, &styles, scheme))
             .unwrap_or_default();
-        Some(Slide { id, layout, shapes, background, hidden, show_master_shapes: atom.follow_master_objects, notes, ..Default::default() })
+        Some(Slide {
+            id,
+            layout,
+            shapes,
+            background,
+            hidden,
+            transition,
+            show_master_shapes: atom.follow_master_objects,
+            notes,
+            ..Default::default()
+        })
     }
 
     /// The date, footer and slide number placeholders `hf` turns on, for those the slide doesn't
@@ -612,7 +624,14 @@ impl<'a> Ctx<'a> {
             // Children are placed in slide points; the group's child space is its own box.
             let at = s.xfrm.unwrap_or_default();
             let inner = Map::into_group(&at, &raw.group_rect.unwrap_or(anchor));
-            let children = raw.children.iter().filter_map(|c| self.shape(c, scope, depth + 1, inner)).collect();
+            let children: Vec<Shape> = raw.children.iter().filter_map(|c| self.shape(c, scope, depth + 1, inner)).collect();
+            // A table is a group PowerPoint marks as one: its cells and border lines become the table.
+            let is_table = raw.props.get(crate::table::TABLE_PROPERTIES).is_some_and(|f| f & crate::table::IS_TABLE != 0);
+            let heights = raw.props.complex(crate::table::TABLE_ROW_PROPERTIES).map(|b| crate::table::row_heights(b, inner.sy));
+            if is_table && let Some(t) = crate::table::from_shapes(&children, heights.as_deref()) {
+                s.kind = ShapeKind::Table(t);
+                return Some(s);
+            }
             let child = Xfrm::new(at.x, at.y, at.w, at.h);
             s.kind = ShapeKind::Group { children, child };
             return Some(s);
@@ -733,7 +752,22 @@ impl<'a> Ctx<'a> {
             t @ 4..=8 => {
                 use craft_pptx::style::{Gradient, GradientShape};
                 let focus = props.get(prop::FILL_FOCUS).map_or(0, |v| v as i32).clamp(-100, 100);
-                let stops = gradient_stops(focus, &fg, &bg);
+                // More colours: (colour, place from the fill colour at 0 to the back colour at 1).
+                let shades: Vec<(ColorRef, f64)> = props.complex(prop::FILL_SHADE_COLORS).map_or_else(Vec::new, |b| {
+                    b.get(6..)
+                        .unwrap_or_default()
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .take(MAX_SHADES)
+                        .map(|e| {
+                            let c = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+                            let t = f64::from(i32::from_le_bytes([e[4], e[5], e[6], e[7]])) / 65536.0;
+                            (ColorRef::rgb(self.color(c, props, scope, 0)), t.clamp(0.0, 1.0))
+                        })
+                        .collect()
+                });
+                let stops = if shades.len() > 2 { shade_stops(focus, &shades) } else { gradient_stops(focus, &fg, &bg) };
                 let shape = if matches!(t, 5 | 6) {
                     // Position 0 is the centre (the focus rectangle), 1 the shape's edge.
                     GradientShape::Path { path: if t == 5 { "rect".into() } else { "shape".into() }, focus: [0.5, 0.5, 0.5, 0.5] }
@@ -834,7 +868,8 @@ impl<'a> Ctx<'a> {
     /// win over the block's.
     fn text_block(&self, raw: &RawShape<'a>, scope: &Scope) -> Option<TextBlock> {
         let tb = raw.text?;
-        let own = text::read_block(tb.children())?;
+        let mut own = text::read_block(tb.children())?;
+        own.numbering = raw.style9.clone();
         let own_ruler = own.ruler;
         match own.outline_ref {
             Some(i) if own.chars.is_empty() && scope.used_outline.borrow_mut().insert(i as usize) => scope
@@ -933,6 +968,7 @@ impl<'a> Ctx<'a> {
                     .outline_index
                     .and_then(|i| scope.numbering.get(i))
                     .and_then(Option::as_ref)
+                    .or(block.numbering.as_ref())
                     .zip(first_cf.pp9rt)
                     .and_then(|(entries, i)| entries.get(usize::from(i)))
                     .and_then(|e| e.auto_number)
@@ -1106,6 +1142,24 @@ fn gradient_stops(focus: i32, fg: &ColorRef, bg: &ColorRef) -> Vec<craft_pptx::s
     }
 }
 
+/// Gradient stops for `fillShadeColors` (`t` runs from the fill colour to the back colour), laid
+/// out by the focus as [`gradient_stops`] lays out two colours.
+fn shade_stops(focus: i32, shades: &[(ColorRef, f64)]) -> Vec<craft_pptx::style::GradientStop> {
+    use craft_pptx::style::GradientStop;
+    let f = f64::from(focus.abs()) / 100.0;
+    let mut out: Vec<GradientStop> = match focus {
+        0 => shades.iter().map(|(c, t)| GradientStop { pos: 1.0 - t, color: c.clone() }).collect(),
+        100 | -100 => shades.iter().map(|(c, t)| GradientStop { pos: *t, color: c.clone() }).collect(),
+        _ => shades
+            .iter()
+            .flat_map(|(c, t)| [GradientStop { pos: t * f, color: c.clone() }, GradientStop { pos: 1.0 - (1.0 - f) * t, color: c.clone() }])
+            .collect(),
+    };
+    out.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    out.dedup_by(|a, b| (a.pos - b.pos).abs() < 1e-9 && a.color == b.color);
+    out
+}
+
 /// The DrawingML angle (0° runs left to right, turning clockwise) of a linear fill's `fillAngle`,
 /// for stops from [`gradient_stops`]: the gradient starts on the left at -90°, the top at -180°,
 /// the right at -270°, turning clockwise as the angle falls. 0° starts at the top too: that is how
@@ -1116,6 +1170,8 @@ fn linear_angle(a: f64) -> f64 {
 
 /// `msosptPictureFrame`.
 const PICTURE_FRAME: u16 = 75;
+/// Gradient colours read from one fill.
+const MAX_SHADES: usize = 1000;
 
 fn no_fill_no_line<'a>() -> Props<'a> {
     let mut p = Props::default();
@@ -1201,14 +1257,18 @@ pub(crate) fn same_family(a: PhType, b: PhType) -> bool {
 }
 
 /// `SlideLayoutType` as a layout type.
-pub(crate) fn layout_kind(geom: u32) -> LayoutType {
+pub(crate) fn layout_kind(geom: u32, placeholders: &[u8; 8]) -> LayoutType {
+    /// `PlaceholderEnum`: vertical body text.
+    const VERTICAL_BODY: u8 = 0x12;
     match geom {
         0 => LayoutType::Title,
         7 => LayoutType::TitleOnly,
         8 | 9 | 10 | 11 | 13 | 14 => LayoutType::TwoContent,
         16 => LayoutType::Blank,
-        17 => LayoutType::VerticalTitleAndText,
-        18 => LayoutType::TitleAndVerticalText,
+        // Vertical title and body, or vertical title and two rows.
+        17 | 18 => LayoutType::VerticalTitleAndText,
+        // Title and body, the body's text vertical.
+        1 if placeholders[1] == VERTICAL_BODY => LayoutType::TitleAndVerticalText,
         _ => LayoutType::TitleAndContent,
     }
 }
