@@ -548,6 +548,32 @@ pub fn cancel(ctx: &Context, reason: CancelReason) {
     frame::note_cancelled_press(ctx);
 }
 
+/// Ends the running session without a drop as [`cancel`] does, when `source` started it. A session another source
+/// started runs on, and so does every press. Returns whether a session ended.
+pub fn cancel_from(ctx: &Context, source: Id, reason: CancelReason) -> bool {
+    if !board(ctx, |board| board.session.as_ref().is_some_and(|session| session.source == source)) {
+        return false;
+    }
+    cancel(ctx, reason);
+    true
+}
+
+/// Ends the session `source` started as the session counted `started` by [`started`], without a drop, for a host whose
+/// press already ended while the session ran on. No press ends: a press open now belongs to another gesture. A later
+/// session, or one another source started, runs on. Returns whether a session ended.
+pub fn end_detached(ctx: &Context, source: Id, started: u64) -> bool {
+    // The session drops outside the board, so a payload's destructor may read the drag state.
+    let ended = board(ctx, |board| {
+        let ends = board.started == started && board.session.as_ref().is_some_and(|session| session.source == source);
+        if ends { board.session.take() } else { None }
+    });
+    // The ghost and the drop mark leave at the next pass, also in a window with no input.
+    if ended.is_some() {
+        crate::runtime::egui::repaint::request(ctx);
+    }
+    ended.is_some()
+}
+
 /// Ends the session `source` started without a drop, for a host that ends `source`'s press
 /// (`primitives::cancel_press_of`); a session another source started runs on.
 pub(crate) fn cancel_of(ctx: &Context, source: Id) {
