@@ -79,7 +79,7 @@ fn a_tool_slot_held_to_155_ms_opens_before_selection_and_respects_its_release_mo
 }
 
 #[trial]
-fn a_secondary_press_held_past_155_ms_opens_no_flyout_until_it_is_released() {
+fn a_secondary_press_keeps_the_shared_hold_and_its_release_still_opens_the_flyout() {
     let mut frames = Frames::new();
     frames.still_clock();
     let mut selected = Vec::new();
@@ -93,7 +93,20 @@ fn a_secondary_press_held_past_155_ms_opens_no_flyout_until_it_is_released() {
     frames.advance(0.3);
     rail_frame(&mut frames, vec![], false, &mut selected);
     rail_frame(&mut frames, vec![], false, &mut selected);
-    assert!(frames.tree().with_role(Role::MENU).is_empty(), "only a primary press counts toward the slot's hold");
+    assert!(frames.tree().with_role(Role::MENU).is_empty(), "the slot's short hold is for a primary press only");
+    frames.advance(0.205);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    assert!(!frames.tree().with_role(Role::MENU).is_empty(), "a secondary press still opens the flyout after the shared hold");
+    assert!(selected.is_empty(), "a secondary hold selects no tool");
+
+    let mut frames = Frames::new();
+    frames.still_clock();
+    for _ in 0..3 {
+        rail_frame(&mut frames, vec![], false, &mut selected);
+    }
+    rail_frame(&mut frames, vec![moved(at)], false, &mut selected);
+    rail_frame(&mut frames, vec![secondary(at, true)], false, &mut selected);
     rail_frame(&mut frames, vec![secondary(at, false)], false, &mut selected);
     rail_frame(&mut frames, vec![], false, &mut selected);
     assert!(!frames.tree().with_role(Role::MENU).is_empty(), "the right click still opens the flyout");

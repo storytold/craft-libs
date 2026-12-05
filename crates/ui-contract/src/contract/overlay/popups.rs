@@ -281,8 +281,8 @@ impl PopupHandle {
         self.trigger_with_hold(trigger, None, cx);
     }
 
-    /// Opens after a primary press has lasted `seconds`. Other triggers and ordinary `Trigger::Hold` callers
-    /// retain their default timing. A duration that is negative, not finite or too long for a [`Duration`] uses the
+    /// Opens after a primary press has lasted `seconds`; any other press keeps the default hold delay, as do other
+    /// triggers and ordinary `Trigger::Hold` callers. A duration that is negative, not finite or too long for a [`Duration`] uses the
     /// default hold delay.
     ///
     /// [`Duration`]: std::time::Duration
@@ -291,7 +291,7 @@ impl PopupHandle {
         self.trigger_with_hold(Trigger::Hold, Some(seconds), cx);
     }
 
-    /// `hold` is a caller's own hold delay, which only a primary press counts toward; `None` is the shared default.
+    /// `hold` is a caller's own hold delay for a primary press; other presses and `None` use the shared default.
     fn trigger_with_hold<C: Component>(self, trigger: Trigger, hold: Option<f64>, cx: &mut Cx<'_, C>) {
         debug_assert!(C::OVERLAYS, "`{}` hosts a popup but sets `OVERLAYS = false`", std::any::type_name::<C>());
         self.registered(cx.core);
@@ -309,13 +309,11 @@ impl PopupHandle {
             }
             Trigger::Context => core.intents.take(Intent::ContextMenu) || (core.response.enabled() && crate::contract::steps::secondary_click(core)),
             Trigger::Hover => self.dwell(&ctx, core.memory, "dwell", resting, crate::contract::tooltip::DELAY),
-            Trigger::Hold => match hold {
-                Some(hold) => {
-                    let primary = core.press.phase.start().is_some_and(|start| start.button == craft_behavior::PointerButton::Primary);
-                    self.dwell(&ctx, core.memory, "dwell", primary, hold)
-                }
-                None => self.dwell(&ctx, core.memory, "dwell", core.press.phase.is_press(), HOLD),
-            },
+            Trigger::Hold => {
+                let primary = core.press.phase.start().is_some_and(|start| start.button == craft_behavior::PointerButton::Primary);
+                let hold = hold.filter(|_| primary).unwrap_or(HOLD);
+                self.dwell(&ctx, core.memory, "dwell", core.press.phase.is_press(), hold)
+            }
             Trigger::Manual => false,
         };
         if toggled {
