@@ -1,4 +1,4 @@
-//! The Artboard tool's placing rule, driven through the canvas fixture's pointer input.
+//! The Artboard tool's placing rule and the overlay's press areas, driven through the canvas fixtures' pointer input.
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CancelReason, CanvasView, EditEvent};
@@ -121,4 +121,101 @@ fn the_pasteboard_cursor_is_the_crosshair_with_the_board_icon_and_caps_lock_give
     craft_ui::runtime::windows::WindowHost::of(&ctx).set_caps_lock(Some(true));
     fixture.move_to(at + Vec2::new(4.0, 0.0));
     assert_eq!(craft_ui::runtime::cursor::current(&ctx), Some(Cursor::Painted(PaintedCursor::Crosshair)), "Caps Lock: the crosshair");
+}
+
+/// Photoshop's rules over one board with content in its lower left: the tool and the overlay on one canvas, as the app
+/// shows them, the overlay's id and every event either reported.
+struct Overlay {
+    fixture: ToolFixture<Driven>,
+    id: Rc<Cell<Option<egui::Id>>>,
+    log: Rc<RefCell<Vec<ArtboardEvent>>>,
+}
+
+const BOARD: craft_behavior::kurbo::Rect = craft_behavior::kurbo::Rect::new(100.0, 80.0, 300.0, 250.0);
+const CONTENT: craft_behavior::kurbo::Rect = craft_behavior::kurbo::Rect::new(120.0, 180.0, 200.0, 240.0);
+
+fn overlay() -> Overlay {
+    use craft_draw::ui::ArtboardItem;
+    use craft_draw::ui::artboard::ArtboardOverlay;
+    use craft_ui::contract::Show as _;
+    let mut item = ArtboardItem::new("Artboard 1", BOARD);
+    item.content = vec![CONTENT];
+    let items = vec![item];
+    let (id, log) = (Rc::new(Cell::new(None)), Rc::new(RefCell::new(Vec::new())));
+    let mut tool = ArtboardTool::new();
+    tool.items(&items);
+    let driven = Driven { tool, placing: Rc::new(Cell::new(None)), log: Rc::clone(&log) };
+    let (id_seen, log_seen) = (Rc::clone(&id), Rc::clone(&log));
+    let mut fixture = ToolFixture::with_view(
+        "Artboard",
+        driven,
+        |room| CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0),
+        move |ui, body| {
+            let output = ArtboardOverlay::new("Artboards", &items, &[]).show_at(ui, body.rect);
+            id_seen.set(Some(output.response.id));
+            log_seen.borrow_mut().extend(output.events);
+        },
+    );
+    fixture.forget();
+    log.borrow_mut().clear();
+    Overlay { fixture, id, log }
+}
+
+impl Overlay {
+    /// Where document point `at` shows: the view puts the room's half size at the canvas's centre.
+    fn screen(&self, at: Point) -> egui::Pos2 {
+        let room = self.fixture.canvas().rect;
+        let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        view.to_screen(at)
+    }
+
+    /// Drags from `from` by `by` and returns what the tool and the overlay reported.
+    fn drag(&mut self, from: egui::Pos2, by: Vec2) -> Vec<ArtboardEvent> {
+        self.fixture.drag_from(from, by);
+        self.log.borrow_mut().drain(..).collect()
+    }
+}
+
+/// The offset a finished board move committed, if the events hold one.
+fn moved_by(events: &[ArtboardEvent]) -> Option<craft_behavior::kurbo::Vec2> {
+    events.iter().find_map(|event| match event {
+        ArtboardEvent::Move { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+        _ => None,
+    })
+}
+
+/// Photoshop's rules: a press inside a board off its content reaches the tool, which hands it over (the press stays
+/// open, so the tool the app makes current gets its drag) and moves nothing; a drag on the board's name label or on its
+/// content moves the board; a drag on the pasteboard still draws (photocraft#19827).
+#[trial]
+fn a_board_moves_by_its_label_and_its_content_and_a_press_off_its_content_hands_over() {
+    let mut rig = overlay();
+    let by = Vec2::new(30.0, 20.0);
+
+    let empty = Point::new(260.0, 120.0);
+    let events = rig.drag(rig.screen(empty), by);
+    assert!(
+        events.iter().any(|event| matches!(event, ArtboardEvent::HandOff { index: 0, at, .. } if at.distance(empty) < 1.0)),
+        "a press off the content hands over at the press: {events:?}"
+    );
+    assert!(moved_by(&events).is_none() && !events.iter().any(|e| matches!(e, ArtboardEvent::Select { .. } | ArtboardEvent::Draw(_))), "{events:?}");
+    assert!(
+        rig.fixture.gestures().contains(&craft_behavior::GesturePhase::Begin),
+        "the handed-over press stays open as a gesture of the canvas's tool"
+    );
+
+    let label =
+        rig.fixture.fixture().part_rect(rig.id.get().expect("the overlay's id"), craft_behavior::PartKey::new("label").at(0)).expect("a label area");
+    let top_left = rig.screen(BOARD.origin());
+    assert!(label.max.y <= top_left.y && label.min.x >= top_left.x - 1.0, "the label sits above the board's corner: {label:?}");
+    let events = rig.drag(label.center(), by);
+    assert!(moved_by(&events).is_some_and(|offset| offset.x > 0.0 && offset.y > 0.0), "a drag on the label moves the board: {events:?}");
+
+    let events = rig.drag(rig.screen(CONTENT.center()), by);
+    assert!(moved_by(&events).is_some_and(|offset| offset.x > 0.0 && offset.y > 0.0), "a drag on the content moves the board: {events:?}");
+    assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::HandOff { .. })), "{events:?}");
+
+    let events = rig.drag(rig.screen(Point::new(20.0, 20.0)), by);
+    assert!(events.iter().any(|event| matches!(event, ArtboardEvent::Draw(EditEvent::Commit { .. }))), "a drag on the pasteboard draws: {events:?}");
+    assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::HandOff { .. })), "{events:?}");
 }
