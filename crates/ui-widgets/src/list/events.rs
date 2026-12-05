@@ -1,17 +1,19 @@
-//! `EventLog`, the warnings and errors of commands and background work as an item source, and `EventList`: the log's
-//! rows, newest first, each a `ListRow` with a level icon, the message and its age.
+//! `EventLog`, the warnings and errors of commands and background work as an item source, and `EventList`, in one of
+//! two layouts: the log's rows, newest first, each a `ListRow` with a level icon, the message and its age; or the
+//! console's lines, oldest first, each the message in the mono role and the level's tone, following the newest line.
 
 use super::view_words::EventWords;
 use super::{ListRow, RowEvent};
 use crate::contract::{
-    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Props as _, Role, RowState, SelectMode,
-    Sizing,
+    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Props as _, Role, RowState, ScrollAnchor,
+    SelectMode, Sizing,
 };
 use crate::primitives::IconSpec;
 use crate::runtime::env::{Label, WordSet as _};
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Metrics, Selection, SpanLayout};
 use craft_i18n::Format;
+use craft_theme::TypeRole;
 use craft_theme::variant::Tone;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -99,6 +101,14 @@ impl LogEvent {
         now_ms.saturating_sub(self.time_ms) / 1000
     }
 
+    /// The event as one console line: its message with the repeat count in the level's tone and the mono role, with no
+    /// icon and no age.
+    pub fn console_row(&self, words: &EventWords, format: &Format) -> ListRow<'static> {
+        let message = self.message_with_count(words, format);
+        let name = words.console_row_name.fill(&[("level", self.level.word(words)), ("message", message.as_str())]);
+        ListRow::new(message).accessible_name(name).role(TypeRole::Mono).tone(self.level.tone())
+    }
+
     /// The event as a list row: its level icon, its message with the repeat count and, at the end, `age` in the
     /// caption role. A screen reader reads the message, the level and the age. `striped` is `ItemCx::row.striped`.
     pub fn row(&self, age: &str, words: &EventWords, format: &Format, striped: bool) -> ListRow<'static> {
@@ -147,6 +157,13 @@ impl<'a> EventLog<'a> {
     /// The event shown at position `at`.
     pub fn event(&self, at: usize) -> Option<&'a LogEvent> {
         self.shown.get(at).map(|&index| &self.events[index])
+    }
+
+    /// The shown events oldest first, as the console lists them.
+    #[must_use]
+    pub fn oldest_first(mut self) -> Self {
+        self.shown.reverse();
+        self
     }
 
     /// How many events of each level the whole log holds, shown or not.
@@ -215,6 +232,18 @@ impl<'a> EventList<'a> {
         }
         .label(label)
     }
+
+    /// How the events are laid out ([`EventListLayout::Log`] by default). The console selects nothing, has no
+    /// stripes and follows the newest line while the user left the scroll at the end; the caller gives it
+    /// [`EventLog::oldest_first`] and [`LogEvent::console_row`] rows.
+    // The collection step reads `CollectionProps` before `finish`, so the layout writes them here.
+    #[must_use]
+    pub fn layout(mut self, layout: EventListLayout) -> Self {
+        let console = layout == EventListLayout::Console;
+        self.items = self.items.select(if console { SelectMode::None } else { SelectMode::Single }).striped(!console);
+        self.items.scroll_anchor = if console { ScrollAnchor::End } else { ScrollAnchor::default() };
+        self
+    }
 }
 
 impl Component for EventList<'_> {
@@ -254,6 +283,17 @@ impl Collection for EventList<'_> {
     fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
         row.rows(self.items.row_height)
     }
+}
+
+/// How an [`EventList`] lays its events out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum EventListLayout {
+    /// The log: newest first, a level icon, the message and the age, one event selected.
+    #[default]
+    Log,
+    /// The console: one line per event, oldest first, in the level's tone and the mono role, following the newest line.
+    Console,
 }
 
 /// The id of the word an empty log shows.
