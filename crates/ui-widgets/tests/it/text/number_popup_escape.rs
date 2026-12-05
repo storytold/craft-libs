@@ -196,3 +196,40 @@ fn escape_after_two_steps_from_blank_in_one_pass_undoes_only_the_second() {
     assert!(!slider_open(&fixture), "Escape closed the slider");
     assert_eq!(value.get(), Some(once), "Escape undid the second step only");
 }
+
+/// A field kept to 0 to 10 whose slider reaches 100, at its top, two Right presses in one pass, then Escape: the value
+/// put back is the field's own value before the second step, inside the field's range, not the slider's number.
+#[trial]
+fn escape_puts_back_the_fields_settled_value_not_the_sliders() {
+    let value = Rc::new(Cell::new(Some(10.0)));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Level", Bind::bound(&mut now))
+            .range(0.0..=10.0)
+            .step(1.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape_undoes_step()
+            .show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    open(&mut fixture);
+    fixture.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE), key_press(Key::ArrowRight, Modifiers::NONE)]).settle();
+    assert!(now(&value) <= 10.0, "the field kept the steps inside its range: {}", now(&value));
+    let stepped = now(&value);
+    escape(&mut fixture);
+    assert!(!slider_open(&fixture), "Escape closed the slider");
+    assert!(now(&value) <= 10.0, "Escape put back a value inside the field's range: {}", now(&value));
+    assert_eq!(now(&value), stepped, "the second step changed nothing the field kept, so Escape changes nothing");
+}
+
+/// A Right press and Escape that land in one pass: the slider closes and the step is undone.
+#[trial]
+fn escape_in_the_same_pass_as_a_step_undoes_it() {
+    let (mut fixture, value) = opacity(41.0, true);
+    open(&mut fixture);
+    fixture.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE), key_press(Key::Escape, Modifiers::NONE)]).settle();
+    assert!(!slider_open(&fixture), "Escape closed the slider");
+    assert_eq!(now(&value), 41.0, "Escape undid the step from its own pass");
+}

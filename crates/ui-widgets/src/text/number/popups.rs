@@ -10,7 +10,7 @@ use crate::list::{List, ListRow};
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
 use crate::value_drag::Slider;
-use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection};
+use craft_behavior::{CancelReason, DisplayOrder, EditEvent, EditEvents, ItemSource, Mixed, Selection};
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
@@ -86,14 +86,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 None => slider.show(ui),
             }
         });
-        if let Some(edit) = edit {
+        // The field's own number for a slider number, as adopting a step writes it.
+        let settle = |number: f64| rule.settle(number * scale) / scale;
+        let closing = ui.closing(popup);
+        let escaped = matches!(closing, Some(CloseReason::Escape));
+        if let Some(mut edit) = edit {
             if self.popup_slider_escape_undoes_step {
                 let session = cx.memory::<SliderStep<V>>();
                 // The events in order, with the field's value as each one finds it: the pass-start value until the first
                 // step lands, then that step's number. So of several steps in one pass only the first can start from a
                 // value with no number (a blank, a name); the later ones start from the number before them.
                 let mut current = held.clone();
-                for event in &edit.events {
+                let mut last_step = None;
+                for (at, event) in edit.events.iter().enumerate() {
                     match event {
                         // A drag reads the field when it begins; it may finish passes later, after the field took its values.
                         EditEvent::Begin { .. } => session.gesture_from = Some(current.clone()),
@@ -107,17 +112,34 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                             if no_number {
                                 session.before = Some(from);
                             } else if let Mixed::Same(before) = before {
-                                session.before = Some(Some(V::of_number(*before)));
+                                session.before = Some(Some(V::of_number(settle(*before))));
                             }
-                            current = Some(V::of_number(*after));
+                            current = Some(V::of_number(settle(*after)));
+                            last_step = Some(at);
                         }
                         _ => {}
                     }
                 }
+                // Escape in the pass of the step it undoes: the field never takes the step, since a restore set here
+                // would land before the adopted step. A finished drag ends as cancelled, back at its start.
+                if let Some(at) = last_step.filter(|_| escaped) {
+                    session.before = None;
+                    let mut kept = EditEvents::new();
+                    for (index, event) in edit.events.iter().enumerate() {
+                        match (index == at, event) {
+                            (false, _) => kept.push(event.clone()),
+                            (true, EditEvent::Commit { id, before, .. }) => {
+                                kept.push(EditEvent::cancel(*id, CancelReason::Escape, Some(*before)));
+                            }
+                            (true, _) => {}
+                        }
+                    }
+                    edit.events = kept;
+                }
             }
-            cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = V::of_number(rule.settle(*value * scale) / scale));
+            cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = V::of_number(settle(*value)));
         }
-        match ui.closing(popup) {
+        match closing {
             Some(CloseReason::Escape) => {
                 if let Some(Some(before)) = cx.memory::<SliderStep<V>>().before.take() {
                     cx.set(before);
