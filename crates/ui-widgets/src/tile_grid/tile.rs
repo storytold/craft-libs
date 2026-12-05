@@ -1485,10 +1485,11 @@ impl Component for Tile<'_> {
                 let source = source_card;
                 let face_side = if self.large_icon || source { style.sizes.face_large } else { style.face.side };
                 let side = (face_side * zoom).min(max_side);
-                // A source card's glyph leads the card at the picture's reading start; any other icon is centred.
+                // A source card's glyph leads the card from the picture's top corner at the reading start, the room under it
+                // left open above the name; any other icon is centred.
                 let icon = if source {
                     let x = if cx.flow.is_rtl() { picture.right() - side } else { picture.left() };
-                    Rect::from_min_size(egui::pos2(x, picture.center().y - side / 2.0), Vec2::splat(side))
+                    Rect::from_min_size(egui::pos2(x, picture.top()), Vec2::splat(side))
                 } else {
                     Rect::from_center_size(picture.center(), Vec2::splat(side))
                 };
