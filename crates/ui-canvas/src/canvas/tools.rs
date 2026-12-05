@@ -580,7 +580,9 @@ impl CanvasTool for HandTool {
 
 /// The Zoom tool: a click steps the ladder about the clicked point (Alt: out; Zoom Clicked Point to Center centres
 /// it), a press held still zooms continuously ([`HoldZoom`], Animated Zoom only), a drag scrubs or draws a zoom
-/// rectangle ([`ZoomDrag`], Scrubby Zoom), which Space moves while held. Space held since the press (Cmd+Space lends
+/// rectangle ([`ZoomDrag`], Scrubby Zoom), which Space moves while held. With Scrubby Zoom, a press that moves more
+/// than a point but not past the slop is a small scrub, neither a click nor a hold: across, it zooms as a
+/// scrub the slop's length in its direction; up or down only, it leaves the view. Space held since the press (Cmd+Space lends
 /// the tool) sizes the rectangle until it is let go. The cursor is the magnifier, with a minus while the tool zooms out. At a
 /// zoom limit the view stays put. The tool reads the document's size from
 /// the canvas's [`CanvasSpace`](super::CanvasSpace) (the size given to [`Canvas::document`](super::Canvas::document));
@@ -602,6 +604,8 @@ pub struct ZoomTool {
     last: Pos2,
     /// The host called `drag` in this press: the pointer moved past the arena's slop.
     dragged: bool,
+    /// The pointer moved more than [`PRESS_STILL`] from the press (Scrubby Zoom): the press is no click or hold.
+    stirred: bool,
     /// Space moves the rectangle while held: it was up at the press, or let go since.
     space_moves: bool,
 }
@@ -609,7 +613,18 @@ pub struct ZoomTool {
 impl ZoomTool {
     /// A Zoom tool under `options`.
     pub fn new(options: NavigationOptions) -> Self {
-        Self { out: false, lent: false, options, hold: None, drag: None, press: None, last: Pos2::ZERO, dragged: false, space_moves: false }
+        Self {
+            out: false,
+            lent: false,
+            options,
+            hold: None,
+            drag: None,
+            press: None,
+            last: Pos2::ZERO,
+            dragged: false,
+            stirred: false,
+            space_moves: false,
+        }
     }
 
     /// This tool as the momentary set lends it: its direction is final.
@@ -673,6 +688,9 @@ impl ZoomTool {
         ]);
     }
 }
+
+/// How far a Zoom tool press may move, in screen points, and still be a click or a hold.
+const PRESS_STILL: f32 = 1.0;
 
 /// The result of a valid click, kept separate from an invalid or unavailable click.
 enum ZoomClick {
@@ -747,7 +765,15 @@ impl CanvasTool for ZoomTool {
 
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         // The hold advances without pointer movement, so a press held perfectly still keeps zooming.
-        if self.press.is_some() {
+        if let Some((_, _, pressed)) = self.press {
+            // A Scrubby Zoom press that moves, even within the slop, is no hold.
+            if !self.dragged && self.options.scrubby_zoom && cx.pointer.as_ref().is_some_and(|pointer| (pointer.pos - pressed).length() > PRESS_STILL)
+            {
+                self.stirred = true;
+                if self.hold.is_some_and(|hold| !hold.zooming()) {
+                    self.hold = None;
+                }
+            }
             let (at, mods, time) = (self.last, cx.mods, cx.time);
             self.advance(at, mods, time, cx);
         }
@@ -761,6 +787,7 @@ impl CanvasTool for ZoomTool {
         self.press = Some((view, pointer.time, pointer.pos));
         self.last = pointer.pos;
         self.dragged = false;
+        self.stirred = false;
         self.space_moves = !cx.held(Key::Space);
         self.hold = self.options.animated_zoom.then(|| HoldZoom::press(pointer.pos, view.to_doc(pointer.pos), pointer.time));
         self.drag = Some(ZoomDrag::begin(&view, pointer.pos, self.options.scrubby_zoom, space.pixels_per_point));
@@ -795,6 +822,19 @@ impl CanvasTool for ZoomTool {
         let out = self.zooms_out(pointer.mods);
         // A hold that zoomed has already changed the view; the release is no click.
         if hold.is_some_and(|hold| hold.zooming()) {
+            return;
+        }
+        let stirred = self.stirred || (pointer.pos - anchor).length() > PRESS_STILL;
+        if !self.dragged && self.options.scrubby_zoom && stirred {
+            // A small scrub: any move across, diagonal included, zooms the slop's length in its direction, so the least
+            // drag still zooms a little; up or down only, nothing.
+            let across = pointer.pos.x - anchor.x;
+            if across.abs() > 0.0 {
+                let mut view = space.view;
+                let mut drag = drag;
+                drag.drag(&mut view, anchor + egui::vec2(across.abs().max(cx.slop).copysign(across), 0.0), size, ppp, &scheme);
+                cx.set_view(view);
+            }
             return;
         }
         if !self.dragged {
