@@ -123,15 +123,15 @@ pub struct HandleLook {
     pub stroke_width: f32,
 }
 
-pub(crate) fn handle_look(tokens: &UiTokens) -> HandleLook {
+pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> HandleLook {
     let c = &tokens.color;
-    let fill = Stateful::new(style_color(c.overlay.handle_fill))
-        .off(craft_theme::States::new(
-            style_color(c.overlay.handle_fill),
-            style_color(c.accent.hover),
-            style_color(c.accent.pressed),
-            style_color(c.state.disabled_fill),
-        ))
+    let rest = style_color(c.overlay.handle_fill);
+    let (hovered, pressed) = match hover {
+        super::HandleHover::Tint => (style_color(c.accent.hover), style_color(c.accent.pressed)),
+        super::HandleHover::Plain => (rest, rest),
+    };
+    let fill = Stateful::new(rest)
+        .off(craft_theme::States::new(rest, hovered, pressed, style_color(c.state.disabled_fill)))
         .when(craft_theme::Flags::SELECTED, style_color(c.accent.solid));
     HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin }
 }

@@ -154,6 +154,9 @@ pub struct PlotLook {
     curves: [StyleColor; ChannelColor::ALL.len()],
     /// The curves of the other channels: each colour faded towards the plot.
     others: [StyleColor; ChannelColor::ALL.len()],
+    /// A grading panel's master curve ([`CurvePlot::Bare`], [`ChannelColor::Neutral`]): the luminance ink
+    /// (`data.luma`) its scopes draw luma in, and faded as another channel's.
+    luma: [StyleColor; 2],
     /// How far in from the border the value area starts.
     pad: f32,
 }
@@ -171,12 +174,14 @@ impl PlotLook {
         let colors = &cx.tokens.color;
         let plot = cx.color(colors.surface.sunken);
         let curves = ChannelColor::ALL.map(|c| c.curve(cx));
+        let luma = cx.color(colors.data.luma);
         PlotLook {
             frame: PlotFrame::new(cx),
             inks: HistogramInks::new(cx),
             baseline: cx.color(colors.line.control_edge),
             curves,
             others: curves.map(|c| c.mix(plot, OTHER_FADE)),
+            luma: [luma, luma.mix(plot, OTHER_FADE)],
             pad: cx.tokens.space.gap.inline,
         }
     }
@@ -193,6 +198,22 @@ impl PlotLook {
 
     pub(super) fn curve(&self, color: ChannelColor) -> StyleColor {
         self.curves[slot(color)]
+    }
+
+    /// The curve of `color` on a plot of `kind`: a grading panel's master curve is in the luminance ink.
+    fn curve_on(&self, color: ChannelColor, kind: CurvePlot) -> StyleColor {
+        match (kind, color) {
+            (CurvePlot::Bare, ChannelColor::Neutral) => self.luma[0],
+            _ => self.curve(color),
+        }
+    }
+
+    /// Another channel's curve of `color` on a plot of `kind`, faded towards the plot.
+    fn other_on(&self, color: ChannelColor, kind: CurvePlot) -> StyleColor {
+        match (kind, color) {
+            (CurvePlot::Bare, ChannelColor::Neutral) => self.luma[1],
+            _ => self.others[slot(color)],
+        }
     }
 
     /// The backdrop and the quarter grid of the plot `plot` (the value area is inset by the pad), and for a framed plot
@@ -820,18 +841,19 @@ impl Component for CurveGraph<'_> {
                     &draw,
                     &outputs(&self.overlays[i], self.sampler.as_ref(), self.levels, self.domain),
                     frame.map,
-                    style.look.others[slot(self.channels[i].color)],
+                    style.look.other_on(self.channels[i].color, self.plot),
                 );
             }
             if let Some(curve) = curve {
-                paint_line(&draw, &outputs(curve, self.sampler.as_ref(), self.levels, self.domain), frame.map, style.look.curve(color));
+                let ink = style.look.curve_on(color, self.plot);
+                paint_line(&draw, &outputs(curve, self.sampler.as_ref(), self.levels, self.domain), frame.map, ink);
                 if let (true, Some(points)) = (self.points_mode(Some(curve)), curve.points()) {
                     for (i, p) in points.iter().enumerate() {
                         let smooth = (self.corners || self.handles == PointHandles::Round) && !curve.is_corner(i);
                         let at = frame.map.screen(*p);
                         match self.plot {
                             CurvePlot::Framed => point(&draw, style, at, smooth, self.selection == Some(i)),
-                            CurvePlot::Bare => dot(&draw, style, at, style.look.curve(color), self.selection == Some(i)),
+                            CurvePlot::Bare => dot(&draw, style, at, ink, self.selection == Some(i)),
                         }
                     }
                 }

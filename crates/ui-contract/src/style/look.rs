@@ -76,6 +76,21 @@ pub enum InlineHover {
     Plain,
 }
 
+/// What a canvas handle ([`StyleCx::handle`](crate::style::StyleCx::handle): a path's anchors, a transform box's
+/// handles) shows under the pointer and while pressed. An app sets it once at its root (`RootEnv::values`); the default
+/// is `Tint`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum HandleHover {
+    /// The accent's hover and pressed fills.
+    #[default]
+    Tint,
+    /// The resting fill: the handle keeps its look and the pointer's cursor alone answers it. FilmCraft's mask
+    /// vertices and transform handles.
+    Plain,
+}
+
 /// How a disabled solid button (primary, danger) looks. An app sets it once at its root (`RootEnv::values`); the
 /// default is `Dimmed`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]

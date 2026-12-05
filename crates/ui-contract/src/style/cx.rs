@@ -617,9 +617,9 @@ impl<'a> StyleCx<'a> {
         rule_look(self.tokens, kind)
     }
 
-    /// The look of a canvas handle.
+    /// The look of a canvas handle, at the app's [`HandleHover`](crate::style::HandleHover).
     pub fn handle(&self) -> HandleLook {
-        handle_look(self.tokens)
+        handle_look(self.tokens, self.env::<crate::style::HandleHover>())
     }
 
     /// The look of a colour marker.

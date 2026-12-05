@@ -270,6 +270,49 @@ fn an_accent_curve_draws_in_the_accent_apart_from_the_other_channels() {
     }
 }
 
+/// A grading panel's master curve (a bare plot's neutral channel) draws in the luminance ink its scopes draw luma in;
+/// an image editor's framed plot keeps the neutral curve in the text ink.
+#[trial]
+fn a_bare_plots_master_curve_takes_the_luma_ink_where_a_framed_plot_keeps_the_text_ink() {
+    use craft_imaging::ui::curve::CurvePlot;
+    use egui::epaint::ColorMode;
+
+    fn curve_inks(shape: egui::Shape, out: &mut Vec<egui::Color32>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| curve_inks(shape, out)),
+            egui::Shape::Path(path) if !path.closed && path.points.len() > 16 => {
+                if let ColorMode::Solid(color) = path.stroke.color {
+                    out.push(color);
+                }
+            }
+            _ => {}
+        }
+    }
+    let theme = craft_theme::ThemeId::parse("craft.studio").expect("a built-in theme");
+    let tokens = style::themes_at(Contrast::Standard)
+        .into_iter()
+        .find_map(|(name, tokens)| (name == "studio.dark").then_some(tokens))
+        .expect("Studio's dark tokens");
+    let (luma, text) = (craft_ui::style::rgba_color(tokens.color.data.luma), craft_ui::style::rgba_color(tokens.color.text.normal));
+    assert_ne!(luma, text, "the theme's luma and text inks differ, so the trial tells them apart");
+    let paint = |plot: CurvePlot| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = Curve::smooth(vec![[0.0, 0.0], [128.0, 160.0], [255.0, 255.0]]);
+            CurveGraph::new("Curve", Bind::bound(&mut value)).plot(plot).show(ui);
+        });
+        fixture.theme_id(theme.clone()).theme(Mode::Dark, Contrast::Standard).room(room());
+        fixture.settle().record_paint();
+        fixture.frame(Vec::new());
+        let mut inks = Vec::new();
+        for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+            curve_inks(clipped.shape, &mut inks);
+        }
+        inks
+    };
+    assert_eq!(paint(CurvePlot::Bare), vec![luma], "the bare plot's master curve is in the luma ink");
+    assert_eq!(paint(CurvePlot::Framed), vec![text], "the framed plot's neutral curve is in the text ink");
+}
+
 /// Shown in a panel, the editor's rect holds the whole editor: the Input and Output fields and the hint lie under the
 /// graph and inside the area the editor took, not clipped below it.
 #[trial]
