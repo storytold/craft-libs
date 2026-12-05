@@ -103,6 +103,26 @@ fn system_program(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join(name)
 }
 
+/// A signed program in a folder nested past 260 characters, where unpacked updates of a deep
+/// portable copy end up, still passes the signature check, as the file and as the reference.
+#[cfg(windows)]
+#[trial]
+fn a_signed_file_at_a_path_past_max_path_still_verifies() {
+    let cmd = system_program("cmd.exe");
+    let dir = tempfile::tempdir().unwrap();
+    let mut deep = dir.path().to_path_buf();
+    while deep.as_os_str().len() < 300 {
+        deep.push("a-folder-with-a-long-name-0123456789");
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    let copy = deep.join("cmd.exe");
+    std::fs::copy(&cmd, &copy).unwrap();
+    assert!(copy.as_os_str().len() >= 260);
+    assert_eq!(signed_like(&crate::suite::LAUNCHER, &cmd, &copy), Ok(()));
+    assert_eq!(signed_like(&crate::suite::LAUNCHER, &copy, &cmd), Ok(()));
+    assert!(is_signed(&copy));
+}
+
 /// The process id of a process that has already exited.
 #[cfg(windows)]
 fn exited_pid() -> u32 {

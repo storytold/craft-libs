@@ -157,7 +157,7 @@ pub(super) fn can_self_update_at(app: &App, exe: &Path, opted_in: bool) -> bool 
 /// Whether `exe` carries a valid Authenticode signature.
 #[cfg(windows)]
 pub(super) fn is_signed(exe: &Path) -> bool {
-    verifysign::verify_file(exe).is_ok()
+    verifysign::verify_file(super::helper::verifiable_path(exe)).is_ok()
 }
 
 /// Only Windows refuses an unsigned copy's update.
