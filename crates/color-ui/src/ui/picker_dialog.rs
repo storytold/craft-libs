@@ -32,7 +32,7 @@ use craft_ui::patterns::form_dialogs::{HostRequests, ResetFooter};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::Initial;
-use craft_ui::runtime::overlay::CloseReason;
+use craft_ui::runtime::overlay::{Backdrop, CloseReason};
 use craft_ui::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -1129,6 +1129,7 @@ impl StackDialog for ColorPickerDialog {
             .button_place(place)
             .close_on_enter(true)
             .initial_focus(Initial::Keep)
+            .backdrop(Backdrop::None)
             .roomy(true)
             .close_guard(|button, _| button.role() != DialogRole::Accept || !held_now.get())
             .show(ui, |ui, cx| {
