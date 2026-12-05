@@ -21,6 +21,7 @@ craft_ui::words! {
         find_text: "find.findText" = "Find text";
         searching: template "find.searching" = "Searching… {s}/{p}";
         no_matches: "find.noMatches" = "No matches";
+        match_number: "find.matchNumber" = "Match number";
         count: template "find.count" = "{c} of {n}{more}";
         options: "find.options" = "Find options";
         whole_words_only: "find.wholeWordsOnly" = "Whole words only";
