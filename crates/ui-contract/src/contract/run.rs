@@ -1142,7 +1142,11 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         core.lent = keys::lend(&ctx, arena.0, id);
     }
     core.intents = keys::intents_of(&ctx, Some(id), rtl);
-    e.sensed();
+    // An explicitly inert component captures no keys and registers no wheel: a reorder header made inert leaves the
+    // stacking keys to the rest of the window.
+    if !p.explicitly_inert {
+        e.sensed();
+    }
     if inert {
         if node {
             steps::report_inert(e.core_ref(), facts);

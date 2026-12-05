@@ -13,7 +13,7 @@ use craft_ui::testing::memory::scoped;
 use craft_ui::testing::{Frames, is_measuring, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use egui::{Rect, Response, UiBuilder, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 type Log = RefCell<Vec<&'static str>>;
 
@@ -385,6 +385,42 @@ fn an_explicitly_inert_inline_dialog_does_not_take_tab_focus() {
     frames.frame(vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)], &mut show);
     assert!(!is_focused(&frames.ctx, hidden));
     assert!(is_focused(&frames.ctx, live));
+}
+
+#[trial]
+fn an_explicitly_inert_reorder_header_does_not_capture_the_stacking_keys() {
+    use craft_ui::contract::{DragBand, HeaderRegion};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::focus::is_focused;
+    use craft_ui::testing::input::key_press;
+
+    for inert in [false, true] {
+        let mut frames = Frames::new();
+        let log = Log::default();
+        let seen = RefCell::new(Seen::default());
+        let field = named_id("field in section");
+        let going_inert = Cell::new(false);
+        let reached = Cell::new(false);
+        let mut show = |ui: &mut egui::Ui| {
+            let mut section = Hooked::new(&log).id(named_id("reorder section"));
+            section.inert = going_inert.get();
+            section.props = section.props.header(HeaderRegion::new().band(DragBand::Reorder));
+            section.show(ui, |ui, _| {
+                Probe::new(&seen).id(field).sense(Sense::FOCUS | Sense::CLICK).show(ui);
+            });
+            let pressed = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::CloseBracket, pressed: true, .. });
+            reached.set(reached.get() || ui.input(|i| i.events.iter().any(pressed)));
+        };
+        frames.idle(2, &mut show);
+        request(&frames.ctx, FocusTarget::Id(field));
+        frames.idle(2, &mut show);
+        assert!(is_focused(&frames.ctx, field), "the field in the section has focus");
+        going_inert.set(inert);
+        frames.idle(1, &mut show);
+        reached.set(false);
+        frames.frame(vec![key_press(egui::Key::CloseBracket, egui::Modifiers::COMMAND)], &mut show);
+        assert_eq!(reached.get(), inert, "inert: {inert}: a live section holds Cmd+], an inert one leaves it to egui");
+    }
 }
 
 #[trial]
