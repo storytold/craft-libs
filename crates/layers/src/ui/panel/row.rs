@@ -127,7 +127,8 @@ pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target
     let has = |part: LayerPart| info.masks.iter().any(|mask| mask.part == part);
     let flags = [
         (info.clipped, &words.clipped),
-        (info.locks.any(), &words.locked),
+        (info.locks.all, &words.fully_locked),
+        (info.locks.any() && !info.locks.all, &words.partly_locked),
         (info.linked, &words.linked),
         (has(LayerPart::LayerMask), &words.layer_mask),
         (has(LayerPart::VectorMask), &words.vector_mask),
@@ -364,7 +365,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     // blend label is the first to drop out when the panel is narrow.
     if info.locks.any() {
         let name = named(&words.unlock, &info.name);
-        row = row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(IconId::new("lock"))), name);
+        let icon = if info.locks.all { IconId::new("lock_filled") } else { IconId::new("lock") };
+        row = row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(icon)), name);
     }
     if info.has_effects || info.has_smart_filters {
         let open = cx.tree.effects_open(id);
