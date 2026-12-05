@@ -57,5 +57,7 @@ pub(crate) mod wheel_turn;
 pub(crate) mod zoom_scheme;
 
 pub(crate) mod birds_eye_view;
+#[path = "../../../src/canvas/zoom_motion_alt_release_tests.rs"]
+pub(crate) mod zoom_motion_alt_release;
 pub(crate) mod zoom_motion_scrub_clamp;
 pub(crate) mod zoom_wheel_pref_ctrl;
