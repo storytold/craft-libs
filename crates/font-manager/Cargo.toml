@@ -25,12 +25,13 @@ suite = ["screen-testing", "craft-ui/suite"]
 default = []
 # `FontsPanel`: the whole interface as one egui panel (it builds for the web too), with the picker, the Glyphs panel, the axis sliders and the
 # Missing Fonts dialog.
-ui = ["dep:craft-behavior", "dep:craft-theme", "dep:egui", "dep:craft-ui", "dep:craft-host", "dep:serde", "dep:log"]
+ui = ["dep:skrifa", "dep:craft-behavior", "dep:craft-theme", "dep:egui", "dep:craft-ui", "dep:craft-host", "dep:serde", "dep:log"]
 # The widgets' stories and trials (`tests/it`).
 screen-testing = ["ui", "craft-ui/testing", "dep:epaint_default_fonts", "egui/default_fonts"]
 
 [dependencies]
 craft-font-catalog = { workspace = true }
+craft-font-info = { workspace = true }
 craft-i18n = { workspace = true }
 # The pinned built-in indexes compiled in, for browsing offline.
 craft-font-store = { workspace = true, features = ["bundled-index"] }
@@ -46,8 +47,8 @@ craft-behavior = { workspace = true, optional = true }
 craft-theme = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 log = { version = "0.4", optional = true }
-# Variation axes and named instances of a face (`axes`), on every feature set.
-skrifa = { version = "0.47", default-features = false, features = ["std"] }
+# Glyph mapping and outlines in the picker and other UI.
+skrifa = { workspace = true, optional = true }
 
 [build-dependencies]
 # The Arabic sample story's face, from the craft fonts set when `CRAFT_FONTS_DIR` names one.

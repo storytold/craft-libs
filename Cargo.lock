@@ -2784,11 +2784,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-font-info"
+version = "0.1.0"
+dependencies = [
+ "skrifa 0.47.0",
+ "write-fonts 0.54.1",
+]
+
+[[package]]
 name = "craft-font-manager"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
  "craft-font-catalog",
+ "craft-font-info",
  "craft-font-manager",
  "craft-font-store",
  "craft-fonts-build",
