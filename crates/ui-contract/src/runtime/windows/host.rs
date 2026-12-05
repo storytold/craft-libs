@@ -14,7 +14,7 @@ use crate::runtime::egui::{pass, screenshot, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::Placement;
 use craft_behavior::{Monitor, PointerButton};
-use craft_host::target::{Caps, ShellInfo, WindowState};
+use craft_host::target::{Caps, ShellInfo, WindowKind, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use craft_window::desktop::Desktop;
 use craft_window::policy::{Decision, Frame, LayoutWatch};
@@ -368,7 +368,8 @@ impl WindowHost {
     }
 
     /// The window that has the keys: the one the platform reports focused, else the main window. A key the platform
-    /// takes from the windows (a native menu's key equivalent) belongs to it.
+    /// takes from the windows (a native menu's key equivalent) belongs to it, or to the main window
+    /// ([`key_equivalent_window`](Self::key_equivalent_window)).
     pub fn key_window(&self) -> ViewportId {
         viewports::key_window(&self.ctx)
     }
@@ -377,6 +378,16 @@ impl WindowHost {
     /// stop types text, or egui focus is on a text edit the app drew itself.
     pub fn typing(&self) -> bool {
         crate::runtime::focus::typing(&self.ctx, self.key_window())
+    }
+
+    /// The window a native menu's key equivalent goes to as a key press: the [`key_window`](Self::key_window), except
+    /// a tool window ([`WindowSpec::tool`](super::WindowSpec::tool)) where no text field has the keys
+    /// ([`typing`](Self::typing)). From such a tool window the press goes to the main window, as it does while the
+    /// tool window's panel is docked there.
+    pub fn key_equivalent_window(&self) -> ViewportId {
+        let key = self.key_window();
+        let tool = PerViewport::<Record>::with_existing(&self.ctx, key, |record| record.kind == Some(WindowKind::Tool)).unwrap_or(false);
+        if tool && !self.typing() { ViewportId::ROOT } else { key }
     }
 
     /// `previous` (or a new record) updated to where `viewport`'s window is, recorded as an app window's saved
