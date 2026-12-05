@@ -490,6 +490,16 @@ pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
 }
 
+/// The popups and modals of the running viewport shown last frame: whether a modal is among them, and the screen rect of
+/// each popup.
+pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<Rect>) {
+    with_pass(ctx, |pass| {
+        let live = || pass.last.iter().filter(|entry| !entry.exiting);
+        let modal = live().any(|entry| entry.rank.is_modal());
+        (modal, live().filter(|entry| entry.rank == Rank::Popup).map(|entry| entry.rect).collect())
+    })
+}
+
 /// The layer that receives Cancel: the newest member of the topmost family that takes keys.
 pub fn top(ctx: &Context) -> Option<Id> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
@@ -615,6 +625,11 @@ pub(crate) fn note_appeared(ctx: &Context, id: Id, exiting: bool) -> bool {
 pub(crate) fn appeared_this_frame(ctx: &Context, id: Id) -> bool {
     let now = pass::root_frame_nr(ctx);
     with_persist(ctx, pass::current_viewport(ctx), |persist| persist.appeared.get(&id).is_some_and(|(frame, _)| *frame == now))
+}
+
+/// The root frame and viewport pass in which the layer `id` first shows.
+pub(crate) fn appeared_at(ctx: &Context, id: Id) -> Option<(u64, u64)> {
+    with_persist(ctx, pass::current_viewport(ctx), |persist| persist.appeared.get(&id).copied())
 }
 
 /// Marks the layer `id`'s body as running, so layers opened from inside it become its children, with the `side` of
