@@ -2001,6 +2001,43 @@ fn space_release_preserves_raw_geometry_until_constraints_change(space_key: fn(b
     assert!(!st.seen.contains(&Seen::Cancel) && !st.seen.contains(&Seen::Set));
 }
 
+/// A canvas snap to one vertical line of `kind` at x = `x`.
+fn snap_to_x(x: f64, kind: SnapKind) -> Snap {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(craft_behavior::Axis::Y, x, kind));
+    Snap::new(std::sync::Arc::new(targets), SnapOptions::default())
+}
+
+/// Where Direct Selection leaves path 1's second anchor (160, 60) after a drag 20 to the right, with a vertical
+/// line of `kind` 3 past where the pointer lets go.
+fn direct_anchor_drag_beside(kind: SnapKind) -> Point {
+    let mut h = two_paths();
+    h.update(|st| st.snap = Some(snap_to_x(183.0, kind)));
+    h.drag(h.screen(p(160.0, 60.0)), vec2(FAR, 0.0));
+    h.state.borrow().paths[0].subpaths[0].knots[1].anchor
+}
+
+// photocraft#19821: a Direct Selection anchor drag snaps to guides only. Near a layer's edge it ends where the pointer
+// let go; near a guide at the same place it ends on the guide.
+#[trial]
+fn direct_anchor_drag_snaps_to_a_guide_but_not_a_layer_edge() {
+    let raw = p(160.0 + f64::from(FAR), 60.0);
+    let by_edge = direct_anchor_drag_beside(SnapKind::LayerEdge);
+    assert!(near(by_edge, raw), "a layer edge does not pull the anchor: {by_edge:?}");
+    let by_guide = direct_anchor_drag_beside(SnapKind::Guide);
+    assert!((by_guide.x - 183.0).abs() < 1e-9 && by_guide.x > raw.x, "the guide pulls the anchor onto it: {by_guide:?}");
+}
+
+// photocraft#19821 left handles as they were: a Direct Selection handle drag still snaps to a layer's edge.
+#[trial]
+fn direct_handle_drag_still_snaps_to_a_layer_edge() {
+    let mut h = two_paths();
+    h.update(|st| (st.selection, st.snap) = (sel(1, &[(0, 2)]), Some(snap_to_x(313.0, SnapKind::LayerEdge))));
+    h.drag(h.screen(p(290.0, 100.0)), vec2(FAR, 0.0));
+    let out = h.state.borrow().paths[0].subpaths[0].knots[2].out_ctrl;
+    assert!((out.x - 313.0).abs() < 1e-9, "the handle lands on the layer edge, past where the pointer let go: {out:?}");
+}
+
 fn space_release_applies_only_an_alt_modifier_still_held(space_key: fn(bool) -> egui::Event) {
     // Alt held at Space-up breaks the pair, but an Alt tap released entirely during Space must not latch.
     for keep_alt in [true, false] {
@@ -2108,4 +2145,46 @@ fn a_translated_pull_mirrors_around_its_anchor_and_refuses_nonfinite_geometry() 
         assert!(!PathEdit::pull_anchor_moved(7, kr(0), 0.5, by, out, None).apply(&mut path), "{why}");
         assert_eq!(path, before, "{why}: a refused edit changes nothing");
     }
+}
+
+/// The number of stroked lines among `shapes` that `keep` picks, and the farthest any of them reaches past the box of
+/// its own points once tessellated, in line widths. SVG's default miter limit of 4 widths keeps it at 2 or less.
+pub(crate) fn line_reach(shapes: Vec<egui::Shape>, keep: impl Fn(&egui::epaint::PathShape) -> bool) -> (usize, f32) {
+    let options = egui::epaint::TessellationOptions { feathering: false, coarse_tessellation_culling: false, ..Default::default() };
+    let mut tessellator = egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new());
+    let (mut lines, mut farthest) = (0, 0.0_f32);
+    for shape in shapes {
+        let egui::Shape::Path(path) = &shape else { continue };
+        if path.stroke.is_empty() || !keep(path) {
+            continue;
+        }
+        let (bounds, width) = (egui::Rect::from_points(&path.points), path.stroke.width);
+        let mut mesh = egui::Mesh::default();
+        tessellator.tessellate_shape(shape.clone(), &mut mesh);
+        let reach = mesh.vertices.iter().map(|vertex| (bounds.min - vertex.pos).max(vertex.pos - bounds.max).max(ScreenVec::ZERO).length());
+        lines += 1;
+        farthest = farthest.max(reach.fold(0.0, f32::max) / width);
+    }
+    (lines, farthest)
+}
+
+// A closed path whose corner at (300, 151) turns back nearly on itself: its outline stays near the path instead of
+// running a miter spike off the corner.
+#[trial]
+fn the_outline_of_a_corner_that_turns_back_on_itself_stays_near_the_path() {
+    let corners = vec![Knot::corner(p(100.0, 150.0)), Knot::corner(p(300.0, 151.0)), Knot::corner(p(100.0, 152.0))];
+    let red = craft_theme::Srgba::rgb(1.0, 0.0, 0.0);
+    let mut paths = vec![EditPath::new(1, vec![EditSubpath::new(corners, true)]).colored(Some(red))];
+    let selection = PathSelection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), p(200.0, 150.0), 1.0);
+        let _ = Canvas::new("Document")
+            .view(view)
+            .show(ui, |ui, body| BezierOverlay::new("Paths", Bind::bound(&mut paths), &selection).show_at(ui, body.rect));
+    });
+    fixture.settle();
+    let red_line = |path: &egui::epaint::PathShape| path.stroke.color == egui::epaint::ColorMode::Solid(egui::Color32::RED);
+    let (lines, farthest) = line_reach(fixture.frame_shapes(), red_line);
+    assert!(lines > 0, "the overlay strokes the path");
+    assert!(farthest <= 2.0 + 1e-3, "the outline reaches {farthest} line widths past the path");
 }
