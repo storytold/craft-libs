@@ -583,17 +583,22 @@ impl Container for Dialog<'_> {
         self.open.as_mut().map(Bind::reborrow)
     }
 
+    fn adapt(&mut self, env: &Env) {
+        frame::adapt_header(&mut self.props, env);
+    }
+
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         self.body_shown = true;
         if self.holds_outer_gesture() {
             outer::keep(ui.ctx(), cx);
         }
-        frame::header(
+        frame::header_in(
             ui,
             cx,
             frame::close_action(self.closable && frame::close_button(ui.ctx())),
             self.title_note.as_ref(),
             self.title_icon.as_ref(),
+            Some(self.props.pad),
         );
         self.keep_window_draggable(ui);
     }

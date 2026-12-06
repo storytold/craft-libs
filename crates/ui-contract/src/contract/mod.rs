@@ -598,6 +598,10 @@ pub trait Container: Component + HasProps + Meta<Shape = shape::Body> {
         None
     }
 
+    /// Settles the props an app's root values decide, before the run reads them: a dialog's header under the app's
+    /// dialog header look. Called at the start of every show and every measure, with the env the container shows in.
+    fn adapt(&mut self, _env: &crate::runtime::env::Env) {}
+
     /// Fills the header region the body step laid out.
     fn header(&mut self, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 

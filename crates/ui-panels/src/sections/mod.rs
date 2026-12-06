@@ -13,8 +13,8 @@ mod words;
 pub(crate) mod panel;
 
 pub use footer::{
-    DialogButtonLook, DialogRole, DropAction, DropActionOutput, DropActionStyle, FooterAction, FooterBar, FooterButton, FooterDrop, FooterEdge,
-    FooterOutput,
+    DialogButtonLook, DialogFooterLook, DialogRole, DropAction, DropActionOutput, DropActionStyle, FooterAction, FooterBar, FooterButton, FooterDrop,
+    FooterEdge, FooterOutput,
 };
 pub use group_box::{GroupBox, GroupBoxStyle};
 pub use section::{Section, SectionKeyOn, SectionOutput, SectionStyle};
