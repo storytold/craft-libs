@@ -150,9 +150,42 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
     /// Every document back into one docked group, the active one shown. A document in several
     /// windows appears once. Ends any n-up arrangement.
     pub fn consolidate(&mut self, active: Option<&D>) {
-        self.arrangement = None;
         let mut seen = std::collections::HashSet::new();
         let documents: Vec<D> = self.documents().filter(|d| seen.insert(*d)).cloned().collect();
+        self.finish_consolidate(documents, active);
+    }
+
+    /// Join whole panes with the active pane first. Grids are read down each column; floating
+    /// panes use the host's back-to-front order. Preserve the ordinary ordering for custom
+    /// split layouts, repeated documents and mixtures of several docked and floating panes.
+    pub fn consolidate_in_pane_order(&mut self, active: Option<&D>) {
+        let custom_split = self.docked.len() > 1 && self.arrangement.is_none();
+        let mixed_layout = self.docked.len() > 1 && self.floating.len() > 1;
+        let grouped_float = self.floating.iter().any(|(group, _)| group.documents.len() != 1);
+        let mut seen = std::collections::HashSet::new();
+        if custom_split || mixed_layout || grouped_float || !self.documents().all(|doc| seen.insert(doc)) {
+            self.consolidate(active);
+            return;
+        }
+
+        let columns = match self.arrangement {
+            Some(Arrangement::FourUp) => 2,
+            Some(Arrangement::SixUp) => 3,
+            _ => 1,
+        };
+        let docked = (0..columns).flat_map(|column| self.docked.iter().skip(column).step_by(columns));
+        let mut panes: Vec<_> = docked.chain(self.floating.iter().map(|(group, _)| group)).collect();
+        let Some(lead) = active.and_then(|doc| panes.iter().position(|group| group.documents.contains(doc))) else {
+            self.consolidate(active);
+            return;
+        };
+        let first = panes.remove(lead);
+        let documents = std::iter::once(first).chain(panes).flat_map(|group| group.documents.iter().cloned()).collect();
+        self.finish_consolidate(documents, active);
+    }
+
+    fn finish_consolidate(&mut self, documents: Vec<D>, active: Option<&D>) {
+        self.arrangement = None;
         let first = self.docked.first().map(|g| (g.id, g.shown.clone()));
         let id = match &first {
             Some((id, _)) => *id,

@@ -140,12 +140,21 @@ pub struct ArrangeSpace<D> {
     pub step: f32,
     /// The active document.
     pub active: Option<D>,
+    consolidate_in_pane_order: bool,
 }
 
 impl<D> ArrangeSpace<D> {
     /// The document area `area`, new windows of `size` stepped by `step`, and the `active` document.
     pub fn new(area: Rect, size: Vec2, step: f32, active: Option<D>) -> Self {
-        ArrangeSpace { area, size, step, active }
+        ArrangeSpace { area, size, step, active, consolidate_in_pane_order: false }
+    }
+
+    /// Consolidate All to Tabs joins the active pane first, then the remaining panes. The host
+    /// supplies floating groups in current back-to-front order before running the command.
+    #[must_use]
+    pub fn consolidate_in_pane_order(mut self) -> Self {
+        self.consolidate_in_pane_order = true;
+        self
     }
 }
 
@@ -171,7 +180,7 @@ pub enum Arranged {
 /// Runs an Arrange command on the document windows.
 pub fn arrange<D: Clone + Eq + Hash>(windows: &mut DocumentWindows<D>, command: ArrangeCommands, space: &ArrangeSpace<D>) -> Arranged {
     let arrangement = command.arrangement();
-    let ArrangeSpace { area, size, step, active } = space;
+    let ArrangeSpace { area, size, step, active, .. } = space;
     let next_slot = |windows: &DocumentWindows<D>| cascade_rects(*area, *size, windows.floating.len() + 1, *step).pop();
     match arrangement {
         Arrangement::TileAllVertically | Arrangement::TileAllHorizontally | Arrangement::Tile => {
@@ -191,6 +200,7 @@ pub fn arrange<D: Clone + Eq + Hash>(windows: &mut DocumentWindows<D>, command: 
             windows.split_into(arrangement.group_count(0).unwrap_or(0));
             windows.arrangement = Some(arrangement);
         }
+        Arrangement::ConsolidateAllToTabs if space.consolidate_in_pane_order => windows.consolidate_in_pane_order(active.as_ref()),
         Arrangement::ConsolidateAllToTabs => windows.consolidate(active.as_ref()),
         Arrangement::Cascade => {
             let rects = cascade_rects(*area, *size, windows.floating.len(), *step);

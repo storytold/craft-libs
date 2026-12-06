@@ -7,6 +7,8 @@ use egui::{Pos2, Rect, Vec2};
 
 const AREA: Rect = Rect { min: Pos2::new(0.0, 40.0), max: Pos2::new(900.0, 640.0) };
 
+pub(crate) mod consolidate_order;
+
 /// Two documents docked in one group and a third in a floating window.
 fn windows() -> DocumentWindows<u32> {
     let mut windows = DocumentWindows::default();
