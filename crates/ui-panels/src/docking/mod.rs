@@ -75,7 +75,7 @@ use crate::controls::disclosure::{Disclosure, DisclosureTurn};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::derived::derived;
 use crate::runtime::env::{AppValues, EnvValue, Label};
-use crate::runtime::focus::KeyUse;
+use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use craft_behavior::dock::{DockEdge, Layout, Node, SplitSize};
 use craft_behavior::{Axis, EditEvents, Flow, HitLevel, HitPriority, Metrics, PartKey, Sense};
@@ -582,7 +582,8 @@ fn moved<P: Clone>(
 
 impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitArea<'_, P> {
     const ROLE: Role = Role::GROUP;
-    const KEYS: KeyUse = KeyUse::SPLITTER;
+    /// The dividers' arrows, and Enter and Space for a pair's fold button: a part stop takes its component's keys.
+    const KEYS: KeyUse = KeyUse::SPLITTER.with_activate(ActivateKeys::Both);
     type Style = SplitAreaStyle;
     type Output = SplitAreaOutput<P>;
 
@@ -598,6 +599,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
 
     fn bind(&mut self) -> Option<BindMut<'_, Layout<P>>> {
         Some(self.layout.reborrow())
+    }
+
+    /// The fold button is the area's one activation: Enter or Space on a focused divider moves nothing and asks
+    /// nothing.
+    fn activated(&self, cx: &Cx<'_, Self>) -> bool {
+        cx.part_activated(FOLD).is_some()
     }
 
     /// The handles: edge parts above the groups, each its own Tab stop that the arrow keys move. A pair with a fold
