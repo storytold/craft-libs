@@ -127,7 +127,8 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
             None => art.paint(painter, at),
         }
     };
-    let target = cursor::image_target(ctx).filter(|_| !matches!(cursor, PaintedCursor::Badged { .. }));
+    let tool_scale = if tip { cursor::WindowsToolCursorScale::Continuous } else { env.get() };
+    let target = cursor::image_target(ctx, tool_scale).filter(|_| !matches!(cursor, PaintedCursor::Badged { .. }));
     if let Some(target) = target {
         if confined.is_none() && cursor::show_image(ctx, &whole, target) {
             return;
