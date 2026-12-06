@@ -46,24 +46,23 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) {
     insert_equivalents(input, queued, craft_keymap::egui::platform(ctx));
 }
 
-/// Adds `queued` to `input.events`. A key press goes ahead of the first key-up of its key that the window delivered
-/// and no earlier press of the batch took: that key-up is its release. Without one, a tap gets its own release and
-/// waits for the next press that finds its key-up, going ahead of it, so the presses keep the order they were queued
-/// in; what still waits at the end goes last. Each key-up is one press's release, so two taps of a key in one batch
-/// are two whole taps, and no delivered event moves, so a key-up stays ahead of a later press of its key.
+/// Adds `queued` to `input.events`. A key press takes the first key-up of its key that the window delivered and no
+/// earlier press of the batch took: that key-up is its release. A tap without one gets its own release. Each press
+/// then goes at the latest place that keeps it ahead of its key-up and keeps the queued order: ahead of its own key-up
+/// and of every place a later press goes; with no key-up ahead, last. Each key-up is one press's release, so two taps
+/// of a key in one batch are two whole taps, and no delivered event moves, so a key-up stays ahead of a later press of
+/// its key.
 fn insert_equivalents(input: &mut egui::RawInput, queued: Vec<KeyEquivalent>, platform: craft_keymap::Platform) {
     let mut taken = vec![false; input.events.len()];
-    let mut before: Vec<Vec<Event>> = vec![Vec::new(); input.events.len()];
-    // What waits for the next press that finds its key-up, in queued order.
-    let mut waiting = Vec::new();
+    let mut placed: Vec<Placed> = Vec::with_capacity(queued.len());
     for equivalent in queued {
         let (chord, tap) = match equivalent {
             KeyEquivalent::Copy => {
-                waiting.push(Event::Copy);
+                placed.push(Placed { events: vec![Event::Copy], release: None, key: None });
                 continue;
             }
             KeyEquivalent::Cut => {
-                waiting.push(Event::Cut);
+                placed.push(Placed { events: vec![Event::Cut], release: None, key: None });
                 continue;
             }
             KeyEquivalent::Press(chord) => (chord, false),
@@ -73,22 +72,49 @@ fn insert_equivalents(input: &mut egui::RawInput, queued: Vec<KeyEquivalent>, pl
         let press = if matches!(equivalent, KeyEquivalent::Repeat(_)) { key_repeat(key, modifiers) } else { key_press(key, modifiers) };
         let release =
             input.events.iter().zip(&taken).position(|(e, taken)| !taken && matches!(e, Event::Key { key: up, pressed: false, .. } if *up == key));
-        match release.and_then(|at| Some((taken.get_mut(at)?, before.get_mut(at)?))) {
-            Some((taken, presses)) => {
+        match release.and_then(|at| Some((at, taken.get_mut(at)?))) {
+            Some((at, taken)) => {
                 *taken = true;
-                presses.append(&mut waiting);
-                presses.push(press);
+                placed.push(Placed { events: vec![press], release: Some(at), key: Some((key, modifiers)) });
             }
-            None => {
-                waiting.push(press);
-                if tap {
-                    waiting.push(key_release(key, modifiers));
-                }
-            }
+            None if tap => placed.push(Placed { events: vec![press, key_release(key, modifiers)], release: None, key: Some((key, modifiers)) }),
+            None => placed.push(Placed { events: vec![press], release: None, key: Some((key, modifiers)) }),
+        }
+    }
+    // From the last equivalent back: each goes ahead of its own key-up and of where the ones after it go.
+    let mut at = input.events.len();
+    let mut points = vec![at; placed.len()];
+    for (point, placed) in points.iter_mut().zip(&placed).rev() {
+        at = placed.release.map_or(at, |release| release.min(at));
+        *point = at;
+    }
+    // A press moved ahead of its key-up past a later press of its key would read that one as a repeat: it gets its own
+    // release instead, and the key-up it took is left as a release of nothing.
+    for i in 0..placed.len() {
+        let Some(Placed { release: Some(release), key: Some((key, modifiers)), .. }) = placed.get(i) else { continue };
+        let (release, key, modifiers) = (*release, *key, *modifiers);
+        let crossed = placed.iter().zip(&points).skip(i + 1).any(|(other, point)| *point <= release && other.key.is_some_and(|(k, _)| k == key));
+        if crossed && let Some(placed) = placed.get_mut(i) {
+            placed.events.push(key_release(key, modifiers));
+        }
+    }
+    let mut before: Vec<Vec<Event>> = vec![Vec::new(); input.events.len() + 1];
+    for (Placed { events, .. }, point) in placed.into_iter().zip(points) {
+        if let Some(slot) = before.get_mut(point) {
+            slot.extend(events);
         }
     }
     let delivered = std::mem::take(&mut input.events);
-    input.events = before.into_iter().zip(delivered).flat_map(|(presses, event)| presses.into_iter().chain([event])).chain(waiting).collect();
+    input.events =
+        before.into_iter().zip(delivered.into_iter().map(Some).chain([None])).flat_map(|(events, event)| events.into_iter().chain(event)).collect();
+}
+
+/// A queued key equivalent on its way into the input: its events, the index of the delivered key-up it took, and its
+/// key with the modifiers held.
+struct Placed {
+    events: Vec<Event>,
+    release: Option<usize>,
+    key: Option<(egui::Key, egui::Modifiers)>,
 }
 
 /// The policy step: under [`WindowInput::Dropped`] a hosted window's input keeps none of the window system's events or
