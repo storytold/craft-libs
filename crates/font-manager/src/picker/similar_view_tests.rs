@@ -135,6 +135,31 @@ fn turning_the_similar_view_off_restores_the_column_and_both_toggles() {
     assert!(!disabled(&fixture, "Show favorite fonts"), "the Favorites toggle works again");
 }
 
+/// The collapse button belongs to the plain list: in the similar view it is off-limits, so a press there cannot
+/// write the user's remembered collapse.
+#[trial]
+fn the_collapse_button_takes_nothing_while_the_similar_view_is_on() {
+    let (mut fixture, filters) = rig(FontFilters::default());
+    click_similar(&mut fixture);
+    assert_eq!(similar_of(&filters).as_deref(), Some("Inter"), "the view is on");
+    assert!(disabled(&fixture, "Collapse Class and Tag List"), "the collapse button is disabled");
+    if let Some(collapse) = fixture.by_label("Collapse Class and Tag List") {
+        fixture.click(&collapse).settle();
+    }
+    click_similar(&mut fixture);
+    assert_eq!(similar_of(&filters), None, "the view is off");
+    assert!(painted(&fixture, "All Classes"), "the press left the user's own collapse alone");
+}
+
+/// The label is part of the similar view: with the filter off, the filter row says nothing about similarity.
+#[trial]
+fn the_label_shows_only_while_the_similar_filter_is_on() {
+    let (mut fixture, _) = rig(FontFilters::default());
+    assert!(!fixture.texts().iter().any(|shown| shown.text.starts_with("Similar to")), "no label while the view is off");
+    click_similar(&mut fixture);
+    assert!(painted(&fixture, "Similar to Inter..."), "the label shows while the view is on");
+}
+
 /// In the similar view a family opens no styles: no disclosure on its row and no style rows under it, even for
 /// a family the user had opened before; turning the view off brings both back.
 #[trial]

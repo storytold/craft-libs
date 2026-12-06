@@ -290,11 +290,12 @@ fn format_label(format: FontFormat, words: &FontPickerWords) -> Label {
 fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut bool, current: &str, scripts: &[FontScript], words: &FontPickerWords) {
     Row::new().show(ui, |ui, _| {
         // The similar view ranks families, so it shows no classes and its own list of them would only mislead: the
-        // column reads as collapsed and the two toggles that narrow the plain list are off-limits. None of this
-        // touches the remembered collapse, which the user set.
+        // column is collapsed for the view and the toggles that narrow the plain list are off-limits. None of this
+        // touches the remembered collapse, which is the user's: the button is off-limits too, and its icon keeps
+        // saying what the user set.
         let similar = filters.similar.is_some();
-        let icon = if *hide_classes || similar { "chevrons_right" } else { "chevrons_left" };
-        ToggleButton::new(words.collapse_classes.clone(), Bind::bound(hide_classes)).icon(IconId::new(icon)).icon_only().show(ui);
+        let icon = if *hide_classes { "chevrons_right" } else { "chevrons_left" };
+        ToggleButton::new(words.collapse_classes.clone(), Bind::bound(hide_classes)).enabled(!similar).icon(IconId::new(icon)).icon_only().show(ui);
         ToggleButton::new(words.variable_tip.clone(), Bind::bound(&mut filters.variable))
             .enabled(!similar)
             .icon(IconId::new("font_variable"))
