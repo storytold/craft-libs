@@ -240,9 +240,11 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.page.gap.heading", len(*heading));
     out.line("size.page.gap.link", len(*link_gap));
     out.line("size.page.link", len(*link));
-    let TagSizes { text, notch } = tag;
+    let TagSizes { text, notch, pad_start, pad_end } = tag;
     out.line("size.tag.text", len(*text));
     out.line("size.tag.notch", len(*notch));
+    out.line("size.tag.pad_start", len(*pad_start));
+    out.line("size.tag.pad_end", len(*pad_end));
 }
 
 fn slot(s: FontSlot) -> &'static str {
