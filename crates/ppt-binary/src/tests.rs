@@ -1462,6 +1462,22 @@ fn a_deeper_paragraph_starts_with_its_owner_after_the_same_delay() {
 }
 
 #[test]
+fn a_by_level_build_by_word_animates_each_paragraph_by_word() {
+    use craft_pptx::anim::TextBuild;
+    // Built by first-level paragraphs (0x02), wiping in (10), by word (sub-effect 1).
+    let mut body = vec![0u8; 28];
+    (body[20], body[21], body[24]) = (0x02, 10, 1);
+    let (_, a, depth) = super::anim97::read(&body, craft_pptx::ShapeId(5), &[craft_pptx::Rgba::BLACK; 8], None).unwrap();
+    assert_eq!((a.text_build, depth), (TextBuild::ByWord, 1));
+    let para = |level: u8, text: &str| craft_pptx::Paragraph { level, runs: vec![craft_pptx::Run::new(text)], ..Default::default() };
+    let text = TextBody { paragraphs: vec![para(0, "One two"), para(1, "Deeper"), para(0, "Three four")], ..Default::default() };
+    let steps = super::anim97::split_levels(&a, depth, &text).expect("steps");
+    let got: Vec<_> = steps.iter().map(|s| (s.paragraph, s.start, s.text_build)).collect();
+    let (click, with) = (craft_pptx::AnimStart::OnClick, craft_pptx::AnimStart::WithPrevious);
+    assert_eq!(got, [(Some(0), click, TextBuild::ByWord), (Some(1), with, TextBuild::ByWord), (Some(2), click, TextBuild::ByWord)]);
+}
+
+#[test]
 fn an_animation_following_the_master_comes_after_the_last_ordered_one() {
     let shapes = [animated(2049, 10, 2, 1, -2, false, 0), animated(2050, 10, 2, 1, i16::MAX, false, 0)];
     let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &shapes)]);
