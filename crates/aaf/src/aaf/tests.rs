@@ -910,6 +910,22 @@ fn turnover_reader_retains_file_slots_and_accounts_for_aggregate_metadata() {
 }
 
 #[test]
+fn turnover_marks_only_descriptors_in_the_mxf_container() {
+    let mut root = store::read(&audio_turnover()).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let left = objs_mut(content, pid::MOBS)
+        .iter_mut()
+        .find(|m| m.class == cls::SOURCE_MOB && m.get(pid::ESSENCE_DESCRIPTION).is_some() && m.string(pid::MOB_NAME).as_deref() == Some("left.mxf"))
+        .unwrap();
+    strong_mut(left, pid::ESSENCE_DESCRIPTION)
+        .set(pid::CONTAINER_FORMAT, Value::Weak(path::CONTAINER_DEFS.to_vec(), pid::IDENTIFICATION, def::CONTAINER_MXF.to_vec()));
+    let result = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    let marked: Vec<_> = result.sources.iter().map(|s| (s.name.as_str(), s.mxf_container)).collect();
+    assert!(marked.contains(&("left.mxf", true)), "{marked:?}");
+    assert!(marked.contains(&("right.mxf", false)), "an external-container descriptor stays unmarked: {marked:?}");
+}
+
+#[test]
 fn turnover_tracks_keep_trailing_filler_and_all_filler_length() {
     let rate = FrameRate::FPS_24;
     let bytes = audio_turnover_with(

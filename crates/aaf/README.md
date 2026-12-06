@@ -21,7 +21,7 @@ interleaved file frames before editorial processing. Keep the input stable while
 
 ## External audio turnovers
 
-`aaf::turnover::read(bytes, composition_urn)` reads the selected composition without opening media. It uses the same structured-storage reader, data definitions and package-UMID conversion as the general composition reader. Its strict audio profile returns cuts and filler timing as rational seconds, follows master slots to physical files, and keeps the file-package UMID and source slot alongside the original locator. Unsupported audio structures produce a diagnostic. Hosts own folder permissions, media lookup, decoding and offline session behavior.
+`aaf::turnover::read(bytes, composition_urn)` reads the selected composition without opening media. It uses the same structured-storage reader, data definitions and package-UMID conversion as the general composition reader. Its strict audio profile returns cuts and filler timing as rational seconds, follows master slots to physical files, and keeps the file-package UMID and source slot alongside the original locator. Unsupported audio structures produce a diagnostic. Hosts own folder permissions, media lookup, decoding and offline session behaviour.
 
 ## Specifications
 
