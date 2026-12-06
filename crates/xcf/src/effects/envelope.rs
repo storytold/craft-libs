@@ -181,7 +181,7 @@ pub(super) fn decode_with_work<'a>(
                 };
                 effect.arguments.push(Argument { name: argument_name, value });
             }
-            7 | 8 | 33 | 35 | 36 | 37 | 44 | 46 => {
+            7 | 8 | 33 | 35 | 36 | 37 | 44 => {
                 let value = match bytes {
                     [a, b, c, d] => u32::from_be_bytes([*a, *b, *c, *d]),
                     _ => {
@@ -205,7 +205,6 @@ pub(super) fn decode_with_work<'a>(
                     36 => effect.composite_space = value as i32,
                     37 => effect.blend_space = value as i32,
                     44 => effect.region = value,
-                    46 if value <= 1 => effect.clip = value != 0,
                     _ => {
                         push_error(&mut effect, format!("effect property {kind} has invalid boolean {value}"), budget)?;
                     }

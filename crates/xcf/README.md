@@ -47,6 +47,24 @@ Optional scans return an ordered prefix with explicit stop diagnostics. Share
 their `records::Budget` across scans to enforce cumulative source-work and
 retained-storage limits. A partial result must not be treated as a complete list.
 
+## Inert effect envelopes
+
+`effects::Reader` reads ordered owner-associated effect pointers and envelopes.
+Unknown properties/arguments retain source bytes; no operation is executed,
+linked resource opened or profile interpreted. `effects::Budget` separately
+bounds nonrefundable decode work and retained storage. Auxiliary effect-mask
+access validates its header and exposes single-component source tile samples
+within caller budgets; the role/transfer provenance limits still apply.
+
+Property 46 and the GimpConfig colour-tuple interpretation lack the permitted
+source evidence requested in review. Property 46 therefore stays opaque in
+`unknown_properties`; the legacy `clip` field remains its false default, not
+source evidence. Configuration strings no longer gain binary roles based on
+tuple positions: their raw syntax and decoded octets remain available through
+the generic representation. The existing synthetic tests are not independent
+conformance proof. See [PROVENANCE.md](PROVENANCE.md) before treating
+these interpretations as established format facts.
+
 ## Limits
 
 | Limit | Value |
@@ -79,3 +97,15 @@ These are caller-configurable bounds, in addition to the structural limits above
 
 See each limit type for accounting details. Cancellation, source-work and
 retained-storage accounting are separate from the caller's pixel budget.
+
+### Effect envelope defaults and fixed caps
+
+| API / limit | Default or cap |
+| --- | --- |
+| `effects::Budget` | 32 MiB retained storage, 128 MiB nonrefundable decode work |
+| Effect pointer list | 1024 effects per drawable |
+| Envelope properties | 4096 entries, each payload at most 64 MiB |
+| Configuration lists | 1 MiB input, 8192 nodes, nesting depth 32 |
+
+The effect reader is inert source delivery. Successful checks of synthetic
+inputs do not settle the missing effect/colour/text provenance listed above.

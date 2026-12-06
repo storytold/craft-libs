@@ -114,3 +114,46 @@ The source visitor delivers stored bytes without applying transfer curves. Its
 not conformance evidence for the roles labelled as confirmed. Consumers must
 not treat the synthetic tests or this documentation as independent proof of
 the file-producing application's sample-transfer behaviour.
+
+## Effect envelope evidence and admission limits
+
+The public XCF description's Effect structure (since XCF 20), Effect properties
+and `PROP_FILTER_ARGUMENT` sections document the envelope fields, properties
+44 and 45, argument type numbers and GeglColor payload/null forms. Those
+references do not establish every interpretation exposed by this stage.
+
+The following evidence remains missing from the retained repository record:
+
+- Property 46 being a clip flag in `effects/envelope.rs`. The previous head
+  interpreted it as a boolean; no public format reference or original-file
+  observation record establishing that meaning was identified. This follow-up
+  preserves property 46 as an ordered opaque property, without changing the
+  legacy `clip` field's false default or claiming it is source evidence.
+- The GimpConfig colour tuple shape previously used by `effects/config.rs` to
+  distinguish binary sample/profile bytes from text. The prior comment referred to an
+  archived producer but did not identify its file, hash, maker or observation
+  record. The synthetic tuple test cannot independently establish this shape.
+  Tuple-position role inference is now withheld: quoted values follow the same
+  generic decoding in every list, preserving `Config.raw` and all decoded
+  octets. Valid UTF-8 without NUL is a `String`; other values remain `Bytes`.
+- The historical pinned-GIMP-mask validation claim in the PR description.
+  No corresponding retained file identity, licence, hash or run receipt was
+  established; that claim is withdrawn rather than presented as reproducible
+  validation.
+
+The earlier precision/text/transfer evidence limits above also apply to this
+cumulative stage. No historical firsthand provenance is inferred from a test
+passing, an older clean-room assertion or a dependency licence declaration.
+
+The XZ size-pair comparison follows XZ format 1.2.1 section 4.3's documented
+constant-memory comparison approach. Hashing the actual and indexed ordered
+size pairs avoids retaining a list proportional to the number of blocks. A
+separate direct-comparison design could instead retain the pairs or repeat a
+block walk; the current implementation keeps its existing allocation-free pass
+and unmodified blake3 dependency. This is independent of the effect grammar.
+
+The crabz2 package's MIT licence and copyright notice have been checked and
+retained as documented above. That check does not establish whether its author
+derived any implementation from libbzip2. No such derivation audit was performed
+in this follow-up, and no absence-of-derivation claim is made. Maintainer
+admission of this pinned decoder remains a separate decision.
