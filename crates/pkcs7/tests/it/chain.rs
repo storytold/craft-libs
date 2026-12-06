@@ -3,7 +3,9 @@
 //! tested on its own.
 
 use craft_pkcs7::PrivateKey;
+use craft_pkcs7::cms::{self, EssCertId, SignedData};
 use craft_pkcs7::der::{self, Time, tag};
+use craft_pkcs7::keys::DigestAlg;
 use craft_pkcs7::x509::{Certificate, Name, RefusedWhy, SigningProblem, build_chain, build_chain_noted};
 
 fn time(year: u32) -> Time {
@@ -42,7 +44,11 @@ struct Party {
 
 /// A certificate for a fresh key, signed by `issuer` (or by itself).
 fn issue(cn: &str, issuer: Option<&Party>, valid: (u32, u32), extensions: &[Vec<u8>]) -> Party {
-    let key = PrivateKey::generate_p256().unwrap();
+    issue_for(PrivateKey::generate_p256().unwrap(), cn, issuer, valid, extensions)
+}
+
+/// A certificate for `key`, signed by `issuer` (or by itself).
+fn issue_for(key: PrivateKey, cn: &str, issuer: Option<&Party>, valid: (u32, u32), extensions: &[Vec<u8>]) -> Party {
     let name = Name::build(cn, "", "Chain Tests", "", "US");
     let signer = issuer.map_or(&key, |i| &i.key);
     let issuer_name = issuer.map_or(&name, |i| &i.name);
@@ -368,4 +374,101 @@ fn delegated_ocsp_requires_the_issuer_signature_eku_and_response_signature() {
         let malformed = der::explicit(0, &[tag::SEQUENCE, 0x82, 0x01]);
         assert!(OcspResponse::parse(&evidence(&responder, &responder.key, &malformed, by_key)).is_err());
     }
+}
+
+/// `cms` (a ContentInfo) rewritten, without any private key, so its SID names `cert` and it
+/// carries `carried`, in that order; the signed attributes and the signature value stay as they
+/// were.
+fn name_another_signer(cms: &[u8], cert: &Certificate, carried: &[&Certificate]) -> Vec<u8> {
+    let (ci, _) = der::Tlv::parse(cms).unwrap();
+    let ci = ci.children().unwrap();
+    let sd = ci[1].inner().unwrap().children().unwrap();
+    let [version, digests, encap, _certs, signers] = sd.as_slice() else { panic!("SignedData with certificates") };
+    let signer = signers.children().unwrap()[0].children().unwrap();
+    let sid = der::seq(&[&cert.issuer.raw, &der::uint(&cert.serial)]);
+    let mut fields: Vec<&[u8]> = signer.iter().map(|t| t.raw).collect();
+    fields[1] = &sid;
+    let signer = der::seq(&fields);
+    let carried: Vec<u8> = carried.iter().flat_map(|c| c.raw.iter().copied()).collect();
+    let sd = der::seq(&[version.raw, digests.raw, encap.raw, &der::tlv(tag::ctx(0), &carried), &der::set_of(&[&signer])]);
+    der::seq(&[ci[0].raw, &der::explicit(0, &sd)])
+}
+
+/// Two certificates the same CA issued for the same key under different names. The signed
+/// attributes name the one the signer chose; the other, put in its place in the unsigned part of
+/// the CMS, verifies the signature but is not the one named.
+#[test]
+fn another_certificate_for_the_same_key_is_not_the_one_the_signature_names() {
+    let r = root();
+    let exts = [basic_constraints(false, None), key_usage(DIGITAL_SIGNATURE)];
+    let Party { key, cert: chosen, .. } = issue_for(PrivateKey::generate_p256().unwrap(), "Alice Personal", Some(&r), FOREVER, &exts);
+    let Party { key, cert: other, .. } = issue_for(key, "Alice Director of Finance", Some(&r), FOREVER, &exts);
+    // The same issuer and serial as the chosen one (the test CA numbers by name length), so the
+    // SID matches both.
+    let Party { key, cert: twin, .. } = issue_for(key, "Alice Director", Some(&r), FOREVER, &exts);
+    assert_eq!(chosen.public_key, other.public_key);
+    assert_eq!((&chosen.issuer, &chosen.serial), (&twin.issuer, &twin.serial));
+
+    let digest = DigestAlg::Sha256.digest(&[b"document".as_slice()]);
+    let signed = cms::sign_detached(&key, &chosen, &[], DigestAlg::Sha256, &digest).unwrap();
+    let sd = SignedData::parse(&signed).unwrap();
+    assert_eq!(sd.signer_certificate(), Some(&chosen));
+    assert!(sd.signed_attrs_name(&chosen), "the signer's own certificate is named");
+
+    let swapped = SignedData::parse(&name_another_signer(&signed, &other, &[&other])).unwrap();
+    let cert = swapped.signer_certificate().unwrap();
+    assert_eq!(cert, &other);
+    assert!(swapped.verify_signature(cert, &digest).unwrap(), "the key is the same");
+    assert!(!swapped.signed_attrs_name(cert), "a certificate for the same key under another name is not named");
+
+    // Two carried certificates the SID matches: the one the signed attributes name is the
+    // signer's, wherever it is in the list.
+    let both = SignedData::parse(&name_another_signer(&signed, &chosen, &[&twin, &chosen])).unwrap();
+    assert!(!both.signed_attrs_name(&twin));
+    assert_eq!(both.signer_certificate(), Some(&chosen));
+}
+
+/// The issuer a signing-certificate attribute gives is compared as a name (RFC 5280 §7.1), not as
+/// bytes: written in the other string type or case it is still the certificate's issuer; with its
+/// RDNs in another order it is another name.
+#[test]
+fn the_signing_certificate_attribute_gives_the_issuer_as_a_name() {
+    let r = root();
+    let cert = end_entity("Leaf", &r).cert;
+    let named_by = |rdns: &[&[u8]]| EssCertId {
+        digest: DigestAlg::Sha256,
+        hash: DigestAlg::Sha256.digest(&[cert.raw.as_slice()]),
+        issuer: Some(der::seq(rdns)),
+        serial: Some(cert.serial.clone()),
+    };
+    let rdn = |oid: &str, value: Vec<u8>| der::set_of(&[&der::seq(&[&der::oid(oid), &value])]);
+    // The issuer has C as a PrintableString and O and CN as UTF8Strings.
+    let c = rdn("2.5.4.6", der::utf8("us"));
+    let o = rdn("2.5.4.10", der::printable("CHAIN  TESTS"));
+    let cn = rdn("2.5.4.3", der::printable("test root"));
+    assert_ne!(der::seq(&[&c, &o, &cn]), cert.issuer.raw);
+    assert!(named_by(&[&c, &o, &cn]).names(&cert), "the same name in other string types and case");
+    assert!(!named_by(&[&cn, &o, &c]).names(&cert), "the same RDNs in reverse order");
+}
+
+/// A domainComponent matches without regard to ASCII case (RFC 5280 §7.3); other IA5String values
+/// still compare by their bytes. Text folds a word-final capital sigma to sigma, as RFC 3454 B.2
+/// does, so the name matches however its sigma is written.
+#[test]
+fn a_domain_component_matches_in_any_case_and_a_final_sigma_is_a_sigma() {
+    const DC: &str = "0.9.2342.19200300.100.1.25";
+    const EMAIL: &str = "1.2.840.113549.1.9.1";
+    const CN: &str = "2.5.4.3";
+    let rdn = |oid: &str, value: Vec<u8>| der::set_of(&[&der::seq(&[&der::oid(oid), &value])]);
+    let same = |a: &[&[u8]], b: &[&[u8]]| Name { attrs: Vec::new(), raw: der::seq(a) }.same_as(&der::seq(b));
+    let dc = |v: &str| rdn(DC, der::ia5(v));
+    let cn = |v: &str| rdn(CN, der::utf8(v));
+
+    assert!(same(&[&dc("EXAMPLE"), &dc("COM")], &[&dc("example"), &dc("com")]), "domain components in another case");
+    assert!(!same(&[&dc("example")], &[&dc("example.org")]), "another domain component");
+    let email = |v: &str| rdn(EMAIL, der::ia5(v));
+    assert!(!same(&[&email("A@EXAMPLE.COM")], &[&email("a@example.com")]), "another IA5String value in another case");
+    assert!(same(&[&cn("ΟΣ")], &[&cn("οσ")]), "a word-final capital sigma");
+    assert!(same(&[&cn("ος")], &[&cn("οσ")]), "a final sigma");
+    assert!(!same(&[&cn("ος")], &[&cn("οτ")]), "another letter");
 }

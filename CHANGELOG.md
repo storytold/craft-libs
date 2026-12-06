@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pkcs7: the certificate a signature's signed attributes name
+
+- `SignerInfo::signing_certificate_ids` holds the first ESSCertID(v2) of each ESS signing-certificate(-v2) attribute
+  (`EssCertId`: hash algorithm, certHash, and the issuer and serial when given). `signing_certificate` stays. A
+  `SignerInfo` written as a struct literal adds `signing_certificate_ids`.
+- `SignedData::parse` refuses a signing-certificate attribute it can't read, and reports an ESSCertIDv2 hash algorithm
+  it doesn't know as unsupported.
+- `EssCertId::names` and `SignedData::signed_attrs_name` say whether a certificate is the one named. When more than one
+  carried certificate matches the SID, `SignedData::signer_certificate` picks the named one.
+- `Name::same_as` compares a DER name with a certificate name under RFC 5280 §7.1.
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved

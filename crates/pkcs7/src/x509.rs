@@ -10,6 +10,7 @@ const C: &str = "2.5.4.6";
 const O: &str = "2.5.4.10";
 const OU: &str = "2.5.4.11";
 const EMAIL: &str = "1.2.840.113549.1.9.1";
+const DC: &str = "0.9.2342.19200300.100.1.25";
 
 /// A distinguished name: (attribute OID, value) in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -31,6 +32,16 @@ impl Name {
             }
         }
         Ok(Name { attrs, raw: t.raw.to_vec() })
+    }
+
+    /// Whether the DER name `other` is this name under RFC 5280 §7.1: the same RDNs in the same
+    /// order, each with the same attribute types. PrintableString and UTF8String values compare
+    /// after case folding and insignificant-space handling (RFC 4518, without its Unicode
+    /// normalization), so the name written in the other string type or case is still this name.
+    /// A domainComponent compares without regard to ASCII case (RFC 5280 §7.3). Other values
+    /// compare by their encoding.
+    pub fn same_as(&self, other: &[u8]) -> bool {
+        self.raw == other || prepared(&self.raw).is_some_and(|a| prepared(other).is_some_and(|b| a == b))
     }
 
     fn get(&self, oid: &str) -> Option<&str> {
@@ -104,6 +115,56 @@ impl Name {
         let raw = der::tlv(tag::SEQUENCE, &rdns.concat());
         Name { attrs, raw }
     }
+}
+
+/// An attribute value as names compare it: prepared text, or the tag and bytes of anything else.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Prepared {
+    Text(String),
+    Other(u8, Vec<u8>),
+}
+
+/// A name as it compares: its RDNs in order, each a sorted list of (attribute type, value).
+type PreparedName = Vec<Vec<(Vec<u8>, Prepared)>>;
+
+/// Whether the DER `raw` is a Name: a SEQUENCE of RDN SETs, each of (type, value) SEQUENCEs.
+pub(crate) fn is_name(raw: &[u8]) -> bool {
+    prepared(raw).is_some()
+}
+
+/// RFC 4518 §2.3 case folding one character at a time, and §2.6.1 insignificant space handling.
+/// A final sigma folds to sigma, as RFC 3454 B.2 folds it; `str::to_lowercase` would make a
+/// word-final capital sigma `ς`, so "ΟΣ" and "οσ" would differ. Folds that make more than one
+/// character, such as "ß" to "ss", are not made.
+fn fold(s: &str) -> String {
+    let word = |w: &str| w.chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect::<String>();
+    s.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// The RDNs of the DER name `raw`, in order, each its (attribute type, prepared value) pairs
+/// sorted (an RDN is a SET). `None` when `raw` is not a name.
+fn prepared(raw: &[u8]) -> Option<PreparedName> {
+    let name = Tlv::parse_all(raw).ok()?.expect(tag::SEQUENCE, "Name").ok()?;
+    let mut rdns = Vec::new();
+    for rdn in name.children().ok()? {
+        let mut atvs = Vec::new();
+        for atv in rdn.expect(tag::SET, "RDN").ok()?.children().ok()? {
+            let parts = atv.expect(tag::SEQUENCE, "AttributeTypeAndValue").ok()?.children().ok()?;
+            let [o, v] = parts.as_slice() else { return None };
+            let kind = o.oid().ok()?;
+            let text = std::str::from_utf8(v.value).ok();
+            let value = match (v.tag, text) {
+                (tag::PRINTABLE_STRING | tag::UTF8_STRING, Some(s)) => Prepared::Text(fold(s)),
+                // RFC 5280 §7.3: a domainComponent matches without regard to case.
+                (tag::IA5_STRING, Some(s)) if kind == DC => Prepared::Text(s.to_ascii_lowercase()),
+                _ => Prepared::Other(v.tag, v.value.to_vec()),
+            };
+            atvs.push((o.raw.to_vec(), value));
+        }
+        atvs.sort();
+        rdns.push(atvs);
+    }
+    Some(rdns)
 }
 
 // One field schema keeps the parsed representation and consuming adapter in sync.
