@@ -549,6 +549,10 @@ pub struct FooterButton {
     key: Option<Cow<'static, str>>,
     /// Its place in a row from the start edge, the same on every OS (`fixed_place`).
     fixed_place: Option<u8>,
+    /// Its place in a [`DialogFooterLook::Start`] row (`start_place`).
+    start_place: Option<u8>,
+    /// It keeps the primary look in a [`DialogFooterLook::Start`] row (`accented`).
+    accented: bool,
     /// Initial focus lands on it and Enter activates no button of its footer (`focus_without_enter`).
     focus_without_enter: bool,
 }
@@ -594,8 +598,27 @@ impl FooterButton {
             armed_after: None,
             key: None,
             fixed_place: None,
+            start_place: None,
+            accented: false,
             focus_without_enter: false,
         }
+    }
+
+    /// Stands the button at `place` in a [`DialogFooterLook::Start`] row, counted from the start edge. A Start row whose
+    /// buttons all have a start place stands them by it (production FilmCraft's Link Media: Offline All, Offline,
+    /// Cancel, Locate…, Link); otherwise it goes by the roles. Other looks and columns ignore it.
+    #[must_use]
+    pub const fn start_place(mut self, place: u8) -> Self {
+        self.start_place = Some(place);
+        self
+    }
+
+    /// An accepting button that keeps the primary look in a [`DialogFooterLook::Start`] row, where accepting buttons
+    /// otherwise take the look of the others (production FilmCraft's Project Manager OK). Other looks ignore it.
+    #[must_use]
+    pub const fn accented(mut self, on: bool) -> Self {
+        self.accented = on;
+        self
     }
 
     /// Stands the button at `place` in a row, counted from the start edge, on every OS whatever its role. A row whose
@@ -783,11 +806,16 @@ enum Content {
 }
 
 /// The indexes of `buttons` in display order: by role ([`display_order`]), or by their fixed places when every button of
-/// a row has one. A [`DialogFooterLook::Start`] row goes by the start rank of the roles whatever the fixed places.
+/// a row has one. A [`DialogFooterLook::Start`] row goes by its start places when every button has one, else by the start
+/// rank of the roles, whatever the fixed places.
 fn button_order(buttons: &[FooterButton], roles: &[DialogRole], windows: bool, column: bool, look: DialogFooterLook) -> Vec<usize> {
     let mut order = display_order(roles, windows, column);
     if !column && look == DialogFooterLook::Start {
-        order.sort_by_key(|&at| roles[at].start_rank());
+        if buttons.iter().all(|button| button.start_place.is_some()) {
+            order.sort_by_key(|&at| buttons.get(at).and_then(|button| button.start_place));
+        } else {
+            order.sort_by_key(|&at| roles[at].start_rank());
+        }
         return order;
     }
     if !column && buttons.iter().all(|button| button.fixed_place.is_some()) {
@@ -941,8 +969,10 @@ impl FooterBar {
         }
         if matches!(content, Content::Buttons(_)) && !column && leading.is_none() && Env::of(ui).get::<DialogFooterLook>() == DialogFooterLook::Start
         {
-            // The row of buttons stands at the start edge.
+            // The row of buttons stands at the start edge, across the width the dialog gives it: it wraps only where
+            // that runs out, not at the dialog's paragraph line.
             self.props.layout = self.props.layout.clone().align(RowAlign::Start);
+            self.props = self.props.wrap_width(crate::contract::WrapWidth::Room);
         }
         if matches!(content, Content::Actions(_)) {
             if all_start {
@@ -1014,7 +1044,7 @@ impl FooterBar {
                         let button = &buttons[at];
                         let variant = match button.role {
                             DialogRole::Accept if look == DialogButtonLook::Pill => crate::buttons::PILL_ACCEPT,
-                            DialogRole::Accept if footer_look == DialogFooterLook::Platform => Variant::PRIMARY,
+                            DialogRole::Accept if footer_look == DialogFooterLook::Platform || button.accented => Variant::PRIMARY,
                             DialogRole::Destructive => Variant::DANGER,
                             // Production shows Cancel and Don't Save as plain text beside the accented answer.
                             DialogRole::Cancel | DialogRole::Alternate if look == DialogButtonLook::Quiet => Variant::GHOST,
