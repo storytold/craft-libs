@@ -1981,6 +1981,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn style(cx: &StyleCx<'_>, key: Self::StyleKey) -> Self::Style`. Pure function of the resolved context and the key.
   - `fn padding(&self, _rect: Rect, style: &Self::Style) -> craft_behavior::Insets`. The insets from `rect` to the content rect where the component is shown: the style's padding.
   - `fn measure(&mut self, _cx: &MeasureCx<'_, Self>) -> Vec2`. Content size only; the pipeline adds padding and minimum size.
+  - `fn inert(&self) -> bool`. Whether the component takes no space and skips painting, accessibility and interaction, including at an explicit rect.
   - `fn fills(&self) -> Option<craft_behavior::Axis>`. The axis along which the component takes all the room the flow offers when that is more than it measured, as a container with `Sizing::Fill` does: the width when its caller set `Sizing::FillWidth` (a search field before a count) or `Sizing::Fill` (which takes the height as well).
   - `fn cut_first(&self) -> bool`. Whether the content is made to be cut where it does not fit: an elided line or a path.
   - `fn sense(&self) -> Sense`. The root's sense; the shape's default unless a canvas control.
@@ -3648,6 +3649,7 @@ Per-pass and per-frame services and the one egui adapter.
 `Role`, the access facts of a component and the AccessKit emitter (chapter 12).
 
 - `craft_ui::runtime::access::Access`: `pub struct Access`. The facts a component adds to its AccessKit node: what the pipeline cannot derive from the label, the flags and the parts.
+  - `pub fn orientation(&mut self, axis: craft_behavior::Axis) -> &mut Self`. The axis along which the value increases.
   - `pub fn role(&mut self, role: Role) -> &mut Self`. The role of this instance, one of the component's `ALT_ROLES`.
   - `pub fn name(&mut self, name: Name) -> &mut Self`. How the node is named, when the label is not the name.
   - `pub fn description(&mut self, text: impl Into<String>) -> &mut Self`. A description, over the bound command's hint and the tooltip.
