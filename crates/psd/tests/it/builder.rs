@@ -385,7 +385,8 @@ fn a_huge_default_composite_is_an_error_not_an_allocation() {
 #[test]
 fn the_default_composite_follows_the_decoded_size_limit() {
     // 40000 x 40000 CMYK at 16-bit is 12.8 GB: over the encoder's limit, refused before the buffer.
-    let e = PsdBuilder::new(40_000, 40_000).color_mode(ColorMode::Cmyk).depth(16).build().unwrap_err();
+    // A 40000 px canvas needs PSB.
+    let e = PsdBuilder::new(40_000, 40_000).version(Version::Psb).color_mode(ColorMode::Cmyk).depth(16).build().unwrap_err();
     // The early refusal, not the encoder's later one.
     assert!(matches!(e, PsdError::LimitExceeded("default composite exceeds MAX_DECODED_BYTES")), "{e:?}");
 }
@@ -455,8 +456,8 @@ fn layer_geometry_is_validated_before_pixels() {
     for (version, left, top, width, height) in [
         (Version::Psb, 0, 0, 300_001, 1),
         (Version::Psb, 0, 0, 1, 300_001),
-        (Version::Psd, 0, 0, 30_001, 1),
-        (Version::Psd, 0, 0, 1, 30_001),
+        (Version::Psd, 0, 0, 300_001, 1),
+        (Version::Psd, 0, 0, 1, 300_001),
         (Version::Psb, i32::MAX - 1, 0, 2, 1),
         (Version::Psb, 0, i32::MAX - 1, 1, 2),
     ] {
@@ -464,6 +465,20 @@ fn layer_geometry_is_validated_before_pixels() {
             let mut b = PsdBuilder::new(1, 1).version(version);
             b.push_layer(LayerSpec::new("x", left, top, width, height, pixels));
             assert!(matches!(b.build().unwrap_err(), PsdError::LimitExceeded(_)), "{version:?} {left} {top} {width} {height}");
+        }
+    }
+}
+
+/// The 30,000 px PSD limit is the canvas's: a layer may reach past a PSD canvas.
+#[test]
+fn a_psd_layer_wider_than_30000_px_is_written_and_read_back() {
+    for (width, height) in [(30_001u32, 1u32), (1, 30_001)] {
+        for pixels in [PixelData::Solid(Box::new(PixelData::Rgba8(vec![1, 2, 3, 255]))), PixelData::Rgba8([1, 2, 3, 255].repeat(30_001))] {
+            let mut b = PsdBuilder::new(10, 10).version(Version::Psd);
+            b.push_layer(LayerSpec::new("Wide", -5, -5, width, height, pixels));
+            let bytes = b.to_bytes().unwrap_or_else(|e| panic!("{width}x{height}: {e:?}"));
+            let f = PsdFile::from_bytes(&bytes).unwrap();
+            assert_eq!(f.layers()[0].rect.size().unwrap(), (width as usize, height as usize));
         }
     }
 }
