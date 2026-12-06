@@ -15,10 +15,13 @@
 
 use crate::runtime::egui::sizing;
 use crate::runtime::frame::{self, PerViewport};
+use crate::runtime::inputs::Input;
+use crate::runtime::reads::BindKey;
 use craft_behavior::layout_memory::{SizeTween, measure_tolerance, measured_change_asks_for_discard};
 use craft_behavior::{Axis, Proposal};
 use egui::{Context, Id, IdMap, IdSet, Vec2};
 use std::any::Any;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 /// What an entry holds.
@@ -118,6 +121,27 @@ enum Item {
 /// The inputs outside a measure that it read (`read_input`), by key: the widest value of each.
 pub(crate) type Inputs = IdMap<f32>;
 
+/// A leaf's `Proposal::Min` answer that a body keeps apart from its components' entries (`note_least`), and the
+/// inputs besides the room that call read.
+type Least = (Vec2, Inputs);
+
+/// A kept answer a real run asks again: the inputs it read are what `read_input` gives while it runs.
+enum Replay {
+    /// The call at the index of the component's calls in the transcript.
+    Call(Arc<Transcript>, Id, usize),
+    /// The least the transcript holds for a leaf behind a memoized view's boundary (`note_least`).
+    Least(Arc<Transcript>, Id),
+}
+
+impl Replay {
+    fn read(&self, key: &Id) -> Option<f32> {
+        match self {
+            Self::Call(transcript, id, at) => transcript.leaves.get(id)?.calls.get(*at)?.inputs.get(key).copied(),
+            Self::Least(transcript, id) => transcript.least.get(id)?.1.get(key).copied(),
+        }
+    }
+}
+
 /// One measure call a component got, the inputs besides its room it read, and its answer.
 #[derive(Clone)]
 pub(crate) struct Call {
@@ -141,9 +165,42 @@ struct Transcript {
     key: Box<dyn Any + Send + Sync>,
     items: Vec<Item>,
     leaves: IdMap<Leaf>,
+    /// The `Proposal::Min` answers of the leaves that measured inside a memoized view in the body (`note_least`).
+    least: IdMap<Least>,
+    /// What the run read beyond its inputs `key`, the bodies nested in it included.
+    read: Read,
     /// What the real run of the pass that measured found for the body's regions and its rows that run lazily: the
     /// backstop for content that allocates without a component.
     real: Mutex<Option<IdMap<Vec2>>>,
+}
+
+/// The bindings a measuring run read (`note_measured_read`), and whether it read a framework input (`note_sensed`),
+/// behind boundaries too.
+#[derive(Default)]
+struct Read {
+    bindings: HashSet<BindKey>,
+    sensed: bool,
+}
+
+impl Read {
+    /// Takes in what the nested transcripts among `items` read: a nested body that served from its own transcript
+    /// read nothing in this run.
+    fn with_nested(mut self, items: &[Item]) -> Read {
+        for item in items {
+            if let Item::Body(_, nested) = item {
+                self.bindings.extend(nested.read.bindings.iter().copied());
+                self.sensed |= nested.read.sensed;
+            }
+        }
+        self
+    }
+
+    /// Whether a rerun that shows the bindings `edited` anew may take the transcript: the run read no framework input,
+    /// which a rerun can show otherwise (a press edge enters only a frame's first pass), and no binding an edit in
+    /// `edited` reaches.
+    fn unchanged_by(&self, edited: &[BindKey]) -> bool {
+        !self.sensed && !self.bindings.iter().any(|read| edited.iter().any(|edit| edit.reaches(*read)))
+    }
 }
 
 /// A record of this pass's runs.
@@ -175,6 +232,9 @@ struct Draft {
     floor: usize,
     /// The innermost transcript outside the draft, by its place in `measuring`, and how many items it held then.
     items: Option<(usize, usize)>,
+    /// How many texts and widths (`handing`) and leasts (`handing_least`) the innermost memoized view's sizing run
+    /// open around the draft held when it began.
+    handing: Option<(usize, usize)>,
     /// What the run changed, in order; taken back in reverse.
     undo: Vec<Undo>,
 }
@@ -189,6 +249,8 @@ enum Undo {
     Alias(Id),
     /// A component's entry in the transcript open at the place, before the draft added to it.
     Leaf(usize, Id, Option<Leaf>),
+    /// A leaf's least in the body open at the place, before the draft noted it (`note_least`).
+    Least(usize, Id, Option<Least>),
     /// An input the entry open at the place read, before the draft read it.
     Input(usize, Id, Option<f32>),
     Contribution(TakeBack),
@@ -210,7 +272,11 @@ enum Open {
         id: Id,
         items: Vec<Item>,
         leaves: IdMap<Leaf>,
+        /// The `Proposal::Min` answers of the leaves that measured behind a boundary inside the body (`note_least`).
+        least: IdMap<Least>,
         inputs: Inputs,
+        /// What the content read beyond the body's inputs.
+        read: Read,
     },
     Boundary,
     /// A run that asks a question of content and reads nothing the pass found outside it (`probing`).
@@ -257,14 +323,20 @@ pub(crate) struct Entries {
     served: IdMap<Arc<Transcript>>,
     measuring: Vec<Open>,
     scopes: Vec<Scope>,
-    /// The kept calls a real run asks again, as the transcript, the component and the call's index, innermost last:
-    /// `read_input` gives what they read.
-    replaying: Vec<(Arc<Transcript>, Id, usize)>,
+    /// What the real runs of each body's content read in a frame (`note_measured_read`, `note_sensed` outside a
+    /// measuring run), by body, with the frame: a later pass of that frame checks it as well as the transcript's.
+    live: IdMap<(u64, Read)>,
+    /// Which kept transcripts the running pass may take (`pass_reuse`), by cumulative pass number and edit serial.
+    reuse: Option<((u64, u64), Arc<Reuse>)>,
+    /// The kept calls and leasts a real run asks again, innermost last: `read_input` gives what they read.
+    replaying: Vec<Replay>,
     /// The drafts open, innermost last.
     drafts: Vec<Draft>,
     /// The texts and widths handed forward in each memoized view's sizing run open (`handing_forward`), innermost
     /// last.
     handing: Vec<Vec<(Id, Recorded)>>,
+    /// The leasts noted in each memoized view's sizing run open (`note_least`), innermost last.
+    handing_least: Vec<Vec<(Id, Least)>>,
     /// This pass asked for the frame's discard pass; the end hook requests it.
     ask: bool,
     /// How many times a discard pass was asked, so a record open around the asking run notes it (`with`).
@@ -332,6 +404,22 @@ impl Entries {
         Some(leaves.entry(id).or_default())
     }
 
+    /// Notes `took`, the `Proposal::Min` answer of the leaf `id` that measured where no body's transcript is open (behind
+    /// a memoized view's boundary), and the inputs besides the room that call read, in the innermost body open around
+    /// it: `fill_least` reads it there.
+    fn note_least(&mut self, id: Id, took: Least) {
+        if let Some(handing) = self.handing_least.last_mut() {
+            handing.push((id, took.clone()));
+        }
+        let Some(at) = self.measuring.iter().rposition(|open| matches!(open, Open::Body { .. })) else { return };
+        let outside = self.drafts.last().is_some_and(|draft| at < draft.floor);
+        let Open::Body { least, .. } = &mut self.measuring[at] else { return };
+        let last = least.insert(id, took);
+        if outside && let Some(draft) = self.drafts.last_mut() {
+            draft.undo.push(Undo::Least(at, id, last));
+        }
+    }
+
     /// Keeps a draft that ended: its changes stand, and an open draft around it takes them back with its own. The
     /// outermost one finds the records it replaced from a kept transcript at the same room changed, as each emit
     /// outside a draft does.
@@ -339,7 +427,7 @@ impl Entries {
         if let Some(outer) = self.drafts.last_mut() {
             let floor = outer.floor;
             outer.undo.extend(draft.undo.into_iter().filter(|undo| match undo {
-                Undo::Leaf(at, ..) | Undo::Input(at, ..) => *at < floor,
+                Undo::Leaf(at, ..) | Undo::Least(at, ..) | Undo::Input(at, ..) => *at < floor,
                 _ => true,
             }));
             return;
@@ -391,6 +479,18 @@ impl Entries {
                         }
                     }
                 }
+                Undo::Least(at, id, last) => {
+                    if let Some(Open::Body { least, .. }) = self.measuring.get_mut(at) {
+                        match last {
+                            Some(last) => {
+                                least.insert(id, last);
+                            }
+                            None => {
+                                least.remove(&id);
+                            }
+                        }
+                    }
+                }
                 Undo::Input(at, key, value) => {
                     if let Some(Open::Body { inputs, .. } | Open::Call { inputs }) = self.measuring.get_mut(at) {
                         match value {
@@ -407,6 +507,14 @@ impl Entries {
             && let Some(Open::Body { items, .. }) = self.measuring.get_mut(at)
         {
             items.truncate(len);
+        }
+        if let Some((texts, leasts)) = draft.handing {
+            if let Some(handing) = self.handing.last_mut() {
+                handing.truncate(texts);
+            }
+            if let Some(handing) = self.handing_least.last_mut() {
+                handing.truncate(leasts);
+            }
         }
         later
     }
@@ -636,29 +744,47 @@ pub fn width(ctx: &Context, id: Id) -> Option<f32> {
 }
 
 /// The texts and widths a memoized view's sizing run handed forward ([`emit_text`], [`emit_width`]), in the order it
-/// did: content outside the view reads them in the pass, so a sizing run that takes the view's kept measure in place
-/// of running hands them forward again ([`hand_forward_again`]).
+/// did, and the leasts of its leaves it noted for the body around it (`note_least`, with the inputs besides the room
+/// the call read): content outside the view reads them in the pass, so a sizing run that takes the view's kept
+/// measure in place of running hands them forward again ([`hand_forward_again`]).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Handed(Arc<[(Id, Recorded)]>);
+pub(crate) struct Handed(Arc<[(Id, Recorded)]>, Arc<[(Id, Least)]>);
 
 /// Runs `f`, a memoized view's sizing run, and returns what it handed forward, the hand-forwards of the views it shows
 /// included.
 pub(crate) fn handing_forward<R>(ctx: &Context, f: impl FnOnce() -> R) -> (R, Handed) {
     let moment = Moment::of(ctx);
-    with(ctx, &moment, |memory| memory.handing.push(Vec::new()));
+    with(ctx, &moment, |memory| {
+        memory.handing.push(Vec::new());
+        memory.handing_least.push(Vec::new());
+    });
     let out = f();
-    let handed = with(ctx, &moment, |memory| {
+    let (handed, least) = with(ctx, &moment, |memory| {
         let handed = memory.handing.pop().unwrap_or_default();
         if let Some(outer) = memory.handing.last_mut() {
             outer.extend(handed.iter().cloned());
         }
-        handed
+        let least = memory.handing_least.pop().unwrap_or_default();
+        if let Some(outer) = memory.handing_least.last_mut() {
+            outer.extend(least.iter().cloned());
+        }
+        (handed, least)
     });
-    (out, Handed(handed.into()))
+    (out, Handed(handed.into(), least.into()))
 }
 
-/// Hands forward again what a memoized view's sizing run handed forward (`handing_forward`), as that run did.
+/// Hands forward again what a memoized view's sizing run handed forward (`handing_forward`), as that run did, and
+/// notes again the leasts of the filling leaves inside it in the body open around it (`note_least`): a second sweep
+/// that runs the view at a new share reads them there (`fill_least`).
 pub(crate) fn hand_forward_again(ctx: &Context, handed: &Handed) {
+    if !handed.1.is_empty() {
+        let moment = Moment::of(ctx);
+        with(ctx, &moment, |memory| {
+            for (id, took) in handed.1.iter() {
+                memory.note_least(*id, took.clone());
+            }
+        });
+    }
     for (id, recorded) in handed.0.iter() {
         match recorded {
             Recorded::Text(text) => emit_text(ctx, *id, text.as_deref()),
@@ -745,9 +871,8 @@ pub(crate) fn calls_from(ctx: &Context) -> usize {
 pub(crate) fn read_input(ctx: &Context, from: usize, key: Id, value: f32) -> f32 {
     let moment = Moment::of(ctx);
     with(ctx, &moment, |memory| {
-        let replayed = memory.replaying.iter().rev().find_map(|(transcript, id, at)| transcript.leaves.get(id)?.calls.get(*at)?.inputs.get(&key));
-        if let Some(read) = replayed {
-            return *read;
+        if let Some(read) = memory.replaying.iter().rev().find_map(|replay| replay.read(&key)) {
+            return read;
         }
         let floor = memory.drafts.last().map_or(0, |draft| draft.floor);
         for (at, open) in memory.measuring.iter_mut().enumerate().skip(from) {
@@ -848,7 +973,8 @@ pub(crate) fn draft<R>(ctx: &Context, run: impl FnOnce() -> R, keep: impl FnOnce
             Open::Body { items, .. } => Some((at, items.len())),
             _ => None,
         });
-        memory.drafts.push(Draft { floor, items, undo: Vec::new() });
+        let handing = memory.handing.last().map(Vec::len).zip(memory.handing_least.last().map(Vec::len));
+        memory.drafts.push(Draft { floor, items, handing, undo: Vec::new() });
     });
     let out = run();
     let kept = keep(&out);
@@ -937,8 +1063,11 @@ pub(crate) fn probing<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
 /// answer). A measuring run adds them to the innermost body's transcript. A real run inside a body whose records a
 /// kept transcript gave checks each call the transcript holds for the component, once per pass: a kept call this run
 /// made too (same proposal and room, no inputs read besides the room) compares with this run's answer, and any other
-/// is asked again (`ask`) under the inputs it read. `ask` runs outside the memory's lock.
-pub(crate) fn leaf_call(ctx: &Context, id: Id, calls: &mut [Call], ask: impl FnMut(Proposal, Option<f32>) -> Vec2) {
+/// is asked again (`ask`) under the inputs it read. A measuring run of a leaf with no entry open (one behind a memoized
+/// view's boundary) notes its `Proposal::Min` answer as the body's least for it (`note_least`); a real run also checks
+/// that kept least (`check_least`), which asks the leaf for `Proposal::Min` again when the run made no such call.
+/// `ask` runs outside the memory's lock.
+pub(crate) fn leaf_call(ctx: &Context, id: Id, calls: &mut [Call], mut ask: impl FnMut(Proposal, Option<f32>) -> Vec2) {
     let moment = Moment::of(ctx);
     if !real(ctx) {
         with(ctx, &moment, |memory| {
@@ -950,11 +1079,47 @@ pub(crate) fn leaf_call(ctx: &Context, id: Id, calls: &mut [Call], ask: impl FnM
                         kept.push(Call { proposal: call.proposal, room: call.room, inputs, took: call.took });
                     }
                 }
+            } else if let Some(min) = calls.iter().find(|call| call.proposal == Proposal::Min) {
+                memory.note_least(id, (min.took, min.inputs.clone()));
             }
         });
         return;
     }
+    check_least(ctx, &moment, id, calls, &mut ask);
     check(ctx, &moment, id, calls, ask);
+}
+
+/// A real run of a leaf behind a memoized view's boundary, whose least the body around the view kept apart from its
+/// components' entries (`note_least`): the leaf's `Proposal::Min` answer now is compared with that kept least, once per
+/// pass, so a least that changed (new props of the view) makes the body measure again instead of sizing the leaf by
+/// the old one (`fill_least`). A least whose call read inputs besides the room is asked again under the inputs it read
+/// (`read_input`), as a kept call is in `check`.
+fn check_least(ctx: &Context, moment: &Moment, id: Id, made: &[Call], ask: &mut impl FnMut(Proposal, Option<f32>) -> Vec2) {
+    let kept = with(ctx, moment, |memory| {
+        if memory.checking().is_some() {
+            return None;
+        }
+        let scope = memory.scopes.iter_mut().rev().find(|scope| scope.served.is_some())?;
+        let transcript = scope.served.clone()?;
+        let (took, inputs) = transcript.least.get(&id)?;
+        let (took, read) = (*took, !inputs.is_empty());
+        scope.visited.insert(id).then_some((transcript, took, read))
+    });
+    let Some((transcript, kept, read)) = kept else { return };
+    let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
+    let made = made.iter().find(|made| !read && made.proposal == Proposal::Min && made.room.is_none());
+    let now = match made {
+        Some(made) => made.took,
+        None => {
+            with(ctx, moment, |memory| memory.replaying.push(Replay::Least(transcript, id)));
+            let now = ask(Proposal::Min, None);
+            with(ctx, moment, |memory| memory.replaying.pop());
+            now
+        }
+    };
+    if (now - kept).abs().max_elem() > tolerance {
+        mismatch(ctx, moment, id);
+    }
 }
 
 fn check(ctx: &Context, moment: &Moment, id: Id, made: &[Call], mut ask: impl FnMut(Proposal, Option<f32>) -> Vec2) {
@@ -976,7 +1141,7 @@ fn check(ctx: &Context, moment: &Moment, id: Id, made: &[Call], mut ask: impl Fn
             let now = match made {
                 Some(made) => made.took,
                 None => {
-                    with(ctx, moment, |memory| memory.replaying.push((transcript.clone(), id, at)));
+                    with(ctx, moment, |memory| memory.replaying.push(Replay::Call(transcript.clone(), id, at)));
                     let now = ask(call.proposal, call.room);
                     with(ctx, moment, |memory| memory.replaying.pop());
                     now
@@ -1027,7 +1192,8 @@ pub(crate) fn leaf_fill(ctx: &Context, id: Id, body: Id, axis: Axis) {
 /// body's first sweep asked of it (`layout::counting_fills`), as the transcript of that body holds it. A measuring run
 /// reads the transcript open now; a real run the one its content scope is checked against, or the one this pass's
 /// measuring run left. 0 when the body asked it none. The answer is the transcript's, so it is asked again only when
-/// the body measures again.
+/// the body measures again; for a leaf behind a memoized view's boundary the answer is the least the body noted apart
+/// from the transcript's leaves (`note_least`), which a real run of the leaf asks again (`check_least`).
 pub(crate) fn fill_least(ctx: &Context, id: Id, axis: Axis) -> f32 {
     fn least_of(leaf: &Leaf, axis: Axis) -> Option<f32> {
         let call = leaf.calls.iter().find(|call| call.proposal == Proposal::Min)?;
@@ -1046,7 +1212,20 @@ pub(crate) fn fill_least(ctx: &Context, id: Id, axis: Axis) -> f32 {
             let transcript = scope.and_then(|scope| scope.served.as_ref().or(scope.fresh.as_ref()));
             transcript.and_then(|transcript| transcript.leaves.get(&id)).and_then(|leaf| least_of(leaf, axis))
         };
-        least.unwrap_or(0.0)
+        // A leaf inside a memoized view measures behind the view's boundary: the innermost body around the view holds
+        // its least apart from its components' entries (`note_least`).
+        let in_view = || {
+            let took = if measuring {
+                memory.measuring.iter().rev().find_map(|open| match open {
+                    Open::Body { least, .. } => Some(least.get(&id).map(|least| least.0)),
+                    _ => None,
+                })?
+            } else {
+                memory.scopes.iter().rev().find_map(|scope| scope.served.as_ref().or(scope.fresh.as_ref()))?.least.get(&id).map(|least| least.0)
+            }?;
+            Some(if axis == Axis::X { took.x } else { took.y })
+        };
+        least.or_else(in_view).unwrap_or(0.0)
     })
 }
 
@@ -1137,7 +1316,71 @@ pub(crate) fn content_measurements(ctx: &Context, body: Id) -> Vec<(Id, Vec<Vec2
 pub(crate) fn begin_measure(ctx: &Context, body: Id) {
     let moment = Moment::of(ctx);
     with(ctx, &moment, |memory| {
-        memory.measuring.push(Open::Body { id: body, items: Vec::new(), leaves: IdMap::default(), inputs: Inputs::default() })
+        memory.measuring.push(Open::Body {
+            id: body,
+            items: Vec::new(),
+            leaves: IdMap::default(),
+            least: IdMap::default(),
+            inputs: Inputs::default(),
+            read: Read::default(),
+        })
+    });
+}
+
+/// Notes what `note` notes for every body whose run is open now, behind boundaries too: in each body's measuring run
+/// open, and in the frame's live record of each body whose content scope is open in a real run, since a rerun that
+/// takes that real run's kept transcript does not run a measurement nested in it again.
+fn note_open_reads(ctx: &Context, note: impl Fn(&mut Read)) {
+    let moment = Moment::of(ctx);
+    let measuring = crate::runtime::measure::active(ctx);
+    with(ctx, &moment, |memory| {
+        for open in memory.measuring.iter_mut().filter(|_| measuring) {
+            if let Open::Body { read, .. } = open {
+                note(read);
+            }
+        }
+        let Entries { scopes, live, .. } = memory;
+        for body in scopes.iter().filter_map(|scope| scope.body) {
+            let (frame, read) = live.entry(body).or_insert_with(|| (moment.frame, Read::default()));
+            if *frame != moment.frame {
+                (*frame, *read) = (moment.frame, Read::default());
+            }
+            note(read);
+        }
+    });
+}
+
+/// Whether a read of `input` can see another value in a rerun of the same frame: every input but the keymap, the
+/// keyboard layout and the window facts, which stay for the frame.
+pub(crate) fn senses(input: Input) -> bool {
+    !matches!(input, Input::Keymap | Input::Keyboard | Input::Shell)
+}
+
+/// Notes that the running code read the framework input `input`: when it [`senses`] it, a rerun measures every body
+/// whose run is open around the read again instead of taking its kept transcript.
+pub(crate) fn note_sensed(ctx: &Context, input: Input) {
+    if senses(input) {
+        note_open_reads(ctx, |read| read.sensed = true);
+    }
+}
+
+/// Notes what a replayed memoized view's run read, the bindings `reads` and a framework input when `sensed`, as the
+/// run itself would have noted it.
+pub(crate) fn note_replayed(ctx: &Context, reads: &[BindKey], sensed: bool) {
+    if reads.is_empty() && !sensed {
+        return;
+    }
+    note_open_reads(ctx, |read| {
+        read.bindings.extend(reads.iter().copied());
+        read.sensed |= sensed;
+    });
+}
+
+/// Notes that the running code read the binding `key`: a rerun after an edit that reaches it measures every body
+/// whose run is open around the read again.
+pub(crate) fn note_read(ctx: &Context, key: BindKey) {
+    note_open_reads(ctx, |read| {
+        read.bindings.insert(key);
     });
 }
 
@@ -1147,8 +1390,9 @@ pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
     let moment = Moment::of(ctx);
     with(ctx, &moment, |memory| {
         let Some(at) = memory.measuring.iter().rposition(|open| matches!(open, Open::Body { id, .. } if *id == body)) else { return };
-        let Open::Body { items, leaves, .. } = memory.measuring.remove(at) else { return };
-        let transcript = Arc::new(Transcript { key: Box::new(key), items, leaves, real: Mutex::new(None) });
+        let Open::Body { items, leaves, least, read, .. } = memory.measuring.remove(at) else { return };
+        let read = read.with_nested(&items);
+        let transcript = Arc::new(Transcript { key: Box::new(key), items, leaves, least, read, real: Mutex::new(None) });
         let served = memory.served.remove(&body);
         let last = memory.kept.remove(&body);
         let moved = last.as_ref().and_then(|last| last.moved);
@@ -1179,25 +1423,64 @@ pub(crate) fn kept_also_under<K: PartialEq + Send + Sync + 'static>(ctx: &Contex
     });
 }
 
-/// Whether the running pass may take kept transcripts: it is not a rerun that shows something the measuring pass did
-/// not see (an edit, a held update, input, an app's own reason).
-fn reuse_allowed(ctx: &Context) -> bool {
-    sizing::rerun_reasons(ctx).is_none_or(|reasons| !reasons.is_empty() && reasons.iter().all(|reason| *reason == sizing::Rerun::Layout))
+/// Which kept transcripts the running pass may take.
+enum Reuse {
+    /// Every one: a frame's first pass, or a rerun only a changed size asked for.
+    All,
+    /// None: a rerun for an app's own reason, a held update or a discard egui was asked for directly, or one after an
+    /// edit of a value content can also read without the framework seeing it (a bound place, a tracked field, kept or
+    /// saved state). Such a rerun can show state no read record holds.
+    None,
+    /// Those whose run read nothing this frame's edits reach and no framework input: a rerun for input, or after edits
+    /// only of values content reads through the framework (an inspection record, a command state, a focused edit).
+    Unchanged(Vec<BindKey>),
+}
+
+fn reuse(ctx: &Context) -> Reuse {
+    let Some(reasons) = sizing::rerun_reasons(ctx) else { return Reuse::All };
+    let untracked = |reason: &sizing::Rerun| matches!(reason, sizing::Rerun::App(_) | sizing::Rerun::HeldUpdate);
+    if reasons.is_empty() || reasons.iter().any(untracked) || sizing::rerun_has_foreign(ctx) {
+        return Reuse::None;
+    }
+    if reasons.iter().all(|reason| *reason == sizing::Rerun::Layout) {
+        return Reuse::All;
+    }
+    let edited = crate::runtime::lazy::edited_in_frame(ctx);
+    let mediated = |edit: &BindKey| matches!(edit, BindKey::Record(_) | BindKey::Command(..) | BindKey::FocusedEdit(_));
+    if !edited.iter().all(mediated) {
+        return Reuse::None;
+    }
+    Reuse::Unchanged(edited)
+}
+
+/// [`reuse`] for the running pass, worked out once per pass and edit serial.
+fn pass_reuse(ctx: &Context, moment: &Moment) -> Arc<Reuse> {
+    let at = (ctx.cumulative_pass_nr(), crate::runtime::lazy::edits(ctx));
+    if let Some(reuse) = with(ctx, moment, |memory| memory.reuse.as_ref().filter(|(key, _)| *key == at).map(|(_, reuse)| reuse.clone())) {
+        return reuse;
+    }
+    let reuse = Arc::new(reuse(ctx));
+    with(ctx, moment, |memory| memory.reuse = Some((at, reuse.clone())));
+    reuse
 }
 
 /// Whether `body`, offered the inputs `key`, takes its kept transcript in this pass instead of measuring: the inputs
 /// are the ones it measured under, no real run since found its content changed, the content did not change in this
-/// frame or the last, and the pass may take kept transcripts. When it does, the transcript's records serve this pass,
+/// frame or the last, and the run read nothing the pass shows anew (`reuse`). When it does, the transcript's records serve this pass,
 /// its contributions are made again, and the bodies nested in it take theirs as well.
 ///
 /// Only the outermost measuring run takes a kept transcript (a body's own measuring run, from its real run). Inside an
 /// enclosing measuring run every body runs its content, so a show call runs its closure and returns its result.
 pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, body: Id, key: &K) -> bool {
-    if !reuse_allowed(ctx) || !crate::runtime::measure::outermost(ctx) {
+    if !crate::runtime::measure::outermost(ctx) {
+        return false;
+    }
+    let moment = Moment::of(ctx);
+    let reuse = pass_reuse(ctx, &moment);
+    if matches!(*reuse, Reuse::None) {
         return false;
     }
     crate::runtime::replay::note_layout_keep(ctx, body);
-    let moment = Moment::of(ctx);
     if with(ctx, &moment, |memory| memory.probing()) {
         return false;
     }
@@ -1217,7 +1500,14 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         }
         let kept = memory.kept.get_mut(&body)?;
         let settled = kept.moved.is_none_or(|frame| frame + 1 < moment.frame);
-        if !settled || !kept.valid || !under(kept) {
+        let unchanged = match &*reuse {
+            Reuse::Unchanged(edited) => {
+                let live = memory.live.get(&body).filter(|(frame, _)| *frame == moment.frame);
+                kept.transcript.read.unchanged_by(edited) && live.is_none_or(|(_, read)| read.unchanged_by(edited))
+            }
+            Reuse::All | Reuse::None => true,
+        };
+        if !settled || !kept.valid || !under(kept) || !unchanged {
             return None;
         }
         kept.touched = moment.frame;
@@ -1345,6 +1635,26 @@ pub fn forget_kept(ctx: &Context) {
     });
 }
 
+/// Runs `f` as a memoized view's sizing run and returns the ids of the texts and widths it handed forward and the
+/// leasts it noted, in order.
+#[cfg(feature = "testing")]
+pub fn sizing_run_hands<R>(ctx: &Context, f: impl FnOnce() -> R) -> (R, Vec<Id>, Vec<(Id, Vec2)>) {
+    let (out, handed) = handing_forward(ctx, f);
+    (out, handed.0.iter().map(|(id, _)| *id).collect(), handed.1.iter().map(|(id, (took, _))| (*id, *took)).collect())
+}
+
+/// Notes `took` as the least of the leaf `id`, as a filling leaf that measured behind a memoized view's boundary does.
+#[cfg(feature = "testing")]
+pub fn note_leaf_least(ctx: &Context, id: Id, took: Vec2) {
+    with(ctx, &Moment::of(ctx), |memory| memory.note_least(id, (took, Inputs::default())));
+}
+
+/// Runs `f` as a draft and takes it back.
+#[cfg(feature = "testing")]
+pub fn taken_back_draft<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+    draft(ctx, f, |_| false).0
+}
+
 /// How many component entries the valid kept measurements hold, each body counting only the components directly in
 /// it.
 #[cfg(feature = "testing")]
@@ -1408,6 +1718,7 @@ pub(crate) fn end_hook(ctx: &Context) {
             }
         }
         memory.kept.retain(|_, kept| kept.touched + 1 >= moment.frame);
+        memory.live.retain(|_, (frame, _)| *frame == moment.frame);
         memory.measured.clear();
         memory.served.clear();
         memory.measuring.clear();
@@ -1449,6 +1760,7 @@ pub(crate) mod guard {
         ("layout::body::ContentFills", "content fills: opened and closed by the body's own measuring sweep; the count goes through emit_record"),
         ("layout::body::ViewContentFills", "view content fills: opened and closed by the memoized view's own run"),
         ("layout::body::ViewFills", "view fills: opened and closed by the memoized view's own run"),
+        ("layout::body::ViewChildren", "view children: opened and closed by the memoized view's own run"),
         ("layout::body::HeldWidths", "held children: opened by the column's own first sweep and closed after its last"),
         ("layout::body::FirstLines", "first lines: opened and closed by the container's own measuring sweep; the line goes through emit_record"),
         ("layout::body::RowLines", "row lines: opened by each sweep of the row and closed after it; the line goes through emit_record"),
