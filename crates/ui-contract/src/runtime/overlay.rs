@@ -501,14 +501,15 @@ pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
 }
 
-/// The popups of the running viewport shown last frame that take keys and block nothing (menus, lists, dropdowns), not
-/// exiting: each one's id, the rect it was opened from (its own rect for a float) and its rect, in screen space.
+/// The popups of the running viewport shown last frame that block nothing, not exiting: menus, lists and dropdowns, and
+/// modals contained in a region; not floating windows or bars. Each one's id, the rect it was opened from (its own rect
+/// for a float) and its rect, in screen space.
 pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
     with_pass(ctx, |pass| {
         pass.last
             .iter()
-            .filter(|entry| !entry.exiting && entry.takes_keys() && !entry.blocks_window())
+            .filter(|entry| !entry.exiting && (entry.rank == Rank::Popup || entry.rank.is_modal()) && !entry.blocks_window())
             .map(|entry| (entry.id, entry.anchor.unwrap_or(entry.rect), entry.rect))
             .collect()
     })
