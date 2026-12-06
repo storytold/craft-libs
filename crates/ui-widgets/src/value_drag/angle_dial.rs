@@ -113,6 +113,7 @@ pub struct AngleDial<'a> {
     /// into the range modulo its span. By default only a range of exactly one turn wraps.
     #[prop]
     wrap: Option<bool>,
+    normalize_display: bool,
 }
 
 impl<'a> AngleDial<'a> {
@@ -125,7 +126,23 @@ impl<'a> AngleDial<'a> {
             step: DEFAULT_STEP,
             orientation: AngleOrientation::default(),
             wrap: None,
+            normalize_display: false,
         }
+    }
+
+    /// For a one-turn range, wrap out-of-range values for display and interaction, retaining the original binding
+    /// for host change detection and edit history.
+    pub fn normalize_display(mut self, normalize: bool) -> Self {
+        self.normalize_display = normalize;
+        self
+    }
+
+    fn display_value(&self, value: f64) -> f64 {
+        if !self.normalize_display {
+            return value;
+        }
+        let (min, max) = self.bounds();
+        if (max - min - TURN).abs() <= TURN_TOLERANCE && !(min..=max).contains(&value) { wrap_value(value, min, TURN) } else { value }
     }
 
     fn bounds(&self) -> (f64, f64) {
@@ -297,7 +314,7 @@ impl Component for AngleDial<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let pointing = self.pointing(cx.rect, cx.style.dead_zone);
         let press = cx.part(FACE).press;
-        let shown = cx.value().copied();
+        let shown = cx.value().map(|value| self.display_value(*value));
         let at = |pos: Pos2| pointing.at(pos, shown, press.mods.shift).map(|value| self.snap(value, self.step_size()));
         match press.phase {
             PressPhase::DragStart { pos, .. } => {
@@ -327,7 +344,7 @@ impl Component for AngleDial<'_> {
             _ => {}
         }
         let (running, rtl) = (cx.gesture().is_some(), cx.flow.is_rtl());
-        let mut now = cx.value().copied();
+        let mut now = cx.value().map(|value| self.display_value(*value));
         // While a drag runs, keys, the wheel and screen-reader requests change nothing; they are still taken.
         while let Some((mv, mods)) = cx.intents().take_move() {
             if let Some(next) = self.key(now, mv, mods, rtl).filter(|_| !running) {
@@ -352,13 +369,13 @@ impl Component for AngleDial<'_> {
 
     fn word_value(&self, value: &f64, cx: &Cx<'_, Self>) -> Option<String> {
         let decimals = decimals_for_step(self.step_size());
-        Some(cx.env.units().text(UnitKind::Degrees, *value, decimals..=decimals))
+        Some(cx.env.units().text(UnitKind::Degrees, self.display_value(*value), decimals..=decimals))
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let (min, max) = self.bounds();
         let numeric = match cx.value() {
-            Some(value) => Numeric::new(*value, min..=max),
+            Some(value) => Numeric::new(self.display_value(*value), min..=max),
             None => Numeric::empty(min..=max),
         };
         access.numeric(numeric.step(self.step_size()).wraps(self.wraps()));
@@ -369,7 +386,7 @@ impl Component for AngleDial<'_> {
         let draw = ui.draw();
         let (center, radius) = (cx.rect.center(), cx.rect.width().min(cx.rect.height()) / 2.0);
         if let Some(value) = cx.value() {
-            let tip = center + self.orientation.direction(*value) * (radius - style.needle_inset).max(0.0);
+            let tip = center + self.orientation.direction(self.display_value(*value)) * (radius - style.needle_inset).max(0.0);
             draw.stroke(&PaintShape::Path(vec![center, tip]), StrokeWidth::Thick, cx.resolve(&style.needle));
         }
         draw.fill(&PaintShape::Circle(center, style.hub), cx.resolve(&style.hub_fill));

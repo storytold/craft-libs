@@ -1,13 +1,13 @@
 //! The effect page: one field per entry of the effect's [`EffectSpec`], drawn by kind.
 
-use craft_behavior::{EditEvent, EditEvents, GestureId, Mixed, NumberCodec};
+use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec};
 use craft_color_ui::gradient::GradientStops;
 use craft_color_ui::ui::gradient::GradientEditor;
 use craft_theme::variant::Tone;
 use craft_theme::{Srgba, TypeRole};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Swatch};
-use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout::RowAlign;
@@ -32,43 +32,6 @@ use crate::layer_style::{
 const WHOLE: usize = 0;
 /// The angle dial's range, in degrees.
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
-
-#[derive(Clone, Default)]
-struct PatternAngleGesture {
-    start: Option<(GestureId, f64)>,
-}
-
-impl PatternAngleGesture {
-    /// Keep the stored angle as the undo and cancel value while the dial works in its displayed range.
-    fn preserve_before(&mut self, events: &mut EditEvents<f64>, stored: f64) {
-        *events = std::mem::take(events)
-            .into_iter()
-            .map(|mut event| {
-                match &mut event {
-                    EditEvent::Begin { id, before, .. } => {
-                        self.start = Some((*id, stored));
-                        *before = Mixed::Same(stored);
-                    }
-                    EditEvent::Commit { id, before, .. } => {
-                        if let Some((_, angle)) = self.start.take().filter(|(started, _)| *started == *id) {
-                            *before = Mixed::Same(angle);
-                        }
-                    }
-                    EditEvent::Cancel { id, before, .. } => {
-                        if let Some((_, angle)) = self.start.take().filter(|(started, _)| *started == *id)
-                            && let Some(rollback) = before
-                        {
-                            *rollback = Mixed::Same(angle);
-                        }
-                    }
-                    EditEvent::Set { before, .. } => *before = Mixed::Same(stored),
-                    _ => {}
-                }
-                event
-            })
-            .collect();
-    }
-}
 
 /// What a part of the dialog did to the style: the operation an event replays on the style it started from.
 #[derive(Clone, Debug)]
@@ -243,11 +206,10 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let value = shown.number(key).unwrap_or(0.0);
             let edits = Field::new(label.clone())
                 .id_salt(key)
-                .show(ui, |ui, cx| {
-                    let mut edits = Row::new()
+                .show(ui, |ui, _| {
+                    Row::new()
                         .show(ui, |ui, _| {
-                            let dial_value = if pattern && !ANGLE_RANGE.contains(&value) { (value + 180.0).rem_euclid(360.0) - 180.0 } else { value };
-                            let dial = AngleDial::new(Bind::given(dial_value)).label(label.clone()).id_salt("dial").show(ui);
+                            let dial = AngleDial::new(Bind::given(value)).normalize_display(pattern).label(label.clone()).id_salt("dial").show(ui);
                             let number = NumberField::new(label.clone(), Bind::given(Some(value)))
                                 .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
                                 .unit_kind(UnitKind::Degrees)
@@ -257,11 +219,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                                 .edit;
                             (dial, number)
                         })
-                        .inner;
-                    if pattern && let Some((dial, _)) = &mut edits {
-                        cx.memory::<PatternAngleGesture>().preserve_before(&mut dial.events, value);
-                    }
-                    edits
+                        .inner
                 })
                 .inner
                 .flatten();

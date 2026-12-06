@@ -104,16 +104,22 @@ fn pattern_overlay_dial_edits_keep_the_stored_start() {
     let dial = one(&fixture, Role::SLIDER, "Angle");
     assert_eq!(fixture.tree().numeric_of(dial.node).and_then(|value| value.value), Some(-90.0));
     focus(&mut fixture, &dial);
-    fixture.key(Key::ArrowRight, Modifiers::NONE).idle(2);
-    let session = host.borrow();
-    assert!(
-        session.edits.iter().any(|event| {
-            matches!(event, EditEvent::Set { before: Mixed::Same(before), after, .. }
-            if angle(before) == Some(270.0) && angle(after) == Some(-89.0))
-        }),
-        "{:?}",
-        session.edits
+    fixture.frame(
+        [Key::ArrowRight, Key::ArrowUp]
+            .into_iter()
+            .map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+            .collect(),
     );
+    let session = host.borrow();
+    let steps: Vec<_> = session
+        .edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Set { before: Mixed::Same(before), after, .. } => Some((angle(before), angle(after))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [(Some(270.0), Some(-89.0)), (Some(-89.0), Some(-88.0))]);
 
     for (stored, cancel) in [(270.0, false), (-270.0, true)] {
         let (mut fixture, host) = rig(stored);
@@ -150,6 +156,20 @@ fn pattern_overlay_dial_edits_keep_the_stored_start() {
             );
         }
     }
+
+    let (mut fixture, host) = rig(270.0);
+    let dial = one(&fixture, Role::SLIDER, "Angle");
+    let start = dial.rect.center() + Vec2::new(0.0, -10.0);
+    let movement = Vec2::new(15.0, 18.0);
+    fixture.drag_hold_at(start, movement);
+    let applied = angle(&host.borrow().draft.style).expect("the dial proposed an angle");
+    assert_ne!(applied, 270.0);
+    let replacement = if applied > 0.0 { applied - 360.0 } else { applied + 360.0 };
+    host.borrow_mut().draft.style.effects[0].params.set("angle", StyleValue::Number(replacement));
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(start + movement).idle(2);
+    let session = host.borrow();
+    assert!(session.edits.iter().any(|event| matches!(event, EditEvent::Cancel { before: None, .. })), "{:?}", session.edits);
+    assert_eq!(angle(&session.draft.style), Some(replacement), "the host's replacement survived cancellation");
 }
 
 #[trial]
