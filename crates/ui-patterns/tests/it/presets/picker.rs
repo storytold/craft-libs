@@ -5,12 +5,16 @@
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
-use craft_ui::patterns::presets::{PickerField, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState, PresetView};
+use craft_ui::list::ThumbAspect;
+use craft_ui::patterns::presets::{PickerField, PresetFns, PresetListStyle, PresetPicker, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::popover::Popover;
+use craft_ui::primitives::FacePaint;
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_runs, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CORAL: u32 = 12;
 const TEAL: u32 = 21;
@@ -70,6 +74,51 @@ fn a_click_picks_and_closes_and_escape_closes_keeping_the_value() {
     let host = host.borrow();
     assert_eq!((host.value, host.picked.as_slice()), (Some(TEAL), &[TEAL][..]), "the click picks");
     assert!(fixture.by_role(Role::DIALOG).is_empty(), "and closes the popover");
+}
+
+#[trial]
+fn the_picker_applies_list_style_without_changing_selection() {
+    let style = Rc::new(Cell::new(None));
+    let shown_style = Rc::clone(&style);
+    let value = Rc::new(Cell::new(Some(CORAL)));
+    let shown_value = Rc::clone(&value);
+    let paints = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&paints);
+    let thumbnail = FacePaint::new(17, move |_, _| {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
+    let rows = PresetSource::new(
+        thumbnail,
+        PresetFns::new(|thumbnail, _| {
+            vec![PresetRow::item(CORAL, "Coral", 0).preview_face(ThumbAspect::SQUARE, thumbnail.clone()), PresetRow::item(TEAL, "Teal", 0)]
+        }),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut picked = shown_value.get();
+        {
+            let mut picker =
+                PresetPicker::new("Swatch", Bind::bound(&mut picked), &rows, Bind::bound(&mut state)).field(PickerField::Name).view(PresetView::List);
+            if let Some(style) = shown_style.get() {
+                picker = picker.list_style(style);
+            }
+            let _ = picker.reborrowed().show(ui);
+        }
+        shown_value.set(picked);
+    });
+    fixture.room(Vec2::new(480.0, 320.0)).settle();
+    let field = fixture.by_label("Swatch").expect("the field shows");
+    fixture.click(&field).settle();
+    assert!(fixture.by_label("Teal").is_some(), "the default popover shows the rows");
+    assert!(paints.swap(0, Ordering::Relaxed) > 0, "the default list paints previews");
+
+    style.set(Some(PresetListStyle::TextOnly));
+    fixture.frame(Vec::new()).settle();
+    assert_eq!(paints.load(Ordering::Relaxed), 0, "the text-only list suppresses preview painting");
+    let teal = fixture.by_label("Teal").expect("the text-only row is still selectable");
+    fixture.click(&teal).settle();
+    assert_eq!(value.get(), Some(TEAL));
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "selection closes the popover");
 }
 
 #[trial]
