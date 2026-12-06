@@ -7,8 +7,9 @@ use craft_layers::ui::mock::{FakeLayers, sub_row};
 use craft_layers::ui::panel::{ActivateOn, LayerDrop, LayersEvent, LayersPanel, MaskMove};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo, SubRow, SubRowGroup, SubRows};
 use craft_ui::contract::Tracked;
+use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Color32, Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -59,12 +60,21 @@ fn apply(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
 }
 
 fn rig(tree: FakeLayers) -> (Fixture, Shared) {
+    rig_with(tree, None)
+}
+
+/// The panel of [`rig`], with an optional host tint for the hovered and highlighted rows.
+fn rig_with(tree: FakeLayers, tint: Option<DataColor>) -> (Fixture, Shared) {
     let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shared.borrow_mut();
         let App { tree, events, hovered } = &mut *app;
-        let out = LayersPanel::new(tree).show(ui);
+        let mut panel = LayersPanel::new(tree);
+        if let Some(color) = tint {
+            panel = panel.hover_tint(color);
+        }
+        let out = panel.show(ui);
         for event in &out.events {
             apply(tree, event);
         }
@@ -445,4 +455,65 @@ fn a_long_layer_list_asks_only_for_the_rows_in_view() {
     }
     assert!(calls[0] > 0, "the rows in view are built");
     assert_eq!(calls[0], calls[1], "a settled frame builds as many rows for 2,000 layers as for 200");
+}
+
+/// A tint no theme paints on a row: an opaque yellow (photocraft#18994's measured Panel Color choice).
+const TINT: Color32 = Color32::from_rgb(255, 255, 0);
+
+/// [`TINT`] as the panel paints it under the pointer: measured, the host colour in the row's hover fill.
+const DRAWN_TINT: Color32 = Color32::from_rgba_premultiplied(0xD0, 0xD0, 0x00, 0xD0);
+
+/// The theme's own hover fill as this panel paints it under the pointer: measured, what a host without a tint keeps.
+const DRAWN_THEME_HOVER: Color32 = Color32::from_rgba_premultiplied(0xB9, 0xB9, 0xB9, 0xD0);
+
+/// The fills painted across a row at `at`: a rect or a one-colour mesh, at least most of the panel wide (the row's
+/// own fill, not a glyph, a thumbnail or the eye), whose bounds hold the point.
+fn fills_at(fixture: &mut Fixture, at: Pos2) -> Vec<Color32> {
+    let wide = |w: f32| w >= PANEL.x * 0.5;
+    fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if wide(rect.rect.width()) && rect.rect.contains(at) && rect.fill.a() > 0 => Some(rect.fill),
+            egui::Shape::Mesh(mesh) => {
+                let bounds = mesh.calc_bounds();
+                if !wide(bounds.width()) || !bounds.contains(at) {
+                    return None;
+                }
+                let first = mesh.vertices.first()?.color;
+                (first.a() > 0 && mesh.vertices.iter().all(|v| v.color == first)).then_some(first)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// photocraft#18994's Panel Color: a host tint paints the row the pointer hovers; other rows stay clear of it.
+#[trial]
+fn a_hover_tint_paints_the_pointer_hovered_row_and_leaves_the_rest_clear() {
+    let tree = tree();
+    let (mut fixture, _app) = rig_with(tree, Some(DataColor::new(TINT)));
+    let background = node(&fixture, "Visibility Background").rect;
+    let smart = node(&fixture, "Visibility Smart Object").rect;
+    let rest = fills_at(&mut fixture, background.center());
+    fixture.frame(vec![pointer::moved(background.center())]);
+    fixture.frame(Vec::new());
+    let hovered = fills_at(&mut fixture, background.center());
+    assert!(hovered.contains(&DRAWN_TINT), "the row under the pointer shows the host tint: {hovered:?}");
+    assert_eq!(fills_at(&mut fixture, smart.center()), rest, "a row the pointer does not hover draws as at rest");
+}
+
+/// A host that gives no tint draws the hovered row in the theme's own hover fill, as it does today.
+#[trial]
+fn a_panel_without_a_hover_tint_keeps_the_theme_hover_fill() {
+    let (mut fixture, _app) = rig(tree());
+    let background = node(&fixture, "Visibility Background").rect;
+    let smart = node(&fixture, "Visibility Smart Object").rect;
+    let rest = fills_at(&mut fixture, background.center());
+    fixture.frame(vec![pointer::moved(background.center())]);
+    fixture.frame(Vec::new());
+    let hovered = fills_at(&mut fixture, background.center());
+    assert_eq!(hovered, [DRAWN_THEME_HOVER], "the pointer hover keeps painting the theme's hover fill");
+    assert_eq!(fills_at(&mut fixture, smart.center()), rest, "another row draws as at rest");
+    assert!(!hovered.contains(&DRAWN_TINT), "no host colour is painted where no host set one");
 }
