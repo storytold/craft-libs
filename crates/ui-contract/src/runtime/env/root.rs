@@ -11,7 +11,7 @@ use craft_theme::{
     AppSizes, Appearance, ComponentSet, Contrast, ContrastChoice, Mode, ModeChoice, MotionChoice, Size, SystemAppearance, TextSize, ThemeDef, ThemeId,
 };
 use egui::Context;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// The app's root values each frame.
 #[derive(Clone)]
@@ -84,8 +84,11 @@ pub struct RootEnv {
 
 impl Default for RootEnv {
     fn default() -> Self {
+        // The runtime keys token and hit-size caches by the allocation's identity.
+        static DEFAULT_SIZES: LazyLock<Arc<AppSizes>> = LazyLock::new(|| Arc::new(AppSizes::default()));
+
         RootEnv {
-            sizes: Arc::new(AppSizes::default()),
+            sizes: Arc::clone(&DEFAULT_SIZES),
             text_size: TextSize::default(),
             direction: Direction::Ltr,
             motion: MotionChoice::Full,
