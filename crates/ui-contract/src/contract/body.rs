@@ -146,6 +146,10 @@ pub(super) struct BodyHooks<'b> {
     /// The content extent a measuring run found that leaves another view than the one the run laid the content out
     /// for: the run lays it out again at that view.
     view_moves: Option<(f32, f32)>,
+    /// The content extent a measuring run found when it laid the content out beside the vertical bar's lane and the
+    /// content overflowed the view by less than the view's height: the run tries the content once more at the full
+    /// width, where content whose height follows its width (wrapped text) may fit without the bar.
+    lane_overflows: Option<(f32, f32)>,
     view: Option<Rect>,
     save: Option<SaveKey>,
     layer: bool,
@@ -263,6 +267,7 @@ impl<'b> BodyHooks<'b> {
             end_unfit: None,
             extent: None,
             view_moves: None,
+            lane_overflows: None,
             view: None,
             save: None,
             layer: false,

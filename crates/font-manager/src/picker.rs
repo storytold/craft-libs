@@ -4,6 +4,9 @@
 //! list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
 
 pub(crate) mod banner;
+#[cfg(feature = "suite")]
+#[path = "picker/empty_text_tests.rs"]
+pub(crate) mod empty_text_tests;
 pub(crate) mod rank;
 mod rows;
 #[cfg(feature = "suite")]
@@ -26,7 +29,7 @@ use craft_ui::fonts::FontRef;
 use craft_ui::list::{ListRow, ThumbSize, TrailingPart};
 use craft_ui::primitives::{IconSpec, TextKey, TextOptions, TextRun};
 use craft_ui::runtime::edit::PreviewWatch;
-use craft_ui::runtime::env::{EnvView, Label};
+use craft_ui::runtime::env::{EnvView, Label, Word};
 use craft_ui::runtime::memory::StageAccess;
 use craft_ui::style::{ComponentStyle, Metrics, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_ui::text::{Adornment, FieldStyle, place, reserve};
@@ -38,11 +41,17 @@ use crate::panel::browse::SCAN_POLL_SECONDS;
 pub use rank::FamilyInfos;
 use rank::{Info, shown_name};
 
+#[cfg(feature = "suite")]
+#[path = "picker/tooltip_texts_tests.rs"]
+pub(crate) mod tooltip_texts_tests;
+
 craft_ui::words! {
     /// The picker's words, English by default.
     #[non_exhaustive]
     pub struct FontPickerWords {
-        search: "fontPicker.search" = "Search fonts";
+        search: "fontPicker.search" = "Search and select fonts";
+        collapse_classes: "fontPicker.collapseClasses" = "Collapse Class and Tag List";
+        variable_tip: "fontPicker.variableTip" = "Show Variable Fonts";
         recent: "fontPicker.recent" = "Recent";
         /// The `Plain` picker's heading over the recent families.
         recently_used: "fontPicker.recentlyUsed" = "Recently Used Fonts";
@@ -57,7 +66,7 @@ craft_ui::words! {
         sample: "fontPicker.sample" = "Sample";
         /// The name of the preview banner, with `{family}` for the family it shows.
         preview_of: template "fontPicker.previewOf" = "Font preview: {family}";
-        no_match: "fontPicker.noMatch" = "No fonts match";
+        no_match: "fontPicker.noMatch" = "No matches found.";
         /// The name of a row's star, with `{row}` for the row's label.
         favorite: template "fontPicker.favorite" = "Favorite {row}";
         list: "fontPicker.list" = "Fonts";
@@ -65,7 +74,7 @@ craft_ui::words! {
         show_classes: "fontPicker.showClasses" = "Show Font Classes";
         no_similar: "fontPicker.noSimilar" = "No similar fonts: the current font doesn't say what it looks like.";
         no_favorites: "fontPicker.noFavorites" = "No favorite fonts yet: click the star beside a font to add it.";
-        no_match_filters: "fontPicker.noMatchFilters" = "No fonts match these filters.";
+        no_match_filters: "fontPicker.noMatchFilters" = "No matches found.";
         serif: "fontPicker.classSerif" = "Serif";
         slab_serif: "fontPicker.classSlabSerif" = "Slab Serif";
         sans_serif: "fontPicker.classSansSerif" = "Sans Serif";
@@ -591,6 +600,9 @@ pub struct FontPickerOutput {
     /// of the open list (Photoshop previews on hover). It ends when the pointer leaves the rows, the list closes
     /// (Escape, a press outside) or a row is picked. The field's value and text stay.
     pub preview: Preview<String>,
+    /// The style the live preview shows while the lead is on a style row of an expanded family; `None` while it
+    /// shows a family row, which previews the family's own style. Set in the pass that reports `preview`.
+    pub preview_style: Option<String>,
     /// The index of the action row picked, in the `actions` the host gave.
     pub action: Option<usize>,
     /// The key of the host face or action row run in this pass; a host pick does not write the `family` binding.
@@ -701,6 +713,8 @@ struct Typing {
     watch: PreviewWatch,
     draft: Option<String>,
     lead: Option<String>,
+    /// The style of the style row the lead previews; `None` on a family row.
+    lead_style: Option<String>,
     /// The lead's family was proposed by the pointer, so it ends when the pointer leaves the rows.
     lead_by_pointer: bool,
     /// The pointer was over the open list's rows in the last pass.
@@ -710,6 +724,11 @@ struct Typing {
     rested: Vec<String>,
     focused: bool,
 }
+
+/// The list was open when the last `update` ended. While it is, the text part holds its draft: a press in the list (a
+/// row's disclosure or star, a filter) keeps the field's focus and the typed query that filters the list.
+#[derive(Clone, Copy, Default)]
+struct ListOpen(bool);
 
 /// The interface language code of the host, English without one.
 fn ui_language(env: &EnvView<'_>) -> String {
@@ -784,6 +803,7 @@ pub struct FontPicker<'a> {
     picked_style: Option<String>,
     rested: Option<String>,
     preview: Preview<String>,
+    preview_style: Option<String>,
     /// The preview banner's text and every row's sample (the sample word when not given).
     #[prop]
     preview_text: Option<&'a str>,
@@ -863,6 +883,7 @@ impl<'a> FontPicker<'a> {
             picked_style: None,
             rested: None,
             preview: Preview::Unchanged,
+            preview_style: None,
             preview_text: None,
             sample_texts: &[],
             served: &[],
@@ -881,6 +902,7 @@ impl<'a> FontPicker<'a> {
             compact: false,
         }
         .label(label)
+        .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
         .enabled(catalog.is_ready())
     }
 
@@ -1070,6 +1092,8 @@ impl Component for FontPicker<'_> {
         options.select_on_focus = true;
         // A selection of several families shows an empty field, as the reference applications do.
         options.mixed = cx.value().is_none();
+        options.holds_drafts = cx.recall::<ListOpen>().0;
+        options.holds_as_typed = true;
         if !self.catalog.is_ready() {
             // The first scan runs on a background thread; the field asks again until it ends.
             self.catalog.scan_in_background();
@@ -1123,7 +1147,9 @@ impl Component for FontPicker<'_> {
                 list.open(cx);
             }
         }
-        if list.is_open(cx) {
+        let open = list.is_open(cx);
+        cx.memory::<ListOpen>().0 = open;
+        if open {
             return;
         }
         // The one place the picker forgets what belongs to an open list.
@@ -1243,6 +1269,7 @@ impl Component for FontPicker<'_> {
             edit,
             picked,
             preview: self.preview,
+            preview_style: self.preview_style,
             picked_style: self.picked_style,
             rested: self.rested,
             action: self.action,

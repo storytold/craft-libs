@@ -39,7 +39,7 @@ pub(crate) use board::{
     window_shortcuts,
 };
 #[doc(hidden)]
-pub use board::{bound_around, keymap_generation, take_around};
+pub use board::{bound_around, held_down, keymap_generation, take_around};
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use board::{chord_text_builds, keymap_builds};
@@ -870,15 +870,23 @@ pub fn shown_commands(ctx: &Context) -> Vec<Arc<CommandRef>> {
 /// was wholly in view and not under another window.
 pub fn shown(ctx: &Context, command: &CommandRef) -> Option<Shown> {
     let viewport = pass::current_viewport(ctx);
-    let scrim = overlay::top_modal_in(ctx, viewport).and_then(|top| top.cover);
+    let top_cover = overlay::top_modal_in(ctx, viewport).and_then(|top| top.cover);
+    // A fact inside the canvas a stack of modals keeps open is under none of their covers; elsewhere only the top
+    // modal's cover is left out.
+    let clear = crate::runtime::sampler::clear_covers(ctx, viewport);
+    let scrims = |rect: egui::Rect| -> Vec<areas::LayerKey> {
+        let mut scrims: Vec<areas::LayerKey> = top_cover.into_iter().collect();
+        if let Some((_, covers)) = clear.as_ref().filter(|(canvas, _)| canvas.contains_rect(rect)) {
+            scrims.extend(covers.iter().copied());
+        }
+        scrims
+    };
     // The rects over a fact are read outside the facts' record, which `with_last_pass` holds.
     let showing: Vec<ShownFact> = Facts::<ShownFact>::with_last_pass(ctx, |facts| facts.iter().filter(|fact| fact.shows(command)).cloned().collect());
-    showing.into_iter().find(|fact| !areas::rects_over(ctx, fact.layer, scrim).iter().any(|over| over.intersects(fact.rect))).map(|fact| Shown {
-        rect: fact.rect,
-        viewport,
-        label: fact.label,
-        holder: matches!(fact.commands, ShownCommands::Held(_)),
-    })
+    showing
+        .into_iter()
+        .find(|fact| !areas::rects_over(ctx, fact.layer, &scrims(fact.rect)).iter().any(|over| over.intersects(fact.rect)))
+        .map(|fact| Shown { rect: fact.rect, viewport, label: fact.label, holder: matches!(fact.commands, ShownCommands::Held(_)) })
 }
 
 /// Where a command was shown, from [`shown`].

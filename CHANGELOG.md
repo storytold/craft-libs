@@ -4,6 +4,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: one unsaved-changes dialog
+
+- `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
+  changes", standing Don't Save, Cancel, Save from the start edge on Windows, macOS and Linux. Other dialogs keep the
+  platform's order. Save is the default; Don't Save never has the focus first.
+- Revert asks Cancel, then Revert in the danger look. Cancel has the focus first and Enter answers nothing; Escape
+  answers Cancel. A programmatic OK still answers Revert (`CloseAnswer::DontSave`).
+- Shown without an `opened` binding, the question opens every time it is shown, so the next question after an answer
+  opens without an id of its own.
+- Removed the style knobs `document_wording`, `title`, `message`, `note`, `icon` and `dont_save_label`, and the words
+  `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
+  `craft_ui::dialog`.
+
+### craft-dwg
+
+- Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
+  unmodified upstream 0.6.9 revision. Adapted bridge conversions to preserve DWG compatibility,
+  including table styles, proxy objects and text across DXF round trips.
+
 ### Windowless root
 
 - Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
@@ -18,6 +37,36 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The native header now uses format version 2. This pre-release format supersedes the earlier
   schema: readers reject version 1 and other unsupported versions. Builds predating this change
   cannot open version 2 files.
+
+### mesh-ops
+
+- `Mesh::append` now returns `Result<()>`, and callers must handle or propagate it. It returns
+  `GeomError::Invalid` for a mesh it previously appended without checks, such as one with a
+  partial triangle or a nonempty UV array shorter than its vertex array, or a result with more than
+  `MAX_TRIANGLES` (20,000,000) triangles, and `GeomError::OutOfMemory` when reserving the
+  receiving mesh's buffers or a temporary copy fails. A returned error leaves the mesh's contents
+  unchanged.
+- New `Mesh::append_all(parts)` appends each part of any iterable of `Mesh` or `&Mesh` in order, as
+  `Mesh::append` does, and checks the receiving mesh's indices and submeshes once, before the first
+  part, instead of once per part. Before, merging many parts meant calling `Mesh::append` in a loop.
+  Now every plain `Mesh::append` call checks every index and submesh of both meshes, so repeated
+  calls rescan the receiver each time and the cost of a loop grows with the receiver's size. Callers
+  that append many parts in a loop should call `Mesh::append_all` once instead. If a part fails, the
+  parts before it stay appended and the failing part leaves the mesh as it was before it.
+- When both meshes have vertices and only one has UVs, normals or tangents, `Mesh::append` fills
+  or computes the missing attribute for the other side instead of concatenating the arrays as
+  supplied. A side that has tangents but no normals gets computed normals and rebuilt tangents,
+  so supply normals with custom tangents to keep them. When either side has tangents, the result
+  gets zero-filled UVs even if neither input had UVs. None of this runs when either mesh has no
+  vertices.
+- When a mesh with submeshes has no material list and the other mesh contributes materials or
+  submeshes, `Mesh::append` gives it an unnamed material entry, so each side's submeshes keep
+  their own material. Material indices of the appended mesh shift by the receiving mesh's entry
+  count, including that unnamed entry.
+- `primitives::udim_plane`, `primitives::material_ball` and `primitives::crate_scene` now return
+  `Result<Mesh>` instead of `Mesh`, and callers must handle or propagate it.
+  `primitives::builtin` still returns `Option<Mesh>` and returns `None` when one of them fails;
+  call the constructor directly to read the error.
 
 ## v0.1.0 — 2026-10-12
 
