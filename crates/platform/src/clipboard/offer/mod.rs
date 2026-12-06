@@ -116,7 +116,7 @@ impl<'a> Plan<'a> {
         });
         // Only `file:` URIs become files; a list that names none leaves the write to the other flavours.
         let files = flavors.iter().enumerate().find_map(|(index, flavor)| {
-            let paths = (flavor.mime == URI_LIST).then(|| parse_uri_list(&String::from_utf8_lossy(&flavor.data)))?;
+            let paths = (flavor.mime == URI_LIST).then(|| parse_uri_list(&flavor.data, usize::MAX))?;
             (!paths.is_empty()).then_some(FileList { index, paths })
         });
         let encoded = ENCODED
@@ -207,6 +207,17 @@ pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64) -> Result<
     platform::encoded(&mut offer.state, mime, limit)
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn read_uri_list(offer: &mut Offer, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    platform::file_list(&mut offer.state, URI_LIST, limit)
+}
+
+/// The bytes of GNOME Files' list of copied files, at most `limit` of them.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn read_gnome_copied_files(offer: &mut Offer, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    platform::file_list(&mut offer.state, super::types::GNOME_COPIED_FILES, limit)
+}
+
 /// The MIME names of the formats on offer.
 pub(super) fn formats(offer: &mut Offer) -> Vec<String> {
     platform::formats(&mut offer.state)
@@ -217,6 +228,9 @@ pub(super) fn formats(offer: &mut Offer) -> Vec<String> {
 pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     let mut offered = None;
     mimes.iter().any(|&mime| {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let encoded = platform::probe_holds_encoded(&mut offer.state, mime);
+        #[cfg(any(windows, target_os = "macos"))]
         let encoded = platform::holds_encoded(&mut offer.state, mime);
         #[cfg(all(unix, not(target_os = "macos")))]
         let formats = || platform::probe_formats(&mut offer.state);
