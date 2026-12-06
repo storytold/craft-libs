@@ -8,6 +8,9 @@ pub(crate) mod banner;
 #[path = "picker/empty_text_tests.rs"]
 pub(crate) mod empty_text_tests;
 pub(crate) mod rank;
+#[cfg(feature = "suite")]
+#[path = "picker/similar_view_tests.rs"]
+pub(crate) mod similar_view_tests;
 mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
