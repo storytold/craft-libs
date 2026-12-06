@@ -94,3 +94,62 @@ fn opaque_items_separate_as_the_source() {
         }
     }
 }
+
+/// A one-page PDF with `content` and `resources`; `objects` are numbered from 5.
+fn raw_pdf(content: &str, resources: &str, objects: &[String]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    out.extend_from_slice(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    out.extend_from_slice(b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+    out.extend_from_slice(
+        format!("3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 120] /Contents 4 0 R /Resources << {resources} >> >> endobj\n").as_bytes(),
+    );
+    out.extend_from_slice(format!("4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n", content.len()).as_bytes());
+    for (i, body) in objects.iter().enumerate() {
+        out.extend_from_slice(format!("{} 0 obj {body} endobj\n", i + 5).as_bytes());
+    }
+    out.extend_from_slice(b"trailer << /Root 1 0 R >>\n%%EOF");
+    out
+}
+
+#[test]
+fn page_overprint_is_set_and_takes_effect_as_read() {
+    use craft_prepress::flatten::PageOverprint;
+    let page = |gs: &str| {
+        let pdf = raw_pdf("/GS1 gs 0 0 0 1 k 10 10 50 50 re f", &format!("/ExtGState << /GS1 << {gs} >> >>"), &[]);
+        read(&pdf).0.overprint()
+    };
+    let answer = |set, takes_effect| PageOverprint { set, takes_effect };
+    assert_eq!(page("/CA 1"), answer(false, false), "no overprint");
+    assert_eq!(page("/op true"), answer(true, false), "DeviceCMYK at mode 0 over process plates alone");
+    assert_eq!(page("/op true /OPM 1"), answer(true, true), "mode 1 leaves the zero components");
+    assert_eq!(read(&scene_pdf("S04")).0.overprint(), answer(true, true), "a spot over the page");
+}
+
+#[test]
+fn stencil_fallback_keeps_a_small_tints_ink_as_the_traced_fill_does() {
+    use craft_prepress::flatten::PageOverprint;
+    // A tint that rounds to zero as an 8-bit sample; every component nonzero, so under nonzero
+    // overprint mode the paint names all four process plates and leaves none.
+    let page = |w: usize, rows: [&str; 2]| {
+        let hex: String = (0..w).map(|y| rows[y % 2]).collect();
+        let mask = format!(
+            "<< /Type /XObject /Subtype /Image /Width {w} /Height {w} /ImageMask true /BitsPerComponent 1 /Filter /ASCIIHexDecode /Length {} >> stream\n{hex}>\nendstream",
+            hex.len() + 1
+        );
+        let pdf = raw_pdf(
+            "/GS1 gs 0.001 1 1 1 k q 100 0 0 100 10 10 cm /Im1 Do Q",
+            "/ExtGState << /GS1 << /op true /OPM 1 >> >> /XObject << /Im1 5 0 R >>",
+            &[mask],
+        );
+        let (list, _) = read(&pdf);
+        let image = leaves(&list.items).iter().any(|(_, item)| matches!(item, Item::Image(_)));
+        (image, list.overprint())
+    };
+    let solid = page(2, ["00", "00"]);
+    // A 128-pixel checkerboard: 8,192 one-pixel runs, past the traced-rectangle cap.
+    let rows = ["55".repeat(16), "AA".repeat(16)];
+    let checker = page(128, [&rows[0], &rows[1]]);
+    let expect = PageOverprint { set: true, takes_effect: false };
+    assert_eq!(solid, (false, expect), "traced into a fill");
+    assert_eq!(checker, (true, expect), "the image fallback names the same inks");
+}
