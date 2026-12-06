@@ -419,12 +419,14 @@ pub fn open_external(target: &str) -> Result<(), String> {
 /// url.dll,FileProtocolHandler`, `xdg-open`), without waiting for it. On wasm the browser
 /// build's `open_external` opens the URL in a new tab instead.
 ///
-/// No shell sees the target: on Windows `cmd` would run the part of a link after a `&`, and on
-/// macOS and Linux a target that starts with `-` would be read as an option, so `--` precedes it.
+/// No shell sees the target: on Windows `cmd` would run the part of a link after a `&`. On macOS
+/// `--` precedes the target, so one that starts with `-` is not read as an option. `xdg-open`
+/// rejects `--` and every other argument starting with `-`, so on Linux and FreeBSD the target is
+/// its only argument and a target that starts with `-` is refused with an error.
 // new: PdfCraft, LightCraft, VectorCraft and FilmCraft each shell out for this (N10.05)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_external(target: &str) -> Result<(), String> {
-    let mut command = open_command(target);
+    let mut command = open_command(std::env::consts::OS, target)?;
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
@@ -515,20 +517,28 @@ fn executable_file(path: &Path) -> bool {
     path.is_file()
 }
 
-/// The command that opens `target`; see [`open_external`].
+/// The command that opens `target` on `platform` (a `std::env::consts::OS` value); see [`open_external`].
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn open_command(target: &str) -> Command {
-    if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
-        c.args(["--", target]);
-        c
-    } else if cfg!(windows) {
-        let mut c = Command::new("rundll32");
-        c.args(["url.dll,FileProtocolHandler", target]);
-        c
-    } else {
-        let mut c = Command::new("xdg-open");
-        c.args(["--", target]);
-        c
+pub(crate) fn open_command(platform: &str, target: &str) -> Result<Command, String> {
+    match platform {
+        "macos" => {
+            let mut c = Command::new("open");
+            c.args(["--", target]);
+            Ok(c)
+        }
+        "windows" => {
+            let mut c = Command::new("rundll32");
+            c.args(["url.dll,FileProtocolHandler", target]);
+            Ok(c)
+        }
+        _ => {
+            // xdg-open exits with "unexpected option" on any argument starting with '-', `--` included.
+            if target.starts_with('-') {
+                return Err(format!("{target} can't be opened because it starts with '-'"));
+            }
+            let mut c = Command::new("xdg-open");
+            c.arg(target);
+            Ok(c)
+        }
     }
 }
