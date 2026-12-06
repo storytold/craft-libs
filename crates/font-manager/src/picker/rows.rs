@@ -799,9 +799,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         if open { ui_list(catalog, &infos, &listing, &language, cx) } else { closed_list(catalog, &infos, &listing, &language, cx) };
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
     let shown_host = host_rows(picker.host, &query, &folder);
-    // The similar view ranks families, and a family's own styles would sit between the ranked rows: it lists families
-    // only, with nothing to open. The expanded set stays as it was for the plain view.
-    let similar_view = narrowing.similar.is_some();
+    // The similar view ranks families, and a family's own styles would sit between the ranked rows: the `Toolbar`
+    // view lists families only, with nothing to open. The expanded set stays as it was for the plain view, and the
+    // `Chips` layout, which shows the reference on its own chip, keeps its tree.
+    let similar_view = !chips && narrowing.similar.is_some();
     let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { &expanded }, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);

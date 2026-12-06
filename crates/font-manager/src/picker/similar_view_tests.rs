@@ -11,7 +11,7 @@ use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Room, trial};
 use egui::{Key, Modifiers};
 
-use super::{Catalog, FontFilters, FontPicker, FontPickerSettings};
+use super::{Catalog, FilterLayout, FontFilters, FontPicker, FontPickerSettings};
 use crate::FontEnv;
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
@@ -45,6 +45,22 @@ fn rig(filters: FontFilters) -> (Fixture, Rc<RefCell<FontFilters>>) {
     fixture.in_room(Room::Window).settle();
     fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle();
     (fixture, held)
+}
+
+/// The same picker in the `Chips` layout, with the similar filter already on.
+fn rig_chips() -> Fixture {
+    let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]);
+    let mut family = "Inter".to_owned();
+    let mut filters = FontFilters { similar: Some("Inter".to_owned()), ..Default::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .filters(Bind::bound(&mut filters))
+            .filter_layout(FilterLayout::Chips)
+            .show(ui);
+    });
+    fixture.in_room(Room::Window).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle();
+    fixture
 }
 
 fn similar_of(filters: &Rc<RefCell<FontFilters>>) -> Option<String> {
@@ -189,4 +205,16 @@ fn the_similar_view_has_no_disclosure_and_no_style_rows() {
     click_similar(&mut fixture);
     assert!(painted(&fixture, "SemiBold"), "the opened family lists its styles again");
     assert!(fixture.by_label("Collapse Inter").is_some(), "and its disclosure is back, still opened");
+}
+
+/// The `Chips` layout names its reference on a chip and keeps its tree: the similar filter there opens families
+/// as it always did.
+#[trial]
+fn the_chips_layout_keeps_its_disclosure_and_style_rows() {
+    let mut fixture = rig_chips();
+    if let Some(inter) = fixture.by_label("Inter") {
+        fixture.access(AccessActionKind::Expand, &inter).settle();
+    }
+    assert!(painted(&fixture, "SemiBold"), "the chips view lists the styles of the opened family");
+    assert!(fixture.by_label("Collapse Inter").is_some(), "and its row keeps its disclosure");
 }
