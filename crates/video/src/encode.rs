@@ -394,7 +394,8 @@ impl TrackEncoder {
                 if cfg.bitrate_kbps.is_some_and(|kbps| kbps < 100) {
                     return Err(VideoError::Unsupported("MPEG-4 bitrate_kbps must be at least 100".into()));
                 }
-                let (m_num, m_den) = reduced_mpeg4_fps(fps_num, fps_den);
+                let (m_num, m_den) = reduced_mpeg4_fps(fps_num, fps_den)
+                    .ok_or_else(|| VideoError::Unsupported(format!("MPEG-4: frame rate {fps_num}/{fps_den} cannot be represented exactly")))?;
                 let mut mcfg = crate::mpeg4::EncoderConfig::new(width, height, m_num, m_den);
                 mcfg.keyint = cfg.keyframe_interval.unwrap_or(250).max(1);
                 mcfg.headers_in_band = true;
@@ -507,8 +508,13 @@ impl TrackEncoder {
                     };
                 }
                 if let (Some(kbps), false) = (cfg.bitrate_kbps, cfg.rate_mode == RateControlMode::ConstantQuality) {
-                    let bytes = (u64::from(kbps) * 1000 / 8).saturating_mul(u64::from(fps_den)) / u64::from(fps_num);
-                    acfg.target_frame_bytes = bytes.clamp(512, 64_000_000) as u32;
+                    let bytes = u128::from(kbps) * 1000 * u128::from(fps_den) / (8 * u128::from(fps_num));
+                    if !(512..=64_000_000).contains(&bytes) {
+                        return Err(VideoError::Unsupported(format!(
+                            "APV: bitrate_kbps {kbps} at {fps_num}/{fps_den} fps produces unsupported target frame size {bytes} bytes (512..=64000000)"
+                        )));
+                    }
+                    acfg.target_frame_bytes = bytes as u32;
                 }
                 let enc = crate::apv::Encoder::with_config(acfg).map_err(|e| VideoError::Unsupported(format!("APV: {e}")))?;
                 Inner::Apv(Box::new(enc))
@@ -901,17 +907,11 @@ fn gcd_u32(a: u32, b: u32) -> u32 {
 }
 
 #[cfg(feature = "mpeg4-encode")]
-fn reduced_mpeg4_fps(fps_num: u32, fps_den: u32) -> (u32, u32) {
-    let mut num = fps_num.max(1);
-    let mut den = fps_den.max(1);
-    let g = gcd_u32(num, den).max(1);
-    num /= g;
-    den /= g;
-    while num > 0xFFFF {
-        num = (num / 2).max(1);
-        den = (den / 2).max(1);
-    }
-    (num, den)
+fn reduced_mpeg4_fps(fps_num: u32, fps_den: u32) -> Option<(u32, u32)> {
+    let g = gcd_u32(fps_num, fps_den);
+    let num = fps_num / g;
+    let den = fps_den / g;
+    (num <= u16::MAX.into()).then_some((num, den))
 }
 
 #[cfg(test)]
@@ -1223,6 +1223,43 @@ mod tests {
         let packets = enc.encode(&frame, 0).unwrap();
         assert_eq!(packets.len(), 1);
         assert!(packets[0].keyframe);
+    }
+
+    #[cfg(feature = "mpeg4-encode")]
+    #[test]
+    fn mpeg4_rejects_frame_rates_that_cannot_be_represented_exactly() {
+        for (num, den) in [(65_536, 1), (131_074, 2)] {
+            let cfg = TrackEncoderConfig::new(CodecId::Mpeg4Video, 64, 64, num, den);
+            assert!(matches!(TrackEncoder::new(cfg), Err(VideoError::Unsupported(_))), "{num}/{den}");
+        }
+
+        let cfg = TrackEncoderConfig::new(CodecId::Mpeg4Video, 64, 64, 131_070, 2);
+        assert!(TrackEncoder::new(cfg).is_ok());
+    }
+
+    #[cfg(feature = "apv-encode")]
+    #[test]
+    fn apv_rejects_bitrates_outside_target_frame_size_bounds() {
+        for bitrate in [0, 102] {
+            let mut cfg = TrackEncoderConfig::new(CodecId::Apv, 64, 64, 25, 1);
+            cfg.bitrate_kbps = Some(bitrate);
+            assert!(matches!(TrackEncoder::new(cfg), Err(VideoError::Unsupported(_))), "{bitrate} kbps");
+        }
+
+        let mut fractional_below = TrackEncoderConfig::new(CodecId::Apv, 64, 64, 12_876, 512);
+        fractional_below.bitrate_kbps = Some(103);
+        assert!(matches!(TrackEncoder::new(fractional_below), Err(VideoError::Unsupported(_))));
+
+        let mut exact_minimum = TrackEncoderConfig::new(CodecId::Apv, 64, 64, 12_875, 512);
+        exact_minimum.bitrate_kbps = Some(103);
+        assert!(TrackEncoder::new(exact_minimum).is_ok());
+
+        let mut exact_maximum = TrackEncoderConfig::new(CodecId::Apv, 64, 64, 1, 1);
+        exact_maximum.bitrate_kbps = Some(512_000);
+        assert!(TrackEncoder::new(exact_maximum.clone()).is_ok());
+
+        exact_maximum.bitrate_kbps = Some(512_001);
+        assert!(matches!(TrackEncoder::new(exact_maximum), Err(VideoError::Unsupported(_))));
     }
 
     #[cfg(feature = "h264-encode")]
