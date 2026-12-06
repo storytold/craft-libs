@@ -31,6 +31,21 @@ pub enum SaveQuestionLook {
     Dialog,
 }
 
+/// How the revert question shows its Revert answer. An app sets it once at its root (`RootEnv::values`); the default
+/// is the danger look. Under either look Enter answers nothing and Escape answers Cancel: only a click, Revert's
+/// letter or Space on Revert reverts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum RevertAnswerLook {
+    /// Revert in the danger look, with the focus first on Cancel.
+    #[default]
+    Danger,
+    /// Revert as the question's accented answer beside a plain Cancel, with no button focused first: the look of the
+    /// app's other confirmations. FilmCraft's, whose revert question was its plain No and accented Yes.
+    Accent,
+}
+
 /// The answer for one document, with whether it applies to the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -68,7 +83,8 @@ impl Outcome for UnsavedChangesOutput {
 ///
 /// Reverting asks Cancel and Revert, Revert in the danger look; Revert answers `CloseAnswer::DontSave`. Cancel has the
 /// focus first, so Space answers Cancel, Escape answers Cancel, and Enter answers nothing whatever has the focus: only a
-/// click, Revert's letter or Space on Revert reverts.
+/// click, Revert's letter or Space on Revert reverts. [`RevertAnswerLook::Accent`] shows Revert accented and focuses no
+/// button first; the keys stay the same.
 ///
 /// The buttons' words, order and keys are the same on every platform and in every app, and cannot be restyled. The
 /// buttons stand Don't Save, Cancel, Save from the start edge (Cancel, Revert when reverting) on Windows, macOS and
@@ -244,7 +260,11 @@ impl Question {
     /// The answers in the order they are given: what each means and how it is asked, in the same words on every
     /// platform; the footer stands them at their places (`place`). Cmd+D (Ctrl+D off macOS) also answers Don't Save;
     /// Revert, a destructive answer, has no such chord.
-    fn replies(&self, words: &DialogWords, cancel: Label) -> Vec<(CloseAnswer, Reply)> {
+    fn replies(&self, words: &DialogWords, cancel: Label, revert_look: RevertAnswerLook) -> Vec<(CloseAnswer, Reply)> {
+        let revert_role = match revert_look {
+            RevertAnswerLook::Danger => DialogRole::Destructive,
+            RevertAnswerLook::Accent => DialogRole::Accept,
+        };
         self.offered()
             .iter()
             .map(|&answer| {
@@ -252,7 +272,7 @@ impl Question {
                     CloseAnswer::Save => {
                         Reply::new(words.unsaved_save.clone(), DialogRole::Accept).enabled(self.save_blocked.is_none(), self.save_blocked.clone())
                     }
-                    CloseAnswer::DontSave if self.scope == CloseScope::Revert => Reply::new(words.unsaved_revert.clone(), DialogRole::Destructive),
+                    CloseAnswer::DontSave if self.scope == CloseScope::Revert => Reply::new(words.unsaved_revert.clone(), revert_role),
                     CloseAnswer::DontSave => Reply::new(words.unsaved_dont_save.clone(), DialogRole::Alternate).chord(Chord::new(Mods::CMD, Key::D)),
                     CloseAnswer::Cancel => Reply::new(cancel.clone(), DialogRole::Cancel),
                 };
@@ -297,7 +317,8 @@ impl Question {
             CloseScope::Revert => &words.unsaved_reverting,
         };
         let message = template.fill(&[("name", self.name.as_str())]);
-        let replies = self.replies(&words, common.cancel.clone());
+        let revert_look = env.get::<RevertAnswerLook>();
+        let replies = self.replies(&words, common.cancel.clone(), revert_look);
         let answers: Vec<CloseAnswer> = replies.iter().map(|(answer, _)| *answer).collect();
         let replies: Vec<Reply> = replies.into_iter().map(|(_, reply)| reply).collect();
         let title = self.title.clone().unwrap_or_else(|| words.unsaved_title.clone());
@@ -309,6 +330,9 @@ impl Question {
         let mut prompt = Prompt::new(title, message).alert().answers(placed);
         if self.scope == CloseScope::Revert {
             prompt = prompt.no_default();
+            if revert_look == RevertAnswerLook::Accent {
+                prompt = prompt.no_first_focus();
+            }
         }
         if let Some(key) = &self.automation_key {
             prompt = prompt.automation_key(key.clone());

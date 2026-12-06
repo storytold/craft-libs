@@ -707,6 +707,37 @@ fn the_revert_question_asks_cancel_then_revert_and_enter_answers_nothing() {
     assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Revert answers Don't Save");
 }
 
+/// Under `RevertAnswerLook::Accent` the revert question shows Revert as its accented answer, in no danger look, and
+/// focuses no button first; its keys stay those of the danger look: Enter answers nothing, Escape answers Cancel, and a
+/// click on Revert answers Don't Save.
+#[trial]
+fn an_accent_revert_question_accents_revert_focuses_nothing_and_keeps_its_keys() {
+    use craft_ui::dialog::RevertAnswerLook;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    fixture.root_value(RevertAnswerLook::Accent);
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Revert, "poster.psd")));
+    fixture.idle(6);
+    let seen: Vec<craft_theme::Variant> =
+        fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect();
+    assert!(seen.contains(&craft_theme::Variant::PRIMARY), "Revert is the accented answer: {seen:?}");
+    assert!(!seen.contains(&craft_theme::Variant::DANGER), "no button is in the danger look: {seen:?}");
+    let (cancel, revert) = (fixture.by_label("Cancel").expect("Cancel shows"), fixture.by_label("Revert").expect("Revert shows"));
+    let focused = fixture.tree().focused_key();
+    assert!(focused != cancel.node && focused != revert.node, "no button has the focus first");
+    fixture.key(egui::Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(unsaved_answer(&host), None, "Enter answers nothing");
+    assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "Enter leaves the question open");
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(unsaved_answer(&host), Some(CloseAnswer::Cancel), "Escape answers Cancel");
+
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Revert, "poster.psd")));
+    fixture.idle(6);
+    let revert = fixture.by_label("Revert").expect("Revert shows again");
+    fixture.click(&revert).idle(4);
+    assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Revert answers Don't Save");
+}
+
 /// The unsaved-changes dialog exposes Role::ALERT_DIALOG, with its title as its accessible name and its consequence
 /// message and save-failure reason in its AccessKit description.
 #[trial]

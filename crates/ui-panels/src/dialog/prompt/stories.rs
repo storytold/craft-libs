@@ -2,7 +2,8 @@
 
 use super::super::stories::{hosted, opener};
 use super::super::{
-    Alert, DialogHost, HostedAlert, Prompt, PromptChoice, RecoveredDocument, RecoveryDialog, StackDialog as _, StandardPrompt, UnsavedChangesDialog,
+    Alert, DialogHost, HostedAlert, Prompt, PromptChoice, RecoveredDocument, RecoveryDialog, RevertAnswerLook, StackDialog as _, StandardPrompt,
+    UnsavedChangesDialog,
 };
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _};
@@ -161,6 +162,26 @@ fn unsaved_changes_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn unsaved_changes_dialog_save_unavailable(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let open = opener(ui, data, "Show save question…");
     if *open && UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").save_blocked(Some("Stop recording first".into())).show(ui).answer.is_some()
+    {
+        *open = false;
+    }
+    StoryOutput::default()
+}
+
+/// The revert question: Cancel and Revert, Revert in the danger look with Cancel focused first, or, under
+/// `RevertAnswerLook::Accent` (FilmCraft's), Revert accented with no button focused first.
+#[story(UnsavedChangesDialog<'static>, covers = [], drive = Drive::Never)]
+fn unsaved_changes_dialog_revert(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let look = if *data.value("accent_revert", false) { RevertAnswerLook::Accent } else { RevertAnswerLook::Danger };
+    let open = opener(ui, data, "Show revert question…");
+    if *open
+        && crate::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(look);
+            },
+            |ui| UnsavedChangesDialog::new(CloseScope::Revert, "poster.psd").show(ui).answer.is_some(),
+        )
     {
         *open = false;
     }
