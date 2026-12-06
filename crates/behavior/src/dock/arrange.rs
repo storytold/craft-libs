@@ -65,15 +65,29 @@ impl Arrangement {
         }
     }
 
-    /// Whether the entry is enabled with `documents` open and `floating` floating windows:
-    /// n-up needs at least two documents, Float in Window a docked one, Consolidate a second
-    /// group or a floating window, the Match entries at least two documents.
+    /// Whether the entry is enabled with `documents` open and `floating` floating windows, with one
+    /// document window per document. A host that can show a document in more than one window
+    /// (New Window for Document) passes its window count to
+    /// [`enabled_with_windows`](Self::enabled_with_windows) instead.
     pub fn enabled(self, documents: usize, groups: usize, floating: usize) -> bool {
+        self.enabled_with_windows(documents, documents, groups, floating)
+    }
+
+    /// Whether the entry is enabled with `documents` open in `windows` document windows (every tab
+    /// of a docked group and of a floating window, so a second window of a document counts again),
+    /// `groups` docked groups and `floating` floating windows: 4-up needs four document windows and
+    /// 6-up six, the other n-up entries at least two documents, Float in Window a docked one,
+    /// Consolidate a second group or a floating window, the Match entries at least two documents.
+    pub fn enabled_with_windows(self, documents: usize, windows: usize, groups: usize, floating: usize) -> bool {
         match self {
             Self::ConsolidateAllToTabs => groups > 1 || floating > 0,
             Self::FloatInWindow => documents > floating,
             Self::NewWindowForDocument => documents > 0,
             Self::TileAllVertically | Self::TileAllHorizontally | Self::Cascade | Self::Tile | Self::FloatAllInWindows => documents > 0,
+            // Measured by document windows, not documents: greyed with three, 4-up enabled from four and
+            // 6-up from six; three documents plus a second window of one of them enable 4-up only.
+            Self::FourUp => windows >= 4,
+            Self::SixUp => windows >= 6,
             _ => documents > 1,
         }
     }
