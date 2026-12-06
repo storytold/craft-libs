@@ -34,31 +34,33 @@ impl Wake {
     /// behind a Logitech receiver and the mouse is paired to it. `None` otherwise: nothing to wake.
     ///
     /// The HID++ collection is taken from the same physical receiver: the one Windows gives the
-    /// same container. When a container can't be read, every receiver of that model is asked in
-    /// turn, and the link is the first with a paired device that has the haptics feature.
+    /// same container. Receivers whose container can't be read come after those, and the link is
+    /// the first with a paired device that has the haptics feature; a receiver in another
+    /// container is never asked.
     pub fn find(api: &HidApi, haptics: &DeviceInfo) -> Option<Self> {
         let (vendor, product) = (haptics.vendor_id(), haptics.product_id());
         if vendor != LOGITECH_VENDOR_ID {
             return None;
         }
         let container = container_id(haptics.path());
-        let same_receiver = |info: &DeviceInfo| container.is_none() || container_id(info.path()) == container;
-        let mut candidates = 0;
-        let found = api
+        let mut ranked: Vec<(Rank, &DeviceInfo)> = api
             .device_list()
             .filter(|info| info.vendor_id() == vendor && info.product_id() == product)
             .inspect(|info| log::debug!("haptics: receiver collection {:#06x}/{:#06x}", info.usage_page(), info.usage()))
             .filter(|info| info.usage_page() == HIDPP_USAGE_PAGE && info.usage() == HIDPP_LONG_USAGE)
-            .filter(|info| same_receiver(info))
-            .find_map(|info| {
-                candidates += 1;
-                let device = info.open_device(api).inspect_err(|e| log::debug!("haptics: can't open the receiver's HID++ collection: {e}")).ok()?;
-                let index = haptic_device(&device);
-                if index.is_none() {
-                    log::debug!("haptics: no device on this receiver answered with the haptics feature");
-                }
-                Some((device, index?))
-            });
+            .filter_map(|info| Some((rank(container.as_deref(), container_id(info.path()).as_deref())?, info)))
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        let mut candidates = 0;
+        let found = ranked.into_iter().map(|(_, info)| info).find_map(|info| {
+            candidates += 1;
+            let device = info.open_device(api).inspect_err(|e| log::debug!("haptics: can't open the receiver's HID++ collection: {e}")).ok()?;
+            let index = haptic_device(&device);
+            if index.is_none() {
+                log::debug!("haptics: no device on this receiver answered with the haptics feature");
+            }
+            Some((device, index?))
+        });
         let Some((device, index)) = found else {
             log::debug!("haptics: no receiver with the haptic mouse ({candidates} HID++ collections tried)");
             return None;
@@ -95,6 +97,25 @@ fn haptic_device(device: &HidDevice) -> Option<u8> {
         log::debug!("haptics: HID++ report {report:02x?}");
         DEVICE_INDICES.into_iter().find(|index| matches!(feature_reply(report, *index), Some(Ok(feature)) if feature != 0))
     })
+}
+
+/// How likely a HID++ collection is to sit on the haptic mouse's receiver, best first.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    /// Both containers read and equal.
+    SameReceiver,
+    /// One of them couldn't be read.
+    Unknown,
+}
+
+/// The rank of a HID++ collection in container `theirs` for the haptics collection in container
+/// `mine`; `None` when both were read and differ: another receiver.
+fn rank(mine: Option<&str>, theirs: Option<&str>) -> Option<Rank> {
+    match (mine, theirs) {
+        (Some(mine), Some(theirs)) if mine == theirs => Some(Rank::SameReceiver),
+        (Some(_), Some(_)) => None,
+        _ => Some(Rank::Unknown),
+    }
 }
 
 /// The container Windows groups a HID collection's physical device under (one per receiver), from
@@ -153,5 +174,13 @@ mod tests {
         assert_eq!(instance_id(path).as_deref(), Some(r"HID\VID_046D&PID_C548&MI_02&Col01\8&16aa19ab&0&0000"));
         assert_eq!(instance_id("/dev/hidraw0"), None);
         assert_eq!(instance_id(r"\\?\HID#no-guid"), None);
+    }
+
+    #[test]
+    fn the_same_receiver_comes_first_and_another_never() {
+        let (a, b) = (Some("{a}"), Some("{b}"));
+        assert!(rank(a, a) < rank(a, None), "a confirmed match before an unreadable container");
+        assert_eq!(rank(a, None), rank(None, a));
+        assert_eq!(rank(a, b), None, "a receiver in another container is never asked");
     }
 }
