@@ -1,5 +1,6 @@
 use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, ListLevel, MAX_OLD_WORDS, RevSt, St};
 use super::styles::{StyleDef, is_char_format_word, is_format_word};
+use super::text::ANSI_CODE_PAGE;
 use super::{Align, Fmt, Reader, VAlign, model};
 
 impl Reader {
@@ -117,6 +118,8 @@ impl Reader {
             "uc" => self.st.uc = pv.max(0) as usize,
             "plain" => {
                 self.st.fmt = Fmt { link: self.st.fmt.link.clone(), ..Default::default() };
+                // The default font again: its charset, not the previous font's.
+                self.st.cp = None;
                 self.st.rev = RevSt::default();
                 self.st.chg_c = FmtRevSt::default();
                 self.st.hidden = false;
@@ -125,8 +128,9 @@ impl Reader {
                 let field = self.st.field;
                 // Revision marks are character formatting, which `\pard` leaves alone.
                 let (dest, fmt, rev, uc, hidden) = (self.st.dest, self.st.fmt.clone(), self.st.rev, self.st.uc, self.st.hidden);
-                let chg_c = std::mem::take(&mut self.st.chg_c);
-                self.st = St { dest, fmt, rev, chg_c, uc, hidden, field, ..Default::default() };
+                // The font stays, so does the code page of its charset.
+                let (chg_c, cp) = (std::mem::take(&mut self.st.chg_c), self.st.cp);
+                self.st = St { dest, fmt, rev, chg_c, uc, hidden, field, cp, ..Default::default() };
             }
             "revised" => self.st.rev.ins = on,
             "deleted" => self.st.rev.del = on,
@@ -518,11 +522,17 @@ impl Reader {
                 self.font_cur = value;
                 self.font_name.clear();
                 self.font_cp_cur = None;
+                self.font_ansi_cur = false;
             }
-            "fcharset" => self.font_cp_cur = crate::codepage::charset_code_page(value),
+            // ANSI_CHARSET (0) is Windows-1252, whatever `\ansicpg` says for the document.
+            "fcharset" => {
+                self.font_cp_cur = if value == 0 { Some(ANSI_CODE_PAGE) } else { crate::codepage::charset_code_page(value) };
+                self.font_ansi_cur = value == 0;
+            }
             "cpg" => {
                 if let Some(cp) = u16::try_from(value).ok().filter(|cp| crate::codepage::is_text_code_page(*cp)) {
                     self.font_cp_cur = Some(cp);
+                    self.font_ansi_cur = false;
                 }
             }
             _ => {}
@@ -605,7 +615,7 @@ impl Reader {
                     self.record_created_part(word, value);
                 } else if self.st.dest != Dest::Created {
                     if word == "plain" {
-                        self.st.cp = self.font_cps.get(&self.deff).copied();
+                        self.st.cp = self.font_cps.get(&self.deff).copied().filter(|_| !self.font_ansi.contains(&self.deff));
                     } else if text {
                         return false;
                     }
