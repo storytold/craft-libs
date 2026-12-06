@@ -461,15 +461,14 @@ impl Component for MarginHandles<'_> {
         let rules = self.rules(edges, 0.0);
         let (grab, strip) = (cx.style.grab, cx.style.strip);
         let words = cx.words::<MarginHandlesWords>();
-        // A hole round each marker as drawn leaves the marker to the ruler. An edge the holes cut into is widened by a
-        // hole's breadth on each side, so it stays grabbable beside a marker at the margin (indent 0).
+        // A hole round each marker as drawn leaves the marker to the ruler. An edge the holes cut into is widened to three
+        // grabs, so it stays grabbable beside a marker at the margin (indent 0).
         let holes: Vec<(Pos2, f32)> = self.clear_of.iter().map(|clear| (clear.center(), clear.size().length() / 2.0)).collect();
-        let widest = holes.iter().map(|&(_, radius)| radius).fold(0.0, f32::max);
         for &visible in self.edges_shown() {
             let mut divider = self.divider(&rules, visible, rect, (grab, strip));
             let bar = Flow::new(rect, cx.flow.is_rtl()).to_physical(divider.bar);
             if holes.iter().any(|&(centre, radius)| bar.distance_to_pos(centre) < radius) {
-                divider = self.divider(&rules, visible, rect, (grab + 4.0 * widest, strip));
+                divider = self.divider(&rules, visible, rect, (3.0 * grab, strip));
             }
             divider::declare_focusing_excluding(cx, rect, EDGE, visible.index(), &divider, holes.clone()).tooltip(visible.name(&words).clone());
         }
