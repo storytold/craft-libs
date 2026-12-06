@@ -197,7 +197,7 @@ fn a_linked_effect_sound_is_left_out() {
 
 #[test]
 fn an_after_previous_appear_keeps_its_delay() {
-    // Appear plays for a millisecond whatever its duration says, so the next step waits that long.
+    // Appear is instant whatever its duration says, so the next step starts right after its delay.
     let mut p = deck();
     let shape = p.slides[0].shapes[0].id;
     let s = Arc::make_mut(&mut p.slides[0]);
