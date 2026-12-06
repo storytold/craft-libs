@@ -2,7 +2,7 @@
 use super::*;
 
 fn fixture() -> String {
-    let t = filmcraft_time::TICKS_PER_SECOND;
+    let t = TICKS_PER_SECOND;
     format!(
         r#"<PremiereData>
 <Sequence ObjectUID="s"><Name>Example</Name><TrackGroups><TrackGroup><Second ObjectRef="vg"/></TrackGroup><TrackGroup><Second ObjectRef="ag"/></TrackGroup></TrackGroups></Sequence>
@@ -33,47 +33,40 @@ fn fixture() -> String {
 
 #[test]
 fn sequence_audio_rate_comes_from_audio_group_not_video_or_default() {
-    let (p, _, _) = import(fixture().as_bytes(), &ImportOptions::default(), None).unwrap();
-    let s = p.project.sequence(p.sequences[0]).unwrap();
-    assert_eq!(s.settings.sample_rate, 32000);
-    assert_eq!(s.settings.frame_rate, FrameRate::FPS_24);
+    let (tree, _) = read_test(fixture().as_bytes()).unwrap();
+    assert_eq!(tree.sequences[0].sample_rate, Some(32000));
+    assert_eq!(tree.sequences[0].frame_rate, Some(FrameRate::FPS_24));
     let absent = fixture().replace("<FrameRate>7938000</FrameRate>", "");
-    let (p, _, _) = import(absent.as_bytes(), &ImportOptions::default(), None).unwrap();
-    assert_eq!(p.project.sequence(p.sequences[0]).unwrap().settings.sample_rate, 48000);
+    let (tree, _) = read_test(absent.as_bytes()).unwrap();
+    assert_eq!(tree.sequences[0].sample_rate, None);
 }
 
 #[test]
 fn explicit_links_survive_without_linking_unrelated_aligned_items() {
-    let (p, _, _) = import(fixture().as_bytes(), &ImportOptions::default(), None).unwrap();
-    let s = p.project.sequence(p.sequences[0]).unwrap();
-    let v = &s.video_tracks[0].items[0];
-    let a = &s.audio_tracks[0].items[0];
+    let (tree, _) = read_test(fixture().as_bytes()).unwrap();
+    let v = &tree.sequences[0].tracks[0].items[0];
+    let a = &tree.sequences[0].tracks[1].items[0];
     assert!(v.link.is_some());
     assert_eq!(v.link, a.link);
-    assert_eq!(
-        (v.start, v.source_in, v.duration),
-        (Tick(3 * filmcraft_time::TICKS_PER_SECOND), Tick(filmcraft_time::TICKS_PER_SECOND), Tick(2 * filmcraft_time::TICKS_PER_SECOND))
-    );
+    assert_eq!((v.start, v.source_in, v.end - v.start), (Tick(3 * TICKS_PER_SECOND), Tick(TICKS_PER_SECOND), Tick(2 * TICKS_PER_SECOND)));
     let xml = fixture().replace(
         r#"<Link ObjectID="link"><TrackItemGroup><TrackItems><TrackItem ObjectRef="v"/><TrackItem ObjectRef="a"/></TrackItems></TrackItemGroup></Link>"#,
         "",
     );
-    let (p, _, _) = import(xml.as_bytes(), &ImportOptions::default(), None).unwrap();
-    assert!(p.project.sequence(p.sequences[0]).unwrap().all_tracks().flat_map(|t| &t.items).all(|c| c.link.is_none()));
+    let (tree, _) = read_test(xml.as_bytes()).unwrap();
+    assert!(tree.sequences[0].tracks.iter().flat_map(|t| &t.items).all(|c| c.link.is_none()));
 }
 
 #[test]
 fn intrinsic_audio_keeps_source_time_keys_silence_and_channel_levels() {
-    let (p, _, report) = import(fixture().as_bytes(), &ImportOptions::default(), None).unwrap();
-    let c = &p.project.sequence(p.sequences[0]).unwrap().audio_tracks[0].items[0];
-    let v = c.effect("volume").unwrap();
-    let param = v.param("level").unwrap();
+    let (tree, report) = read_test(fixture().as_bytes()).unwrap();
+    let c = &tree.sequences[0].tracks[1].items[0];
+    let param = &c.audio["volume.level"];
     assert_eq!(param.keyframes.len(), 3);
-    assert_eq!(param.keyframes[0].time, Tick(filmcraft_time::TICKS_PER_SECOND));
-    assert_eq!(param.keyframes[1].value, ParamValue::Float(-287.5));
-    assert!(param.keyframes[0].value.as_f64().unwrap().abs() < 1e-6);
-    let ch = c.effect("channel_volume").unwrap();
-    assert!((ch.param("left").unwrap().value.as_f64().unwrap() + 6.0).abs() < 1e-6);
+    assert_eq!(param.keyframes[0].time, Tick(TICKS_PER_SECOND));
+    assert_eq!(param.keyframes[1].value, Value::Float(0.0));
+    assert!(level_db(param.keyframes[0].value.as_f64().unwrap()).abs() < 1e-6);
+    assert!((level_db(c.audio["channel_volume.left"].value.as_f64().unwrap()) + 6.0).abs() < 1e-6);
     assert!(!report.entries.iter().any(|e| e.message.contains("Internal Volume Stereo")));
 }
 
@@ -81,13 +74,13 @@ fn intrinsic_audio_keeps_source_time_keys_silence_and_channel_levels() {
 fn hostile_audio_values_and_link_graphs_fail_without_panicking() {
     for rate in ["0", "-1", "NaN", "1.5", "9223372036854775808", "1"] {
         let xml = fixture().replace("<FrameRate>7938000</FrameRate>", &format!("<FrameRate>{rate}</FrameRate>"));
-        let result = std::panic::catch_unwind(|| import(xml.as_bytes(), &ImportOptions::default(), None));
+        let result = std::panic::catch_unwind(|| read_test(xml.as_bytes()));
         assert!(result.is_ok());
         assert!(result.unwrap().is_err(), "{rate}");
     }
     for bad in ["NaN", "inf", "-1", "2", "1e999"] {
         let xml = fixture().replace("<CurrentValue>0.1778279410038923</CurrentValue>", &format!("<CurrentValue>{bad}</CurrentValue>"));
-        let result = std::panic::catch_unwind(|| import(xml.as_bytes(), &ImportOptions::default(), None));
+        let result = std::panic::catch_unwind(|| read_test(xml.as_bytes()));
         assert!(result.is_ok());
         assert!(result.unwrap().is_err(), "{bad}");
     }
@@ -95,13 +88,13 @@ fn hostile_audio_values_and_link_graphs_fail_without_panicking() {
         "</PremiereData>",
         r#"<Link ObjectID="another-link"><TrackItemGroup><TrackItems><TrackItem ObjectRef="a"/></TrackItems></TrackItemGroup></Link></PremiereData>"#,
     );
-    assert!(import(xml.as_bytes(), &ImportOptions::default(), None).is_err());
+    assert!(read_test(xml.as_bytes()).is_err());
     for key in ["-1,0;", "9223372036854775808,0;", "1,NaN;", "1,0;1,0;", "1,0;".repeat(10001).as_str()] {
         let xml = fixture();
         let a = xml.find("<Keyframes>").unwrap() + "<Keyframes>".len();
         let b = xml.find("</Keyframes>").unwrap();
         let xml = format!("{}{}{}", &xml[..a], key, &xml[b..]);
-        let result = std::panic::catch_unwind(|| import(xml.as_bytes(), &ImportOptions::default(), None));
+        let result = std::panic::catch_unwind(|| read_test(xml.as_bytes()));
         assert!(result.is_ok());
         assert!(result.unwrap().is_err());
     }
@@ -109,11 +102,11 @@ fn hostile_audio_values_and_link_graphs_fail_without_panicking() {
 
 #[test]
 fn old_provenance_defaults_and_new_audio_controls_round_trip() {
-    let (_, tree, _) = import(fixture().as_bytes(), &ImportOptions::default(), None).unwrap();
+    let (tree, _) = read_test(fixture().as_bytes()).unwrap();
     let mut json = serde_json::to_value(&tree).unwrap();
     let read: Document = serde_json::from_value(json.clone()).unwrap();
     assert_eq!(read.sequences[0].sample_rate, Some(32000));
-    assert!(read.sequences[0].tracks[1].items[0].audio["volume.level"].is_animated());
+    assert!(!read.sequences[0].tracks[1].items[0].audio["volume.level"].keyframes.is_empty());
     for seq in json["sequences"].as_array_mut().unwrap() {
         seq.as_object_mut().unwrap().remove("sample_rate");
         for track in seq["tracks"].as_array_mut().unwrap() {
@@ -130,7 +123,7 @@ fn old_provenance_defaults_and_new_audio_controls_round_trip() {
 
 #[test]
 fn provenance_omits_the_internal_title_map_and_reads_older_trees() {
-    let (_, tree, report) = import(fixture().as_bytes(), &ImportOptions::default(), None).unwrap();
+    let (tree, report) = read_test(fixture().as_bytes()).unwrap();
     assert!(report.mentions("title fallback"), "the fixture resolves its media by title: {report:?}");
     let mut json = serde_json::to_value(&tree).unwrap();
     assert!(json.get("media").is_none(), "titles resolve references during the read; each item records its path");
@@ -143,7 +136,7 @@ fn provenance_omits_the_internal_title_map_and_reads_older_trees() {
 #[test]
 fn oversized_link_identifiers_are_rejected_before_per_clip_copying() {
     let xml = fixture().replace("ObjectID=\"link\"", &format!("ObjectID=\"{}\"", "x".repeat(4097)));
-    let result = std::panic::catch_unwind(|| import(xml.as_bytes(), &ImportOptions::default(), None));
+    let result = std::panic::catch_unwind(|| read_test(xml.as_bytes()));
     assert!(result.is_ok());
     match result.unwrap() {
         Err(error) => assert!(error.to_string().contains("link group identifier is too long")),
@@ -162,11 +155,9 @@ fn intrinsic_audio_is_matched_by_index_not_by_localised_name() {
         .replace("<Name>Right</Name>", "<Name>Derecha</Name>")
         .replace("Internal Volume Stereo", "Internal Volume Mono");
     let params = |xml: &str| {
-        let (p, _, _) = import(xml.as_bytes(), &ImportOptions::default(), None).unwrap();
-        let c = p.project.sequence(p.sequences[0]).unwrap().audio_tracks[0].items[0].clone();
-        let level = c.effect("volume").unwrap().param("level").unwrap().clone();
-        let left = c.effect("channel_volume").unwrap().param("left").unwrap().value.as_f64().unwrap();
-        (level.keyframes.len(), left)
+        let (tree, _) = read_test(xml.as_bytes()).unwrap();
+        let c = &tree.sequences[0].tracks[1].items[0];
+        (c.audio["volume.level"].keyframes.len(), level_db(c.audio["channel_volume.left"].value.as_f64().unwrap()))
     };
     let (keys, left) = params(&localised);
     assert_eq!((keys, left), params(&english));
@@ -195,8 +186,8 @@ fn a_track_muted_on_its_fader_imports_muted() {
     // Hand-written after the shape Premiere writes: the mute is the fader's second parameter,
     // whose name is localised; `IsMuted` stays false.
     let muted = |xml: &str| {
-        let (p, _, report) = import(xml.as_bytes(), &ImportOptions::default(), None).unwrap();
-        (p.project.sequence(p.sequences[0]).unwrap().audio_tracks[0].muted, report)
+        let (tree, report) = read_test(xml.as_bytes()).unwrap();
+        (tree.sequences[0].tracks[1].muted, report)
     };
     assert!(muted(&with_fader("<StartKeyframe>-91445760000000000,true,0,0,0,0,0,0</StartKeyframe><CurrentValue>true</CurrentValue>")).0);
     assert!(muted(&with_fader("<StartKeyframe>-91445760000000000,true,0,0,0,0,0,0</StartKeyframe>")).0);
@@ -214,8 +205,8 @@ fn track_mute_automation_imports_the_starting_value_not_the_current_one() {
     // starts with, which `StartKeyframe` stores; the import uses the starting value.
     let muted = |start: bool, current: bool, keys: &str| {
         let mute = format!("<StartKeyframe>-91445760000000000,{start},0,0,0,0,0,0</StartKeyframe><CurrentValue>{current}</CurrentValue>{keys}");
-        let (p, _, report) = import(with_fader(&mute).as_bytes(), &ImportOptions::default(), None).unwrap();
-        (p.project.sequence(p.sequences[0]).unwrap().audio_tracks[0].muted, report)
+        let (tree, report) = read_test(with_fader(&mute).as_bytes()).unwrap();
+        (tree.sequences[0].tracks[1].muted, report)
     };
     let (on, report) = muted(false, true, "<Keyframes>0,false;254016000000,true;</Keyframes>");
     assert!(!on, "{report:?}");
@@ -234,10 +225,7 @@ fn the_sequence_frame_is_the_video_frame_rect_not_the_preview_size() {
             "<Name>Example</Name>",
             "<Name>Example</Name><Node><Properties><MZ.Sequence.PreviewFrameSizeWidth>1920</MZ.Sequence.PreviewFrameSizeWidth><MZ.Sequence.PreviewFrameSizeHeight>1080</MZ.Sequence.PreviewFrameSizeHeight></Properties></Node>",
         );
-        import(xml.as_bytes(), &ImportOptions::default(), None).map(|(p, _, _)| {
-            let s = p.project.sequence(p.sequences[0]).unwrap();
-            (s.settings.width, s.settings.height)
-        })
+        read_test(xml.as_bytes()).map(|(tree, _)| (tree.sequences[0].width, tree.sequences[0].height))
     };
     // FrameRect is a sibling of the inner TrackGroup in the files Premiere writes.
     let outside = |r: &str| rect("").replace("</TrackGroup></VideoTrackGroup>", &format!("</TrackGroup>{r}</VideoTrackGroup>"));
@@ -258,8 +246,8 @@ fn a_volume_component_named_only_by_match_name_is_still_volume() {
         "<FilterMatchName>Internal Volume Stereo</FilterMatchName></AudioFilterComponent>",
         "<MatchName>Internal Volume Stereo</MatchName></AudioFilterComponent>",
     );
-    let (p, _, _) = import(xml.as_bytes(), &ImportOptions::default(), None).unwrap();
-    let c = &p.project.sequence(p.sequences[0]).unwrap().audio_tracks[0].items[0];
-    assert_eq!(c.effect("volume").unwrap().param("level").unwrap().keyframes.len(), 3);
-    assert!((c.effect("channel_volume").unwrap().param("left").unwrap().value.as_f64().unwrap() + 6.0).abs() < 1e-6);
+    let (tree, _) = read_test(xml.as_bytes()).unwrap();
+    let c = &tree.sequences[0].tracks[1].items[0];
+    assert_eq!(c.audio["volume.level"].keyframes.len(), 3);
+    assert!((level_db(c.audio["channel_volume.left"].value.as_f64().unwrap()) + 6.0).abs() < 1e-6);
 }

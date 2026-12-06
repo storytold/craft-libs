@@ -4037,6 +4037,7 @@ name = "craft-prproj"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "craft-testkit",
  "craft-timeline",
  "flate2",
  "roxmltree 0.21.2",

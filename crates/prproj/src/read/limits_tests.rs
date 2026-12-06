@@ -35,9 +35,9 @@ fn gzip(xml: &[u8]) -> Vec<u8> {
 }
 
 fn verify(bytes: &[u8], sequences: usize) {
-    let (fragment, document, report) = import(bytes, &ImportOptions::default(), None).unwrap();
+    let mut report = Report::default();
+    let document = read(bytes, None, &mut report).unwrap();
     assert_eq!(document.sequences.len(), sequences);
-    assert_eq!(fragment.sequences.len(), sequences);
     for (n, seq) in document.sequences.iter().enumerate() {
         assert_eq!(seq.object_uid, format!("sequence-{n}"));
         assert_eq!(seq.frame_rate, Some(FrameRate::FPS_30));
@@ -64,7 +64,7 @@ fn compressed_input_keeps_64_mib_limit_in_stream_and_slice_apis() {
     let mut input = std::io::Cursor::new(&bytes);
     assert!(read_input(&mut input).unwrap_err().to_string().contains("compressed project exceeds 64 MiB"));
     assert_eq!(input.position(), (64 * MIB + 1) as u64, "must stop reading at the compressed limit plus one byte");
-    assert!(import(&bytes, &ImportOptions::default(), None).unwrap_err().to_string().contains("compressed project exceeds 64 MiB"));
+    assert!(read(&bytes, None, &mut Report::default()).unwrap_err().to_string().contains("compressed project exceeds 64 MiB"));
 }
 
 #[test]
@@ -122,4 +122,28 @@ fn synthetic_150_mib_plain_import() {
 #[ignore = "150 MiB synthetic capacity/RSS receipt; run explicitly in a separate process"]
 fn synthetic_150_mib_gzip_import() {
     large_import(true);
+}
+
+#[test]
+fn sequence_count_and_bin_depth_are_bounded() {
+    let (tree, _) = read_test(project(256, 0).as_bytes()).unwrap();
+    assert_eq!(tree.sequences.len(), 256);
+    assert!(read_test(project(257, 0).as_bytes()).unwrap_err().to_string().contains("too many sequences"));
+    // Bins nested one inside the next: past 64 levels the rest are reported, not read.
+    let bins = |depth: usize| {
+        let mut xml = String::from(
+            r#"<Project ObjectID="p"><RootProjectItem ObjectURef="root"/></Project><RootProjectItem ObjectUID="root"><ProjectItemContainer><Items><Item ObjectURef="bin-0"/></Items></ProjectItemContainer></RootProjectItem>"#,
+        );
+        for n in 0..depth {
+            let inner = if n + 1 < depth { format!(r#"<Item ObjectURef="bin-{}"/>"#, n + 1) } else { String::new() };
+            write!(xml, r#"<BinProjectItem ObjectUID="bin-{n}"><ProjectItem><Name>Bin {n}</Name></ProjectItem><ProjectItemContainer><Items>{inner}</Items></ProjectItemContainer></BinProjectItem>"#).unwrap();
+        }
+        project(1, 0).replace("</PremiereData>", &format!("{xml}</PremiereData>"))
+    };
+    let (tree, report) = read_test(bins(63).as_bytes()).unwrap();
+    assert_eq!(tree.bins.len(), 63);
+    assert!(!report.mentions("nested deeper"), "{report:?}");
+    let (tree, report) = read_test(bins(200).as_bytes()).unwrap();
+    assert!(tree.bins.len() < 200);
+    assert!(report.mentions("nested deeper than 64"), "{report:?}");
 }

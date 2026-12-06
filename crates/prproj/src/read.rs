@@ -265,6 +265,15 @@ pub enum Value {
     /// A switch.
     Bool(bool),
 }
+impl Value {
+    /// The number, for [`Value::Float`].
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Float(v) => Some(*v),
+            _ => None,
+        }
+    }
+}
 /// A keyframe: a source time and a value, held until the next keyframe or eased linearly to it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Keyframe {
@@ -1435,3 +1444,22 @@ fn validate_nesting(sequences: &[Sequence]) -> Result<()> {
     }
     Ok(())
 }
+
+/// [`read`] without a project folder, and its report.
+#[cfg(test)]
+fn read_test(bytes: &[u8]) -> Result<(Document, Report)> {
+    let mut report = Report::default();
+    let document = read(bytes, None, &mut report)?;
+    Ok((document, report))
+}
+
+#[cfg(test)]
+mod fidelity_tests;
+#[cfg(test)]
+mod limits_tests;
+#[cfg(test)]
+mod picture_tests;
+#[cfg(test)]
+mod reference_tests;
+#[cfg(test)]
+mod unit_tests;
