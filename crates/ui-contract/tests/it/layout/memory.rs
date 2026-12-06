@@ -2,14 +2,19 @@
 
 use super::fill::{Held, scrolled_fixture};
 use craft_behavior::ColumnWidth;
-use craft_ui::contract::{ContainerProps, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
-use craft_ui::layout::BodyLayout;
-use craft_ui::runtime::frame;
-use craft_ui::testing::layout::{Block, body, measured_block};
+use craft_ui::contract::{
+    Bind, BindMut, Common, Component, ContainerProps, Cx, Edit as _, EditResponse, MeasureCx, Pages, PlainData, Props as _, Role, Scroll, Show as _,
+    ShowContainer as _, Sizing, Tracked, bind_tracked,
+};
+use craft_ui::layout::{BodyLayout, RowAlign};
+use craft_ui::runtime::{frame, inspect};
+use craft_ui::style::StyleCx;
+use craft_ui::testing::layout::{Block, body, in_region, measured_block};
 use craft_ui::testing::{Frames, last_pass_measuring_runs, pointer, trial};
 use craft_ui_test_kit::body::Slab;
+use craft_ui_test_kit::contract::{Panel, PlainStyle, Probe, Seen};
 use egui::{Pos2, Rect, Ui, Vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -142,4 +147,378 @@ fn fitting_horizontal_or_overlay_scroll_runs_no_duplicate_measure_sweep() {
         });
         assert_eq!(runs.load(Ordering::Relaxed), 2, "expected 1 measure + 1 real run without a discarded resweep for {scroll:?}");
     }
+}
+
+/// The leaves of [`nested_scene`], one record each.
+const SCENE_LEAVES: usize = 11;
+
+/// A stack holding a row short of room (shrink), a row whose last leaf fills it (share), a spread row and a grid,
+/// with the grid nested in the spread row and a sharing row nested in the shrinking one. Each leaf's rect goes to its
+/// record.
+fn nested_scene(ui: &mut Ui, seen: &[RefCell<Seen>; SCENE_LEAVES]) {
+    static COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::Content];
+    in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0)), |ui| {
+        Panel::new().layout(BodyLayout::stack()).sizing(Sizing::FillWidth).id_salt("stack").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("shrink").show(ui, |ui, _| {
+                Probe::new(&seen[0]).size(Vec2::new(160.0, 20.0)).id_salt("a").show(ui);
+                Probe::new(&seen[1]).size(Vec2::new(160.0, 20.0)).id_salt("b").show(ui);
+                Panel::new().layout(BodyLayout::row()).id_salt("inner share").show(ui, |ui, _| {
+                    Probe::new(&seen[2]).size(Vec2::new(40.0, 20.0)).id_salt("c").show(ui);
+                    Probe::new(&seen[3]).size(Vec2::new(20.0, 20.0)).sizing(Sizing::FillWidth).id_salt("d").show(ui);
+                });
+            });
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("share").show(ui, |ui, _| {
+                Probe::new(&seen[4]).size(Vec2::new(50.0, 24.0)).id_salt("e").show(ui);
+                Probe::new(&seen[5]).size(Vec2::new(30.0, 24.0)).sizing(Sizing::FillWidth).id_salt("f").show(ui);
+            });
+            Panel::new().layout(BodyLayout::row().align(RowAlign::SpaceBetween)).sizing(Sizing::FillWidth).id_salt("spread").show(ui, |ui, _| {
+                Probe::new(&seen[6]).size(Vec2::new(40.0, 18.0)).id_salt("g").show(ui);
+                Panel::new().layout(BodyLayout::grid(&COLUMNS)).id_salt("grid").show(ui, |ui, _| {
+                    Probe::new(&seen[7]).size(Vec2::new(30.0, 16.0)).id_salt("h").show(ui);
+                    Probe::new(&seen[8]).size(Vec2::new(50.0, 22.0)).id_salt("i").show(ui);
+                    Probe::new(&seen[9]).size(Vec2::new(45.0, 16.0)).id_salt("j").show(ui);
+                    Probe::new(&seen[10]).size(Vec2::new(20.0, 16.0)).id_salt("k").show(ui);
+                });
+            });
+        });
+    });
+}
+
+fn scene_rects(seen: &[RefCell<Seen>; SCENE_LEAVES]) -> Vec<Rect> {
+    seen.iter().map(|seen| seen.borrow().rect).collect()
+}
+
+/// What asks for the rerun in [`rerun_frame`].
+#[derive(Clone, Copy)]
+enum Asker {
+    /// Code outside every body reads an inspection record, then points it elsewhere (`inspect::point_at`).
+    Edit,
+    /// A leaf outside every body reads a bound place (`Bind::bound`), then an editor writes it.
+    PlaceEdit,
+    /// The same, through a tracked field (`bind_tracked!`).
+    TrackedEdit,
+    /// The app (`frame::discard_pass`).
+    App,
+}
+
+/// The inspection record [`Asker::Edit`] reads and points elsewhere.
+fn outside_record() -> egui::Id {
+    egui::Id::unique("outside record")
+}
+
+/// A leaf outside every body that reads `pair.first`, then a fixed-width editor of it that sets it to `set_to`;
+/// through a bound place when `place`, else through the tracked field.
+fn reader_and_editor(ui: &mut Ui, pair: &RefCell<Tracked<Pair>>, place: bool, set_to: Option<f32>) {
+    let mut pair = pair.borrow_mut();
+    if place {
+        let mut value = pair.first;
+        Width { common: Common::new(), value: Bind::bound(&mut value), fixed: None, set_to: None }.id_salt("outside reader").show(ui);
+        Width { common: Common::new(), value: Bind::bound(&mut value), fixed: Some(20.0), set_to }.id_salt("outside editor").show(ui);
+        return;
+    }
+    Width { common: Common::new(), value: bind_tracked!(pair => first), fixed: None, set_to: None }.id_salt("outside reader").show(ui);
+    Width { common: Common::new(), value: bind_tracked!(pair => first), fixed: Some(20.0), set_to }.id_salt("outside editor").show(ui);
+}
+
+/// A settled frame of `show` whose first pass asks for a rerun through `asker`, carrying `events`: its passes and
+/// the measuring runs of its last pass.
+fn rerun_frame(frames: &mut Frames, asker: Asker, events: Vec<egui::Event>, show: impl Fn(&mut Ui)) -> (usize, Vec<(egui::Id, u32)>) {
+    let pair = RefCell::new(Tracked::new(Pair { first: 10.0 }));
+    let first = Cell::new(true);
+    let passes = frames.frame(events, |ui| {
+        show(ui);
+        let first = first.replace(false);
+        let set_to = first.then(|| pair.borrow().first + 1.0);
+        match asker {
+            Asker::Edit => {
+                let pointed = inspect::pointed(ui.ctx(), outside_record());
+                if first {
+                    inspect::point_at(ui.ctx(), outside_record(), Some(pointed.map_or(0, |at| at + 1)));
+                }
+            }
+            Asker::PlaceEdit => reader_and_editor(ui, &pair, true, set_to),
+            Asker::TrackedEdit => reader_and_editor(ui, &pair, false, set_to),
+            Asker::App if first => frame::discard_pass(ui.ctx(), "the test runs the pass again"),
+            Asker::App => {}
+        }
+    });
+    (passes, last_pass_measuring_runs(&frames.ctx))
+}
+
+/// An edit of a value no body read reruns the pass, and the rerun takes every body's kept transcript: it runs no
+/// measuring sweep, and every leaf of the shrinking, sharing, spread and grid bodies, nested, sits where a fresh
+/// measurement of the same content puts it.
+#[trial]
+fn an_edit_rerun_takes_the_kept_transcripts_of_bodies_that_read_nothing_edited() {
+    let seen: [RefCell<Seen>; SCENE_LEAVES] = Default::default();
+    let mut frames = Frames::new();
+    frames.idle(6, |ui| nested_scene(ui, &seen));
+    let (passes, runs) = rerun_frame(&mut frames, Asker::Edit, vec![], |ui| nested_scene(ui, &seen));
+    let rects = scene_rects(&seen);
+    assert_eq!(passes, 2, "the edit reruns the pass");
+    assert!(runs.is_empty(), "the rerun pass takes every kept transcript instead of measuring: {runs:?}");
+    let fresh_seen: [RefCell<Seen>; SCENE_LEAVES] = Default::default();
+    let mut fresh = Frames::new();
+    fresh.idle(6, |ui| nested_scene(ui, &fresh_seen));
+    assert_eq!(rects, scene_rects(&fresh_seen), "the reused layout equals a fresh measurement");
+    assert!(rects[5].width() > 30.0, "the sharing row gave its filling leaf the rest: {:?}", rects[5]);
+}
+
+/// A rerun an app asks for, or one after an edit of a bound place or a tracked field, which content can read without
+/// a binding, can show state no read record holds, so it measures every body again.
+#[trial]
+fn an_app_rerun_or_a_rerun_after_an_unmediated_edit_measures_every_body_again() {
+    let cases =
+        [(Asker::App, "the app's rerun"), (Asker::PlaceEdit, "the rerun after a place edit"), (Asker::TrackedEdit, "the rerun after a tracked edit")];
+    for (asker, case) in cases {
+        let seen: [RefCell<Seen>; SCENE_LEAVES] = Default::default();
+        let mut frames = Frames::new();
+        frames.idle(6, |ui| nested_scene(ui, &seen));
+        let (passes, runs) = rerun_frame(&mut frames, asker, vec![], |ui| nested_scene(ui, &seen));
+        assert_eq!(passes, 2, "{case} runs a second pass");
+        assert!(runs.len() >= 6, "{case} measures every body: {runs:?}");
+    }
+}
+
+/// An egui plugin that asks for a discard in its end hook, once, after the runtime's end hook has run.
+struct LateDiscard(Arc<AtomicUsize>);
+
+impl egui::Plugin for LateDiscard {
+    fn debug_name(&self) -> &'static str {
+        "late discard"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+            ui.ctx().request_discard("a plugin changed state");
+        }
+    }
+}
+
+/// A plugin registered after the runtime that asks for a discard in the same pass as an edit can show state no read
+/// record holds, so the rerun measures every body again.
+#[trial]
+fn an_edit_rerun_with_a_late_plugin_discard_measures_every_body_again() {
+    let seen: [RefCell<Seen>; SCENE_LEAVES] = Default::default();
+    let mut frames = Frames::new();
+    frames.idle(6, |ui| nested_scene(ui, &seen));
+    frames.ctx.add_plugin(LateDiscard(Arc::new(AtomicUsize::new(0))));
+    let (passes, runs) = rerun_frame(&mut frames, Asker::Edit, vec![], |ui| nested_scene(ui, &seen));
+    assert_eq!(passes, 2, "the edit and the plugin rerun the pass");
+    assert!(runs.len() >= 6, "the rerun after the plugin's discard measures every body: {runs:?}");
+}
+
+/// An edit rerun in frames that carry pointer input keeps the layout a fresh measurement gives, wherever the pointer
+/// is.
+#[trial]
+fn an_edit_rerun_after_input_keeps_the_layout_a_fresh_measurement_gives() {
+    let seen: [RefCell<Seen>; SCENE_LEAVES] = Default::default();
+    let mut frames = Frames::new();
+    frames.idle(6, |ui| nested_scene(ui, &seen));
+    let fresh_seen: [RefCell<Seen>; SCENE_LEAVES] = Default::default();
+    let mut fresh = Frames::new();
+    fresh.idle(6, |ui| nested_scene(ui, &fresh_seen));
+    for at in [Pos2::new(20.0, 10.0), Pos2::new(250.0, 60.0), Pos2::new(5.0, 390.0)] {
+        rerun_frame(&mut frames, Asker::Edit, vec![pointer::moved(at)], |ui| nested_scene(ui, &seen));
+        assert_eq!(scene_rects(&seen), scene_rects(&fresh_seen), "the layout after a rerun with the pointer at {at:?} equals a fresh measurement");
+    }
+}
+
+#[derive(PlainData)]
+struct Pair {
+    first: f32,
+}
+
+/// A block 40 points wide plus 10 for each step the inspection record `key` points at.
+fn pointed_block(ui: &mut Ui, key: egui::Id) {
+    let steps = inspect::pointed(ui.ctx(), key).unwrap_or(0) as f32;
+    Block::new(Vec2::new(40.0 + 10.0 * steps, 12.0)).show(ui);
+}
+
+/// A body whose content starts to read another value of the same size keeps its kept transcript, which records the
+/// first value only. An edit of the new value later in that pass still measures the body again in the rerun, which
+/// shows the edited size in the frame.
+#[trial]
+fn an_edit_of_a_value_the_real_run_read_measures_the_body_again() {
+    let (first, second) = (egui::Id::unique("first record"), egui::Id::unique("second record"));
+    let body_seen = RefCell::new(Seen::default());
+    let rect = Cell::new(Rect::NOTHING);
+    let show = |ui: &mut Ui, reads_second: bool, point_to: Option<usize>| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), |ui| {
+            let shown = Panel::new().layout(BodyLayout::row()).seen(&body_seen).id_salt("switching").show(ui, |ui, _| {
+                pointed_block(ui, if reads_second { second } else { first });
+            });
+            rect.set(shown.rect);
+            if let Some(at) = point_to {
+                inspect::point_at(ui.ctx(), second, Some(at));
+            }
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(6, |ui| show(ui, false, None));
+    let mut point_to = Some(9);
+    let passes = frames.frame(vec![], |ui| show(ui, true, point_to.take()));
+    let runs = last_pass_measuring_runs(&frames.ctx);
+    assert_eq!(passes, 2, "the edit reruns the pass");
+    assert!(measured(&runs, &body_seen), "the rerun measures the body whose real run read the edited value: {runs:?}");
+    assert!((rect.get().width() - 130.0).abs() < 0.5, "the body shows the edited width in the frame: {:?}", rect.get());
+}
+
+/// Whether `runs` holds a measuring run of the body whose record is `body`.
+fn measured(runs: &[(egui::Id, u32)], body: &RefCell<Seen>) -> bool {
+    let id = body.borrow().id;
+    assert!(id.is_some(), "the body showed");
+    runs.iter().any(|(run, _)| Some(*run) == id)
+}
+
+/// A rerun measures again a body whose content read a framework input (the focus), which can differ between passes,
+/// and lets a sibling body that read none take its kept transcript.
+#[trial]
+fn a_rerun_that_may_deliver_input_measures_the_bodies_that_read_input() {
+    let (sensing, plain) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let (sensing_body, plain_body) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), |ui| {
+            Panel::new().layout(BodyLayout::row()).seen(&sensing_body).id_salt("sensing").show(ui, |ui, _| {
+                let width = if craft_ui::runtime::focus::has_any(ui.ctx()) { 90.0 } else { 40.0 };
+                Probe::new(&sensing).size(Vec2::new(width, 12.0)).id_salt("focus probe").show(ui);
+            });
+            Panel::new().layout(BodyLayout::row()).seen(&plain_body).id_salt("plain").show(ui, |ui, _| {
+                Probe::new(&plain).size(Vec2::new(70.0, 12.0)).id_salt("probe").show(ui);
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(6, show);
+    let (passes, runs) = rerun_frame(&mut frames, Asker::Edit, vec![], show);
+    assert_eq!(passes, 2, "the edit reruns the pass");
+    assert!(measured(&runs, &sensing_body), "the body that read the focus measures again: {runs:?}");
+    assert!(!measured(&runs, &plain_body), "the body that read no input takes its kept transcript: {runs:?}");
+    assert!((sensing.borrow().rect.width() - 40.0).abs() < 0.5, "nothing holds focus: {:?}", sensing.borrow().rect);
+}
+
+/// A leaf as wide as its bound value, or as `fixed` when given; it sets its value to `set_to` when given.
+#[derive(Component)]
+struct Width<'a> {
+    #[common]
+    common: Common,
+    value: Bind<'a, f32>,
+    fixed: Option<f32>,
+    set_to: Option<f32>,
+}
+
+impl Component for Width<'_> {
+    const ROLE: Role = Role::None;
+    type Style = PlainStyle;
+    type Output = EditResponse<f32>;
+
+    fn style(_: &StyleCx<'_>, _: WidthStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(self.fixed.unwrap_or_else(|| cx.value().copied().unwrap_or(0.0)), 10.0)
+    }
+
+    fn bind(&mut self) -> Option<BindMut<'_, f32>> {
+        Some(self.value.reborrow())
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if let Some(to) = self.set_to.take() {
+            cx.set(to);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<f32> {
+        cx.edit_response()
+    }
+}
+
+/// An edit of a value one body's measuring run read, made after that body ran, reruns the pass: the rerun measures
+/// that body again and shows the new value in the same frame, in two passes, while a sibling body beside it that read
+/// nothing edited takes its kept transcript. The layout equals a fresh measurement of the edited content.
+#[trial]
+fn an_edit_rerun_measures_only_the_bodies_that_read_the_edited_value() {
+    let record = egui::Id::unique("read record");
+    let sibling = RefCell::new(Seen::default());
+    let (reader_body, sibling_body) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let reader_rect = Cell::new(Rect::NOTHING);
+    // `before` points the record before anything reads it, `after` once the reader body ran.
+    let show = |ui: &mut Ui, before: Option<usize>, after: Option<usize>| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), |ui| {
+            if let Some(at) = before {
+                inspect::point_at(ui.ctx(), record, Some(at));
+            }
+            let shown = Panel::new().layout(BodyLayout::row()).seen(&reader_body).id_salt("reader").show(ui, |ui, _| {
+                pointed_block(ui, record);
+            });
+            reader_rect.set(shown.rect);
+            Panel::new().layout(BodyLayout::row()).seen(&sibling_body).id_salt("sibling").show(ui, |ui, _| {
+                Probe::new(&sibling).size(Vec2::new(70.0, 12.0)).id_salt("probe").show(ui);
+            });
+            if let Some(at) = after {
+                inspect::point_at(ui.ctx(), record, Some(at));
+            }
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(6, |ui| show(ui, None, None));
+    let mut after = Some(11);
+    let passes = frames.frame(vec![], |ui| show(ui, None, after.take()));
+    let runs = last_pass_measuring_runs(&frames.ctx);
+    assert_eq!(passes, 2, "the edit reruns the pass once, which shows the new value");
+    assert!(measured(&runs, &reader_body), "the rerun measures the body that read the edited value: {runs:?}");
+    assert!(!measured(&runs, &sibling_body), "the sibling that read nothing edited takes its kept transcript: {runs:?}");
+    assert!((reader_rect.get().width() - 150.0).abs() < 0.5, "the reader shows the edited width in the frame: {:?}", reader_rect.get());
+    let edited = (reader_rect.get(), sibling.borrow().rect);
+    let mut fresh = Frames::new();
+    fresh.idle(6, |ui| show(ui, Some(11), None));
+    assert_eq!((reader_rect.get(), sibling.borrow().rect), edited, "the layout after the rerun equals a fresh measurement");
+}
+
+/// An edit of a value read only inside a measurement nested in an enclosing body's real run (a hidden page's body)
+/// reruns the pass, and the rerun measures the enclosing body again: its layout equals a fresh measurement of the
+/// edited content.
+#[trial]
+fn an_edit_of_a_value_a_nested_measurement_read_measures_the_enclosing_body_again() {
+    let record = egui::Id::unique("nested record");
+    let outer_body = RefCell::new(Seen::default());
+    let outer_rect = Cell::new(Rect::NOTHING);
+    // The hidden page's body reads the record when `reads`, which starts in the frame of the edit.
+    let show = |ui: &mut Ui, reads: bool, before: Option<usize>, after: Option<usize>| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), |ui| {
+            if let Some(at) = before {
+                inspect::point_at(ui.ctx(), record, Some(at));
+            }
+            let outer = Panel::new().layout(BodyLayout::row()).seen(&outer_body).id_salt("outer").show(ui, |ui, _| {
+                Pages::new("pages", &[0, 1], &0).show(ui, |ui, page| {
+                    if *page == 0 {
+                        Block::new(Vec2::new(40.0, 12.0)).show(ui);
+                        return;
+                    }
+                    Panel::new().layout(BodyLayout::row()).id_salt("hidden").show(ui, |ui, _| {
+                        let steps = if reads { inspect::pointed(ui.ctx(), record).unwrap_or(0) } else { 0 };
+                        Block::new(Vec2::new(40.0 + 10.0 * steps as f32, 12.0)).show(ui);
+                    });
+                });
+            });
+            outer_rect.set(outer.rect);
+            if let Some(at) = after {
+                inspect::point_at(ui.ctx(), record, Some(at));
+            }
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(6, |ui| show(ui, false, None, None));
+    let mut after = Some(11);
+    let passes = frames.frame(vec![], |ui| show(ui, true, None, after.take()));
+    let runs = last_pass_measuring_runs(&frames.ctx);
+    let edited = outer_rect.get();
+    assert_eq!(passes, 2, "the edit reruns the pass");
+    assert!(measured(&runs, &outer_body), "the rerun measures the enclosing body: {runs:?}");
+    assert!((edited.width() - 150.0).abs() < 0.5, "the enclosing body takes the edited width of the hidden page in the frame: {edited:?}");
+    let mut fresh = Frames::new();
+    fresh.idle(6, |ui| show(ui, true, Some(11), None));
+    assert_eq!(outer_rect.get(), edited, "the layout after the rerun equals a fresh measurement");
 }
