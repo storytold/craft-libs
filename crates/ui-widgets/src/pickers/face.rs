@@ -48,6 +48,8 @@ pub enum FaceKind {
     /// A chip on a bar's line: a thumbnail at `size.icon.sm` over its caption and the chevron beside them, with the
     /// field's padding at the start and end only.
     Chip,
+    /// A card: a thumbnail at `size.thumb.sm`, the name over a muted elided detail, and no chevron.
+    Card,
 }
 
 /// The closed box of a picker: `text` elided to the room left of a trailing chevron. The box is as wide as the text
@@ -110,6 +112,13 @@ impl<'a> SelectFace<'a> {
     pub fn thumb(mut self, aspect: ThumbAspect, paint: impl FnOnce(&ContentPainterCx, Rect) + 'a) -> Self {
         self.thumb = Some((aspect, Box::new(paint)));
         self
+    }
+
+    /// A muted line of `text` under the name, elided to the room; it shows on a `FaceKind::Card` face.
+    #[must_use]
+    pub fn detail(self, text: impl Into<Label>) -> Self {
+        let _ = text;
+        todo!("ct.C25")
     }
 
     fn sample() -> SelectFace<'static> {

@@ -308,6 +308,14 @@ pub struct Swatch<T: Value + 'static = ()> {
     picker: Option<String>,
     /// The glyph an icon cell paints over its empty well, in place of a colour.
     icon: Option<IconId>,
+    /// A short caption near the top of the well in the contrasting ink; it is not in the accessible name.
+    #[prop(into)]
+    #[allow(dead_code)] // P3(outputs-w2): ot.F13
+    caption: Option<crate::runtime::env::Label>,
+    /// A bar along the well's bottom in the theme's data colour.
+    #[prop]
+    #[allow(dead_code)] // P3(outputs-w2): ot.F14
+    bar: Option<crate::style::DataChannel>,
     /// The payload a drag from the well carries, set by [`drag`](Swatch::drag).
     drag: Option<Arc<dyn Any + Send + Sync>>,
     checked: bool,
@@ -335,6 +343,8 @@ impl Swatch<()> {
             mixed_mark: MixedMark::default(),
             picker: None,
             icon: None,
+            caption: None,
+            bar: None,
             drag: None,
             checked: false,
             activation: None,
@@ -369,6 +379,8 @@ impl<T: Value + 'static> Swatch<T> {
             mixed_mark: self.mixed_mark,
             picker: self.picker,
             icon: self.icon,
+            caption: self.caption,
+            bar: self.bar,
             drag: self.drag,
             checked: false,
             activation: None,
@@ -400,9 +412,17 @@ pub struct CellMarks {
     pub transparent: bool,
     /// The source-colour corner triangle.
     pub source: Option<Srgba>,
+    /// A corner triangle at the top end corner in the contrasting ink.
+    pub inverted: bool,
 }
 
 impl CellMarks {
+    /// Sets the inverted mark.
+    #[must_use]
+    pub fn inverted(self, on: bool) -> Self {
+        Self { inverted: on, ..self }
+    }
+
     /// Sets the edge mark.
     #[must_use]
     pub fn edge(self, on: bool) -> Self {

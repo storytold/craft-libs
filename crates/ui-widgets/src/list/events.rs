@@ -17,6 +17,7 @@ use craft_theme::TypeRole;
 use craft_theme::variant::Tone;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::ops::Range;
 
 /// How bad an event is; ordered, so a filter keeps the levels at or above its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -25,6 +26,8 @@ pub enum EventLevel {
     /// For information.
     #[default]
     Info,
+    /// A step that finished well.
+    Success,
     /// Worth a look.
     Warning,
     /// Something failed.
@@ -35,6 +38,7 @@ impl EventLevel {
     fn icon(self) -> IconId {
         match self {
             EventLevel::Info => IconId::new("info"),
+            EventLevel::Success => todo!("ot.F1"),
             EventLevel::Warning => IconId::new("warning"),
             EventLevel::Error => IconId::new("error"),
         }
@@ -43,6 +47,7 @@ impl EventLevel {
     fn tone(self) -> Tone {
         match self {
             EventLevel::Info => Tone::Info,
+            EventLevel::Success => Tone::Good,
             EventLevel::Warning => Tone::Warn,
             EventLevel::Error => Tone::Bad,
         }
@@ -51,6 +56,7 @@ impl EventLevel {
     fn word(self, words: &EventWords) -> &str {
         match self {
             EventLevel::Info => words.info.as_str(),
+            EventLevel::Success => words.success.as_str(),
             EventLevel::Warning => words.warning.as_str(),
             EventLevel::Error => words.error.as_str(),
         }
@@ -73,12 +79,21 @@ pub struct LogEvent {
     pub count: u32,
     /// When, in milliseconds since the Unix epoch, from the app's clock.
     pub time_ms: u64,
+    /// A byte range of `message` shown in the strong weight.
+    pub strong: Option<Range<usize>>,
 }
 
 impl LogEvent {
     /// An event `id` of `level` from `source` that says `message`, once, at `time_ms`.
     pub fn new(id: u64, level: EventLevel, source: impl Into<String>, message: impl Into<String>, time_ms: u64) -> Self {
-        LogEvent { id, level, source: source.into(), message: message.into(), count: 1, time_ms }
+        LogEvent { id, level, source: source.into(), message: message.into(), count: 1, time_ms, strong: None }
+    }
+
+    /// A byte range of `message` in the strong weight; an invalid range is ignored.
+    #[must_use]
+    pub fn strong(self, run: Range<usize>) -> Self {
+        let _ = run;
+        todo!("ot.F3")
     }
 
     /// The event happened `count` times in a row.
@@ -133,6 +148,8 @@ pub struct EventLogState {
 pub struct LevelCounts {
     /// Events of `Info`.
     pub info: usize,
+    /// Events of `Success`.
+    pub success: usize,
     /// Events of `Warning`.
     pub warning: usize,
     /// Events of `Error`.
@@ -171,6 +188,7 @@ impl<'a> EventLog<'a> {
         self.events.iter().fold(LevelCounts::default(), |mut counts, event| {
             match event.level {
                 EventLevel::Info => counts.info += 1,
+                EventLevel::Success => counts.success += 1,
                 EventLevel::Warning => counts.warning += 1,
                 EventLevel::Error => counts.error += 1,
             }

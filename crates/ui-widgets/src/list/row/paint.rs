@@ -72,6 +72,7 @@ impl ListRow<'_> {
                         TrailingFace::Strong(text) => {
                             ui.draw().text(*slot, &trailing_run(text, true));
                         }
+                        TrailingFace::Toggle { .. } => todo!("bk.F1"),
                     }
                 }
             }

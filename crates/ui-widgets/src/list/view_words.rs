@@ -17,6 +17,7 @@ craft_ui::words! {
     /// The words of the event list: level names, row text and the count beside each level.
     pub struct EventWords {
         info: "eventLog.info" = "Info";
+        success: "eventLog.success" = "Success";
         warning: "eventLog.warning" = "Warning";
         error: "eventLog.error" = "Error";
         /// An event that happened several times in a row: `{message}`, `{count}`.

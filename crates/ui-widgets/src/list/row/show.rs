@@ -83,6 +83,7 @@ impl Component for ListRow<'_> {
             RowInk::Normal | RowInk::Accent => text.normal,
             RowInk::Muted => text.muted,
             RowInk::Dimmed => text.faint,
+            RowInk::Tone => todo!("ot.F7"),
         };
         let label = if key.ink == RowInk::Accent { colors.accent.text } else { base };
         // A side menu's row names its place in the large body role, as the menu's buttons do.

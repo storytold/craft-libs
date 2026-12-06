@@ -180,6 +180,13 @@ impl ToggleCell {
         self
     }
 
+    /// The glyph inks in `tone` against the row surface.
+    #[must_use]
+    pub fn tone(self, tone: craft_theme::variant::Tone) -> Self {
+        let _ = tone;
+        todo!("ly.F24")
+    }
+
     /// Whether an off cell draws its off icon, under the pointer when `hovered`.
     pub(super) fn shows_off(&self, hovered: bool) -> bool {
         !self.empty_off && (self.always_visible || hovered)

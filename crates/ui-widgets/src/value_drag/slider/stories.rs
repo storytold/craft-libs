@@ -122,7 +122,13 @@ fn slider(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let size = *data.choice("size", ControlSize::Md, &[("Sm", ControlSize::Sm), ("Md", ControlSize::Md)]);
     let disabled = *data.value("disabled", false);
     let unfilled = *data.value("unfilled_track", false);
-    Slider::new(data.bind_ranged("value", 40.0, RANGE), RANGE).label("Opacity").size(size).enabled(!disabled).fill(!unfilled).show(ui).into()
+    Slider::new(data.bind_ranged("value", 40.0, RANGE), RANGE)
+        .label("Opacity")
+        .size(size)
+        .enabled(!disabled)
+        .fill(if unfilled { super::SliderFill::None } else { super::SliderFill::Start })
+        .show(ui)
+        .into() // P3(controls-w2): ct.C17
 }
 
 #[story(Slider<'static>, covers = [Mixed], drive = Drive::Never, group = "States", title = "Mixed")]
@@ -144,7 +150,7 @@ fn slider_labelled_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(Slider<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Unfilled")]
 fn slider_unfilled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    Slider::new(data.bind("value", 40.0), RANGE).fill(false).label("Opacity").show(ui).into()
+    Slider::new(data.bind("value", 40.0), RANGE).fill(super::SliderFill::None).label("Opacity").show(ui).into() // P3(controls-w2): ct.C17
 }
 
 #[story(Slider<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Value in words")]

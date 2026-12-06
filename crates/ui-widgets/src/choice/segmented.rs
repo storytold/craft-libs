@@ -7,13 +7,14 @@
 
 use crate::buttons::ActiveLook;
 use crate::buttons::face::{self, FaceLook, FaceSpec};
+use crate::buttons::icon_button::MarkerStyle;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Name, PaintUi, PartsCx, Props as _, Role, SetPosition,
 };
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
-use craft_behavior::{Flow, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
+use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
 use craft_theme::{Rgba, Stateful, States};
 use egui::{Rect, Vec2, pos2, vec2};
 
@@ -30,6 +31,9 @@ pub struct SegmentedStyle {
     /// Between neighbouring segments.
     gap: f32,
     height: f32,
+    /// The dot on the folded strip's icon button.
+    #[allow(dead_code)] // P3(assets-w3): as.F14
+    marker: MarkerStyle,
 }
 
 /// A row of segments over one value. A `Mixed` binding picks none.
@@ -46,7 +50,7 @@ pub struct Segmented<'a, T: Value + 'static> {
 }
 
 /// How a [`Segmented`] row lays its segments out.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SegmentedLayout {
     /// One row of segments, whatever the room: in a narrower one the segments are cut at the strip's edges.
@@ -55,6 +59,12 @@ pub enum SegmentedLayout {
     /// narrower than one row; in a row or bar they keep one line.
     #[default]
     Wrap,
+    /// One line while it fits; otherwise one icon button with a marker dot that opens the entries in a menu (an
+    /// optional row ends with "Show all"). The fit is decided at measure from the room.
+    Fold {
+        /// The icon of the button the strip folds into.
+        icon: IconId,
+    },
 }
 
 impl<'a, T: Value + 'static> Segmented<'a, T> {
@@ -68,7 +78,18 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     fn part(at: usize) -> PartRef {
         SEGMENT.at(at as u64)
     }
+}
 
+impl<'a, T: Value> Segmented<'a, Option<T>> {
+    /// A row over an optional `value` named `label`, one segment per entry; picking the picked segment again writes
+    /// `None`.
+    pub fn optional(label: impl Into<Label>, value: Bind<'a, Option<T>>, entries: &'a [Entry<Option<T>>]) -> Self {
+        let _ = (label, value, entries);
+        todo!("as.F13")
+    }
+}
+
+impl<'a, T: Value + 'static> Segmented<'a, T> {
     fn position_of(&self, value: Option<&T>) -> Option<usize> {
         let value = value?;
         self.entries.iter().position(|entry| entry.value() == Some(value))
@@ -162,7 +183,7 @@ impl Placement {
 
 impl<T: Value + 'static> Component for Segmented<'_, T> {
     const ROLE: Role = Role::RADIO_GROUP;
-    const OVERLAYS: bool = false;
+    const OVERLAYS: bool = true;
     type Style = SegmentedStyle;
     type Output = EditResponse<T>;
 
@@ -173,6 +194,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             focus: cx.focus_look(),
             gap: cx.tokens.space.gap.item,
             height: control.height,
+            marker: MarkerStyle::of(cx),
         }
     }
 

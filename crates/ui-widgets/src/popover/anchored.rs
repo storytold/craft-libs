@@ -10,7 +10,7 @@ use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::{CancelRule, Metrics, Mixed, Sense};
-use egui::{Pos2, Response};
+use egui::{Pos2, Response, Ui};
 
 /// The style of a popover: the surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -129,6 +129,14 @@ impl<'a> Popover<'a> {
                 overlay.resizable(false)
             }
         })
+    }
+
+    /// A header region filled by `header`, a move handle over a rule: the popover becomes movable, and
+    /// `cx.request_close()` in the header closes it with `CloseReason::Requested`.
+    #[must_use]
+    pub fn header(self, header: impl FnMut(&mut Ui, &mut crate::contract::BodyCx<'_>) + 'a) -> Self {
+        let _ = header;
+        todo!("ct.C37")
     }
 
     /// Hangs the popover from `at`, a point in the parent's layer space, instead of from an opener.

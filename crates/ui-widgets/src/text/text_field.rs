@@ -72,6 +72,10 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     #[prop]
     #[style_key]
     look: FieldLook,
+    /// Where an idle field's text that does not fit is cut; editing shows the whole text.
+    #[prop]
+    #[allow(dead_code)] // P3(outputs-w2): ot.F12
+    elide: crate::display::Elide,
     /// The adornments before the text, in reading order.
     leading: Vec<Adornment>,
     /// The field reserves and paints a chevron at the end, for the host's popup.
@@ -144,6 +148,7 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             search: false,
             clear_button: true,
             look: FieldLook::Normal,
+            elide: crate::display::Elide::Off,
             leading: Vec::new(),
             arrow: false,
             drives: None,

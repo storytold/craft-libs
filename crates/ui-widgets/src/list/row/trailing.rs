@@ -41,9 +41,30 @@ pub enum TrailingFace {
     },
     /// A short text in the caption role's semibold face, as wide as it measures (a layer's `fx`).
     Strong(Label),
+    /// A toggle in `ToggleButton`'s icon face: `icon` while off and `on_icon` (else `icon`) while `on`. A press reports
+    /// `RowEvent::Trailing` and the part reads as a toggle to a screen reader.
+    Toggle {
+        /// The icon while off, and while on when `on_icon` is `None`.
+        icon: IconSpec<'static>,
+        /// The icon while on.
+        on_icon: Option<IconSpec<'static>>,
+        /// Whether the toggle is on.
+        on: bool,
+    },
 }
 
 impl TrailingFace {
+    /// A toggle face showing `icon`, `on` or not.
+    pub const fn toggle(icon: IconSpec<'static>, on: bool) -> Self {
+        TrailingFace::Toggle { icon, on_icon: None, on }
+    }
+
+    /// A toggle face showing `off` while off and `on` while `is_on`.
+    pub fn toggle_icons(off: IconSpec<'static>, on: IconSpec<'static>, is_on: bool) -> Self {
+        let _ = (off, on, is_on);
+        todo!("bk.F1")
+    }
+
     /// A disclosure face of `open`.
     pub const fn disclosure(open: bool) -> Self {
         TrailingFace::Disclosure { open }

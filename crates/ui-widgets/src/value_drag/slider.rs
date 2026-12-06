@@ -77,6 +77,19 @@ fn model_grid_landing(value: f64, step: f64, bounds: (f64, f64)) -> Option<f64> 
     Some(if landed.is_nan() { bounds.0 } else { landed.clamp(bounds.0, bounds.1) })
 }
 
+/// How much of a slider's track is filled.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum SliderFill {
+    /// No fill.
+    None,
+    /// From the start edge to the thumb.
+    #[default]
+    Start,
+    /// From a value to the thumb, with a mark at the value; from the bottom on a vertical track.
+    From(f64),
+}
+
 /// A slider over `range`.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Slider<'a> {
@@ -98,9 +111,17 @@ pub struct Slider<'a> {
     /// How positions along the track map to values.
     #[prop]
     scale: SliderScale,
-    /// Whether the part of the track from the start edge to the thumb is filled.
+    /// Which part of the track is filled: none, from the start edge to the thumb, or from a value to the thumb.
     #[prop]
-    fill: bool,
+    fill: SliderFill,
+    /// The colour from data or channel that inks the fill, in place of the track's filled ink.
+    #[prop]
+    #[allow(dead_code)] // P3(controls-w2): ct.C18
+    hue: Option<crate::style::Hue>,
+    /// The axis the track runs along; `Axis::Y` lays it out from the bottom up.
+    #[prop]
+    #[allow(dead_code)] // P3(controls-w2): ct.C19
+    axis: craft_behavior::Axis,
     /// The shape of the thumb.
     #[prop]
     thumb: SliderThumb,
@@ -183,7 +204,9 @@ impl<'a> Slider<'a> {
             step: None,
             stepper: None,
             scale: SliderScale::Linear,
-            fill: true,
+            fill: SliderFill::Start,
+            hue: None,
+            axis: craft_behavior::Axis::X,
             thumb: SliderThumb::Round,
             hide_empty_thumb: false,
             marks: Marks::default(),
@@ -281,7 +304,7 @@ impl<'a> Slider<'a> {
 
     /// The track in `rect` for a thumb of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &SliderStyle, flow: Flow) -> Along {
-        Along { area: self.marks.area(rect, &style.track), flow, thumb: style.thumb.x }
+        Along { area: self.marks.area(rect, &style.track), flow, thumb: style.thumb.x, axis: self.axis }
     }
 }
 
@@ -586,7 +609,7 @@ impl Component for Slider<'_> {
         let centre = Pos2::new(along.x(scale.position(value.unwrap_or_else(|| scale.place(f64::NAN)))), along.area.center().y);
         if !faced {
             let reach = (centre.x - flow.start_x()).abs();
-            let fill = value.filter(|_| self.fill).map(|_| Fill { color: cx.resolve(&style.track.filled), from: 0.0, to: reach });
+            let fill = value.filter(|_| self.fill != SliderFill::None).map(|_| Fill { color: cx.resolve(&style.track.filled), from: 0.0, to: reach });
             track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), fill);
         }
         let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };

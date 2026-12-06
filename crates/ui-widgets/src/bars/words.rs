@@ -10,6 +10,7 @@ craft_ui::words! {
         items_more: "bars.itemsMore" = "More";
         align_bar: "bars.alignBar" = "Align and distribute";
         breadcrumb_hidden: "bars.breadcrumbHidden" = "Show the whole path";
+        breadcrumb_level: "bars.breadcrumbLevel" = "Browse this level";
         constraint_style: "bars.constraintStyle" = "Style";
         constraint_normal: "bars.constraintNormal" = "Normal";
         constraint_fixed_ratio: "bars.constraintFixedRatio" = "Fixed Ratio";

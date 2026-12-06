@@ -42,6 +42,9 @@ pub enum PictureSize {
     /// The whole room the parent gives, with the picture drawn as `Fit` draws it but in the room's middle: a slide
     /// preview that a window centres in its body. A room unbounded in either axis behaves as `Fit`.
     FitCentred,
+    /// The full width of the room at `size.thumb.band` height whatever the aspect; with no finite room, as wide as
+    /// high.
+    Band,
 }
 
 /// The style of a picture.
@@ -143,6 +146,13 @@ impl<'a> Picture<'a> {
         Picture::from_source(label, Source::Svg(svg))
     }
 
+    /// Paints `paint` over the full rect after the picture; measure, sense and access are unchanged.
+    #[must_use]
+    pub fn over(self, paint: impl Fn(&ContentPainterCx, Rect) + 'a) -> Self {
+        let _ = paint;
+        todo!("pp.F3")
+    }
+
     fn from_source(label: impl Into<Label>, source: Source<'a>) -> Self {
         Picture { common: Common::new(), revision: Revision::default(), source, aspect: None, extent: PictureSize::Icon, checker: true }.label(label)
     }
@@ -174,11 +184,15 @@ impl Component for Picture<'_> {
             PictureSize::Icon | PictureSize::DevicePixels | PictureSize::Fill | PictureSize::Fit | PictureSize::FitCentred => cx.control().icon,
             PictureSize::Thumb(step) => step.pick([thumbs.sm, thumbs.md, thumbs.lg]),
             PictureSize::Sample(step) => step.pick([thumbs.sample.sm, thumbs.sample.md, thumbs.sample.lg]),
+            PictureSize::Band => thumbs.band,
         };
         PictureStyle { metrics: Metrics::new(), height }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if self.extent == PictureSize::Band {
+            todo!("pt.T2");
+        }
         if let (PictureSize::DevicePixels, Source::Image { key, image }) = (self.extent, &self.source) {
             // The texture is the measured content: its size is known only once the image is made, so it is made here
             // and `paint` finds it at this revision and makes nothing.

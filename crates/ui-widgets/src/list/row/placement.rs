@@ -276,7 +276,8 @@ impl ListRow<'_> {
             self.toggle_columns.clone_from(&facts.toggles);
             self.toggle_keys.clone_from(&facts.toggle_keys);
             self.closed_toggles.clone_from(&facts.closed_toggles);
-            self.aligns = facts.aligns.iter().map(|(key, align, tabular)| (key.clone(), halign(*align), *tabular)).collect();
+            // P3(fw-list-rows): ot.F8b
+            self.aligns = facts.aligns.iter().map(|(key, align, tabular, wrap)| (key.clone(), halign(*align), *tabular, *wrap)).collect();
             if self.pressed.is_none() {
                 self.pressed.clone_from(&facts.pressed);
             }
@@ -487,7 +488,7 @@ impl ListRow<'_> {
 
     /// The alignment of a column's text and whether its figures are tabular.
     pub(super) fn align_of(&self, column: &ColumnKey) -> (HAlign, bool) {
-        self.aligns.iter().find(|(key, ..)| key == column).map_or((HAlign::Start, false), |(_, align, numeric)| (*align, *numeric))
+        self.aligns.iter().find(|(key, ..)| key == column).map_or((HAlign::Start, false), |(_, align, numeric, _)| (*align, *numeric)) // P3(fw-list-rows): ot.F8b
     }
 
     /// The look of the text cell of `column`.

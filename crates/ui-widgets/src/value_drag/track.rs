@@ -211,6 +211,9 @@ pub(crate) struct Along {
     pub area: Rect,
     pub flow: Flow,
     pub thumb: f32,
+    /// The axis the track runs along.
+    #[allow(dead_code)] // P3(controls-w2): ct.C19
+    pub axis: craft_behavior::Axis,
 }
 
 impl Along {

@@ -350,6 +350,13 @@ impl<'a> Menu<'a> {
         self.with_layer(|overlay| overlay.opener_anchor(anchor))
     }
 
+    /// A menu row named `label` with the leaf `field` at its value place: one roving stop, Enter or a click edits,
+    /// Escape leaves the edit first, and an edit never reports `ran`, so the menu stays open.
+    pub fn field_row<C: crate::contract::Show>(ui: &mut Ui, label: impl Into<Label>, field: C) -> C::Output {
+        let _ = (ui, label, field);
+        todo!("ot.F16")
+    }
+
     /// A row that opens a submenu showing the rows of `body`, for use inside a menu body. The menu level holds which
     /// submenu row is open, so resting on a second submenu row closes the first.
     pub fn submenu_row(ui: &mut Ui, label: impl Into<Label>, body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> MenuItemOutput {

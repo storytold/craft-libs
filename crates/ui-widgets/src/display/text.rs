@@ -44,6 +44,19 @@ pub enum Elide {
     Path,
 }
 
+impl Elide {
+    /// The line cut a text laid out with this elision takes.
+    pub const fn wrap(self) -> Wrap {
+        match self {
+            Elide::Off => Wrap::Wrap,
+            Elide::End => Wrap::Elide,
+            Elide::Middle => Wrap::ElideMiddle,
+            Elide::Start => Wrap::ElideStart,
+            Elide::Path => Wrap::ElidePath,
+        }
+    }
+}
+
 /// The style of static text.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -70,6 +83,10 @@ pub struct Text {
     #[style_key]
     #[prop]
     tone: Option<Tone>,
+    /// The colour from data or channel that inks the text in place of its shade and tone.
+    #[prop]
+    #[allow(dead_code)] // P3(controls-w3): ct.C23
+    hue: Option<crate::style::Hue>,
     /// The type role.
     #[style_key]
     #[prop]
@@ -99,6 +116,7 @@ impl Text {
             common: Common::new(),
             shade: Shade::Normal,
             tone: None,
+            hue: None,
             role: TypeRole::Body,
             elide: Elide::Off,
             spans: Vec::new(),

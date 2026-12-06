@@ -17,7 +17,7 @@ fn shown(layout: SegmentedLayout) -> (Rect, Vec<Rect>, f32) {
     let id = Id::unique("segmented layout");
     let mut fixture = Fixture::new(move |ui| {
         let entries: Vec<Entry<u8>> = (0..).zip(NAMES).map(|(at, name)| Entry::new(at, name)).collect();
-        let _ = Segmented::new("Combine", Bind::given(0_u8), &entries).layout(layout).id(id).show(ui);
+        let _ = Segmented::new("Combine", Bind::given(0_u8), &entries).layout(layout.clone()).id(id).show(ui); // P3(assets-w3): as.F14
     });
     fixture.room(Vec2::new(ROOM, 300.0)).settle();
     let row = fixture.node_of(id).expect("the segmented row's node").rect;

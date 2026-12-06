@@ -101,6 +101,9 @@ pub struct TabStripOutput<K> {
     pub empty_double: bool,
     /// The overflow button, when some tabs do not fit: its rect in screen space and the id of its accessibility node.
     pub overflow: Option<(Rect, Id)>,
+    /// The entry the user picked in a `StripEnd::select` item: the item's index among the end items and the entry's
+    /// value.
+    pub end_picked: Option<(usize, String)>,
 }
 
 impl<K> Outcome for TabStripOutput<K> {
@@ -1018,7 +1021,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             mods: craft_keymap::Mods::NONE,
         }));
         response.events = kept;
-        TabStripOutput { response, closed, menu, picked, torn_off: torn, tab_rects, empty_drag, empty_double, overflow }
+        TabStripOutput { response, closed, menu, picked, torn_off: torn, tab_rects, empty_drag, empty_double, overflow, end_picked: None } // P3(outputs-w2): ot.F17
     }
 }
 

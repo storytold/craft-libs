@@ -7,6 +7,8 @@ craft_ui::words! {
         swatch_mixed: "choice.swatchMixed" = "Mixed";
         swatch_none: "choice.swatchNone" = "None";
         swatch_empty: "choice.swatchEmpty" = "Empty";
+        show_all: "choice.showAll" = "Show all";
+        inverted: "choice.inverted" = "Inverted";
         swatch_split: template "choice.swatchSplit" = "{before} / {after}";
         stars: count "choice.ratingStars" = "{n} star" | "{n} stars";
     }

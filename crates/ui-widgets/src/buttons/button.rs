@@ -101,6 +101,12 @@ pub struct ButtonOutput {
     pub held: bool,
     /// The pointer's stay over the button: hovered, entered, left and clicked under the pointer.
     pub hover: Hover,
+    /// The press phase of a button that holds the pointer; `None` otherwise.
+    pub gesture: Option<craft_behavior::GesturePhase>,
+    /// This pass's pointer motion while the button is held; zero otherwise.
+    pub drag_delta: Vec2,
+    /// The wheel share this pass's input gave the button while it is held; zero otherwise.
+    pub wheel: Vec2,
 }
 
 impl ButtonOutput {
@@ -116,7 +122,17 @@ impl ButtonOutput {
             _ => Mods::NONE,
         };
         let held = cx.press().phase.button_down() && cx.press().phase.start().is_some_and(|start| start.button == PointerButton::Primary);
-        ButtonOutput { response: cx.response.clone(), clicks, mods, held, hover: cx.hover() }
+        // P3(controls-w4): ct.C27
+        ButtonOutput {
+            response: cx.response.clone(),
+            clicks,
+            mods,
+            held,
+            hover: cx.hover(),
+            gesture: None,
+            drag_delta: Vec2::ZERO,
+            wheel: Vec2::ZERO,
+        }
     }
 
     /// Whether the button was clicked this pass, by pointer or by key, by the framework's click rule. It stands in
@@ -219,6 +235,10 @@ pub struct Button<'a> {
     #[style_key]
     #[prop(flag)]
     tight: bool,
+    /// The button holds the pointer while it is held, so a drag past the window edge keeps reporting motion.
+    #[prop(flag)]
+    #[allow(dead_code)] // P3(controls-w4): ct.C27
+    holds_pointer: bool,
 }
 
 impl<'a> Button<'a> {
@@ -242,6 +262,7 @@ impl<'a> Button<'a> {
             expanded: None,
             arrangement: Arrangement::default(),
             tight: false,
+            holds_pointer: false,
         }
         .label(label)
     }

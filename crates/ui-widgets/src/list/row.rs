@@ -11,14 +11,13 @@ use super::toggle::ToggleCell;
 use super::view::DocumentRows;
 use super::words::ListWords;
 use crate::contract::{Common, OpenChange, RowHeight, RowPressed, RowState, Show};
-use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Span, TextRun};
+use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Span, TextRun, Wrap};
 use crate::runtime::env::Label;
-use crate::style::DataColor;
 use craft_behavior::{ColumnKey, Cursor, PartRef};
 use craft_i18n::Word;
 use craft_theme::variant::Tone;
 use craft_theme::{LabelColor, TypeRole};
-use egui::Rect;
+use egui::{Rect, Ui};
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -30,7 +29,7 @@ mod style;
 pub(crate) mod thumb;
 mod trailing;
 
-use crate::contract::Hosting;
+use crate::contract::{BodyCx, Hosting, HostingBody, Inner, ShowContainer};
 pub use output::{RowEvent, RowOutput};
 #[cfg(feature = "testing")]
 pub use placement::RowPlacement;
@@ -120,6 +119,8 @@ pub enum RowInk {
     /// `accent.text` for the label, with the icon and the text cells in `text.normal`: a row that reads as a link,
     /// such as a start page's recent file.
     Accent,
+    /// The ink of the row's tone, for the label and the text cells.
+    Tone,
 }
 
 /// The part of a row that a colour from data inks.
@@ -379,7 +380,7 @@ pub struct ListRow<'a> {
     pub(super) line_limit: Option<u8>,
     /// The colour from data that inks a part of the row. It is no style key (`DataColor` has no `Eq` or `Hash`): the
     /// part's ink is resolved where the row paints it.
-    pub(super) hue: Option<(DataColor, HueTarget)>,
+    pub(super) hue: Option<(crate::style::Hue, HueTarget)>,
     /// The document text the label is laid out as, from the collection's `document_rows`; unset, the label stays UI
     /// text.
     #[prop(vis = "pub(crate)")]
@@ -397,8 +398,8 @@ pub struct ListRow<'a> {
     #[style_key]
     pub(super) separator: bool,
     pub(super) cells: Vec<(ColumnKey, Rect)>,
-    /// Each column's alignment and whether its figures are tabular, from `columns(..)`.
-    pub(super) aligns: Vec<(ColumnKey, HAlign, bool)>,
+    /// Each column's alignment, whether its figures are tabular and how its text is cut, from `columns(..)`.
+    pub(super) aligns: Vec<(ColumnKey, HAlign, bool, Wrap)>,
     /// The columns that read in the muted look.
     pub(super) muted: Vec<ColumnKey>,
     /// The columns whose wrapped text can be selected and copied.
@@ -663,9 +664,39 @@ impl<'a> ListRow<'a> {
     /// A colour from data inks `target` of the row in place of its tone or ink, read against the row's surface; a
     /// selected row keeps the selection ink and a dimmed or disabled row its ink.
     #[must_use]
-    pub fn hue(mut self, color: DataColor, target: HueTarget) -> Self {
-        self.hue = Some((color, target));
+    pub fn hue(mut self, hue: impl Into<crate::style::Hue>, target: HueTarget) -> Self {
+        self.hue = Some((hue.into(), target));
         self
+    }
+
+    /// An outline inside the row's rect in the ink of `tone`, drawn after the selection fill and before the focus ring.
+    #[must_use]
+    pub fn outline(self, tone: Tone) -> Self {
+        let _ = tone;
+        todo!("ly.F23")
+    }
+
+    /// An outline round the thumbnail `target` in the ink of `tone`, drawn after the selection fill and before the
+    /// focus ring.
+    #[must_use]
+    pub fn thumb_outline(self, target: ThumbTarget, tone: Tone) -> Self {
+        let _ = (target, tone);
+        todo!("ly.F23")
+    }
+
+    /// Whether the trailing part `part` is enabled: a disabled part is dimmed, takes no press and reads as disabled.
+    #[must_use]
+    pub fn part_enabled(self, part: TrailingPart, on: bool) -> Self {
+        let _ = (part, on);
+        todo!("bk.F2")
+    }
+
+    /// A tone badge at the first thumbnail's end-bottom corner with the tip `status.tip`; it does not change the row's
+    /// height and does nothing for a row without a thumbnail.
+    #[must_use]
+    pub fn thumb_status(self, status: CellStatus) -> Self {
+        let _ = status;
+        todo!("bk.F4")
     }
 
     /// A status cell in `column`: a tone icon, toned text, a multi-line tip and a focusable action link. It takes the
@@ -727,6 +758,20 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn cell_field<C: Show + 'a>(mut self, column: ColumnKey, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
         self.cell_fields.push((column, Hosted { item: Some(Box::new(Hosting::new(field, output))), size: None }));
+        self
+    }
+
+    /// A container and its body in the cell of `column`, as `cell_field` hosts a component; its controls are row stops
+    /// and the row is as tall as its tallest cell.
+    #[must_use]
+    pub fn cell_body<C: ShowContainer + 'a, R: 'a>(
+        mut self,
+        column: ColumnKey,
+        container: C,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R + 'a,
+        output: impl FnOnce(Inner<C::Output, R>) + 'a,
+    ) -> Self {
+        self.cell_fields.push((column, Hosted { item: Some(Box::new(HostingBody::new(container, body, output))), size: None }));
         self
     }
 

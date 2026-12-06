@@ -181,6 +181,7 @@ pub struct Thumb {
     split: bool,
     alt_reports: bool,
     locked: bool,
+    opens: bool,
 }
 
 impl Thumb {
@@ -202,7 +203,16 @@ impl Thumb {
             split: false,
             alt_reports: false,
             locked: false,
+            opens: false,
         }
+    }
+
+    /// A double click or Enter on this thumb reports [`ThumbRowOutput::opened`] instead of the reset; Cmd/Ctrl+Backspace
+    /// still resets.
+    #[must_use]
+    pub fn opens(mut self) -> Self {
+        self.opens = true;
+        self
     }
 
     /// The triangle's fill, a colour from data; the theme's knob colour by default.
@@ -847,6 +857,8 @@ pub struct ThumbRowOutput<const N: usize> {
     /// thumb sits at one end of it at the range minimum and at the other at the maximum (the right end under a
     /// right-to-left flow). An editor places a plot or bar over it so the thumbs line up with what they edit.
     pub travel: Rangef,
+    /// The index of the `opens` thumb a double click or Enter opened this pass; `None` otherwise.
+    pub opened: Option<usize>,
 }
 
 impl<const N: usize> Outcome for ThumbRowOutput<N> {
@@ -972,6 +984,9 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
     const ROLE: Role = Role::GROUP;
     const OVERLAYS: bool = false;
     const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither);
+    fn keys(&self) -> KeyUse {
+        if self.thumbs.iter().any(|thumb| thumb.opens) { Self::KEYS.with_activate(ActivateKeys::Enter) } else { Self::KEYS }
+    }
     type Style = ThumbRowStyle;
     type Output = ThumbRowOutput<N>;
 
@@ -1239,6 +1254,6 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let running = cx.gesture().is_some();
         let travel = travel(cx.rect, cx.style.thumb.x);
         let held = running.then(|| cx.memory::<Held>().clone()).and_then(|held| held.thumb.map(|thumb| ThumbHold { thumb, mods: held.mods }));
-        ThumbRowOutput { edit: cx.edit_response(), held, travel }
+        ThumbRowOutput { edit: cx.edit_response(), held, travel, opened: None } // P3(properties-w2): pp.F10
     }
 }

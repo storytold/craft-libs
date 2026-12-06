@@ -11,7 +11,7 @@ use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, StyleCx};
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
-use crate::value_drag::{Slider, SliderScale, SliderThumb, TrackFace, TrackPress};
+use crate::value_drag::{Slider, SliderFill, SliderScale, SliderThumb, TrackFace, TrackPress};
 use craft_behavior::{Flow, Metrics, Mixed, NumberCodec, Proposal, Sense, decimals_for_step};
 use egui::{Rect, Response, Vec2, pos2};
 use std::ops::{Deref, RangeInclusive};
@@ -149,9 +149,13 @@ pub struct SliderField<'a> {
     /// A unit shown after the number, for a quantity with no `UnitKind` (a font axis).
     #[prop(into)]
     unit: Option<Label>,
-    /// Whether the part of the track before the thumb is filled.
+    /// Which part of the track is filled.
     #[prop]
-    fill: bool,
+    fill: SliderFill,
+    /// The colour from data or channel that inks the slider's fill.
+    #[prop]
+    #[allow(dead_code)] // P3(controls-w2): ct.C20
+    hue: Option<crate::style::Hue>,
     /// The look of the track in place of the groove and the fill (a colour gradient).
     #[prop]
     track_face: Option<TrackFace<'a>>,
@@ -249,7 +253,8 @@ impl<'a> SliderField<'a> {
             unit_kind: None,
             lengths: None,
             unit: None,
-            fill: true,
+            fill: SliderFill::Start,
+            hue: None,
             track_face: None,
             thumb: SliderThumb::Round,
             field_sizing: None,
@@ -345,7 +350,7 @@ struct Look {
     unit_kind: Option<UnitKind>,
     lengths: Option<LengthUnits>,
     unit: Option<Label>,
-    fill: bool,
+    fill: SliderFill,
     thumb: SliderThumb,
     /// The reset value of the composite's own binding, which both children restore on a double click.
     reset: Option<f64>,

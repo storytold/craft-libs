@@ -95,6 +95,13 @@ impl<'a, K: Value + 'static> BreadcrumbBar<'a, K> {
         BreadcrumbBar { common: Common::new(), crumbs, picked: None, laid: Laid::default(), whole: Label::Empty }.label(label)
     }
 
+    /// A bar named `label` over `crumbs` with a level menu button in each separator slot and after the last crumb:
+    /// `menus[i]` holds the entries of level `i`, and a pick reports in `BreadcrumbOutput::picked`.
+    pub fn with_menus(label: impl Into<Label>, crumbs: &'a [Entry<K>], menus: &'a [Vec<Entry<K>>]) -> Self {
+        let _ = (label, crumbs, menus);
+        todo!("as.F16")
+    }
+
     fn part(at: usize) -> PartRef {
         CRUMB.at(at as u64)
     }

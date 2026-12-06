@@ -84,6 +84,10 @@ pub enum NoticeEnd {
     },
 }
 
+/// The id `NoticeCenter::enqueue` gives a queued notice; `NoticeCenterOutput::delivered` names it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NoticeId(u64);
+
 /// What `NoticeCenter::show` reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -92,6 +96,9 @@ pub struct NoticeCenterOutput {
     pub response: Response,
     /// The notices that ended since the last pass.
     pub ends: Vec<NoticeEnd>,
+    /// The queued notices that produced a toast this pass, each with its toast id; a notice silenced by its dismiss
+    /// key is not listed.
+    pub delivered: Vec<(NoticeId, ToastId)>,
 }
 
 impl Outcome for NoticeCenterOutput {
@@ -138,6 +145,7 @@ fn posted_slot() -> egui::Id {
 #[derive(Debug, Default)]
 struct Delivery {
     notices: Vec<PostedNotice>,
+    next_id: u64,
     wake: Option<craft_host::Wake>,
 }
 
@@ -190,16 +198,19 @@ impl NoticeCenter {
         self
     }
 
-    /// Queues a notice from any thread for delivery at `show`, using the silenced keys current at delivery.
-    pub fn enqueue(&self, notice: PostedNotice) {
-        let wake = {
+    /// Queues a notice from any thread for delivery at `show`, using the silenced keys current at delivery, and
+    /// returns the id under which `show` reports its toast.
+    pub fn enqueue(&self, notice: PostedNotice) -> NoticeId {
+        let (id, wake) = {
             let mut pending = self.pending.0.lock().unwrap_or_else(|error| error.into_inner());
             pending.notices.push(notice);
-            pending.wake.clone()
+            pending.next_id += 1; // P3(chrome-w1): ch.F4
+            (NoticeId(pending.next_id), pending.wake.clone())
         };
         if let Some(wake) = wake {
             wake.wake();
         }
+        id
     }
 
     /// Posts `notice` to the center's window in the running viewport; `None` when its dismiss key is saved as
@@ -265,7 +276,7 @@ impl NoticeCenter {
         let ctx = ui.ctx().clone();
         let mut ends = Vec::new();
         if !crate::runtime::measure::effect(&ctx, "notices::show") {
-            return NoticeCenterOutput { response: ui.response(), ends };
+            return NoticeCenterOutput { response: ui.response(), ends, delivered: Vec::new() };
         }
         with_session(&ctx, posted_slot(), |posted: &mut Posted| {
             posted.0.retain(|tracked| {
@@ -294,7 +305,7 @@ impl NoticeCenter {
         for notice in notices {
             let _ = self.deliver(&ctx, &notice, &silenced);
         }
-        NoticeCenterOutput { response: ui.response(), ends }
+        NoticeCenterOutput { response: ui.response(), ends, delivered: Vec::new() } // P3(chrome-w1): ch.F4
     }
 }
 
