@@ -147,7 +147,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-dxf`](crates/dxf/src/lib.rs): DXF tag reader and writer, from CADCraft: ASCII and
   binary DXF as (group code, value) tags, split into sections and entities, with pre-2007 code
   pages and version detection, and written back; and `model`, the drawing above the tags (header
-  variables, tables, blocks, layouts, entities) and its writer (R12 to 2018), merged from CADCraft's and VectorCraft's readers. Bounded
+  variables, tables, blocks, layouts, entities) and its writer (R12 to 2018), merged from CADCraft's and VectorCraft's readers;
+  and `acis`, a REGION's solid-modeler data (SAT text or SAB binary) read as a filled outline, from VectorCraft. Bounded
   on hostile input. Mapping the model onto a document stays in each app.
 - [`craft-deckcraft-format`](crates/deckcraft-format/README.md): the DeckCraft `.deckcraft` package:
   identity and sniffing, the `presentation.json` envelope with the presentation as a type

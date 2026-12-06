@@ -2,7 +2,7 @@
 //! ([`AnchorsShown`]), and the hover look of the part a press would take ([`HitMark`]).
 
 use craft_theme::Srgba;
-use craft_ui::primitives::{Draw, MeshShapes, PaintShape, StrokeColor, StrokeWidth};
+use craft_ui::primitives::{DataStrokeWidth, DataWidth, Draw, MeshShapes, PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::style::{DataColor, HandleLook, StyleColor};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 use kurbo::{BezPath, ParamCurve as _};
@@ -61,7 +61,7 @@ impl<'a> HitMark<'a> {
 pub(super) trait Paint {
     fn fill(&mut self, shape: &PaintShape, color: StyleColor);
     fn data_fill(&mut self, shape: &PaintShape, color: DataColor);
-    fn stroke(&mut self, shape: &PaintShape, width: StrokeWidth, color: StrokeColor);
+    fn stroke(&mut self, shape: &PaintShape, width: DataStrokeWidth, color: StrokeColor);
 }
 
 impl Paint for &Draw<'_> {
@@ -73,7 +73,7 @@ impl Paint for &Draw<'_> {
         Draw::data_fill(self, shape, color);
     }
 
-    fn stroke(&mut self, shape: &PaintShape, width: StrokeWidth, color: StrokeColor) {
+    fn stroke(&mut self, shape: &PaintShape, width: DataStrokeWidth, color: StrokeColor) {
         Draw::stroke(self, shape, width, color);
     }
 }
@@ -87,7 +87,7 @@ impl Paint for MeshShapes<'_, '_> {
         MeshShapes::data_fill(self, shape, color);
     }
 
-    fn stroke(&mut self, shape: &PaintShape, width: StrokeWidth, color: StrokeColor) {
+    fn stroke(&mut self, shape: &PaintShape, width: DataStrokeWidth, color: StrokeColor) {
         MeshShapes::stroke(self, shape, width, color);
     }
 }
@@ -95,8 +95,8 @@ impl Paint for MeshShapes<'_, '_> {
 /// Strokes `shape` in the path's colour, else `fallback`.
 pub(super) fn stroke(mut draw: impl Paint, shape: &PaintShape, width: StrokeWidth, color: Option<Srgba>, fallback: StyleColor) {
     match color {
-        Some(color) => draw.stroke(shape, width, DataColor::new(color.into()).into()),
-        None => draw.stroke(shape, width, fallback.into()),
+        Some(color) => draw.stroke(shape, width.into(), DataColor::new(color.into()).into()),
+        None => draw.stroke(shape, width.into(), fallback.into()),
     }
 }
 
@@ -116,9 +116,10 @@ pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, circle: bool
             None => draw.fill(&shape, fallback),
         },
     }
+    let width = DataWidth::points(look.stroke_width).into();
     match color {
-        Some(color) => draw.stroke(&shape, StrokeWidth::Thin, DataColor::new(color.into()).into()),
-        None => draw.stroke(&shape, StrokeWidth::Thin, look.stroke.into()),
+        Some(color) => draw.stroke(&shape, width, DataColor::new(color.into()).into()),
+        None => draw.stroke(&shape, width, look.stroke.into()),
     }
 }
 
@@ -174,7 +175,7 @@ impl<P: Paint> Paint for &mut P {
         P::data_fill(self, shape, color);
     }
 
-    fn stroke(&mut self, shape: &PaintShape, width: StrokeWidth, color: StrokeColor) {
+    fn stroke(&mut self, shape: &PaintShape, width: DataStrokeWidth, color: StrokeColor) {
         P::stroke(self, shape, width, color);
     }
 }

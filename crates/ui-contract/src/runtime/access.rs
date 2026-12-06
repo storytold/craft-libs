@@ -314,6 +314,8 @@ pub struct Access {
     pub(crate) unit: Option<String>,
     pub(crate) color: Option<Srgba>,
     pub(crate) numeric: Option<Numeric>,
+    /// The axis along which the value increases.
+    pub(crate) orientation: Option<craft_behavior::Axis>,
     pub(crate) variable_steps: Option<(bool, bool)>,
     pub(crate) expanded: Option<bool>,
     pub(crate) has_popup: Option<PopupKind>,
@@ -351,6 +353,12 @@ impl Access {
     /// (a canvas control showing a picture inside its canvas); without it the node takes the component's rect.
     pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self {
         self.bounds = Some(rect);
+        self
+    }
+
+    /// The axis along which the value increases.
+    pub fn orientation(&mut self, axis: craft_behavior::Axis) -> &mut Self {
+        self.orientation = Some(axis);
         self
     }
 
@@ -573,6 +581,8 @@ pub struct SubNode {
     pub(crate) value: Option<String>,
     /// The colour value of a colour well.
     pub(crate) color: Option<Srgba>,
+    /// The axis along which the value increases.
+    pub(crate) orientation: Option<craft_behavior::Axis>,
     /// Whether the node's popup or region is open; the node is expandable when this or its face says.
     pub expanded: Option<bool>,
     /// The place in a closed set.
@@ -624,6 +634,7 @@ impl SubNode {
             numeric: None,
             value: None,
             color: None,
+            orientation: None,
             expanded: None,
             position: None,
             grid: GridPlace::default(),
