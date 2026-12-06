@@ -5,6 +5,7 @@ use super::catalog::Catalog;
 use super::layout;
 use super::state::{Preview, Viewer, Workspace};
 use craft_settings::Settings;
+use craft_theme::ThemeId;
 use craft_ui::runtime::env::RootEnv;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -65,7 +66,7 @@ impl GallerySettings {
         let env = &viewer.env;
         let browser = &viewer.browser;
         GallerySettings {
-            theme: env.theme_id().as_str().to_owned(),
+            theme: viewer.wanted_theme.as_ref().unwrap_or_else(|| env.theme_id()).as_str().to_owned(),
             mode: MODES.name(env.mode).to_owned(),
             contrast: CONTRASTS.name(env.contrast).to_owned(),
             text_size: TEXT_SIZES.name(env.text_size).to_owned(),
@@ -98,6 +99,12 @@ impl GallerySettings {
         env.motion = MOTIONS.parse(&self.motion).unwrap_or(default.motion);
         env.scale = SCALES.parse(&self.scale).unwrap_or(default.scale);
         env.direction = DIRECTIONS.parse(&self.direction).unwrap_or(default.direction);
+    }
+
+    /// The library theme these settings name, which only the suite library can resolve; `None` for a built-in or an
+    /// unreadable id.
+    pub fn library_theme(&self) -> Option<ThemeId> {
+        ThemeId::parse_user(&self.theme).ok().filter(|id| theme_named(&self.theme).is_none() && !id.is_builtin())
     }
 
     /// The workspace these settings show; the components workspace when the name is unknown.

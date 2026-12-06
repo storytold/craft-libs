@@ -133,8 +133,3 @@ impl VariantAxis {
 pub fn theme_named(name: &str) -> Option<ThemeId> {
     builtins().iter().find(|theme| theme.id.as_str() == name).map(|theme| theme.id.clone())
 }
-
-/// The entries of the Theme select: every built-in theme under its name.
-pub fn theme_entries() -> Vec<Entry<ThemeId>> {
-    builtins().iter().map(|theme| Entry::new(theme.id.clone(), theme.name.clone())).collect()
-}

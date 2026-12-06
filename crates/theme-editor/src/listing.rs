@@ -1,0 +1,265 @@
+//! The themes an editor host can show: the built-ins, then the library's, and the library's follow-up: opening a theme
+//! for editing and following its file.
+
+use crate::session::{Sessions, ThemeSession};
+use craft_theme::format;
+use craft_theme::{ThemeDef, ThemeId, builtins};
+use craft_theme_store::{FileStamp, Op, OpOutput, Snapshot, SuiteClient};
+use craft_ui::contract::{Entry, PlainData, Tracked};
+use std::sync::{Arc, LazyLock};
+
+/// The built-in themes as shared definitions, made once.
+static BUILTIN_DEFS: LazyLock<Vec<Arc<ThemeDef>>> = LazyLock::new(|| builtins().iter().cloned().map(Arc::new).collect());
+
+/// Where a listed theme comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PlainData)]
+pub enum ThemeOrigin {
+    /// Compiled into the build.
+    Builtin,
+    /// A file of the suite library, with its stamp when the list was made.
+    Library(FileStamp),
+}
+
+/// One theme of the list.
+#[derive(Clone, Debug, PlainData)]
+pub struct ListedTheme {
+    /// The theme's id.
+    pub id: ThemeId,
+    /// Its display name.
+    pub name: String,
+    /// The saved definition.
+    pub theme: Arc<ThemeDef>,
+    /// Where it comes from.
+    pub origin: ThemeOrigin,
+}
+
+/// Every theme the Theme select offers: the built-ins, then the library's in the library's order.
+#[derive(Clone, Debug, PlainData)]
+pub struct ThemeList {
+    entries: Vec<ListedTheme>,
+}
+
+impl Default for ThemeList {
+    /// The built-ins alone: the list before the library is listed.
+    fn default() -> Self {
+        ThemeList { entries: BUILTIN_DEFS.iter().map(builtin).collect() }
+    }
+}
+
+fn builtin(theme: &Arc<ThemeDef>) -> ListedTheme {
+    ListedTheme { id: theme.id.clone(), name: theme.name.clone(), theme: Arc::clone(theme), origin: ThemeOrigin::Builtin }
+}
+
+impl ThemeList {
+    /// The built-ins and the library of `snapshot`. A library theme whose id and stamp `previous` already lists keeps
+    /// its definition, so an unchanged theme keeps its `Arc`.
+    pub fn of(snapshot: &Snapshot, previous: &ThemeList) -> ThemeList {
+        let library = snapshot.index.iter().map(|entry| {
+            let origin = ThemeOrigin::Library(entry.stamp);
+            let kept = previous.get(&entry.id).filter(|listed| listed.origin == origin);
+            ListedTheme {
+                id: entry.id.clone(),
+                name: entry.name.clone(),
+                theme: kept.map_or_else(|| Arc::new(entry.theme.clone()), |listed| Arc::clone(&listed.theme)),
+                origin,
+            }
+        });
+        ThemeList { entries: BUILTIN_DEFS.iter().map(builtin).chain(library).collect() }
+    }
+
+    /// Whether `other` lists the same themes with the same definitions.
+    pub fn same_as(&self, other: &ThemeList) -> bool {
+        self.entries.len() == other.entries.len()
+            && self
+                .entries
+                .iter()
+                .zip(&other.entries)
+                .all(|(a, b)| a.id == b.id && a.name == b.name && a.origin == b.origin && Arc::ptr_eq(&a.theme, &b.theme))
+    }
+
+    /// The listed theme `id` names.
+    pub fn get(&self, id: &ThemeId) -> Option<&ListedTheme> {
+        self.entries.iter().find(|listed| listed.id == *id)
+    }
+
+    /// The listed theme `id` names; the suite default when the list has none.
+    pub fn get_or_default(&self, id: &ThemeId) -> &ListedTheme {
+        self.get(id).or_else(|| self.get(&ThemeId::suite_default())).unwrap_or(&self.entries[0])
+    }
+
+    /// The entries of the Theme select: the built-ins, then the library's under a heading of their own.
+    pub fn select_entries(&self) -> Vec<Entry<ThemeId>> {
+        let mut entries = Vec::with_capacity(self.entries.len() + 1);
+        let mut library = false;
+        for listed in &self.entries {
+            if !library && matches!(listed.origin, ThemeOrigin::Library(_)) {
+                library = true;
+                entries.push(Entry::heading("Library"));
+            }
+            entries.push(Entry::new(listed.id.clone(), listed.name.clone()));
+        }
+        entries
+    }
+}
+
+/// The file of a library theme that was asked for, and the stamp the list showed for it.
+struct Opening {
+    request: u64,
+    id: ThemeId,
+    stamp: FileStamp,
+}
+
+/// The theme the host shows at its root.
+#[derive(Clone, Debug)]
+pub enum RootTheme {
+    /// A built-in theme, by id.
+    Builtin(ThemeId),
+    /// A library theme's saved definition.
+    Library(Arc<ThemeDef>),
+}
+
+/// What the host must act on after [`ThemeLibrary::sync`] or [`ThemeLibrary::open`].
+#[derive(Debug, Default)]
+pub struct Synced {
+    /// The theme to show at the root, when it changed or must be shown again.
+    pub show: Option<RootTheme>,
+    /// Something to tell the user.
+    pub note: Option<String>,
+}
+
+/// The host's state the library works on.
+pub struct Held<'a> {
+    /// The themes the select offers.
+    pub list: &'a mut Tracked<ThemeList>,
+    /// The open sessions.
+    pub sessions: &'a mut Sessions,
+    /// The saved library theme that waits for the library's first listing.
+    pub wanted: &'a mut Option<ThemeId>,
+    /// The theme the root shows.
+    pub shown: &'a ThemeId,
+}
+
+/// The follow-up of the suite library behind a theme select: the list of themes, opening one for editing, and
+/// following its file. The host owns the [`SuiteClient`] and passes it to each step.
+#[derive(Default)]
+pub struct ThemeLibrary {
+    opening: Option<Opening>,
+}
+
+impl ThemeLibrary {
+    /// A library with nothing pending.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether a theme's file was asked for and has not arrived. A host without a watcher wake repaints while this
+    /// holds, so the answer is taken.
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    /// Takes what the suite folder changed: rebuilds the list when the library's themes differ, finishes the open
+    /// that waits for its file, resolves the wanted library theme once the library is listed, follows a newer file of
+    /// the open theme and leaves a theme that is gone.
+    pub fn sync(&mut self, suite: &mut SuiteClient, held: Held<'_>) -> Synced {
+        let mut out = Synced::default();
+        if !suite.sync() {
+            return out;
+        }
+        let Held { list, sessions, wanted, shown } = held;
+        let snapshot = Arc::clone(suite.snapshot());
+        let rebuilt = ThemeList::of(&snapshot, list);
+        if !rebuilt.same_as(list) {
+            **list = rebuilt;
+        }
+        out.note = self.finish_open(sessions, &snapshot);
+        if snapshot.listed
+            && let Some(id) = wanted.take()
+        {
+            if list.get(&id).is_some() {
+                out.show = self.open(suite, &id, list, sessions);
+            } else {
+                out.show = Some(RootTheme::Builtin(ThemeId::suite_default()));
+                out.note = Some(format!("The theme {} is not in the library; showing the default theme", id.as_str()));
+            }
+        }
+        if snapshot.listed && wanted.is_none() && !shown.is_builtin() && out.show.is_none() {
+            match list.get(shown) {
+                None => {
+                    out.show = Some(RootTheme::Builtin(ThemeId::suite_default()));
+                    out.note = Some(format!("The theme {} was removed from the library; showing the default theme", shown.as_str()));
+                }
+                Some(listed) => {
+                    out.show = Some(RootTheme::Library(Arc::clone(&listed.theme)));
+                    self.follow_file(suite, shown, list, sessions);
+                }
+            }
+        }
+        out
+    }
+
+    /// Opens theme `id`: a built-in at once, a library theme read-only until its file arrives. Returns the theme to
+    /// show.
+    pub fn open(&mut self, suite: &SuiteClient, id: &ThemeId, list: &ThemeList, sessions: &mut Sessions) -> Option<RootTheme> {
+        let listed = list.get(id)?;
+        let (def, origin) = (Arc::clone(&listed.theme), listed.origin);
+        Some(match origin {
+            ThemeOrigin::Builtin => {
+                sessions.open(ThemeSession::builtin(def));
+                self.opening = None;
+                RootTheme::Builtin(id.clone())
+            }
+            ThemeOrigin::Library(stamp) => {
+                if sessions.get(id).is_some_and(|session| !session.is_read_only()) {
+                    self.opening = None;
+                } else {
+                    sessions.open(ThemeSession::read_only(Arc::clone(&def)));
+                    self.request_file(suite, id, stamp);
+                }
+                RootTheme::Library(def)
+            }
+        })
+    }
+
+    fn request_file(&mut self, suite: &SuiteClient, id: &ThemeId, stamp: FileStamp) {
+        let request = suite.watch().request(Op::Export(id.clone()));
+        self.opening = Some(Opening { request, id: id.clone(), stamp });
+    }
+
+    /// Asks for the file of the open library theme again when its stamp is newer than the session's and the session
+    /// has no edits.
+    fn follow_file(&mut self, suite: &SuiteClient, id: &ThemeId, list: &ThemeList, sessions: &Sessions) {
+        if self.opening.is_some() {
+            return;
+        }
+        let Some(ThemeOrigin::Library(stamp)) = list.get(id).map(|listed| listed.origin) else { return };
+        if sessions.get(id).is_some_and(|session| !session.is_read_only() && !session.is_dirty() && session.stamp() != Some(stamp)) {
+            self.request_file(suite, id, stamp);
+        }
+    }
+
+    fn finish_open(&mut self, sessions: &mut Sessions, snapshot: &Snapshot) -> Option<String> {
+        let opening = self.opening.as_ref()?;
+        let result = snapshot.result(opening.request)?;
+        let Opening { id, stamp, .. } = self.opening.take()?;
+        let parsed = match result {
+            Ok(OpOutput::Exported(bytes)) => format::parse(bytes).map_err(|error| error.to_string()),
+            Ok(_) => return None,
+            Err(error) => Err(error.to_string()),
+        };
+        match parsed {
+            Ok(file) => {
+                match sessions.get_mut(&id) {
+                    Some(session) if !session.is_read_only() => {
+                        session.reload(file, stamp);
+                    }
+                    _ => {
+                        sessions.open(ThemeSession::library(file, stamp));
+                    }
+                }
+                None
+            }
+            Err(error) => Some(format!("The theme {} cannot be edited: {error}", id.as_str())),
+        }
+    }
+}

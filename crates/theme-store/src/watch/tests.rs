@@ -129,3 +129,14 @@ fn a_pick_in_the_first_frame_merges_against_the_disk_state() {
     assert!(client.conflict().is_none());
     assert_eq!(client.accepted().suite, sel("craft.graphite", ModeChoice::Light).into());
 }
+
+#[trial]
+fn an_empty_library_publishes_a_listed_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, watch) = SuiteWatch::build(Store::open(&SuiteDir::at(tmp.path()), options()), Box::new(|| {}));
+    assert!(!watch.snapshot().listed);
+    let inline = SuiteWatch::inline(Store::open(&SuiteDir::at(tmp.path()), options()), || {});
+    let snapshot = inline.snapshot();
+    assert!(snapshot.listed && snapshot.index.is_empty());
+    assert!(inline.generation() > 0);
+}

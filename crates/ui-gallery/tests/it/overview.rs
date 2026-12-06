@@ -18,7 +18,7 @@ fn gallery_filtered(level: &str, filter: &str) -> Gallery {
     settings.level = level.to_owned();
     settings.filter = filter.to_owned();
     store.set(settings);
-    Gallery::new(Catalog::linked(), Persisted::new(store, &report))
+    Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory())
 }
 
 /// Every level opens in the Overview and its first show runs the cards in view: their headers are in the access
@@ -178,7 +178,7 @@ fn a_storys_dialog_starts_closed_opens_over_the_view_and_closes_back_to_the_open
     settings.level = level_of("FindReplaceDialog").to_owned();
     settings.filter = "FindReplaceDialog".to_owned();
     store.set(settings);
-    let mut gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report));
+    let mut gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory());
     let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
     fixture.room(Vec2::new(1400.0, 900.0)).settle();
     // The body shows only while the dialog is open.
@@ -294,7 +294,7 @@ fn selecting_a_component_glides_its_card_to_the_top() {
     settings.level = "Primitives".to_owned();
     settings.selected = target.type_name.to_owned();
     store.set(settings);
-    let mut gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report));
+    let mut gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory());
     let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
     fixture.room(Vec2::new(1400.0, 900.0));
     let mut frames = 0;

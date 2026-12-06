@@ -3,7 +3,6 @@
 
 use crate::viewer::{
     CONTRASTS, DENSITIES, DIRECTIONS, GalleryCommands, MODES, MOTIONS, Preview, SCALES, SETS, TEXT_SIZES, VariantAxis, Viewer, Workspace,
-    theme_entries,
 };
 use craft_behavior::{IconId, Value};
 use craft_ui::bars::{Bar, BarKind};
@@ -70,7 +69,7 @@ fn variants_menu(ui: &mut Ui, shown: bool, has_target: bool) -> Option<VariantAx
 
 /// The theme and mode, the More popover, the workspace's own controls, then Reset layout and the workspace switch.
 pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
-    let (modes, themes) = (MODES.entries(), theme_entries());
+    let (modes, themes) = (MODES.entries(), viewer.theme_list.select_entries());
     let (previews, workspaces) = (
         [Entry::new(Preview::App, "App"), Entry::new(Preview::Components, "Components")],
         [Entry::new(Workspace::Components, "Components"), Entry::new(Workspace::Theme, "Theme")],
@@ -78,7 +77,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
     let has_target = viewer.browser.target_story().is_some();
     let workspace = viewer.workspace;
     let mut more = None;
-    let Viewer { env, more_open, variants, preview, workspace: shown, .. } = viewer;
+    let Viewer { env, more_open, variants, preview, workspace: shown, picked_theme, .. } = viewer;
     Bar::new("Appearance", BarKind::Options)
         .trailing(|ui, _| {
             IconButton::command(IconId::new("undo"), GalleryCommands::ResetLayout).show(ui);
@@ -88,7 +87,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
             let mut theme = env.theme_id().clone();
             pick(ui, "Theme", &mut theme, &themes);
             if theme != *env.theme_id() {
-                env.set_theme(theme);
+                *picked_theme = Some(theme);
             }
             choose(ui, "Mode", &mut env.mode, &modes);
             let button = IconButton::new(IconId::new("more")).label("More appearance settings").selected(*more_open).show(ui);

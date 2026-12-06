@@ -175,9 +175,18 @@ impl RootEnv {
 
     /// Sets a library theme: `def` is the theme and its id the root's theme.
     pub fn library_theme(mut self, def: Arc<ThemeDef>) -> Self {
+        self.set_library_theme(def);
+        self
+    }
+
+    /// Sets a library theme in place: `def` is the theme and its id the root's theme. The root keeps its value when
+    /// it already holds this very `def`, so a repeat costs its readers nothing.
+    pub fn set_library_theme(&mut self, def: Arc<ThemeDef>) {
+        if self.theme_def.as_ref().is_some_and(|held| Arc::ptr_eq(held, &def)) {
+            return;
+        }
         self.theme = def.id.clone();
         self.theme_def = Some(def);
-        self
     }
 
     /// Overrides `seeds.accent` of whichever theme resolves, built-in or library, in both modes; the accent ramp derives

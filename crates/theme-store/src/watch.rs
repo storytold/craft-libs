@@ -105,6 +105,9 @@ pub struct Snapshot {
     pub results: Arc<[(u64, Result<OpOutput, StoreError>)]>,
     /// Counts snapshots; each new one is higher.
     pub generation: u64,
+    /// Whether a poll has completed, so [`index`](Self::index) holds the library as listed (an empty library
+    /// included). False in generation 0 of a threaded watch.
+    pub listed: bool,
 }
 
 impl Snapshot {
@@ -199,7 +202,7 @@ impl SuiteWatch {
         if !dir.is_memory() {
             return Self::spawn(store, Box::new(wake), Intervals::default());
         }
-        Self::inline(store, Box::new(wake))
+        Self::inline(store, wake)
     }
 
     /// An in-memory suite, for app constructors, tests, web builds and portable installs.
@@ -278,9 +281,10 @@ impl SuiteWatch {
         (shared, watch)
     }
 
-    /// No thread: the first load and every operation run on the caller's thread.
-    pub(crate) fn inline(store: Store, wake: Wake) -> Self {
-        let (shared, watch) = Self::build(store, wake);
+    /// No thread: the first load and every operation run on the caller's thread, and nothing polls the folder
+    /// again. For tests and for hosts that poll themselves with [`Op::Rescan`].
+    pub fn inline(store: Store, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let (shared, watch) = Self::build(store, Box::new(wake));
         let mut engine = lock(&shared.engine);
         engine.poll(true);
         shared.publish(&mut engine, false);
@@ -646,6 +650,8 @@ struct Engine {
     /// Consecutive I/O errors reading `selection.json`.
     selection_failures: u32,
     listed: Option<u64>,
+    /// Whether a poll has completed.
+    polled: bool,
     files: HashMap<String, Cached>,
     index: Arc<[ThemeEntry]>,
     file_problems: Vec<Problem>,
@@ -666,6 +672,7 @@ impl Engine {
             selection_problem: None,
             selection_failures: 0,
             listed: None,
+            polled: false,
             files: HashMap::new(),
             index: Arc::from([]),
             file_problems: Vec::new(),
@@ -699,6 +706,11 @@ impl Engine {
     fn poll(&mut self, verify: bool) {
         self.check_selection(verify);
         self.settle(false);
+        // The first poll always publishes, so a library with no themes still reports that it was listed.
+        if !self.polled {
+            self.polled = true;
+            self.changed = true;
+        }
     }
 
     fn apply(&mut self, id: u64, op: Op) {
@@ -910,6 +922,7 @@ impl Engine {
             problems,
             results: self.results.iter().cloned().collect(),
             generation,
+            listed: self.polled,
         }
     }
 }

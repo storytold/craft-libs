@@ -12,8 +12,8 @@ use crate::chrome::GallerySpecs;
 use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
-use craft_theme::{AppSizes, ThemeDef, ThemeId, builtins};
-use craft_theme_editor::{ThemeSession, ThemeWorkspace};
+use craft_theme::{AppSizes, ThemeId};
+use craft_theme_editor::{ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace};
 use craft_ui::contract::{Level, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
@@ -91,8 +91,12 @@ pub struct Viewer {
     pub browser: Browser,
     /// What the theme panels share: the sessions of the themes shown, the pick and the app layer.
     pub themes: ThemeWorkspace,
-    /// The built-in themes, each made once.
-    pub builtins: Vec<Arc<ThemeDef>>,
+    /// The themes the Theme select offers; rebuilt only when the suite library changed.
+    pub theme_list: Tracked<ThemeList>,
+    /// The theme the Theme select picked, until the window opens it.
+    pub picked_theme: Option<ThemeId>,
+    /// The saved library theme that waits for the library's first listing; the settings keep saving it meanwhile.
+    pub wanted_theme: Option<ThemeId>,
     /// The components workspace's dock layout.
     pub dock: Arc<Dock<PanelId>>,
     /// The theme workspace's dock layout.
@@ -129,7 +133,9 @@ impl Viewer {
             more_open: false,
             browser,
             themes: ThemeWorkspace::new(),
-            builtins: builtins().iter().cloned().map(Arc::new).collect(),
+            theme_list: Tracked::default(),
+            picked_theme: None,
+            wanted_theme: None,
             dock: Arc::new(layout::default_components()),
             theme_dock: Arc::new(layout::default_theme()),
             specs: Tracked::new(GallerySpecs),
@@ -143,6 +149,7 @@ impl Viewer {
     /// Takes the state `settings` saved, keeping the catalog, the cells and the theme workspace.
     pub fn restore(&mut self, settings: &GallerySettings) {
         settings.restore_env(&mut self.env);
+        self.wanted_theme = settings.library_theme();
         self.workspace = settings.workspace();
         self.preview = settings.preview();
         let browser = &mut self.browser;
@@ -170,13 +177,17 @@ impl Viewer {
     }
 
     /// The id of the shown theme, with its session opened: a built-in theme's on first show; another theme's session
-    /// is opened by whoever lists it.
+    /// is opened by the library.
     pub fn open_session(&mut self) -> ThemeId {
         let id = self.env.theme_id().clone();
         if self.themes.sessions.get(&id).is_none()
-            && let Some(theme) = self.builtins.iter().find(|theme| theme.id == id)
+            && let Some(listed) = self.theme_list.get(&id)
         {
-            self.themes.sessions.open(ThemeSession::builtin(Arc::clone(theme)));
+            let theme = Arc::clone(&listed.theme);
+            self.themes.sessions.open(match listed.origin {
+                ThemeOrigin::Builtin => ThemeSession::builtin(theme),
+                ThemeOrigin::Library(_) => ThemeSession::read_only(theme),
+            });
         }
         id
     }

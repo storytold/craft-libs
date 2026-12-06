@@ -11,7 +11,8 @@ use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
 use craft_theme::AppSizes;
-use craft_theme_editor::{ThemePanels, parse_sizes};
+use craft_theme_editor::{Held, RootTheme, ThemeLibrary, ThemePanels, parse_sizes};
+use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Tracked};
 use craft_ui::docking::DockConfig;
 use craft_ui::patterns::dock::DockArea;
@@ -19,7 +20,7 @@ use craft_ui::popover::DropVeil;
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::commands::{CommandInput, CommandStates};
 use craft_ui::runtime::drag::OsFile;
-use craft_ui::runtime::env::WindowKey;
+use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::frame::{FrameInput, FrameOutput};
 use craft_ui::runtime::toast::{self, Toast};
 use craft_ui::shell::AppShell;
@@ -42,7 +43,10 @@ pub struct Gallery {
     /// The theme drafts kept across runs; none on the web and in tests.
     #[cfg(not(target_arch = "wasm32"))]
     drafts: Option<craft_theme_editor::Drafts>,
-    /// What came of the files last dropped on the theme workspace.
+    /// The suite library behind the Theme select.
+    suite: SuiteClient,
+    library: ThemeLibrary,
+    /// What came of the files last dropped on the theme workspace, or of opening a library theme.
     drop_note: Option<String>,
     /// The notes already shown as toasts.
     noted: HashSet<String>,
@@ -55,21 +59,25 @@ pub struct Gallery {
 
 impl Gallery {
     /// The viewer of the stories linked into the binary, in the state the gallery's settings hold, with the theme
-    /// drafts an earlier run left.
-    pub fn open() -> Self {
-        let gallery = Gallery::new(Catalog::linked(), Persisted::open());
+    /// drafts an earlier run left, over the suite folder. A change in the folder repaints the window through `ctx`.
+    pub fn open(ctx: &egui::Context) -> Self {
+        let ctx = ctx.clone();
+        let suite = SuiteClient::new(SuiteWatch::start(SuiteDir::resolve(false), move || ctx.request_repaint()));
+        let gallery = Gallery::new(Catalog::linked(), Persisted::open(), suite);
         #[cfg(not(target_arch = "wasm32"))]
         let gallery = gallery.with_drafts();
         gallery
     }
 
-    /// The viewer of `catalog` over `persisted`.
-    pub fn new(catalog: Catalog, persisted: Persisted) -> Self {
+    /// The viewer of `catalog` over `persisted`, with the suite library behind `suite`.
+    pub fn new(catalog: Catalog, persisted: Persisted, suite: SuiteClient) -> Self {
         let viewer = Viewer::new(catalog, persisted.get());
         let host = Arc::new(Host::builder(AppInfo { id: APP_ID, name: "craft-ui stories", version: env!("CARGO_PKG_VERSION") }).build());
         Gallery {
             viewer,
             persisted,
+            suite,
+            library: ThemeLibrary::new(),
             host,
             #[cfg(not(target_arch = "wasm32"))]
             drafts: None,
@@ -99,6 +107,11 @@ impl Gallery {
         self
     }
 
+    /// The gallery's model state, read-only.
+    pub fn viewer(&self) -> &Viewer {
+        &self.viewer
+    }
+
     /// Shows what the settings and a dropped file have to say, once each, as toasts.
     fn announce(&mut self, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -118,6 +131,14 @@ impl Gallery {
 /// release or key that ends an edit can.
 fn is_edit(event: &egui::Event) -> bool {
     !matches!(event, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_) | egui::Event::PointerGone | egui::Event::WindowFocused(_))
+}
+
+/// Shows `show` at the root.
+fn apply(env: &mut RootEnv, show: RootTheme) {
+    match show {
+        RootTheme::Builtin(id) => env.set_theme(id),
+        RootTheme::Library(def) => env.set_library_theme(def),
+    }
 }
 
 /// The app layer a dropped `sizes.json` holds.
@@ -249,6 +270,22 @@ impl ShellApp for Gallery {
         }
     }
 
+    fn logic(&mut self, ctx: &egui::Context) {
+        let Viewer { env, themes, theme_list, wanted_theme, .. } = &mut self.viewer;
+        let shown = env.theme_id().clone();
+        let held = Held { list: theme_list, sessions: &mut themes.sessions, wanted: wanted_theme, shown: &shown };
+        let synced = self.library.sync(&mut self.suite, held);
+        if let Some(show) = synced.show {
+            apply(env, show);
+        }
+        if let Some(note) = synced.note {
+            self.drop_note = Some(note);
+        }
+        if self.library.is_opening() {
+            ctx.request_repaint();
+        }
+    }
+
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         let (deadline, merged) = self.persisted.tick(now);
         if let Some(settings) = merged {
@@ -293,6 +330,13 @@ impl ShellApp for Gallery {
                 }
                 Err(message) => message,
             });
+        }
+        if let Some(id) = self.viewer.picked_theme.take() {
+            let Viewer { env, themes, theme_list, .. } = &mut self.viewer;
+            if let Some(show) = self.library.open(&self.suite, &id, theme_list, &mut themes.sessions) {
+                apply(env, show);
+            }
+            ui.ctx().request_repaint();
         }
         self.announce(ui.ctx());
         // The controls change the viewer only on input, and a command only in `output`: a pass with neither has
