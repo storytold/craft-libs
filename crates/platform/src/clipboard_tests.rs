@@ -80,7 +80,7 @@ impl ClipboardBackend for CountedClipboard {
                     return Err(ClipboardError::Busy);
                 }
             }
-            if matches!(mime, RTF | SVG | PDF | EPS | PNG) {
+            if matches!(mime, RTF | SVG | PDF | EPS | PNG | URI_LIST) {
                 self.encoded_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             if let Some(flavor) = self.held.lock().unwrap().read(&[mime], limit)? {
@@ -189,6 +189,23 @@ fn a_later_read_leaves_rtf_to_the_closure() {
     let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
     assert_eq!(flavor.data, rtf.data);
     assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_later_read_leaves_uri_list_transfers_to_the_closure() {
+    let files = Flavor::new(URI_LIST, b"file:///a%0D\r\n".to_vec());
+    let mut clipboard = counted(&[files.clone(), Flavor::text("names")]);
+    let make = read_later_counted(&mut clipboard, &[URI_LIST, TEXT]).unwrap();
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+    assert_eq!(flavor, files);
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let mut clipboard = counted(&[Flavor::text("names")]);
+    let make = read_later_counted(&mut clipboard, &[URI_LIST, TEXT]).unwrap();
+    assert_eq!(make().unwrap().map(|flavor| flavor.data), Some(b"names".to_vec()));
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 // A format ahead of the bitmap is read now and wins; with no bitmap held, the formats after it are read now. An
@@ -319,6 +336,39 @@ fn a_held_uri_list_reads_as_files() {
     let files = clipboard.read_files().unwrap().unwrap();
     assert_eq!(files.len(), 2);
     assert!(files[0].ends_with("a b.txt") && files[1].ends_with("c.csv"));
+}
+
+// GNOME Files' own list reads as copied files when no text/uri-list names a local file, and a
+// list of more files than the limit (10,000 by default) reads as too large.
+#[test]
+fn a_gnome_list_reads_as_files_and_a_long_list_is_too_large() {
+    let held = |flavors: &[Flavor]| {
+        let mut clipboard = Clipboard::new(MemoryClipboard::default());
+        clipboard.backend_mut().write(flavors).unwrap();
+        clipboard
+    };
+    let gnome = Flavor::new(GNOME_COPIED_FILES, b"copy\nfile:///tmp/a.svg\nfile:///tmp/b.png".to_vec());
+    let files = held(std::slice::from_ref(&gnome)).read_files().unwrap().unwrap();
+    assert_eq!(files, [PathBuf::from("/tmp/a.svg"), PathBuf::from("/tmp/b.png")]);
+    let remote = Flavor::new(URI_LIST, b"file://server/a.svg\r\n".to_vec());
+    assert_eq!(held(&[remote, gnome]).read_files().unwrap().unwrap().len(), 2);
+    assert_eq!(ClipboardLimits::DEFAULT.files, 10_000);
+    let list = |n: usize| (0..n).map(|i| format!("file:///tmp/f{i}.svg\r\n")).collect::<String>().into_bytes();
+    assert_eq!(held(&[Flavor::new(URI_LIST, list(10_000))]).read_files().unwrap().unwrap().len(), 10_000);
+    let too_many = held(&[Flavor::new(URI_LIST, list(10_001))]).read_files();
+    assert_eq!(too_many, Err(ClipboardError::TooManyFiles { limit: 10_000 }));
+    assert_eq!(too_many.unwrap_err().to_string(), "What's on the clipboard is too large to paste (more than 10000 files).");
+}
+
+// With no display to reach, a read of copied files answers Unavailable, as other reads do, not nothing.
+#[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+#[test]
+fn copied_files_without_a_display_are_unavailable() {
+    if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return;
+    }
+    let mut clipboard = SystemClipboard::new();
+    assert_eq!(clipboard.read_files(16), Err(ClipboardError::Unavailable));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
