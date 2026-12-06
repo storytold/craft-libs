@@ -677,6 +677,10 @@ craft_ui::words! {
     pub struct LayerFilterWords {
         /// The type select's name.
         filter_type: "layerFilterBar.type" = "Filter type";
+        /// The type select's name starts with the type visible on its face.
+        filter_type_named: template "layerFilterBar.typeNamed" = "{type} filter type";
+        /// The measured tooltip for Kind; other filter types retain their existing tooltip behavior.
+        filter_kind_tip: "layerFilterBar.kindTip" = "Filter layers by type";
         /// The type select's entries.
         kind: "layerFilterBar.kind" = "Kind";
         name: "layerFilterBar.name" = "Name";
@@ -889,9 +893,15 @@ impl<'a> LayerFilterBar<'a> {
                 next.by = FilterBy::Name.among(&offered);
             }
             if offered.len() > 1 {
-                let types: Vec<Entry<FilterBy>> = offered.iter().copied().map(|by| Entry::new(by, type_label(by, &words).clone())).collect();
+                let types: Vec<Entry<FilterBy>> =
+                    offered.iter().copied().map(|by| Entry::new(by, type_label(by, &words).clone()).icon(IconId::new("search"))).collect();
                 // The type select fits its widest type, so the controls after it keep their room.
-                let picked = Select::new(words.filter_type.clone(), Bind::given(next.by), &types).sizing(Sizing::Content).show(ui);
+                let visible = Env::of(ui).view().resolve(type_label(next.by, &words)).as_str().to_owned();
+                let name = words.filter_type_named.fill(&[("type", visible.as_str())]);
+                // The accessible name follows the visible type; the control keeps its identity while that changes.
+                let select = Select::new(name, Bind::given(next.by), &types).id_salt("filter-type").sizing(Sizing::Content);
+                let select = if next.by == FilterBy::Kind { select.tooltip(words.filter_kind_tip.clone()) } else { select };
+                let picked = select.show(ui);
                 if let Some(by) = picked.value() {
                     next.by = *by;
                 }

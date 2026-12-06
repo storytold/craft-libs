@@ -24,6 +24,7 @@ pub use menu::{LayersMenuAction, LayersPanelCommands, LayersPanelKeys, panel_row
 #[cfg(feature = "screen-testing")]
 pub(crate) use row::FX_BADGE;
 
+use craft_theme::relative_luminance;
 use std::cell::{Cell, RefCell};
 
 use craft_ui::contract::{
@@ -32,9 +33,11 @@ use craft_ui::contract::{
 use craft_ui::layout_components::Stack;
 use craft_ui::list::ListWords;
 use craft_ui::menu::MenuRow;
+use craft_ui::primitives::Rule;
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::Remember as _;
+use craft_ui::style::{RuleLook, RuleWidth};
 use egui::{Response, Ui};
 
 use body::{LayerRows, ToggleSweeps, reveal_plan, show_body, start_rename};
@@ -512,6 +515,23 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                             edited = out.changed;
                         }
                     }
+                    // Some themes use a light divider on dark panels; this measured row needs a darker rule.
+                    let env = Env::of(ui);
+                    let colors = &env.tokens.tokens().color;
+                    let divider = colors.line.divider;
+                    let color = if relative_luminance(divider) < relative_luminance(colors.surface.panel) {
+                        divider
+                    } else {
+                        [colors.surface.sunken, colors.surface.background]
+                            .into_iter()
+                            .min_by(|a, b| relative_luminance(*a).total_cmp(&relative_luminance(*b)))
+                            .unwrap_or(divider)
+                    };
+                    let [r, g, b, a] = color.0;
+                    let look = RuleLook { color: egui::Color32::from_rgba_unmultiplied(r, g, b, a), width: RuleWidth::Hairline };
+                    let ppp = ui.pixels_per_point();
+                    let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0 / ppp), egui::Sense::empty());
+                    ui.painter().extend(Rule::shapes(&look, line.left_center(), line.right_center(), ppp));
                 }
                 let mut listed = held(&mut filter, stack);
                 if !filter_types.is_empty() {
