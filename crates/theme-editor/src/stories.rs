@@ -1,6 +1,7 @@
 //! Stories of the theme panels, over the first built-in theme.
 
 use super::{AppLayerEditor, Basics, Changes, EditLayer, Pick, Problems, ReadOnly, SessionEdit, ThemeSubject, TokenBrowser, TokenDetail};
+use crate::editing::LayerHeader;
 use craft_theme::edit::{Change, Edit, PinSlot, Seed, apply, diff};
 use craft_theme::{AppId, AppSizes, Appearance, Contrast, Explained, Mode, Size, TextSize, ThemeDef, builtins, explain_sized};
 use craft_ui::contract::Tracked;
@@ -139,5 +140,20 @@ fn changes_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(Changes<'static>, covers = [])]
 fn changes_none(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let _ = Changes::new(&[], &FIRST.id).show(ui);
+    StoryOutput::default()
+}
+
+// The layer an editing panel writes, here Dark in High contrast: a read-only line.
+#[story(LayerHeader<'static>, covers = [], drive = Drive::Never)]
+fn layer_header(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let appearance = Appearance { mode: Mode::Dark, contrast: Contrast::High, ..appearance() };
+    LayerHeader::new(&EditLayer::of(&FIRST, appearance, None), None).show(ui);
+    StoryOutput::default()
+}
+
+// A built-in theme: the layer line, then the notice that its edits are refused.
+#[story(LayerHeader<'static>, covers = [], drive = Drive::Never)]
+fn layer_header_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    LayerHeader::new(&EditLayer::of(&FIRST, appearance(), None), Some(ReadOnly::Builtin)).show(ui);
     StoryOutput::default()
 }
