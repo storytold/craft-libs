@@ -152,6 +152,7 @@ fn write_note_settings(
 
 fn write_compatibility_settings(w: &mut W, doc: &Document) {
     let has_compat = doc.settings.do_not_expand_shift_return
+        || doc.settings.adjust_line_height_in_table
         || doc.settings.sum_paragraph_spacing
         || doc.settings.allow_space_of_same_style_in_table
         || doc.settings.compat_mode.is_some();
@@ -162,6 +163,9 @@ fn write_compatibility_settings(w: &mut W, doc: &Document) {
     // CT_Compat: the older switches come before the `w:compatSetting`s.
     if doc.settings.do_not_expand_shift_return {
         w.empty("w:doNotExpandShiftReturn", &[]);
+    }
+    if doc.settings.adjust_line_height_in_table {
+        w.empty("w:adjustLineHeightInTable", &[]);
     }
     if doc.settings.sum_paragraph_spacing {
         w.empty("w:doNotUseHTMLParagraphAutoSpacing", &[]);
