@@ -1030,6 +1030,8 @@ struct Hooked<'a> {
     linking: Box<dyn Fn(&Path) + 'a>,
     /// This many more folder flushes work and the next fail.
     dir_flushes_left: Cell<Option<u32>>,
+    /// Every folder flush fails with `Unsupported`, as on a volume that cannot flush folders.
+    unflushable_folders: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1043,6 +1045,7 @@ impl<'a> Hooked<'a> {
             flushing: Box::new(|_| ()),
             linking: Box::new(|_| ()),
             dir_flushes_left: Cell::new(None),
+            unflushable_folders: false,
         }
     }
     fn index(&self, entry: &str) -> Option<usize> {
@@ -1077,6 +1080,9 @@ impl AtomicFs for Hooked<'_> {
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         self.log.borrow_mut().push("sync_dir".to_owned());
         (self.flushing)(dir);
+        if self.unflushable_folders {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "injected: folders cannot be flushed"));
+        }
         if let Some(left) = self.dir_flushes_left.get() {
             if left == 0 {
                 return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: the folder flush failed"));
@@ -1323,6 +1329,22 @@ fn a_failed_flush_after_creating_the_file_keeps_the_new_content() {
     let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
     let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
     assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+}
+
+/// A refused rename where hard links fail, on a volume that cannot flush folders: the copies made
+/// for recovery are kept, and the file is written, whether it was empty or held content.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn copies_for_recovery_work_on_a_volume_without_folder_flushes() {
+    for original in [b"".as_slice(), ORIGINAL] {
+        let d = TempDir::new("unflushable_folders");
+        let p = d.0.join("doc.craft");
+        std::fs::write(&p, original).unwrap();
+        let mut fs = Hooked::new(Faulty { refuse_renames: true, refuse_hard_links: true, ..Default::default() });
+        fs.unflushable_folders = true;
+        copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    }
 }
 
 /// A refused rename over a file its group may read, where hard links fail: the copy of the new

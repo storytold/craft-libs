@@ -858,8 +858,9 @@ fn keep_new(fs: &dyn AtomicFs, tmp: &Path, private: bool) -> PathBuf {
 
 /// A flushed copy of what `target` holds in the new file `old`, for its owner only, with the
 /// folder that holds it flushed too, so the copy survives a power loss before `target` is
-/// overwritten. A copy this call made and could not finish is removed; a file already at `old`
-/// is left as it is.
+/// overwritten. A folder that cannot be flushed (`Unsupported`, `InvalidInput`) is not an error,
+/// as in [`sync_recovery_folder`]. A copy this call made and could not finish is removed; a file
+/// already at `old` is left as it is.
 fn keep_old(fs: &dyn AtomicFs, target: &mut File, old: &Path) -> io::Result<()> {
     let mut to = fs.create_new(old, NewFilePermissions::Private)?;
     let copied = io::copy(target, &mut to).and_then(|_| fs.sync(&to));
@@ -868,7 +869,7 @@ fn keep_old(fs: &dyn AtomicFs, target: &mut File, old: &Path) -> io::Result<()> 
         reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
     )]
     drop(to);
-    let copied = copied.and_then(|()| sync_parent(fs, old));
+    let copied = copied.and_then(|()| sync_recovery_folder(fs, old));
     if copied.is_err() {
         let _ = fs.remove(old);
     }
