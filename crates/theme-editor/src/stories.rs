@@ -1,6 +1,7 @@
 //! Stories of the theme panels, over the first built-in theme.
 
-use super::{AppLayerEditor, Pick, Problems, ThemeSubject, TokenBrowser, TokenDetail};
+use super::{AppLayerEditor, Changes, Pick, Problems, ThemeSubject, TokenBrowser, TokenDetail};
+use craft_theme::edit::{Change, Edit, PinSlot, Seed, apply, diff};
 use craft_theme::{AppId, AppSizes, Appearance, Contrast, Explained, Mode, Size, TextSize, ThemeDef, builtins, explain_sized};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
@@ -74,5 +75,38 @@ fn picked_size() -> &'static Pick {
 #[story(AppLayerEditor<'static>, covers = [], drive = Drive::Activate)]
 fn app_layer_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     AppLayerEditor::new(data.bind("sizes", AppSizes::default()), &EXPLAINED).pick(picked_size()).show(ui);
+    StoryOutput::default()
+}
+
+/// The first built-in theme with its accent seed and a text pin changed: what a draft differs from the saved theme by.
+static EDITED: LazyLock<Vec<Change>> = LazyLock::new(|| {
+    let saved = &builtins()[0];
+    let seeded = apply(saved, &Edit::SetSeed { seed: Seed::Accent, color: craft_theme::Rgba::rgb(200, 60, 90) }).expect("an accent seed is valid");
+    let pinned = apply(
+        &seeded,
+        &Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Light, token: craft_theme::ColorToken::TextNormal, color: craft_theme::Rgba::rgb(20, 20, 30) },
+    )
+    .expect("a text pin is valid");
+    diff(saved, &pinned)
+});
+
+// A Revert on a row or Revert all sends its edit out; the story has no session to take it.
+#[story(Changes<'static>, covers = [], drive = Drive::Activate)]
+fn changes(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let _ = Changes::new(&EDITED).show(ui);
+    StoryOutput::default()
+}
+
+// A built-in theme takes no edits: the buttons are off and the notice says why.
+#[story(Changes<'static>, covers = [])]
+fn changes_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let _ = Changes::new(&EDITED).read_only(Some(crate::editing::ReadOnly::Builtin)).show(ui);
+    StoryOutput::default()
+}
+
+// No differences: the line says so and Revert all is off.
+#[story(Changes<'static>, covers = [])]
+fn changes_none(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let _ = Changes::new(&[]).show(ui);
     StoryOutput::default()
 }

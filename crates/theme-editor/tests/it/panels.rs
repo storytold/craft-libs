@@ -89,7 +89,8 @@ impl Panels {
             .collect()
     }
 
-    /// The derived values built in the last frame: the panels derive only the explanation.
+    /// The derived values built in the last frame: the panels derive the explanation, and the token browser the diff of
+    /// the saved theme and the draft.
     fn builds(&self) -> u32 {
         last_frame_derived_builds(self.fixture.ctx()).into_iter().map(|(_, n)| n).sum()
     }
@@ -124,12 +125,12 @@ fn a_drag_builds_once_at_its_commit_and_an_undo_once() {
     }
     panels.edit(SessionEdit::commit(DRAG));
     panels.frame();
-    assert_eq!(panels.builds(), 1, "the commit builds one explanation");
+    assert_eq!(panels.builds(), 2, "the commit builds one explanation and one diff");
     assert_eq!(panels.ran(), BTreeSet::from(["Tokens", "Detail", "Problems"]), "which every panel reads");
     panels.fixture.settle();
     panels.undo();
     panels.frame();
-    assert_eq!(panels.builds(), 1, "an undo builds one");
+    assert_eq!(panels.builds(), 2, "an undo builds one of each");
 }
 
 #[trial]

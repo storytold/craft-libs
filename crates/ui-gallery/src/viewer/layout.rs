@@ -75,6 +75,8 @@ pub enum PanelId {
     Problems,
     /// The app sizes editor.
     AppSizes,
+    /// The differences between the saved theme and the draft.
+    Changes,
 }
 
 impl PanelId {
@@ -97,6 +99,7 @@ impl PanelId {
             PanelId::Detail => "Detail".to_owned(),
             PanelId::Problems => "Problems".to_owned(),
             PanelId::AppSizes => "App sizes".to_owned(),
+            PanelId::Changes => "Changes".to_owned(),
         }
     }
 
@@ -107,7 +110,7 @@ impl PanelId {
                 workspace == Workspace::Components
             }
             PanelId::Tokens => true,
-            PanelId::Preview | PanelId::Detail | PanelId::Problems | PanelId::AppSizes => workspace == Workspace::Theme,
+            PanelId::Preview | PanelId::Detail | PanelId::Problems | PanelId::AppSizes | PanelId::Changes => workspace == Workspace::Theme,
         }
     }
 
@@ -142,7 +145,7 @@ pub fn default_components() -> Dock<PanelId> {
 /// end edge. The problems come first in the tree, so they are shown before the tokens in a pass: the token browser
 /// reveals the row a problem picks in the same pass.
 pub fn default_theme() -> Dock<PanelId> {
-    let side = Column::new(vec![Group::new(vec![PanelId::Problems, PanelId::Detail, PanelId::AppSizes], 0), Group::new(vec![PanelId::Tokens], 0)]);
+    let side = Column::new(vec![Group::new(vec![PanelId::Problems, PanelId::Changes, PanelId::Detail, PanelId::AppSizes], 0), Group::new(vec![PanelId::Tokens], 0)]);
     let root = Node::split(Axis::X, BESIDE_DOCK, Node::tabs(vec![PanelId::Preview], 0), Node::dock(DockEdge::End, vec![side]));
     Dock::new(Layout::new(Some(root), Vec::new()))
 }
