@@ -3,6 +3,7 @@
 use super::GroupBox;
 use crate::contract::{Bind, Role, Show as _, ShowContainer as _, Validity};
 use crate::runtime::env::Message;
+use crate::sections::GateLook;
 use crate::sections::sample::body;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use crate::text::NumberField;
@@ -19,6 +20,18 @@ fn toggle_gate(fixture: &mut Fixture) {
 #[story(GroupBox<'static>, covers = [Default], drive = Drive::Custom(toggle_gate))]
 fn group_box(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     GroupBox::new("Grid", Some(data.bind("gate", true))).show(ui, |ui, _| body(ui)).into()
+}
+
+fn toggle_switch(fixture: &mut Fixture) {
+    if let Some(switch) = fixture.by_role(Role::SWITCH).into_iter().next() {
+        fixture.click(&switch);
+    }
+}
+
+/// The gate as a switch at the end of the header in place of the check box lead.
+#[story(GroupBox<'static>, covers = [], drive = Drive::Custom(toggle_switch))]
+fn group_box_with_a_switch_gate(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    GroupBox::new("Grid", Some(data.bind("gate", true))).gate_look(GateLook::Switch).show(ui, |ui, _| body(ui)).into()
 }
 
 #[story(GroupBox<'static>, covers = [], drive = Drive::Never)]

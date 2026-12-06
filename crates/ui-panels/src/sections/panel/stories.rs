@@ -2,7 +2,7 @@
 
 use super::Panel;
 use crate::buttons::Button;
-use crate::contract::{Props as _, Show as _, ShowContainer as _};
+use crate::contract::{PastEnd, Props as _, Show as _, ShowContainer as _};
 use crate::menu::MenuItem;
 use crate::primitives::IconSpec;
 use crate::sections::sample::body;
@@ -59,6 +59,25 @@ fn panel_with_footer(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(Panel<'static>, covers = [], drive = Drive::Never)]
 fn panel_titled(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Panel::new("Layers").titled().show(ui, |ui, _| body(ui)).output.into()
+}
+
+/// A strip under the title row that stays put while the body scrolls.
+#[story(Panel<'static>, covers = [], drive = Drive::Never)]
+fn panel_with_strip(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Panel::new("Properties")
+        .titled()
+        .strip(|ui, _| {
+            Button::new("Expand all").show(ui);
+        })
+        .show(ui, |ui, _| body(ui))
+        .output
+        .into()
+}
+
+/// The body scrolls past its end, so its last section can start at the view's start.
+#[story(Panel<'static>, covers = [], drive = Drive::Never)]
+fn panel_past_end(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Panel::new("Properties").past_end(PastEnd::Always).show(ui, |ui, _| body(ui)).output.into()
 }
 
 #[story(Panel<'static>, covers = [], drive = Drive::Never)]

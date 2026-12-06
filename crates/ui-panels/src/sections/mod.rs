@@ -1,4 +1,5 @@
-//! Sections and title rows: `TitleRow`, `FooterBar`, `Section`, `GroupBox` and `Panel`.
+//! Sections and title rows: `TitleRow`, `FooterBar`, `Section`, `GroupBox`, `Panel` and the `JumpTabs` over a panel's
+//! sections.
 
 pub(crate) mod footer;
 pub(crate) mod group_box;

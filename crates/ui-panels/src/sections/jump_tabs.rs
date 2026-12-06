@@ -1,14 +1,21 @@
 //! `JumpTabs`: a strip of tabs, one per section of a panel, that lights the section in view and scrolls a clicked
 //! one into view.
 
-use crate::contract::{BodyCx, Common, Component, NoValue, Outcome, Role};
+use crate::contract::{
+    BodyCx, CollectionEvent, Common, Component, Container, ContainerProps, Lazy, NoValue, Outcome, Remember as _, Role, ShowCollection as _,
+    ShowContainer, Sizing, WordSetCx as _,
+};
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, StyleCx};
-use craft_behavior::{Metrics, Sense};
+use crate::tabs::{Tab, TabStrip};
+use craft_behavior::{Metrics, ScrollPos, SelectionChange, Sense, keyed};
 use egui::{Response, Ui};
 use std::fmt::Debug;
 use std::hash::Hash;
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 /// One section a [`JumpTabs`] strip names: the key the host knows it by, its tab's title and icon.
 #[derive(Clone, Debug)]
@@ -31,13 +38,14 @@ pub struct JumpTabsStyle {
 
 /// A `TabStrip` of the sections of a panel, for the panel's strip (`Panel::strip`). The lit tab is the pinned section
 /// while the scroll offset is where the pin left it, else the section in view; a tab click pins its section and
-/// reveals it in the same pass.
+/// reveals it in the same pass. The host shows each section's body through [`JumpTabs::section`], keyed as here.
 #[derive(crate::contract::Component, crate::contract::Props)]
-#[component(probe(JumpTabs<'static, u8>))]
+#[component(container, probe(JumpTabs<'static, u8>))]
 pub struct JumpTabs<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     #[common]
     common: Common,
-    #[allow(dead_code)] // P3(controls-w5): ct.C32
+    #[container]
+    props: ContainerProps,
     sections: &'a [JumpSection<K>],
 }
 
@@ -61,30 +69,106 @@ impl<K> Outcome for JumpTabsOutput<K> {
     }
 }
 
+/// The section a tab click pinned, kept in the strip's memory: a user choice, as a selection is. `at` is the panel
+/// body's offset once the jump it asked for is queued (the pass after the click); while the offset stays there the
+/// pinned tab stays lit, and any other offset (the user scrolled) drops the pin.
+#[derive(Clone, Debug)]
+struct Pinned<K> {
+    key: K,
+    at: Option<ScrollPos>,
+}
+
+/// What one run of the strip's body saw: the lit section and the section a tab click picked in this run.
+#[derive(Clone)]
+struct StripRun<K> {
+    lit: Option<K>,
+    jumped: Option<K>,
+}
+
 impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> JumpTabs<'a, K> {
     /// A strip with a tab for each of `sections`, in order.
     pub fn new(sections: &'a [JumpSection<K>]) -> Self {
-        JumpTabs { common: Common::new(), sections }
+        JumpTabs { common: Common::new(), props: ContainerProps::new().sizing(Sizing::FillWidth), sections }
     }
 
-    /// Shows the strip in the panel's strip (`Panel::strip`), reading the scroll of the panel body from `cx`.
+    /// Shows the strip in the panel's strip (`Panel::strip`), reading the scroll of the panel body from `cx`, the strip
+    /// closure's context. The click arrives as the tab strip's selection event, which egui's input gives the first pass
+    /// of a frame only: a second pass in the same frame reports no jump, keeps the pin and lights it, as the next frame
+    /// does.
     pub fn show(self, ui: &mut Ui, cx: &BodyCx<'_>) -> JumpTabsOutput<K> {
-        let _ = (ui, cx);
-        todo!("ct.C32")
+        let sections = self.sections;
+        let keys: Vec<K> = sections.iter().map(|section| section.key.clone()).collect();
+        let offset = cx.scroll_position();
+        let in_view = cx.child_at_view_start(&keys).and_then(|at| keys.get(at).cloned());
+        let mut shown = ShowContainer::show(self, ui, |ui, body| {
+            let pinned = body.memory::<Option<Pinned<K>>>().clone();
+            let lit = match pinned {
+                Some(pin) if pin.at.is_none_or(|at| at == offset) => Some(pin.key),
+                _ => in_view.clone(),
+            };
+            let source = keyed(sections, |section: &JumpSection<K>| section.key.clone());
+            let strip = TabStrip::new(body.label());
+            let strip = match lit.clone() {
+                Some(key) => strip.shown(key),
+                None => strip,
+            };
+            let out = strip.show_items(ui, &source, &mut |key, _| {
+                let section = sections.iter().find(|section| section.key == *key);
+                let tab = Tab::new(section.map_or_else(Label::default, |section| section.title.clone()));
+                match section {
+                    Some(section) => tab.icon(section.icon.clone()),
+                    None => tab,
+                }
+            });
+            let mut jumped = None;
+            for event in &out.response.events {
+                if let CollectionEvent::Selection { change: SelectionChange::Set(picked), .. } = event
+                    && let Some(key) = picked.last()
+                {
+                    jumped = Some(key.clone());
+                }
+            }
+            StripRun { lit: jumped.clone().or(lit), jumped }
+        });
+        // The pin changes once per pass, after the real run: a click pins its section with no offset yet; the next pass
+        // takes the offset the queued jump leaves; a later offset that differs drops the pin.
+        shown.settle(|memory, run| {
+            let pin = memory.memory::<Option<Pinned<K>>>();
+            if let Some(key) = &run.jumped {
+                *pin = Some(Pinned { key: key.clone(), at: None });
+            } else if let Some(at) = pin.as_ref().map(|held| held.at) {
+                match at {
+                    None => {
+                        if let Some(held) = pin.as_mut() {
+                            held.at = Some(offset);
+                        }
+                    }
+                    Some(at) if at != offset => *pin = None,
+                    Some(_) => {}
+                }
+            }
+        });
+        let run = shown.inner.take();
+        let mut output = shown.output;
+        if let Some(run) = run {
+            output.lit = run.lit;
+            output.jumped = run.jumped;
+        }
+        output
     }
 
     /// Shows the body of the section `key` in the panel's body, marked so the strip can find it; `estimate` is the
     /// height to use while the section is out of view. `jumped` is the section the strip's tab click asked for in this
-    /// pass ([`JumpTabsOutput::jumped`]), which the host forwards so no state is carried. `None` when the section is
-    /// not shown this pass.
+    /// pass ([`JumpTabsOutput::jumped`]), which the host forwards so no state is carried: the section it names asks its
+    /// scroll area to bring it to the view's start. `None` when the section is not shown this pass.
     pub fn section<R>(ui: &mut Ui, key: &K, jumped: Option<&K>, estimate: f32, body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-        let _ = (ui, key, jumped, estimate, body);
-        todo!("ct.C32")
+        Lazy::new(key, estimate).reveal(jumped == Some(key)).show(ui, body)
     }
 }
 
 impl<K: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for JumpTabs<'_, K> {
-    const ROLE: Role = Role::TAB_LIST;
+    // The tab strip inside is the tab list; the strip around it groups it.
+    const ROLE: Role = Role::GROUP;
     const PARTS: bool = false;
     const STOPS: bool = false;
     type Style = JumpTabsStyle;
@@ -98,7 +182,10 @@ impl<K: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for JumpTab
         Sense::empty()
     }
 
-    fn finish(self, _: crate::contract::Cx<'_, Self>) -> JumpTabsOutput<K> {
-        todo!("ct.C32")
+    /// The lit and jumped sections come from the body's run; `show` fills them in.
+    fn finish(self, cx: crate::contract::Cx<'_, Self>) -> JumpTabsOutput<K> {
+        JumpTabsOutput { response: cx.response.clone(), lit: None, jumped: None }
     }
 }
+
+impl<K: Clone + Eq + Hash + Debug + Send + Sync + 'static> Container for JumpTabs<'_, K> {}

@@ -1,0 +1,62 @@
+//! Stories of `JumpTabs`: each hosts the strip in a panel's strip, over a panel body of the sections it names.
+
+use super::{JumpSection, JumpTabs};
+use crate::contract::{PastEnd, Props as _, ShowContainer as _};
+use crate::primitives::IconSpec;
+use crate::sections::sample::body;
+use crate::sections::{Panel, Section};
+use crate::testing::{Drive, StoryData, StoryOutput, story};
+use craft_behavior::IconId;
+use egui::Ui;
+use std::cell::Cell;
+
+/// The sections of the stories: the key, the tab's title and its icon.
+fn sections() -> Vec<JumpSection<u8>> {
+    [(0, "Layout", "settings"), (1, "Fill", "open"), (2, "Stroke", "undo"), (3, "Effects", "more")]
+        .into_iter()
+        .map(|(key, title, icon)| JumpSection { key, title: title.into(), icon: IconSpec::svg(IconId::new(icon)) })
+        .collect()
+}
+
+/// A panel whose strip holds the jump tabs over its sections; `sections_shown` cuts the body to its first sections.
+/// `jump` asks the section of that key to start at the view's start, as a tab click does.
+fn jump_panel(ui: &mut Ui, sections_shown: usize, jump: Option<u8>) -> StoryOutput {
+    let sections = sections();
+    let jumped = Cell::new(jump);
+    let shown = Panel::new("Properties")
+        .past_end(PastEnd::WhenScrolling)
+        .strip(|ui, cx| {
+            let out = JumpTabs::new(&sections).label("Sections").show(ui, cx);
+            if out.jumped.is_some() {
+                jumped.set(out.jumped);
+            }
+        })
+        .show(ui, |ui, _| {
+            let jump = jumped.get();
+            for section in sections.iter().take(sections_shown) {
+                JumpTabs::section(ui, &section.key, jump.as_ref(), 120.0, |ui| {
+                    Section::new(section.title.clone()).id_salt(section.key).show(ui, |ui, _| body(ui));
+                });
+            }
+        });
+    shown.output.into()
+}
+
+#[story(JumpTabs<'static, u8>, covers = [Default], drive = Drive::Never)]
+fn jump_tabs(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    jump_panel(ui, 4, None)
+}
+
+/// The view brought to the third section, as a click on its tab leaves it.
+#[story(JumpTabs<'static, u8>, covers = [], drive = Drive::Never)]
+fn jump_tabs_jumped(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    // The jump is a request of one pass: the story sends it on its first run only.
+    let first = std::mem::replace(data.note("asked", true), false);
+    jump_panel(ui, 4, first.then_some(2))
+}
+
+/// A body shorter than its view: the view cannot move, so the first section stays lit.
+#[story(JumpTabs<'static, u8>, covers = [], drive = Drive::Never)]
+fn jump_tabs_with_short_content(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    jump_panel(ui, 1, None)
+}

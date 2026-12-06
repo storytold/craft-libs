@@ -7,7 +7,7 @@ use super::title_row::{GateLook, HeaderAction, HeaderStrength, MenuRows, TitleRo
 use super::words::SectionWords;
 use crate::contract::overlay::Popup;
 use crate::contract::{
-    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Gap, HeaderRegion, NoValue, Outcome, Pad,
+    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Gap, HeaderRegion, Outcome, Pad,
     Pointer as _, Props as _, REORDER_BAND, Role, SaveKey, Show as _, Sizing, WordSetCx as _, reorder,
 };
 use crate::runtime::env::Label;
@@ -41,8 +41,10 @@ pub struct SectionOutput {
     pub nudged: Option<reorder::ItemMove>,
 }
 
+/// The section's value is its gate (`Section::gate`): the container's bound bool, which the body step reads as the
+/// gate that enables the body. An ungated section binds nothing.
 impl Outcome for SectionOutput {
-    type Value = NoValue;
+    type Value = bool;
 
     fn response(&self) -> &Response {
         &self.response
@@ -67,10 +69,8 @@ pub struct Section<'a> {
     collapsible: bool,
     strength: HeaderStrength,
     /// The gate that enables the body while it is on.
-    #[allow(dead_code)] // P3(controls-w5): ct.C30
     gate: Option<Bind<'a, bool>>,
     /// How the header's gate looks.
-    #[allow(dead_code)] // P3(controls-w5): ct.C30
     gate_look: GateLook,
     /// The rows of the menu the header's Menu action, a right click, the Menu key and Shift+F10 open.
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
@@ -113,18 +113,20 @@ impl<'a> Section<'a> {
         .label(title)
     }
 
-    /// A gate for the section: the body is disabled while it is off, as a `GroupBox`'s gate does.
+    /// A gate for the section: the body is disabled while it is off, as a `GroupBox`'s gate does. A collapsible
+    /// section's disclosure holds the header's lead slot, so its gate shows as the end switch whatever its look.
     #[must_use]
-    pub fn gate(self, gate: Bind<'a, bool>) -> Self {
-        let _ = gate;
-        todo!("ct.C30")
+    pub fn gate(mut self, gate: Bind<'a, bool>) -> Self {
+        self.props = self.props.gates();
+        self.gate = Some(gate);
+        self
     }
 
     /// How the header's gate looks, forwarded to its title row.
     #[must_use]
-    pub fn gate_look(self, look: GateLook) -> Self {
-        let _ = look;
-        todo!("ct.C30")
+    pub fn gate_look(mut self, look: GateLook) -> Self {
+        self.gate_look = look;
+        self
     }
 
     /// Whether the section starts open (the default). The state lives in the container unless `open` binds it.
@@ -225,6 +227,11 @@ impl Component for Section<'_> {
         Sense::empty()
     }
 
+    /// The gate is the container's value, so the body step reads it as the gate (`ContainerProps::gates`).
+    fn bind(&mut self) -> Option<BindMut<'_, bool>> {
+        self.gate.as_mut().map(Bind::reborrow)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.props.header.is_some_and(|header| header.band == DragBand::Reorder) {
             self.nudged = reorder::take_move_item(&mut cx.core.intents);
@@ -256,8 +263,19 @@ impl Container for Section<'_> {
     }
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        let row = TitleRow::new(cx.label()).strength(self.strength).level(SECTION_LEVEL).actions(self.actions.iter().copied());
-        let row = if self.collapsible { row.disclosure(Bind::bound(cx.open())) } else { row };
+        let row = TitleRow::new(cx.label())
+            .strength(self.strength)
+            .level(SECTION_LEVEL)
+            .actions(self.actions.iter().copied())
+            .gate_look(self.gate_look)
+            .gate_mixed(cx.gate_is_mixed());
+        // The row edits the shown copies of the open state and the gate, which step 15 applies.
+        let (open, gate) = cx.open_and_gate();
+        let row = if self.collapsible { row.disclosure(Bind::bound(open)) } else { row };
+        let row = match gate {
+            Some(gate) => row.gate(Bind::bound(gate)),
+            None => row,
+        };
         let shown = row.show(ui);
         if let Some(action) = shown.action {
             self.taken = Some(action);

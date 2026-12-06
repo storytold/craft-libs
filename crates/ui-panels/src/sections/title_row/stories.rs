@@ -1,10 +1,11 @@
 //! Stories of `TitleRow`.
 
-use super::{HeaderAction, HeaderStrength, TitleRow};
+use super::{GateLook, HeaderAction, HeaderCommand, HeaderStrength, TitleRow};
 use crate::contract::{Pad, Show as _, ShowContainer as _, Validity};
 use crate::display::{Divider, Text};
 use crate::layout_components::Stack;
 use crate::primitives::IconSpec;
+use crate::runtime::commands::{CommandState, CommandStates};
 use crate::runtime::env::Message;
 use crate::sections::Panel;
 use crate::style::SurfaceKind;
@@ -70,6 +71,41 @@ fn title_row_subheading(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(TitleRow<'static>, covers = [], drive = Drive::Never)]
 fn title_row_quiet(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     TitleRow::new("Ellipse").strength(HeaderStrength::Quiet).show(ui).edit.into()
+}
+
+/// The header commands of the stories.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::CommandSet)]
+#[command(prefix = "titleRowStory", story)]
+#[non_exhaustive]
+enum RowCommands {
+    /// Reset.
+    #[command(label = "Reset", icon = "undo")]
+    Reset,
+    /// Open.
+    #[command(label = "Open", icon = "open")]
+    Open,
+}
+
+/// The command states the header-commands story runs under: Open is disabled, so it leaves the Tab order.
+fn open_disabled(states: &mut CommandStates) {
+    states.set(RowCommands::Open, CommandState::new().enabled(false));
+}
+
+/// Icon commands at the row's end, one of them disabled.
+#[story(TitleRow<'static>, covers = [], drive = Drive::Never, commands = open_disabled)]
+fn title_row_with_header_commands(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    TitleRow::new("Brush")
+        .disclosure(data.bind("open", true))
+        .commands([HeaderCommand::new(IconId::new("undo"), RowCommands::Reset), HeaderCommand::new(IconId::new("open"), RowCommands::Open)])
+        .show(ui)
+        .edit
+        .into()
+}
+
+/// A gate shown as the end switch: the switch alone flips it, and a click on the title does not.
+#[story(TitleRow<'static>, covers = [], drive = Drive::Never)]
+fn title_row_with_switch_gate(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    TitleRow::new("Symmetry").gate(data.bind("gate", true)).gate_look(GateLook::Switch).show(ui).edit.into()
 }
 
 #[story(TitleRow<'static>, covers = [], drive = Drive::Never)]

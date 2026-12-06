@@ -3,7 +3,7 @@
 
 use super::words::SectionWords;
 use crate::buttons::IconButton;
-use crate::choice::Checkbox;
+use crate::choice::{Checkbox, Switch};
 use crate::contract::overlay::{Anchor, Trigger};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
@@ -15,7 +15,7 @@ use crate::primitives::{IconSpec, Span, TextRun};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvValue, Label};
 use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleCx, TextLook, TypeRole};
-use craft_behavior::{CursorIcon, Flow, IconId, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
+use craft_behavior::{CursorIcon, EditEvent, Flow, IconId, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
 use craft_theme::{ControlSize, Stateful, States, Variant};
 use egui::{Id, Rect, Response, Ui, Vec2};
@@ -169,20 +169,25 @@ impl Outcome for TitleOutput {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GateLook {
-    /// A check box lead.
+    /// A check box lead. A row has one lead slot: on a row that also has a disclosure, the disclosure holds it and the
+    /// gate shows as the end switch.
     #[default]
     Check,
-    /// A switch at the end of the row.
+    /// A switch at the end of the row, after the commands and before the actions.
     Switch,
 }
 
-enum Lead<'a> {
+/// What the lead slot holds. The disclosure takes it first; a gate takes it only with the `Check` look.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lead {
     None,
-    Disclosure(Bind<'a, bool>),
-    Check(Bind<'a, bool>),
+    Disclosure,
+    Check,
 }
 
 const LEAD: PartKey = PartKey::new("lead");
+/// The end switch of a gate that is not the lead: its activation alone flips the gate.
+const GATE: PartKey = PartKey::new("gate");
 const ACTION: PartKey = PartKey::new("action");
 const COMMAND: PartKey = PartKey::new("command");
 /// The title band: a click on it toggles a disclosure lead, and it carries the tooltip of an elided title.
@@ -215,9 +220,10 @@ pub struct TitleRowStyle {
 
 /// An optional icon, a title with an optional note run on after it ("· note", muted body text) and an optional
 /// subtitle at the band's end (faint caption text: the target's kind), a lead (a disclosure bound to the container's
-/// open state, or a check box bound to its gate) and action parts. A row too narrow for all its texts drops the
-/// subtitle, then cuts the note, before it elides the title; an elided title shows whole in a tooltip. A click on the title
-/// band toggles a disclosure lead, as a click on the lead does.
+/// open state, or a check box bound to its gate), an end switch for a gate of the `Switch` look, and action parts. A
+/// row too narrow for all its texts drops the subtitle, then cuts the note, before it elides the title; an elided
+/// title shows whole in a tooltip. A click on the title band toggles a disclosure lead, as a click on the lead does;
+/// it never flips the end switch.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct TitleRow<'a> {
     #[common]
@@ -258,12 +264,14 @@ pub struct TitleRow<'a> {
     /// the pointer, a handle mark at its end.
     #[prop]
     handle: bool,
-    lead: Lead<'a>,
-    /// Whether the gate's value is mixed: the check box lead shows the mixed face.
+    /// The container's open state, which a disclosure lead edits.
+    open: Option<Bind<'a, bool>>,
+    /// The container's gate, shown by the check box lead or the end switch (`gate_look`).
+    gate: Option<Bind<'a, bool>>,
+    /// Whether the gate's value is mixed: the check box lead or the switch shows the mixed face.
     #[prop]
     gate_mixed: bool,
     /// How the gate looks.
-    #[allow(dead_code)] // P3(controls-w5): ct.C29
     gate_look: GateLook,
     /// Whether the action parts are framed squares: an outlined standard-size icon button, centered on the row, that
     /// shows its edge at rest. A dialog's title row frames its close action.
@@ -302,7 +310,8 @@ impl<'a> TitleRow<'a> {
             fill: true,
             lead_name: None,
             handle: false,
-            lead: Lead::None,
+            open: None,
+            gate: None,
             gate_mixed: false,
             gate_look: GateLook::default(),
             framed_actions: false,
@@ -315,26 +324,42 @@ impl<'a> TitleRow<'a> {
         .label(title)
     }
 
-    /// A check box lead bound to the container's gate.
+    /// The container's gate: a check box lead, or the end switch as `gate_look` says.
     #[must_use]
     pub fn gate(mut self, gate: Bind<'a, bool>) -> Self {
-        self.lead = Lead::Check(gate);
+        self.gate = Some(gate);
         self
     }
 
     /// How the gate looks: `Switch` makes it an end switch that alone flips the gate, while a title click still folds;
     /// `Check` (the default) keeps the check box lead.
     #[must_use]
-    pub fn gate_look(self, look: GateLook) -> Self {
-        let _ = look;
-        todo!("ct.C29")
+    pub fn gate_look(mut self, look: GateLook) -> Self {
+        self.gate_look = look;
+        self
     }
 
     /// A disclosure lead bound to the container's open state.
     #[must_use]
     pub fn disclosure(mut self, open: Bind<'a, bool>) -> Self {
-        self.lead = Lead::Disclosure(open);
+        self.open = Some(open);
         self
+    }
+
+    /// What the lead slot holds.
+    fn lead(&self) -> Lead {
+        if self.open.is_some() {
+            Lead::Disclosure
+        } else if self.gate.is_some() && self.gate_look == GateLook::Check {
+            Lead::Check
+        } else {
+            Lead::None
+        }
+    }
+
+    /// Whether the gate is the end switch: its look asks for one, or the disclosure holds the lead slot.
+    fn gate_switch(&self) -> bool {
+        self.gate.is_some() && self.lead() != Lead::Check
     }
 
     /// The action parts at the end of the row, in reading order.
@@ -352,12 +377,17 @@ impl<'a> TitleRow<'a> {
     }
 
     fn has_lead(&self) -> bool {
-        !matches!(self.lead, Lead::None)
+        self.lead() != Lead::None
     }
 
     /// The width of the lead's slot: a disclosure's glyph takes the icon side, a check the row's height.
     fn lead_side(&self, row: f32, icon: f32) -> f32 {
-        if matches!(self.lead, Lead::Disclosure(_)) { icon } else { row }
+        if self.lead() == Lead::Disclosure { icon } else { row }
+    }
+
+    /// The width of the end switch's part, `None` when the gate is not the end switch: the switch face's own measure.
+    fn switch_width(&self, cx: &MeasureCx<'_, Self>) -> Option<f32> {
+        self.gate_switch().then(|| cx.face(Switch::new(Bind::given(false))).x)
     }
 
     /// Divides the room left between the lead and the actions: the icon, the title, the note after it and the subtitle
@@ -365,7 +395,7 @@ impl<'a> TitleRow<'a> {
     fn place(&self, mut band: Flow, cx: &PartsCx<'_, Self>) -> Placed {
         // A disclosure's glyph sits a gap before the title, as a title's own icon does; the gap is part of the title band,
         // so a click beside the glyph toggles too.
-        if matches!(self.lead, Lead::Disclosure(_)) {
+        if self.lead() == Lead::Disclosure {
             band = band.take_start(cx.gap()).1;
         }
         let side = cx.style.icon.side;
@@ -453,7 +483,8 @@ impl Component for TitleRow<'_> {
         let side = title.y.max(cx.style.metrics.min_size.y);
         let text = title.x + note + subtitle;
         let lead = if self.has_lead() { self.lead_side(side, cx.style.icon.side) - side } else { 0.0 };
-        let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead;
+        let switch = self.switch_width(cx).map_or(0.0, |width| width + cx.gap());
+        let natural = text + (side + cx.gap()) * parts as f32 + switch + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
         if !cx.style.text_row {
@@ -478,15 +509,23 @@ impl Component for TitleRow<'_> {
             cx.part(LEAD, lead).sense(Sense::CLICK | Sense::FOCUS).focusable();
             flow = rest;
         }
-        // The last part sits at the end edge, so the group reads commands then actions in the order given; stops register
-        // in that order.
+        // The last part sits at the end edge, so the group reads commands, the gate's switch, then actions in the order
+        // given; stops register in that order. With two commands, the switch and one action, the parts are taken from
+        // the end as action, switch, command 1, command 0, and read back reversed as command 0, command 1, switch, action.
         let commands = self.commands.len();
+        let actions = self.actions.len();
+        let switch = self.switch_width(cx);
+        let gates = usize::from(switch.is_some());
         let mut rects = Vec::new();
-        for _ in 0..commands + self.actions.len() {
-            let (part, rest) = flow.take_end(cx.style.action.min(side));
+        for taken in 0..commands + gates + actions {
+            let width = match switch {
+                Some(width) if taken == actions => width,
+                _ => cx.style.action.min(side),
+            };
+            let (part, rest) = flow.take_end(width);
             // A framed action part is a square centered on the row, so its edge reads as a square on a tall header. The
-            // first parts taken from the end edge are the actions; command parts keep the row's height.
-            let framed = self.framed_actions && rects.len() < self.actions.len();
+            // first parts taken from the end edge are the actions; the switch and command parts keep the row's height.
+            let framed = self.framed_actions && taken < actions;
             rects.push(if framed { Rect::from_center_size(part.center(), Vec2::splat(part.width().min(part.height()))) } else { part });
             flow = rest;
         }
@@ -494,8 +533,10 @@ impl Component for TitleRow<'_> {
         for (at, rect) in rects.into_iter().rev().enumerate() {
             let key = if at < commands {
                 COMMAND.at(at as u64)
+            } else if gates == 1 && at == commands {
+                GATE.into()
             } else {
-                let action = at - commands;
+                let action = at - commands - gates;
                 if self.actions[action] == HeaderAction::Menu {
                     self.menu_rect = Some(rect);
                 }
@@ -509,7 +550,7 @@ impl Component for TitleRow<'_> {
         let title = TextRun::new(cx.resolved.label).role(cx.style.text.role).elide();
         let elided = cx.layout_at(&title, placed.title.width()).elided;
         let tooltip = cx.resolved.label.to_owned();
-        let part = if matches!(self.lead, Lead::Disclosure(_)) {
+        let part = if self.lead() == Lead::Disclosure {
             cx.part(TITLE, band).sense(Sense::CLICK).keyboard_via(LEAD)
         } else {
             cx.part(TITLE, band).sense(Sense::HOVER)
@@ -521,18 +562,33 @@ impl Component for TitleRow<'_> {
         self.placed = Some(placed);
     }
 
+    /// The lead's value: the open state under a disclosure, the gate under a check box lead. The end switch is no lead,
+    /// so a row whose only edit is that switch binds nothing.
     fn bind(&mut self) -> Option<BindMut<'_, bool>> {
-        match &mut self.lead {
+        match self.lead() {
             Lead::None => None,
-            Lead::Disclosure(bind) | Lead::Check(bind) => Some(bind.reborrow()),
+            Lead::Disclosure => self.open.as_mut().map(Bind::reborrow),
+            Lead::Check => self.gate.as_mut().map(Bind::reborrow),
         }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let row_toggles = matches!(self.lead, Lead::Disclosure(_)) && cx.part_activated(TITLE).is_some();
+        let row_toggles = self.lead() == Lead::Disclosure && cx.part_activated(TITLE).is_some();
         if self.has_lead() && (cx.part_activated(LEAD).is_some() || row_toggles) {
             let now = cx.value().copied().unwrap_or(false);
             cx.set(!now);
+        }
+        // The end switch's activation is the one thing that flips a switch gate. The gate is not the row's bound value
+        // (that is the disclosure's, or nothing), so the switch writes it as the pipeline's apply step would; a mixed
+        // gate turns on.
+        if self.gate_switch()
+            && cx.part_activated(GATE).is_some()
+            && let Some(gate) = self.gate.as_mut()
+        {
+            let before = gate.reborrow().get().unwrap_or(Mixed::Same(false));
+            let on = matches!(before, Mixed::Same(true));
+            let name = cx.core.label_arc();
+            let _ = gate.reborrow().write(cx, &EditEvent::set(before, !on, name, None));
         }
         for (at, action) in self.actions.iter().enumerate() {
             if cx.part_activated(ACTION.at(at as u64)).is_some() {
@@ -549,16 +605,23 @@ impl Component for TitleRow<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let words = cx.words::<SectionWords>();
         let value = cx.value().copied().unwrap_or(false);
-        match &self.lead {
+        match self.lead() {
             Lead::None => {}
-            Lead::Disclosure(_) => {
+            Lead::Disclosure => {
                 let name = self.lead_name.as_ref().map_or_else(|| cx.resolved.label.to_owned(), |name| name.as_str().to_owned());
                 ui.face(LEAD, Disclosure::new(Bind::given(value)).node(false).label(name));
             }
-            Lead::Check(_) => {
+            Lead::Check => {
                 let shown = if self.gate_mixed { Mixed::Mixed } else { Mixed::Same(value) };
                 ui.face(LEAD, Checkbox::new(Bind::given(shown)).label(words.gate.clone()));
             }
+        }
+        if self.gate_switch()
+            && let Some(gate) = self.gate.as_mut()
+        {
+            let on = matches!(gate.reborrow().get(), Some(Mixed::Same(true)));
+            let shown = if self.gate_mixed { Mixed::Mixed } else { Mixed::Same(on) };
+            ui.face(GATE, Switch::new(Bind::given(shown)).label(words.gate.clone()));
         }
         for (at, header) in self.commands.iter().enumerate() {
             let button = IconButton::command(header.icon.clone(), header.command.clone());

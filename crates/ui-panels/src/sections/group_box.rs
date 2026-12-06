@@ -39,7 +39,6 @@ pub struct GroupBox<'a> {
     strength: HeaderStrength,
     header_fill: bool,
     /// How the header's gate looks.
-    #[allow(dead_code)] // P3(controls-w5): ct.C30
     gate_look: GateLook,
 }
 
@@ -69,9 +68,9 @@ impl<'a> GroupBox<'a> {
 
     /// How the header's gate looks, forwarded to its title row.
     #[must_use]
-    pub fn gate_look(self, look: GateLook) -> Self {
-        let _ = look;
-        todo!("ct.C30")
+    pub fn gate_look(mut self, look: GateLook) -> Self {
+        self.gate_look = look;
+        self
     }
 
     /// Whether the frame fills the width offered (the default) or is as wide as its content.
@@ -107,9 +106,9 @@ impl Component for GroupBox<'_> {
 }
 
 impl Container for GroupBox<'_> {
-    /// The gate's shown copy goes to the check box; the container applies a change at step 15.
+    /// The gate's shown copy goes to the check box or the end switch; the container applies a change at step 15.
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        let row = TitleRow::new(cx.label()).strength(self.strength).fill(self.header_fill).level(SECTION_LEVEL);
+        let row = TitleRow::new(cx.label()).strength(self.strength).fill(self.header_fill).level(SECTION_LEVEL).gate_look(self.gate_look);
         let mixed = cx.gate_is_mixed();
         match cx.gate() {
             Some(gate) => row.gate(Bind::bound(gate)).gate_mixed(mixed).show(ui),

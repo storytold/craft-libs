@@ -6,7 +6,7 @@ use crate::display::Text;
 use crate::layout_components::Stack;
 use crate::runtime::env::with_env;
 use crate::sections::sample::body;
-use crate::sections::{HeaderAction, HeaderStrength, QuietTitleRow};
+use crate::sections::{GateLook, HeaderAction, HeaderStrength, QuietTitleRow};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -82,6 +82,15 @@ fn section_with_controls(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         })
         .show(ui, |ui, _| body(ui));
     shown.output.into()
+}
+
+/// A section gated by the end switch of its header, once on and once off: the switch alone flips the gate, a title
+/// click folds, and the body is disabled while the gate is off.
+#[story(Section<'static>, covers = [], drive = Drive::Never)]
+fn section_gated_with_a_switch(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let on = Section::new("Symmetry").id_salt("on").gate(data.bind("on", true)).gate_look(GateLook::Switch).show(ui, |ui, _| body(ui));
+    Section::new("Mirror").id_salt("off").gate(data.bind("off", false)).gate_look(GateLook::Switch).show(ui, |ui, _| body(ui));
+    on.output.into()
 }
 
 /// A row and two sections under each `SectionRhythm`: `Tight` (the default) gives each rule the stack's gap and its
