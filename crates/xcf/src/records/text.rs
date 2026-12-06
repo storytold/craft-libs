@@ -782,7 +782,8 @@ pub fn gdyntext<'a>(
 mod tests {
     use super::*;
 
-    // Original synthetic source configurations from the documented XCF layouts;
+    // Synthetic configurations exercise this parser; they are not independent
+    // conformance evidence for the text grammar (see PROVENANCE.md).
     // no external font files, application assets or saved documents are used.
 
     #[test]

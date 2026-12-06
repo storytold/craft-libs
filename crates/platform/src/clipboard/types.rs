@@ -20,7 +20,8 @@ pub const PDF: &str = "application/pdf";
 /// `text/uri-list`: copied files, one `file://` URI per line (CRLF line ends, RFC 2483).
 pub const URI_LIST: &str = "text/uri-list";
 /// Any bitmap the clipboard holds (`image/png`, `image/bmp`, a TIFF on macOS…). A read returns it
-/// as an [`RGBA8`] flavor (never PNG: this crate has no PNG encoder); [`ClipboardBackend::read_image`](crate::clipboard::ClipboardBackend::read_image)
+/// as an [`RGBA8`] flavor, never PNG (a [`PNG`] read takes only encoded bytes the clipboard holds);
+/// [`ClipboardBackend::read_image`](crate::clipboard::ClipboardBackend::read_image)
 /// returns it as [`ClipboardImage`]. Also for [`ClipboardBackend::has`](crate::clipboard::ClipboardBackend::has) and [`Clipboard::has`](crate::clipboard::Clipboard::has).
 pub const BITMAP: &str = "image/*";
 /// A raw bitmap as [`EventClipboard`](crate::clipboard::EventClipboard) carries it: width and height as little-endian `u32`s, then
