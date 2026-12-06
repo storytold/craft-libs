@@ -5,13 +5,14 @@
 use craft_behavior::MotionMode;
 use craft_ui::contract::{Bind, Entry, Show as _};
 use craft_ui::pickers::Select;
-use craft_ui::runtime::env::{RootEnv, WindowKey};
+use craft_ui::runtime::env::{RevealEdge, RootEnv, WindowKey};
 use craft_ui::runtime::focus::{KeyUse, host_canvas};
+use craft_ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
 use craft_ui::runtime::overlay::{OpenFilter, any_open};
 use craft_ui::shell::{AppShell, ScreenMode, Slot};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
-use egui::{Event, Pos2, Rect, Sense, pos2, vec2};
+use egui::{Event, Pos2, Rect, Sense, ViewportId, pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -23,6 +24,8 @@ struct Window {
     frames: Frames,
     mode: ScreenMode,
     delay: bool,
+    /// The pointer at an edge reveals its panels (the host's Auto-Show Hidden Panels).
+    edge_reveal: bool,
     /// The rect of the list's button in the dock, from the last pass that showed it.
     button: Rc<Cell<Rect>>,
     /// The list's value.
@@ -42,6 +45,7 @@ impl Window {
             frames,
             mode: ScreenMode::FullScreen,
             delay,
+            edge_reveal: true,
             button: Rc::new(Cell::new(Rect::NOTHING)),
             value: Rc::new(Cell::new(0)),
             body: Rect::NOTHING,
@@ -52,7 +56,7 @@ impl Window {
 
     /// One pass; returns the slots it laid out.
     fn frame(&mut self, events: Vec<Event>) -> Vec<&'static str> {
-        let (button, value, delay) = (Rc::clone(&self.button), Rc::clone(&self.value), self.delay);
+        let (button, value, delay, edge_reveal) = (Rc::clone(&self.button), Rc::clone(&self.value), self.delay, self.edge_reveal);
         let mut slots = Vec::new();
         let mut body = Rect::NOTHING;
         let mode = &mut self.mode;
@@ -60,6 +64,7 @@ impl Window {
             let out = AppShell::new(WindowKey::main())
                 .screen_mode(Bind::bound(&mut *mode))
                 .delay_side_reveal(delay)
+                .edge_reveal(edge_reveal)
                 .end(
                     Slot::new("panels").reveal(),
                     |_| None,
@@ -139,6 +144,38 @@ fn an_open_list_closes_with_the_dock_after_the_hide_delay() {
     assert!(window.list_open(), "and so does its list");
     assert!(window.after(0.5).is_empty(), "past the hide delay the dock hides");
     assert!(!window.list_open(), "the list closed with the dock");
+    assert_eq!(window.value.get(), 0, "nothing was chosen");
+}
+
+/// The host turning the edge reveal off hides the dock under the pointer, and the list opened in it closes too.
+#[trial]
+fn an_open_list_closes_when_the_edge_reveal_is_turned_off() {
+    let mut window = Window::new(false);
+    window.open_list();
+    window.edge_reveal = false;
+    assert!(window.after(0.0).is_empty(), "with the edge reveal off the dock hides, the pointer still on its list");
+    assert!(!window.list_open(), "the list closed with the dock");
+    assert_eq!(window.value.get(), 0, "nothing was chosen");
+    window.edge_reveal = true;
+    let edge = window.end_strip();
+    window.frame(vec![moved(edge)]);
+    assert_eq!(window.after(1.0), ["panels"], "turned on again, the end edge reveals the dock");
+    assert!(!window.list_open(), "the list stays closed when the dock shows again");
+}
+
+/// A reveal request for the start edge moves the reveal away from the end dock before the pass tracks it; the list
+/// opened in the end dock closes all the same.
+#[trial]
+fn an_open_list_closes_when_a_request_reveals_the_other_edge() {
+    let mut window = Window::new(false);
+    window.open_list();
+    request_chrome_toggle(&window.frames.ctx, ViewportId::ROOT, ChromeToggle::Reveal(Some(RevealEdge::Start)));
+    assert!(window.after(0.0).is_empty(), "the end dock hides; the window has nothing at the start edge");
+    assert!(!window.list_open(), "the list closed with the dock");
+    let edge = window.end_strip();
+    window.frame(vec![moved(edge)]);
+    assert_eq!(window.after(1.0), ["panels"], "the end edge reveals the dock again");
+    assert!(!window.list_open(), "the list stays closed when the dock shows again");
     assert_eq!(window.value.get(), 0, "nothing was chosen");
 }
 
