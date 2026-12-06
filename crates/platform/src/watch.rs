@@ -420,10 +420,12 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
         self.epochs.get(key).copied().unwrap_or(0)
     }
 
-    /// Tests: waits for the digest of `key`'s version, as a comparison does; whether one was
-    /// taken. Unix only, as are the tests that call it.
-    #[cfg(all(test, unix))]
-    pub(crate) fn wait_for_digest(&self, key: &K) -> bool {
+    /// Waits for the digest of the version `key` came from ([`known_now`](Self::known_now)), as a
+    /// comparison started by [`check_disk`](Self::check_disk) does, and returns whether one was
+    /// taken: `false` when no version is recorded, or the file changed or couldn't be read while
+    /// its digest was being taken. For tests in apps that must know the digest is ready before
+    /// they change the file.
+    pub fn wait_for_digest(&self, key: &K) -> bool {
         self.basis.get(key).is_some_and(|(path, _)| self.contents.recorded(key, path, None, true).is_some())
     }
 
