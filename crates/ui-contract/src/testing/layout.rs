@@ -57,6 +57,11 @@ pub fn entry_id(ui: &Ui, key: &'static str) -> Id {
     sub(ui.scope_id(), key)
 }
 
+/// How many fill counts of sharing bodies the measuring sweeps of `ctx`'s passes left open.
+pub fn open_fill_counts(ctx: &egui::Context) -> usize {
+    crate::layout::body::open_fill_counts(ctx)
+}
+
 /// Shows `text` wrapped to the available width of a sizing slot, for `measure_slot` trials.
 pub fn wrapped_text(ui: &mut Ui, text: &str) {
     fixture::wrapped_text(ui, text);
