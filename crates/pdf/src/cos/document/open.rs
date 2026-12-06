@@ -546,7 +546,12 @@ impl Document {
             match self.with_adbe_extension(catalog.and_then(|c| c.get(b"Extensions")), level) {
                 AdbeExtension::Declared => {}
                 AdbeExtension::Write(extensions) => catalog_update.push((b"Extensions".to_vec(), Object::Dict(extensions))),
-                AdbeExtension::RequiresPdf2 => version = (2, 0),
+                AdbeExtension::RequiresPdf2(repaired) => {
+                    version = (2, 0);
+                    if let Some(extensions) = repaired {
+                        catalog_update.push((b"Extensions".to_vec(), Object::Dict(extensions)));
+                    }
+                }
             }
         }
         let name = format!("{}.{}", version.0, version.1);
@@ -569,10 +574,14 @@ impl Document {
     /// Return the catalog's `/Extensions` with an Adobe extension of at least `level` against
     /// base version 1.7 (§7.12), or [`AdbeExtension::Declared`] if it already declares that level.
     /// Replace a non-dictionary `/Extensions` or an `/ADBE` that is neither a dictionary nor an
-    /// array. Replace an `/ADBE` dictionary whose `/BaseVersion` is missing, unreadable, or earlier
-    /// than 1.7. Keep an `/ADBE` array (§7.12.2) or a dictionary against a later, readable base
-    /// version and return [`AdbeExtension::RequiresPdf2`]. Keep other developers' entries in an
-    /// existing `/Extensions` dictionary. A null `/Extensions` or `/ADBE` counts as missing (§7.3.9).
+    /// array. Replace an `/ADBE` dictionary whose `/BaseVersion` is missing, unreadable, earlier
+    /// than 1.7 or later than 2.0. Keep a dictionary against a base version after 1.7, up to 2.0,
+    /// and return [`AdbeExtension::RequiresPdf2`]. From an `/ADBE` array (§7.12.2), drop members
+    /// that are not dictionaries against a readable base version up to 2.0; keep the rest and
+    /// return [`AdbeExtension::RequiresPdf2`], or replace the array when none are left. Keep other
+    /// developers' entries in an existing `/Extensions` dictionary, and return
+    /// [`AdbeExtension::RequiresPdf2`] when one of them is an array. A null `/Extensions` or
+    /// `/ADBE` counts as missing (§7.3.9).
     fn with_adbe_extension(&self, extensions: Option<&Object>, level: i64) -> AdbeExtension {
         let mut extensions = match extensions.map(|e| self.resolve(e)).filter(|e| !matches!(&**e, Object::Null)) {
             None => Dict::new(),
@@ -592,6 +601,7 @@ impl Document {
         let mut adbe = Dict::new();
         adbe.set(b"BaseVersion".to_vec(), Object::name("1.7"));
         adbe.set(b"ExtensionLevel".to_vec(), Object::Int(level));
+        let mut dropped = false;
         let entry = match extensions.get(b"ADBE").map(|a| self.resolve(a)).filter(|a| !matches!(&**a, Object::Null)) {
             None => Object::Dict(adbe),
             Some(existing) => match &*existing {
@@ -603,13 +613,28 @@ impl Document {
                     d.set(b"ExtensionLevel".to_vec(), Object::Int(level));
                     Object::Dict(d)
                 }
-                Object::Dict(d) if base(d).is_some_and(|b| b > (1, 7)) => return AdbeExtension::RequiresPdf2,
-                Object::Array(_) => return AdbeExtension::RequiresPdf2,
+                Object::Dict(d) if base(d).is_some_and(|b| b > (1, 7) && b <= (2, 0)) => return AdbeExtension::RequiresPdf2(None),
+                // Keep the array members that are dictionaries against a readable base version up
+                // to 2.0; a `/BaseVersion` may not exceed the file's version (§7.12.4).
+                Object::Array(members) => {
+                    let kept: Vec<Object> =
+                        members.iter().filter(|m| self.resolve(m).as_dict().and_then(base).is_some_and(|b| b <= (2, 0))).cloned().collect();
+                    if kept.is_empty() {
+                        Object::Dict(adbe)
+                    } else if kept.len() == members.len() {
+                        return AdbeExtension::RequiresPdf2(None);
+                    } else {
+                        dropped = true;
+                        Object::Array(kept)
+                    }
+                }
                 _ => Object::Dict(adbe),
             },
         };
         extensions.set(b"ADBE".to_vec(), entry);
-        AdbeExtension::Write(extensions)
+        // Another developer's extension array also needs PDF 2.0 (§7.12.2).
+        let other_arrays = extensions.iter().any(|(k, v)| k.as_slice() != b"ADBE" && matches!(&*self.resolve(v), Object::Array(_)));
+        if dropped || other_arrays { AdbeExtension::RequiresPdf2(Some(extensions)) } else { AdbeExtension::Write(extensions) }
     }
 }
 
@@ -619,8 +644,10 @@ enum AdbeExtension {
     Declared,
     /// The `/Extensions` dictionary to write, including any repaired entries.
     Write(Dict),
-    /// An existing `/ADBE` array or dictionary against a later base version requires PDF 2.0.
-    RequiresPdf2,
+    /// An existing `/ADBE` array or dictionary against a base version after 1.7, up to 2.0,
+    /// requires PDF 2.0, as does another developer's extension array. Holds the `/Extensions`
+    /// dictionary to write when entries were repaired.
+    RequiresPdf2(Option<Dict>),
 }
 
 /// The repair-log line for an R5/R6 `/Perms` whose byte 8 isn't the `T` or `F` `/EncryptMetadata`

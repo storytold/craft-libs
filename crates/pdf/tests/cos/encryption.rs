@@ -384,6 +384,49 @@ fn aes256_repairs_malformed_extension_entries() {
     }
 }
 
+/// AES-256 drops `/ADBE` array members that are not dictionaries or whose `/BaseVersion` is
+/// unreadable or later than 2.0, and declares PDF 2.0 for the members left. An `/ADBE` with
+/// nothing left, or a dictionary against a base version later than 2.0, is replaced with the Adobe
+/// extension level 8 against PDF 1.7, and PDF 2.0 is declared when another developer's entry is an
+/// array.
+#[test]
+fn aes256_repairs_malformed_adbe_arrays_and_late_base_versions() {
+    let later = |v: &str| {
+        let mut d = craft_pdf::cos::Dict::new();
+        d.set(b"BaseVersion".to_vec(), Object::name(v));
+        d.set(b"ExtensionLevel".to_vec(), Object::Int(1));
+        Object::Dict(d)
+    };
+    let mixed = " /Extensions << /ADBE [ 7 << /BaseVersion /1.7 /ExtensionLevel 3 >> (x) << /BaseVersion /2.1 /ExtensionLevel 1 >> ] >>";
+    let (saved, doc) = protect_versioned(versioned("1.7", mixed), Algorithm::Aes256);
+    assert!(saved.starts_with(b"%PDF-2.0\n"), "mixed array");
+    assert_eq!(catalog_declarations(&doc).1, Some(Object::Array(vec![adbe(3)])), "mixed array");
+    let pair = " /Extensions << /ADBE [ << /BaseVersion /2.1 /ExtensionLevel 1 >> << /BaseVersion /2.0 /ExtensionLevel 1 >> ] >>";
+    let (saved, doc) = protect_versioned(versioned("1.7", pair), Algorithm::Aes256);
+    assert!(saved.starts_with(b"%PDF-2.0\n"), "array with a 2.1 member");
+    assert_eq!(catalog_declarations(&doc).1, Some(Object::Array(vec![later("2.0")])), "array with a 2.1 member");
+    let early = " /Extensions << /ADBE [ << /BaseVersion /1.6 /ExtensionLevel 1 >> (x) ] >>";
+    let (saved, doc) = protect_versioned(versioned("1.7", early), Algorithm::Aes256);
+    assert!(saved.starts_with(b"%PDF-2.0\n"), "array with a 1.6 member");
+    assert_eq!(catalog_declarations(&doc).1, Some(Object::Array(vec![later("1.6")])), "array with a 1.6 member");
+    let others = " /Extensions << /ADBE [ 7 ] /XYZ [ << /BaseVersion /1.7 /ExtensionLevel 1 >> ] >>";
+    let (saved, doc) = protect_versioned(versioned("1.7", others), Algorithm::Aes256);
+    assert!(saved.starts_with(b"%PDF-2.0\n"), "another developer's array");
+    assert_eq!(catalog_declarations(&doc).1, Some(adbe(8)), "another developer's array");
+    for entry in [
+        "[ 7 (x) ]",
+        "[ ]",
+        "[ << /BaseVersion /2.1 /ExtensionLevel 1 >> ]",
+        "<< /BaseVersion /2.1 /ExtensionLevel 1 >>",
+        "<< /BaseVersion /3.0 /ExtensionLevel 1 >>",
+    ] {
+        let extra = format!(" /Extensions << /ADBE {entry} >>");
+        let (saved, doc) = protect_versioned(versioned("1.7", &extra), Algorithm::Aes256);
+        assert!(saved.starts_with(b"%PDF-1.7\n"), "{entry}");
+        assert_eq!(catalog_declarations(&doc).1, Some(adbe(8)), "{entry}");
+    }
+}
+
 /// A null `/Extensions` or `/ADBE` is the same as a missing one (§7.3.9), so AES-256 written as
 /// PDF 1.7 still declares the Adobe extension level 8 over it.
 #[test]
