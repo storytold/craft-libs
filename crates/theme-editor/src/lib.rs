@@ -8,6 +8,7 @@
 pub(crate) mod browser;
 mod chip;
 pub(crate) mod detail;
+pub(crate) mod editor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drafts;
 pub(crate) mod layer;
@@ -22,7 +23,8 @@ mod subject;
 mod words;
 
 pub use browser::TokenBrowser;
-pub use detail::TokenDetail;
+pub use detail::{Editing, TokenDetail};
+pub use editor::TokenEditor;
 #[cfg(not(target_arch = "wasm32"))]
 pub use drafts::Drafts;
 pub use layer::{AppLayerEditor, parse_sizes};

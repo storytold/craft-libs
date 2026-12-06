@@ -3,9 +3,13 @@
 //! explanation per subject ([`explained`]). The App sizes panel sends the layer it edited out; the host applies it,
 //! with whatever else follows the app layer.
 
+use crate::editing::{EditLayer, ReadOnly, Refusal};
+use crate::detail::Editing;
+use crate::session::SessionEdit;
 use crate::subject::{Pick, ThemeSubject, ThemeWorkspace, explained};
 use crate::{AppLayerEditor, Problems, TokenBrowser, TokenDetail};
-use craft_theme::{AppId, AppSizes, Appearance, ThemeId};
+use craft_theme::{AppId, AppSizes, Appearance, ThemeDef, ThemeId};
+use std::sync::Arc;
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Tracked, bind_tracked};
 use egui::Ui;
 
@@ -61,7 +65,8 @@ impl<'a> ThemePanels<'a> {
                 let _ = MemoView::new(id, TokensProps { subject, pick, reveal }, tokens_view).show(ui);
             }
             ThemePanel::Detail => {
-                let _ = MemoView::new(id, DetailProps { subject, pick }, detail_view).show(ui);
+                let edits = Outbox::new(&mut self.edits);
+                let _ = MemoView::new(id, DetailProps { subject, pick, edits, live, read_only, refused }, detail_view).show(ui);
             }
             ThemePanel::Problems => {
                 let _ = MemoView::new(id, ProblemsProps { subject, pick, reveal }, problems_view).show(ui);
@@ -106,16 +111,25 @@ fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
 struct DetailProps<'a> {
     subject: ThemeSubject<'a>,
     pick: &'a Tracked<Option<Pick>>,
+    edits: Outbox<'a, SessionEdit>,
+    live: &'a Tracked<Option<Arc<ThemeDef>>>,
+    read_only: Option<ReadOnly>,
+    refused: &'a Tracked<Option<Refusal>>,
 }
 
 fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
-    let DetailProps { subject, pick } = props;
+    let DetailProps { subject, pick, edits, live, read_only, refused } = props;
     let explained = explained(ui.ctx(), subject);
-    let mut detail = TokenDetail::new(&explained);
+    let shown = (***live).as_ref().unwrap_or(&**subject.theme);
+    let layer = EditLayer::of(shown, subject.appearance, subject.app);
+    let refusal = (***refused).as_ref().filter(|refusal| refusal.theme == shown.id);
+    let mut detail = TokenDetail::new(&explained).editing(Editing { theme: shown, layer: &layer, read_only: *read_only, refused: refusal });
     if let Some(pick) = &***pick {
         detail = detail.pick(pick);
     }
-    detail.show(ui);
+    for edit in detail.show(ui) {
+        edits.send(edit);
+    }
 }
 
 /// What the Problems view reads and edits: a pair it reports becomes the pick, and the browser brings it into view.

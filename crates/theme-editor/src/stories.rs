@@ -1,7 +1,8 @@
 //! Stories of the theme panels, over the first built-in theme.
 
-use super::{AppLayerEditor, Pick, Problems, ThemeSubject, TokenBrowser, TokenDetail};
-use craft_theme::{AppId, AppSizes, Appearance, Contrast, Explained, Mode, Size, TextSize, ThemeDef, builtins, explain_sized};
+use super::editing::{EditLayer, ReadOnly};
+use super::{AppLayerEditor, Pick, Problems, ThemeSubject, TokenBrowser, TokenDetail, TokenEditor};
+use craft_theme::{AppId, ColorToken, AppSizes, Appearance, Contrast, Explained, Mode, Size, TextSize, ThemeDef, builtins, explain_sized};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
@@ -49,6 +50,26 @@ fn token_browser_with_wordcraft_pins(ui: &mut Ui, data: &mut StoryData) -> Story
 #[story(TokenDetail<'static>, covers = [], drive = Drive::Never)]
 fn token_detail(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     TokenDetail::new(&EXPLAINED).show(ui);
+    StoryOutput::default()
+}
+
+// The editor of one token: its edits are the story's output, the host applies them.
+#[story(TokenEditor<'static>, covers = [])]
+fn token_editor(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let theme = &builtins()[0];
+    let layer = EditLayer::of(theme, appearance(), None);
+    let origin = EXPLAINED.color(ColorToken::SurfacePanel).expect("every colour token is explained");
+    let _ = TokenEditor::new(ColorToken::SurfacePanel, origin, theme, &layer).show(ui);
+    StoryOutput::default()
+}
+
+// The same editor over a built-in theme: every control is off and the notice says why.
+#[story(TokenEditor<'static>, covers = [], drive = Drive::Never)]
+fn token_editor_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let theme = &builtins()[0];
+    let layer = EditLayer::of(theme, appearance(), None);
+    let origin = EXPLAINED.color(ColorToken::SurfacePanel).expect("every colour token is explained");
+    let _ = TokenEditor::new(ColorToken::SurfacePanel, origin, theme, &layer).read_only(Some(ReadOnly::Builtin)).show(ui);
     StoryOutput::default()
 }
 

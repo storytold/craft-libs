@@ -26,6 +26,7 @@ screen-testing = ["craft-ui/testing"]
 
 [dependencies]
 craft-behavior = { workspace = true }
+craft-color-ui = { workspace = true, features = ["ui"] }
 craft-host = { workspace = true }
 craft-theme = { workspace = true }
 craft-theme-store = { workspace = true }
