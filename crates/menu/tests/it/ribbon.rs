@@ -151,10 +151,10 @@ fn the_scrolling_fit_keeps_every_group_whole_and_scrolls() {
     assert!(fixture.by_label("Scroll ribbon right").is_some(), "the end chevron reaches the groups past the room");
 }
 
-/// A scrolling row that overflows ends on a whole group: no label shows under the end chevron or cut by the row's
-/// edge, and the groups before it still show.
+/// A scrolling row that overflows cuts the group at its end short of the end chevron: that group shows in part, no
+/// label shows under the chevron, and the groups before it still show.
 #[trial]
-fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
+fn an_overflowing_scrolling_row_cuts_its_last_group_clear_of_the_chevron() {
     const GROUPS: [(&str, [&str; 3]); 5] = [
         ("one", ["One1", "One2", "One3"]),
         ("two", ["Two1", "Two2", "Two3"]),
@@ -184,9 +184,9 @@ fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
         .collect();
     assert!(shown.iter().any(|run| run.text == "One1"), "the first group shows");
     for run in &shown {
-        assert!(run.rect.right() <= chevron.left() + 0.5, "{} shows clear of the end chevron", run.text);
-        assert!(run.rect.right() <= run.clip.right() + 0.5, "{} shows whole, not cut by the row's edge", run.text);
+        assert!(run.rect.intersect(run.clip).right() <= chevron.left() + 0.5, "{} shows clear of the end chevron", run.text);
     }
+    assert!(shown.iter().any(|run| run.rect.right() > run.clip.right() + 0.5), "the group at the row's end shows in part, cut");
 }
 
 /// Five three-button groups in a scrolling row.
