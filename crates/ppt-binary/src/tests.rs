@@ -1461,6 +1461,18 @@ fn a_deeper_paragraph_starts_with_its_owner_after_the_same_delay() {
     assert_eq!((deeper.start, deeper.delay_ms), (craft_pptx::AnimStart::WithPrevious, 500));
 }
 
+/// Levels 0 and 2 built to depth 2: the level 2 paragraph joins the step before, which is what
+/// a plain by-paragraph build plays, so no split is needed.
+#[test]
+fn a_level_jump_past_the_build_depth_stays_a_plain_paragraph_build() {
+    use craft_pptx::anim::{BuildRole, paragraph_build_roles};
+    let a = craft_pptx::Animation { text_build: craft_pptx::anim::TextBuild::ByParagraph, ..Default::default() };
+    let para = |level: u8, text: &str| craft_pptx::Paragraph { level, runs: vec![craft_pptx::Run::new(text)], ..Default::default() };
+    let text = TextBody { paragraphs: vec![para(0, "One"), para(2, "Deeper"), para(0, "Two")], ..Default::default() };
+    assert!(super::anim97::split_levels(&a, 2, &text).is_none());
+    assert_eq!(paragraph_build_roles(&text), [BuildRole::Top, BuildRole::Member(0), BuildRole::Top]);
+}
+
 #[test]
 fn a_by_level_build_by_word_animates_each_paragraph_by_word() {
     use craft_pptx::anim::TextBuild;
