@@ -471,15 +471,18 @@ fn char_pr(el: &Element) -> CharPr {
     }
     cp.bold = el.find("hh:bold").is_some();
     cp.italic = el.find("hh:italic").is_some();
+    // Hancom draws no line for an underline or strikeout of the 3D kind: its own files give
+    // ordinary text one (a dated line's strikeout reads "3D" and shows none in Hancom's viewer)
     if let Some(u) = el.find("hh:underline")
         && u.get("type").unwrap_or("NONE") != "NONE"
+        && u.get("shape") != Some("3D")
     {
         cp.underline = Some(u.get("shape").unwrap_or("SOLID").to_string());
         cp.underline_color = color(u.get("color"));
     }
     if let Some(st) = el.find("hh:strikeout") {
         let shape = st.get("shape").unwrap_or("NONE");
-        if !matches!(shape, "NONE" | "") {
+        if !matches!(shape, "NONE" | "" | "3D") {
             cp.strike = Some(shape.to_string());
         }
     }

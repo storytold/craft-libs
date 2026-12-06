@@ -121,3 +121,31 @@ fn extreme_numbers_never_panic() {
     }));
     assert!(failed.is_empty(), "panicked: {failed:?}");
 }
+
+/// An underline or strikeout of the 3D kind reads as none, as Hancom shows it (its files give
+/// ordinary text such a strikeout); a solid one still reads.
+#[test]
+fn lines_of_the_3d_kind_read_as_none() {
+    let head = r##"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"><hh:refList><hh:charProperties><hh:charPr id="0" height="1000"><hh:underline type="BOTTOM" shape="3D" color="#000000"/><hh:strikeout shape="3D" color="#000000"/></hh:charPr><hh:charPr id="1" height="1000"><hh:underline type="BOTTOM" shape="SOLID" color="#000000"/><hh:strikeout shape="SOLID" color="#000000"/></hh:charPr></hh:charProperties></hh:refList></hh:head>"##;
+    let ns = r#"xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section""#;
+    let section = format!(
+        r#"<hs:sec {ns}><hp:p><hp:run charPrIDRef="0"><hp:t>가</hp:t></hp:run><hp:run charPrIDRef="1"><hp:t>나</hp:t></hp:run></hp:p></hs:sec>"#
+    );
+    let doc = craft_hwpx::read(&package(head, &section)).unwrap();
+    let p = doc.body.iter().find_map(|b| b.as_para()).unwrap();
+    let lines = |c: char| {
+        let at = p.text.find(c).unwrap();
+        let mut start = 0;
+        let r = p
+            .runs
+            .iter()
+            .find(|r| {
+                start += r.len;
+                at < start
+            })
+            .unwrap();
+        (r.props.underline.is_some_and(|u| u != craft_wordmodel::props::Underline::None), r.props.strike == Some(true))
+    };
+    assert_eq!(lines('가'), (false, false), "3D");
+    assert_eq!(lines('나'), (true, true), "solid");
+}
