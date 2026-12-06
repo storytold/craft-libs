@@ -119,7 +119,10 @@ impl Reader<'_> {
             .map_err(|e| log::warn!("docx: unreadable nested document chunk: {e}"))
             .ok()?;
         self.chunks.bytes = self.chunks.bytes.saturating_sub(pkg.size());
-        let state = ChunkState { nesting: self.chunks.nesting + 1, depth: depth + 1, ..self.chunks };
+        // The nested document's content lands in the outermost document, however deep it nests:
+        // that is the theme its theme colours would resolve through once saved.
+        let theme = if self.chunks.nesting == 0 { self.pc.theme_key() } else { self.chunks.theme };
+        let state = ChunkState { nesting: self.chunks.nesting + 1, depth: depth + 1, theme, ..self.chunks };
         let read = super::read_opened_in(&pkg, state);
         // A parsed main part can still fail semantic validation (for example, a non-Word
         // root). Charge its elements before returning that error, so later siblings cannot
@@ -168,6 +171,10 @@ pub(crate) struct ChunkState<'a> {
     pub nesting: u8,
     /// The XML depth its stories start at (a nested document's: that of the chunk naming it).
     pub depth: usize,
+    /// The theme the outermost document resolves theme colours through
+    /// ([`super::props::PropCtx::theme_key`]), which a nested document's content, at any depth,
+    /// finally lands in; unused at the top.
+    pub theme: Option<super::props::ThemeKey>,
     pub import: Option<ChunkImporter<'a>>,
 }
 
@@ -181,6 +188,7 @@ impl<'a> ChunkState<'a> {
             extensions: super::meta::MAX_COMMENT_EXTENSIONS,
             nesting: 0,
             depth: 0,
+            theme: None,
             import,
         }
     }
