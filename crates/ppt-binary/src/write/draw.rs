@@ -412,7 +412,7 @@ impl<'p> Drawing<'p> {
                 let mut head = vec![atom_ver(1, rt::FSPGR, 0, &rect.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()), fsp(0, spid, flags)];
                 let mut props = vec![];
                 rotation_prop(&mut props, &x);
-                name_props(&mut props, sh);
+                name_props(&mut props, sh, w);
                 if sh.hidden {
                     props.push(Prop::new(prop::GROUP_BOOLS, 0x0002_0002));
                 }
@@ -609,7 +609,7 @@ impl<'p> Drawing<'p> {
             let (ib, mb) = (lp.and_then(|s| s.text.as_ref()), mp.and_then(|s| s.text.as_ref()));
             body_props(&mut props, &t.body, ib.map(|t| &t.body), mb.map(|t| &t.body), w);
         }
-        name_props(&mut props, sh);
+        name_props(&mut props, sh, w);
         if sh.hidden {
             props.push(Prop::new(prop::GROUP_BOOLS, 0x0002_0002));
         }
@@ -975,10 +975,14 @@ fn placeholder_atom(position: i32, kind: u8) -> Vec<u8> {
     atom(rt::PLACEHOLDER_ATOM, 0, &b)
 }
 
-fn name_props(props: &mut Vec<Prop>, sh: &Shape) {
+fn name_props(props: &mut Vec<Prop>, sh: &Shape, w: &mut Writer) {
     for (id, s) in [(prop::NAME, &sh.name), (prop::DESCRIPTION, &sh.descr)] {
         if !s.is_empty() {
-            let mut b: Vec<u8> = s.encode_utf16().take(1024).flat_map(u16::to_le_bytes).collect();
+            let (units, cut) = crate::write::utf16_cut(s, 1024);
+            if cut {
+                w.lose("shape names and descriptions past 1024 characters (cut)");
+            }
+            let mut b: Vec<u8> = units.into_iter().flat_map(u16::to_le_bytes).collect();
             b.extend_from_slice(&[0, 0]);
             props.push(Prop { id: 0x8000 | id, op: b.len() as u32, complex: b });
         }

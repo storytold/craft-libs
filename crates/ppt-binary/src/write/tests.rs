@@ -950,3 +950,17 @@ fn gradient_settings_the_format_cannot_hold_are_named() {
     assert!(with(plain.clone()).is_empty());
     assert!(with(Gradient { shape: path([0.5; 4]), ..plain }).is_empty());
 }
+
+#[test]
+fn long_shape_names_are_cut_outside_a_surrogate_pair() {
+    let mut p = deck();
+    let rect = Arc::make_mut(&mut p.slides[0]).shapes.iter_mut().find(|sh| sh.id == ShapeId(1003)).unwrap();
+    rect.name = format!("{}\u{1F600}", "n".repeat(1023));
+    rect.descr = format!("{}\u{1F600}tail", "d".repeat(1022));
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("shape names and descriptions past 1024")), "{lost:?}");
+    let back = read(&bytes);
+    let sh = find(&back.slides[0], |sh| sh.name.starts_with('n'));
+    assert_eq!(sh.name, "n".repeat(1023), "the half pair at the limit is left out");
+    assert_eq!(sh.descr, format!("{}\u{1F600}", "d".repeat(1022)));
+}
