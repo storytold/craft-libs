@@ -15,7 +15,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::list::{List, ListRow, ThumbSize};
 use craft_ui::sections::Section;
 use craft_ui::style::TypeRole;
-use egui::{Response, Ui};
+use egui::Ui;
 
 /// One line of a facts list: a name, a value, an optional colour chip and an optional note under the name.
 struct Fact {
