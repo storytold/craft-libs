@@ -203,6 +203,14 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "chcbpat"
             | "cb"
             | "v"
+            | "caps"
+            | "scaps"
+            | "outl"
+            | "shad"
+            | "embo"
+            | "impr"
+            | "expndtw"
+            | "charscalex"
             | "pard"
             | "ql"
             | "qc"
@@ -230,7 +238,7 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "fi"
             | "brdrw"
             | "brdrcf"
-    ) || (w.starts_with("ul") && w.len() <= 8)
+    ) || (w.starts_with("ul") && w.len() <= 10)
         || w.starts_with("brdr")
 }
 
@@ -255,7 +263,15 @@ pub(super) fn is_char_format_word(w: &str) -> bool {
             | "chcbpat"
             | "cb"
             | "v"
-    ) || (w.starts_with("ul") && w.len() <= 8)
+            | "caps"
+            | "scaps"
+            | "outl"
+            | "shad"
+            | "embo"
+            | "impr"
+            | "expndtw"
+            | "charscalex"
+    ) || (w.starts_with("ul") && w.len() <= 10)
 }
 
 /// The spacing and indents in points of the paragraph formatting `st`.
