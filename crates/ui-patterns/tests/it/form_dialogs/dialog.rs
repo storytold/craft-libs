@@ -2034,3 +2034,29 @@ fn a_param_dialogs_row_gap_spaces_its_rows() {
     let (standard, item) = (row_pitch(None), row_pitch(Some(craft_ui::contract::Gap::Item)));
     assert!(item >= standard + 3.0, "the item gap stands the rows further apart: {item} against {standard}");
 }
+
+/// How far a form dialog's Name caption stands in from the dialog's edge, with the roomy frame margin when `roomy`.
+fn caption_inset(roomy: bool) -> f32 {
+    let fields = Rc::new(RefCell::new(DialogFields::from_pairs([("name", "Main Edit")])));
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = vec![Param::new("name", "Name", ParamKind::text(""))];
+        let mut held = fields.borrow_mut();
+        let dialog = ParamDialog::new("frame", "Export Frame", rows).values(Bind::bound(&mut *held));
+        let dialog = if roomy { dialog.shaped(|dialog| dialog.roomy(true)) } else { dialog };
+        dialog.show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 900.0));
+    fixture.settle();
+    let dialog = fixture.by_role(Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let field = fixture.by_label("Name").expect("the name field").rect;
+    let caption = fixture.texts().iter().find(|run| run.text == "Name").map(|run| run.rect).expect("the caption is painted");
+    let _ = field;
+    caption.left() - dialog.left()
+}
+
+/// A param dialog shaped roomy (`Dialog::roomy`) stands its rows the roomy margin in from its edges.
+#[trial]
+fn a_roomy_param_dialog_stands_its_rows_further_in() {
+    let (standard, roomy) = (caption_inset(false), caption_inset(true));
+    assert!(roomy >= standard + 4.0, "the roomy margin reaches the rows: {roomy} against {standard}");
+}
