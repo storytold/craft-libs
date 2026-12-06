@@ -402,6 +402,21 @@ fn project() -> (Project, ItemId) {
 }
 
 #[trial]
+fn exported_cross_dissolve_references_the_recognized_effect() {
+    let (p, s) = project();
+    let (_, text, _) = roundtrip(&p, s, Format::Fcpxml, &xopts());
+    let options = craft_xml::Options { doctype: craft_xml::Doctype::RejectInternalSubset, ..craft_xml::Options::default() };
+    let xml = options.strict().parse(text.as_bytes()).unwrap();
+    let resource_uid = |name| {
+        let transition = xml.descendants().find(|node| node.local() == "transition" && node.attr("name") == Some(name)).unwrap();
+        let resource = transition.elements().find(|node| node.local() == "filter-video").unwrap().attr("ref").unwrap();
+        xml.descendants().find(|node| node.local() == "effect" && node.attr("id") == Some(resource)).unwrap().attr("uid")
+    };
+    assert_eq!(resource_uid("Cross Dissolve"), Some("FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265"));
+    assert_eq!(resource_uid("Dip to Black"), Some("testapp.dip_to_black"));
+}
+
+#[trial]
 fn roundtrip_all_versions() {
     for v in [FcpxmlVersion::V1_9, FcpxmlVersion::V1_10, FcpxmlVersion::V1_11] {
         let (p, s) = project();

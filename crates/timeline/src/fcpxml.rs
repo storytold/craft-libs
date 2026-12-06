@@ -1390,12 +1390,15 @@ impl Exp<'_, '_> {
             return r.id.clone();
         }
         let id = self.rid();
-        self.res_out.push(format!(
-            "    <effect id=\"{id}\" name=\"{}\" uid=\"{}.{}\"/>\n",
-            escape_attr(name),
-            escape_attr(self.opts.namespace),
-            escape_attr(id_hint)
-        ));
+        // A filter-video ref resolves through the local effect id (FCPXML 1.10 DTD).
+        // Reuse the built-in Cross Dissolve UID shown in this public FCPXML export:
+        // https://fcp.cafe/learn/immersive/#example-fcpxml-metadata
+        let uid = if id_hint == "cross_dissolve" {
+            "FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265".to_string()
+        } else {
+            format!("{}.{id_hint}", self.opts.namespace)
+        };
+        self.res_out.push(format!("    <effect id=\"{id}\" name=\"{}\" uid=\"{}\"/>\n", escape_attr(name), escape_attr(&uid)));
         self.effects.insert(name.to_string(), Res { id: id.clone() });
         id
     }
