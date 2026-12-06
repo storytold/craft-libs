@@ -271,29 +271,25 @@ fn cap_note(max_bytes: u64) -> String {
     format!("log file reached {max_bytes} bytes; later records go to standard error only\n")
 }
 
-/// Whether `file` (`len` bytes long) ends with the line [`cap_note`]`(max_bytes)`, written when
-/// the bytes before it were at most `max_bytes`. A file that cannot be read counts as not capped.
-/// The file position is restored afterwards.
+/// Whether `file` (`len` bytes long) ends with the line [`cap_note`]`(max_bytes)`, or `None` when
+/// the file cannot be read. The file position is restored afterwards.
 #[cfg(not(target_arch = "wasm32"))]
-fn ends_with_cap_note(file: &File, len: u64, max_bytes: u64) -> bool {
+fn ends_with_cap_note(file: &File, len: u64, max_bytes: u64) -> Option<bool> {
     use std::io::{Read, Seek, SeekFrom};
     let note = cap_note(max_bytes);
     let note_len = u64::try_from(note.len()).unwrap_or(u64::MAX);
-    let Some(before) = len.checked_sub(note_len) else { return false };
-    if before > max_bytes {
-        return false;
-    }
+    let Some(before) = len.checked_sub(note_len) else { return Some(false) };
     // The note and the byte before it, which must be a newline unless the note starts the file.
     let start = before.saturating_sub(1);
     let mut reader = file;
-    let Ok(position) = reader.stream_position() else { return false };
+    let position = reader.stream_position().ok()?;
     let mut tail = Vec::new();
     let read = reader.seek(SeekFrom::Start(start)).is_ok() && reader.take(len - start).read_to_end(&mut tail).is_ok();
     if reader.seek(SeekFrom::Start(position)).is_err() || !read {
-        return false;
+        return None;
     }
     let body = if before == 0 { &tail[..] } else { tail.strip_prefix(b"\n").unwrap_or(&[]) };
-    body == note.as_bytes()
+    Some(body == note.as_bytes())
 }
 
 impl Sink {
@@ -432,8 +428,10 @@ impl Sink {
         // A file appended to (a restart's instance log) counts the bytes it already holds.
         self.written = file.metadata().map_or(0, |m| m.len());
         // A file that already ends with the cap note was capped by the run before this one: write
-        // nothing more to it, so each restart does not add another note.
-        if ends_with_cap_note(&file, self.written, self.max_bytes) {
+        // nothing more to it, so each restart does not add another note. A file that cannot be
+        // read counts as capped once it is past `max_bytes`.
+        let capped = ends_with_cap_note(&file, self.written, self.max_bytes).unwrap_or(self.written > self.max_bytes);
+        if capped {
             self.pending = Vec::new();
             self.dropped = 0;
             self.capped = true;

@@ -546,6 +546,26 @@ fn a_capped_file_stays_capped_after_a_restart() {
     again.write("5678\n");
     drop(again);
     assert_eq!(read(&write_only), format!("{earlier}5678\n"));
+
+    // A capped file past the cap stays unchanged through a write-only reopen.
+    for _ in 0..2 {
+        let mut again = Sink::new(16);
+        again.attach(File::options().append(true).open(&full).expect("open"));
+        again.write("x\n");
+        drop(again);
+    }
+    assert_eq!(read(&full), capped);
+
+    // A readable file past the cap without a note gets one note, and no more after a restart.
+    let unnoted = dir.join("photocraft-5.log");
+    std::fs::write(&unnoted, &earlier).expect("write");
+    for _ in 0..2 {
+        let mut again = Sink::new(16);
+        again.attach(open(&unnoted));
+        again.write("x\n");
+        drop(again);
+    }
+    assert_eq!(read(&unnoted), format!("{earlier}{note}"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
