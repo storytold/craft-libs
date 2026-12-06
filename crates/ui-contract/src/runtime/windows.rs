@@ -88,6 +88,9 @@ pub(crate) struct Shared {
     /// The mouse buttons and the command modifier as the system told them in `set_input`; `None` where it does not.
     system_buttons: Option<HeldButtons>,
     system_command: Option<bool>,
+    /// The interface zoom in `set_input`, which the root's input measured its window at: a zoom change the pass applies
+    /// comes after that measurement.
+    input_zoom: Option<f32>,
     /// The window the OS moves for a drag it was handed where the platform tracks such moves
     /// ([`Caps::OS_MOVES_TRACKED`]), until the move ends.
     tracked_move: Option<ViewportId>,
@@ -333,6 +336,7 @@ pub(crate) fn set_input(ctx: &Context) {
         shared.system_pointer = pointer;
         shared.system_buttons = buttons;
         shared.system_command = command;
+        shared.input_zoom = Some(zoom);
     });
     if discard && let Some(system) = &system {
         system.discard_marked_text();
@@ -511,7 +515,10 @@ pub(crate) fn begin(ctx: &Context) {
     root::flush(ctx);
     // A viewport's first pass has no previous facts and is not a focus gain.
     let had_focus_before = PerViewport::<Record>::with(ctx, viewport, |record| record.facts.map(|facts| facts.focused));
-    let facts = viewports::current(ctx);
+    let mut facts = viewports::current(ctx);
+    if viewport == ViewportId::ROOT {
+        facts.zoom = shared(ctx, |shared| shared.input_zoom);
+    }
     refresh(ctx, viewport, facts);
     reshow_cursor(ctx, viewport);
     let gained_focus = facts.focused && had_focus_before == Some(false);
@@ -588,7 +595,8 @@ pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
     }
     let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts.filter(|_| record.level == Some(WindowLevel::Palette)))??;
     let origin = facts.inner?.min;
-    let scale = host::scale_of(ctx, &facts).unwrap_or(1.0).max(f32::EPSILON);
+    // The window's points are its pixels over its scale and the interface zoom.
+    let scale = (host::scale_of(ctx, &facts).unwrap_or(1.0) * ctx.zoom_factor()).max(f32::EPSILON);
     let work = host::monitor_of(ctx, &facts).map(|monitor| {
         let (pos, size) = monitor.work_px.unwrap_or((monitor.pos_px, monitor.size_px));
         let min = Pos2::new(pos[0] as f32, pos[1] as f32) / scale;

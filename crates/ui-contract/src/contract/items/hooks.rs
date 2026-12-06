@@ -315,6 +315,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let header_held = self.header_step(cx);
         self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
         self.open_lead(comp);
+        self.requested_lead(comp);
         self.follow_lead_source(comp);
         // A lead set in place (from the selection, `open_lead`, a row that left) has not rested yet: a lead that comes
         // back to a row it rested on before reports the rest again.
@@ -370,12 +371,17 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         {
             self.change(craft_behavior::SelectionChange::Clear);
         }
-        self.intent_actions(comp, cx, &props, lead_at, header_held);
+        // A lead in a closed group is not shown, so Space and Enter do not act on it, and its Enter activates nothing.
+        let shown_lead = lead_at.filter(|&at| layout.shown(at));
+        if lead_at.is_some() && shown_lead.is_none() && cx.core.activation.is_some_and(|activation| activation.by_key) {
+            cx.core.activation = None;
+        }
+        self.intent_actions(comp, cx, &props, shown_lead, header_held);
         self.context_key(cx, &layout, at, lead_at);
         self.delete_key(cx, &props, lead_at);
         self.toggle_by_access(cx, &layout, at);
         self.node_by_access(comp, cx, &props, &layout, at);
-        self.reorder_and_rename(comp, cx, &props, lead_at);
+        self.reorder_and_rename(comp, cx, (&props, &layout), lead_at);
         self.requested_rename(comp, cx, &layout);
         self.requested_reveal(comp, &layout);
         self.type_ahead(comp, cx, &layout, lead_at);
@@ -525,7 +531,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let members_ui = C::MEMBERS.then(|| {
                 let builder = UiBuilder::new().max_rect(rows_rect).layout(child::column_layout(rtl)).scope_id(sub(id, "members"));
                 let members_ui = alloc::child(ui, builder);
-                let installed = Env::install_for(&members_ui, base_env.clone());
+                let installed = Env::install_for(&members_ui, base_env.derive_local(|_| {}));
                 (members_ui, installed)
             });
             let mut members = Vec::new();
@@ -651,6 +657,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 };
                 // The height of the leaf of a row with a detail body; the slot is the leaf and the body.
                 let mut leaf_height: Option<f32> = None;
+                // A member measured here is the item its scope shows, as in the pass's own measure, so it ignores
+                // `Component::inert` while the components it measures read it.
+                let member_facts = members_ui.as_ref().map(|(members_ui, _)| install_member_facts(members_ui, item_id, flags, position));
                 // A row is a run or a member, so one of the two is there.
                 if let Some((measure_ui, _)) = row_ui.as_ref().or(members_ui.as_ref()) {
                     // A row this pass measured is placed by that measure. A row it did not measure (one the reveal's
@@ -695,6 +704,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         fit_widest = fit_widest.max(cell_width(&ctx, &mut item, measure_ui, column).unwrap_or_default());
                     }
                 }
+                member_facts.into_iter().for_each(|installed| Env::restore(&ctx, installed));
                 let leaf = leaf_height.map_or(row, |height| Rect::from_min_size(row.min, Vec2::new(row.width(), height)));
                 // A member has no node of its own: it reports as a sub-node of the collection's.
                 let row_node = if C::MEMBERS { super::members::shown_item_node(&ctx, id, &key) } else { item_id };
@@ -776,17 +786,24 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.follow_anchor(comp, (&ctx, id), &layout, (rect, rtl));
         }
         // The renamed item left the source (removed, renamed or hidden by the app, or folded away): its editor is gone, so the
-        // rename ends rather than waiting for the item to return and open the old draft again.
+        // rename ends rather than waiting for the item to return and open the old draft again. An item that stays in the
+        // source inside a closed group has no editor either, so its rename ends the same way, restoring the item's name.
         if let Some(key) = self.renaming.key.clone()
             && !self.ended_rename
             && !ui.is_sizing_pass()
             && !crate::runtime::measure::active(&ctx)
-            && self.index_of(&key).is_none()
+            && self.index_of(&key).is_none_or(|at| !layout.shown(at))
         {
-            let before = Rename { key, name: self.renaming.draft.clone() };
+            // The name `rename_row` opened the editor over, for an item still in the source.
+            let name = match self.index_of(&key) {
+                Some(at) => self.rename_name(comp, at).unwrap_or_default(),
+                None => self.renaming.draft.clone(),
+            };
+            let before = Rename { key, name };
             self.events.push(CollectionEvent::Rename(EditEvent::cancel(self.renaming.gesture, CancelReason::Removed, Some(Mixed::Same(before)))));
             self.ended_rename = true;
         }
+        self.continue_tab_rename(comp, (&ctx, id), &layout);
         if self.ended_rename {
             self.renaming = Renaming::default();
             if self.refocus {
@@ -1105,17 +1122,28 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.refocus = false;
     }
 
+    /// A rename left by Tab continues on the next renamable row that is shown, past the rows of a closed group; past
+    /// the last one focus returns to the collection.
+    fn continue_tab_rename(&mut self, comp: &C, (ctx, id): (&Context, Id), layout: &C::ItemLayout) {
+        let Some((at, forward)) = self.tab_rename.take() else { return };
+        let renamable = |row: &usize| layout.shown(*row) && self.can_rename_at(comp, *row);
+        let next = if forward { (at + 1..self.source.len()).find(renamable) } else { (0..at).rev().find(renamable) };
+        self.refocus = next.is_none();
+        if let Some(next) = next {
+            request::request_rename(ctx, id, &self.source.key(next));
+        }
+    }
+
     /// The rename editor of the row `(at, key)` being renamed, over its label rect `label`, and the end of the rename
     /// it reports.
     pub(super) fn rename_row(
         &mut self,
         comp: &mut C,
         row_ui: &mut Ui,
-        (ctx, id, rtl): (&Context, Id, bool),
+        (ctx, _id, rtl): (&Context, Id, bool),
         (at, key): (usize, &C::Key),
         label: Rect,
     ) {
-        let len = self.source.len();
         let mut draft = std::mem::take(&mut self.renaming.draft);
         let name = self.rename_name(comp, at).unwrap_or_default();
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
@@ -1179,13 +1207,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 _ => {}
             }
             if let Some(forward) = editor.left_by_tab.filter(|_| self.ended_rename) {
-                // Tab continues the rename on the next renamable row; past the last one focus returns to the collection.
-                let renamable = |row: &usize| self.can_rename_at(comp, *row);
-                let next = if forward { (at + 1..len).find(renamable) } else { (0..at).rev().find(renamable) };
-                self.refocus = next.is_none();
-                if let Some(next) = next {
-                    request::request_rename(ctx, id, &self.source.key(next));
-                }
+                // The next row is chosen once the rows are drawn (`tab_rename`), where the layout tells which are shown.
+                self.tab_rename = Some((at, forward));
             }
         }
     }
@@ -1232,6 +1255,23 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
         }
     }
     (offset.clamp(0.0, maximum), unpaged)
+}
+
+/// Installs on `members_ui` the facts of the member `item` while the item step measures it there.
+fn install_member_facts(members_ui: &Ui, item: Id, flags: crate::style::Flags, position: access::SetPosition) -> crate::runtime::env::Installed {
+    let facts = ItemFacts {
+        item,
+        flags,
+        position,
+        columns: Vec::new(),
+        toggles: Vec::new(),
+        toggle_keys: Vec::new(),
+        closed_toggles: Vec::new(),
+        aligns: Vec::new(),
+        pressed: None,
+        menu_open: false,
+    };
+    Env::install_for(members_ui, Env::of(members_ui).derive_local(|scoped| scoped.item_facts = Some(Arc::new(facts))))
 }
 
 /// Record the scrolled rows and their header at the same horizontal offset.
