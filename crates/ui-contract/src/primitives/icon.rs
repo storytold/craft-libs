@@ -59,6 +59,8 @@ pub enum IconSource<'a> {
     /// A colour from data, painted as a swatch (a guide colour, a matte colour); `None` paints the empty swatch of a
     /// colour the theme decides.
     Swatch(Option<Srgba>),
+    /// A swatch with a diagonal mark for an explicit choice of no colour.
+    NoColorSwatch,
     /// A filled circle as wide as the icon's square, in the spec's colour or ink (`IconSpec::data_color` for a colour
     /// from data).
     Disc,
@@ -88,6 +90,7 @@ impl MemoProps for IconSource<'_> {
                 color.key(key);
             }
             IconSource::Disc => key.write_u32(3),
+            IconSource::NoColorSwatch => key.write_u32(6),
             IconSource::Initial(letter) => {
                 key.write_u32(4);
                 letter.key(key);
@@ -107,6 +110,7 @@ impl std::fmt::Debug for IconSource<'_> {
             IconSource::Glyph(_) => f.write_str("Glyph(..)"),
             IconSource::Swatch(color) => f.debug_tuple("Swatch").field(color).finish(),
             IconSource::Disc => f.write_str("Disc"),
+            IconSource::NoColorSwatch => f.write_str("NoColorSwatch"),
             IconSource::Initial(letter) => f.debug_tuple("Initial").field(letter).finish(),
             IconSource::Mark(badge) => f.debug_tuple("Mark").field(badge).finish(),
         }
@@ -120,7 +124,7 @@ impl PartialEq for IconSource<'_> {
             (IconSource::Svg(a), IconSource::Svg(b)) => a == b,
             (IconSource::Glyph(a), IconSource::Glyph(b)) => std::ptr::addr_eq(*a, *b),
             (IconSource::Swatch(a), IconSource::Swatch(b)) => a == b,
-            (IconSource::Disc, IconSource::Disc) => true,
+            (IconSource::Disc, IconSource::Disc) | (IconSource::NoColorSwatch, IconSource::NoColorSwatch) => true,
             (IconSource::Initial(a), IconSource::Initial(b)) => a == b,
             (IconSource::Mark(a), IconSource::Mark(b)) => a == b,
             _ => false,
@@ -198,6 +202,11 @@ impl<'a> IconSpec<'a> {
     /// the labels after a column of swatches line up.
     pub fn empty_swatch() -> Self {
         IconSpec { source: IconSource::Swatch(None), ..IconSpec::swatch(Srgba::rgb(0.0, 0.0, 0.0)) }
+    }
+
+    /// A swatch crossed by a diagonal to show an explicit choice of no colour.
+    pub fn no_color_swatch() -> Self {
+        IconSpec { source: IconSource::NoColorSwatch, ..IconSpec::empty_swatch() }
     }
 
     /// The first letter of `name` in capitals, in an outlined box, in the panel ink: the icon of something that has
@@ -293,7 +302,7 @@ pub(crate) fn paint(painter: &Painter, tokens: &UiTokens, direction: Direction, 
     let square = Rect::from_center_size(rect.center(), vec2(side, side));
     match &spec.source {
         // `Draw::icon` paints swatches with the data-colour fill and initials as text.
-        IconSource::Swatch(_) | IconSource::Initial(_) => {}
+        IconSource::Swatch(_) | IconSource::NoColorSwatch | IconSource::Initial(_) => {}
         IconSource::Disc => {
             painter.circle_filled(square.center(), side / 2.0, color);
         }
@@ -394,13 +403,13 @@ impl SvgIcon {
         let (rect, px) = if fit { snapped(square, ppp) } else { centred(square, ppp) };
         let full = (square.width() * ppp).round().max(1.0) as u32;
         let (px, stroke_px) = self.pixels_of(px, full, ppp);
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         if let Some((svg, [r, g, b, a])) = svg_set::fill_of(self.entry) {
             // The fill's key type keeps its texture apart from the layers'.
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, true);
-            let texture = TextureCache::texture(ctx, key, || svg_set::rasterise_fill(svg, px));
-            let tint = Color32::from_rgba_unmultiplied(r, g, b, a);
-            crate::runtime::egui::textures::paint(painter, texture, rect, uv, tint, egui::CornerRadius::ZERO);
+            if let Some(tex) = TextureCache::packed_if(ctx, key, || Some(svg_set::rasterise_fill(svg, px))) {
+                let tint = Color32::from_rgba_unmultiplied(r, g, b, a);
+                crate::runtime::egui::textures::paint(painter, tex.id, rect, tex.uv(), tint, egui::CornerRadius::ZERO);
+            }
         }
         let paint = |layer, color| {
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, layer);
@@ -408,10 +417,10 @@ impl SvgIcon {
                 let image = svg_set::rasterise_entry(self.entry, self.set, px, stroke_px as f32 / 64.0, self.mirrored, layer);
                 (!image.pixels.iter().all(|pixel| pixel.a() == 0)).then_some(image)
             };
-            let Some(texture) = TextureCache::texture_if(ctx, key, drawn) else {
+            let Some(tex) = TextureCache::packed_if(ctx, key, drawn) else {
                 return;
             };
-            crate::runtime::egui::textures::paint(painter, texture, rect, uv, color, egui::CornerRadius::ZERO);
+            crate::runtime::egui::textures::paint(painter, tex.id, rect, tex.uv(), color, egui::CornerRadius::ZERO);
         };
         match inks {
             LayerInks::Single(color) => paint(svg_set::Layer::Silhouette, color),

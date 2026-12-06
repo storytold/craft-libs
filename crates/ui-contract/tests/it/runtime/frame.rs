@@ -90,6 +90,43 @@ fn a_settled_pass_looks_up_as_many_services_for_forty_leaves_as_for_ten() {
     assert_eq!(ten_unbound, forty_unbound, "unbound pass-state reads grow with the runs: {ten_unbound} for ten leaves, {forty_unbound} for forty");
 }
 
+/// Two leaves under one memoized view.
+#[derive(MemoProps)]
+struct Pair {}
+
+fn pair(_: &mut Pair, ui: &mut Ui) {
+    for at in 0..2 {
+        let seen = RefCell::new(Seen::default());
+        Probe::new(&seen).label(format!("Leaf {at}")).show(ui);
+    }
+}
+
+/// The cost of a settled frame does not grow with what it replays: memoized views shown outside every component reach
+/// the pass state through a binding, as a component's run does, so a settled frame of sixteen replayed views makes as
+/// many unbound pass-state reads as one of four, and neither records a memory slot again.
+#[trial]
+fn a_settled_frame_of_sixteen_memo_views_costs_as_many_unbound_reads_as_four() {
+    use craft_ui::testing::memory::records_written;
+    use craft_ui::testing::unbound_pass_state_reads;
+    let settled = |views: usize| {
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut egui::Ui| {
+            for at in 0..views {
+                MemoView::new(("pair", at), Pair {}, pair).show(ui);
+            }
+        };
+        frames.idle(30, &mut show);
+        let (unbound, records) = (unbound_pass_state_reads(), records_written(&frames.ctx));
+        frames.frame(vec![], &mut show);
+        let replayed = last_frame_memo_runs(&frames.ctx).iter().filter(|(_, _, run)| *run == MemoRun::Replayed).count();
+        (unbound_pass_state_reads() - unbound, records_written(&frames.ctx) - records, replayed)
+    };
+    let ((four, four_records, four_replayed), (sixteen, sixteen_records, sixteen_replayed)) = (settled(4), settled(16));
+    assert!(four_replayed >= 4 && sixteen_replayed >= 16, "the views replay: {four_replayed} of four, {sixteen_replayed} of sixteen");
+    assert_eq!(four, sixteen, "unbound pass-state reads grow with the replays: {four} for four views, {sixteen} for sixteen");
+    assert_eq!((four_records, sixteen_records), (0, 0), "a settled frame records memory slots again");
+}
+
 /// The place env: a run takes the env its parent installed for its `Ui` from its caller, or walks the `Ui` stack for it
 /// once where app code shows it, and every step and layout helper of the run reads it from there. A pass of forty
 /// leaves in a panel walks no more often per run than one of ten: at most once.
