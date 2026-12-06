@@ -1,8 +1,9 @@
-//! The XDG Settings portal: reading colour scheme, contrast, motion, text scale, button layout and icons, and
-//! watching for changes.
+//! The XDG Settings portal: reading colour scheme, contrast, motion, text scale, accent colour, button layout and
+//! icons, and watching for changes.
 
 use super::files::{kde_factor_reduces, reduced_motion_from_files};
-use super::{Contrast, Shared, Theme};
+use super::{Contrast, Shared, Theme, accent_from_unit};
+use craft_theme::Rgba;
 use futures_lite::{StreamExt, future::zip};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use zbus::zvariant::{OwnedValue, Value};
@@ -17,6 +18,7 @@ const LAYOUT_KEY: &str = "button-layout";
 const ICONS_KEY: &str = "icon-theme";
 const CONTRAST_KEY: &str = "contrast";
 const MOTION_KEY: &str = "reduced-motion";
+const ACCENT_KEY: &str = "accent-color";
 const ANIMATIONS_KEY: &str = "enable-animations";
 const KDE: &str = "org.kde.kdeglobals.KDE";
 const KDE_MOTION_KEY: &str = "AnimationDurationFactor";
@@ -113,6 +115,16 @@ fn text_scale_reply(value: &Value<'_>, legacy: bool) -> Option<Option<f32>> {
 // `gsettings get` prints the double as text (`1.25`); text that isn't a number is malformed.
 fn gsettings_text_scale(text: &str) -> Option<Option<f32>> {
     decode_text_scale(&Value::F64(text.trim().parse().ok()?))
+}
+// The portal's `accent-color`, an sRGB triple `(ddd)` from 0 to 1. Outer `None` means malformed;
+// `Some(None)` is a channel outside that range or not a number, the portal's "no accent set".
+fn decode_accent(value: &Value<'_>) -> Option<Option<Rgba>> {
+    let Value::Structure(fields) = value else { return None };
+    let [Value::F64(r), Value::F64(g), Value::F64(b)] = fields.fields() else { return None };
+    Some(accent_from_unit(*r, *g, *b))
+}
+fn accent_reply(value: &Value<'_>, legacy: bool) -> Option<Option<Rgba>> {
+    decode_accent(unwrap_legacy(value, legacy)?)
 }
 fn combined(standard: Option<Option<Theme>>, gnome: Option<Option<Theme>>) -> Option<Option<Theme>> {
     if standard.is_none() && gnome.is_none() { None } else { Some(standard.flatten().or(gnome.flatten())) }
@@ -326,6 +338,11 @@ impl Answers {
                     shared.publish_contrast(contrast);
                 }
             }
+            (STANDARD, ACCENT_KEY) => {
+                if let Some(accent) = decode_accent(value) {
+                    shared.publish_accent(accent);
+                }
+            }
             (GNOME, TEXT_SCALE_KEY) if shared.gnome => {
                 if let Some(scale) = decode_text_scale(value) {
                     shared.publish_text_scale(scale);
@@ -389,10 +406,19 @@ async fn next_event(settings: &mut [zbus::MessageStream], owners: &mut zbus::Mes
 async fn read_text_scale(connection: &zbus::Connection, gnome: bool) -> Option<Option<f32>> {
     if gnome { read_with(connection, GNOME, TEXT_SCALE_KEY, text_scale_reply).await } else { None }
 }
-/// Publishes the contrast, motion and text scale of the first concurrent read.
-fn publish_first_reads(shared: &Shared, fallbacks: &mut Fallbacks, contrast: Option<Contrast>, answers: &Answers, text_scale: Option<Option<f32>>) {
+/// What the first concurrent read found besides the colour scheme and motion.
+struct FirstReads {
+    contrast: Option<Contrast>,
+    text_scale: Option<Option<f32>>,
+    accent: Option<Option<Rgba>>,
+}
+/// Publishes the contrast, motion, text scale and accent colour of the first concurrent read.
+fn publish_first_reads(shared: &Shared, fallbacks: &mut Fallbacks, answers: &Answers, FirstReads { contrast, text_scale, accent }: FirstReads) {
     if let Some(contrast) = contrast {
         shared.publish_contrast(contrast);
+    }
+    if let Some(accent) = accent {
+        shared.publish_accent(accent);
     }
     match answers.reduced_motion() {
         Some(reduced) => shared.publish_motion(reduced),
@@ -403,31 +429,36 @@ fn publish_first_reads(shared: &Shared, fallbacks: &mut Fallbacks, contrast: Opt
         shared.publish_text_scale(scale);
     }
 }
+/// One stream per setting followed. MatchRule installs before activation: unlike a proxy
+/// subscription it needs no current owner.
+async fn subscribe_settings(connection: &zbus::Connection) -> Option<[zbus::MessageStream; 9]> {
+    Some([
+        subscribe(connection, rule(KEY), 64).await?,
+        subscribe(connection, rule(LAYOUT_KEY), 8).await?,
+        subscribe(connection, rule(ICONS_KEY), 8).await?,
+        subscribe(connection, rule(CONTRAST_KEY), 8).await?,
+        subscribe(connection, rule(MOTION_KEY), 8).await?,
+        subscribe(connection, rule(ANIMATIONS_KEY), 8).await?,
+        subscribe(connection, rule(KDE_MOTION_KEY), 8).await?,
+        subscribe(connection, rule(TEXT_SCALE_KEY), 8).await?,
+        subscribe(connection, rule(ACCENT_KEY), 8).await?,
+    ])
+}
 async fn watch_connection(shared: &Shared, fallbacks: &mut Fallbacks, connected: &mut bool, connection: zbus::Connection) -> Option<()> {
-    // MatchRule installs before activation: unlike a proxy subscription it needs no current owner.
-    let mut settings = [
-        subscribe(&connection, rule(KEY), 64).await?,
-        subscribe(&connection, rule(LAYOUT_KEY), 8).await?,
-        subscribe(&connection, rule(ICONS_KEY), 8).await?,
-        subscribe(&connection, rule(CONTRAST_KEY), 8).await?,
-        subscribe(&connection, rule(MOTION_KEY), 8).await?,
-        subscribe(&connection, rule(ANIMATIONS_KEY), 8).await?,
-        subscribe(&connection, rule(KDE_MOTION_KEY), 8).await?,
-        subscribe(&connection, rule(TEXT_SCALE_KEY), 8).await?,
-    ];
+    let mut settings = subscribe_settings(&connection).await?;
     let mut owners = subscribe(&connection, owner_rule(), 8).await?;
-    // Concurrent reads, so contrast, motion and text scale are known by the time the theme
-    // settles `wait_first` without adding round trips before it.
-    let (((standard, gnome), (contrast, (motion, gnome_motion, kde_motion))), text_scale) = zip(
+    // Concurrent reads, so contrast, motion, text scale and accent colour are known by the time the
+    // theme settles `wait_first` without adding round trips before it.
+    let (((standard, gnome), (contrast, (motion, gnome_motion, kde_motion))), (text_scale, accent)) = zip(
         zip(
             zip(read(&connection, STANDARD, shared.gnome), read(&connection, GNOME, shared.gnome)),
             zip(read_with(&connection, STANDARD, CONTRAST_KEY, contrast_reply), read_motion(&connection)),
         ),
-        read_text_scale(&connection, shared.gnome),
+        zip(read_text_scale(&connection, shared.gnome), read_with(&connection, STANDARD, ACCENT_KEY, accent_reply)),
     )
     .await;
     let mut answers = Answers { standard, gnome, motion, gnome_motion, kde_motion };
-    publish_first_reads(shared, fallbacks, contrast, &answers, text_scale);
+    publish_first_reads(shared, fallbacks, &answers, FirstReads { contrast, text_scale, accent });
     match combined(standard, gnome) {
         Some(answer) => {
             *connected = true;
@@ -602,6 +633,32 @@ mod tests {
         assert_eq!(text_scale_reply(&Value::Value(Box::new(Value::F64(1.5))), true), Some(Some(1.5)));
         assert_eq!(text_scale_reply(&Value::F64(1.5), true), None);
     }
+    // The portal's accent is an sRGB triple from 0 to 1, the ends of the range included; a channel
+    // outside it or not a number is its way of saying no accent is set, which clears the colour,
+    // while a value of another shape is malformed and keeps the last one.
+    #[test]
+    fn an_accent_triple_in_range_is_a_colour_and_out_of_range_is_none() {
+        use super::{accent_reply, decode_accent};
+        use zbus::zvariant::Structure;
+        let triple = |r: f64, g: f64, b: f64| Value::Structure(Structure::from((r, g, b)));
+        let purple = decode_accent(&triple(0.569, 0.255, 0.675)).flatten().map(|c| c.0);
+        assert!(purple.is_some_and(|[r, g, b, a]| b > g && r > g && a == u8::MAX), "{purple:?} is an opaque purple");
+        let black = decode_accent(&triple(0.0, 0.0, 0.0)).flatten();
+        let white = decode_accent(&triple(1.0, 1.0, 1.0)).flatten();
+        assert!(black.is_some() && white.is_some() && black != white, "the ends of the range are colours: {black:?} {white:?}");
+        // The legacy `Read` wraps the value once more; unwrapped, its answer is malformed.
+        let wrapped = Value::Value(Box::new(triple(0.569, 0.255, 0.675)));
+        assert_eq!(accent_reply(&wrapped, true).flatten().map(|c| c.0), purple);
+        assert_eq!(accent_reply(&triple(0.569, 0.255, 0.675), true), None);
+        for unset in [triple(-1.0, -1.0, -1.0), triple(0.5, 1.5, 0.5), triple(f64::NAN, 0.0, 0.0), triple(0.5, 0.5, f64::INFINITY)] {
+            assert_eq!(decode_accent(&unset), Some(None), "{unset:?} is no accent");
+        }
+        for malformed in
+            [Value::from("blue"), Value::Structure(Structure::from((0.5, 0.5))), Value::Structure(Structure::from((1_u32, 0_u32, 0_u32)))]
+        {
+            assert_eq!(decode_accent(&malformed), None, "{malformed:?} is malformed");
+        }
+    }
     #[test]
     fn the_generation_rises_once_per_appearance_change_and_never_for_the_layout() -> Result<(), Box<dyn std::error::Error>> {
         use crate::appearance::{Contrast, SystemReader};
@@ -617,15 +674,19 @@ mod tests {
                 shared.publish_motion(true);
                 shared.publish_text_scale(Some(1.25));
                 shared.publish_text_scale(Some(1.25));
+                // Black, the accent whose channels are all 0, is still an accent.
+                shared.publish_accent(Some(craft_theme::Rgba::BLACK));
+                shared.publish_accent(Some(craft_theme::Rgba::BLACK));
                 shared.publish_layout("appmenu:close".to_owned());
                 let _ = done.send(());
             },
         )
         .ok_or("worker creation failed")?;
         with_deadline(HANG_GUARD, "the source's publishing", move || finished.recv())?;
-        assert_eq!(watcher.generation(), 4, "theme, contrast, motion and text scale each changed once");
+        assert_eq!(watcher.generation(), 5, "theme, contrast, motion, text scale and accent each changed once");
         assert_eq!((watcher.current(), watcher.contrast()), (Some(Theme::Dark), Some(Contrast::High)));
         assert_eq!(watcher.text_scale(), Some(1.25));
+        assert_eq!(watcher.accent(), Some(craft_theme::Rgba::BLACK), "a black accent reads back as one, not as none");
 
         let reader = SystemReader::unwatched();
         let before = reader.generation();

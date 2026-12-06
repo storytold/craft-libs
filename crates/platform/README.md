@@ -10,7 +10,7 @@ pull in heavier dependencies.
 | always (not wasm) | `dialogs`: reserve waiting workers before eager UI-thread native picker creation; serial requests, failure delivery and completion wakeups. The backend factory belongs to the app. |
 | `appearance` | `From<appearance::Reading> for craft_theme::SystemAppearance`, so a host hands the OS answer to `Base::resolve`. |
 | `pointer` | Move the system pointer (`pointer::warp`), installed by the app as craft-ui's `Scrub::install_warp` service for a scrub's screen-edge wrap; macOS only, `false` elsewhere. |
-| `appearance` | Linux/BSD XDG desktop preference observation (colour scheme, contrast, reduced motion, GNOME's text scale, button layout); reduced motion on Windows and macOS; browser contrast and motion media queries; owned cancellable subscriptions, bounded reads/helper capture, legacy compatibility and reconnect. |
+| `appearance` | Linux/BSD XDG desktop preference observation (colour scheme, contrast, reduced motion, GNOME's text scale, accent colour, button layout); reduced motion and accent colour on Windows and macOS; browser contrast and motion media queries; owned cancellable subscriptions, bounded reads/helper capture, legacy compatibility and reconnect. |
 | `browser` | Wasm download link/object URL ownership, cleanup on setup failure or abandonment, and cleanup timer registration before clicking; the file picker and save. |
 | always | `clock::Clock`: monotonic seconds (`web-time`, so also in the browser) for animation, autosave and deadlines, with a manual mode tests set and advance; `monotonic_ms`, `unix_ms`. |
 | always | `pacing`: `FrameCap` (desktop frame-rate cap without vsync), `WindowVisibility` (shown or hidden), `WorkBudget`/`WorkSlice` (background work per call, paused or sliced while hidden). No egui. |
@@ -91,6 +91,18 @@ On macOS and Windows a worker polls the system's reduced-motion setting once a s
 (`NSWorkspace`, `UISettings`) and runs the wake callback when it changes. On the web, `browser_contrast()` and `browser_reduced_motion()` evaluate the
 `prefers-contrast: more` and `prefers-reduced-motion: reduce` media queries on each call, with
 no change notification.
+
+### Accent colour
+
+`Watcher::accent()` and `SystemReader::accent()` give the desktop's accent colour as an opaque
+`craft_theme::Rgba`, ready for `ThemeDef::with_accent`. On Linux and the BSDs it is the portal's
+`org.freedesktop.appearance` `accent-color` (an sRGB triple from 0 to 1; GNOME 47 and later, KDE
+Plasma, Flatpak), read beside the colour scheme and followed on the same connection; a channel
+outside 0..=1 is the portal's "none set" and clears it, a malformed value keeps the last one. On
+Windows (`UISettings`) and macOS (`NSColor`'s `controlAccentColor` in sRGB) the native worker reads
+it with reduced motion once a second. A change raises the generation and runs the wake callback.
+`None` means no accent, no answer yet, the web, or a target without a watcher: whether to follow the
+desktop's accent, and what to use otherwise, is the app's choice.
 
 ## Browser downloads
 

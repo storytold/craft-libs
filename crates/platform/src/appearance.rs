@@ -1,6 +1,6 @@
-//! Desktop colour, contrast, motion and text-scale preferences and GNOME's window-button layout
-//! through the XDG Settings portal, the system's animation setting on Windows and macOS, plus the
-//! browser's contrast and motion media queries on the web.
+//! Desktop colour, contrast, motion, text-scale and accent-colour preferences and GNOME's
+//! window-button layout through the XDG Settings portal, the system's animation setting and accent
+//! colour on Windows and macOS, plus the browser's contrast and motion media queries on the web.
 //!
 //! Derived from PdfCraft's activation-safe subscription and GNOME schema fallback,
 //! CADCraft's BSD support, and ArtCraft Launcher's ReadOne/Read compatibility.
@@ -41,8 +41,11 @@ struct Shared {
     motion: AtomicU8,
     /// The text scale's `f32` bits; 0 unknown (no usable scale is 0.0).
     text_scale: AtomicU32,
-    /// Raised each time the theme, contrast, reduced motion or text scale changes; layout and icon
-    /// changes leave it.
+    /// The accent colour, [`ACCENT_SET`] with its sRGB channels in the low three bytes; 0 unknown
+    /// or none.
+    accent: AtomicU32,
+    /// Raised each time the theme, contrast, reduced motion, text scale or accent colour changes;
+    /// layout and icon changes leave it.
     generation: AtomicU64,
     active: AtomicBool,
     /// True once the source has answered, found no answer, or been cancelled.
@@ -66,6 +69,7 @@ impl Shared {
             contrast: AtomicU8::new(0),
             motion: AtomicU8::new(0),
             text_scale: AtomicU32::new(0),
+            accent: AtomicU32::new(0),
             generation: AtomicU64::new(0),
             active: AtomicBool::new(active),
             settled: Mutex::new(false),
@@ -141,6 +145,14 @@ impl Shared {
             self.changed();
         }
     }
+    /// `None` is no accent: the desktop has none set, or the system can't say.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn publish_accent(&self, accent: Option<craft_theme::Rgba>) {
+        let bits = accent.map_or(0, |craft_theme::Rgba([r, g, b, _])| ACCENT_SET | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b));
+        if self.accent.swap(bits, Ordering::AcqRel) != bits {
+            self.changed();
+        }
+    }
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
     fn publish_layout(&self, layout: String) {
         self.publish_text(&self.layout, layout);
@@ -166,6 +178,18 @@ impl Shared {
         }
     }
 }
+/// Marks a stored accent colour in `Shared::accent`, so that black is told from none.
+const ACCENT_SET: u32 = 1 << 24;
+
+/// The opaque colour of an sRGB triple from 0 to 1, as the portal's `accent-color` and AppKit's
+/// sRGB components give it. A channel outside that range, or not a number, is no colour: the
+/// portal's way of saying none is set.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn accent_from_unit(r: f64, g: f64, b: f64) -> Option<craft_theme::Rgba> {
+    let channel = |v: f64| (0.0..=1.0).contains(&v).then(|| (v * 255.0).round() as u8);
+    Some(craft_theme::Rgba::rgb(channel(r)?, channel(g)?, channel(b)?))
+}
+
 /// An owned subscription. Dropping cancels connection setup, reads, backoff and helper capture,
 /// and waits at most 100 ms for acknowledgement. Only a finished worker is joined: an OS call
 /// or caller wake callback can block synchronously, so an exceptional unfinished worker is
@@ -197,8 +221,9 @@ impl Watcher {
     /// startup failure return `None`; browser targets never start a desktop watcher.
     ///
     /// Linux and the BSDs subscribe to the XDG Settings portal. Windows and macOS start a worker
-    /// that reads the system's animation setting once a second and answers
-    /// [`reduced_motion`](Self::reduced_motion) only: theme and contrast stay `None` there.
+    /// that reads the system's animation setting and accent colour once a second and answers
+    /// [`reduced_motion`](Self::reduced_motion) and [`accent`](Self::accent) only: theme and
+    /// contrast stay `None` there.
     pub fn start_active(active: bool, wake: impl Fn() + Send + Sync + 'static) -> Option<Self> {
         #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
         {
@@ -220,8 +245,8 @@ impl Watcher {
     pub fn current(&self) -> Option<Theme> {
         self.shared.get()
     }
-    /// Rises each time the theme, [`Watcher::contrast`], [`Watcher::reduced_motion`] or
-    /// [`Watcher::text_scale`] changes, before the wake callback runs; a layout or icon theme
+    /// Rises each time the theme, [`Watcher::contrast`], [`Watcher::reduced_motion`],
+    /// [`Watcher::text_scale`] or [`Watcher::accent`] changes, before the wake callback runs; a layout or icon theme
     /// change leaves it. Read the preferences again when it moved, after reading this: a value is
     /// stored before the generation rises.
     pub fn generation(&self) -> u64 {
@@ -298,6 +323,25 @@ impl Watcher {
     pub fn text_scale(&self) -> Option<f32> {
         let bits = self.shared.text_scale.load(Ordering::Acquire);
         (bits != 0).then(|| f32::from_bits(bits))
+    }
+    /// The desktop's accent colour, opaque, for a host that follows it (for example through
+    /// `craft_theme::ThemeDef::with_accent`).
+    ///
+    /// - Linux and the BSDs: the portal's `org.freedesktop.appearance` `accent-color`, an sRGB
+    ///   triple from 0 to 1 (GNOME 47 and later, KDE Plasma, also inside Flatpak). A channel
+    ///   outside that range is how the portal says no colour is set, and gives `None`.
+    /// - Windows: Settings › Personalization › Colors › Accent colour, through `UISettings`.
+    /// - macOS: System Settings › Appearance › Accent colour (`NSColor`'s `controlAccentColor` in
+    ///   sRGB).
+    ///
+    /// Windows and macOS are read once a second, so a change shows within a second. `None` until
+    /// an answer arrives, when the desktop has none, when nothing answers, and on the web and other
+    /// targets without a desktop watcher; the host then keeps its own accent. A change raises the
+    /// generation and runs the wake callback. [`Watcher::wait_first`] returns after the first read
+    /// of it on Linux and the BSDs, and after the first poll on Windows and macOS.
+    pub fn accent(&self) -> Option<craft_theme::Rgba> {
+        let bits = self.shared.accent.load(Ordering::Acquire);
+        (bits & ACCENT_SET != 0).then(|| craft_theme::Rgba::rgb((bits >> 16) as u8, (bits >> 8) as u8, bits as u8))
     }
     /// Block until the first answer is known, then return it; at most `timeout`.
     ///
