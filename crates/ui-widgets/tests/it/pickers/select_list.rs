@@ -454,6 +454,46 @@ fn hovering_a_row_moves_the_lead_and_leaves_the_selected_option_held() {
     assert_eq!(value(&mut fixture), 3, "the lead followed the pointer, so Enter chooses the row under it");
 }
 
+/// The press-and-browse gesture: a press on the field opens the list while the button stays down, the pointer
+/// browses the rows it moves over with the button held, and the release over a row chooses it.
+#[trial]
+fn a_press_on_the_field_opens_the_list_and_the_release_over_a_row_picks_it() {
+    use craft_ui::testing::pointer::{moved, press, release};
+    let mut fixture = Fixture::story(&Story::new("select_list", select));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    fixture.frame(vec![moved(field.center())]);
+    fixture.frame(vec![press(field.center())]);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "the press on the field opens the list while the button is still down");
+    let three = fixture.by_label("Three").expect("the Three row").rect;
+    fixture.frame(vec![moved(three.center())]);
+    fixture.frame(vec![release(three.center())]);
+    fixture.settle();
+    assert_eq!(value(&mut fixture), 3, "the release over Three picks it");
+    assert!(!list_open(&mut fixture), "and the list closes");
+}
+
+/// The release of the press that opened the list, over a heading: it picks nothing and leaves the list open, as a
+/// click on the heading does.
+#[trial]
+fn a_release_over_a_heading_of_the_list_picks_nothing_and_leaves_it_open() {
+    use craft_ui::testing::pointer::{moved, press, release};
+    let mut fixture = Fixture::story(&Story::new("select_grouped", grouped));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    fixture.frame(vec![moved(field.center())]);
+    fixture.frame(vec![press(field.center())]);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "the press on the field opens the list while the button is still down");
+    let lines = fixture.by_label("Lines").expect("the Lines heading").rect;
+    fixture.frame(vec![moved(lines.center())]);
+    fixture.frame(vec![release(lines.center())]);
+    fixture.settle();
+    assert_eq!(value(&mut fixture), 1, "the release over the heading picks nothing");
+    assert!(list_open(&mut fixture), "and leaves the list open");
+}
+
 /// One to Four with a separator between Two and Three.
 fn separated(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::separator(), Entry::new(3u8, "Three"), Entry::new(4u8, "Four")];
