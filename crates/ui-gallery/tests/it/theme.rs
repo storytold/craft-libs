@@ -375,9 +375,17 @@ fn a_saved_theme_layout_without_the_newer_panels_loads_with_them() {
     let suite = SuiteClient::new(SuiteWatch::inline(library_store(tmp.path()), || {}));
     let gallery = Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), suite);
     let panels = gallery.viewer().theme_dock.layout().panels().into_iter().cloned().collect::<Vec<_>>();
-    for panel in
-        [PanelId::Preview, PanelId::Basics, PanelId::Detail, PanelId::Changes, PanelId::Problems, PanelId::Apps, PanelId::AppSizes, PanelId::Tokens]
-    {
+    for panel in [
+        PanelId::Preview,
+        PanelId::Basics,
+        PanelId::Detail,
+        PanelId::Changes,
+        PanelId::Problems,
+        PanelId::Apps,
+        PanelId::AppSizes,
+        PanelId::Tokens,
+        PanelId::Library,
+    ] {
         assert!(panels.contains(&panel), "{panel:?} is present");
     }
 }
@@ -446,4 +454,138 @@ fn every_bar_member_is_shown_whole_at_1280() {
             assert!(!ra.intersects(*rb), "{a} and {b} overlap: {ra:?} {rb:?}");
         }
     }
+}
+
+const PACK: &str = r#"{"schema":"craft-icon-pack","schema_version":1,"id":"rounded","version":1,"icons":{"close":"<svg/>"}}"#;
+const APP_ICONS: &str =
+    r#"{"schema":"craft-app-icons","schema_version":1,"id":"aurora","version":1,"apps":{"photocraft":{"master":{"svg":"<svg/>"}}}}"#;
+
+/// A library with the dark-only theme "mine" naming the pack "rounded" and chosen for the suite's dark slot, the theme
+/// "spare" for both modes, the pack and an app-icon set; the theme workspace over it with the Library tab in front.
+fn library_panel(dir: &Path) -> (Rc<RefCell<Gallery>>, Fixture) {
+    let mut store = library_store(dir);
+    store.import_icon_pack(PACK.as_bytes(), false).unwrap();
+    store.import_app_icons(APP_ICONS.as_bytes(), false).unwrap();
+    let mine = LIBRARY_THEME.replacen("\"variants\":\"dark\",", "\"variants\":\"dark\",\"icon_pack\":\"rounded\",", 1);
+    store.import(mine.as_bytes(), false).unwrap();
+    let spare = LIBRARY_THEME
+        .replace("\"id\":\"mine\"", "\"id\":\"spare\"")
+        .replace("\"name\":\"Mine\"", "\"name\":\"Spare\"")
+        .replace("\"variants\":\"dark\"", "\"variants\":\"both\"");
+    store.import(spare.as_bytes(), false).unwrap();
+    let base = store.accepted().clone();
+    store.update(&base, craft_theme_store::SelectionChange::theme_dark(ThemeId::parse_user("mine").unwrap())).unwrap();
+    std::fs::write(dir.join("library").join("broken.json"), "{ not json").unwrap();
+    let (gallery, mut fixture) = theme_workspace(dir, "mine");
+    let tab = fixture.by_label("Library").expect("the Library tab");
+    fixture.click(&tab).settle();
+    (gallery, fixture)
+}
+
+/// The node `label` names, after the wheel has brought it into the Library panel's body: between the tab strip and the
+/// next group's tab strip.
+fn reach(fixture: &mut Fixture, label: &str) -> NodeKey {
+    let above = fixture.by_label("Library").expect("the Library tab").rect;
+    let below = fixture.by_label("Tokens").expect("the next group's tab").rect.min.y;
+    fixture.frame(vec![pointer::moved(egui::pos2(above.center().x, above.max.y + 60.0))]);
+    for _ in 0..12 {
+        if let Some(node) = fixture.by_label(label).filter(|node| node.rect.min.y > above.max.y && node.rect.max.y < below) {
+            return node.node;
+        }
+        fixture.frame(vec![pointer::wheel(-120.0)]).settle();
+    }
+    panic!("{label} did not come into reach");
+}
+
+fn click_label(fixture: &mut Fixture, label: &str) {
+    let node = reach(fixture, label);
+    let target = fixture.target(node).unwrap();
+    fixture.click(&target).settle();
+}
+
+/// The Library panel lists a theme, a pack and an app-icon set of the suite folder, and the suite's own as in use.
+#[trial]
+fn the_library_panel_lists_the_themes_the_pack_and_the_app_icon_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_gallery, mut fixture) = library_panel(tmp.path());
+    for label in ["Open Spare", "Delete Spare", "Delete rounded", "Delete aurora"] {
+        reach(&mut fixture, label);
+    }
+}
+
+/// Delete asks first; Cancel deletes nothing. Confirming the delete of a pack a suite theme names shows the store's
+/// reason at its row and keeps the pack; confirming the delete of an unused theme removes it from the list.
+#[trial]
+fn delete_is_confirmed_and_refused_while_the_suite_uses_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (gallery, mut fixture) = library_panel(tmp.path());
+    let spare = ThemeId::parse_user("spare").unwrap();
+    click_label(&mut fixture, "Delete Spare");
+    let cancel = fixture.by_label("Cancel").expect("the delete question has Cancel");
+    fixture.click(&cancel).settle();
+    assert!(gallery.borrow().viewer().theme_list.get(&spare).is_some(), "Cancel deleted nothing");
+
+    click_label(&mut fixture, "Delete rounded");
+    let delete = fixture.by_label("Delete").expect("the delete question has Delete");
+    fixture.click(&delete).settle();
+    fixture.settle();
+    let reason =
+        craft_theme_store::StoreError::InUse(craft_theme_store::FileId::IconPack(craft_theme::IconPackId::parse("rounded").unwrap())).to_string();
+    reach(&mut fixture, &reason);
+    assert!(tmp.path().join("icons").join("rounded.json").exists(), "the pack stays");
+
+    click_label(&mut fixture, "Delete Spare");
+    let delete = fixture.by_label("Delete").expect("the delete question has Delete");
+    fixture.click(&delete).settle();
+    fixture.settle();
+    assert!(gallery.borrow().viewer().theme_list.get(&spare).is_none(), "the theme left the list");
+    assert!(fixture.by_label("Open Spare").is_none());
+}
+
+/// The suite selection's light and dark themes as `selection.json` holds them.
+fn suite_slots(dir: &Path) -> [Option<String>; 2] {
+    let text = std::fs::read_to_string(dir.join("selection.json")).expect("selection.json");
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    ["light", "dark"].map(|mode| value["suite"]["theme"][mode].as_str().map(str::to_owned))
+}
+
+/// Use in apps sets the suite's slots the theme has modes for.
+#[trial]
+fn use_in_apps_changes_the_suite_selection_slots_of_the_themes_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_gallery, mut fixture) = library_panel(tmp.path());
+    click_label(&mut fixture, "Use Spare in apps");
+    fixture.settle();
+    let chosen = suite_slots(tmp.path());
+    assert_eq!(chosen, [Some("spare".to_owned()), Some("spare".to_owned())], "both modes");
+    click_label(&mut fixture, "Use Mine in apps");
+    fixture.settle();
+    let chosen = suite_slots(tmp.path());
+    assert_eq!(chosen, [Some("spare".to_owned()), Some("mine".to_owned())], "a dark-only theme sets the dark slot");
+}
+
+/// Open shows the library theme as the document.
+#[trial]
+fn open_in_the_library_panel_shows_the_theme_s_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (gallery, mut fixture) = library_panel(tmp.path());
+    click_label(&mut fixture, "Open Spare");
+    fixture.settle();
+    let spare = ThemeId::parse_user("spare").unwrap();
+    let gallery = gallery.borrow();
+    assert_eq!(gallery.viewer().shown(), &SessionKey::Theme(spare.clone()));
+    assert!(gallery.viewer().themes.sessions.get(&spare).is_some_and(|session| !session.is_read_only()));
+}
+
+/// A damaged library file shows under File problems with its path.
+#[trial]
+fn a_damaged_library_file_shows_its_path_under_file_problems() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_gallery, mut fixture) = library_panel(tmp.path());
+    reach(&mut fixture, "Delete aurora");
+    let found = (0..40).any(|_| {
+        fixture.frame(vec![pointer::wheel(-120.0)]).settle();
+        fixture.tree().keys().into_iter().any(|key| fixture.tree().name_of(key).is_some_and(|name| name.contains("broken.json")))
+    });
+    assert!(found, "the problem names its file");
 }

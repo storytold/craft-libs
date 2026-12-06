@@ -12,8 +12,8 @@ use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
 use craft_theme::AppSizes;
 use craft_theme_editor::{
-    DocumentCx, DocumentsOutput, Held, PanelsOutput, RootTheme, SessionKey, ShownDocument, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels,
-    ThemeWorkspace, parse_sizes,
+    DocumentCx, DocumentsOutput, Held, LibraryHost, PanelsOutput, RootTheme, SessionKey, ShownDocument, ThemeCommands, ThemeDocuments, ThemeLibrary,
+    ThemePanels, ThemeWorkspace, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Revision, Tracked};
@@ -50,6 +50,8 @@ pub struct Gallery {
     /// The suite library behind the Theme select.
     suite: SuiteClient,
     library: ThemeLibrary,
+    /// What the Library panel asked for, run on the suite client.
+    library_host: LibraryHost,
     /// The theme document commands and the picks, store operations and dialogs they wait for.
     documents: ThemeDocuments,
     /// The native file panels behind the host's file service, pumped each frame; `None` where the host has no pickers.
@@ -103,6 +105,7 @@ impl Gallery {
             persisted,
             suite,
             library: ThemeLibrary::new(),
+            library_host: LibraryHost::new(),
             documents: ThemeDocuments::new(),
             #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
             panels: None,
@@ -318,7 +321,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let config = DockConfig::default().tab_close_buttons(true);
     DockArea::new(if in_theme { "Theme dock" } else { "Components dock" }, Bind::bound(&mut *dock), specs, &mut content, config).show(ui);
     let GalleryDock { mut opened, variants_out, theme: panels, .. } = content;
-    let PanelsOutput { sizes, edits, appearance, .. } = panels.into_output();
+    let PanelsOutput { sizes, edits, appearance, library, .. } = panels.into_output();
+    viewer.themes.library_actions.extend(library);
     if let Some(shown) = appearance {
         env.mode = shown.mode.into();
         env.contrast = shown.contrast.into();
@@ -468,6 +472,14 @@ impl ShellApp for Gallery {
             }
         }
         self.notes.extend(synced.note);
+        for action in std::mem::take(&mut self.viewer.themes.library_actions) {
+            if let Some(id) = self.library_host.run(action, &mut self.suite) {
+                self.viewer.picked_theme = Some(SessionKey::Theme(id));
+                ctx.request_repaint();
+            }
+        }
+        self.library_host.poll(&self.suite);
+        self.library_host.refresh(&mut self.viewer.themes.library, &self.suite);
         for out in std::mem::take(&mut self.ran_documents) {
             self.take_documents(out, ctx);
         }
@@ -481,6 +493,7 @@ impl ShellApp for Gallery {
             if let Some(panels) = self.panels.as_mut() {
                 panels.pump_with(host, None::<&eframe::Frame>);
             }
+            self.library_host.on_dialog_host(host, &self.suite);
             self.documents_step(|documents, cx| documents.on_dialog_host(host, cx))
         });
         self.take_documents(answered, ctx);
