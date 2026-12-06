@@ -18,7 +18,8 @@ use craft_theme::report::appearance_report;
 use craft_theme::{AppId, Appearance, ColorToken, Contrast, ContrastCheck, Explained, Mode, Size, ThemeDef, Variants, ensure_contrast};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
-    Bind, CollectionEvent, Job, MemoKey, Pattern, Pending, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Tracked, WordSetCx as _, clicked,
+    Bind, CollectionEvent, Job, MemoKey, Pattern, Pending, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Tracked,
+    WordSetCx as _, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Help;
@@ -138,7 +139,8 @@ impl<'a> Problems<'a> {
                     .show_items(ui, &source, &mut |key, _| {
                         let at = *key as usize;
                         let cell = &cells[at];
-                        ListRow::new(appearance_words(cell.app.as_ref(), cell.mode, cell.contrast, cell.size)).trailing(count_words(counts[at], cell.contrast))
+                        ListRow::new(appearance_words(cell.app.as_ref(), cell.mode, cell.contrast, cell.size))
+                            .trailing(count_words(counts[at], cell.contrast))
                     })
                     .events;
                 for event in events {

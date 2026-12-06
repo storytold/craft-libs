@@ -164,8 +164,7 @@ fn the_counts_read_checking_until_their_jobs_land_while_the_list_is_current() {
     panels.frame();
     assert!(panels.shows(&count_words(None, Contrast::Standard)), "the counts wait for their jobs");
     assert!(panels.shows("text.normal on "), "the list shows the new failing pair at once");
-    let warnings =
-        appearance_report(&draft(&panels), None, Mode::Dark, Contrast::Standard, Size::Compact).warnings.len();
+    let warnings = appearance_report(&draft(&panels), None, Mode::Dark, Contrast::Standard, Size::Compact).warnings.len();
     panels.finish_sweep();
     let row = appearance_words(None, Mode::Dark, Contrast::Standard, Size::Compact);
     assert!(panels.shows(&row), "the table lists the shown appearance");
@@ -197,7 +196,8 @@ fn the_fix_pins_the_pair_to_a_passing_colour_in_one_undo_step() {
     panels.finish_sweep();
     let before = draft(&panels);
     let appearance = panels.shown.get();
-    let check = resolve(&before, appearance, None).warnings.into_iter().find(|check| check.fg == ColorToken::TextNormal).expect("the pair fails first");
+    let check =
+        resolve(&before, appearance, None).warnings.into_iter().find(|check| check.fg == ColorToken::TextNormal).expect("the pair fails first");
     let at = text_center(&panels, &format!("{} on {}", check.fg.path(), check.bg.path()));
     panels.fixture.click_at(at);
     panels.fixture.settle();
@@ -223,11 +223,10 @@ fn the_fix_writes_the_high_contrast_layer_when_high_is_shown() {
     let before = draft(&panels);
     let appearance = panels.shown.get();
     let warnings = resolve(&before, appearance, None).warnings;
-    let check = warnings
-        .iter()
-        .find(|check| check.fg == ColorToken::StatusGoodFg && check.bg == ColorToken::StatusGoodBg)
-        .copied()
-        .unwrap_or_else(|| panic!("the pinned fill fails its pair; warnings: {:?}", warnings.iter().map(|c| (c.fg.path(), c.bg.path())).collect::<Vec<_>>()));
+    let check =
+        warnings.iter().find(|check| check.fg == ColorToken::StatusGoodFg && check.bg == ColorToken::StatusGoodBg).copied().unwrap_or_else(|| {
+            panic!("the pinned fill fails its pair; warnings: {:?}", warnings.iter().map(|c| (c.fg.path(), c.bg.path())).collect::<Vec<_>>())
+        });
     let at = text_center(&panels, &format!("{} on {}", check.fg.path(), check.bg.path()));
     panels.fixture.click_at(at);
     panels.fixture.settle();
@@ -235,7 +234,11 @@ fn the_fix_writes_the_high_contrast_layer_when_high_is_shown() {
     panels.fixture.click_at(at);
     panels.fixture.settle();
     let after = draft(&panels);
-    assert_ne!(after.high_contrast.get(Mode::Dark).colors.get(&check.fg), before.high_contrast.get(Mode::Dark).colors.get(&check.fg), "the High pin moved");
+    assert_ne!(
+        after.high_contrast.get(Mode::Dark).colors.get(&check.fg),
+        before.high_contrast.get(Mode::Dark).colors.get(&check.fg),
+        "the High pin moved"
+    );
     assert_eq!(after.pins, before.pins, "the standard layer is unchanged");
     // The High pass corrects a pinned ink against the other backgrounds it meets, so whether the pair then passes
     // depends on them; the pin is the nearest passing colour for this pair.

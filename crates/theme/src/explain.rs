@@ -222,11 +222,12 @@ pub fn explain_sized(theme: &ThemeDef, appearance: Appearance, app: Option<&AppI
     // The variant table's own fill and ink pairs are measured, not derived: no colour moves for them, and a
     // shortfall is a finding about the theme.
     let measured: Vec<ContrastCheck> = steps.color.pairs.clone();
-    pairs.extend(
-        crate::variant::unmeasured_pairs(final_colors, &measured, appearance.contrast)
-            .into_iter()
-            .map(|pair| PairReport { ratio_before: pair.ratio, pair, moved_by_pass: false, fixed_by_pass: false }),
-    );
+    pairs.extend(crate::variant::unmeasured_pairs(final_colors, &measured, appearance.contrast).into_iter().map(|pair| PairReport {
+        ratio_before: pair.ratio,
+        pair,
+        moved_by_pass: false,
+        fixed_by_pass: false,
+    }));
 
     let sizes = size_origins(&resolved, appearance.size, sizes);
     Explained { resolved, ramps: steps.color.ramps, colors, pairs, sizes }
