@@ -46,6 +46,8 @@ craft-host = { workspace = true }
 craft-i18n = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# `watch`: the digest of each version a document came from.
+sha2 = { version = "0.10", default-features = false, features = ["std"] }
 
 # Version eframe already pulls in; image data only (no default features beyond it).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
