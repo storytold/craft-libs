@@ -355,3 +355,73 @@ fn the_default_composite_follows_the_decoded_size_limit() {
     // The early refusal, not the encoder's later one.
     assert!(matches!(e, PsdError::LimitExceeded("default composite exceeds MAX_DECODED_BYTES")), "{e:?}");
 }
+
+#[test]
+fn a_solid_layer_writes_the_same_file_as_its_pixels() {
+    let (w, h) = (300u32, 7u32);
+    let n = (w * h) as usize;
+    let cases: [(ColorMode, u16, PixelData, PixelData); 3] = [
+        (ColorMode::Rgb, 8, PixelData::Rgba8(vec![10, 20, 30, 200]), PixelData::Rgba8([10, 20, 30, 200].repeat(n))),
+        (ColorMode::Cmyk, 8, PixelData::Cmyka8(vec![0, 50, 100, 255, 255]), PixelData::Cmyka8([0, 50, 100, 255, 255].repeat(n))),
+        (ColorMode::Grayscale, 16, PixelData::GrayA16(vec![1234, 65535]), PixelData::GrayA16([1234, 65535].repeat(n))),
+    ];
+    for (mode, depth, one, all) in cases {
+        for version in [Version::Psd, Version::Psb] {
+            for compression in [Compression::Rle, Compression::Raw, Compression::Zip, Compression::ZipPrediction] {
+                let file = |pixels: PixelData| {
+                    let mut b = PsdBuilder::new(w, h).color_mode(mode).depth(depth).version(version).compression(compression);
+                    b.push_layer(LayerSpec::new("Background", 0, 0, w, h, pixels));
+                    b.to_bytes().unwrap()
+                };
+                let solid = file(PixelData::Solid(Box::new(one.clone())));
+                assert_eq!(solid, file(all.clone()), "{mode:?} {depth} {version:?} {compression:?}");
+                PsdFile::from_bytes(&solid).unwrap();
+            }
+        }
+    }
+    // Not the composite.
+    let mut b = PsdBuilder::new(2, 2);
+    b.composite(PixelData::Solid(Box::new(PixelData::Rgba8(vec![0, 0, 0, 255]))));
+    assert!(b.build().is_err());
+    // A solid fill holds exactly one pixel.
+    for bad in [PixelData::Rgba8(vec![0; 8]), PixelData::Solid(Box::new(PixelData::Rgba8(vec![0; 4])))] {
+        let mut b = PsdBuilder::new(2, 2);
+        b.push_layer(LayerSpec::new("x", 0, 0, 2, 2, PixelData::Solid(Box::new(bad))));
+        assert!(b.build().is_err());
+    }
+}
+
+#[test]
+fn layer_geometry_is_validated_before_pixels() {
+    for (version, left, top, width, height) in [
+        (Version::Psb, 0, 0, 300_001, 1),
+        (Version::Psb, 0, 0, 1, 300_001),
+        (Version::Psd, 0, 0, 30_001, 1),
+        (Version::Psd, 0, 0, 1, 30_001),
+        (Version::Psb, i32::MAX - 1, 0, 2, 1),
+        (Version::Psb, 0, i32::MAX - 1, 1, 2),
+    ] {
+        for pixels in [PixelData::Solid(Box::new(PixelData::Rgba8(vec![0; 4]))), PixelData::Rgba8(Vec::new())] {
+            let mut b = PsdBuilder::new(1, 1).version(version);
+            b.push_layer(LayerSpec::new("x", left, top, width, height, pixels));
+            assert!(matches!(b.build().unwrap_err(), PsdError::LimitExceeded(_)), "{version:?} {left} {top} {width} {height}");
+        }
+    }
+}
+
+#[test]
+fn a_solid_layer_past_the_decoded_size_limit_is_written_from_one_row() {
+    // 300,000 x 30,000 gray is 9 GB a plane, past MAX_DECODED_BYTES: the layer is never drawn.
+    let (w, h) = (300_000u32, 30_000u32);
+    let layer = || LayerSpec::new("Background", 0, 0, w, h, PixelData::Solid(Box::new(PixelData::GrayA8(vec![200, 255]))));
+    let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Grayscale).version(Version::Psb);
+    b.push_layer(layer());
+    let f = b.build().unwrap();
+    assert_eq!(f.layers()[0].channels.len(), 2);
+    // Raw and ZIP hold the whole plane, so they are refused before the allocation.
+    for compression in [Compression::Raw, Compression::Zip] {
+        let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Grayscale).version(Version::Psb).compression(compression);
+        b.push_layer(layer());
+        assert!(matches!(b.build().unwrap_err(), PsdError::LimitExceeded(_)), "{compression:?}");
+    }
+}
