@@ -5,11 +5,11 @@ use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, EditCommand, EditorInput, Proposal, TextPos};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{Canvas, tool_pass};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, EditorStep, Show as _, ShowContainer as _};
 use craft_ui::primitives::{EditorPurpose, EditorState};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{
-    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, EditCommands, Platform, Scope, TypingRule, resolve,
+    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, EditCommands, Platform, QuitCommand, Scope, TypingRule, resolve,
 };
 use craft_ui::runtime::focus::{self, EditSet};
 use craft_ui::runtime::frame;
@@ -286,4 +286,200 @@ fn a_canvas_editor_that_lets_command_keys_through_runs_them_while_typing() {
         let expected: Vec<String> = if through { vec![ALIGN.to_owned(), ACTION.to_owned()] } else { Vec::new() };
         assert_eq!(fired, expected, "command keys let through: {through}");
     }
+}
+
+/// Guards `ToolPass::editor_steps`: key-fired `Scope::app()` shortcuts arrive interleaved with `EditorInput` in
+/// exact event arrival order, and taken app commands are omitted from `FrameOutput::fired` while `ToolPass::editor_input`
+/// remains intact.
+#[trial]
+fn tool_pass_editor_steps_interleaves_app_shortcuts_and_inputs_in_event_order() {
+    const CLOSE: &str = "canvasTrial.close";
+    const BOLD: &str = "canvasTrial.bold";
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen_editor_input: Rc<RefCell<Vec<EditorInput>>> = Rc::default();
+    let (log_ref, input_ref) = (Rc::clone(&log), Rc::clone(&seen_editor_input));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let view = CanvasView::new(room, Point::new(PAGE.width / 2.0, PAGE.height / 2.0), 1.0);
+        let _ = canvas(view).show_at(ui, room, |ui, body| {
+            let Some(pass) = tool_pass(&body.env) else { return };
+            input_ref.borrow_mut().extend(pass.editor_input.iter().cloned());
+            for step in pass.editor_steps(ui.ctx()) {
+                match step {
+                    EditorStep::Input(EditorInput::Text(text)) => log_ref.borrow_mut().push(format!("text:{text}")),
+                    EditorStep::Command(cmd, _) => {
+                        log_ref.borrow_mut().push(format!("cmd:{}", cmd.id));
+                        if cmd.id == CLOSE {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+    });
+    fixture.os(Platform::Linux);
+    let def = |id: &str, chord: &str| CommandDef::new(id, id, Scope::app()).with_default(Binding::parse(chord).expect("valid chord"));
+    let catalog = AppCatalog::new(vec![def(CLOSE, "Cmd+W"), def(BOLD, "Cmd+B")], 1).expect("valid catalog").typing_rule(TypingRule::PlainKeysWait);
+    fixture.commands(CommandInput::new().catalog(catalog));
+    fixture.room(ROOM);
+    fixture.settle();
+    fixture.click_at((ROOM / 2.0).to_pos2());
+    fixture.settle();
+    frame::take_output(fixture.ctx());
+
+    // 1. Shortcut before text in the same frame: CLOSE runs first and stops "x" from being applied.
+    log.borrow_mut().clear();
+    seen_editor_input.borrow_mut().clear();
+    fixture.frame(vec![
+        Event::Key { key: Key::W, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::Text("x".into()),
+    ]);
+    assert_eq!(*log.borrow(), vec!["cmd:canvasTrial.close"]);
+    assert!(
+        matches!(seen_editor_input.borrow().as_slice(), [EditorInput::Text(t)] if &**t == "x"),
+        "ToolPass::editor_input still exposes the pass's inputs: {:?}",
+        *seen_editor_input.borrow()
+    );
+    assert!(
+        frame::take_output(fixture.ctx()).fired.into_iter().all(|f| f.command.id != CLOSE),
+        "taken shortcut must not re-fire in FrameOutput::fired"
+    );
+    fixture.frame(vec![Event::Key { key: Key::W, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }]);
+
+    // 2. Typing before AND after CLOSE in the same frame: "a" runs before CLOSE, "x" after it is dropped.
+    log.borrow_mut().clear();
+    fixture.frame(vec![
+        Event::Text("a".into()),
+        Event::Key { key: Key::W, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::Text("x".into()),
+    ]);
+    assert_eq!(*log.borrow(), vec!["text:a", "cmd:canvasTrial.close"]);
+    frame::take_output(fixture.ctx());
+
+    // 3. Formatting shortcut before text in the same frame: BOLD runs before "z".
+    log.borrow_mut().clear();
+    fixture.frame(vec![
+        Event::Key { key: Key::B, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::Text("z".into()),
+    ]);
+    assert_eq!(*log.borrow(), vec!["cmd:canvasTrial.bold", "text:z"]);
+    frame::take_output(fixture.ctx());
+}
+
+/// Guards `ToolPass::editor_steps` boundaries: an unfocused canvas takes no app shortcuts, non-key fires
+/// (button clicks) remain in `FrameOutput::fired`, and `QuitCommand` remains in `FrameOutput::fired`.
+#[trial]
+fn tool_pass_editor_steps_leaves_unfocused_non_key_and_quit_commands_in_frame_output() {
+    const CLOSE: &str = "canvasTrial.close";
+    const BOLD: &str = "canvasTrial.bold";
+    let steps_seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let steps_ref = Rc::clone(&steps_seen);
+    let notes = Rc::new(RefCell::new(String::new()));
+    let notes_ref = Rc::clone(&notes);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Button::command(CommandRef::new(BOLD)).show(ui);
+        let _ = TextField::new("Notes", Bind::bound(&mut *notes_ref.borrow_mut())).show(ui);
+        let room = ui.available_rect_before_wrap();
+        let view = CanvasView::new(room, Point::new(PAGE.width / 2.0, PAGE.height / 2.0), 1.0);
+        let _ = canvas(view).show_at(ui, room, |ui, body| {
+            let Some(pass) = tool_pass(&body.env) else { return };
+            for step in pass.editor_steps(ui.ctx()) {
+                match step {
+                    EditorStep::Input(EditorInput::Text(t)) => steps_ref.borrow_mut().push(format!("text:{t}")),
+                    EditorStep::Command(cmd, _) => steps_ref.borrow_mut().push(format!("cmd:{}", cmd.id)),
+                    _ => {}
+                }
+            }
+        });
+    });
+    fixture.os(Platform::Linux);
+    let def = |id: &str, chord: &str| CommandDef::new(id, id, Scope::app()).with_default(Binding::parse(chord).expect("valid chord"));
+    let catalog = AppCatalog::new(vec![def(CLOSE, "Cmd+W"), def(BOLD, "Cmd+B")], 1).expect("valid catalog").typing_rule(TypingRule::PlainKeysWait);
+    fixture.commands(CommandInput::new().catalog(catalog));
+    fixture.room(ROOM);
+    fixture.settle();
+
+    // Unfocused canvas: TextField holds focus, so Mod+W stays in FrameOutput::fired.
+    let field_rect = fixture.by_role(Role::TEXT_INPUT).into_iter().next().expect("the field").rect;
+    fixture.click_at(field_rect.center());
+    fixture.settle();
+    frame::take_output(fixture.ctx());
+    steps_seen.borrow_mut().clear();
+    fixture.key(Key::W, Modifiers::COMMAND);
+    assert!(steps_seen.borrow().is_empty(), "unfocused canvas must not drain app shortcuts");
+    let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|f| f.command.id).collect();
+    assert_eq!(fired, vec![CLOSE.to_owned()], "unfocused Mod+W stays in FrameOutput::fired");
+
+    // Focused canvas + button click (non-key): BOLD stays in FrameOutput::fired.
+    let canvas_rect = fixture.by_role(Role::CANVAS).into_iter().next().expect("the canvas").rect;
+    fixture.click_at(canvas_rect.center());
+    fixture.settle();
+    frame::take_output(fixture.ctx());
+    steps_seen.borrow_mut().clear();
+    let bold_btn = fixture.by_label(BOLD).expect("the Bold button");
+    fixture.click(&bold_btn);
+    fixture.settle();
+    assert!(steps_seen.borrow().is_empty(), "pointer-fired app commands are not taken by editor_steps");
+    let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|f| f.command.id).collect();
+    assert_eq!(fired, vec![BOLD.to_owned()], "button click stays in FrameOutput::fired");
+
+    // Focused canvas + QuitCommand (Cmd+Q): QuitCommand stays in FrameOutput::fired for take_output.
+    fixture.click_at(canvas_rect.center());
+    fixture.settle();
+    frame::take_output(fixture.ctx());
+    steps_seen.borrow_mut().clear();
+    fixture.frame(vec![
+        Event::Key { key: Key::Q, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::Text("y".into()),
+    ]);
+    assert_eq!(*steps_seen.borrow(), vec!["text:y"]);
+    let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|f| f.command.id).collect();
+    assert_eq!(fired, vec![CommandRef::from(QuitCommand::Quit).id], "QuitCommand stays in FrameOutput::fired");
+}
+
+/// Guards that when a focused editor has no Undo/Redo history and a key-fired Undo falls through to `Scope::app()`,
+/// it retains the key event's place and arrives in `ToolPass::editor_steps` before subsequent same-frame typing.
+#[trial]
+fn tool_pass_editor_steps_keeps_fall_through_undo_order() {
+    let steps_seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let steps_ref = Rc::clone(&steps_seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let view = CanvasView::new(room, Point::new(PAGE.width / 2.0, PAGE.height / 2.0), 1.0);
+        let _ = canvas(view).show_at(ui, room, |ui, body| {
+            let Some(pass) = tool_pass(&body.env) else { return };
+            for step in pass.editor_steps(ui.ctx()) {
+                match step {
+                    EditorStep::Input(EditorInput::Text(t)) => steps_ref.borrow_mut().push(format!("text:{t}")),
+                    EditorStep::Command(cmd, _) => steps_ref.borrow_mut().push(format!("cmd:{}", cmd.id)),
+                    _ => {}
+                }
+            }
+        });
+    });
+    fixture.os(Platform::Linux);
+    fixture.command_state(EditCommands::Undo, CommandState::new().enabled(true));
+    fixture.room(ROOM);
+    fixture.settle();
+
+    let canvas_rect = fixture.by_role(Role::CANVAS).into_iter().next().expect("the canvas").rect;
+    fixture.click_at(canvas_rect.center());
+    fixture.settle();
+    frame::take_output(fixture.ctx());
+    steps_seen.borrow_mut().clear();
+
+    // Active focused canvas with empty Undo history: [Text("a"), Cmd+Z (fall-through Undo), Text("b")].
+    fixture.frame(vec![
+        Event::Text("a".into()),
+        Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::Text("b".into()),
+    ]);
+    let undo_id = CommandRef::from(EditCommands::Undo).id;
+    assert_eq!(
+        *steps_seen.borrow(),
+        vec!["text:a".to_owned(), format!("cmd:{undo_id}"), "text:b".to_owned()],
+        "fall-through Undo must run between earlier and later same-frame typing"
+    );
+    assert!(frame::take_output(fixture.ctx()).fired.is_empty(), "taken fall-through Undo must not remain in FrameOutput::fired");
 }

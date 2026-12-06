@@ -214,18 +214,19 @@ pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 struct Percents {
     range: RangeInclusive<f64>,
     enabled: bool,
+    leading_plus_absolute: bool,
 }
 
 impl Percents {
     /// 0 to 100 %.
     fn any(enabled: bool) -> Self {
-        Percents { range: 0.0..=100.0, enabled }
+        Percents { range: 0.0..=100.0, enabled, leading_plus_absolute: false }
     }
 
     /// 1 to 100 %, for Opacity and Flow: a stroke at 0 % paints nothing, so a typed 0 is out of range like 150, and
     /// the range alert names 1 %.
     fn from_one(enabled: bool) -> Self {
-        Percents { range: 1.0..=100.0, enabled }
+        Percents { range: 1.0..=100.0, enabled, leading_plus_absolute: false }
     }
 }
 
@@ -246,6 +247,7 @@ pub struct PaintBar<'a, M: Value> {
     values: &'a mut PaintValues<M>,
     eraser_mode: Option<&'a mut EraserMode>,
     modes: &'a [Entry<M>],
+    opacity_leading_plus_absolute: bool,
 }
 
 /// What [`PaintBar::show`] reports.
@@ -268,7 +270,13 @@ pub struct PaintBarOutput<M> {
 impl<'a, M: Value> PaintBar<'a, M> {
     /// The bar of `tool` over `values`.
     pub fn new(tool: PaintTool, values: &'a mut PaintValues<M>) -> Self {
-        PaintBar { tool, values, eraser_mode: None, modes: &[] }
+        PaintBar { tool, values, eraser_mode: None, modes: &[], opacity_leading_plus_absolute: false }
+    }
+
+    /// Reads a leading `+` in Opacity as an absolute sign. Other fields and callers retain relative input.
+    pub fn opacity_leading_plus_absolute(mut self, on: bool) -> Self {
+        self.opacity_leading_plus_absolute = on;
+        self
     }
 
     /// The Eraser's mode, shown for the Eraser tool.
@@ -285,7 +293,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
 
     /// Shows the members.
     pub fn show(self, ui: &mut Ui) -> PaintBarOutput<M> {
-        let PaintBar { tool, values, mut eraser_mode, modes } = self;
+        let PaintBar { tool, values, mut eraser_mode, modes, opacity_leading_plus_absolute } = self;
         let words = Env::of(ui).words::<PaintBarWords>();
         let eraser = if tool == PaintTool::Eraser { eraser_mode.as_deref().copied().unwrap_or_default() } else { EraserMode::Brush };
         // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
@@ -312,7 +320,9 @@ impl<'a, M: Value> PaintBar<'a, M> {
             } else {
                 pass.mode(ui, &words.mode, modes);
             }
-            pass.percent(ui, "opacity", &words.opacity, Percents::from_one(sized), pass.values.opacity, |v, x| v.opacity = x);
+            let mut percents = Percents::from_one(sized);
+            percents.leading_plus_absolute = opacity_leading_plus_absolute;
+            pass.percent(ui, "opacity", &words.opacity, percents, pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
                 pass.percent(ui, "flow", &words.flow, Percents::from_one(sized && soft), pass.values.flow, |v, x| v.flow = x);
@@ -392,12 +402,13 @@ impl<M: Value> Pass<'_, M> {
 
     /// A percent field over a fraction 0..1, holding `percents`.
     fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
-        let Percents { range, enabled } = percents;
+        let Percents { range, enabled, leading_plus_absolute } = percents;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alert are collected.
         let collected: RefCell<(EditEvents<Option<f64>>, Option<RangeAlert>)> = RefCell::new((EditEvents::new(), None));
         let _ = Field::new(caption.clone()).side(SideLabel::new().scrub(true)).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
             let field = NumberField::new(caption.clone(), Bind::given(Some(current * 100.0)))
+                .leading_plus_absolute(leading_plus_absolute)
                 .unit_kind(UnitKind::Percent)
                 .range(range.clone())
                 .commit_decimals(0)
