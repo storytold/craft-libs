@@ -8,6 +8,7 @@ surface.chrome = #535353ff
 surface.lane = #454545ff
 surface.raised = #595959ff
 surface.sunken = #454545ff
+surface.swatch_none = #ffffffff
 surface.control = #595959ff
 surface.knob = #ebebebff
 surface.scrim = #00000080

@@ -459,9 +459,9 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             outline: cx.tokens.stroke.thin,
             frame: cx.color(colors.text.muted),
             mark: cx.color(colors.text.normal),
-            none_fill: StyleColor(Color32::WHITE),
+            none_fill: cx.color(colors.surface.swatch_none),
             placeholder_fill: cx.color(colors.surface.sunken),
-            none_mark: StyleColor(Color32::from_rgb(0xe0, 0x20, 0x20)),
+            none_mark: cx.color(colors.status.bad.solid),
             swatch: Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key()),
         }
     }

@@ -799,6 +799,7 @@ impl<'a> Draw<'a> {
     fn well_of(&self, shape: &PaintShape, bounds: Rect, fill: WellFill, checker: impl FnOnce(&Self)) {
         let colors = &self.env.tokens.color;
         let sunken = Some(crate::style::rgba_color(colors.surface.sunken));
+        let none_fill = Some(crate::style::rgba_color(colors.surface.swatch_none));
         match fill {
             WellFill::Color(color) => {
                 if color.a < 1.0 {
@@ -818,7 +819,7 @@ impl<'a> Draw<'a> {
                 self.galley(bounds.center() - layout.size() / 2.0, &layout);
             }
             WellFill::None => {
-                self.paint(shape, sunken, None);
+                self.paint(shape, none_fill, None);
                 let inner = bounds.shrink(bounds.height() * NONE_DIAGONAL_INSET);
                 let (from, to) = if self.env.direction == Direction::Rtl {
                     (inner.right_bottom(), inner.left_top())

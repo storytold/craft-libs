@@ -69,6 +69,8 @@ pub struct SurfaceColors {
     pub raised: Rgba,
     /// Fields and wells.
     pub sunken: Rgba,
+    /// The No Color well's fill: white by default, so a theme can override it.
+    pub swatch_none: Rgba,
     /// The resting fill of a filled control (`Emphasis::Filled`): a neutral tile with no edge. Follows
     /// `state.hover` unless pinned.
     pub control: Rgba,
@@ -363,6 +365,7 @@ impl ColorTokens {
                 lane: c,
                 raised: c,
                 sunken: c,
+                swatch_none: c,
                 control: c,
                 knob: c,
                 scrim: c,
@@ -506,6 +509,8 @@ color_tokens! {
     SurfaceRaised = "surface.raised" => surface.raised;
     /// `surface.sunken`
     SurfaceSunken = "surface.sunken" => surface.sunken;
+    /// `surface.swatch_none`
+    SurfaceSwatchNone = "surface.swatch_none" => surface.swatch_none;
     /// `surface.control`
     SurfaceControl = "surface.control" => surface.control;
     /// `surface.knob`
@@ -750,7 +755,7 @@ impl ColorToken {
     pub const fn is_opaque_surface(self) -> bool {
         use ColorToken::{
             SurfaceBackground, SurfaceCanvas, SurfaceCanvasPattern, SurfaceChrome, SurfaceInverse, SurfaceKnob, SurfaceLane, SurfacePage,
-            SurfacePanel, SurfaceRaised, SurfaceSunken,
+            SurfacePanel, SurfaceRaised, SurfaceSunken, SurfaceSwatchNone,
         };
         matches!(
             self,
@@ -763,6 +768,7 @@ impl ColorToken {
                 | SurfacePanel
                 | SurfaceRaised
                 | SurfaceSunken
+                | SurfaceSwatchNone
                 | SurfaceKnob
                 | SurfaceInverse
         )

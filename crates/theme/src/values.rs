@@ -241,6 +241,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfaceLane => Same(T::SurfaceSunken),
         T::SurfaceRaised => Anchored(pick(4, 1)),
         T::SurfaceSunken => Anchored(1),
+        T::SurfaceSwatchNone => Fixed(Rgba::WHITE),
         // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.
         T::SurfaceControl => Same(T::StateHover),
         // Near white in both modes (dark: about 236/255), as macOS, GNOME and PhotoCraft knobs. A

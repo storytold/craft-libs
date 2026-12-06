@@ -282,10 +282,16 @@ fn no_color_is_white_with_a_red_diagonal() {
     let shapes = flat(fixture.frame_shapes());
     let white =
         shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == egui::Color32::WHITE && fill.contains_rect(rect.rect)));
-    let red = shapes.iter().any(|shape| match shape {
-        egui::Shape::LineSegment { stroke, .. } => stroke.color == egui::Color32::from_rgb(0xe0, 0x20, 0x20),
-        egui::Shape::Path(path) => path.stroke.color == egui::epaint::ColorMode::Solid(egui::Color32::from_rgb(0xe0, 0x20, 0x20)),
-        _ => false,
+    let red = shapes.iter().any(|shape| {
+        let color = match shape {
+            egui::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+            egui::Shape::Path(path) => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => Some(color),
+                _ => None,
+            },
+            _ => None,
+        };
+        color.is_some_and(|c| c.r() > 150 && c.r() > c.g().saturating_add(60) && c.r() > c.b().saturating_add(60))
     });
     let ends = shapes.iter().find_map(|shape| match shape {
         egui::Shape::LineSegment { points, .. } => Some(*points),
