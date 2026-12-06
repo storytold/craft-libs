@@ -3,6 +3,7 @@
 //! An app downloads a model on first use, after the user confirms (size, source URL and licence),
 //! into `<models dir>/<id>/`. Models are never bundled or committed. Every file is pinned to a Hugging Face revision of
 //! OpenAI's own repositories and checked against its SHA-256 before it is used.
+//! [`ModelInfo::manifest`] hands an entry to craft-asr's consent and download path.
 //!
 //! Licence: OpenAI released the Whisper code and model weights under the MIT licence
 //! (<https://github.com/openai/whisper/blob/main/LICENSE>); the safetensors conversions OpenAI
@@ -34,6 +35,10 @@ pub struct ModelInfo {
     pub author: &'static str,
     /// Human-readable source page.
     pub source: &'static str,
+    /// The Hugging Face repository (`owner/name`) every file comes from.
+    pub repo: &'static str,
+    /// The revision every file URL is pinned to.
+    pub revision: &'static str,
     pub files: &'static [ModelFile],
 }
 
@@ -41,11 +46,32 @@ impl ModelInfo {
     pub fn size(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
     }
+
+    /// The entry as a [`crate::ModelManifest`], so [`crate::Consent`] and
+    /// [`crate::download_with`] can install it. The manifest lists the same files, sizes, digests
+    /// and URLs.
+    pub fn manifest(&self) -> crate::ModelManifest {
+        crate::ModelManifest {
+            id: self.id.to_string(),
+            name: self.name.to_string(),
+            repo: self.repo.to_string(),
+            revision: self.revision.to_string(),
+            license: SPDX_LICENSE.to_string(),
+            source_url: self.source.to_string(),
+            files: self
+                .files
+                .iter()
+                .map(|f| crate::ModelFile { name: f.name.to_string(), bytes: f.size, sha256: f.sha256.to_string(), url: f.url.to_string() })
+                .collect(),
+        }
+    }
 }
 
 const LICENSE: &str = "MIT (OpenAI Whisper weights); Hugging Face conversion: Apache-2.0";
 const LICENSE_URL: &str = "https://github.com/openai/whisper/blob/main/LICENSE";
 const AUTHOR: &str = "OpenAI";
+/// The licence the Hugging Face conversions carry, as the SPDX identifier a manifest records.
+const SPDX_LICENSE: &str = "Apache-2.0";
 
 macro_rules! hf {
     ($repo:literal, $rev:literal, $name:literal, $sha:literal, $size:expr) => {
@@ -65,6 +91,8 @@ static CATALOGUE: &[ModelInfo] = &[
         license_url: LICENSE_URL,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-tiny",
+        repo: "openai/whisper-tiny",
+        revision: "169d4a4341b33bc18d8881c4b69c2e104e1cc0af",
         files: &[
             hf!(
                 "whisper-tiny",
@@ -105,6 +133,8 @@ static CATALOGUE: &[ModelInfo] = &[
         license_url: LICENSE_URL,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-base",
+        repo: "openai/whisper-base",
+        revision: "e37978b90ca9030d5170a5c07aadb050351a65bb",
         files: &[
             hf!(
                 "whisper-base",
@@ -145,6 +175,8 @@ static CATALOGUE: &[ModelInfo] = &[
         license_url: LICENSE_URL,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-small",
+        repo: "openai/whisper-small",
+        revision: "973afd24965f72e36ca33b3055d56a652f456b4d",
         files: &[
             hf!(
                 "whisper-small",
@@ -248,6 +280,26 @@ mod tests {
     }
 
     #[test]
+    fn catalogue_manifests_install_what_the_catalogue_checks() {
+        for m in catalogue() {
+            let manifest = m.manifest();
+            assert_eq!(manifest.validate(), Ok(()), "{}", m.id);
+            assert_eq!(manifest.total_bytes(), m.size(), "{}", m.id);
+            for f in m.files {
+                assert!(f.url.contains(&format!("/{}/resolve/{}/", m.repo, m.revision)), "{} is not pinned to {}", f.url, m.revision);
+            }
+        }
+        // craft-asr's streaming manifest and the catalogue name the same tiny model: every file
+        // the streaming manifest lists must be the catalogue's, so one directory serves both.
+        let streaming = crate::whisper_tiny();
+        let catalogue = find(&streaming.id).map(ModelInfo::manifest);
+        assert_eq!(catalogue.as_ref().map(|c| c.revision.as_str()), Some(streaming.revision.as_str()));
+        for file in &streaming.files {
+            assert_eq!(catalogue.as_ref().and_then(|c| c.file(&file.name)), Some(file), "{}", file.name);
+        }
+    }
+
+    #[test]
     fn installed_checks_sizes() {
         let dir = std::env::temp_dir().join(format!("filmcraft-speech-models-{}", std::process::id()));
         let m = find("whisper-tiny").unwrap();
@@ -281,6 +333,8 @@ mod tests {
             license_url: "",
             author: "",
             source: "",
+            repo: "",
+            revision: "",
             files: FILES,
         };
         let root = tempfile::tempdir().unwrap();

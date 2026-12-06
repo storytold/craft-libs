@@ -6,9 +6,8 @@
 //! - [`models`]: the catalogue of downloadable Whisper models (source URL pinned to a revision,
 //!   SHA-256, size, licence) and where they live in a models folder. Weights are **never**
 //!   bundled or committed.
-//! - [`whisper`] (feature `whisper`): Whisper inference in pure Rust on candle, with timestamp
+//! - [`whisper`] (feature `candle`): Whisper inference in pure Rust on candle, with timestamp
 //!   decoding, language detection and word-level timestamps from cross-attention alignment (DTW).
-//!   Built with the crate's `candle` feature.
 //! - [`diarize`]: speaker labelling by clustering per-chunk MFCC statistics (classical, no model).
 //! - [`mel`]: the log-mel front end shared by Whisper and diarization.
 //! - [`vad`]: energy-based tightening of word bounds (keeps pauses out of words).
