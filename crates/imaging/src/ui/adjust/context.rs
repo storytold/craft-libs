@@ -11,6 +11,7 @@ use craft_ui::runtime::memory::StageAccess;
 
 use super::AdjustWords;
 use crate::ui::histogram::ChannelColor;
+use craft_ui::style::DataChannel; // P3(properties-w2): ct.C39
 
 /// Where an adjustment editor is shown and how its sliders look: one value for every editor.
 ///
@@ -140,14 +141,15 @@ impl ToneChannel {
     // pc: crates/ui-egui/src/dialogs/adjust_editors/curves.rs:69 `hist_color`, :76 `bar_color`.
     pub fn color(&self) -> ChannelColor {
         match self {
-            ToneChannel::Red => ChannelColor::Red,
-            ToneChannel::Green => ChannelColor::Green,
-            ToneChannel::Blue => ChannelColor::Blue,
-            ToneChannel::Cyan => ChannelColor::Cyan,
-            ToneChannel::Magenta | ToneChannel::A => ChannelColor::Magenta,
-            ToneChannel::Yellow | ToneChannel::B => ChannelColor::Yellow,
+            // P3(properties-w2): ct.C39
+            ToneChannel::Red => ChannelColor::Channel(DataChannel::Red),
+            ToneChannel::Green => ChannelColor::Channel(DataChannel::Green),
+            ToneChannel::Blue => ChannelColor::Channel(DataChannel::Blue),
+            ToneChannel::Cyan => ChannelColor::Channel(DataChannel::Cyan),
+            ToneChannel::Magenta | ToneChannel::A => ChannelColor::Channel(DataChannel::Magenta),
+            ToneChannel::Yellow | ToneChannel::B => ChannelColor::Channel(DataChannel::Yellow),
             ToneChannel::Named { color, .. } => *color,
-            ToneChannel::Composite(_) | ToneChannel::Black | ToneChannel::Lightness | ToneChannel::Gray => ChannelColor::Neutral,
+            ToneChannel::Composite(_) | ToneChannel::Black | ToneChannel::Lightness | ToneChannel::Gray => ChannelColor::Channel(DataChannel::Luma),
         }
     }
 

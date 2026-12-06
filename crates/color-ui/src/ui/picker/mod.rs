@@ -94,6 +94,17 @@ pub enum ScreenPickGesture {
     },
 }
 
+/// The space the Compact picker's channel rows show and edit in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ShownSpace {
+    /// The encoded values, as the colour is held.
+    #[default]
+    Encoded,
+    /// The linear triplet; the bound colour stays encoded.
+    Linear,
+}
+
 /// What [`ColorPicker`] reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -108,6 +119,10 @@ pub struct ColorPickerOutput {
     pub screen_pick: Option<ScreenPickGesture>,
     /// The compare block's current half was activated this pass.
     pub restored: bool,
+    /// The space the user switched to this pass.
+    pub space: Option<ShownSpace>,
+    /// The model the user switched to this pass.
+    pub model: Option<&'static str>,
 }
 
 impl Outcome for ColorPickerOutput {
@@ -156,6 +171,20 @@ craft_ui::words! {
         sample_screen: "colorPicker.sampleScreen" = "Sample color from the screen";
         /// The channel rows' group name.
         channels: "colorPicker.channels" = "Channels";
+        /// The space choice's accessible name.
+        space: "colorPicker.space" = "Space";
+        /// The encoded space's name.
+        srgb: "colorPicker.srgb" = "sRGB";
+        /// The linear space's name.
+        linear: "colorPicker.linear" = "Linear";
+        /// The working-values line's name.
+        working_space: "colorPicker.workingSpace" = "Working values";
+        /// The "More" menu's name.
+        more: "colorPicker.more" = "More";
+        /// The menu entry that copies the RGB values.
+        copy_rgb: "colorPicker.copyRgb" = "Copy RGB values";
+        /// The menu entry that copies the hex colour.
+        copy_hex: "colorPicker.copyHex" = "Copy hex color";
     }
 }
 
@@ -320,6 +349,13 @@ pub struct ColorPicker<'a> {
     /// The Compact rows' model, held by the host; kept per picker without it.
     #[prop]
     shown_model: Option<Bind<'a, Option<&'static str>>>,
+    /// Compact: the space the channel rows show, held by the host. When bound, a space choice and a working-values
+    /// line show; `Linear` edits the linear triplet while the bound colour stays encoded.
+    #[prop]
+    space: Option<Bind<'a, ShownSpace>>,
+    /// Compact: a "More" menu at the hex row's end with "Copy RGB values" and "Copy hex color".
+    #[prop]
+    copy: bool,
 }
 
 impl<'a> ColorPicker<'a> {
@@ -342,6 +378,8 @@ impl<'a> ColorPicker<'a> {
             constrain: None,
             sampled: None,
             shown_model: None,
+            space: None,
+            copy: false,
         }
     }
 
@@ -401,6 +439,8 @@ impl<'a> ColorPicker<'a> {
             constrain,
             sampled,
             mut shown_model,
+            space: _, // P3(controls-w6): ct.C33
+            copy: _,  // P3(controls-w6): ct.C34
         } = self;
         let full = layout == ColorPickerLayout::Full;
         let models: Vec<&'a dyn ColorModel> = models
@@ -434,7 +474,7 @@ impl<'a> ColorPicker<'a> {
         };
         let shown = Stack::new().label(label).show(ui, |ui, body| run.show(ui, body));
         let (events, screen_pick, restored) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick, restored }
+        ColorPickerOutput { response: shown.output, events, screen_pick, restored, space: None, model: None }
     }
 }
 

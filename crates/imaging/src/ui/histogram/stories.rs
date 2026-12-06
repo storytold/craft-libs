@@ -5,6 +5,7 @@ use super::{ChannelColor, Histogram, HistogramData, HistogramScale, LevelRange, 
 use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::runtime::env::Message;
+use craft_ui::style::DataChannel;
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -24,15 +25,16 @@ fn humps() -> Vec<u32> {
 #[story(Histogram<'static>, covers = [Default], drive = Drive::Never)]
 fn tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let channels = [
-        ("Neutral", ChannelColor::Neutral),
-        ("Red", ChannelColor::Red),
-        ("Green", ChannelColor::Green),
-        ("Blue", ChannelColor::Blue),
-        ("Cyan", ChannelColor::Cyan),
-        ("Magenta", ChannelColor::Magenta),
-        ("Yellow", ChannelColor::Yellow),
+        // P3(properties-w2): ct.C39
+        ("Neutral", ChannelColor::default()),
+        ("Red", ChannelColor::Channel(DataChannel::Red)),
+        ("Green", ChannelColor::Channel(DataChannel::Green)),
+        ("Blue", ChannelColor::Channel(DataChannel::Blue)),
+        ("Cyan", ChannelColor::Channel(DataChannel::Cyan)),
+        ("Magenta", ChannelColor::Channel(DataChannel::Magenta)),
+        ("Yellow", ChannelColor::Channel(DataChannel::Yellow)),
     ];
-    let channel = *data.choice("channel", ChannelColor::Red, &channels);
+    let channel = *data.choice("channel", ChannelColor::Channel(DataChannel::Red), &channels);
     let stale = *data.value("stale", false);
     let marker = *data.value("marker", true);
     let bins = HistogramData::tone(&humps(), channel);
@@ -66,7 +68,13 @@ fn rgb(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
 fn inks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let (c, m, y, k) = (bell(70.0, 30.0, 9000.0), bell(110.0, 36.0, 8000.0), bell(150.0, 30.0, 7000.0), bell(40.0, 20.0, 6000.0));
     let channels: [(&[u32], ChannelColor); 4] =
-        [(&c, ChannelColor::Cyan), (&m, ChannelColor::Magenta), (&y, ChannelColor::Yellow), (&k, ChannelColor::Neutral)];
+        // P3(properties-w2): ct.C39
+        [
+            (&c, ChannelColor::Channel(DataChannel::Cyan)),
+            (&m, ChannelColor::Channel(DataChannel::Magenta)),
+            (&y, ChannelColor::Channel(DataChannel::Yellow)),
+            (&k, ChannelColor::default()),
+        ];
     let data = HistogramData::channels(&channels);
     Histogram::new("Ink histogram", &data).value("Cyan, magenta, yellow and black inks").show(ui).into()
 }
@@ -74,20 +82,21 @@ fn inks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]
 fn outline(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let (data, original) =
-        (HistogramData::tone(&humps(), ChannelColor::Red), HistogramData::tone(&bell(120.0, 50.0, 12_000.0), ChannelColor::Neutral));
+        // P3(properties-w2): ct.C39
+        (HistogramData::tone(&humps(), ChannelColor::Channel(DataChannel::Red)), HistogramData::tone(&bell(120.0, 50.0, 12_000.0), ChannelColor::default()));
     Histogram::new("Histogram", &data).outline(&original).value("Red channel with the original outlined").bordered().show(ui).into()
 }
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]
 fn markers(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let data = HistogramData::tone(&humps(), ChannelColor::Neutral);
+    let data = HistogramData::tone(&humps(), ChannelColor::default()); // P3(properties-w2): ct.C39
     let points = [(12.0, "0".into()), (128.0, "1.00".into()), (243.0, "255".into())];
     Histogram::new("Histogram", &data).markers(&points).value("Levels points").bordered().show(ui).into()
 }
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Drag(Grip::new(PLOT)))]
 fn selection(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
-    let data = HistogramData::tone(&humps(), ChannelColor::Neutral);
+    let data = HistogramData::tone(&humps(), ChannelColor::default()); // P3(properties-w2): ct.C39
     let range = story.value("range", Some(LevelRange::new(60.0, 120.0)));
     Histogram::new("Histogram", &data).selection(Bind::bound(range)).value("Selected levels").show(ui).into()
 }
@@ -96,7 +105,7 @@ fn selection(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]
 fn square_root(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let bins: Vec<u32> = bell(40.0, 16.0, 40_000.0).iter().zip(bell(200.0, 20.0, 300.0)).map(|(a, b)| a + b).collect();
-    let data = HistogramData::tone(&bins, ChannelColor::Neutral).scale(HistogramScale::Sqrt);
+    let data = HistogramData::tone(&bins, ChannelColor::default()).scale(HistogramScale::Sqrt);
     Histogram::new("Histogram", &data).value("Square root heights").show(ui).into()
 }
 
@@ -105,27 +114,27 @@ fn square_root(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn unused_range(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let (first, last) = (40, 210);
     let bins: Vec<u32> = humps().iter().enumerate().map(|(i, &count)| if (first..=last).contains(&i) { count.max(1) } else { 0 }).collect();
-    let data = HistogramData::tone(&bins, ChannelColor::Neutral);
+    let data = HistogramData::tone(&bins, ChannelColor::default());
     let used = LevelRange::new(first as f32, last as f32);
     Histogram::new("Histogram", &data).used(used).value("Levels 40 to 210 used").bordered().show(ui).into()
 }
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]
 fn stale_button(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let data = HistogramData::tone(&humps(), ChannelColor::Neutral);
+    let data = HistogramData::tone(&humps(), ChannelColor::default()); // P3(properties-w2): ct.C39
     Histogram::new("Histogram", &data).stale(StaleMark::Button("Recalculate".into())).show(ui).into()
 }
 
 #[story(Histogram<'static>, covers = [Mixed], drive = Drive::Never)]
 fn selection_that_differs(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
-    let data = HistogramData::tone(&humps(), ChannelColor::Neutral);
+    let data = HistogramData::tone(&humps(), ChannelColor::default()); // P3(properties-w2): ct.C39
     let range = story.value("mixed", Mixed::<Option<LevelRange>>::Mixed);
     Histogram::new("Histogram", &data).selection(Bind::bound_mixed(range)).show(ui).into()
 }
 
 #[story(Histogram<'static>, covers = [Invalid], drive = Drive::Never)]
 fn selection_that_is_refused(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
-    let data = HistogramData::tone(&humps(), ChannelColor::Neutral);
+    let data = HistogramData::tone(&humps(), ChannelColor::default()); // P3(properties-w2): ct.C39
     let refuse_any = |range: &Option<LevelRange>| if range.is_some() { Validity::Refuse(Message::new("Not available")) } else { Validity::Ok };
     let range = story.value("refused", Some(LevelRange::new(60.0, 120.0)));
     Histogram::new("Histogram", &data).selection(Bind::bound(range).check(refuse_any)).show(ui).into()

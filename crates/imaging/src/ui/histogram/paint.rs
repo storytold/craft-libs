@@ -4,9 +4,22 @@
 
 use super::data::{Blend, ChannelColor, HistogramData, HistogramLook, HistogramScale, LevelRange, Plot, color32};
 use craft_theme::Stroke as StrokeStep;
-use craft_ui::primitives::ContentPainterCx;
-use craft_ui::style::StyleCx;
+use craft_ui::primitives::{ContentPainterCx, Draw};
+use craft_ui::style::{DataChannel, StyleCx};
 use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, pos2};
+
+/// Quarter rules at ¼, ½ and ¾ across `area`, drawn as the curve graph's quarter grid is; `across` adds the horizontal
+/// rules.
+#[allow(dead_code)] // P3(properties-w2): pp.F9
+pub(crate) fn quarter_rules(draw: &Draw<'_>, area: Rect, across: bool) {
+    let _ = (draw, area, across);
+    todo!("pp.F9")
+}
+
+/// The index of `channel` in [`ChannelColor::ALL`].
+fn slot(channel: ChannelColor) -> usize {
+    ChannelColor::ALL.iter().position(|c| *c == channel).unwrap_or(0) // P3(properties-w2): ct.C39
+}
 
 /// The colours of the bars, read in a style hook: the data tokens of the channels, the backdrop behind a curve, the
 /// scope the ribbons sit on and the outline's width.
@@ -41,7 +54,7 @@ impl HistogramInks {
         let colors = &cx.tokens.color;
         let muted = color32(colors.text.muted);
         Self {
-            tones: ChannelColor::ALL.map(|channel| if channel == ChannelColor::Neutral { muted } else { channel.tone(cx) }),
+            tones: ChannelColor::ALL.map(|channel| if channel == ChannelColor::default() { muted } else { channel.tone(cx) }),
             inks: ChannelColor::ALL.map(|channel| channel.tone(cx)),
             scope: color32(colors.data.scope),
             outline_neutral: color32(colors.text.normal),
@@ -52,17 +65,18 @@ impl HistogramInks {
 
     /// The tone look's colour for `channel`.
     pub fn tone(&self, channel: ChannelColor) -> Color32 {
-        self.tones[channel as usize]
+        self.tones[slot(channel)] // P3(properties-w2): ct.C39
     }
 
     /// The ribbon colour of `channel` on the scope.
     pub fn ink(&self, channel: ChannelColor) -> Color32 {
-        self.inks[channel as usize]
+        self.inks[slot(channel)] // P3(properties-w2): ct.C39
     }
 
     /// The red, green and blue ribbon colours.
     pub fn ribbons(&self) -> [Color32; 3] {
-        [ChannelColor::Red, ChannelColor::Green, ChannelColor::Blue].map(|channel| self.ink(channel))
+        // P3(properties-w2): ct.C39
+        [DataChannel::Red, DataChannel::Green, DataChannel::Blue].map(|channel| self.ink(ChannelColor::Channel(channel)))
     }
 
     /// The plot behind ribbons.
@@ -308,7 +322,7 @@ pub fn outline_shapes(rect: Rect, data: &HistogramData, bins: &[f32], channel: C
     let (heights, color) = match &data.plot {
         Plot::Tone { bins: current, .. } => (
             normalized(bins, tone_top(current, data.scale), data.scale),
-            if channel == ChannelColor::Neutral { inks.outline_neutral } else { inks.tone(channel) },
+            if channel == ChannelColor::default() { inks.outline_neutral } else { inks.tone(channel) },
         ),
         Plot::Channels { .. } => (tone_heights(bins, data.scale), inks.ink(channel)),
     };

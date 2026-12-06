@@ -208,7 +208,8 @@ impl LiquifyCanvasTool<'_> {
         let brush = self.settings.brush;
         let options = BrushResizeOptions::new(LiquifyBrush::SIZE_MAX).level(BrushLevel::Density);
         let start = BrushDimensions::new(brush.size, brush.density / 100.0);
-        if self.canvas.resize.begin(&space.view, pointer.pos, start, &options).is_none() {
+        if self.canvas.resize.begin(&space.view, pointer.pos, craft_ui::canvas_controls::brush::ResizeAxes::default(), start, &options).is_none() {
+            // P3(viewport-w2): vp.C5
             return ToolAction::Ignored;
         }
         self.canvas.resize_from = Some(brush);
@@ -305,7 +306,8 @@ impl CanvasTool for LiquifyCanvasTool<'_> {
         // or the held dab).
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.track(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.track(&space.view, pointer.pos, pointer.mods) {
+                // P3(viewport-w2): vp.C5
                 self.apply_resize(step.dimensions);
             }
             self.show_readout(cx);
@@ -334,7 +336,8 @@ impl CanvasTool for LiquifyCanvasTool<'_> {
         // pc: crates/ui-egui/src/dialogs/liquify_ui.rs:714 (Up), :299 `close_lasso`.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos, pointer.mods) {
+                // P3(viewport-w2): vp.C5
                 self.apply_resize(step.dimensions);
             }
             self.canvas.resize_from = None;

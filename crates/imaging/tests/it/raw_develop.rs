@@ -105,7 +105,7 @@ impl RawDevelopSource for Source {
             return show(None);
         }
         let bins = [10_u32; 256];
-        let channels = [ScopeChannel::new("rgb", "RGB", ChannelColor::Neutral, &bins, false)];
+        let channels = [ScopeChannel::new("rgb", "RGB", ChannelColor::default(), &bins, false)]; // P3(properties-w2): ct.C39
         show(Some(ScopeFrame::histogram(HistogramSet::new(&channels))));
     }
 

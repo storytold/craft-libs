@@ -14,5 +14,5 @@ mod words;
 
 pub use data::{BinCount, Blend, ChannelColor, HistogramData, HistogramLook, HistogramScale, LevelRange};
 pub use paint::{HistogramInks, PlotFrame, level_at, level_x, paint_bins, paint_edge, paint_frame};
-pub use plot::{Histogram, HistogramOutput, HistogramStyle, PlotHeight, StaleMark};
+pub use plot::{Histogram, HistogramOutput, HistogramStyle, PlotHeight, QuarterGuides, StaleMark};
 pub use words::HistogramWords;

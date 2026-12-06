@@ -304,7 +304,8 @@ impl SelectMaskCanvasTool<'_> {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let options = BrushResizeOptions::new(*BrushSizes::RANGE.end()).level(BrushLevel::Hardness);
         let start = BrushDimensions::new(self.options.sizes.get(self.tool), self.level());
-        if self.canvas.resize.begin(&space.view, pointer.pos, start, &options).is_none() {
+        if self.canvas.resize.begin(&space.view, pointer.pos, craft_ui::canvas_controls::brush::ResizeAxes::default(), start, &options).is_none() {
+            // P3(viewport-w2): vp.C5
             return ToolAction::Ignored;
         }
         self.canvas.resize_start = Some((start.diameter, self.options.hardness));
@@ -416,7 +417,8 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         // pc: crates/ui-egui/src/dialogs/select_mask_ui.rs:620 `extend`.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.track(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.track(&space.view, pointer.pos, pointer.mods) {
+                // P3(viewport-w2): vp.C5
                 self.apply_resize(step.dimensions);
             }
             self.resize_readout(cx);
@@ -439,7 +441,8 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         // `end_gesture`.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos, pointer.mods) {
+                // P3(viewport-w2): vp.C5
                 self.apply_resize(step.dimensions);
             }
             self.canvas.resize_start = None;

@@ -206,7 +206,7 @@ fn paint_thumbnail(painter: &ContentPainterCx<'_>, rect: Rect, curve: &Curve, sa
     // Inset by the curve's half width only, so its ends stay inside the frame.
     let cx = painter.style_cx();
     let look = PlotLook::new(&cx).with_pad(cx.tokens.stroke.medium / 2.0);
-    paint_preview(painter, &look, rect, &outputs, LEVELS, ChannelColor::Neutral);
+    paint_preview(painter, &look, rect, &outputs, LEVELS, ChannelColor::default()); // P3(properties-w2): ct.C39
 }
 
 /// The contour as a curve in levels.

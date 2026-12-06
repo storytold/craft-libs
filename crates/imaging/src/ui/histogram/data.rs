@@ -1,33 +1,27 @@
 //! The data a histogram draws: channels, bins and how tall they are drawn.
 
 use craft_theme::Rgba;
-use craft_ui::style::{StyleColor, StyleCx};
+use craft_ui::style::{DataChannel, StyleColor, StyleCx};
 use egui::Color32;
 
 /// The colour of a channel in curves and histograms: a data token.
 ///
 /// The colours are data colours, not style colours: the ribbons of a histogram are composed from their channel
 /// values (sums and products), which needs the colour itself.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ChannelColor {
-    /// The composite, CMYK Black and Lab Lightness: `data.luma` (`text.muted` in a histogram).
-    #[default]
-    Neutral,
-    /// `data.red`.
-    Red,
-    /// `data.green`.
-    Green,
-    /// `data.blue`.
-    Blue,
-    /// `data.cyan`.
-    Cyan,
-    /// `data.magenta`, also Lab a.
-    Magenta,
-    /// `data.yellow`, also Lab b.
-    Yellow,
+    /// A colour channel's data token: `data.luma` for the composite, CMYK Black and Lab Lightness (`text.muted` in a
+    /// histogram), `data.magenta` also for Lab a, `data.yellow` also for Lab b.
+    Channel(DataChannel),
     /// `accent.solid`: the one curve of a value that is no colour channel (a node parameter's curve).
     Accent,
+}
+
+impl Default for ChannelColor {
+    fn default() -> Self {
+        ChannelColor::Channel(DataChannel::Luma)
+    }
 }
 
 /// `rgba` as the colour egui paints.
@@ -39,13 +33,13 @@ pub(super) fn color32(rgba: Rgba) -> Color32 {
 impl ChannelColor {
     /// Every channel colour, in declaration order.
     pub const ALL: [ChannelColor; 8] = [
-        ChannelColor::Neutral,
-        ChannelColor::Red,
-        ChannelColor::Green,
-        ChannelColor::Blue,
-        ChannelColor::Cyan,
-        ChannelColor::Magenta,
-        ChannelColor::Yellow,
+        ChannelColor::Channel(DataChannel::Luma),
+        ChannelColor::Channel(DataChannel::Red),
+        ChannelColor::Channel(DataChannel::Green),
+        ChannelColor::Channel(DataChannel::Blue),
+        ChannelColor::Channel(DataChannel::Cyan),
+        ChannelColor::Channel(DataChannel::Magenta),
+        ChannelColor::Channel(DataChannel::Yellow),
         ChannelColor::Accent,
     ];
 
@@ -53,14 +47,15 @@ impl ChannelColor {
     fn token(self, cx: &StyleCx<'_>) -> Rgba {
         let data = &cx.tokens.color.data;
         match self {
-            ChannelColor::Neutral => data.luma,
-            ChannelColor::Red => data.red,
-            ChannelColor::Green => data.green,
-            ChannelColor::Blue => data.blue,
-            ChannelColor::Cyan => data.cyan,
-            ChannelColor::Magenta => data.magenta,
-            ChannelColor::Yellow => data.yellow,
+            ChannelColor::Channel(DataChannel::Red) => data.red,
+            ChannelColor::Channel(DataChannel::Green) => data.green,
+            ChannelColor::Channel(DataChannel::Blue) => data.blue,
+            ChannelColor::Channel(DataChannel::Cyan) => data.cyan,
+            ChannelColor::Channel(DataChannel::Magenta) => data.magenta,
+            ChannelColor::Channel(DataChannel::Yellow) => data.yellow,
             ChannelColor::Accent => cx.tokens.color.accent.solid,
+            // `DataChannel` is non-exhaustive: `Luma`, and any channel it adds, read as the neutral token.
+            ChannelColor::Channel(_) => data.luma, // P3(properties-w2): ct.C39
         }
     }
 
@@ -72,7 +67,7 @@ impl ChannelColor {
     /// The colour of the channel's curve: `text.normal` for a neutral channel, otherwise its data token.
     pub fn curve(self, cx: &StyleCx<'_>) -> StyleColor {
         match self {
-            ChannelColor::Neutral => cx.color(cx.tokens.color.text.normal),
+            ChannelColor::Channel(DataChannel::Luma) => cx.color(cx.tokens.color.text.normal), // P3(properties-w2): ct.C39
             other => cx.color(other.token(cx)),
         }
     }
@@ -81,7 +76,7 @@ impl ChannelColor {
     /// dark end is black in every theme (image data).
     pub fn bar(self, cx: &StyleCx<'_>) -> Color32 {
         match self {
-            ChannelColor::Neutral => Color32::from_rgb(u8::MAX, u8::MAX, u8::MAX),
+            ChannelColor::Channel(DataChannel::Luma) => Color32::from_rgb(u8::MAX, u8::MAX, u8::MAX), // P3(properties-w2): ct.C39
             other => other.tone(cx),
         }
     }
@@ -89,14 +84,14 @@ impl ChannelColor {
     /// The name in story data and dumps.
     pub const fn name(self) -> &'static str {
         match self {
-            ChannelColor::Neutral => "neutral",
-            ChannelColor::Red => "red",
-            ChannelColor::Green => "green",
-            ChannelColor::Blue => "blue",
-            ChannelColor::Cyan => "cyan",
-            ChannelColor::Magenta => "magenta",
-            ChannelColor::Yellow => "yellow",
+            ChannelColor::Channel(DataChannel::Red) => "red",
+            ChannelColor::Channel(DataChannel::Green) => "green",
+            ChannelColor::Channel(DataChannel::Blue) => "blue",
+            ChannelColor::Channel(DataChannel::Cyan) => "cyan",
+            ChannelColor::Channel(DataChannel::Magenta) => "magenta",
+            ChannelColor::Channel(DataChannel::Yellow) => "yellow",
             ChannelColor::Accent => "accent",
+            ChannelColor::Channel(_) => "neutral", // P3(properties-w2): ct.C39
         }
     }
 }
@@ -180,7 +175,7 @@ impl HistogramData {
 
     /// Red, green and blue bins, drawn as ribbons. The three slices should have one length.
     pub fn rgb<B: BinCount>(channels: [&[B]; 3]) -> Self {
-        let colors = [ChannelColor::Red, ChannelColor::Green, ChannelColor::Blue];
+        let colors = [DataChannel::Red, DataChannel::Green, DataChannel::Blue].map(ChannelColor::Channel); // P3(properties-w2): ct.C39
         let channels = channels.iter().zip(colors).map(|(bins, color)| (bins.iter().map(|b| b.height()).collect(), color)).collect();
         Self { plot: Plot::Channels { channels, blend: Blend::Add }, scale: HistogramScale::Peak }
     }

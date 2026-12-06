@@ -50,10 +50,10 @@ pub(super) struct PlotData {
 }
 
 pub(super) fn plot_data(set: &HistogramSet<'_>, shown: Shown<'_>, colored: bool, colors_name: &str) -> PlotData {
-    let original = |channel: Option<&ScopeChannel<'_>>| channel.map(|channel| HistogramData::tone(channel.bins, ChannelColor::Neutral));
+    let original = |channel: Option<&ScopeChannel<'_>>| channel.map(|channel| HistogramData::tone(channel.bins, ChannelColor::default())); // P3(properties-w2): ct.C39
     match shown {
         Shown::Channel(channel) => {
-            let ink = if colored { channel.ink } else { ChannelColor::Neutral };
+            let ink = if colored { channel.ink } else { ChannelColor::default() }; // P3(properties-w2): ct.C39
             PlotData {
                 data: HistogramData::tone(channel.bins, ink),
                 outline: original(set.original.and_then(|original| original.iter().find(|c| c.key == channel.key))),

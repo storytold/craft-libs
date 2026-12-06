@@ -3,13 +3,14 @@
 use craft_behavior::EditEvents;
 use craft_theme::Srgba;
 use craft_ui::choice::Swatch;
-use craft_ui::contract::{Bind, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::overlay::Dismiss;
+use craft_ui::contract::{Bind, Outcome, Pattern, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Label;
 use egui::{Response, Ui};
 
-use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PickedColor, ScreenPickGesture};
+use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PickedColor, ScreenPickGesture, ShownSpace};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -58,6 +59,25 @@ pub struct ColorPopoverOutput {
     pub screen_pick: Option<ScreenPickGesture>,
     /// Whether the popover is open after this pass.
     pub open: bool,
+    /// A press outside the popover was seen this pass.
+    pub pressed_outside: bool,
+    /// The picker's compare block restored the current colour this pass.
+    pub restored: bool,
+    /// The space the user switched the picker to this pass.
+    pub space: Option<ShownSpace>,
+    /// The model the user switched the picker to this pass.
+    pub model: Option<&'static str>,
+}
+
+/// Where a [`ColorPopover`]'s picker opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ColorPopoverKind {
+    /// Hanging from the well, as a popover.
+    #[default]
+    Hanging,
+    /// A titled, movable, resizable window beside the well's panel, with a Close header.
+    Window,
 }
 
 impl Outcome for ColorPopoverOutput {
@@ -99,12 +119,49 @@ impl<'a> ColorPopover<'a> {
         self
     }
 
+    /// Chooses how the picker opens: hanging from the well (the default) or as a titled, movable, resizable window.
+    #[allow(dead_code)] // P3(controls-w6): ct.C35
+    pub fn kind(self, kind: ColorPopoverKind) -> Self {
+        let _ = kind;
+        todo!("ct.C35")
+    }
+
+    /// Sets what dismisses the popover; an Alt-press outside can keep a window open.
+    #[allow(dead_code)] // P3(controls-w6): ct.C35
+    pub fn dismiss(self, dismiss: Dismiss) -> Self {
+        let _ = dismiss;
+        todo!("ct.C35")
+    }
+
+    /// Remembers the window's size and place under `key`; one key shared by several wells shares one size.
+    #[allow(dead_code)] // P3(controls-w6): ct.C35
+    pub fn remember(self, key: SaveKey) -> Self {
+        let _ = key;
+        todo!("ct.C35")
+    }
+
+    /// Runs `below` after the picker, in the same popover or window.
+    #[allow(dead_code)] // P3(controls-w6): ct.C35
+    pub fn below(self, below: impl FnMut(&mut Ui) + 'a) -> Self {
+        let _ = below;
+        todo!("ct.C35")
+    }
+
     /// Shows the well and, while open, the popover.
     pub fn show(self, ui: &mut Ui) -> ColorPopoverOutput {
         let ColorPopover { label, mut value, setup, anchor, wide } = self;
         if let Some((opener, mut open)) = anchor {
             let (events, screen_pick, shown) = popover(ui, &label, &mut value, setup.as_ref(), &opener, open.reborrowed());
-            return ColorPopoverOutput { response: opener, events, screen_pick, open: shown };
+            return ColorPopoverOutput {
+                response: opener,
+                events,
+                screen_pick,
+                open: shown,
+                pressed_outside: false,
+                restored: false,
+                space: None,
+                model: None,
+            };
         }
         let stack = if wide { Stack::new().fill_width() } else { Stack::new() };
         let shown = stack.show(ui, |ui, cx| {
@@ -116,11 +173,29 @@ impl<'a> ColorPopover<'a> {
                 state.open = !state.open;
             }
             let (events, screen_pick, open) = popover(ui, &label, &mut value, setup.as_ref(), &well.response, Bind::bound(&mut state.open));
-            ColorPopoverOutput { response: well.response, events, screen_pick, open }
+            ColorPopoverOutput {
+                response: well.response,
+                events,
+                screen_pick,
+                open,
+                pressed_outside: false,
+                restored: false,
+                space: None,
+                model: None,
+            }
         });
         match shown.inner {
             Some(output) => output,
-            None => ColorPopoverOutput { response: shown.output, events: EditEvents::new(), screen_pick: None, open: false },
+            None => ColorPopoverOutput {
+                response: shown.output,
+                events: EditEvents::new(),
+                screen_pick: None,
+                open: false,
+                pressed_outside: false,
+                restored: false,
+                space: None,
+                model: None,
+            },
         }
     }
 }

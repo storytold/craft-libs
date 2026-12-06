@@ -6,7 +6,7 @@ use crate::ui::histogram::{ChannelColor, HistogramData};
 use craft_behavior::Mixed;
 use craft_ui::contract::{Show as _, Validity};
 use craft_ui::runtime::env::Message;
-use craft_ui::style::DataColor;
+use craft_ui::style::{DataChannel, DataColor};
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::{Color32, Ui};
 
@@ -23,10 +23,11 @@ pub(crate) fn story_bins(shift: f32) -> Vec<u32> {
 
 fn channels() -> [CurveChannel; 4] {
     [
-        CurveChannel::new("RGB", ChannelColor::Neutral),
-        CurveChannel::new("Red", ChannelColor::Red),
-        CurveChannel::new("Green", ChannelColor::Green),
-        CurveChannel::new("Blue", ChannelColor::Blue),
+        // P3(properties-w2): ct.C39
+        CurveChannel::new("RGB", ChannelColor::default()),
+        CurveChannel::new("Red", ChannelColor::Channel(DataChannel::Red)),
+        CurveChannel::new("Green", ChannelColor::Channel(DataChannel::Green)),
+        CurveChannel::new("Blue", ChannelColor::Channel(DataChannel::Blue)),
     ]
 }
 
@@ -43,7 +44,7 @@ fn curve_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             vec![bent(), Curve::smooth(vec![[0.0, 12.0], [128.0, 140.0], [255.0, 255.0]]), Curve::identity(255.0), Curve::identity(255.0)],
         )
         .clone();
-    let histogram = HistogramData::tone(&story_bins(0.0), ChannelColor::Neutral);
+    let histogram = HistogramData::tone(&story_bins(0.0), ChannelColor::default()); // P3(properties-w2): ct.C39
     let (curve, curve_at) = data.value_at("curve", bent());
     let output = CurveEditor::new("Curve", curve_at.bind(curve))
         .channels(&channels())

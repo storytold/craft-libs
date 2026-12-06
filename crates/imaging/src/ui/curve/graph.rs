@@ -14,7 +14,7 @@ use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::access::Name;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, DataColor, FocusLook, Mix as _, RuleKind, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, RuleKind, StyleColor, StyleCx};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 use std::ops::Deref;
 use std::rc::Rc;
@@ -250,12 +250,13 @@ pub struct CurveGraphStyle {
 fn bar_end(color: ChannelColor, cx: &StyleCx<'_>) -> DataColor {
     let data = &cx.tokens.color.data;
     let rgba = match color {
-        ChannelColor::Red => data.red,
-        ChannelColor::Green => data.green,
-        ChannelColor::Blue => data.blue,
-        ChannelColor::Cyan => data.cyan,
-        ChannelColor::Magenta => data.magenta,
-        ChannelColor::Yellow => data.yellow,
+        // P3(properties-w2): ct.C39
+        ChannelColor::Channel(DataChannel::Red) => data.red,
+        ChannelColor::Channel(DataChannel::Green) => data.green,
+        ChannelColor::Channel(DataChannel::Blue) => data.blue,
+        ChannelColor::Channel(DataChannel::Cyan) => data.cyan,
+        ChannelColor::Channel(DataChannel::Magenta) => data.magenta,
+        ChannelColor::Channel(DataChannel::Yellow) => data.yellow,
         _ => return DataColor::new(Color32::from_gray(u8::MAX)),
     };
     let [r, g, b, a] = rgba.0;
@@ -433,7 +434,7 @@ impl<'a> CurveGraph<'a> {
     }
 
     fn color(&self) -> ChannelColor {
-        self.channels.get(self.channel).map_or(ChannelColor::Neutral, CurveChannel::color)
+        self.channels.get(self.channel).map_or(ChannelColor::Channel(DataChannel::Luma), CurveChannel::color) // P3(properties-w2): ct.C39
     }
 
     /// The channels whose curves draw behind the active one: every channel with an overlay curve, unless it is the identity.

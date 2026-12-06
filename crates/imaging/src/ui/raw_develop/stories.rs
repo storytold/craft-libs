@@ -76,7 +76,7 @@ impl RawDevelopSource for Pictures {
 
     fn scope(&self, _: bool, _: bool, _: Option<[f64; 2]>, show: &mut dyn FnMut(Option<ScopeFrame<'_>>)) {
         let bins = bins();
-        let channels = [ScopeChannel::new("rgb", "RGB", ChannelColor::Neutral, &bins, false)];
+        let channels = [ScopeChannel::new("rgb", "RGB", ChannelColor::default(), &bins, false)]; // P3(properties-w2): ct.C39
         show(Some(ScopeFrame::histogram(HistogramSet::new(&channels))));
     }
 

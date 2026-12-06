@@ -357,7 +357,7 @@ impl<'a> CurvesPanel<'a> {
             let fallback = Curve::identity(255.0);
             let curve = value.curves.get(channel).unwrap_or(&fallback);
             let tone = channels.as_slice().get(channel);
-            let color = tone.map_or(ChannelColor::Neutral, ToneChannel::color);
+            let color = tone.map_or(ChannelColor::default(), ToneChannel::color); // P3(properties-w2): ct.C39
             let name = tone.map_or(Label::Empty, |c| c.label(&words));
             let data = histograms.get(channel).map(|counts| HistogramData::tone(counts, color));
             let overlays = overlays_for(&channels, channel, &value.curves);

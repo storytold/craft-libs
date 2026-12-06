@@ -65,7 +65,7 @@ fn a_drag_selects_a_level_range_and_a_click_clears_it() {
     // Few bins, so each slot is many points wide and a drag's ends lie inside slots, not on their edges.
     let bins = 16;
     let counts = vec![1u32; bins];
-    let data = HistogramData::tone(counts.as_slice(), ChannelColor::Neutral);
+    let data = HistogramData::tone(counts.as_slice(), ChannelColor::default()); // P3(properties-w2): ct.C39
     let rect = rect();
     let selection = RefCell::new(None::<LevelRange>);
     let mut show = |ui: &mut Ui| {

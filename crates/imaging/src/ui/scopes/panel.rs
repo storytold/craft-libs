@@ -274,7 +274,7 @@ impl Pass<'_> {
         if view == ScopeView::AllChannels {
             for channel in set.channels.iter().filter(|channel| channel.color_channel) {
                 Text::new(channel.label.to_owned()).role(TypeRole::Caption).show(ui);
-                let ink = if colored { channel.ink } else { ChannelColor::Neutral };
+                let ink = if colored { channel.ink } else { ChannelColor::default() }; // P3(properties-w2): ct.C39
                 let data = HistogramData::tone(channel.bins, ink);
                 let value = Label::from(words.histogram_value.fill(&[("channel", channel.label), ("source", source)]));
                 Histogram::new(words.histogram.clone(), &data).id_salt(channel.key).value(value).height(PlotHeight::Short).show(ui);

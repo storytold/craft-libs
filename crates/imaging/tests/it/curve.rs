@@ -47,7 +47,9 @@ pub(crate) fn rig_with(points: &[[f32; 2]], point_keys: bool) -> Rig {
     let kinds = Rc::new(RefCell::new(Vec::new()));
     let app_keys = Rc::new(RefCell::new(Vec::new()));
     let (c, s, k, a) = (shared.clone(), selected.clone(), kinds.clone(), app_keys.clone());
-    let channels = [CurveChannel::new("RGB", ChannelColor::Neutral), CurveChannel::new("Red", ChannelColor::Red)];
+    // P3(properties-w2): ct.C39
+    let channels =
+        [CurveChannel::new("RGB", ChannelColor::default()), CurveChannel::new("Red", ChannelColor::Channel(craft_ui::style::DataChannel::Red))];
     let mut fixture = Fixture::new(move |ui| {
         let mut value = c.borrow().clone();
         let mut editor = CurveEditor::new("Curve", Bind::bound(&mut value)).channels(&channels).channel(0).selection(s.get());
@@ -264,7 +266,7 @@ fn an_accent_curve_draws_in_the_accent_apart_from_the_other_channels() {
         style::with_cx(&ctx, &tokens, craft_theme::Variant::SECONDARY, craft_theme::ControlSize::Md, |cx| {
             let accent = ChannelColor::Accent.curve(cx);
             assert_eq!(accent, cx.color(cx.tokens.color.accent.solid), "{theme}: the accent curve is the accent");
-            let neutral = ChannelColor::Neutral.curve(cx);
+            let neutral = ChannelColor::default().curve(cx); // P3(properties-w2): ct.C39
             assert_ne!(accent, neutral, "{theme}: the accent curve is not the neutral one");
         });
     }

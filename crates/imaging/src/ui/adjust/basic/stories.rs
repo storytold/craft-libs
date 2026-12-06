@@ -34,7 +34,7 @@ fn brightness_contrast_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
 /// The image's histogram with the marker at the level.
 #[story(ThresholdEditor<'static>, covers = [Default], drive = Drive::Never)]
 fn threshold(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let histogram = HistogramData::tone(&story_bins(0.0), ChannelColor::Neutral);
+    let histogram = HistogramData::tone(&story_bins(0.0), ChannelColor::default()); // P3(properties-w2): ct.C39
     let (level, level_at) = data.value_at("level", 90.0);
     ThresholdEditor::new("Threshold", level_at.bind(level)).histogram(&histogram).show(ui).into()
 }

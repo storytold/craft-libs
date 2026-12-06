@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use crate::ui::{ColorPicker, ScreenPickGesture};
+use crate::ui::{ColorPicker, ScreenPickGesture, ShownSpace};
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, EditResponse, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
@@ -65,6 +65,10 @@ pub struct GradientEditorOutput<P = ()> {
     pub screen_pick: Option<ScreenPickGesture>,
     /// The selection after this pass.
     pub selected: Option<StopRef>,
+    /// The space the user switched the popover picker to this pass.
+    pub space: Option<ShownSpace>,
+    /// The model the user switched the popover picker to this pass.
+    pub model: Option<&'static str>,
 }
 
 impl<P> Outcome for GradientEditorOutput<P> {
@@ -359,13 +363,17 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             (edit, bar.dropped, screen_pick, now_selected)
         });
         match shown.inner {
-            Some((edit, dropped, screen_pick, selected)) => GradientEditorOutput { edit, color_requested: output, dropped, screen_pick, selected },
+            Some((edit, dropped, screen_pick, selected)) => {
+                GradientEditorOutput { edit, color_requested: output, dropped, screen_pick, selected, space: None, model: None }
+            }
             None => GradientEditorOutput {
                 edit: EditResponse::lifted(shown.output, EditEvents::new(), None),
                 color_requested: None,
                 dropped: None,
                 screen_pick: None,
                 selected: None,
+                space: None,
+                model: None,
             },
         }
     }

@@ -1,6 +1,6 @@
 //! `Histogram`: a plot of bins, one tone channel or overlapping ribbons.
 
-use super::data::{HistogramData, HistogramLook, LevelRange, Plot};
+use super::data::{ChannelColor, HistogramData, HistogramLook, LevelRange, Plot};
 use super::paint::{
     HistogramInks, OutsideFill, PlotFrame, level_at, level_x, marker_shapes, outline_shapes, paint_bins, paint_edge, paint_frame, paint_outside,
     selection_band, selection_edges, selection_shapes, sum, transfer_shapes,
@@ -48,6 +48,18 @@ pub enum PlotHeight {
     Fill,
 }
 
+/// The quarter rules a histogram draws under its bars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum QuarterGuides {
+    /// No rules.
+    #[default]
+    None,
+    /// Rules at ¼, ½ and ¾.
+    Lines,
+    /// Rules at ¼, ½ and ¾, and 0…1 caption labels.
+    Labelled,
+}
+
 /// The mark that says the data is older than the image: a warning icon at the top trailing corner, with its text as
 /// the tooltip and the accessible name.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +105,7 @@ pub struct HistogramStyle {
     /// The selected range's band: `data.selection`.
     selection: Color32,
     /// The cut line and the transfer line: `accent.solid`.
-    cut: Color32,
+    transfer: Color32,
     /// Over the bins outside the kept range: `surface.scrim`.
     scrim: Color32,
     /// The distance between the diagonals that hatch the unused levels: `space.gap.inline`.
@@ -202,6 +214,13 @@ pub struct Histogram<'a> {
     /// A line across the whole plot at this level: where a threshold splits the tones.
     #[prop(quantity = "level")]
     cut: Option<f32>,
+    /// One full-height line per entry, each at its level in its channel's ink; drawn over an empty well without bins.
+    #[prop]
+    cuts: &'a [(f32, ChannelColor)],
+    /// Quarter rules under the bars, at ¼, ½ and ¾, with 0…1 labels when `Labelled`.
+    #[style_key]
+    #[prop]
+    guides: QuarterGuides,
     /// Labelled ticks, each `(level, caption)`: the black point, white point and mid of a levels adjustment.
     #[prop]
     markers: &'a [(f32, Label)],
@@ -249,6 +268,8 @@ impl<'a> Histogram<'a> {
             outline: None,
             marker: None,
             cut: None,
+            cuts: &[],
+            guides: QuarterGuides::default(),
             markers: &[],
             selection: None,
             stale: None,
@@ -339,7 +360,7 @@ impl Component for Histogram<'_> {
             frame: PlotFrame::new(cx),
             inks,
             selection: accent,
-            cut: super::data::color32(colors.accent.solid),
+            transfer: super::data::color32(colors.accent.solid),
             scrim: super::data::color32(colors.surface.scrim),
             hatch: cx.tokens.space.gap.inline,
             marker,
@@ -553,11 +574,11 @@ impl Component for Histogram<'_> {
                 painter.painter.extend(marker_shapes(rect, bins, level, tick, style.marker));
             }
             if let Some(level) = self.cut {
-                painter.painter.extend(marker_shapes(rect, bins, level, (style.marker_width, rect.height()), style.cut));
+                painter.painter.extend(marker_shapes(rect, bins, level, (style.marker_width, rect.height()), style.transfer)); // P3(properties-w2): pp.F8
             }
         }
         if let Some(heights) = self.transfer {
-            painter.painter.extend(transfer_shapes(rect, heights, style.marker_width, style.cut));
+            painter.painter.extend(transfer_shapes(rect, heights, style.marker_width, style.transfer)); // P3(properties-w2): pp.F8
         }
         if self.bordered {
             paint_edge(&painter, rect, &frame);

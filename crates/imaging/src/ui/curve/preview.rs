@@ -41,7 +41,7 @@ pub struct CurvePreview<'a> {
 impl<'a> CurvePreview<'a> {
     /// A preview of `curve` named `label`.
     pub fn new(label: impl Into<Label>, curve: &'a Curve) -> Self {
-        CurvePreview { common: Common::new(), curve, levels: 255.0, color: ChannelColor::Neutral, sampler: None }.label(label)
+        CurvePreview { common: Common::new(), curve, levels: 255.0, color: ChannelColor::default(), sampler: None }.label(label) // P3(properties-w2): ct.C39
     }
 
     /// The greatest level of the curve.

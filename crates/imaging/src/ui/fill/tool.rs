@@ -232,7 +232,8 @@ impl FillCanvasTool<'_> {
         // The size only: no vertical travel changes a level.
         let options = BrushResizeOptions::new(FillToolOptions::SIZE_MAX).travel(0.0);
         let start = BrushDimensions::new(self.options.brush_size, 0.0);
-        if self.canvas.resize.begin(&space.view, pointer.pos, start, &options).is_none() {
+        if self.canvas.resize.begin(&space.view, pointer.pos, craft_ui::canvas_controls::brush::ResizeAxes::default(), start, &options).is_none() {
+            // P3(viewport-w2): vp.C5
             return ToolAction::Ignored;
         }
         self.show_readout(cx);
@@ -319,7 +320,7 @@ impl CanvasTool for FillCanvasTool<'_> {
         // pc: crates/ui-egui/src/dialogs/caf_ui/controls.rs:110-113, :128-134.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            self.canvas.resize.track(&space.view, pointer.pos);
+            self.canvas.resize.track(&space.view, pointer.pos, pointer.mods); // P3(viewport-w2): vp.C5
             self.show_readout(cx);
         } else if self.canvas.stroke.is_some() {
             self.extend(space.view.to_doc(pointer.pos));
@@ -333,7 +334,8 @@ impl CanvasTool for FillCanvasTool<'_> {
         // pc: crates/ui-egui/src/dialogs/caf_ui/controls.rs:114-117, :135-141.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos, pointer.mods) {
+                // P3(viewport-w2): vp.C5
                 self.options.brush_size = step.dimensions.diameter;
             }
             return;

@@ -279,6 +279,42 @@ impl ScreenPick {
         Self::default()
     }
 
+    /// Waits over the app's windows with the painted eyedropper and captures when the pointer leaves; Escape, focus
+    /// loss or a second arm ends it.
+    #[allow(dead_code)] // P3(controls-w7): ct.C36
+    pub fn arm(&mut self, owner: impl Hash) {
+        let _ = owner;
+        todo!("ct.C36")
+    }
+
+    /// Completes a pick of `owner` with a host sample `color`.
+    #[allow(dead_code)] // P3(controls-w7): ct.C36
+    pub fn answer(&mut self, owner: impl Hash, color: Srgba) {
+        let _ = (owner, color);
+        todo!("ct.C36")
+    }
+
+    /// The key of the pick that waits, if one does.
+    #[allow(dead_code)] // P3(controls-w7): ct.C36
+    pub fn armed(&self) -> Option<u64> {
+        todo!("ct.C36")
+    }
+
+    /// Completes whatever pick is waiting with `color` and returns true when one was, for a host that holds only the
+    /// [`armed`](Self::armed) key.
+    #[allow(dead_code)] // P3(controls-w7): ct.C36
+    pub fn answer_armed(&mut self, color: Srgba) -> bool {
+        let _ = color;
+        todo!("ct.C36")
+    }
+
+    /// The key `owner` is known by, as [`armed`](Self::armed) reports it.
+    #[allow(dead_code)] // P3(controls-w7): ct.C36
+    pub fn key(owner: impl Hash) -> u64 {
+        let _ = owner;
+        todo!("ct.C36")
+    }
+
     /// Asks for a pick for `owner`; nothing happens while another pick runs.
     pub fn start(&mut self, owner: impl Hash) {
         if self.owner.is_none() && self.request.is_none() {

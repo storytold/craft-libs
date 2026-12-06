@@ -17,6 +17,7 @@ use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::env::{Label, Message};
+use craft_ui::style::DataChannel;
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::{Ui, vec2};
 
@@ -60,13 +61,19 @@ struct Curve {
 fn curves(mode: Mode, shift: f32) -> Vec<Curve> {
     let colours: Vec<(&'static str, &'static str, ChannelColor, f32)> = match mode {
         Mode::Rgb => {
-            vec![("red", "Red", ChannelColor::Red, 150.0), ("green", "Green", ChannelColor::Green, 110.0), ("blue", "Blue", ChannelColor::Blue, 70.0)]
+            // P3(properties-w2): ct.C39
+            vec![
+                ("red", "Red", ChannelColor::Channel(DataChannel::Red), 150.0),
+                ("green", "Green", ChannelColor::Channel(DataChannel::Green), 110.0),
+                ("blue", "Blue", ChannelColor::Channel(DataChannel::Blue), 70.0),
+            ]
         }
         Mode::Cmyk => vec![
-            ("cyan", "Cyan", ChannelColor::Cyan, 70.0),
-            ("magenta", "Magenta", ChannelColor::Magenta, 100.0),
-            ("yellow", "Yellow", ChannelColor::Yellow, 130.0),
-            ("black", "Black", ChannelColor::Neutral, 40.0),
+            // P3(properties-w2): ct.C39
+            ("cyan", "Cyan", ChannelColor::Channel(DataChannel::Cyan), 70.0),
+            ("magenta", "Magenta", ChannelColor::Channel(DataChannel::Magenta), 100.0),
+            ("yellow", "Yellow", ChannelColor::Channel(DataChannel::Yellow), 130.0),
+            ("black", "Black", ChannelColor::default(), 40.0),
         ],
     };
     let mut channels: Vec<Curve> = colours
@@ -83,11 +90,11 @@ fn curves(mode: Mode, shift: f32) -> Vec<Curve> {
     let count = channels.len() as u32;
     let composite: Vec<u32> = (0..256).map(|level| channels.iter().map(|c| c.bins[level]).sum::<u32>() / count).collect();
     let (key, label) = if mode == Mode::Rgb { ("rgb", "RGB") } else { ("cmyk", "CMYK") };
-    channels.insert(0, Curve { key, label, ink: ChannelColor::Neutral, bins: composite, color_channel: false });
+    channels.insert(0, Curve { key, label, ink: ChannelColor::default(), bins: composite, color_channel: false }); // P3(properties-w2): ct.C39
     channels.push(Curve {
         key: "luminosity",
         label: "Luminosity",
-        ink: ChannelColor::Neutral,
+        ink: ChannelColor::default(), // P3(properties-w2): ct.C39
         bins: hill(9, (105.0 + shift).clamp(0.0, 255.0), 46.0),
         color_channel: false,
     });
@@ -290,10 +297,11 @@ fn clipping_warnings_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let pixels = clipped_pixels(&MockImage::new([IMAGE_SIZE[0] as u32, IMAGE_SIZE[1] as u32]));
     let Some(mask) = ClippingMask::from_rgba(IMAGE_SIZE, &pixels) else { return StoryOutput::default() };
     let curves: Vec<Curve> = [
-        ("rgb", "RGB", ChannelColor::Neutral),
-        ("red", "Red", ChannelColor::Red),
-        ("green", "Green", ChannelColor::Green),
-        ("blue", "Blue", ChannelColor::Blue),
+        // P3(properties-w2): ct.C39
+        ("rgb", "RGB", ChannelColor::default()),
+        ("red", "Red", ChannelColor::Channel(DataChannel::Red)),
+        ("green", "Green", ChannelColor::Channel(DataChannel::Green)),
+        ("blue", "Blue", ChannelColor::Channel(DataChannel::Blue)),
     ]
     .into_iter()
     .enumerate()

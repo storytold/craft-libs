@@ -19,7 +19,7 @@ use egui::{Color32, Rect, Response, Vec2, pos2};
 
 use super::style::tones;
 use crate::ui::curve::ToneRamp;
-use crate::ui::histogram::{ChannelColor, Histogram, HistogramData, LevelRange, PlotHeight, StaleMark};
+use crate::ui::histogram::{ChannelColor, Histogram, HistogramData, LevelRange, PlotHeight, QuarterGuides, StaleMark};
 
 /// One channel's levels: the input black and white points with the gamma between them, and the
 /// output black and white points.
@@ -185,6 +185,29 @@ pub(crate) fn gamma_from(values: &[f64], x: f64) -> f64 {
     t.ln() / 0.5f64.ln()
 }
 
+/// When a levels editor shows its number fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LevelsFields {
+    /// The fields always show.
+    #[default]
+    Always,
+    /// The fields never show.
+    Never,
+    /// Each thumb's value prints beside it; a double click or Enter on a thumb opens the five fields, and a commit,
+    /// Escape or blur closes them.
+    OnDemand,
+}
+
+/// How far the output thumbs may travel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LevelsOutputs {
+    /// The output thumbs may cross.
+    #[default]
+    Cross,
+    /// Each output thumb stops the minimum gap short of the other on its starting side.
+    KeepSides,
+}
+
 /// The style of a levels editor: the heights of its rows, the width it asks for and the light end of the
 /// output bar.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -200,6 +223,9 @@ pub struct LevelsEditorStyle {
     bar_row: f32,
     /// The height of a row of fields.
     fields: f32,
+    /// The height of the row that prints each thumb's value beside it ([`LevelsFields::OnDemand`]).
+    #[allow(dead_code)] // P3(properties-w2): pp.F7
+    value_row: f32,
     /// The width the editor asks for when the parent offers none.
     width: f32,
     /// The light end of the output bar: the channel's bar colour.
@@ -289,9 +315,15 @@ pub struct LevelsEditor<'a> {
     /// Whether the "Input Levels" and "Output Levels" captions show.
     #[prop]
     captions: bool,
-    /// Whether the number fields show.
+    /// When the number fields show.
     #[prop]
-    fields: bool,
+    fields: LevelsFields,
+    /// Whether the output thumbs may cross.
+    #[prop]
+    outputs: LevelsOutputs,
+    /// The quarter guides handed to the plot.
+    #[prop]
+    guides: QuarterGuides,
     /// Hands the editor's histogram the kept band and the transfer line.
     #[prop(flag)]
     transfer: bool,
@@ -314,12 +346,14 @@ impl<'a> LevelsEditor<'a> {
             step: 1.0,
             gamma_range: 0.01..=9.99,
             min_gap: 2.0,
-            channel: ChannelColor::Neutral,
+            channel: ChannelColor::default(), // P3(properties-w2): ct.C39
             value: None,
             histogram: None,
             stale: false,
             captions: true,
-            fields: true,
+            fields: LevelsFields::default(),
+            outputs: LevelsOutputs::default(),
+            guides: QuarterGuides::default(),
             transfer: false,
             locks: [false; 5],
             clip: None,
@@ -334,6 +368,11 @@ impl<'a> LevelsEditor<'a> {
         let mut locks = self.locks;
         locks[part as usize] = true;
         self.locks(locks)
+    }
+
+    /// Whether the two field rows show: only `Always` shows them until the other modes have their rows.
+    fn shows_fields(&self) -> bool {
+        self.fields == LevelsFields::Always // P3(properties-w2): pp.F5
     }
 
     fn is_locked(&self, part: LevelsPart) -> bool {
@@ -562,6 +601,7 @@ impl Component for LevelsEditor<'_> {
             row: control.icon,
             bar_row: control.icon + cx.tokens.size.ramp.bar,
             fields: row,
+            value_row: 0.0,
             width: cx.tokens.size.plot.width,
             bar: key.channel.bar(cx),
         }
@@ -580,14 +620,14 @@ impl Component for LevelsEditor<'_> {
         let mut plot = self.plot(&words, self.histogram.unwrap_or(&empty), &base, &transfer);
         let plot = cx.child("plot", &mut plot, Proposal::Width(width)).y;
         let mut widths = [0.0f32; 3];
-        if self.fields {
+        if self.shows_fields() {
             let placed = self.input_row(&words, cx.value().copied()).rules().placed(&base.input());
             for (i, field) in self.input_fields(&words, &base, placed).into_iter().enumerate() {
                 widths[i] = cx.child(("in-field", i), &mut field.sizing(Sizing::Content), Proposal::Ideal).x;
             }
         }
         self.field_widths = [widths[0].max(widths[2]), widths[1]];
-        Vec2::new(width, fixed_height(self.captions, self.fields, cx.style) + plot)
+        Vec2::new(width, fixed_height(self.captions, self.shows_fields(), cx.style) + plot)
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Levels>> {
@@ -603,7 +643,7 @@ impl Component for LevelsEditor<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let words = cx.words::<LevelsWords>();
         let shown = cx.value().copied();
-        let rows = arrange(cx.rect.size(), self.captions, self.fields, cx.style);
+        let rows = arrange(cx.rect.size(), self.captions, self.shows_fields(), cx.style);
         let at = |rect: Rect| rect.translate(cx.rect.min.to_vec2());
         let base = shown.unwrap_or_else(|| Levels::identity(self.range.clone()));
         let in_row = self.input_row(&words, shown);
@@ -624,7 +664,7 @@ impl Component for LevelsEditor<'_> {
         let plot = Rect::from_x_y_ranges(input.travel, at(rows.plot).y_range());
         let transfer = self.transfer_heights(&base);
         ui.child("plot", plot, self.plot(&words, self.histogram.unwrap_or(&empty), &base, &transfer));
-        let typed: Vec<_> = if self.fields {
+        let typed: Vec<_> = if self.shows_fields() {
             let fields = field_rects(rows.fields_in, self.field_widths[0], self.field_widths[1], 3);
             self.input_fields(&words, &base, placed)
                 .into_iter()
@@ -636,7 +676,7 @@ impl Component for LevelsEditor<'_> {
         };
 
         let output = ui.child("output", at(rows.output), self.output_row(&words, shown, &bar));
-        let typed_out: Vec<_> = if self.fields {
+        let typed_out: Vec<_> = if self.shows_fields() {
             let fields = field_rects(rows.fields_out, self.field_widths[0], 0.0, 2);
             let (low, high) = self.ends();
             let out_labels = [words.out_black.clone(), words.out_white.clone()];
