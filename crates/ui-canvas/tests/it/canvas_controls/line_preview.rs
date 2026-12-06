@@ -53,3 +53,46 @@ fn a_coloured_line_is_one_stroke_in_that_colour_without_the_halo() {
     let leash = line_colours(Some(DataColor::new(LEASH)));
     assert_eq!(leash, vec![LEASH], "the leash is only its own colour, with no halo");
 }
+
+/// The circles one frame paints with a leash from (40, 40) to `to`, ringed `ring` document units, at zoom 2.
+fn ring_circles(to: Point, ring: Option<f64>) -> Vec<(Pos2, f32)> {
+    let mut frames = Frames::new();
+    let room = egui::Rect::from_min_size(Pos2::ZERO, ROOM);
+    let show = |ui: &mut egui::Ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(100.0, 75.0), 2.0);
+        let _ = Canvas::new("Document").view(view).show(ui, |ui, body| {
+            let mut line = StraightLinePreview::new("Leash", Point::new(40.0, 40.0), to).color(DataColor::new(LEASH));
+            if let Some(ring) = ring {
+                line = line.ring(ring);
+            }
+            line.show_at(ui, body.rect);
+        });
+    };
+    for _ in 0..3 {
+        frames.frame(Vec::new(), |ui| layout::in_region(ui, room, |ui| show(ui)));
+    }
+    frames
+        .frame_shapes(|ui| layout::in_region(ui, room, |ui| show(ui)))
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Circle(circle) if circle.stroke.color == LEASH => Some((circle.center, circle.radius)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[trial]
+fn a_ring_circles_the_brush_end_at_its_reach_on_screen_even_before_the_string_is_taut() {
+    assert!(ring_circles(Point::new(60.0, 40.0), None).is_empty(), "no ring unless asked for");
+    // The pointer still at the brush end: no line, but the ring shows.
+    let still = ring_circles(Point::new(40.0, 40.0), Some(30.0));
+    assert_eq!(still.len(), 1, "{still:?}");
+    let pulled = ring_circles(Point::new(60.0, 40.0), Some(30.0));
+    assert_eq!(pulled.len(), 1, "{pulled:?}");
+    let (centre, radius) = pulled[0];
+    assert_eq!(centre, still[0].0, "centred on the brush end, not the pointer");
+    // 30 document units at zoom 2 reach farther on screen than the 20 units to the pointer.
+    let pointer_on_screen = 20.0 * 2.0;
+    assert!(radius > pointer_on_screen, "the ring reaches past the slack pointer: {radius}");
+    assert!(ring_circles(Point::new(60.0, 40.0), Some(f64::NAN)).is_empty(), "a radius that is not finite draws nothing");
+}

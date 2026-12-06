@@ -47,12 +47,17 @@ pub struct StraightLinePreview {
     /// the line is the overlay stroke over its halo.
     #[prop]
     color: Option<DataColor>,
+    /// A circle of this radius, in document units, around `from`: the reach of a pulled string, which the brush end
+    /// leaves only once the pointer pulls it taut. It is drawn in the line's look, also while the line is too short
+    /// to draw.
+    #[prop]
+    ring: Option<f64>,
 }
 
 impl StraightLinePreview {
     /// A line named `label` from `from` to `to` (document units).
     pub fn new(label: impl Into<Label>, from: Point, to: Point) -> Self {
-        StraightLinePreview { common: Common::new(), from, to, dot: false, color: None }.label(label)
+        StraightLinePreview { common: Common::new(), from, to, dot: false, color: None, ring: None }.label(label)
     }
 }
 
@@ -79,11 +84,22 @@ impl Component for StraightLinePreview {
         let finite = [self.from, self.to].iter().all(|point| point.x.is_finite() && point.y.is_finite());
         let Some(space) = canvas_space(&cx.env).filter(|_| finite) else { return };
         let (start, end) = (space.view.to_screen(self.from), space.view.to_screen(self.to));
+        let draw = ui.draw();
+        if let Some(radius) = self.ring.filter(|radius| radius.is_finite() && *radius > 0.0) {
+            let radius = start.distance(space.view.to_screen(Point::new(self.from.x + radius, self.from.y)));
+            let ring = PaintShape::Circle(start, radius);
+            match self.color {
+                Some(color) => draw.stroke(&ring, StrokeWidth::Thin, color),
+                None => {
+                    draw.stroke(&ring, StrokeWidth::Thick, cx.style.halo);
+                    draw.stroke(&ring, StrokeWidth::Thin, cx.style.line);
+                }
+            }
+        }
         if start.distance(end) < MIN_LENGTH {
             return;
         }
         let ends = PaintShape::Path(vec![start, end]);
-        let draw = ui.draw();
         match self.color {
             Some(color) => {
                 draw.stroke(&ends, StrokeWidth::Thin, color);
