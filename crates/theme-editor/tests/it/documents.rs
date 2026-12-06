@@ -257,3 +257,100 @@ fn open_of_a_file_in_the_library_folder_opens_the_library_theme() {
     assert!(!desk.shown_session().is_read_only(), "the library theme's file arrived");
     assert!(desk.sessions.get(SessionKey::File(Arc::from(library_file(dir.path(), "mine").as_path()))).is_none(), "no file document");
 }
+
+/// A theme file text naming the icon pack `pack`, with `embedded` as the pack it carries when given.
+fn shared_json(id: &str, pack: &str, embedded: Option<&str>) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(&theme_json(id, "Shared")).unwrap();
+    value["icon_pack"] = pack.into();
+    if let Some(close) = embedded {
+        value["embedded"] = serde_json::json!({ "icon_pack": serde_json::from_str::<serde_json::Value>(&pack_json(pack, close)).unwrap() });
+    }
+    value.to_string()
+}
+
+fn pack_json(id: &str, close: &str) -> String {
+    format!(r#"{{"schema":"craft-icon-pack","schema_version":1,"id":"{id}","version":1,"icons":{{"close":"{close}"}}}}"#)
+}
+
+fn embedded_close(path: &Path) -> Option<String> {
+    let file = format::parse_shared(&std::fs::read(path).unwrap()).expect("a theme file");
+    file.embedded.icon_pack.map(|pack| format!("{:?}", pack.pack.icons))
+}
+
+/// Save of a theme file that names a library pack writes the pack into the file; the file opens again with the same
+/// pack and no note.
+#[trial]
+fn save_of_a_theme_file_embeds_the_library_pack_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    store(dir.path()).import_icon_pack(pack_json("rounded", "<svg id='lib'/>").as_bytes(), false).unwrap();
+    let path = elsewhere.path().join("shared.json");
+    std::fs::write(&path, shared_json("shared", "rounded", None)).unwrap();
+    let mut desk = Desk::over(dir.path(), None);
+    desk.open(&path);
+    desk.rename("Shared, edited");
+    desk.run(ThemeCommands::Save);
+    desk.passes(3);
+    assert!(desk.notes.is_empty(), "no note: {:?}", desk.notes);
+    let file = format::parse_shared(&std::fs::read(&path).unwrap()).expect("the saved file reads");
+    assert_eq!(file.theme.name, "Shared, edited");
+    assert_eq!(file.embedded.icon_pack.map(|pack| pack.pack.id.as_str().to_owned()), Some("rounded".to_owned()));
+    assert!(!desk.shown_session().is_dirty());
+
+    let mut again = Desk::over(dir.path(), None);
+    again.open(&path);
+    assert!(again.notes.is_empty(), "the file opens without a note: {:?}", again.notes);
+    assert_eq!(again.shown, SessionKey::File(Arc::from(path.as_path())));
+}
+
+/// A file that already embeds pack x keeps its own copy when the library holds another x.
+#[trial]
+fn save_of_a_theme_file_keeps_the_pack_it_embeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    store(dir.path()).import_icon_pack(pack_json("rounded", "<svg id='lib'/>").as_bytes(), false).unwrap();
+    let path = elsewhere.path().join("shared.json");
+    std::fs::write(&path, shared_json("shared", "rounded", Some("<svg id='own'/>"))).unwrap();
+    let before = embedded_close(&path);
+    let mut desk = Desk::over(dir.path(), None);
+    desk.open(&path);
+    desk.rename("Shared, edited");
+    desk.run(ThemeCommands::Save);
+    assert_eq!(embedded_close(&path), before, "the file's own copy stays; notes: {:?}", desk.notes);
+    assert!(before.is_some_and(|close| close.contains("own")));
+}
+
+/// A theme naming a pack the library lacks is saved without it, with a note naming it.
+#[trial]
+fn save_of_a_theme_naming_a_missing_pack_leaves_it_out_with_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("shared.json");
+    std::fs::write(&path, shared_json("shared", "ghost", None)).unwrap();
+    let mut desk = Desk::over(dir.path(), None);
+    desk.open(&path);
+    desk.rename("Shared, edited");
+    desk.run(ThemeCommands::Save);
+    desk.passes(3);
+    assert!(desk.notes.iter().any(|note| note.contains("ghost")), "a note names the pack: {:?}", desk.notes);
+    assert_eq!(embedded_close(&path), None);
+    assert_eq!(read_theme(&path).name, "Shared, edited", "the theme itself is saved");
+}
+
+/// Add to library of a theme file with an embedded pack installs the pack.
+#[trial]
+fn add_to_library_installs_the_sets_the_file_embeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("shared.json");
+    std::fs::write(&path, shared_json("shared", "rounded", Some("<svg/>"))).unwrap();
+    let mut desk = Desk::over(dir.path(), None);
+    desk.open(&path);
+    desk.run(ThemeCommands::AddToLibrary);
+    desk.passes(2);
+    assert!(desk.list.get(&id("shared")).is_some(), "listed; notes: {:?}", desk.notes);
+    let packs = store(dir.path()).icon_packs().entries;
+    assert_eq!(packs.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["rounded"]);
+    let stored = std::fs::read_to_string(library_file(dir.path(), "shared")).unwrap();
+    assert!(!stored.contains("embedded"), "the library theme does not embed");
+}

@@ -450,6 +450,13 @@ impl ThemeSession {
             None => format::to_file(&theme)?,
         };
         file.theme = theme;
+        // A set stays embedded only while the theme still names it.
+        if file.embedded.icon_pack.as_ref().map(|pack| &pack.pack.id) != file.theme.icon_pack.as_ref() {
+            file.embedded.icon_pack = None;
+        }
+        if file.embedded.app_icons.as_ref().map(|set| &set.set.id) != file.theme.app_icons.as_ref() {
+            file.embedded.app_icons = None;
+        }
         Ok(file)
     }
 

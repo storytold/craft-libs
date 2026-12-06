@@ -51,8 +51,10 @@ impl Record {
 
     /// The session the record restores: the base, with the draft as one undo step over it.
     pub(crate) fn restore(&self) -> Option<ThemeSession> {
-        let base = format::parse(self.base.as_bytes()).ok()?;
-        let draft = format::parse(self.draft.as_bytes()).ok()?;
+        // A theme file outside the library may carry embedded sets; a library file never does.
+        let read = if self.path.is_some() { format::parse_shared } else { format::parse };
+        let base = read(self.base.as_bytes()).ok()?;
+        let draft = read(self.draft.as_bytes()).ok()?;
         let source = match &self.path {
             Some(path) => ThemeSource::file(path.as_path(), self.stamp),
             None => ThemeSource::library(self.stamp),

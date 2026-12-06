@@ -71,3 +71,35 @@ fn a_theme_file_s_draft_is_restored_as_that_file() {
     assert_eq!(session.stamp(), Some(stamp));
     assert_eq!(***session.draft(), edited);
 }
+
+/// A theme file that embeds a pack keeps it through a stored draft: the base and the draft are read as shared files.
+#[trial]
+fn a_theme_file_s_draft_with_an_embedded_pack_is_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("shared.json");
+    let mut value: serde_json::Value = serde_json::from_str(crate::fixtures::THEME).unwrap();
+    value["icon_pack"] = "rounded".into();
+    value["embedded"] = serde_json::json!({
+        "icon_pack": {"schema": "craft-icon-pack", "schema_version": 1, "id": "rounded", "version": 1, "icons": {"close": "<svg/>"}}
+    });
+    let text = value.to_string();
+    std::fs::write(&path, &text).unwrap();
+    let file = craft_theme::format::parse_shared(text.as_bytes()).unwrap();
+    let stamp = craft_theme_store::FileStamp::of_file(&path).expect("the file is stamped");
+    let mut sessions = Sessions::default();
+    let session = sessions.open(ThemeSession::file(file, path.as_path(), stamp));
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel colour")).unwrap();
+    {
+        let mut drafts = Drafts::open(dir.path()).unwrap();
+        let jobs = ManualJobs::new();
+        let start = Instant::now();
+        drafts.tick(start, &sessions, &jobs);
+        drafts.tick(start + INTERVAL, &sessions, &jobs);
+        assert_eq!(jobs.run_all(), 1);
+    }
+    let restored = Drafts::open(dir.path()).unwrap().restore(&NoPickFiles::default());
+    assert_eq!(restored.len(), 1, "the file's draft is restored");
+    assert!(restored[0].draft_file().unwrap().contains("\"embedded\""), "the embedded pack is still there");
+}

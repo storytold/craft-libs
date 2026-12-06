@@ -16,7 +16,7 @@ use crate::listing::{RootTheme, ThemeLibrary, ThemeList};
 use crate::session::{SessionKey, Sessions, ThemeSession, ThemeSource};
 use craft_host::{Files, PickId, PickRequest, Picked, WriteIntent};
 use craft_theme::format::{self, ThemeFile};
-use craft_theme::{ModePins, ModeSeeds, ThemeDef, ThemeId, Variants, builtins};
+use craft_theme::{AppIconSetId, IconPackId, ModePins, ModeSeeds, ThemeDef, ThemeId, Variants, app_icons, builtins, icon_pack};
 use craft_theme_store::{FileStamp, Op, OpOutput, StoreError, SuiteClient};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, CommandSet, Entry, Show as _, ShowContainer as _};
@@ -27,7 +27,7 @@ use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::text::TextField;
 use egui::Ui;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The document commands of the theme editor. The host routes them to [`ThemeDocuments::run`] and shows them where it
@@ -355,6 +355,22 @@ enum PickFor {
     Save(Made),
 }
 
+/// Where a theme file goes once the sets it carries are in hand.
+enum Landing {
+    /// The theme file of the document `key`, at `path`.
+    Save { key: SessionKey, path: Arc<Path> },
+    /// A new theme file at `path`, from the session `from` (Save As).
+    New { path: PathBuf, from: Option<SessionKey> },
+}
+
+/// A theme file waiting for library sets to embed: the export requests it sent, by set.
+struct Embedding {
+    file: ThemeFile,
+    pack: Option<(u64, IconPackId)>,
+    icons: Option<(u64, AppIconSetId)>,
+    landing: Landing,
+}
+
 /// The document steps of the theme editor: what each command starts, the picks, store operations and dialogs it waits
 /// for, and what their answers do.
 #[derive(Default)]
@@ -370,6 +386,8 @@ pub struct ThemeDocuments {
     reloads: BTreeMap<u64, ThemeId>,
     /// The library save in flight: the theme and the file it writes.
     saving: Option<(ThemeId, ThemeFile)>,
+    /// Theme files waiting for the library's copies of the sets they name.
+    embedding: Vec<Embedding>,
 }
 
 impl ThemeDocuments {
@@ -386,10 +404,16 @@ impl ThemeDocuments {
         match command {
             ThemeCommands::New => true,
             ThemeCommands::Open => files.can_pick(),
-            ThemeCommands::Save => session.is_some_and(|session| !session.is_read_only() && session.is_dirty()) && self.saving.is_none(),
+            ThemeCommands::Save => {
+                session.is_some_and(|session| !session.is_read_only() && session.is_dirty()) && self.saving.is_none() && !self.is_embedding(shown)
+            }
             ThemeCommands::SaveAs | ThemeCommands::Duplicate => session.is_some(),
             ThemeCommands::AddToLibrary => session.is_some_and(|session| session.path().is_some()),
         }
+    }
+
+    fn is_embedding(&self, key: &SessionKey) -> bool {
+        self.embedding.iter().any(|pending| matches!(&pending.landing, Landing::Save { key: waiting, .. } if waiting == key))
     }
 
     /// Starts `command` on the document `cx` shows.
@@ -601,6 +625,7 @@ impl ThemeDocuments {
                 (Err(error), _) => out.notes.push(format!("The theme was not added to the library: {error}")),
             }
         }
+        self.take_exports(&snapshot, cx, out);
         let reloads: Vec<u64> = self.reloads.keys().copied().collect();
         for request in reloads {
             let Some(result) = snapshot.result(request) else { continue };
@@ -619,6 +644,72 @@ impl ThemeDocuments {
                 }
                 (Err(error), _, _) => out.notes.push(format!("The theme cannot be reloaded: {error}")),
                 _ => {}
+            }
+        }
+    }
+
+    /// Writes the theme `file` where `landing` says. A set the draft names that the file does not carry is asked for
+    /// from the library first; the write waits for the answers.
+    fn write_embedding(&mut self, file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
+        let watch = cx.suite.watch();
+        let pack = file.theme.icon_pack.clone().filter(|id| !id.is_builtin() && file.embedded.icon_pack.is_none());
+        let pack = pack.map(|id| (watch.request(Op::ExportPack(id.clone())), id));
+        let icons = file.theme.app_icons.clone().filter(|id| !id.is_builtin() && file.embedded.app_icons.is_none());
+        let icons = icons.map(|id| (watch.request(Op::ExportAppIcons(id.clone())), id));
+        if pack.is_none() && icons.is_none() {
+            land(file, landing, cx, out);
+        } else {
+            self.embedding.push(Embedding { file, pack, icons, landing });
+        }
+    }
+
+    /// Takes the library copies asked for by [`write_embedding`](Self::write_embedding) and writes the files whose sets
+    /// are all in. A set the library lacks is left out, with a note; any other failure stops that write.
+    fn take_exports(&mut self, snapshot: &craft_theme_store::Snapshot, cx: &mut DocumentCx<'_>, out: &mut DocumentsOutput) {
+        let waiting = std::mem::take(&mut self.embedding);
+        for mut pending in waiting {
+            let mut failed = false;
+            if let Some((request, id)) = pending.pack.clone()
+                && let Some(result) = snapshot.result(request)
+            {
+                pending.pack = None;
+                match result {
+                    Ok(OpOutput::Exported(bytes)) => match icon_pack::parse(bytes) {
+                        Ok(set) => pending.file.embedded.icon_pack = Some(set),
+                        Err(error) => out.notes.push(format!("Icon pack {} cannot be embedded: {error}", id.as_str())),
+                    },
+                    Ok(_) => {}
+                    Err(StoreError::NotFound(_)) => out.notes.push(missing_note(&pending.file, "icon pack", id.as_str())),
+                    Err(error) => {
+                        out.notes.push(format!("The theme was not saved: {error}"));
+                        failed = true;
+                    }
+                }
+            }
+            if let Some((request, id)) = pending.icons.clone()
+                && let Some(result) = snapshot.result(request)
+            {
+                pending.icons = None;
+                match result {
+                    Ok(OpOutput::Exported(bytes)) => match app_icons::parse(bytes) {
+                        Ok(set) => pending.file.embedded.app_icons = Some(set),
+                        Err(error) => out.notes.push(format!("App icons {} cannot be embedded: {error}", id.as_str())),
+                    },
+                    Ok(_) => {}
+                    Err(StoreError::NotFound(_)) => out.notes.push(missing_note(&pending.file, "app-icon set", id.as_str())),
+                    Err(error) => {
+                        out.notes.push(format!("The theme was not saved: {error}"));
+                        failed = true;
+                    }
+                }
+            }
+            if failed {
+                continue;
+            }
+            if pending.pack.is_some() || pending.icons.is_some() {
+                self.embedding.push(pending);
+            } else {
+                land(pending.file, pending.landing, reborrow(cx), out);
             }
         }
     }
@@ -657,10 +748,12 @@ impl ThemeDocuments {
                 }
             }
             (ThemeSource::File { path, stamp }, _) => {
-                if FileStamp::of_file(&path) == Some(stamp) {
-                    write_file(cx.files, cx.sessions, &path, file, &text, WriteIntent::Save, out);
-                } else {
-                    self.ask_conflict(key, cx.sessions);
+                if !self.is_embedding(key) {
+                    if FileStamp::of_file(&path) == Some(stamp) {
+                        self.write_embedding(file, Landing::Save { key: key.clone(), path }, cx, out);
+                    } else {
+                        self.ask_conflict(key, cx.sessions);
+                    }
                 }
             }
             _ => {}
@@ -706,7 +799,11 @@ impl ThemeDocuments {
                     None => out.notes.push(format!("{} is no longer in the library: use Save As", id.as_str())),
                 }
             }
-            SessionKey::File(path) => write_file(cx.files, cx.sessions, path, file, &text, WriteIntent::Save, out),
+            SessionKey::File(path) => {
+                if !self.is_embedding(key) {
+                    self.write_embedding(file, Landing::Save { key: key.clone(), path: Arc::clone(path) }, cx, out);
+                }
+            }
         }
     }
 
@@ -750,21 +847,43 @@ impl ThemeDocuments {
             self.import(cx.suite, made.text, Then::Show(made.from));
             return;
         }
-        let Made { file, text, from } = made;
-        if let Err(error) = cx.files.write(path, text.as_bytes(), WriteIntent::SaveAs) {
-            out.notes.push(format!("The theme was not saved: {error}"));
+        let Made { file, from, .. } = made;
+        self.write_embedding(file, Landing::New { path: path.to_path_buf(), from }, cx, out);
+    }
+}
+
+/// Writes the theme `file` where `landing` says, with the sets it now carries.
+fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
+    let text = match format::write(&file) {
+        Ok(text) => text,
+        Err(error) => {
+            out.notes.push(format!("The theme cannot be written: {error}"));
             return;
         }
-        let Some(stamp) = FileStamp::of_file(path) else {
-            out.notes.push(format!("{} was written but cannot be read back", path.display()));
-            return;
-        };
-        let session = cx.sessions.replace(ThemeSession::file(file, path, stamp));
-        out.show = Some(ShownDocument { key: session.key(), root: RootTheme::Library(Arc::clone(&*session.saved())) });
-        if let Some(from) = from {
-            drop_draft(cx.sessions, &from, out);
+    };
+    match landing {
+        Landing::Save { path, .. } => write_file(cx.files, cx.sessions, &path, file, &text, WriteIntent::Save, out),
+        Landing::New { path, from } => {
+            if let Err(error) = cx.files.write(&path, text.as_bytes(), WriteIntent::SaveAs) {
+                out.notes.push(format!("The theme was not saved: {error}"));
+                return;
+            }
+            let Some(stamp) = FileStamp::of_file(&path) else {
+                out.notes.push(format!("{} was written but cannot be read back", path.display()));
+                return;
+            };
+            let session = cx.sessions.replace(ThemeSession::file(file, path.as_path(), stamp));
+            out.show = Some(ShownDocument { key: session.key(), root: RootTheme::Library(Arc::clone(&*session.saved())) });
+            if let Some(from) = from {
+                drop_draft(cx.sessions, &from, out);
+            }
         }
     }
+}
+
+/// The note for a set the theme names that the library does not hold.
+fn missing_note(file: &ThemeFile, kind: &str, id: &str) -> String {
+    format!("{} names the {kind} {id}, which is not in the library; the file is saved without it", file.theme.name)
 }
 
 /// A shorter-lived copy of `cx`, for a step inside a step.
@@ -811,7 +930,7 @@ fn drop_draft(sessions: &mut Sessions, from: &SessionKey, out: &mut DocumentsOut
 /// The theme file at `path`, parsed, and its stamp.
 fn read_file(files: &dyn Files, path: &Path) -> Result<(ThemeFile, FileStamp), String> {
     let bytes = files.read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let file = format::parse(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    let file = format::parse_shared(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     let stamp = FileStamp::of_file(path).ok_or_else(|| format!("{} cannot be read", path.display()))?;
     Ok((file, stamp))
 }
