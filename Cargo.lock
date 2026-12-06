@@ -1742,6 +1742,7 @@ dependencies = [
  "craft-ai-core",
  "craft-android-res",
  "craft-anicraft-format",
+ "craft-asr",
  "craft-assuan",
  "craft-atomic",
  "craft-audio",
@@ -2062,6 +2063,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-asr"
+version = "0.1.0"
+dependencies = [
+ "candle-core",
+ "candle-nn",
+ "candle-transformers",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokenizers",
+ "ureq",
+]
+
+[[package]]
 name = "craft-assuan"
 version = "0.1.0"
 dependencies = [
@@ -2237,6 +2253,8 @@ dependencies = [
  "md-5 0.10.6",
  "moxcms",
  "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5845,7 +5863,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 dependencies = [
  "bytemuck",
  "emath",
@@ -5901,7 +5919,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -5936,7 +5954,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 dependencies = [
  "accesskit",
  "ahash",
@@ -5955,7 +5973,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -5974,7 +5992,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -5995,7 +6013,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 dependencies = [
  "bytemuck",
  "egui",
@@ -6008,7 +6026,7 @@ dependencies = [
 [[package]]
 name = "egui_kittest"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 dependencies = [
  "eframe",
  "egui",
@@ -6085,7 +6103,7 @@ dependencies = [
 [[package]]
 name = "emath"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 dependencies = [
  "bytemuck",
 ]
@@ -6158,7 +6176,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -6184,7 +6202,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
@@ -15820,19 +15838,19 @@ dependencies = [
 [[patch.unused]]
 name = "egui_demo_lib"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 
 [[patch.unused]]
 name = "egui_extras"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 
 [[patch.unused]]
 name = "egui_inspection"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
 
 [[patch.unused]]
 name = "egui_system_font_provider"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=079906a4e03f06680c1e971808416a25827c6685#079906a4e03f06680c1e971808416a25827c6685"
+source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"

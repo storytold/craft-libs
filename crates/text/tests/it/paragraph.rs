@@ -166,3 +166,45 @@ fn the_rows_between_count_in_the_measured_height_of_the_paragraph_controls() {
     let reach = hyphenate.rect.bottom() - shown.top();
     assert!(measured.y >= reach - 0.5, "the measure ({}) reaches Hyphenate's foot ({reach}) in {shown:?}", measured.y);
 }
+
+/// A value typed into a number field and not yet committed belongs to the edit target it was typed for: when the
+/// target changes, the controls drop it, though the new target has the same values, and Enter commits nothing.
+#[trial]
+fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_field() {
+    use craft_text::ui::character::ParagraphChange;
+    use egui::{Key, Modifiers};
+
+    let values = ParagraphValues {
+        start_indent: Some(10.0),
+        end_indent: Some(10.0),
+        first_line_indent: Some(10.0),
+        space_before: Some(10.0),
+        space_after: Some(10.0),
+        ..ParagraphValues::default()
+    };
+    let labels = ["Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"];
+    for label in labels {
+        let target = Rc::new(Cell::new(0_u32));
+        let edits: Rc<RefCell<Vec<(u32, ParagraphChange)>>> = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, sink, shown_values) = (target.clone(), edits.clone(), values.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let out = ParagraphControls::new("Paragraph", &shown_values).edit_target(current).show(ui);
+            sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().copied()).map(|change| (current, change)));
+        });
+        fixture.room(Vec2::new(402.0, 1200.0)).settle();
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3+").settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "3+"), "{label}: the typed value is shown");
+
+        target.set(1);
+        fixture.settle();
+        assert!(!fixture.texts().iter().any(|text| text.text == "3+"), "{label}: the new target drops the typed value");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*edits.borrow(), [], "{label}: Enter commits nothing to the new target");
+
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3+1").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
+    }
+}

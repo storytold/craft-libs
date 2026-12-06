@@ -16,7 +16,7 @@ Extracted from the storage engine in **PhotoCraft** (refs #2, #14), it guarantee
 5. **Safe Exclusive Creation (`write_new`)**: Uses hard links where supported, or exclusive create (`O_EXCL`), guaranteeing that an existing file is never replaced under race conditions.
 6. **Fault-Injection Testability**: The `AtomicFs` trait enables unit and integration test suites to simulate disk-full, locked files, and permission failures without physical disk I/O.
 
-A replaced file is a new file (a new inode), so its owner and group, extended attributes and ACLs, Finder tags, alternate data streams and hard links are not kept; a crash between the write and the rename can leave a `.<name>.<pid>-<n>.craft_tmp` file beside the destination.
+A replaced file is a new file (a new inode). On Linux, a replacement keeps the replaced file's POSIX access ACL, except when the replacement cannot be given the replaced file's group: then the ACL's owning-group and mask entries are cleared, so the owning group and the named users and groups lose their access. If the replaced file's mode differs, when its ACL is read after the write, from the mode it had when the save started, or if that ACL cannot be read or set, the save fails and leaves the old file in place. Other ACLs, owner and group, extended attributes, Finder tags, alternate data streams and hard links are not kept. A crash between the write and the rename can leave a `.<name>.<pid>-<n>.craft_tmp` file beside the destination.
 
 ## Usage
 
