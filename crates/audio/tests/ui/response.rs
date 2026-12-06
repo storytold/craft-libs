@@ -403,3 +403,18 @@ fn plot_node_rings_sit_inside_their_hit_square_and_read_their_state() {
     assert_eq!(ring("HP").1.stroke.color, label_ink, "an off band reads in the plot's faint label ink");
     assert_ne!(ring("1").1.stroke.color, label_ink, "an on band reads apart from an off one");
 }
+
+/// The step a node reports to assistive technology is how far an arrow moves its frequency, in hertz: on a log axis
+/// a share of the axis, not that share read as hertz.
+#[trial]
+fn a_nodes_reported_step_is_what_an_arrow_moves_its_frequency() {
+    let mut rig = Rig::new();
+    let node = rig.node("Peak");
+    rig.fixture.click(&node);
+    let step = rig.fixture.tree().numeric_of(node.node).and_then(|numeric| numeric.step).expect("the node reports a step");
+    let before = rig.value(0);
+    rig.fixture.key(Key::ArrowRight, Modifiers::NONE);
+    let after = rig.value(0);
+    assert!(after.0 > before.0, "the arrow raises the frequency: {before:?} then {after:?}");
+    assert!(near(step, after.0 - before.0, 1e-3), "the reported step {step} is the arrow's move {}", after.0 - before.0);
+}
