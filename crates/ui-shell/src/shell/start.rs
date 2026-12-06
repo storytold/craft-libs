@@ -77,7 +77,7 @@ const UNPIN: TrailingPart = TrailingPart::new(0);
 #[command(prefix = "startRecent", scope = "startRecent")]
 #[non_exhaustive]
 pub enum StartRecentCommands {
-    /// Open the file.
+    /// Open the file. Disabled for a file the app marks unavailable.
     #[command(label = "Open")]
     Open,
     /// Take the file off the list. The file itself stays.
@@ -112,7 +112,7 @@ pub enum StartAction {
     New,
     /// Open…: the app opens its file dialog.
     Open,
-    /// A recent file was opened: the app opens that path.
+    /// A recent file was opened: the app opens that path. Never reported for an unavailable file.
     OpenRecent(PathBuf),
     /// The file's "Remove from Recent": the app drops the entry.
     RemoveRecent(PathBuf),
@@ -631,9 +631,10 @@ impl<'p> Page<'p> {
         if self.heading_sections { section.strength(HeaderStrength::Heading).quiet_header() } else { section }
     }
 
-    /// The line a recent file shows under its card's name and at its row's end: the app's note, else the age.
+    /// The line a recent file shows under its card's name and at its row's end: why it cannot be opened,
+    /// else the app's note, else the age.
     pub(super) fn recent_detail(&self, file: &RecentFile) -> Option<String> {
-        file.note.clone().or_else(|| self.age(file.opened))
+        file.unavailable.clone().or_else(|| file.note.clone()).or_else(|| self.age(file.opened))
     }
 
     /// How long before `now` `then` was, in words; `None` when either time is unknown.

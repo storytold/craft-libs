@@ -29,12 +29,18 @@ pub struct RecentFile {
     pub created: Option<i64>,
     /// A note the app gives ("12 pages · 2.4 MB"), shown in place of the age line.
     pub note: Option<String>,
+    /// Where the file is, as the app words it ("Shared with me"), shown in place of its folder by a list row. A
+    /// grid card shows no folder, so it does not show this.
+    pub location: Option<String>,
+    /// Why the file cannot be opened ("Moved or deleted"), translated by the app. A file with a reason is listed
+    /// with it in place of its note and age, and does not open; it can still be selected and taken off the list.
+    pub unavailable: Option<String>,
 }
 
 impl RecentFile {
     /// A recent file at `path` shown as `name`, with no dates.
     pub fn new(path: impl Into<PathBuf>, name: impl Into<String>) -> Self {
-        RecentFile { path: path.into(), name: name.into(), opened: None, created: None, note: None }
+        RecentFile { path: path.into(), name: name.into(), opened: None, created: None, note: None, location: None, unavailable: None }
     }
 
     /// This file last opened at `opened`, in seconds since the Unix epoch.
@@ -55,6 +61,20 @@ impl RecentFile {
     #[must_use]
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    /// This file with `location` shown in place of its folder by a list row.
+    #[must_use]
+    pub fn location(mut self, location: impl Into<String>) -> Self {
+        self.location = Some(location.into());
+        self
+    }
+
+    /// This file listed but not opened, with `reason` shown in place of its note and age.
+    #[must_use]
+    pub fn unavailable(mut self, reason: impl Into<String>) -> Self {
+        self.unavailable = Some(reason.into());
         self
     }
 }
