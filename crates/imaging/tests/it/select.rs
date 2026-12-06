@@ -1120,43 +1120,57 @@ fn cmd_inside_the_selection_shows_the_probes_cursor_over_a_layer_without_pixels(
 }
 
 // With no outline open and the pointer outside the selection (or nothing selected), Cmd hands the press to the Move
-// tool, so the Lasso and the Polygonal Lasso show the Move tool's cursor (the arrow with the Move icon) for Cmd and
-// Cmd+Shift, and Cmd+Alt the move-duplicate cursor the selection shows inside; releasing Cmd brings the lasso icon back.
-// Inside the selection the scissors stay, and an open outline keeps its own cursor (photocraft#20372, #19882).
+// tool, so the Lasso, the Polygonal Lasso, the Magnetic Lasso and the Marquee show the Move tool's cursor (the arrow
+// with the Move icon) for Cmd and Cmd+Shift, and Cmd+Alt the move-duplicate cursor the selection shows inside;
+// releasing Cmd brings the tool's own cursor back. Inside the selection Cmd keeps the tool's cursor for it, and an open
+// outline keeps its own cursor (photocraft#20372, #19882).
 #[trial]
-fn cmd_outside_the_selection_shows_the_move_tools_cursor_on_the_lassos() {
+fn cmd_outside_the_selection_shows_the_move_tools_cursor_on_the_selection_tools() {
     use craft_behavior::{Cursor, PaintedCursor};
     use craft_ui::primitives::ToolIcon;
     fn moves(cursor: &Option<Cursor>) -> bool {
         matches!(cursor, Some(Cursor::Painted(PaintedCursor::PointerTool { icon, .. })) if *icon == ToolIcon::Move.icon())
     }
-    fn check<T: Reports + 'static>(make: impl Fn(Fake) -> Rig<T>, what: &str)
+    fn outside<T: Reports + 'static>(mut rig: Rig<T>, what: &str, duplicate: &Option<Cursor>)
     where
         for<'a> SelectToolPass<'a, T>: CanvasTool,
     {
-        let everywhere = Rect::new(-1.0e4, -1.0e4, 1.0e4, 1.0e4);
-        let far = Rect::new(1.0e4, 1.0e4, 1.0e4 + 10.0, 1.0e4 + 10.0);
-        let mut inside = make(Fake::selected(everywhere));
-        let duplicate = lasso_cursor(&mut inside, Modifiers::COMMAND | Modifiers::ALT);
-        assert!(!moves(&lasso_cursor(&mut inside, Modifiers::COMMAND)), "{what}, Cmd inside: the scissors stay");
-        for (probe, place) in [(Fake::empty(), "nothing selected"), (Fake::selected(far), "outside the selection")] {
-            let mut rig = make(probe);
-            let own = lasso_cursor(&mut rig, Modifiers::NONE);
-            assert!(!moves(&own), "{what}, {place}: no Cmd keeps the tool's cursor: {own:?}");
-            let cmd = lasso_cursor(&mut rig, Modifiers::COMMAND);
-            assert!(moves(&cmd), "{what}, {place}, Cmd: the Move tool's cursor: {cmd:?}");
-            assert_eq!(lasso_cursor(&mut rig, Modifiers::COMMAND | Modifiers::SHIFT), cmd, "{what}, {place}: Cmd+Shift as Cmd");
-            assert_eq!(lasso_cursor(&mut rig, Modifiers::COMMAND | Modifiers::ALT), duplicate, "{what}, {place}: Cmd+Alt duplicates");
-            assert_eq!(lasso_cursor(&mut rig, Modifiers::NONE), own, "{what}, {place}: releasing Cmd brings the tool's cursor back");
-        }
+        let own = lasso_cursor(&mut rig, Modifiers::NONE);
+        assert!(!moves(&own), "{what}: no Cmd keeps the tool's cursor: {own:?}");
+        let cmd = lasso_cursor(&mut rig, Modifiers::COMMAND);
+        assert!(moves(&cmd), "{what}, Cmd: the Move tool's cursor: {cmd:?}");
+        assert_eq!(lasso_cursor(&mut rig, Modifiers::COMMAND | Modifiers::SHIFT), cmd, "{what}: Cmd+Shift as Cmd");
+        assert_eq!(&lasso_cursor(&mut rig, Modifiers::COMMAND | Modifiers::ALT), duplicate, "{what}: Cmd+Alt duplicates");
+        assert_eq!(lasso_cursor(&mut rig, Modifiers::NONE), own, "{what}: releasing Cmd brings the tool's cursor back");
     }
-    check(|probe| rig("Lasso", LassoTool::new(), probe), "Lasso");
-    check(|probe| rig("Polygonal Lasso", PolygonLassoTool::new(), probe), "Polygonal Lasso");
+    let everywhere = Rect::new(-1.0e4, -1.0e4, 1.0e4, 1.0e4);
+    let far = Rect::new(1.0e4, 1.0e4, 1.0e4 + 10.0, 1.0e4 + 10.0);
+    // The move-duplicate cursor: Cmd+Alt inside the selection.
+    let duplicate = lasso_cursor(&mut rig("Lasso", LassoTool::new(), Fake::selected(everywhere)), Modifiers::COMMAND | Modifiers::ALT);
+    assert!(duplicate.is_some() && !moves(&duplicate), "Cmd+Alt inside duplicates: {duplicate:?}");
+    let tracer = || Circle { log: Rc::new(Log::default()) };
+    macro_rules! check {
+        ($what:literal, $tool:expr) => {
+            let inside = lasso_cursor(&mut rig($what, $tool, Fake::selected(everywhere)), Modifiers::COMMAND);
+            assert!(!moves(&inside), "{}, Cmd inside: the tool's cursor for Cmd stays: {inside:?}", $what);
+            outside(rig($what, $tool, Fake::empty()), concat!($what, ", nothing selected"), &duplicate);
+            outside(rig($what, $tool, Fake::selected(far)), concat!($what, ", outside the selection"), &duplicate);
+        };
+    }
+    check!("Lasso", LassoTool::new());
+    check!("Polygonal Lasso", PolygonLassoTool::new());
+    check!("Magnetic Lasso", MagneticLassoTool::new(tracer()));
+    check!("Rectangular Marquee", MarqueeTool::new(MarqueeKind::Rectangle));
+    check!("Elliptical Marquee", MarqueeTool::new(MarqueeKind::Ellipse));
     let mut open = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
     let start = open.canvas().center() + egui::vec2(40.0, 40.0);
     click(&mut open, (f64::from(start.x), f64::from(start.y)), NONE);
     assert!(matches!(open.tool().phase(), SelectPhase::Outline { .. }), "the click opens an outline");
     assert!(!moves(&lasso_cursor(&mut open, Modifiers::COMMAND)), "an open outline keeps its own cursor under Cmd");
+    let mut open = rig("Magnetic Lasso", MagneticLassoTool::new(tracer()), Fake::empty());
+    click(&mut open, (f64::from(start.x), f64::from(start.y)), NONE);
+    assert!(matches!(open.tool().phase(), SelectPhase::Outline { .. }), "the click opens a magnetic outline");
+    assert!(!moves(&lasso_cursor(&mut open, Modifiers::COMMAND)), "an open magnetic outline keeps its own cursor under Cmd");
 }
 
 // The lassos show an arrow with its tip where the outline starts and the tool's icon below right of it, as the reference

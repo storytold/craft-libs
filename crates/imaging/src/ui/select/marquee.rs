@@ -11,7 +11,7 @@ use craft_ui::primitives::Draw;
 use egui::Pos2;
 use kurbo::{Point, Rect, Vec2};
 
-use super::drag::{InsideDrag, PressRule, SelectSnap, cursor_over, drag_kind, moved_selection_snap};
+use super::drag::{InsideDrag, PressRule, SelectSnap, cmd_move_cursor, cursor_over, drag_kind, moved_selection_snap};
 use super::{DragKind, Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectWords, SelectionProbe, SelectionShape};
 
 /// The points that approximate an ellipse's ants.
@@ -262,7 +262,7 @@ fn outline(rect: Rect, ellipse: bool) -> Vec<Point> {
 impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
     /// The crosshair with the operation's badge (live modifiers, or the latched one during the drag); over the
     /// selection the cursors of [`cursor_over`], except the plain arrow for the whole outline drag, whatever keys
-    /// change during it.
+    /// change during it. Elsewhere, between drags, Cmd shows the Move tool's cursor ([`cmd_move_cursor`]).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let (tool, probe) = (&*self.tool, self.probe);
         let dragging = tool.inside.as_ref().map(InsideDrag::kind);
@@ -275,7 +275,12 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
         {
             return cursor;
         }
-        // Cmd is the Move tool's: no badge for the operation.
+        // Elsewhere a Cmd press goes to the Move tool, so its cursor shows.
+        if tool.press.is_none()
+            && let Some(cursor) = cmd_move_cursor(probe, cx.mods)
+        {
+            return cursor;
+        }
         let badge = match &tool.press {
             Some(press) => press.operation.badge(),
             None if cx.mods.cmd => None,

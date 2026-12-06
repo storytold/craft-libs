@@ -9,6 +9,7 @@ use egui::{CornerRadius, Pos2, Rect as ScreenRect, Vec2};
 use kurbo::Point;
 use serde::{Deserialize, Serialize};
 
+use super::drag::cmd_move_cursor;
 use super::lasso::{DraftKey, draft_command, outline_access};
 use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionProbe, SelectionShape};
 
@@ -476,7 +477,8 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
     }
 
     /// The width circle under the canvas's precise cursor (`width * zoom`, at least the slop); otherwise the arrow on
-    /// the pointer with the lasso icon beside it and the operation's badge.
+    /// the pointer with the lasso icon beside it and the operation's badge. With no outline open, Cmd outside the
+    /// selection shows the Move tool's cursor ([`cmd_move_cursor`]).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
         if cx.precise()
@@ -485,6 +487,14 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
             let (min, max) = MagneticSettings::WIDTH_RANGE;
             let radius = (f64::from(tool.settings.width.clamp(min, max)) * place.zoom()) as f32;
             return PaintedCursor::circle(radius.max(cx.slop)).into();
+        }
+        // With no outline open, a Cmd press outside the selection goes to the Move tool, so its cursor shows.
+        if tool.outline.is_none()
+            && let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx))
+            && !self.probe.inside_selection(place.doc(pointer.pos))
+            && let Some(cursor) = cmd_move_cursor(self.probe, cx.mods)
+        {
+            return cursor;
         }
         let badge = match &tool.outline {
             Some(o) => o.operation.badge(),
