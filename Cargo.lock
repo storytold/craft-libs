@@ -1851,6 +1851,7 @@ dependencies = [
  "craft-macho",
  "craft-markdown",
  "craft-material-graph",
+ "craft-material-graph-wgpu",
  "craft-materialx",
  "craft-math",
  "craft-mcmat",

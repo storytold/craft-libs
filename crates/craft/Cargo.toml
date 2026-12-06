@@ -245,6 +245,7 @@ craft-tablet = { workspace = true, optional = true }
 craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
+craft-material-graph-wgpu = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -665,6 +666,8 @@ macho-serde = ["macho", "craft-macho/serde"]
 markdown = ["dep:craft-markdown"]
 
 material-graph = ["dep:craft-material-graph"]
+
+material-graph-wgpu = ["dep:craft-material-graph-wgpu"]
 
 materialx = ["dep:craft-materialx"]
 
