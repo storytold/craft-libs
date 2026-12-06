@@ -71,6 +71,19 @@ fn sparse_levels_histograms_keep_the_peak_scale() {
 }
 
 #[trial]
+fn six_unequal_bins_keep_the_peak_scale() {
+    let mut bins = flat(256, 0.0);
+    bins[..5].fill(1_000.0);
+    bins[5] = 1.0;
+    let sparse = tone_heights(&bins, HistogramScale::ClipSpikes);
+    assert_eq!(sparse, tone_heights(&bins, HistogramScale::Peak));
+    assert!(sparse[5] < 0.01, "a single sample remains short at the six-bin boundary");
+    bins[6] = 1.0;
+    let denser = tone_heights(&bins, HistogramScale::ClipSpikes);
+    assert!(denser[5] > 0.25, "seven occupied bins use the sixth-ranked count");
+}
+
+#[trial]
 fn crossing_channels_keep_the_overlap_colour_under_both() {
     let rect = rect();
     let colors = [Color32::from_rgb(255, 0, 0), Color32::from_rgb(0, 255, 0), Color32::from_rgb(0, 0, 255)];

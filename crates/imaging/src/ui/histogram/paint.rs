@@ -346,16 +346,18 @@ pub fn tone_heights(bins: &[f32], scale: HistogramScale) -> Vec<f32> {
 /// The count at the top of the plot for one channel's bins.
 fn tone_top(bins: &[f32], scale: HistogramScale) -> f32 {
     let tallest = if scale == HistogramScale::ClipSpikes {
-        // Keep just the six tallest bins. If there are fewer than six occupied bins, the first
-        // slot stays zero, and we use the peak so small counts are still drawn as small counts.
+        // Keep the six tallest bins, but use the peak when the distribution only occupies six
+        // bins or fewer: tiny bars in sparse histograms stay proportional to their counts.
         let mut peaks = [0.0_f32; 6];
+        let mut occupied = 0usize;
         for &bin in bins {
+            occupied += usize::from(bin > 0.0);
             if bin > peaks[0] {
                 peaks[0] = bin;
                 peaks.sort_unstable_by(f32::total_cmp);
             }
         }
-        if peaks[0] > 0.0 { peaks[0] } else { peaks[5] }
+        if occupied > peaks.len() { peaks[0] } else { peaks[5] }
     } else {
         bins.iter().copied().fold(0.0f32, f32::max)
     };
