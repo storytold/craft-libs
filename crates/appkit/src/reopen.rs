@@ -38,7 +38,14 @@ define_class!(
     }
 );
 
-/// Keeps the reopen handler registered; dropping it removes the handler.
+thread_local! {
+    // The handler last registered: the manager keeps one per event, and a newer registration replaces an older one.
+    static CURRENT: std::cell::Cell<*const Reopen> = const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// Keeps the reopen handler registered; dropping it removes the handler. Only the guard from the latest
+/// [`on_reopen`] call is registered: a newer call replaces the older handler, and dropping an older guard then
+/// leaves the newer one in place.
 pub struct ReopenHandler {
     // The manager does not retain its handler.
     _handler: Retained<Reopen>,
@@ -46,6 +53,11 @@ pub struct ReopenHandler {
 
 impl Drop for ReopenHandler {
     fn drop(&mut self) {
+        let own: *const Reopen = &*self._handler;
+        if CURRENT.with(|current| current.get()) != own {
+            return;
+        }
+        CURRENT.with(|current| current.set(std::ptr::null()));
         // SAFETY: the shared manager exists for the process; removing a handler takes the two event codes.
         unsafe {
             let manager: Retained<AnyObject> = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
@@ -69,5 +81,6 @@ pub fn on_reopen(on_reopen: impl Fn() + 'static) -> Option<ReopenHandler> {
         let _: () = msg_send![&*manager, setEventHandler: &*handler, andSelector: sel!(handleReopen:withReplyEvent:),
             forEventClass: CLASS, andEventID: REOPEN];
     }
+    CURRENT.with(|current| current.set(&*handler));
     Some(ReopenHandler { _handler: handler })
 }
