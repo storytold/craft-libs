@@ -564,6 +564,11 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         }
         let clear = (self.search && self.clear_button).then(|| Self::clear_name(&cx.words::<words::TextWords>()));
         self.leading = self.leading_in_role().into_iter().map(|a| a.measured(cx)).collect();
+        // The `width_chars` width is the text's: the adornments' room comes on top of it, not out of it.
+        if self.width_chars.is_some() {
+            let padding = cx.style.metrics.padding;
+            size.x = size.x.max(cx.style.metrics.ideal_width - padding.start - padding.end);
+        }
         size.x += adorn::reserve(cx.style, &self.leading, &self.trailing(clear, cx.env.get()));
         // Short text keeps a field at `size.length.short`, so a column of fields ends at one edge; a content-sized field
         // takes its text and adornments only, as a content-sized number field does.

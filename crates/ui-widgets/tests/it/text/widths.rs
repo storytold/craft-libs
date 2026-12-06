@@ -246,6 +246,31 @@ fn a_compact_field_is_not_held_at_the_shortest_field_width() {
             (if compact { field.compact() } else { field }).show(ui).response.rect
         }
     };
-    let ((_, standard), (_, compact)) = (shown("000", build(false)), shown("000", build(true)));
+    let ((_, standard), (run, compact)) = (shown("000", build(false)), shown("000", build(true)));
     assert!(compact.width() < standard.width(), "the compact field is narrower: {compact:?} against {standard:?}");
+    assert!(run.clip.contains_rect(run.rect), "the characters are whole: {run:?}");
+}
+
+/// A compact `width_chars` field leaves room for its prefix on top of its characters.
+#[trial]
+fn a_compact_width_chars_field_with_a_prefix_holds_its_characters_whole() {
+    for mono in [false, true] {
+        let build = move |ui: &mut egui::Ui, text: &mut String| {
+            let field = TextField::new("Hex", Bind::bound(text)).width_chars(6).id_salt("hexwidth");
+            (if mono { field.mono() } else { field }).compact().prefix("#").show(ui).response.rect
+        };
+        let (run, _) = shown("ff00aa", build);
+        assert!(run.clip.contains_rect(run.rect), "the digits are whole (mono {mono}): {run:?}");
+    }
+}
+
+/// A standard `width_chars` field wider than the shortest field width leaves room for its prefix too.
+#[trial]
+fn a_width_chars_field_with_a_prefix_holds_its_characters_whole() {
+    let zeros = "0".repeat(16);
+    let build = |ui: &mut egui::Ui, text: &mut String| {
+        TextField::new("Digits", Bind::bound(text)).width_chars(16).prefix("#").id_salt("wide").show(ui).response.rect
+    };
+    let (run, _) = shown(&zeros, build);
+    assert!(run.clip.expand(1.0).contains_rect(run.rect), "the digits are whole (a standard field has no slack, so a pixel of rounding): {run:?}");
 }

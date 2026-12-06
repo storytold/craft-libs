@@ -97,9 +97,12 @@ impl Adornment {
 
     /// A monospace text adornment drawn at `scale` times the monospace role's size, as a compact monospace field draws
     /// its text (a monospace face takes the mono role's size whatever the role); any other adornment is returned as it
-    /// is.
-    pub fn scaled(mut self, scale: f32) -> Adornment {
-        if let Kind::Text { scale: own, mono: true, .. } = &mut self.kind {
+    /// is. A scale that is not a positive number, or an apart unit (which keeps its own role's size), changes nothing.
+    pub(crate) fn scaled(mut self, scale: f32) -> Adornment {
+        if scale.is_finite()
+            && scale > 0.0
+            && let Kind::Text { scale: own, mono: true, apart: false, .. } = &mut self.kind
+        {
             *own = scale;
         }
         self
