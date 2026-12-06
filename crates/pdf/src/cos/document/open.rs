@@ -564,9 +564,9 @@ impl Document {
     /// 1.7 (§7.12), or `None` when it already has one, or when `/Extensions` or its `/ADBE` entry is
     /// something this cannot add to (not a dictionary, an `/ADBE` against a later or unreadable base
     /// version, or one that is neither a dictionary nor an array), which is kept as it is. Other
-    /// developers' entries are kept.
+    /// developers' entries are kept. A null `/Extensions` or `/ADBE` counts as missing (§7.3.9).
     fn with_adbe_extension(&self, extensions: Option<&Object>, level: i64) -> Option<Dict> {
-        let mut extensions = match extensions.map(|e| self.resolve(e)) {
+        let mut extensions = match extensions.map(|e| self.resolve(e)).filter(|e| !matches!(&**e, Object::Null)) {
             None => Dict::new(),
             Some(e) => e.as_dict()?.clone(),
         };
@@ -581,7 +581,7 @@ impl Document {
         let mut adbe = Dict::new();
         adbe.set(b"BaseVersion".to_vec(), Object::name("1.7"));
         adbe.set(b"ExtensionLevel".to_vec(), Object::Int(level));
-        let entry = match extensions.get(b"ADBE").map(|a| self.resolve(a)) {
+        let entry = match extensions.get(b"ADBE").map(|a| self.resolve(a)).filter(|a| !matches!(&**a, Object::Null)) {
             None => Object::Dict(adbe),
             Some(existing) => match &*existing {
                 Object::Dict(_) if reaches(&existing) => return None,

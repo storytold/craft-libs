@@ -350,6 +350,20 @@ fn encryption_never_lowers_a_version_and_keeps_other_extensions() {
     assert_eq!(catalog.get(b"Extensions"), Some(&Object::Int(7)));
 }
 
+/// A null `/Extensions` or `/ADBE` is the same as a missing one (§7.3.9), so AES-256 written as
+/// PDF 1.7 still declares the Adobe extension level 8 over it.
+#[test]
+fn null_extensions_are_treated_as_missing() {
+    let (_, doc) = protect_versioned(versioned("1.7", " /Extensions null"), Algorithm::Aes256);
+    assert_eq!(catalog_declarations(&doc).1, Some(adbe(8)), "/Extensions null");
+    let (_, doc) =
+        protect_versioned(versioned("1.7", " /Extensions << /ADBE null /GLGR << /BaseVersion /1.7 /ExtensionLevel 1002 >> >>"), Algorithm::Aes256);
+    let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+    let extensions = doc.resolve(catalog.get(b"Extensions").unwrap()).as_dict().cloned().unwrap();
+    assert_eq!(extensions.get(b"ADBE"), Some(&adbe(8)), "/ADBE null");
+    assert!(extensions.get(b"GLGR").is_some(), "other developers' entries are kept");
+}
+
 /// 128-bit RC4 with "Encrypt all document contents except metadata": a crypt filter (`/V 4 /R 4`,
 /// `/CFM /V2`) and `/EncryptMetadata false`, so the document's metadata stream is written in the
 /// clear and everything else is not.
@@ -381,7 +395,7 @@ fn rc4_128_can_leave_the_metadata_readable() {
 /// qpdf reads every level's version, crypt filter and metadata choice as written.
 #[test]
 fn qpdf_reads_the_levels_as_written() {
-    let qpdf = crate::oracle::or_skip!(crate::oracle::qpdf());
+    let qpdf = super::oracle::or_skip!(super::oracle::qpdf());
     let dir = private_temp_dir("pdfcraft-enc-levels");
     for (alg, encrypt_metadata, want) in [
         (Algorithm::Rc4_128, false, &["PDF Version: 1.5", "R = 4", "stream encryption method: RC4"][..]),
