@@ -62,6 +62,8 @@ pub enum Error {
     TooManyBands(usize),
     #[error("{0} points added at band edges exceeds the {MAX_POINTS} cap")]
     TooManyBandPoints(usize),
+    #[error("{0} is unset in an operation that cuts in a later band before another operation sets it")]
+    BandSettings(&'static str),
 }
 
 /// A polyline in mm, `(x right, y down)`.
@@ -306,31 +308,42 @@ pub fn clip_band(path: &[(f64, f64)], y0: f64, y1: f64, last: bool) -> (Vec<Path
         // Half differences: finite for any finite coordinates, where a whole difference can overflow.
         let half = |p: f64, q: f64| q * 0.5 - p * 0.5;
         let (hx, hy) = (half(a.0, b.0), half(a.1, b.1));
-        let (t0, t1) = if hy == 0.0 {
-            if y0 <= a.1 && (a.1 < y1 || (last && a.1 <= y1)) { (0.0, 1.0) } else { (1.0, 0.0) }
-        } else {
-            let (ta, tb) = (half(a.1, y0) / hy, half(a.1, y1) / hy);
-            (ta.min(tb).max(0.0), ta.max(tb).min(1.0))
-        };
-        if t0 >= t1 {
+        let inside = |y: f64| y0 <= y && y <= y1;
+        if hy == 0.0 {
+            if !(y0 <= a.1 && (a.1 < y1 || (last && a.1 <= y1))) {
+                open = false;
+                continue;
+            }
+        } else if a.1.max(b.1) <= y0 || a.1.min(b.1) >= y1 {
+            // Outside the band, or touching one edge only.
             open = false;
             continue;
         }
-        let at = |t: f64| {
-            if t <= 0.0 {
-                a
-            } else if t >= 1.0 {
-                b
-            } else {
-                (a.0 + hx * t + hx * t, a.1 + hy * t + hy * t)
+        // An end outside the band is moved to the edge it crosses. Its y is the edge itself, so a
+        // crossing is kept even when the two edges' parameters round to the same value.
+        let clip = |p: (f64, f64)| {
+            if inside(p.1) {
+                return p;
             }
+            let e = if p.1 < y0 { y0 } else { y1 };
+            // Kept within the segment's x range, where rounding at large coordinates can step out.
+            let t = (half(a.1, e) / hy).clamp(0.0, 1.0);
+            let x = a.0 + hx * t + hx * t;
+            (x.clamp(a.0.min(b.0), a.0.max(b.0)), e)
         };
-        made += usize::from(t0 > 0.0) + usize::from(t1 < 1.0);
-        match runs.last_mut() {
-            Some(run) if open && t0 <= 0.0 => run.push(at(t1)),
-            _ => runs.push(vec![at(t0), at(t1)]),
+        let (a_in, b_in) = (hy == 0.0 || inside(a.1), hy == 0.0 || inside(b.1));
+        let (start, end) = if hy == 0.0 { (a, b) } else { (clip(a), clip(b)) };
+        if hy != 0.0 && start == end {
+            // A crossing of a band with no height, a single point.
+            open = false;
+            continue;
         }
-        open = t1 >= 1.0;
+        made += usize::from(!a_in) + usize::from(!b_in);
+        match runs.last_mut() {
+            Some(run) if open && a_in => run.push(end),
+            _ => runs.push(vec![start, end]),
+        }
+        open = b_in;
     }
     (runs, made)
 }
@@ -609,6 +622,16 @@ mod tests {
         assert_eq!((runs.len(), made), (1, 2));
         assert_eq!(runs[0][0], (0.0, 0.0));
         assert!(runs[0][1].0.is_finite() && (runs[0][1].0 - 1e307).abs() < 1e293);
+        // A crossing is kept when both edges' parameters round to the same value.
+        assert_eq!(clip_band(&[(0.0, -1e308), (0.0, 1e308)], 0.0, 10.0, false), (vec![vec![(0.0, 0.0), (0.0, 10.0)]], 2));
+        // A crossing near one end stays within the segment's x range.
+        let near = [(1e16, -4.0), (1.0, 4.000000000000001)];
+        let x = clip_band(&near, 0.0, 4.0, false).0[0][1].0;
+        assert!((1.0..=1e16).contains(&x));
+        // A vertical cut keeps its x at a band edge.
+        assert_eq!(clip_band(&[(0.0125, 0.0), (0.0125, 10.0)], 3.0, 10.0, false).0, vec![vec![(0.0125, 3.0), (0.0125, 10.0)]]);
+        // A band with no height crossed at one point traces nothing.
+        assert_eq!(clip_band(&[(0.0, 0.0), (0.0, 10.0)], 5.0, 5.0, false), (vec![], 0));
     }
 
     #[test]

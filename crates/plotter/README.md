@@ -34,8 +34,9 @@ corners, and the blade settings. The Silhouette encoder also takes a `Setup`: th
 cutting region, the mat and the media preset.
 
 `hpgl::encode` writes `VS<speed>;`, `FS<force>;` and `AS<acceleration>;` after each operation's
-`SP` for the values the operation sets, and leaves unset values to the machine's panel. A value
-stays in force on the machine until it is set again. `hpgl::encode_with` also takes an
+`SP` for the values the operation sets, and does not send unset values. A value stays in force on
+the machine until it is set again, so an operation that leaves a value unset cuts with the panel's
+value or the one an earlier operation sent. `hpgl::encode_with` also takes an
 `hpgl::Setup`, whose default adds nothing:
 
 - `blade_offset`: each blade operation's `blade_offset_mm` as `FC<offset>,0;`, in 0.025 mm units.
@@ -44,10 +45,12 @@ stays in force on the machine until it is set again. `hpgl::encode_with` also ta
   with the feed length in plotter units.
 - `band_mm`: the design is cut in bands of this length, rounded to whole plotter units, along the
   feed (down) axis, from its top
-  edge, with `PG<band length>;` between two bands. A path that crosses a band edge is split there,
+  edge, with `PU;` and `PG<band length>;` between two bands. A path that crosses a band edge is split there,
   and a line that runs along an edge is cut in one band only. Each band is flipped about its own
   bottom edge, one band length below its top, so the origin moves by the feed from band to band.
-  A design that fits in one band gives the program without bands.
+  A design that fits in one band gives the program without bands. A job in more than one band is
+  refused when an operation that leaves a speed, force or acceleration unset cuts in a later band
+  before another operation sets it (`Error::BandSettings`).
 
 A program with registration marks has `registration_wait`: send the first part
 (`Program::split_at_registration`), wait until the device reports the marks found

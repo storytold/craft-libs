@@ -7,8 +7,12 @@
 //! bottom-left and y points up, so the design is flipped about its bottom edge.
 //!
 //! After `SP`, an operation that sets them gets `VS<speed>;`, `FS<force>;` and `AS<acceleration>;`
-//! in the device's own steps; unset values are left to the machine's panel. A [`Setup`] adds the
-//! blade offset (`FC`), media feeds (`PG`) and band tiling. The default [`Setup`] adds nothing, so
+//! in the device's own steps. An unset value is not sent, so the machine keeps the value it is
+//! using: its panel's, or the one an earlier operation in the stream sent. A job cut in more than
+//! one band is refused when an operation that leaves one of these values unset cuts in a later
+//! band before another operation sets it. A [`Setup`] adds
+//! the blade offset (`FC`), media feeds (`PG`) and band tiling, with `PU;` before each feed
+//! between bands. The default [`Setup`] adds nothing, so
 //! [`encode`] writes the plain stream.
 
 /// Byte-oriented HP-GL/2 lexer, including PCL/PJL framing and encoded polylines.
@@ -104,18 +108,23 @@ pub fn encode_with(setup: &Setup, job: &Job) -> Result<Program, Error> {
             return Err(Error::BladeOffset(v));
         }
     }
-    let Some(prepared) = job.prepare()? else {
-        return Ok(Program::default());
-    };
     // Bands are whole plotter units long, so the clipped bands and the feeds between them agree.
     let band_mm = units(setup.band_mm, UNITS_PER_MM) as f64 / UNITS_PER_MM;
     if setup.band_mm > 0.0 && band_mm == 0.0 {
         return Err(Error::Band(setup.band_mm));
     }
+    let Some(prepared) = job.prepare()? else {
+        return Ok(Program::default());
+    };
+    let bbox_mm = prepared.bbox_mm;
+    let bands = bands(prepared, band_mm)?;
+    mixed_settings(job, &bands)?;
     let mut c = vec![Command::Raw("IN;".to_string())];
     feed(&mut c, setup.feed_before_mm);
-    for (k, (bottom, operations)) in bands(&prepared, band_mm)?.into_iter().enumerate() {
+    for (k, (bottom, operations)) in bands.into_iter().enumerate() {
         if k > 0 {
+            // Lift the blade so the feed between bands does not drag it across the media.
+            c.push(Command::Raw("PU;".to_string()));
             feed(&mut c, band_mm);
         }
         let p = y_up(job, bottom, UNITS_PER_MM);
@@ -142,7 +151,28 @@ pub fn encode_with(setup: &Setup, job: &Job) -> Result<Program, Error> {
     c.push(Command::Raw("PU;".to_string()));
     c.push(Command::Raw("SP0;".to_string()));
     feed(&mut c, setup.feed_after_mm);
-    Ok(Program { commands: c, bbox_mm: Some(prepared.bbox_mm), framing: Framing::Newline, registration_wait: None })
+    Ok(Program { commands: c, bbox_mm: Some(bbox_mm), framing: Framing::Newline, registration_wait: None })
+}
+
+/// Refuses a banded job where an operation that leaves a speed, force or acceleration unset cuts
+/// in a band after the first, before any operation sets that value, while a later operation sets
+/// it. The first band cuts it with the panel's value and the later band with the value the later
+/// operation sent. An unset operation after one that sets the value gets that value in every band.
+fn mixed_settings(job: &Job, bands: &[Band]) -> Result<(), Error> {
+    let set = |op: &Operation| [op.settings.speed.is_some(), op.settings.force.is_some(), op.settings.acceleration.is_some()];
+    for (i, name) in ["speed", "force", "acceleration"].into_iter().enumerate() {
+        // The program sends only the operations each band holds (a bounding-box job, its first).
+        for (_, operations) in bands.iter().skip(1) {
+            let sent = job.operations.iter().zip(operations);
+            let Some(setter) = sent.clone().position(|(op, _)| set(op)[i]) else {
+                break;
+            };
+            if sent.take(setter).any(|(_, paths)| !paths.is_empty()) {
+                return Err(Error::BandSettings(name));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `VS`, `FS` and `AS` for the values an operation sets, then `FC` when the setup asks for it.
@@ -169,10 +199,10 @@ fn feed(c: &mut Vec<Command>, mm: f64) {
 type Band = (f64, Vec<Vec<Path>>);
 
 /// Each band, top band first. One band holding everything when `band_mm` is 0.
-fn bands(prepared: &Prepared, band_mm: f64) -> Result<Vec<Band>, Error> {
+fn bands(prepared: Prepared, band_mm: f64) -> Result<Vec<Band>, Error> {
     let (top, bottom) = (prepared.bbox_mm.0, prepared.bbox_mm.2);
     if band_mm <= 0.0 {
-        return Ok(vec![(bottom, prepared.operations.clone())]);
+        return Ok(vec![(bottom, prepared.operations)]);
     }
     // Counted in whole plotter units, so a height that is a whole number of bands is not pushed
     // into one more band by a rounding error in millimetres.

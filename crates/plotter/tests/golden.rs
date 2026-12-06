@@ -263,14 +263,35 @@ fn hpgl_feeds_and_bands() {
     assert_eq!(
         banded.transcript().join(" "),
         "IN; SP1; PU0,160; PD400,160,400,0; PU0,0; PD0,160; \
-         PG160; SP1; PU400,160; PD400,0; PU0,0; PD0,160; \
-         PG160; SP1; PU400,160; PD400,80,0,80,0,160; PU; SP0;"
+         PU; PG160; SP1; PU400,160; PD400,0; PU0,0; PD0,160; \
+         PU; PG160; SP1; PU400,160; PD400,80,0,80,0,160; PU; SP0;"
     );
     assert_eq!(banded.bbox_mm, Some((0.0, 0.0, 10.0, 10.0)));
     // A band length is rounded to whole plotter units, for the clipping as for the feeds.
     let rounded = hpgl::encode_with(&hpgl::Setup { band_mm: 4.01, ..d }, &job(square(), None, None)).unwrap();
     assert_eq!(rounded, banded);
     assert_eq!(hpgl::encode_with(&hpgl::Setup { band_mm: 0.01, ..d }, &job(square(), None, None)), Err(Error::Band(0.01)));
+    // A job with no geometry is refused the same way, and is empty with a valid band.
+    assert_eq!(hpgl::encode_with(&hpgl::Setup { band_mm: 0.01, ..d }, &job(vec![], None, None)), Err(Error::Band(0.01)));
+    assert_eq!(hpgl::encode_with(&hpgl::Setup { band_mm: 4.0, ..d }, &job(vec![], None, None)), Ok(Program::default()));
+    // A first operation without a force that a later one sets is refused in more than one band,
+    // where it would cut a later band with the other's force. One band keeps it.
+    let mut mixed = job(square(), None, None);
+    mixed.operations.push(Operation { holder: 2, paths: square(), ..Operation::default() });
+    mixed.operations[1].settings.force = Some(50);
+    assert_eq!(hpgl::encode_with(&hpgl::Setup { band_mm: 4.0, ..d }, &mixed), Err(Error::BandSettings("force")));
+    assert!(hpgl::encode_with(&hpgl::Setup { band_mm: 10.0, ..d }, &mixed).is_ok());
+    // A bounding-box job sends only its first operation, so the others' settings do not count.
+    let mut outline = mixed.clone();
+    outline.bbox_only = true;
+    assert!(hpgl::encode_with(&hpgl::Setup { band_mm: 4.0, ..d }, &outline).is_ok());
+    // An unset operation that cuts nothing in the later bands does not count.
+    let mut top = mixed.clone();
+    top.operations[0].paths = vec![vec![(0.0, 0.0), (10.0, 0.0)]];
+    assert!(hpgl::encode_with(&hpgl::Setup { band_mm: 4.0, ..d }, &top).is_ok());
+    // An unset operation after one that sets the force gets that force in every band.
+    mixed.operations.swap(0, 1);
+    assert!(hpgl::encode_with(&hpgl::Setup { band_mm: 4.0, ..d }, &mixed).is_ok());
     // A design three bands tall is three bands, whatever the millimetre arithmetic gives.
     let three = hpgl::encode_with(&hpgl::Setup { band_mm: 100.1, ..d }, &job(vec![vec![(0.0, 0.0), (0.0, 300.3)]], None, None)).unwrap();
     assert_eq!(three.transcript().iter().filter(|l| l.starts_with("PG")).count(), 2);
