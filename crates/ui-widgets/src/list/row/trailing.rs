@@ -61,8 +61,7 @@ impl TrailingFace {
 
     /// A toggle face showing `off` while off and `on` while `is_on`.
     pub fn toggle_icons(off: IconSpec<'static>, on: IconSpec<'static>, is_on: bool) -> Self {
-        let _ = (off, on, is_on);
-        todo!("bk.F1")
+        TrailingFace::Toggle { icon: off, on_icon: Some(on), on: is_on }
     }
 
     /// A disclosure face of `open`.

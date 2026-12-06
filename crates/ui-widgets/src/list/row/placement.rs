@@ -268,15 +268,15 @@ impl ListRow<'_> {
         }
     }
 
-    /// Takes the toggle columns, their keys, the ones that do not flip in this row, the columns' alignments and the press the collection holds on the row from
-    /// the facts it recorded for this row: an end-aligned column's text ends at the cell's end (mirrored in a
-    /// right-to-left interface) and a numeric column's figures are tabular.
+    /// Takes the toggle columns, their keys, the ones that do not flip in this row, the columns' alignments and cuts and
+    /// the press the collection holds on the row from the facts it recorded for this row: an end-aligned column's text
+    /// ends at the cell's end (mirrored in a right-to-left interface), a numeric column's figures are tabular and a
+    /// line too long for its cell is cut as its column says.
     pub(super) fn adopt_facts(&mut self, env: &EnvView<'_>, id: egui::Id) {
         if let Some(facts) = env.facts_of(id) {
             self.toggle_columns.clone_from(&facts.toggles);
             self.toggle_keys.clone_from(&facts.toggle_keys);
             self.closed_toggles.clone_from(&facts.closed_toggles);
-            // P3(fw-list-rows): ot.F8b
             self.aligns = facts.aligns.iter().map(|(key, align, tabular, wrap)| (key.clone(), halign(*align), *tabular, *wrap)).collect();
             if self.pressed.is_none() {
                 self.pressed.clone_from(&facts.pressed);
@@ -486,9 +486,21 @@ impl ListRow<'_> {
         }
     }
 
-    /// The alignment of a column's text and whether its figures are tabular.
-    pub(super) fn align_of(&self, column: &ColumnKey) -> (HAlign, bool) {
-        self.aligns.iter().find(|(key, ..)| key == column).map_or((HAlign::Start, false), |(_, align, numeric, _)| (*align, *numeric)) // P3(fw-list-rows): ot.F8b
+    /// The alignment of a column's text, whether its figures are tabular and how a line too long for its cell is cut.
+    pub(super) fn align_of(&self, column: &ColumnKey) -> (HAlign, bool, Wrap) {
+        self.aligns
+            .iter()
+            .find(|(key, ..)| key == column)
+            .map_or((HAlign::Start, false, Wrap::Elide), |(_, align, numeric, cut)| (*align, *numeric, *cut))
+    }
+
+    /// Where the thumbnail status badge lies: a status-icon-sized square inside the first thumbnail at its end-bottom corner
+    /// (mirrored in a right-to-left interface), so it adds no height. `None` without a status or a thumbnail.
+    pub(super) fn badge_slot(&self, placed: &Placed, sizes: &Sizes, rtl: bool) -> Option<Rect> {
+        let thumb = placed.first.filter(|_| self.thumb_status.is_some())?;
+        let side = sizes.mark.min(thumb.width()).min(thumb.height());
+        let x = if rtl { thumb.left() } else { thumb.right() - side };
+        Some(Rect::from_min_size(Pos2::new(x, thumb.bottom() - side), Vec2::splat(side)))
     }
 
     /// The look of the text cell of `column`.

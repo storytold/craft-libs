@@ -298,16 +298,11 @@ pub(super) fn quiet_row_ink(cx: &StyleCx<'_>, form: RowForm, rest: Rgba) -> Stat
     ink
 }
 
-/// The ink of a part a colour from data inks (`ListRow::hue`): `color` read against `surface`, the row's own fill
-/// over what it sits on, pushed to the text contrast (`StyleCx::ink_of`). It pairs with the fills as `row_ink_of`
-/// pairs every base, so a selected row keeps the selection's ink and a disabled row `text.disabled`.
+/// The ink of a part a hue inks (`ListRow::hue`): the hue read against `surface`, the row's own fill over what it
+/// sits on, pushed to the text contrast (`StyleCx::hue_ink`). It pairs with the fills as `row_ink_of` pairs every
+/// base, so a selected row keeps the selection's ink and a disabled row `text.disabled`.
 pub(super) fn hued_ink(cx: &StyleCx<'_>, hue: crate::style::Hue, surface: Rgba, form: RowForm) -> Stateful<StyleColor> {
-    // P3(fw-list-rows): ct.C24: the body resolves a data colour as before; the writer calls `hue_ink` for every hue.
-    let base = match hue {
-        crate::style::Hue::Data(color) => cx.ink_of(color, surface),
-        hue => cx.hue_ink(hue, surface),
-    };
-    row_ink_of(cx, base, form)
+    row_ink_of(cx, cx.hue_ink(hue, surface), form)
 }
 
 /// `row_ink` for a base that is already a style colour (a tone). A disabled row's ink is `text.disabled`.

@@ -47,6 +47,8 @@ const STATUS: PartKey = PartKey::new("status");
 pub(super) const STATUS_ACTION: PartKey = PartKey::new("status-action");
 /// The tooltip over a text cell, by its column's position.
 const CELL_TIP: PartKey = PartKey::new("cell-tip");
+/// The status badge on the first thumbnail (`ListRow::thumb_status`): its tip's part and its node.
+const THUMB_STATUS: PartKey = PartKey::new("thumb-status");
 
 /// The name a pattern with `{row}` gives for the row labelled `row`.
 pub(super) fn named(pattern: &Label, row: &str) -> String {
@@ -79,13 +81,15 @@ impl Component for ListRow<'_> {
             surface = surface.border(edge, tokens.stroke.thin);
         }
         let ink = |base: Rgba| row_ink_of(cx, c(base), form);
+        // The label and text cells of a toned row take its tone's ink; a `Neutral` tone reads `text.normal` below.
+        let toned = key.ink == RowInk::Tone && key.tone != Tone::Neutral;
         let base = match key.ink {
-            RowInk::Normal | RowInk::Accent => text.normal,
+            RowInk::Normal | RowInk::Accent | RowInk::Tone => text.normal,
             RowInk::Muted => text.muted,
             RowInk::Dimmed => text.faint,
-            RowInk::Tone => todo!("ot.F7"),
         };
         let label = if key.ink == RowInk::Accent { colors.accent.text } else { base };
+        let text_ink = |base: Rgba| if toned { row_ink_of(cx, cx.tone(key.tone), form) } else { ink(base) };
         // A side menu's row names its place in the large body role, as the menu's buttons do.
         let role = key.role.unwrap_or(match () {
             _ if key.strong => TypeRole::BodyStrong,
@@ -99,7 +103,7 @@ impl Component for ListRow<'_> {
             // A separator is as high as its rule and the room around it.
             metrics: Metrics::new().min_size(Vec2::new(0.0, if key.separator { 0.0 } else { sizes.row })).gap(sizes.gap),
             focus: cx.focus_look(),
-            text: TextLook::new(role, ink(label)),
+            text: TextLook::new(role, text_ink(label)),
             icon: IconLook::new(
                 sizes.icon,
                 match key.tone {
@@ -118,7 +122,7 @@ impl Component for ListRow<'_> {
             toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),
             detail: TextLook::new(TypeRole::Caption, ink(text.faint)),
-            cell: TextLook::new(role, ink(base)),
+            cell: TextLook::new(role, text_ink(base)),
             cell_muted: TextLook::new(role, ink(muted)),
 
             thumb_frame: c(colors.line.frame),
@@ -189,6 +193,13 @@ impl Component for ListRow<'_> {
                 let run = TextRun::new(cell.text.as_str()).role(cx.style.cell.role).wrap(Wrap::Wrap);
                 height.max(cx.layout_at(&run, sizes.cell_room(rect.width())).size().y + sizes.cell_pad)
             });
+        // A cell holding a container and its body is as tall as the body measures, with the room a wrapped cell keeps.
+        let height = self
+            .cell_fields
+            .iter()
+            .filter(|(column, _)| self.body_cells.contains(column))
+            .filter_map(|(_, field)| field.size)
+            .fold(height, |height, size| height.max(size.ideal.y + sizes.cell_pad));
         let height = height + above;
         if cx.proposal == Proposal::Min {
             return Vec2::new(probe_min, height);
@@ -222,7 +233,8 @@ impl Component for ListRow<'_> {
         self.measure_hosted(cx);
         let widths = self.widths(&cx.style.sizes, &|run| cx.layout_at(run, f32::INFINITY).size().x);
         let placed = self.place(&cx.style.sizes, &widths, rect, cx.flow.is_rtl());
-        self.record_cell_bounds(&placed);
+        let badge = self.badge_slot(&placed, &cx.style.sizes, cx.flow.is_rtl());
+        self.record_cell_bounds(&placed, badge);
         self.toggle_parts(&placed, cx);
         for (at, position, _) in &placed.texts {
             if self.cell_selects(*at) {
@@ -313,7 +325,9 @@ impl Component for ListRow<'_> {
                             .tooltip(name.clone());
                     } else if *enabled {
                         let name = self.part_name(*part, name, &cx.words::<ListWords>(), cx.resolved.label);
-                        cx.part(key, shape).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
+                        let on = matches!(face, TrailingFace::Toggle { on: true, .. });
+                        let flags = if on { Flags::CHECKED } else { Flags::empty() };
+                        cx.part(key, shape).flags(flags).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
                         focusable = true;
                     } else {
                         cx.part(key, shape).tooltip(name.clone());
@@ -332,6 +346,14 @@ impl Component for ListRow<'_> {
             let part = cx.part(target.part(), thumb).sense(sense).pointer_only("A thumbnail is a pointer target; the keys act on the row");
             if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
                 part.cursor(cursor.clone());
+            }
+        }
+        // Declared after the thumbnails, so its tip shows over the first one's corner; it senses nothing, so a press
+        // there stays the thumbnail's.
+        if let (Some(status), Some(badge)) = (&self.thumb_status, badge) {
+            let part = cx.part(THUMB_STATUS, badge).pointer_only("A status badge is described in the row's access tree; the keys act on the row");
+            if let Some(tip) = &status.tip {
+                let _ = part.tooltip(tip.clone());
             }
         }
         if let (Some(slot), Some(_)) = (placed.icon, &self.lead_text) {
@@ -546,6 +568,20 @@ impl Component for ListRow<'_> {
                 access.node(LINK.at(at as u64), Role::BUTTON).name = Name::Text(named(name, label));
             }
         }
+        // A thumbnail the row does not show has no recorded rect, so it gets no node.
+        for (target, name, description) in &self.thumb_names {
+            let Some(rect) = self.cell_rect(target.part()) else { continue };
+            let node = access.node(target.part(), Role::IMAGE);
+            node.bounds(rect);
+            node.name = Name::Text(named(name, label));
+            node.description = description.as_ref().map(|text| text.as_str().to_owned());
+        }
+        if let (Some(status), Some(rect)) = (&self.thumb_status, self.cell_rect(THUMB_STATUS)) {
+            let node = access.node(THUMB_STATUS, Role::IMAGE);
+            node.bounds(rect);
+            node.name = Name::Text(status.text.as_str().to_owned());
+            node.description = status.tip.as_ref().map(|tip| tip.as_str().to_owned());
+        }
         for (at, trailing) in self.trailing.iter().enumerate() {
             match &trailing.item {
                 TrailingItem::Text { .. } | TrailingItem::Hosted(_) => {}
@@ -553,13 +589,20 @@ impl Component for ListRow<'_> {
                 TrailingItem::Icon { name, .. } => {
                     access.node(TRAILING_ICON.at(at as u64), Role::IMAGE).name = Name::Text(name.as_str().to_owned());
                 }
-                TrailingItem::Part { part, revealed, .. } if !Self::part_shown(cx, part.part(), *revealed, selected, self.menu_open) => {}
-                TrailingItem::Part { part, face, name, .. } => {
+                TrailingItem::Part { part, face, revealed, .. }
+                    if !Self::part_shown(cx, part.part(), *revealed, matches!(face, TrailingFace::Toggle { on: true, .. }), selected, self.menu_open) => {}
+                TrailingItem::Part { part, face, name, enabled, .. } => {
                     let name = self.part_name(*part, name, &words, label);
-                    let node = access.node(part.part(), Role::BUTTON);
+                    let role = if matches!(face, TrailingFace::Toggle { .. }) { Role::SWITCH } else { Role::BUTTON };
+                    let node = access.node(part.part(), role);
                     node.name = Name::Text(name.as_str().to_owned());
-                    if let TrailingFace::Disclosure { open } = face {
-                        node.expanded(*open);
+                    node.enabled = *enabled;
+                    match face {
+                        TrailingFace::Disclosure { open } => {
+                            node.expanded(*open);
+                        }
+                        TrailingFace::Toggle { on, .. } => node.flags.set(Flags::CHECKED, *on),
+                        _ => {}
                     }
                 }
             }
@@ -682,6 +725,7 @@ impl Component for ListRow<'_> {
         self.paint_statuses(ui, cx, &placed);
         self.paint_cell_fields(ui, cx, &placed);
         self.paint_trailing(ui, cx, &placed);
+        self.paint_outlines(ui, cx, &placed);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RowOutput {
@@ -810,13 +854,16 @@ impl ListRow<'_> {
         if part == TrailingPart::MENU { Label::from(named(&words.more, row)) } else { name.clone() }
     }
 
-    /// Keeps the placed rect of each cell node for the access step: the label cell's is the label band, which spans
-    /// the label column and the empty toggle columns beside it.
-    fn record_cell_bounds(&mut self, placed: &Placed) {
+    /// Keeps the placed rect of each node the access step bounds: the cells (the label cell's is the label band, which
+    /// spans the label column and the empty toggle columns beside it), the thumbnails and the status `badge`.
+    fn record_cell_bounds(&mut self, placed: &Placed, badge: Option<Rect>) {
         let toggles = placed.toggles.iter().map(|(at, cell)| (TOGGLE_CELL.at(*at as u64), *cell));
         let texts = placed.texts.iter().map(|(_, position, cell)| (TEXT_CELL.at(*position as u64), *cell));
         let statuses = placed.statuses.iter().map(|(_, position, cell)| (STATUS.at(*position as u64), *cell));
-        self.cell_bounds = std::iter::once((LABEL_CELL.into(), placed.band)).chain(toggles).chain(texts).chain(statuses).collect();
+        let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb)).enumerate().map(|(at, thumb)| (target_at(at).part(), thumb));
+        let badge = badge.map(|rect| (PartRef::from(THUMB_STATUS), rect));
+        self.cell_bounds =
+            std::iter::once((LABEL_CELL.into(), placed.band)).chain(toggles).chain(texts).chain(statuses).chain(thumbs).chain(badge).collect();
     }
 
     /// The placed rect of the cell node `part`, which `parts` recorded.

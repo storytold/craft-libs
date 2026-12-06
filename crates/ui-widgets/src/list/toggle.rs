@@ -88,6 +88,8 @@ pub struct ToggleCell {
     pub check_box: bool,
     /// A press on the row's own area shows on the cell: the row's click acts on what the cell shows.
     pub row_press: bool,
+    /// The tone the glyph inks in, against the row's surface; `None` keeps the row's quiet glyph ink.
+    pub tone: Option<craft_theme::variant::Tone>,
 }
 
 impl ToggleCell {
@@ -105,6 +107,7 @@ impl ToggleCell {
             empty_off: false,
             check_box: false,
             row_press: false,
+            tone: None,
         }
     }
 
@@ -182,9 +185,9 @@ impl ToggleCell {
 
     /// The glyph inks in `tone` against the row surface.
     #[must_use]
-    pub fn tone(self, tone: craft_theme::variant::Tone) -> Self {
-        let _ = tone;
-        todo!("ly.F24")
+    pub fn tone(mut self, tone: craft_theme::variant::Tone) -> Self {
+        self.tone = Some(tone);
+        self
     }
 
     /// Whether an off cell draws its off icon, under the pointer when `hovered`.

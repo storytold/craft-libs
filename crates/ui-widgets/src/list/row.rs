@@ -333,6 +333,8 @@ pub struct ListRow<'a> {
     /// in a run of rows.
     #[prop]
     pub(super) run: Option<RowRun>,
+    /// An outline inside the row's rect in its tone's ink (`outline`): a soloed layer.
+    pub(super) outline: Option<Tone>,
     /// The row is the divider that sets a group off (`GroupHeads::Rule`): a rule across the row, no title, no disclosure
     /// and no focus stop; the label stays its accessible name.
     pub(super) rule_head: bool,
@@ -442,6 +444,12 @@ pub struct ListRow<'a> {
     /// corner brackets whether or not the row is selected.
     #[prop(into, name = "thumb_target")]
     pub(super) targets: ThumbTargets,
+    /// The thumbnails outlined in a tone (`thumb_outline`), each once.
+    pub(super) thumb_outlines: Vec<(ThumbTarget, Tone)>,
+    /// The names, each a pattern with `{row}`, and descriptions of thumbnails (`thumb_name`), each once.
+    pub(super) thumb_names: Vec<(ThumbTarget, Label, Option<Label>)>,
+    /// The status badge at the first thumbnail's end-bottom corner (`thumb_status`).
+    pub(super) thumb_status: Option<CellStatus>,
     pub(super) trailing: Vec<Trailing<'a>>,
     /// The components under the label band's text, in one line (`below`).
     pub(super) below: Vec<Hosted<'a>>,
@@ -449,6 +457,8 @@ pub struct ListRow<'a> {
     pub(super) cell_fields: Vec<(ColumnKey, Hosted<'a>)>,
     /// Columns whose field is followed by their text cell.
     pub(super) field_suffixes: Vec<ColumnKey>,
+    /// The columns whose cell holds a container and its body (`cell_body`): the row grows to hold them.
+    pub(super) body_cells: Vec<ColumnKey>,
     /// The row's depth in a tree, which indents it; `None` for a row of a flat list.
     /// The row is at `depth` levels of a tree: indented by it, an `AccessKit` tree item.
     #[prop]
@@ -529,6 +539,7 @@ impl<'a> ListRow<'a> {
             thumbnails_only: false,
             stripe: None,
             run: None,
+            outline: None,
             rule_head: false,
             label_spans: Vec::new(),
             highlight: false,
@@ -569,10 +580,14 @@ impl<'a> ListRow<'a> {
             first: None,
             extras: Vec::new(),
             targets: ThumbTargets::default(),
+            thumb_outlines: Vec::new(),
+            thumb_names: Vec::new(),
+            thumb_status: None,
             trailing: Vec::new(),
             below: Vec::new(),
             cell_fields: Vec::new(),
             field_suffixes: Vec::new(),
+            body_cells: Vec::new(),
             depth: None,
             group: None,
             disclosure_by_host: false,
@@ -671,32 +686,40 @@ impl<'a> ListRow<'a> {
 
     /// An outline inside the row's rect in the ink of `tone`, drawn after the selection fill and before the focus ring.
     #[must_use]
-    pub fn outline(self, tone: Tone) -> Self {
-        let _ = tone;
-        todo!("ly.F23")
+    pub fn outline(mut self, tone: Tone) -> Self {
+        self.outline = Some(tone);
+        self
     }
 
     /// An outline round the thumbnail `target` in the ink of `tone`, drawn after the selection fill and before the
     /// focus ring.
     #[must_use]
-    pub fn thumb_outline(self, target: ThumbTarget, tone: Tone) -> Self {
-        let _ = (target, tone);
-        todo!("ly.F23")
+    pub fn thumb_outline(mut self, target: ThumbTarget, tone: Tone) -> Self {
+        self.thumb_outlines.retain(|(held, _)| *held != target);
+        self.thumb_outlines.push((target, tone));
+        self
     }
 
     /// Whether the trailing part `part` is enabled: a disabled part is dimmed, takes no press and reads as disabled.
     #[must_use]
-    pub fn part_enabled(self, part: TrailingPart, on: bool) -> Self {
-        let _ = (part, on);
-        todo!("bk.F2")
+    pub fn part_enabled(mut self, part: TrailingPart, on: bool) -> Self {
+        let held = self.trailing.iter_mut().find_map(|trailing| match &mut trailing.item {
+            TrailingItem::Part { part: have, enabled, .. } if *have == part => Some(enabled),
+            _ => None,
+        });
+        debug_assert!(held.is_some(), "trailing part {part:?} is not in the row");
+        if let Some(enabled) = held {
+            *enabled = on;
+        }
+        self
     }
 
     /// A tone badge at the first thumbnail's end-bottom corner with the tip `status.tip`; it does not change the row's
     /// height and does nothing for a row without a thumbnail.
     #[must_use]
-    pub fn thumb_status(self, status: CellStatus) -> Self {
-        let _ = status;
-        todo!("bk.F4")
+    pub fn thumb_status(mut self, status: CellStatus) -> Self {
+        self.thumb_status = Some(status);
+        self
     }
 
     /// A status cell in `column`: a tone icon, toned text, a multi-line tip and a focusable action link. It takes the
@@ -771,6 +794,7 @@ impl<'a> ListRow<'a> {
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R + 'a,
         output: impl FnOnce(Inner<C::Output, R>) + 'a,
     ) -> Self {
+        self.body_cells.push(column.clone());
         self.cell_fields.push((column, Hosted { item: Some(Box::new(HostingBody::new(container, body, output))), size: None }));
         self
     }
@@ -830,9 +854,10 @@ impl<'a> ListRow<'a> {
     /// The AccessKit name and description of the thumbnail `target`: `name` is a whole pattern with `{row}` for the row's
     /// label, as [`thumb_link`](Self::thumb_link) takes it. Without it a thumbnail has no name.
     #[must_use]
-    pub fn thumb_name(self, target: ThumbTarget, name: impl Into<Label>, description: Option<Label>) -> Self {
-        let _ = (target, name, description);
-        todo!("ly.F28")
+    pub fn thumb_name(mut self, target: ThumbTarget, name: impl Into<Label>, description: Option<Label>) -> Self {
+        self.thumb_names.retain(|(held, ..)| *held != target);
+        self.thumb_names.push((target, name.into(), description));
+        self
     }
 
     /// A text at the trailing end, in the caption role and `text.muted`, as wide as it measures, that always shows.

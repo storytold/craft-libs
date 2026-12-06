@@ -5,8 +5,8 @@ use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{TrailingFace, TrailingItem, cell_key, field_key, trailing_run};
-use super::{LabelUnderline, ListRow, RowRun};
-use crate::buttons::IconButton;
+use super::{LabelUnderline, ListRow, RowRun, ThumbTarget};
+use crate::buttons::{IconButton, ToggleButton};
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Styled as _, item_part_open};
 use crate::controls::disclosure::Disclosure;
@@ -19,10 +19,12 @@ use craft_theme::ControlSize;
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 impl ListRow<'_> {
-    /// Whether the trailing part `key` shows: a `revealed` one only on a hovered or `selected` row, while it has focus
-    /// or while the menu it opens is open. A part that does not show is neither painted nor exposed.
-    pub(super) fn part_shown(cx: &Cx<'_, Self>, key: PartRef, revealed: bool, selected: bool, menu_open: bool) -> bool {
+    /// Whether the trailing part `key` shows: a `revealed` one only on a hovered or `selected` row, while it has focus,
+    /// while the menu it opens is open, or while it is a toggle that is `on`. A part that does not show is neither
+    /// painted nor exposed.
+    pub(super) fn part_shown(cx: &Cx<'_, Self>, key: PartRef, revealed: bool, on: bool, selected: bool, menu_open: bool) -> bool {
         !revealed
+            || on
             || cx.response.hovered()
             || selected
             || menu_open
@@ -53,9 +55,10 @@ impl ListRow<'_> {
                         item.show(ui, field_key(at), Rect::from_center_size(slot.center(), Vec2::new(slot.width(), height)));
                     }
                 }
-                TrailingItem::Part { part, face, enabled, revealed, .. } => {
+                TrailingItem::Part { part, face, name, enabled, revealed } => {
                     let key = part.part();
-                    if !Self::part_shown(cx, key, *revealed, selected, self.menu_open) {
+                    let on = matches!(face, TrailingFace::Toggle { on: true, .. });
+                    if !Self::part_shown(cx, key, *revealed, on, selected, self.menu_open) {
                         continue;
                     }
                     match face {
@@ -72,7 +75,16 @@ impl ListRow<'_> {
                         TrailingFace::Strong(text) => {
                             ui.draw().text(*slot, &trailing_run(text, true));
                         }
-                        TrailingFace::Toggle { .. } => todo!("bk.F1"),
+                        TrailingFace::Toggle { icon, on_icon, on } => {
+                            let mut button = ToggleButton::new(name.clone(), Bind::given(*on))
+                                .icon(icon.clone())
+                                .icon_only()
+                                .enabled(*enabled);
+                            if let Some(on_icon) = on_icon {
+                                button = button.on_icon(on_icon.clone());
+                            }
+                            ui.face(key, button);
+                        }
                     }
                 }
             }
@@ -81,6 +93,7 @@ impl ListRow<'_> {
 
     pub(super) fn paint_toggles(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let icon = cx.style.sizes.mark;
+        let form = RowForm::of(self.option, self.command);
         for (at, cell) in &placed.toggles {
             let toggle = &self.toggles[*at];
             let part = TOGGLE.at(*at as u64);
@@ -103,10 +116,14 @@ impl ListRow<'_> {
                     };
                     if let Some(id) = shown {
                         let spec = IconSpec::svg(id.clone());
-                        let spec = if toggle.fill.is_some() {
-                            spec.ink(Ink::OnDark)
-                        } else {
-                            spec.color(glyph_ink(cx, part, toggle.state == ToggleState::On))
+                        // A toned glyph reads in its tone against the row's surface; a cell that does not flip keeps
+                        // the disabled ink its state gives it.
+                        let spec = match (toggle.fill, toggle.tone.filter(|_| !self.toggle_closed(toggle))) {
+                            (Some(_), _) => spec.ink(Ink::OnDark),
+                            (None, Some(tone)) => {
+                                spec.color(cx.resolve(&ui.with_style(cx.resolved.variant, |scx| row_ink_of(scx, scx.tone(tone), form))))
+                            }
+                            (None, None) => spec.color(glyph_ink(cx, part, toggle.state == ToggleState::On)),
                         };
                         ui.draw().icon(Rect::from_center_size(cell.center(), Vec2::splat(icon)), &spec);
                     }
@@ -157,6 +174,41 @@ impl ListRow<'_> {
             let side = Rect::from_center_size(slot.center(), Vec2::splat(style.sizes.icon));
             let color = glyph_ink(cx, LINK.at(at as u64), *linked);
             ui.draw().icon(side, &IconSpec::svg(id).color(color));
+        }
+        if let (Some(status), Some(slot)) = (&self.thumb_status, self.badge_slot(placed, &style.sizes, cx.env.direction().is_rtl()))
+            && let Some(icon) = tone_icon(status.tone)
+        {
+            let form = RowForm::of(self.option, self.command);
+            let badge = cx.resolve(&ui.with_style(cx.resolved.variant, |scx| row_ink_of(scx, scx.tone(status.tone), form)));
+            ui.draw().icon(slot, &IconSpec::svg(IconId::new(icon)).color(badge));
+        }
+    }
+
+    /// Paints the row's outline (`outline`) inside its rect and each thumbnail outline (`thumb_outline`) just outside
+    /// its thumbnail and inside the row, at the thick stroke in their tones' inks. The row paints them last, over its
+    /// content and its selection fill and under the focus ring the collection draws after it; they never reach a
+    /// neighbouring row.
+    pub(super) fn paint_outlines(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
+        if self.outline.is_none() && self.thumb_outlines.is_empty() {
+            return;
+        }
+        let row = self.outline.map(|tone| ui.with_style(cx.resolved.variant, |scx| scx.tone(tone)));
+        let thumbs: Vec<(ThumbTarget, StyleColor)> =
+            self.thumb_outlines.iter().map(|(target, tone)| (*target, ui.with_style(cx.resolved.variant, |scx| scx.tone(*tone)))).collect();
+        let draw = ui.draw();
+        let width = draw.width(StrokeWidth::Thick);
+        // A rect's stroke lies inside it, so each outline stays wholly inside the row.
+        if let Some(color) = row {
+            draw.stroke(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), StrokeWidth::Thick, color);
+        }
+        let rects = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb));
+        for (at, thumb) in rects.enumerate() {
+            for (target, color) in &thumbs {
+                if *target == target_at(at) {
+                    let around = thumb.expand(width).intersect(cx.rect);
+                    draw.stroke(&PaintShape::Rect(around, CornerRadius::ZERO), StrokeWidth::Thick, *color);
+                }
+            }
         }
     }
 
@@ -288,11 +340,11 @@ impl ListRow<'_> {
     /// The text cell `at` as a run in its column's look, without its colour.
     pub(super) fn cell_run(&self, style: &ListRowStyle, at: usize) -> TextRun<'_> {
         let text = &self.texts[at];
-        let (align, numeric) = self.align_of(&text.column);
+        let (align, numeric, cut) = self.align_of(&text.column);
         let mut span = Span::new(text.text.as_str());
         span.tabular = numeric;
         let run = TextRun::spans(vec![span]).role(self.cell_look(style, &text.column).role).align(align);
-        if text.wrap { run.wrap(Wrap::Wrap) } else { run.elide() }
+        if text.wrap { run.wrap(Wrap::Wrap) } else { run.wrap(cut) }
     }
 
     /// Whether the text cell `at` is a selection part: wrapped text in a column `cell_selectable` names.

@@ -1,6 +1,9 @@
 //! Stories of the row types of the list family: `ListRow`.
 
-use super::{CellStatus, HueTarget, LabelUnderline, ListRow, RowInk, RowRun, ThumbRows, ThumbSize, TrailingFace, TrailingPart};
+use super::{
+    CellStatus, HueTarget, LabelUnderline, ListRow, RowInk, RowRun, ThumbRows, ThumbSize, ThumbTarget, ToggleCell, TrailingFace, TrailingPart,
+};
+use crate::buttons::Button;
 use crate::contract::{SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
 use crate::layout_components::Stack;
 use crate::primitives::{ContentPainterCx, IconSpec, Span, StrokeWidth};
@@ -207,16 +210,98 @@ fn list_row_status_cell(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         (NAME, Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(split, height))),
         (WARNINGS, Rect::from_min_max(Pos2::new(split, 0.0), Pos2::new(left + width, height))),
     ];
-    // The columns are screen rects: under right-to-left the name column is at the right.
-    if Env::of(ui).view().direction().is_rtl() {
-        for (_, cell) in &mut cells {
-            *cell =
-                Rect::from_min_max(Pos2::new(2.0 * left + width - cell.max.x, cell.min.y), Pos2::new(2.0 * left + width - cell.min.x, cell.max.y));
-        }
-    }
+    in_reading_order(ui, &mut cells, left, width);
     let status = CellStatus::new(Tone::Warn, "2 warnings")
         .tip("The file has form fields that will be flattened.\nIts bookmarks point to pages that are not kept.")
         .action("Details");
     // The row spans its columns, as a list's row does: the reflection of its cells is the reflection in the row.
     show_as_only_item_across(ui, ListRow::new("report.pdf").cells(&cells).cell_status(WARNINGS, status), Rangef::new(left, left + width)).into()
+}
+
+/// Makes the column rects of `left..left + width`, laid out from the left, screen rects: under right-to-left the
+/// first column is at the right.
+fn in_reading_order(ui: &Ui, cells: &mut [(ColumnKey, Rect)], left: f32, width: f32) {
+    if Env::of(ui).view().direction().is_rtl() {
+        for (_, cell) in cells {
+            *cell =
+                Rect::from_min_max(Pos2::new(2.0 * left + width - cell.max.x, cell.min.y), Pos2::new(2.0 * left + width - cell.min.x, cell.max.y));
+        }
+    }
+}
+
+fn eye(on: bool) -> IconSpec<'static> {
+    IconSpec::svg(IconId::new(if on { "eye" } else { "eye_off" }))
+}
+
+/// Trailing toggles: one off, one on and revealed (it shows without hover while on), and a disabled part beside them.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_trailing_toggles(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Normal map").trailing_part(TrailingPart::new(0), TrailingFace::toggle_icons(eye(false), eye(true), false), "Preview Normal map"),
+            ListRow::new("Ambient occlusion").trailing_part_revealed(
+                TrailingPart::new(0),
+                TrailingFace::toggle_icons(eye(false), eye(true), true),
+                "Preview Ambient occlusion",
+            ),
+            ListRow::new("Curvature")
+                .trailing_part(TrailingPart::new(0), TrailingFace::Icon(IconSpec::svg(IconId::new("settings"))), "Curvature options")
+                .part_enabled(TrailingPart::new(0), false),
+        ]
+    })
+}
+
+/// A warning badge on a thumbnail, with its tip.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_thumb_status(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let status = CellStatus::new(Tone::Warn, "Out of date").tip("The mesh changed after this map was baked.\nBake it again to update it.");
+    let row = ListRow::new("Ambient occlusion")
+        .thumb(ThumbSize::Medium, thumb)
+        .thumb_name(ThumbTarget::First, "Preview of {row}", Some("The baked map as it looks now".into()))
+        .thumb_status(status);
+    show_as_only_item(ui, row).into()
+}
+
+/// A cell holding a stack of two controls, one over the other: the row is as tall as the stack.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_composite_cell(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const BAKE: ColumnKey = ColumnKey::new("bake");
+    let (left, width, height) = (ui.cursor().min.x, ui.available_width(), ui.spacing().interact_size.y);
+    let split = left + width * 0.5;
+    let mut cells = [
+        (NAME, Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(split, height))),
+        (BAKE, Rect::from_min_max(Pos2::new(split, 0.0), Pos2::new(left + width, height))),
+    ];
+    in_reading_order(ui, &mut cells, left, width);
+    let row = ListRow::new("Normal map").cells(&cells).cell_body(
+        BAKE,
+        Stack::new(),
+        |ui, _| {
+            let _ = Button::new("Bake").show(ui);
+            let _ = Button::new("Clear").show(ui);
+        },
+        |_| {},
+    );
+    show_as_only_item_across(ui, row, Rangef::new(left, left + width)).into()
+}
+
+/// A row outline, a thumbnail outline and a toggle glyph in a tone.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_outlines(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const EYE: ColumnKey = ColumnKey::new("eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let (left, width, height) = (ui.cursor().min.x, ui.available_width(), ui.spacing().interact_size.y);
+    let mut cells = [
+        (EYE, Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(left + height, height))),
+        (NAME, Rect::from_min_max(Pos2::new(left + height, 0.0), Pos2::new(left + width, height))),
+    ];
+    in_reading_order(ui, &mut cells, left, width);
+    show_rows(ui, move || {
+        vec![
+            ListRow::new("Soloed layer").outline(Tone::Accent),
+            ListRow::new("Layer with mask").thumb(ThumbSize::Medium, thumb).extra_thumb(thumb).thumb_outline(ThumbTarget::Extra(0), Tone::Info),
+            ListRow::new("Toned toggle").cells(&cells).toggle(ToggleCell::eye(EYE, true).tone(Tone::Warn)),
+        ]
+    })
 }
