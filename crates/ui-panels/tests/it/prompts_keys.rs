@@ -73,3 +73,35 @@ fn a_dialog_look_save_question_centres_its_title_where_message_prompts_start_the
     assert!(prompt < 0.25, "under the prompt look the title starts its row: {prompt}");
     assert!(dialog > 0.25 && dialog < 0.75, "under the dialog look the title stands about the centre: {dialog}");
 }
+
+/// The answers' button variants of a prompt under `look`, in an app whose other dialogs have filled buttons at the
+/// start edge under a title bar (FilmCraft's).
+fn answer_variants(look: craft_ui::dialog::PromptLook) -> Vec<craft_theme::Variant> {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(StandardPrompt::new(PromptKind::TrashVectorMask).automation_key("p"));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture
+        .root_value(craft_ui::sections::DialogButtonLook::Filled)
+        .root_value(craft_ui::sections::DialogFooterLook::Start)
+        .root_value(craft_ui::dialog::DialogHeaderLook::Band)
+        .root_value(look);
+    fixture.idle(6);
+    fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect()
+}
+
+/// A message-box prompt (`PromptLook::Message`) gives its answers round ends (`DialogButtonLook::Pill`): the accent
+/// answer solid and the other outlined, whatever footer look the app's dialogs take; a dialog-look prompt keeps the
+/// app's buttons.
+#[trial]
+fn a_message_prompt_rounds_its_answers_and_a_dialog_prompt_keeps_the_apps_buttons() {
+    use craft_ui::buttons::{FILLED, PILL_ACCEPT, PILL_OUTLINE};
+    use craft_ui::dialog::PromptLook;
+    let dialog = answer_variants(PromptLook::Dialog);
+    assert!(dialog.contains(&FILLED), "the dialog-look prompt keeps the app's filled buttons: {dialog:?}");
+    assert!(!dialog.contains(&PILL_ACCEPT) && !dialog.contains(&PILL_OUTLINE), "and no round ends: {dialog:?}");
+    let message = answer_variants(PromptLook::Message);
+    assert!(message.contains(&PILL_ACCEPT), "the accent answer is a solid pill: {message:?}");
+    assert!(message.contains(&PILL_OUTLINE), "the other answer is an outlined pill: {message:?}");
+    assert!(!message.contains(&FILLED), "no filled tile is left: {message:?}");
+}
