@@ -222,6 +222,9 @@ impl Reader {
                 self.st.border_side = w.chars().last();
             }
             "trowd" => {
+                if self.st.itap > 0 && self.st.itap < self.table_level() {
+                    self.set_table_level(self.st.itap);
+                }
                 self.tables.defs.clear();
                 self.tables.def_cur = CellDef::default();
                 self.tables.row_header = false;
@@ -415,7 +418,10 @@ impl Reader {
         // destination belongs to the nested row that just supplied its cells.
         let skip = match word {
             "nonesttables" => true,
-            "nesttableprops" if self.table_level() > 1 && self.st.dest == Dest::Body => false,
+            "nesttableprops" if self.table_level() > 1 && self.st.dest == Dest::Body => {
+                self.st.itap = self.table_level();
+                false
+            }
             "fldinst" | "bkmkstart" => false,
             _ => starred,
         };

@@ -784,6 +784,10 @@ impl Writer {
                 FBlock::Table(t) => {
                     cur_list = None;
                     if depth < model::MAX_DEPTH {
+                        // Return to the parent cell between consecutive child tables.
+                        if intbl && i > 0 && matches!(blocks[i - 1], FBlock::Table(_)) {
+                            self.empty_cell_end(depth, "\\par", out);
+                        }
                         self.table(t, out, depth + 1);
                         if i + 1 == n && intbl && !last_end.is_empty() {
                             self.empty_cell_end(depth, last_end, out);

@@ -2468,3 +2468,44 @@ fn nested_table_cells_survive_import_and_round_trip() {
     let doc = import(rtf).unwrap();
     check(&parse(export(&doc).as_bytes()).unwrap());
 }
+
+#[test]
+fn adjacent_nested_tables_keep_their_boundary_after_export() {
+    use craft_wordmodel::{Block, Document, Table};
+    use std::sync::Arc;
+    let mut doc = Document::new();
+    let mut outer = Table::new(1, 1, 250.0);
+    for text in ["first table", "second table"] {
+        let mut table = Table::new(1, 1, 100.0);
+        table.rows[0].cells[0] = craft_wordmodel::Cell::with_text(text);
+        outer.rows[0].cells[0].blocks.push(Arc::new(Block::Table(table)));
+    }
+    doc.body = vec![Arc::new(Block::Table(outer))];
+    let flow = parse(export(&doc).as_bytes()).unwrap();
+    let FBlock::Table(outer) = &flow.blocks[0] else { panic!("outer table") };
+    let nested: Vec<_> = outer.rows[0][0]
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            FBlock::Table(table) => Some(table.rows[0][0].text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(nested, ["first table", "second table"]);
+}
+
+#[test]
+fn parent_row_definitions_are_read_at_the_explicit_table_depth() {
+    let rtf = br"{\rtf1\ansi
+\trowd\cellx2000\cellx4000 first\cell row\cell\row
+\pard\intbl\itap2 child\nestcell
+{\*\nesttableprops\trowd\itap2\cellx1000\nestrow}
+\pard\intbl\itap1\trowd\clmgf\cellx2000\clmrg\cellx4000
+ parent\cell \cell\row}";
+    let flow = parse(rtf).unwrap();
+    let FBlock::Table(outer) = &flow.blocks[0] else { panic!("outer table") };
+    assert_eq!(outer.rows.len(), 2);
+    let [merged] = outer.rows[1].as_slice() else { panic!("expected one merged cell") };
+    assert_eq!(merged.colspan, 2);
+    assert!(matches!(merged.blocks.first(), Some(FBlock::Table(_))));
+}

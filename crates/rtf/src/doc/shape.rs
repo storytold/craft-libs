@@ -201,6 +201,7 @@ impl Reader {
                 }
                 self.st.dest = Dest::Body;
                 self.st.intbl = false;
+                self.st.itap = 0;
             }
             _ if first_in_group => self.st.dest = Dest::Skip,
             _ => {}
