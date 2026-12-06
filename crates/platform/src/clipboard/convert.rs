@@ -14,9 +14,11 @@ pub(crate) fn rgba8_image(data: &[u8]) -> Option<ClipboardImage> {
     Some(ClipboardImage { width, height, rgba: rgba.to_vec() })
 }
 
-/// The most bytes read of one list of copied files: 4 KiB for each of the default limit's files.
+/// The most bytes read of one list of copied files: for each of the default limit's files, a
+/// `file://` URI of a 4 KiB path with every byte escaped as `%XX`, and its CRLF; then 16 bytes
+/// for GNOME Files' first line.
 #[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
-pub(super) const FILE_LIST_BYTES: u64 = ClipboardLimits::DEFAULT.files as u64 * 4096;
+pub(super) const FILE_LIST_BYTES: u64 = ClipboardLimits::DEFAULT.files as u64 * ("file://".len() as u64 + 3 * 4096 + 2) + 16;
 
 /// The local files a `text/uri-list` names, in order ([`file_uri_path`]). Each line holds one URI
 /// and a line that starts with `#` is a comment (RFC 2483, section 5); lines end in CRLF or LF.
@@ -216,5 +218,18 @@ mod tests {
         for list in [&b"move\nfile:///a.svg"[..], b"file:///a.svg\nfile:///b.svg", b"copy", b"", b"Copy\nfile:///a.svg"] {
             assert!(parse_gnome_copied_files(list, MAX).is_empty(), "{}", String::from_utf8_lossy(list));
         }
+    }
+
+    // The limit's count of the longest paths (4,095 bytes), every byte that may be escaped written
+    // as `%XX`, fits in the bytes a file-list read takes.
+    #[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    #[test]
+    fn the_file_list_read_holds_the_limit_of_escaped_longest_paths() {
+        let path = format!("/{}{}", format!("{}/", " ".repeat(254)).repeat(16), " ".repeat(14));
+        assert_eq!(path.len(), 4095);
+        let uri = format!("file://{}\r\n", path.replace(' ', "%20"));
+        let list = format!("copy\r\n{}", uri.repeat(MAX));
+        assert!(list.len() as u64 <= super::FILE_LIST_BYTES, "{} > {}", list.len(), super::FILE_LIST_BYTES);
+        assert_eq!(parse_gnome_copied_files(list.as_bytes(), MAX).len(), MAX);
     }
 }

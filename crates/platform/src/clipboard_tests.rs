@@ -300,5 +300,18 @@ fn a_gnome_list_reads_as_files_and_a_long_list_is_too_large() {
     assert_eq!(ClipboardLimits::DEFAULT.files, 1024);
     let list = |n: usize| (0..n).map(|i| format!("file:///tmp/f{i}.svg\r\n")).collect::<String>().into_bytes();
     assert_eq!(held(&[Flavor::new(URI_LIST, list(1024))]).read_files().unwrap().unwrap().len(), 1024);
-    assert_eq!(held(&[Flavor::new(URI_LIST, list(1025))]).read_files(), Err(ClipboardError::TooLarge { limit: 1024 }));
+    let too_many = held(&[Flavor::new(URI_LIST, list(1025))]).read_files();
+    assert_eq!(too_many, Err(ClipboardError::TooManyFiles { limit: 1024 }));
+    assert_eq!(too_many.unwrap_err().to_string(), "What's on the clipboard is too large to paste (more than 1024 files).");
+}
+
+// With no display to reach, a read of copied files answers Unavailable, as other reads do, not nothing.
+#[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+#[test]
+fn copied_files_without_a_display_are_unavailable() {
+    if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return;
+    }
+    let mut clipboard = SystemClipboard::new();
+    assert_eq!(clipboard.read_files(16), Err(ClipboardError::Unavailable));
 }

@@ -256,6 +256,8 @@ impl SystemClipboard {
     fn copied_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
         #[cfg(all(unix, not(target_os = "macos")))]
         {
+            // No clipboard at all answers Unavailable, as the other reads do.
+            self.open()?;
             let listed = offer::read_uri_list(&mut self.offer, FILE_LIST_BYTES)?.map(|list| parse_uri_list(&list, limit));
             if listed.as_ref().is_some_and(|files| !files.is_empty()) {
                 return Ok(listed);
@@ -328,7 +330,7 @@ impl ClipboardBackend for SystemClipboard {
                 URI_LIST => {
                     let files = self.copied_files(ClipboardLimits::DEFAULT.files)?.filter(|files| !files.is_empty());
                     if files.as_ref().is_some_and(|files| files.len() > ClipboardLimits::DEFAULT.files) {
-                        return Err(ClipboardError::TooLarge { limit: ClipboardLimits::DEFAULT.files as u64 });
+                        return Err(ClipboardError::TooManyFiles { limit: ClipboardLimits::DEFAULT.files });
                     }
                     files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
                 }
@@ -357,7 +359,7 @@ impl ClipboardBackend for SystemClipboard {
     fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
         let Some(files) = self.copied_files(limit)? else { return Ok(None) };
         if files.len() > limit {
-            return Err(ClipboardError::TooLarge { limit: limit as u64 });
+            return Err(ClipboardError::TooManyFiles { limit });
         }
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let files = files.into_iter().map(trim_cr).collect::<Vec<PathBuf>>();

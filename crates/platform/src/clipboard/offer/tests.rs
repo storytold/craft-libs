@@ -185,6 +185,24 @@ fn a_gnome_file_list_alone_is_found_as_copied_files() {
     assert!(!offered_has(&["application/x-kde-cutselection".to_string()], URI_LIST));
 }
 
+// On X11 a file list past the targets read is still requested and counts as held when the owner's
+// reply was cut; a whole reply that does not name it, even one of exactly 128 names, is not.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn an_x11_file_list_past_the_targets_read_is_still_requested() {
+    use super::unix::{x11_file_list_target, x11_may_hold_file_list};
+    use crate::clipboard::types::URI_LIST;
+    let full: Vec<String> = (0..128).map(|i| format!("application/x-type-{i}")).collect();
+    assert_eq!(x11_file_list_target(&full, true, URI_LIST), Some(URI_LIST));
+    assert_eq!(x11_file_list_target(&full[..120], true, URI_LIST), Some(URI_LIST));
+    assert_eq!(x11_file_list_target(&full, false, URI_LIST), None);
+    assert!(x11_may_hold_file_list(&full, true));
+    assert!(!x11_may_hold_file_list(&full, false));
+    let listed = ["TARGETS".to_string(), "Text/URI-List".to_string()];
+    assert_eq!(x11_file_list_target(&listed, false, URI_LIST), Some("Text/URI-List"));
+    assert!(x11_may_hold_file_list(&["x-special/gnome-copied-files".to_string()], false));
+}
+
 // A read finds the name an offer lists in any letter case, as discovery does, and reads it by the source's spelling.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]

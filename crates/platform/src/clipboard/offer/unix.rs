@@ -245,6 +245,33 @@ pub(super) fn offered_name<'a>(offered: &'a [String], mime: &str) -> Option<&'a 
     offered.iter().find(|offer| offer.eq_ignore_ascii_case(mime)).map(String::as_str)
 }
 
+/// The X11 target a list of copied files is read by: the name `offered` lists for `mime`, or
+/// `mime` itself when `cut` is true: the owner's `TARGETS` reply held more atoms than were read.
+pub(super) fn x11_file_list_target<'a>(offered: &'a [String], cut: bool, mime: &'a str) -> Option<&'a str> {
+    offered_name(offered, mime).or_else(|| cut.then_some(mime))
+}
+
+/// Whether an X11 offer may hold a list of copied files: `offered` names one, or `cut` is true.
+pub(super) fn x11_may_hold_file_list(offered: &[String], cut: bool) -> bool {
+    [URI_LIST, GNOME_COPIED_FILES].into_iter().any(|mime| x11_file_list_target(offered, cut, mime).is_some())
+}
+
+/// A list of copied files under `mime`, read as [`encoded`] reads a type. On X11 the type is
+/// also requested when the owner's `TARGETS` list is longer than the part that was read.
+pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    if let Some(types) = wayland_types() {
+        return match offered_name(&types, mime) {
+            Some(name) => wayland_read(name, limit),
+            None => Ok(None),
+        };
+    }
+    let (offered, cut) = state.targets().map(x11::Targets::offered_and_cut).unwrap_or_default();
+    match x11_file_list_target(&offered, cut, mime) {
+        Some(target) => x11::read(target, limit),
+        None => Ok(None),
+    }
+}
+
 /// The bytes of `mime` on offer, read by the name the source offers it under. On X11 that is the
 /// target name; a copy from this process there holds only arboard's targets.
 pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
@@ -268,9 +295,15 @@ pub(super) fn formats(state: &mut State) -> Vec<String> {
     state.targets().map(x11::Targets::offered).unwrap_or_default()
 }
 
-/// Always `None`: [`encoded`] reads only a type that [`formats`] lists, so that list answers for it.
-pub(super) fn holds_encoded(_state: &mut State, _mime: &str) -> Option<bool> {
-    None
+/// `None` for every type but [`URI_LIST`] on X11: [`encoded`] reads only a type that [`formats`]
+/// lists, so that list answers for it. A list of copied files on X11 is looked up as [`file_list`]
+/// reads it, so one past the targets [`formats`] lists still counts.
+pub(super) fn holds_encoded(state: &mut State, mime: &str) -> Option<bool> {
+    if mime != URI_LIST || wayland_types().is_some() {
+        return None;
+    }
+    let (offered, cut) = state.targets().map(x11::Targets::offered_and_cut).unwrap_or_default();
+    Some(x11_may_hold_file_list(&offered, cut))
 }
 
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
@@ -358,6 +391,12 @@ mod x11 {
 
         /// The target names the CLIPBOARD owner offers; none when nobody owns it or answers.
         pub(super) fn offered(&self) -> Vec<String> {
+            self.offered_and_cut().0
+        }
+
+        /// [`offered`](Self::offered), and whether the owner's reply held more targets than
+        /// [`MAX_TARGETS`] (the property's `bytes_after`).
+        pub(super) fn offered_and_cut(&self) -> (Vec<String>, bool) {
             self.ask().unwrap_or_default()
         }
 
@@ -367,7 +406,7 @@ mod x11 {
             (reply.owner != NONE).then_some(reply.owner)
         }
 
-        fn ask(&self) -> Option<Vec<String>> {
+        fn ask(&self) -> Option<(Vec<String>, bool)> {
             self.conn.delete_property(self.window, self.property).ok()?;
             self.conn.convert_selection(self.window, self.clipboard, self.targets, self.property, CURRENT_TIME).ok()?;
             self.conn.flush().ok()?;
@@ -382,13 +421,12 @@ mod x11 {
                         // The name requests go out together; their answers are collected after.
                         let cookies: Vec<_> =
                             reply.value32()?.take(MAX_TARGETS as usize).filter_map(|atom| self.conn.get_atom_name(atom).ok()).collect();
-                        return Some(
-                            cookies
-                                .into_iter()
-                                .filter_map(|cookie| cookie.reply().ok())
-                                .filter_map(|name| String::from_utf8(name.name).ok())
-                                .collect(),
-                        );
+                        let names = cookies
+                            .into_iter()
+                            .filter_map(|cookie| cookie.reply().ok())
+                            .filter_map(|name| String::from_utf8(name.name).ok())
+                            .collect();
+                        return Some((names, reply.bytes_after > 0));
                     }
                     Some(_) => {}
                     None => std::thread::sleep(Duration::from_millis(1)),

@@ -207,13 +207,13 @@ pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64) -> Result<
 
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn read_uri_list(offer: &mut Offer, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    platform::encoded(&mut offer.state, URI_LIST, limit)
+    platform::file_list(&mut offer.state, URI_LIST, limit)
 }
 
 /// The bytes of GNOME Files' list of copied files, at most `limit` of them.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn read_gnome_copied_files(offer: &mut Offer, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    platform::encoded(&mut offer.state, super::types::GNOME_COPIED_FILES, limit)
+    platform::file_list(&mut offer.state, super::types::GNOME_COPIED_FILES, limit)
 }
 
 /// The MIME names of the formats on offer.

@@ -118,7 +118,7 @@ impl ClipboardBackend for EventClipboard {
         }
         let files = copied_files(uri_list, gnome, limit);
         if files.len() > limit {
-            return Err(ClipboardError::TooLarge { limit: limit as u64 });
+            return Err(ClipboardError::TooManyFiles { limit });
         }
         Ok((!files.is_empty()).then_some(files))
     }
