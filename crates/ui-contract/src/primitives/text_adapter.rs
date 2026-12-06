@@ -9,7 +9,7 @@ use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, 
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
 use crate::runtime::{commands, ime, wheel};
-use craft_behavior::{EditCommand, EditorInput, Intent, PartKey, TextPos};
+use craft_behavior::{EditCommand, EditorInput, Intent, NavMove, PartKey, TextPos};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Ui};
 use std::any::Any;
@@ -782,15 +782,21 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let typing = shown.focused && state.preedit.is_none() && !input.read_only;
     let at = state.draft.as_deref().filter(|_| typing).map(|text| (text, caret.unwrap_or_else(|| text.chars().count())));
     state.completions.refresh(input.options.complete.as_deref(), at);
-    // An Arrow or Page key on a stepping field (`steps_value`) with an unapplied draft applies the draft in this pass,
-    // so the step the component takes next starts from the committed value, not from the value before the typing.
+    // Apply the draft before the component steps. Fields with a popup can opt in without changing key routing:
+    // Alt+Down arrives as Open, so it does not count as a value step.
     let stepped = shown.focused
         && !input.read_only
-        && input.options.steps_value
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
-        && egui_input::step_key_pressed(ctx);
+        && egui_input::step_key_pressed(ctx)
+        && (input.options.steps_value
+            || (input.options.commit_before_step
+                && input
+                    .intents
+                    .clone()
+                    .take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::PageUp | NavMove::PageDown))
+                    .is_some()));
     // `entered` is any Enter; which chord submits a multi-line text is decided here, from the held modifiers. Under
     // `Enter` the widget broke no line on a submitting chord (`text_edit::show` gives it Shift+Enter alone).
     let submit_key = input.options.submit_key;
