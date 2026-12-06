@@ -31,26 +31,30 @@ pub struct Wake {
 impl Wake {
     /// The HID++ link to the haptic mouse behind the receiver `vendor:product`, when that is a
     /// Logitech receiver and the mouse is paired to it. `None` otherwise: nothing to wake.
+    ///
+    /// Two receivers of the same model share `vendor:product`, so each one's HID++ collection is
+    /// asked in turn, and the link is the one with a paired device that has the haptics feature.
     pub fn find(api: &HidApi, vendor: u16, product: u16) -> Option<Self> {
         if vendor != LOGITECH_VENDOR_ID {
             return None;
         }
         let mut candidates = 0;
-        let device = api
+        let found = api
             .device_list()
             .filter(|info| info.vendor_id() == vendor && info.product_id() == product)
             .inspect(|info| log::debug!("haptics: receiver collection {:#06x}/{:#06x}", info.usage_page(), info.usage()))
             .filter(|info| info.usage_page() == HIDPP_USAGE_PAGE && info.usage() == HIDPP_LONG_USAGE)
             .find_map(|info| {
                 candidates += 1;
-                info.open_device(api).inspect_err(|e| log::debug!("haptics: can't open the receiver's HID++ collection: {e}")).ok()
+                let device = info.open_device(api).inspect_err(|e| log::debug!("haptics: can't open the receiver's HID++ collection: {e}")).ok()?;
+                let index = haptic_device(&device);
+                if index.is_none() {
+                    log::debug!("haptics: no device on this receiver answered with the haptics feature");
+                }
+                Some((device, index?))
             });
-        let Some(device) = device else {
-            log::debug!("haptics: no usable HID++ collection on the receiver ({candidates} found)");
-            return None;
-        };
-        let Some(index) = haptic_device(&device) else {
-            log::debug!("haptics: no device on the receiver answered with the haptics feature");
+        let Some((device, index)) = found else {
+            log::debug!("haptics: no receiver with the haptic mouse ({candidates} HID++ collections tried)");
             return None;
         };
         log::info!("haptics: waking the mouse through its Logitech receiver (device {index})");

@@ -2,18 +2,15 @@
 
 use crate::Pulse;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) enum Command {
     Play(Pulse),
     Stop,
-    /// Look for the device now, so its capabilities are known before the first pulse.
-    Probe,
 }
 
 /// Where the loop sends its work: the mouse, or a recorder in tests.
 pub(crate) trait Sink {
-    fn probe(&mut self);
     fn stop(&mut self);
     /// Plays `pulse`. Returns the repeats the device can't play by itself, and the time from one
     /// playback's start to the next, for the loop to trigger one at a time.
@@ -34,18 +31,17 @@ pub(crate) fn run(rx: &Receiver<Command>, sink: &mut impl Sink) {
     let Ok(mut command) = rx.recv() else { return };
     loop {
         let flow = match latest(command, rx) {
-            Command::Probe => {
-                sink.probe();
-                Flow::Idle
-            }
             Command::Stop => {
                 sink.stop();
                 Flow::Idle
             }
-            Command::Play(pulse) => match sink.start(&pulse) {
-                Some((repeats, period)) => repeat(rx, sink, &pulse, repeats, period),
-                None => Flow::Idle,
-            },
+            Command::Play(pulse) => {
+                let began = Instant::now();
+                match sink.start(&pulse) {
+                    Some((repeats, period)) => repeat(rx, sink, &pulse, repeats, began, period),
+                    None => Flow::Idle,
+                }
+            }
         };
         command = match flow {
             Flow::Next(next) => next,
@@ -61,18 +57,22 @@ pub(crate) fn run(rx: &Receiver<Command>, sink: &mut impl Sink) {
 /// The newest of the commands waiting, so a burst of pulses never plays late.
 fn latest(mut command: Command, rx: &Receiver<Command>) -> Command {
     while let Ok(newer) = rx.try_recv() {
-        // A probe never displaces a pulse or a stop: a pulse looks the device up anyway.
-        if !matches!(newer, Command::Probe) {
-            command = newer;
-        }
+        command = newer;
     }
     command
 }
 
-/// Triggers `pulse` again `repeats` times, one `period` apart. Any new command ends the repeats.
-fn repeat(rx: &Receiver<Command>, sink: &mut impl Sink, pulse: &Pulse, repeats: u8, period: Duration) -> Flow {
-    for _ in 0..repeats {
-        match rx.recv_timeout(period) {
+/// Triggers `pulse` again `repeats` times, each `period` after the previous one's start, counting
+/// from `began`, so the time a send takes doesn't add up over the repeats. Any new command ends
+/// the repeats.
+fn repeat(rx: &Receiver<Command>, sink: &mut impl Sink, pulse: &Pulse, repeats: u8, began: Instant, period: Duration) -> Flow {
+    for n in 1..=u32::from(repeats) {
+        let due = period.checked_mul(n).and_then(|offset| began.checked_add(offset));
+        // A period too long to count to never comes: wait for the next command instead.
+        let Some(due) = due else {
+            return rx.recv().map_or(Flow::Exit, Flow::Next);
+        };
+        match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(command) => return Flow::Next(command),
             Err(RecvTimeoutError::Disconnected) => return Flow::Exit,
             Err(RecvTimeoutError::Timeout) => {
@@ -93,7 +93,6 @@ mod tests {
 
     #[derive(Debug, PartialEq)]
     enum Event {
-        Probe,
         Stop,
         Start(Waveform),
         Again(Waveform),
@@ -106,9 +105,6 @@ mod tests {
     }
 
     impl Sink for Recorder {
-        fn probe(&mut self) {
-            let _ = self.events.send(Event::Probe);
-        }
         fn stop(&mut self) {
             let _ = self.events.send(Event::Stop);
         }
@@ -138,12 +134,6 @@ mod tests {
     fn a_burst_plays_only_its_newest_pulse() {
         let events = run_queued(vec![Command::Play(Waveform::Step.into()), Command::Play(Waveform::Error.into())]);
         assert_eq!(events, vec![Event::Start(Waveform::Error)]);
-    }
-
-    #[test]
-    fn a_probe_never_displaces_a_pulse() {
-        let events = run_queued(vec![Command::Play(Waveform::Step.into()), Command::Probe]);
-        assert_eq!(events, vec![Event::Start(Waveform::Step)]);
     }
 
     #[test]

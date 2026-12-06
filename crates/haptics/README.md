@@ -26,10 +26,22 @@ app's own on/off switch.
 use craft_haptics::{Haptics, Pulse, Waveform};
 use std::time::Duration;
 
+// Once, kept for the life of the app.
 let haptics = Haptics::start();
-haptics.play(Waveform::Align);
-haptics.play(Pulse::new(Waveform::Step).strength(0.5).repeat(2, Duration::from_millis(150)));
+
+// When something snaps to a guide:
+fn on_snap(haptics: &Haptics) {
+    haptics.play(Waveform::Align);
+}
+
+// When the pointer steps across marks, softer and repeated:
+fn on_steps(haptics: &Haptics) {
+    haptics.play(Pulse::new(Waveform::Step).strength(0.5).repeat(2, Duration::from_millis(150)));
+}
 ```
+
+Pulses sent faster than the mouse plays them don't queue up: only the newest still waiting is
+played.
 
 `cargo run -p craft-haptics --example probe` lists what the connected mouse can do and plays each
 waveform in turn.

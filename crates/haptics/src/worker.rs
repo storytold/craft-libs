@@ -25,6 +25,11 @@ impl Mouse {
         Self { device: None, last_lookup: None, capabilities }
     }
 
+    /// Looks for the mouse, so its capabilities are known before the first pulse.
+    pub(crate) fn probe(&mut self) {
+        self.look_up();
+    }
+
     fn look_up(&mut self) {
         if self.device.is_none() && self.last_lookup.is_none_or(|t| t.elapsed() >= LOOKUP_AGAIN_AFTER) {
             self.last_lookup = Some(Instant::now());
@@ -69,10 +74,6 @@ impl Mouse {
 }
 
 impl Sink for Mouse {
-    fn probe(&mut self) {
-        self.look_up();
-    }
-
     fn stop(&mut self) {
         // Nothing can be playing on a mouse not yet found.
         if self.device.is_some() {
@@ -100,8 +101,9 @@ impl Sink for Mouse {
 }
 
 /// The pulse's strength at the user's Windows intensity, or `None` when it shouldn't play: Windows'
-/// haptic signals are off, or the pulse has no strength.
+/// haptic signals are off or at zero intensity, or the pulse has no strength.
 fn strength(pulse: &Pulse) -> Option<f64> {
     let setting = setting::read();
-    (setting.enabled && pulse.strength > 0.0).then_some(setting.strength * pulse.strength)
+    let strength = setting.strength * pulse.strength;
+    (setting.enabled && strength > 0.0).then_some(strength)
 }

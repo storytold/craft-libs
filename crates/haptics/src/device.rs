@@ -9,9 +9,8 @@ use hidapi::{DeviceInfo, HidApi, HidDevice, MAX_REPORT_DESCRIPTOR_SIZE};
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// Large enough for any waveform information report a mouse sends (a few 16-bit ordinals and
-/// their lengths).
-const FEATURE_REPORT_BUFFER: usize = 64;
+/// The smallest feature report buffer, even when the descriptor asks for less.
+const MIN_FEATURE_REPORT_BUFFER: usize = 64;
 
 pub enum Played {
     Sent,
@@ -63,7 +62,8 @@ impl Device {
 
     pub fn play(&self, usage: u16, strength: f64, repeats: u32, period_ms: u32) -> Played {
         let Some(ordinal) = self.ordinals.get(&usage).copied() else { return Played::Unsupported };
-        let trigger = Trigger { ordinal, strength, repeats, period_ms };
+        let length_ms = self.durations.get(&ordinal).copied().unwrap_or(0);
+        let trigger = Trigger { ordinal, strength, repeats, period_ms, length_ms };
         let Some(report) = build_trigger_report(&self.layout, &trigger) else { return Played::Unsupported };
         log::debug!("haptics: play {usage:#06x} {trigger:?}: report {report:02x?}");
         self.send(&report)
@@ -106,7 +106,7 @@ impl Device {
         let mut descriptor = vec![0u8; MAX_REPORT_DESCRIPTOR_SIZE];
         let len = device.get_report_descriptor(&mut descriptor).ok()?;
         let layout = parse_haptics_descriptor(descriptor.get(..len)?)?;
-        let waveform_report = feature_report(&device, layout.waveform_report_id)?;
+        let waveform_report = feature_report(&device, &layout, layout.waveform_report_id)?;
         let ordinals = parse_waveform_list(&layout, &waveform_report);
         if ordinals.is_empty() {
             return None;
@@ -115,7 +115,7 @@ impl Device {
         let durations = if layout.duration_report_id == layout.waveform_report_id {
             parse_durations(&layout, &waveform_report)
         } else {
-            feature_report(&device, layout.duration_report_id).map(|report| parse_durations(&layout, &report)).unwrap_or_default()
+            feature_report(&device, &layout, layout.duration_report_id).map(|report| parse_durations(&layout, &report)).unwrap_or_default()
         };
         log::info!(
             "haptics: using {:04x}:{:04x} ({} waveforms: {})",
@@ -145,10 +145,12 @@ impl Device {
     }
 }
 
-/// A feature report with its report ID byte first, as hidapi returns it.
-fn feature_report(device: &HidDevice, report_id: u8) -> Option<Vec<u8>> {
-    let mut report = [0u8; FEATURE_REPORT_BUFFER];
-    report[0] = report_id;
+/// A feature report with its report ID byte first, as hidapi returns it, read into a buffer as
+/// long as the device's longest feature report.
+fn feature_report(device: &HidDevice, layout: &HapticsLayout, report_id: u8) -> Option<Vec<u8>> {
+    let mut report = vec![0u8; layout.feature_report_bytes.max(MIN_FEATURE_REPORT_BUFFER)];
+    *report.first_mut()? = report_id;
     let len = device.get_feature_report(&mut report).ok()?;
-    Some(report.get(..len)?.to_vec())
+    report.truncate(len);
+    Some(report)
 }

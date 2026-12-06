@@ -38,16 +38,23 @@ fn main() {
         sleep(GAP);
     }
 
-    println!("Step at half strength");
-    haptics.play(Pulse::new(Waveform::Step).strength(0.5));
+    // Step when the mouse lists it, as the guide asks of every mouse; else the first it lists.
+    let Some(demo) = Some(Waveform::Step).filter(|w| capabilities.supports(*w)).or_else(|| capabilities.waveforms.first().map(|(w, _)| *w)) else {
+        println!("The mouse lists no waveform to demonstrate strength, repeats or stop with.");
+        return;
+    };
+    let name = demo.name();
+
+    println!("{name} at half strength");
+    haptics.play(Pulse::new(demo).strength(0.5));
     sleep(GAP);
 
-    println!("Step, then 3 repeats 250 ms apart");
-    haptics.play(Pulse::new(Waveform::Step).repeat(3, Duration::from_millis(250)));
+    println!("{name}, then 3 repeats 250 ms apart");
+    haptics.play(Pulse::new(demo).repeat(3, Duration::from_millis(250)));
     sleep(GAP * 2);
 
-    println!("Step repeating every 300 ms, stopped after 1 s");
-    haptics.play(Pulse::new(Waveform::Step).repeat(20, Duration::from_millis(300)));
+    println!("{name} repeating every 300 ms, stopped after 1 s");
+    haptics.play(Pulse::new(demo).repeat(20, Duration::from_millis(300)));
     sleep(Duration::from_secs(1));
     haptics.stop();
     sleep(GAP);

@@ -74,6 +74,8 @@ pub struct HapticsLayout {
     pub duration_report_id: u8,
     /// Each waveform's length in milliseconds, one field per ordinal from 3, like the Waveform List.
     pub duration_fields: Vec<BitField>,
+    /// Bytes a feature report read needs: the longest feature report, plus its report ID.
+    pub feature_report_bytes: usize,
 }
 
 /// One trigger of a waveform, as the output report carries it.
@@ -86,6 +88,8 @@ pub struct Trigger {
     pub repeats: u32,
     /// Milliseconds from one playback's start to the next; zero means the waveform's own length.
     pub period_ms: u32,
+    /// The waveform's own length in milliseconds, as the device reports it; zero when unknown.
+    pub length_ms: u32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -222,6 +226,8 @@ pub fn parse_haptics_descriptor(descriptor: &[u8]) -> Option<HapticsLayout> {
     let retrigger = in_trigger_report(found.retrigger);
     let cutoff = in_trigger_report(found.cutoff);
     let (duration_report_id, duration_fields) = found.durations.unwrap_or((waveform_report_id, Vec::new()));
+    let longest_feature = feature_bits.values().max().map_or(0, |bits| bits.div_ceil(8));
+    let feature_report_bytes = usize::try_from(longest_feature).ok()?.checked_add(1)?;
 
     Some(HapticsLayout {
         trigger_report_id,
@@ -240,6 +246,7 @@ pub fn parse_haptics_descriptor(descriptor: &[u8]) -> Option<HapticsLayout> {
         waveform_fields,
         duration_report_id,
         duration_fields,
+        feature_report_bytes,
     })
 }
 
@@ -259,8 +266,9 @@ pub fn parse_durations(layout: &HapticsLayout, report: &[u8]) -> HashMap<u32, u3
     durations
 }
 
-/// Maps each waveform the device supports to its ordinal, from the Waveform List
-/// feature report. `report` starts with the report ID byte, as hidapi returns it.
+/// Maps each discrete waveform the device lists to its ordinal, from the Waveform List
+/// feature report. `report` starts with the report ID byte, as hidapi returns it. Continuous
+/// waveforms are left out: they play until stopped, and a mouse must not list them.
 pub fn parse_waveform_list(layout: &HapticsLayout, report: &[u8]) -> HashMap<u16, u32> {
     let mut ordinals = HashMap::new();
     let body = report.get(1..).unwrap_or(&[]);
@@ -272,11 +280,16 @@ pub fn parse_waveform_list(layout: &HapticsLayout, report: &[u8]) -> HashMap<u16
             break;
         };
         let ordinal = FIRST_WAVEFORM_ORDINAL.saturating_add(index);
-        if (FIRST_REAL_WAVEFORM..=LAST_REAL_WAVEFORM).contains(&value) {
+        if (FIRST_REAL_WAVEFORM..=LAST_REAL_WAVEFORM).contains(&value) && !is_continuous(value) {
             ordinals.entry(value as u16).or_insert(ordinal);
         }
     }
     ordinals
+}
+
+/// Buzz, Rumble and the pen inking textures, which play until the host stops them.
+fn is_continuous(usage: u32) -> bool {
+    matches!(usage, 0x1004 | 0x1005 | 0x100B..=0x1011)
 }
 
 /// The waveform list for the log, in the device's order: each usage (with its name when it is
@@ -346,10 +359,12 @@ pub fn build_trigger_report(layout: &HapticsLayout, trigger: &Trigger) -> Option
     }
 
     if let Some(field) = layout.cutoff {
-        // The minimum lets one playback finish; repeats need room for all of them, and the
-        // repeat count itself already bounds how long the device plays.
-        let cutoff = if repeats > 0 { layout.cutoff_max } else { layout.cutoff_min };
-        write_bits(body, field, u32_value(cutoff.max(layout.cutoff_min).max(0))?)?;
+        // One playback needs the waveform's own length, which the minimum covers on a device
+        // that follows the guide; repeats need room for all of them, and the repeat count itself
+        // already bounds how long the device plays.
+        let wanted = if repeats > 0 { layout.cutoff_max } else { i64::from(trigger.length_ms) };
+        let cutoff = wanted.min(layout.cutoff_max).max(layout.cutoff_min).max(0);
+        write_bits(body, field, u32_value(cutoff)?)?;
     }
 
     Some(report)
@@ -603,10 +618,32 @@ mod tests {
             assert_eq!(ordinals.len(), 1);
             assert!(parse_waveform_list(&layout, &[]).is_empty());
         }
+
+        #[test]
+        fn never_offers_a_continuous_waveform() {
+            let layout = parse_haptics_descriptor(SAMPLE_DESCRIPTOR).expect("layout");
+            // Click, Buzz Continuous, Ink Continuous, Step.
+            let report = [0x11, 0x03, 0x10, 0x04, 0x10, 0x0B, 0x10, 0x14, 0x10];
+            let mut listed: Vec<u16> = parse_waveform_list(&layout, &report).into_keys().collect();
+            listed.sort_unstable();
+            assert_eq!(listed, vec![0x1003, 0x1014]);
+        }
+
+        #[test]
+        fn the_feature_buffer_holds_a_list_longer_than_64_bytes() {
+            // The sample's Waveform List with 40 entries instead of 4.
+            let mut long = SAMPLE_DESCRIPTOR.to_vec();
+            let count = long.windows(2).position(|item| item == [0x95, 0x04]).expect("report count");
+            long[count + 1] = 40;
+            let layout = parse_haptics_descriptor(&long).expect("layout");
+            let last = layout.waveform_fields.last().expect("fields");
+            let needed = usize::try_from((last.offset + last.size).div_ceil(8)).expect("size") + 1;
+            assert!(needed > 64 && layout.feature_report_bytes >= needed);
+        }
     }
 
     fn once(ordinal: u32, strength: f64) -> Trigger {
-        Trigger { ordinal, strength, repeats: 0, period_ms: 0 }
+        Trigger { ordinal, strength, repeats: 0, period_ms: 0, length_ms: 0 }
     }
 
     mod trigger_report {
@@ -624,6 +661,17 @@ mod tests {
             assert_eq!(build_trigger_report(&layout, &once(4, 0.0)), Some(vec![0x12, 4, 1, 5]));
             assert_eq!(build_trigger_report(&layout, &once(4, 7.0)), Some(vec![0x12, 4, 100, 5]));
             assert_eq!(build_trigger_report(&layout, &once(4, f64::NAN)), Some(vec![0x12, 4, 100, 5]));
+        }
+
+        #[test]
+        fn one_playback_is_not_cut_short_of_its_length() {
+            let layout = parse_haptics_descriptor(SAMPLE_DESCRIPTOR).expect("layout");
+            let cutoff = |length_ms| {
+                let report = build_trigger_report(&layout, &Trigger { length_ms, ..once(4, 1.0) }).expect("report");
+                layout.cutoff.and_then(|field| read_bits(&report[1..], field)).map(i64::from).expect("cutoff")
+            };
+            assert!(cutoff(40) >= 40);
+            assert!(cutoff(1000) <= layout.cutoff_max);
         }
 
         #[test]
@@ -740,7 +788,7 @@ mod tests {
             let durations = parse_durations(&layout, REPEATING_INFO_REPORT);
             let step = ordinals.get(&0x1014).and_then(|ordinal| durations.get(ordinal));
             let error = ordinals.get(&0x100A).and_then(|ordinal| durations.get(ordinal));
-            assert!(step < error, "Step {step:?} should be shorter than Error {error:?}");
+            assert!(step.is_some() && step < error, "Step {step:?} should be shorter than Error {error:?}");
         }
 
         #[test]
@@ -753,7 +801,7 @@ mod tests {
         #[test]
         fn repeats_and_period_survive_the_bit_packing() {
             let layout = layout();
-            let report = build_trigger_report(&layout, &Trigger { ordinal: 3, strength: 1.0, repeats: 2, period_ms: 300 }).expect("report");
+            let report = build_trigger_report(&layout, &Trigger { repeats: 2, period_ms: 300, ..once(3, 1.0) }).expect("report");
             assert_eq!(field(&report, Some(layout.trigger)), Some(3));
             assert_eq!(field(&report, layout.repeat), Some(2));
             assert_eq!(field(&report, layout.retrigger), Some(300));
@@ -762,7 +810,7 @@ mod tests {
         #[test]
         fn clamps_repeats_and_period_to_what_the_device_accepts() {
             let layout = layout();
-            let report = build_trigger_report(&layout, &Trigger { ordinal: 3, strength: 1.0, repeats: 200, period_ms: 60_000 }).expect("report");
+            let report = build_trigger_report(&layout, &Trigger { repeats: 200, period_ms: 60_000, ..once(3, 1.0) }).expect("report");
             assert!(field(&report, layout.repeat).is_some_and(|r| i64::from(r) <= layout.repeat_max));
             assert!(field(&report, layout.retrigger).is_some_and(|p| i64::from(p) <= layout.retrigger_max));
         }

@@ -195,11 +195,14 @@ impl Haptics {
             let (tx, rx) = std::sync::mpsc::channel();
             let capabilities = std::sync::Arc::new(std::sync::Mutex::new(None));
             let mut mouse = worker::Mouse::new(capabilities.clone());
-            let spawned = std::thread::Builder::new().name("craft-haptics".into()).spawn(move || schedule::run(&rx, &mut mouse));
+            // The lookup comes before any command, so no pulse or stop sent meanwhile can skip it.
+            let spawned = std::thread::Builder::new().name("craft-haptics".into()).spawn(move || {
+                mouse.probe();
+                schedule::run(&rx, &mut mouse);
+            });
             if let Err(e) = spawned {
                 log::warn!("haptics: no thread: {e}");
             }
-            let _ = tx.send(schedule::Command::Probe);
             Self { tx, enabled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), capabilities }
         }
         #[cfg(not(target_os = "windows"))]
