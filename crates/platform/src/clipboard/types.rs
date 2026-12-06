@@ -151,6 +151,8 @@ pub enum ClipboardError {
     NoFormat,
     /// A bitmap whose pixels don't match its size ([`ClipboardImage::is_whole`]).
     BadImage,
+    /// The clipboard holds a bitmap that couldn't be decoded.
+    Undecodable,
     /// What the operating system said (a broken pipe on Wayland, a clipboard owner that never
     /// answered): free text, in the system's language, not a [`PlatformText`].
     Other(String),
@@ -168,6 +170,7 @@ impl ClipboardError {
             Self::TooLarge { .. } | Self::TooManyFiles { .. } => Some(CLIPBOARD_TOO_LARGE),
             Self::NoFormat => Some(CLIPBOARD_NO_FORMAT),
             Self::BadImage => Some(CLIPBOARD_BAD_IMAGE),
+            Self::Undecodable => Some(CLIPBOARD_UNDECODABLE),
             Self::Other(_) => None,
         }
     }
@@ -200,9 +203,19 @@ pub const CLIPBOARD_BUSY: PlatformText = PlatformText { id: "clipboard.busy", en
 pub const CLIPBOARD_NO_FORMAT: PlatformText = PlatformText { id: "clipboard.noFormat", english: "none of the formats can be put on the clipboard" };
 /// [`ClipboardError::BadImage`] as the `{error}` of [`CLIPBOARD_FAILED`].
 pub const CLIPBOARD_BAD_IMAGE: PlatformText = PlatformText { id: "clipboard.badImage", english: "the image's pixels don't match its size" };
+/// [`ClipboardError::Undecodable`] as the `{error}` of [`CLIPBOARD_FAILED`].
+pub const CLIPBOARD_UNDECODABLE: PlatformText = PlatformText { id: "clipboard.undecodable", english: "the image on the clipboard couldn't be read" };
 /// Any other failure; `{error}` is the reason: [`ClipboardError::text`] looked up in the catalog,
 /// or the system's own text of [`ClipboardError::Other`].
 pub const CLIPBOARD_FAILED: PlatformText = PlatformText { id: "clipboard.failed", english: "Couldn't use the clipboard: {error}" };
 /// Every [`PlatformText`] of this module, for the missing-translation report ([`crate::texts`]).
-pub const TEXTS: &[PlatformText] =
-    &[CLIPBOARD_UNAVAILABLE, CLIPBOARD_TOO_LARGE, CLIPBOARD_UNREACHABLE, CLIPBOARD_BUSY, CLIPBOARD_NO_FORMAT, CLIPBOARD_BAD_IMAGE, CLIPBOARD_FAILED];
+pub const TEXTS: &[PlatformText] = &[
+    CLIPBOARD_UNAVAILABLE,
+    CLIPBOARD_TOO_LARGE,
+    CLIPBOARD_UNREACHABLE,
+    CLIPBOARD_BUSY,
+    CLIPBOARD_NO_FORMAT,
+    CLIPBOARD_BAD_IMAGE,
+    CLIPBOARD_UNDECODABLE,
+    CLIPBOARD_FAILED,
+];

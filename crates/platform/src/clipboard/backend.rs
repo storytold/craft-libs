@@ -365,6 +365,11 @@ impl ClipboardBackend for SystemClipboard {
 
     // pc: apps/photocraft/src/services.rs:714 clipboard_get_image, :536 wayland_clipboard_image, :601 clipboard_read
     fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        // On Windows the bitmap is decoded here (`CF_DIB` too, and an untrusted header refused), not by arboard.
+        self.open()?;
+        if let Some(read) = offer::read_image(&mut self.offer, limit) {
+            return read;
+        }
         let Some(image) = present(self.open()?.get_image(), false)? else { return Ok(None) };
         if image.bytes.len() as u64 > limit {
             return Err(ClipboardError::TooLarge { limit });
