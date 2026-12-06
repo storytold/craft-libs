@@ -155,7 +155,7 @@ fn a_delayed_first_effect_leaves_the_next_where_its_node_places_it() {
 
 #[test]
 fn an_after_previous_appear_keeps_its_delay() {
-    // Appear plays for a millisecond whatever its duration says, so the next step waits that long.
+    // Appear is instant whatever its duration says, so the next step starts right after its delay.
     let mut p = deck();
     let shape = p.slides[0].shapes[0].id;
     let s = Arc::make_mut(&mut p.slides[0]);
