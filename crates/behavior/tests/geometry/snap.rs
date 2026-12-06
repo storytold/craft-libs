@@ -173,6 +173,15 @@ fn equal_gaps_ignore_other_kinds_of_rect() {
     assert!(targets.equal_gaps(Rect::new(600.0, 100.0, 750.0, 220.0)).is_empty());
 }
 
+#[test]
+fn an_object_without_lines_is_a_neighbour_but_no_target() {
+    let mut targets = SnapTargets::new().reach_past_spans();
+    targets.add_object(Rect::new(100.0, 100.0, 300.0, 260.0));
+    targets.add_object(Rect::new(400.0, 100.0, 500.0, 200.0));
+    assert!(targets.is_empty(), "no snap line of its own");
+    assert_eq!(targets.equal_gaps(Rect::new(600.0, 100.0, 750.0, 220.0)).len(), 2);
+}
+
 /// The issue's column at 100 %: A 100,50 to 300,150 and C 120,250 to 220,310 in a 1000 x 800 document; B (150 x 80) makes
 /// gaps of 100 and 100 with its top at 410.
 fn column() -> SnapTargets {
