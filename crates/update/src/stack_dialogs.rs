@@ -59,7 +59,9 @@ craft_ui::words! {
         whats_new: "updateDialog.whatsNew" = "What's New";
         releases_listed: "updateDialog.releasesListed" = "All releases are listed at";
         /// The head's second line while a release is offered: the running version, then the new one.
-        version_line: template "updateDialog.versionLine" = "v{running} to {version}";
+        version_line: template "updateDialog.versionLine" = "v{running} - {version}";
+        /// The head's second line under [`UpdateHeadLook::Thumbnail`].
+        version_line_to: template "updateDialog.versionLineTo" = "v{running} to {version}";
         by_developer: template "updateDialog.byDeveloper" = "by {developer}";
         installing: "updateDialog.installing" = "Installing…";
         check_title: "updateDialog.checkTitle" = "Check for Updates";
@@ -114,6 +116,28 @@ pub fn icon_image(png: &[u8]) -> Option<ColorImage> {
 /// The app's decoded icon, kept for the life of the dialog; `None` inside when it has none or it does not decode.
 type IconCell = OnceLock<Option<ColorImage>>;
 
+/// How the update dialogs set their head: the app's mark and the version line. An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum UpdateHeadLook {
+    /// The mark an inline icon before the name; the version line reads "v1.2 - 1.3".
+    #[default]
+    Icon,
+    /// The mark a medium thumbnail beside the name and version lines; the version line reads "v1.2 to 1.3". FilmCraft's.
+    Thumbnail,
+}
+
+impl UpdateHeadLook {
+    /// The version line's template under the look `env` gives.
+    fn line<'w>(env: &Env, words: &'w UpdateWords) -> &'w craft_ui::runtime::env::WordTemplate {
+        match env.get::<UpdateHeadLook>() {
+            UpdateHeadLook::Icon => &words.version_line,
+            UpdateHeadLook::Thumbnail => &words.version_line_to,
+        }
+    }
+}
+
 /// The app the dialogs are for: the installed host's name and icon, and the updater's app (else the suite entry) for
 /// the icon the host lacks, the developer and the accent, and for the id and name when there is no host.
 struct Subject {
@@ -150,9 +174,13 @@ impl Subject {
         Row::new().show(ui, |ui, _| {
             match image {
                 Some(image) => {
-                    // The app's mark beside the name and version lines, a medium thumbnail, as the ArtCraft updater's head
-                    // set it beside both lines, not an inline icon of the first.
-                    Picture::new("", self.icon_key(), &|| image.clone()).extent(PictureSize::Thumb(ThumbSize::Medium)).show(ui);
+                    // Under `UpdateHeadLook::Thumbnail` the app's mark is a medium thumbnail beside the name and version
+                    // lines, as the ArtCraft updater's head set it, not an inline icon of the first.
+                    let extent = match Env::of(ui).get::<UpdateHeadLook>() {
+                        UpdateHeadLook::Icon => PictureSize::Icon,
+                        UpdateHeadLook::Thumbnail => PictureSize::Thumb(ThumbSize::Medium),
+                    };
+                    Picture::new("", self.icon_key(), &|| image.clone()).extent(extent).show(ui);
                 }
                 None => {
                     let initial = self.name.chars().next().map_or_else(|| "A".to_owned(), String::from);
@@ -304,7 +332,7 @@ impl UpdatePromptDialog {
         let subject = Subject::of(&env, self.app);
         let version = self.release.version_label();
         let message = words.available_message.fill(&[("app", subject.name), ("version", &version)]);
-        let version_line = words.version_line.fill(&[("running", &self.running_version), ("version", &version)]);
+        let version_line = UpdateHeadLook::line(&env, &words).fill(&[("running", &self.running_version), ("version", &version)]);
         let enabled = !self.installing && !self.saving;
         let mut choices = Vec::new();
         let mut buttons = Vec::new();
@@ -620,7 +648,7 @@ impl UpdateCheckDialog {
         let shown = dialog.buttons(buttons).initial_focus(initial).close_on_enter(enter).opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 if let Some(version) = &version {
-                    let version_line = words.version_line.fill(&[("running", running), ("version", version)]);
+                    let version_line = UpdateHeadLook::line(&Env::of(ui), &words).fill(&[("running", running), ("version", version)]);
                     subject.head(ui, &words, icon, &version_line, true);
                     if !self_updating {
                         Notice::new(Tone::Warn, words.cannot_auto_update.clone()).show(ui);

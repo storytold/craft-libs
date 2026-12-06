@@ -1237,3 +1237,45 @@ fn a_select_in_a_status_bar_opens_its_list_at_the_standard_row_height() {
         assert!((bar - standard).abs() < SLACK, "a row of the status bar's list is {bar} tall, the standard list's {standard}");
     }
 }
+
+/// A neutral status message reads in the faint ink by default, quieter than the bar's other text, and in the muted ink
+/// under `StatusMessageLook::Caption` (FilmCraft's).
+#[trial]
+fn a_neutral_status_message_reads_faint_by_default_and_muted_in_the_caption_look() {
+    use craft_ui::display::Shade;
+    use craft_ui::text::SelectableText;
+    fn ink(show: impl Fn(&mut egui::Ui) + 'static) -> craft_ui::style::TextLook {
+        let mut fixture = Fixture::new(show);
+        fixture.settle();
+        let style = fixture.styles_of(std::any::type_name::<SelectableText<'static>>()).into_iter().next().expect("the text resolved its style");
+        style.looks.texts.first().cloned().expect("the text has a text look")
+    }
+    let message = |look: Option<StatusMessageLook>| {
+        ink(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    if let Some(look) = look {
+                        overrides.values.set(look);
+                    }
+                },
+                |ui| {
+                    Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
+                        StatusMessage::new("Ready").show(ui);
+                    });
+                },
+            );
+        })
+    };
+    let shaded = |shade: Shade| {
+        ink(move |ui| {
+            SelectableText::new("Ready", "Ready").shade(shade).show(ui);
+        })
+    };
+    let (faint, muted, normal) = (shaded(Shade::Faint), shaded(Shade::Muted), shaded(Shade::Normal));
+    assert_ne!(faint.color, normal.color, "the theme tells the faint ink from the normal one");
+    let default = message(None);
+    assert_eq!(default.color, faint.color, "a neutral message reads faint by default");
+    assert_eq!(message(Some(StatusMessageLook::Body)).color, faint.color, "the Body look is the default");
+    assert_eq!(message(Some(StatusMessageLook::Caption)).color, muted.color, "the Caption look reads muted");
+}

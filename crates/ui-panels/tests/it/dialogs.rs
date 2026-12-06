@@ -1823,3 +1823,30 @@ fn a_dialog_that_finishes_after_its_pass_ran_hands_the_next_keys_to_its_opener()
     fixture.idle(2);
     assert_eq!(*below.borrow(), "x", "the typing of the frame after the close reached the opener's field");
 }
+
+/// The room between a prompt's message and its paragraph under the root value `look`, and the row gap.
+fn prompt_paragraph_gap(look: craft_ui::dialog::PromptLook) -> (f32, f32) {
+    let row = Rc::new(Cell::new(0.0));
+    let seen = Rc::clone(&row);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(craft_ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.row);
+        Prompt::new("Replace the file?", "A file with this name exists.")
+            .paragraph("Replacing it overwrites its contents.")
+            .answers([FooterButton::new("Replace", DialogRole::Accept)])
+            .show(ui);
+    });
+    fixture.root_value(look).room(vec2(1200.0, 800.0)).idle(6);
+    let rect = |text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect).unwrap_or_else(|| panic!("{text} shows"));
+    (rect("Replacing it overwrites its contents.").top() - rect("A file with this name exists.").bottom(), row.get())
+}
+
+/// A prompt's message and paragraphs stand a row apart under the default dialog look, and further apart in a message
+/// box (`PromptLook::Message`, FilmCraft's).
+#[trial]
+fn a_prompts_paragraphs_stand_a_row_apart_unless_the_prompt_is_a_message_box() {
+    use craft_ui::dialog::PromptLook;
+    let (dialog, row) = prompt_paragraph_gap(PromptLook::Dialog);
+    let (message, _) = prompt_paragraph_gap(PromptLook::Message);
+    assert!((dialog - row).abs() < 0.5, "the dialog look's paragraph stands a row ({row}) below the message: {dialog}");
+    assert!(message > dialog + 0.5, "a message box sets its paragraph further off: {message} against {dialog}");
+}

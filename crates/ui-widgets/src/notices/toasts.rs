@@ -34,9 +34,7 @@ impl ToastStack {
             let decision = toast.kind == ToastKind::Decision;
             let layout = if decision { NoticeLayout::Card } else { NoticeLayout::Toast };
             let mut notice = Notice::new(toast.tone, toast.message.clone()).layout(layout).lines(toast.lines.clone()).id_salt(salt);
-            if !decision {
-                notice = notice.dismiss();
-            }
+            notice = if decision { notice.button_actions() } else { notice.dismiss() };
             if let Some(title) = &toast.title {
                 notice = notice.title(title.clone());
             }

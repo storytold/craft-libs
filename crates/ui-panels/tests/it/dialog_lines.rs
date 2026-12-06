@@ -1,12 +1,14 @@
 //! A dialog sizes its width from its content, and its paragraphs, notes and wrapping rows add at most the line length
 //! (`size.dialog.wrap`) to that width: alone they break their lines there. Once other content (a wide table) makes the
-//! dialog wider, they lay their lines out across the dialog's width, not at the line length.
+//! dialog wider, they keep to the line length by default, and under `ParagraphSpan::Column` lay their lines out across
+//! the dialog's width.
 
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::{Bind, FieldLayout, Props as _, Role, Show as _, ShowContainer as _, SideLabel, WrapWidth};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
+use craft_ui::layout::ParagraphSpan;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, trial};
@@ -43,6 +45,11 @@ struct Shown {
 /// Shows a dialog whose body `body` runs, in a wide room, until it settles. `body` returns the rect of the text under
 /// test and of its first and last other child.
 fn shown(body: fn(&mut Ui) -> (Rect, Rect, Rect)) -> Shown {
+    shown_in(ParagraphSpan::LineLength, body)
+}
+
+/// [`shown`] under the root value `span`.
+fn shown_in(span: ParagraphSpan, body: fn(&mut Ui) -> (Rect, Rect, Rect)) -> Shown {
     let seen = Rc::new(Cell::new(None));
     let out = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
@@ -54,7 +61,7 @@ fn shown(body: fn(&mut Ui) -> (Rect, Rect, Rect)) -> Shown {
             out.set(Some((text, first, last, line)));
         }
     });
-    fixture.room(Vec2::new(1600.0, 900.0)).settle();
+    fixture.root_value(span).room(Vec2::new(1600.0, 900.0)).settle();
     let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
     let (text, first, last, line) = seen.get().expect("the dialog ran");
     Shown { dialog, text, first, last, line }
@@ -81,15 +88,31 @@ fn note(ui: &mut Ui) -> Rect {
     rect.get()
 }
 
-/// Trial A: a paragraph in a dialog that a wide table makes wider than the line length lays its lines across the
-/// dialog's width. It used to break them at the line length, leaving most of the dialog beside it empty (Link Media).
-#[trial]
-fn a_paragraph_spans_a_dialog_a_wide_table_widens() {
-    let shown = shown(|ui| {
+/// A paragraph above an unwrapped row of table headings far wider than the line length, under `span`.
+fn paragraph_over_a_table(span: ParagraphSpan) -> Shown {
+    shown_in(span, |ui| {
         let text = Text::new(LONG).show(ui).rect;
         let (first, last) = row_of(ui, &COLUMNS);
         (text, first, last)
-    });
+    })
+}
+
+/// By default a paragraph in a dialog that a wide table makes wider than the line length keeps its lines to the line
+/// length.
+#[trial]
+fn a_paragraph_keeps_to_the_line_length_in_a_dialog_a_wide_table_widens() {
+    let Shown { dialog, text, first, last, line } = paragraph_over_a_table(ParagraphSpan::LineLength);
+    let table = first.union(last);
+    let dump = format!("dialog {dialog:?}, paragraph {text:?}, table {table:?}, line length {line}");
+    assert!(table.width() > line * 1.5, "the table is far wider than the line length: {dump}");
+    assert!(text.width() <= line + 0.5, "the paragraph's lines keep to the line length: {dump}");
+}
+
+/// Trial A: under `ParagraphSpan::Column` (FilmCraft's) a paragraph in a dialog that a wide table makes wider than the
+/// line length lays its lines across the dialog's width, not leaving most of the dialog beside it empty (Link Media).
+#[trial]
+fn a_paragraph_spans_a_dialog_a_wide_table_widens() {
+    let shown = paragraph_over_a_table(ParagraphSpan::Column);
     let Shown { dialog, text, first, last, line } = shown;
     let table = first.union(last);
     let dump = format!("dialog {dialog:?}, paragraph {text:?}, table {table:?}, line length {line}");
@@ -165,12 +188,9 @@ const MORE_COLUMNS: [&str; 14] = [
     "Label",
 ];
 
-/// Trial F: in a dialog a table makes as wide as a dialog may grow (its most width), a row of options wider than the
-/// line length lays its options across the dialog's width, as it does in a dialog the table widens less. It used to
-/// break them at the line length there, leaving most of the dialog beside them empty (Link Media's long names).
-#[trial]
-fn options_in_a_dialog_at_its_most_width_wrap_at_the_dialogs_width() {
-    let Shown { dialog, text, first, last, line } = shown(|ui| {
+/// A row of radio options under a row of table headings that holds the dialog at its most width, under `span`.
+fn options_under_a_widest_table(span: ParagraphSpan) -> Shown {
+    shown_in(span, |ui| {
         let (table_first, table_last) = row_of(ui, &[COLUMNS.as_slice(), MORE_COLUMNS.as_slice()].concat());
         let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
         let _ = RadioGroup::new("Grid", Bind::given(0u8)).show(ui, |ui, cx| {
@@ -185,7 +205,28 @@ fn options_in_a_dialog_at_its_most_width_wrap_at_the_dialogs_width() {
         });
         let (first, last) = rects.get();
         (table_first.union(table_last), first, last)
-    });
+    })
+}
+
+/// By default, in a dialog a table makes as wide as a dialog may grow (its most width), a row of options wider than the
+/// line length keeps to the line length.
+#[trial]
+fn options_in_a_dialog_at_its_most_width_keep_to_the_line_length() {
+    let Shown { dialog, text, first, last, line } = options_under_a_widest_table(ParagraphSpan::LineLength);
+    let options = first.union(last);
+    let dump = format!("dialog {dialog:?}, table {text:?}, first option {first:?}, last option {last:?}, line length {line}");
+    assert!(text.width() > line * 1.5, "the table is far wider than the line length: {dump}");
+    assert!(options.width() <= line + 0.5, "the options keep to the line length: {dump}");
+    assert!(last.top() >= first.bottom(), "the options break onto a second line: {dump}");
+}
+
+/// Trial F: under `ParagraphSpan::Column` (FilmCraft's), in a dialog a table makes as wide as a dialog may grow (its
+/// most width), a row of options wider than the line length lays its options across the dialog's width, as it does in
+/// a dialog the table widens less, not breaking them at the line length and leaving most of the dialog beside them
+/// empty (Link Media's long names).
+#[trial]
+fn options_in_a_dialog_at_its_most_width_wrap_at_the_dialogs_width() {
+    let Shown { dialog, text, first, last, line } = options_under_a_widest_table(ParagraphSpan::Column);
     let options = first.union(last);
     let dump = format!("dialog {dialog:?}, table {text:?}, first option {first:?}, last option {last:?}, line length {line}");
     // The room is 1600 wide: a dialog well short of it with its table across its whole inside stopped at its most width.

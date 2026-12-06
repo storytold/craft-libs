@@ -64,7 +64,7 @@ fn a_dock_that_shows_the_panel_menu_always_gives_every_group_the_button() {
     let (mut fixture, shown) = menu_buttons(DockConfig::default().panel_menu_always(true));
     assert_eq!(shown.len(), 2, "each group shows its panel menu button");
     fixture.click(&shown[0]).idle(2);
-    assert!(fixture.by_label("Undock Panel").is_some(), "the menu holds the dock's own rows");
+    assert!(fixture.by_label("Float").is_some(), "the menu holds the dock's own rows");
 }
 
 /// With the first group's tabs focused, Float in the second group's panel menu floats the second group's panel.
@@ -86,7 +86,7 @@ fn a_panel_menu_command_reaches_the_group_whose_button_opened_it() {
         fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu")).collect();
     assert_eq!(buttons.len(), 2, "each group shows its panel menu button");
     fixture.click(&buttons[1]).idle(2);
-    let float = fixture.by_label("Undock Panel").expect("the menu's Float row");
+    let float = fixture.by_label("Float").expect("the menu's Float row");
     fixture.click(&float).idle(2);
     let shown = workspace.borrow();
     let layout = shown.layout();
@@ -105,7 +105,7 @@ impl DockPanels<usize> for Hosted {
     }
 }
 
-/// `DockMenuOrder::DockFirst` lists the dock's rows before the host's, Close Panel before Undock Panel; the default
+/// `DockMenuOrder::DockFirst` lists the dock's rows before the host's, Close before Float; the default
 /// lists the host's rows first.
 #[trial]
 fn a_dock_first_panel_menu_lists_closing_then_floating_then_the_host_rows() {
@@ -121,12 +121,12 @@ fn a_dock_first_panel_menu_lists_closing_then_floating_then_the_host_rows() {
         let button = fixture.by_label("Panel Menu").expect("the panel menu button");
         fixture.click(&button).idle(2);
         let top = |label: &str| fixture.by_label(label).map(|row| row.rect.top()).unwrap_or_else(|| panic!("the menu lists {label}"));
-        (top("Host Rows"), top("Close Panel"), top("Undock Panel"))
+        (top("Host Rows"), top("Close"), top("Float"))
     };
     let (host, close, undock) = tops(DockConfig::default());
     assert!(host < undock && host < close, "by default the host's rows come first: {host} {close} {undock}");
     let (host, close, undock) = tops(DockConfig::default().menu_order(DockMenuOrder::DockFirst));
-    assert!(close < undock, "Close Panel comes before Undock Panel: {close} {undock}");
+    assert!(close < undock, "Close comes before Float: {close} {undock}");
     assert!(undock < host, "the dock's rows come before the host's: {undock} {host}");
 }
 
@@ -160,9 +160,9 @@ fn a_dock_first_panel_menu_lists_the_hosts_closing_row_first() {
     fixture.room(Vec2::new(800.0, 600.0)).settle();
     let button = fixture.by_label("Panel Menu").expect("the panel menu button");
     fixture.click(&button).idle(2);
-    assert!(fixture.by_label("Close Panel").is_none(), "the host hid the dock's Close Panel");
+    assert!(fixture.by_label("Close").is_none(), "the host hid the dock's Close");
     let top = |label: &str| fixture.by_label(label).map(|row| row.rect.top()).unwrap_or_else(|| panic!("the menu lists {label}"));
-    let (close, undock, host) = (top("Close Document"), top("Undock Panel"), top("Host Rows"));
+    let (close, undock, host) = (top("Close Document"), top("Float"), top("Host Rows"));
     assert!(close < undock && undock < host, "the host's closing row, the dock's rows, then the host's others: {close} {undock} {host}");
 }
 
@@ -227,7 +227,7 @@ fn float_second_group(fixture: &mut Fixture) {
     let buttons: Vec<_> =
         fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu")).collect();
     fixture.click(&buttons[1]).idle(2);
-    let float = fixture.by_label("Undock Panel").expect("the menu's Float row");
+    let float = fixture.by_label("Float").expect("the menu's Float row");
     fixture.click(&float).idle(2);
 }
 
@@ -287,7 +287,42 @@ fn the_dock_rows_of_a_group_menu_are_keyed_under_its_menu_buttons_key() {
         .expect("the panel menu button");
     let button_key = fixture.tree().key_of(button.node).map(str::to_owned).expect("the button takes the host's key");
     fixture.click(&button).idle(2);
-    let float = fixture.by_label("Undock Panel").expect("the menu's Float row");
+    let float = fixture.by_label("Float").expect("the menu's Float row");
     let row_key = fixture.tree().key_of(float.node).map(str::to_owned).expect("the Float row is keyed");
     assert!(row_key.starts_with(&format!("{button_key}.")), "the row key {row_key} is under the button key {button_key}");
+}
+
+/// The labels of the dock's Float, Float Tab Group, Close and Close Tab Group rows the open panel menu lists under the
+/// root value `names`.
+fn dock_row_labels(names: craft_ui::docking::DockCommandNames) -> Vec<&'static str> {
+    let root = Node::tabs(vec![0usize, 1], 0);
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(Specs);
+    let mut fixture = Fixture::new(move |ui| {
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(names);
+            },
+            |ui| {
+                DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Hosted, DockConfig::default()).show(ui);
+            },
+        );
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let button = fixture.by_label("Panel Menu").expect("the panel menu button");
+    fixture.click(&button).idle(2);
+    ["Float", "Float Tab Group", "Close", "Close Tab Group", "Undock Panel", "Undock Panel Group", "Close Panel", "Close Panel Group"]
+        .into_iter()
+        .filter(|label| fixture.by_label(label).is_some())
+        .collect()
+}
+
+/// By default the dock's panel commands keep their own short labels; under `DockCommandNames::Panel` (FilmCraft's)
+/// they name what they act on.
+#[trial]
+fn the_dock_commands_read_their_short_labels_unless_the_app_names_them_by_panel() {
+    use craft_ui::docking::DockCommandNames;
+    assert_eq!(dock_row_labels(DockCommandNames::Short), ["Float", "Float Tab Group", "Close", "Close Tab Group"]);
+    assert_eq!(dock_row_labels(DockCommandNames::Panel), ["Undock Panel", "Undock Panel Group", "Close Panel", "Close Panel Group"]);
 }

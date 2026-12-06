@@ -544,3 +544,50 @@ fn a_column_empty_state_stacks_its_actions_where_a_row_one_sets_them_side_by_sid
         }
     }
 }
+
+/// How many link and button faces a card notice with one action shows, with `button_actions` set or not.
+fn card_action_faces(buttons: bool) -> (usize, usize) {
+    let mut fixture = Fixture::new(move |ui| {
+        let notice =
+            Notice::new(Tone::Good, "poster.png was saved to Pictures.").layout(NoticeLayout::Card).action(NoticeAction::new("Show in folder"));
+        let _ = if buttons { notice.button_actions() } else { notice }.show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let links = fixture.styles_of(std::any::type_name::<craft_ui::buttons::Link>()).len();
+    let buttons = fixture.styles_of(std::any::type_name::<Button<'static>>()).len();
+    (links, buttons)
+}
+
+/// A card notice's actions are links by default, and push buttons under `Notice::button_actions` (a decision card, as
+/// the toast stack shows `PostedNotice::card()`).
+#[trial]
+fn a_card_notices_actions_are_links_unless_it_asks_for_buttons() {
+    let (links, buttons) = card_action_faces(false);
+    assert!(links > 0 && buttons == 0, "by default the action is a link: {links} links, {buttons} buttons");
+    let (links, buttons) = card_action_faces(true);
+    assert!(links == 0 && buttons > 0, "with button actions the action is a button: {links} links, {buttons} buttons");
+}
+
+/// The rect a centred notice takes in a 600 by 400 room, with `Sizing::Fill` set or not.
+fn centred_rect(fill: bool) -> Rect {
+    let seen = Rc::new(Cell::new(Rect::NOTHING));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let notice = Notice::new(Tone::Neutral, "No clip selected").layout(NoticeLayout::Centred);
+        let notice = if fill { notice.sizing(craft_ui::contract::Sizing::Fill) } else { notice };
+        let rect = notice.show(ui).response.rect;
+        if !ui.is_sizing_pass() {
+            out.set(rect);
+        }
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    seen.get()
+}
+
+/// A centred notice keeps the size of its content unless its caller asks it to fill (an empty state standing in for
+/// a panel): `layout(Centred)` sets no sizing of its own.
+#[trial]
+fn a_centred_notice_fills_its_room_only_when_asked() {
+    let (own, filled) = (centred_rect(false), centred_rect(true));
+    assert!(own.height() < filled.height() - 1.0, "unasked, the notice is as tall as its content: {own:?} against {filled:?}");
+}

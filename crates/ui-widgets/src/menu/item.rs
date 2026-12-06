@@ -146,6 +146,8 @@ pub struct MenuItemStyle {
     shortcut_gap: f32,
     /// The gap between a submenu and its parent menu: `space.gap.tight`.
     submenu_gap: f32,
+    /// The shortcut reads in the label's type, not the `Kbd`'s own caption: [`MenuShortcutType::Label`].
+    shortcut_in_label_type: bool,
 }
 
 /// What a row reports.
@@ -267,6 +269,19 @@ impl crate::runtime::env::EnvValue for MenuIcons {
     fn root() -> Self {
         MenuIcons::Shown
     }
+}
+
+/// The type a menu row's shortcut reads in. An app sets it once at its root (`RootEnv::values`); it holds for every
+/// menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MenuShortcutType {
+    /// In the caption type of a `Kbd`, smaller than the label.
+    #[default]
+    Caption,
+    /// In the row label's type, as a native menu's shortcut reads. FilmCraft's.
+    Label,
 }
 
 /// A row of a menu: a label, an optional icon, a check or radio mark, shortcut text and a detail line under the label.
@@ -460,7 +475,7 @@ impl<'a> MenuItem<'a> {
         if level.shortcuts_hidden() {
             return None;
         }
-        // The shortcut reads at the label's size, as a native menu's does.
+        // Under `MenuShortcutType::Label` the shortcut reads at the label's size, as a native menu's does.
         let keys = match &self.shortcut {
             MenuShortcut::Text(text) => Some(Kbd::new(text.clone())),
             MenuShortcut::Hidden => None,
@@ -469,7 +484,7 @@ impl<'a> MenuItem<'a> {
                 _ => None,
             },
         };
-        keys.map(|keys| keys.text_role(style.text.role))
+        if style.shortcut_in_label_type { keys.map(|keys| keys.text_role(style.text.role)) } else { keys }
     }
 
     /// The shortcut text the caller set.
@@ -603,6 +618,7 @@ impl Component for MenuItem<'_> {
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
             shortcut_gap: tokens.space.gap.section,
             submenu_gap: tokens.space.gap.tight,
+            shortcut_in_label_type: cx.env::<MenuShortcutType>() == MenuShortcutType::Label,
         }
     }
 

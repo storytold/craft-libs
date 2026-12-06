@@ -5,7 +5,7 @@
 use super::words::NoticeWords;
 use crate::buttons::{Button, IconButton, Link};
 use crate::contract::{
-    Access, Common, Component, Cx, Hosted, Hosting, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Politeness, Props as _, Role, Show, Sizing,
+    Access, Common, Component, Cx, Hosted, Hosting, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Politeness, Props as _, Role, Show,
     Styled as _, WordSetCx as _,
 };
 use crate::primitives::{HAlign, IconSpec, TextRun, Wrap};
@@ -27,8 +27,9 @@ pub enum NoticeLayout {
     Inline,
     /// A full-width status surface with button actions, above a document or workspace.
     Bar,
-    /// A floating card, the card width wide where the room allows, its text above a row of secondary buttons: a notice
-    /// that asks for a decision. A card of a status tone draws its edge and title in the tone's colour.
+    /// The inline layout on a floating surface, the card width wide where the room allows. A card of a status tone
+    /// draws its edge and title in the tone's colour. Its actions are links, or with `Notice::button_actions` a row of
+    /// plain push buttons: a notice that asks for a decision.
     Card,
     /// The card on the inverse surface (`surface.inverse`, with `text.on_inverse`): light on a dark theme, dark on a
     /// light one. Toasts use it. The size and layout are the card's; a status tone draws its icon and edge in the
@@ -246,8 +247,9 @@ pub struct Notice<'a> {
     /// The tone: the icon and the colours.
     #[style_key]
     tone: Tone,
-    /// The layout (`Notice::layout`).
+    /// The layout.
     #[style_key]
+    #[prop]
     layout: NoticeLayout,
     /// A title above the message.
     #[prop(into)]
@@ -266,6 +268,10 @@ pub struct Notice<'a> {
     /// arrow keys are left to the surrounding scope.
     #[prop(flag)]
     footer_actions: bool,
+    /// A card's actions are plain push buttons, alike, not links: a decision offers its choices side by side. Other
+    /// layouts ignore it.
+    #[prop(flag)]
+    button_actions: bool,
     /// How a centred notice's actions stand; other layouts ignore it.
     #[prop]
     centred_actions: CentredActions,
@@ -352,14 +358,6 @@ struct Texts<'t> {
 }
 
 impl<'a> Notice<'a> {
-    /// The layout. A centred notice is an empty state: it fills the room offered, so it stands in the middle of the
-    /// panel or view it stands in for; a sizing set after this wins.
-    #[must_use]
-    pub fn layout(mut self, layout: NoticeLayout) -> Self {
-        self.layout = layout;
-        if layout == NoticeLayout::Centred { self.sizing(Sizing::Fill) } else { self }
-    }
-
     /// A notice of `tone` saying `message`.
     pub fn new(tone: Tone, message: impl Into<Label>) -> Self {
         Notice {
@@ -371,6 +369,7 @@ impl<'a> Notice<'a> {
             icon: NoticeIcon::Tone,
             dismiss: false,
             footer_actions: false,
+            button_actions: false,
             centred_actions: CentredActions::Row,
             announce: None,
             actions: Vec::new(),
@@ -467,18 +466,23 @@ impl<'a> Notice<'a> {
         self.layout != NoticeLayout::Centred
     }
 
-    /// The face of a centred or bar notice's action `at`: the first is the primary button. A card's actions are all
-    /// plain push buttons, alike, as a decision offers its choices side by side. A plain button asks for no variant,
-    /// so it takes the app's push button look (`PushButtonLook`) as the app's other buttons do.
+    /// The face of a centred or bar notice's action `at`: the first is the primary button. A card's button actions
+    /// (`button_actions`) are all plain push buttons, alike, as a decision offers its choices side by side. A plain
+    /// button asks for no variant, so it takes the app's push button look (`PushButtonLook`) as the app's other buttons
+    /// do.
     fn button(&self, at: usize, label: Label) -> Button<'static> {
         let primary = at == 0 && self.layout != NoticeLayout::Card;
         let button = Button::new(label);
         if primary { button.variant(Variant::PRIMARY) } else { button }
     }
 
-    /// The actions are links (an inline notice, a toast), not buttons.
+    /// The actions are links (an inline notice, a toast, a card without `button_actions`), not buttons.
     fn links(&self) -> bool {
-        matches!(self.layout, NoticeLayout::Inline | NoticeLayout::Toast)
+        match self.layout {
+            NoticeLayout::Inline | NoticeLayout::Toast => true,
+            NoticeLayout::Card => !self.button_actions,
+            NoticeLayout::Bar | NoticeLayout::Centred => false,
+        }
     }
 
     /// The face of an inline or toast notice's action; a toast's reads in the card's text color.
@@ -886,8 +890,7 @@ impl Component for Notice<'_> {
             cx.selectable_text(MORE, &self.run(more, cx.style.more.role));
         }
         let default = self.actions.iter().zip(&placed.labels).rposition(|(action, resolved)| resolved.enabled && action.default);
-        for (at, rect) in placed.actions.iter().enumerate() {
-            let action = &placed.labels[at];
+        for (at, (rect, action)) in placed.actions.iter().zip(&placed.labels).enumerate() {
             if action.enabled {
                 let part = cx.part(ACTION.at(at as u64), *rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
                 if default == Some(at) {

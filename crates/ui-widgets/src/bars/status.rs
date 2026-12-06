@@ -30,7 +30,7 @@ const LONGEST_LEFT: u64 = 100 * 3600 - 1;
 #[env(style)]
 #[non_exhaustive]
 pub enum StatusMessageLook {
-    /// In the body type, in the text colour.
+    /// In the body type, a neutral message in the faint ink.
     #[default]
     Body,
     /// FilmCraft's: in the caption type, a neutral message in the muted ink, quieter than the panels over the bar.
@@ -49,7 +49,7 @@ impl StatusMessageLook {
     /// The shade a neutral message reads in.
     fn shade(self) -> Shade {
         match self {
-            Self::Body => Shade::Normal,
+            Self::Body => Shade::Faint,
             Self::Caption => Shade::Muted,
         }
     }
@@ -62,7 +62,7 @@ impl StatusMessageLook {
 pub struct StatusMessage {
     /// The message.
     pub text: Label,
-    /// The tone it reads in; `Neutral` reads in the text colour.
+    /// The tone it reads in; `Neutral` reads in the ink of the app's [`StatusMessageLook`] (faint by default).
     pub tone: Tone,
     /// The command a click on the message runs; the message then shows as a link.
     pub command: Option<CommandRef>,

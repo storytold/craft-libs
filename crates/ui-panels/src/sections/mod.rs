@@ -17,7 +17,7 @@ pub use footer::{
     FooterOutput,
 };
 pub use group_box::{GroupBox, GroupBoxStyle};
-pub use section::{Section, SectionOutput, SectionStyle};
+pub use section::{Section, SectionKeyOn, SectionOutput, SectionStyle};
 pub use stack::{SectionStack, SectionStackOutput, SectionStackStyle, StackRows, StackSlot};
 #[doc(hidden)]
 pub use title_row::MenuRows;

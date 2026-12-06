@@ -418,12 +418,13 @@ impl<'a> Prompt<'a> {
             dialog = dialog.roomy(true).message_line();
             Gap::Section
         } else {
-            Gap::Stack
+            // The dialog look keeps a stack's own gap between its parts.
+            Gap::Row
         };
         let mut extras = extras;
         let show = |ui: &mut Ui| {
             dialog.show(ui, |ui, _| {
-                // The message and each paragraph stand a paragraph apart.
+                // The message and each paragraph stand a row apart, or a paragraph apart in a message box.
                 Stack::new().gap(gap).show(ui, |ui, _| {
                     match &icon {
                         Some(icon) => {
