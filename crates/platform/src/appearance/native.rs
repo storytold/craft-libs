@@ -75,10 +75,11 @@ fn reduced_motion() -> Option<bool> {
         .ok()
 }
 
-/// Whether macOS has Reduce motion on.
+/// Whether macOS has Reduce motion on. In its own autorelease pool, as every AppKit read on the
+/// worker thread: the thread has none, and what AppKit autoreleases would stay until it ends.
 #[cfg(target_os = "macos")]
 fn reduced_motion() -> Option<bool> {
-    Some(objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+    objc2::rc::autoreleasepool(|_| Some(objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()))
 }
 
 /// Windows' accent colour; `None` when the Windows Runtime can't be asked.
@@ -92,12 +93,15 @@ fn accent() -> AccentRead {
         .ok()
 }
 
-/// macOS' accent colour in sRGB; `None` when it has no sRGB form.
+/// macOS' accent colour in sRGB; `None` when it has no sRGB form. In its own autorelease pool, as
+/// [`reduced_motion`].
 #[cfg(target_os = "macos")]
 fn accent() -> AccentRead {
     use objc2_app_kit::{NSColor, NSColorSpace};
-    let color = NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
-    Some(super::accent_from_unit(color.redComponent(), color.greenComponent(), color.blueComponent()))
+    objc2::rc::autoreleasepool(|_| {
+        let color = NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+        Some(super::accent_from_unit(color.redComponent(), color.greenComponent(), color.blueComponent()))
+    })
 }
 
 #[cfg(test)]
