@@ -133,6 +133,9 @@ struct Slots<'a> {
     slots: &'a [Slot],
     /// The family rows' height.
     row: f32,
+    /// Whether a family row can open its styles: the similar view lists families only, so there a family has no
+    /// children at all, for the keys as for the pointer.
+    opens: bool,
 }
 
 impl DisplayOrder<SlotKey> for Slots<'_> {
@@ -152,9 +155,10 @@ impl DisplayOrder<SlotKey> for Slots<'_> {
         usize::from(matches!(self.slots[at], Slot::Style { .. }))
     }
 
-    /// A family with several styles. A recent row has none: the family is listed again below the gap.
+    /// A family with several styles. A recent row has none: the family is listed again below the gap. The similar
+    /// view lists families only, so there no family has children.
     fn has_children(&self, at: usize) -> bool {
-        matches!(&self.slots[at], Slot::Family { row, .. } if row.styles > 1 && !row.recent)
+        self.opens && matches!(&self.slots[at], Slot::Family { row, .. } if row.styles > 1 && !row.recent)
     }
 
     fn open(&self, at: usize) -> bool {
@@ -881,7 +885,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         message.show(ui);
                         return;
                     }
-                    let source = Slots { slots: &slots, row: sample_size.row };
+                    let source = Slots { slots: &slots, row: sample_size.row, opens: !similar_view };
                     // The library list keeps the disclosure column on every row, so names stay put while a query
                     // narrows the list; the plain list has no styles to open.
                     let leaves = if plain { TreeLeaves::Compact } else { TreeLeaves::Aligned };
@@ -924,7 +928,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                                     let name = Label::from(words.favorite.fill(&[("row", row.shown.as_str())]));
                                     line = line.toggle(ToggleCell::new(STAR, face, ToggleState::of(row.starred), name).always_visible());
                                 }
-                                if !similar_view && source.has_children(item.at) {
+                                if source.has_children(item.at) {
                                     line = line.group(*open);
                                 }
                                 line = match row.format {

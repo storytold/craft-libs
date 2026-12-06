@@ -151,6 +151,20 @@ fn the_collapse_button_takes_nothing_while_the_similar_view_is_on() {
     assert!(painted(&fixture, "All Classes"), "the press left the user's own collapse alone");
 }
 
+/// The similar view takes no keyboard expansion either: Right on a family row there opens nothing, so switching the
+/// view off does not suddenly list styles the user never opened.
+#[trial]
+fn the_similar_view_opens_no_family_for_the_keys() {
+    let (mut fixture, _) = rig(FontFilters::default());
+    click_similar(&mut fixture);
+    assert!(painted(&fixture, "Similar to Inter..."), "the view is on");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert!(!painted(&fixture, "SemiBold"), "the keys open nothing in the similar view");
+    click_similar(&mut fixture);
+    assert!(!painted(&fixture, "SemiBold"), "and the view off lists no styles the keys never opened");
+    assert!(fixture.by_label("Expand Inter").is_some(), "the family row is closed, as it was");
+}
+
 /// The label is part of the similar view: with the filter off, the filter row says nothing about similarity.
 #[trial]
 fn the_label_shows_only_while_the_similar_filter_is_on() {
