@@ -104,8 +104,13 @@ fn int(o: &Object, key: &[u8]) -> usize {
     usize::try_from(dict(o).int(key).unwrap_or_else(|| panic!("no {}", String::from_utf8_lossy(key)))).unwrap()
 }
 
-/// The numbers `o` refers to, leaving out its `/Thumb`.
+/// The numbers `o` refers to.
 fn refs(o: &Object) -> Vec<u32> {
+    refs_skipping(o, &[])
+}
+
+/// The numbers `o` refers to, leaving out its own entries named in `skip`.
+fn refs_skipping(o: &Object, skip: &[&[u8]]) -> Vec<u32> {
     fn walk(o: &Object, out: &mut Vec<u32>) {
         match o {
             Object::Ref(r) => out.push(r.num),
@@ -116,10 +121,22 @@ fn refs(o: &Object) -> Vec<u32> {
     }
     let mut out = vec![];
     match o {
-        Object::Dict(_) | Object::Stream(_) => dict(o).iter().filter(|(k, _)| k.as_slice() != b"Thumb").for_each(|(_, v)| walk(v, &mut out)),
+        Object::Dict(_) | Object::Stream(_) => dict(o).iter().filter(|(k, _)| !skip.contains(&k.as_slice())).for_each(|(_, v)| walk(v, &mut out)),
         _ => walk(o, &mut out),
     }
     out
+}
+
+/// What object `o` of a page's walk leads to: a page's thumbnail and a bead's thread and
+/// neighboring beads are not part of what the page uses.
+fn uses(o: u32, page: u32, object: &Object) -> Vec<u32> {
+    if o == page {
+        refs_skipping(object, &[b"Thumb"])
+    } else if object.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Bead")) {
+        refs_skipping(object, &[b"T", b"N", b"V"])
+    } else {
+        refs(object)
+    }
 }
 
 fn page_tree(objects: &HashMap<u32, Object>, n: u32, pages: &mut Vec<u32>, nodes: &mut HashSet<u32>) {
@@ -334,7 +351,7 @@ fn check_page_references(
                 own.contains(&o) || first_part.contains(&o) && (i == 0 || o < pages[0] || listed.contains(&o)) || listed.contains(&o),
                 "page {i} uses object {o}, which isn't among its objects or listed"
             );
-            queue.extend(refs(&objects[&o]).into_iter().filter(|m| !page_set.contains(m) && !nodes.contains(m) && seen.insert(*m)));
+            queue.extend(uses(o, page, &objects[&o]).into_iter().filter(|m| !page_set.contains(m) && !nodes.contains(m) && seen.insert(*m)));
         }
         assert!(listed.iter().all(|o| seen.contains(o)), "page {i} lists only objects it uses");
     }
@@ -549,6 +566,11 @@ fn shared_content_streams_use_the_whole_page_section_hint() {
 }
 
 fn nested_outlines(mode: &str) -> Vec<u8> {
+    outlines_with_parent_count(mode, 2)
+}
+
+/// Outlines whose first item, with `count` as its `/Count`, has two children and a sibling.
+fn outlines_with_parent_count(mode: &str, count: i32) -> Vec<u8> {
     Pdf::new()
         .obj(format!("<< /Type /Catalog /Pages 2 0 R /PageMode {mode} /Outlines 7 0 R >>"))
         .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] /Resources << >> >>")
@@ -557,7 +579,7 @@ fn nested_outlines(mode: &str) -> Vec<u8> {
         .stream("", "0 0 m 10 10 l S")
         .stream("", "0 0 m 20 20 l S")
         .obj("<< /Type /Outlines /First 8 0 R /Last 9 0 R /Count 4 >>")
-        .obj("<< /Title (Parent) /Parent 7 0 R /First 10 0 R /Last 11 0 R /Next 9 0 R /Count 2 /Dest [3 0 R /Fit] >>")
+        .obj(format!("<< /Title (Parent) /Parent 7 0 R /First 10 0 R /Last 11 0 R /Next 9 0 R /Count {count} /Dest [3 0 R /Fit] >>"))
         .obj("<< /Title (Sibling) /Parent 7 0 R /Prev 8 0 R /Dest [4 0 R /Fit] >>")
         .obj("<< /Title (Child) /Parent 8 0 R /Next 11 0 R /Dest [3 0 R /Fit] >>")
         .obj("<< /Title (Second child) /Parent 8 0 R /Prev 10 0 R /Dest [4 0 R /Fit] >>")
@@ -726,6 +748,186 @@ fn pages_sharing_a_long_repeated_link_list_are_refused() {
     }
     let result = write_linearized(&open(pdf.build()), &SaveOptions::default());
     assert!(matches!(&result, Err(CosError::Syntax { detail, .. }) if detail.contains("too many objects")), "{:?}", result.map(|b| b.len()));
+}
+
+#[test]
+fn an_image_its_xobject_map_names_thumb_stays_with_its_page() {
+    // The second page draws an image that its indirect XObject map names /Thumb, and has a
+    // thumbnail of its own.
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << >> >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Thumb 9 0 R /Resources << /XObject 7 0 R >> >>")
+        .stream("", "0 0 m 10 10 l S")
+        .stream("", "q 40 0 0 40 0 0 cm /Thumb Do Q")
+        .obj("<< /Thumb 8 0 R >>")
+        .stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", [9u8])
+        .stream("/Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", [1u8, 2, 3])
+        .build();
+    let out = write_linearized(&open(bytes), &SaveOptions::default()).unwrap();
+    // The checker walks the XObject map's /Thumb entry like any other.
+    let l = check_linearized(&out, None);
+    let back = open(out);
+    let page = back.get(ObjRef::new(l.pages[1], 0));
+    let thumbnail = dict(&page).reference(b"Thumb").unwrap().num;
+    let resources = dict(dict(&page).get(b"Resources").unwrap());
+    let map = back.resolve(resources.get(b"XObject").unwrap());
+    let image = dict(&map).reference(b"Thumb").unwrap().num;
+    assert!(image > l.pages[1] && image < thumbnail, "the image is with its page and the page's thumbnail after it");
+}
+
+#[test]
+fn a_resource_map_with_bead_entry_names_is_not_a_bead() {
+    // The second page's indirect XObject map has the names /N, /V, /P and /R, like a bead.
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << >> >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /XObject 7 0 R >> >>")
+        .stream("", "0 0 m 10 10 l S")
+        .stream("", "q 40 0 0 40 0 0 cm /N Do Q")
+        .obj("<< /N 8 0 R /V 8 0 R /P 9 0 R /R 9 0 R >>")
+        .stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", [9u8])
+        .stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", [7u8])
+        .build();
+    let out = write_linearized(&open(bytes), &SaveOptions::default()).unwrap();
+    // The checker walks every entry of the map.
+    check_linearized(&out, None);
+}
+
+#[test]
+fn nested_closed_outline_items_keep_their_subtrees_in_order() {
+    // Two closed siblings; the first holds a closed child with a child of its own.
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /PageMode /UseNone /Outlines 5 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] /Resources << >> >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+        .stream("", "0 0 m 10 10 l S")
+        .obj("<< /Type /Outlines /First 6 0 R /Last 7 0 R /Count 2 >>")
+        .obj("<< /Title (A) /Parent 5 0 R /Next 7 0 R /First 8 0 R /Last 8 0 R /Count -2 >>")
+        .obj("<< /Title (B) /Parent 5 0 R /Prev 6 0 R /First 10 0 R /Last 10 0 R /Count -1 >>")
+        .obj("<< /Title (A1) /Parent 6 0 R /First 9 0 R /Last 9 0 R /Count -1 >>")
+        .obj("<< /Title (A1a) /Parent 8 0 R >>")
+        .obj("<< /Title (B1) /Parent 7 0 R >>")
+        .build();
+    let out = write_linearized(&open(bytes), &SaveOptions::default()).unwrap();
+    check_linearized(&out, None);
+    let back = open(out);
+    let catalog = back.get(back.root().unwrap());
+    let root = dict(&catalog).reference(b"Outlines").unwrap();
+    let a = dict(&back.get(root)).reference(b"First").unwrap();
+    let b = dict(&back.get(a)).reference(b"Next").unwrap();
+    let a1 = dict(&back.get(a)).reference(b"First").unwrap();
+    let a1a = dict(&back.get(a1)).reference(b"First").unwrap();
+    let b1 = dict(&back.get(b)).reference(b"First").unwrap();
+    let order = [root.num, a.num, b.num, a1.num, a1a.num, b1.num];
+    assert!(order.windows(2).all(|pair| pair[1] == pair[0] + 1), "shown items, then each closed subtree in full: {order:?}");
+}
+
+#[test]
+fn a_page_listed_twice_is_refused() {
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 /MediaBox [0 0 200 300] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+        .stream("", "0 0 m 10 10 l S")
+        .build();
+    let result = write_linearized(&open(bytes), &SaveOptions::default());
+    assert!(matches!(&result, Err(CosError::Syntax { detail, .. }) if detail.contains("twice")), "{:?}", result.map(|b| b.len()));
+}
+
+#[test]
+fn a_page_tree_leaf_of_another_type_is_refused() {
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>")
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .build();
+    let result = write_linearized(&open(bytes), &SaveOptions::default());
+    assert!(matches!(&result, Err(CosError::Syntax { detail, .. }) if detail.contains("bad page tree")), "{:?}", result.map(|b| b.len()));
+}
+
+#[test]
+fn thumbnails_are_written_in_page_order() {
+    // The first page is under an intermediate node; the second, a direct child of the root, and
+    // its thumbnail come first in the source.
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] /Resources << >> >>")
+        .obj("<< /Type /Pages /Parent 2 0 R /Kids [5 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Thumb 8 0 R >>")
+        .obj("<< /Type /Page /Parent 3 0 R /Contents 6 0 R /Thumb 9 0 R >>")
+        .stream("", "0 0 m 10 10 l S")
+        .stream("", "0 0 m 20 20 l S")
+        .stream("/Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", [2u8, 0, 0])
+        .stream("/Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", [1u8, 0, 0])
+        .build();
+    let out = write_linearized(&open(bytes), &SaveOptions::default()).unwrap();
+    let l = check_linearized(&out, None);
+    let back = open(out);
+    let thumbnail = |page: u32| dict(&back.get(ObjRef::new(page, 0))).reference(b"Thumb").unwrap().num;
+    assert!(thumbnail(l.pages[0]) < thumbnail(l.pages[1]), "the first page's thumbnail comes first");
+}
+
+#[test]
+fn closed_outline_items_write_their_descendants_after_the_items_shown() {
+    let out = write_linearized(&open(outlines_with_parent_count("/UseNone", -2)), &SaveOptions::default()).unwrap();
+    check_linearized(&out, None);
+    let back = open(out);
+    let catalog = back.get(back.root().unwrap());
+    let root = dict(&catalog).reference(b"Outlines").unwrap();
+    let parent = dict(&back.get(root)).reference(b"First").unwrap();
+    let sibling = dict(&back.get(parent)).reference(b"Next").unwrap();
+    let child = dict(&back.get(parent)).reference(b"First").unwrap();
+    let second_child = dict(&back.get(child)).reference(b"Next").unwrap();
+    let order = [root.num, parent.num, sibling.num, child.num, second_child.num];
+    assert!(order.windows(2).all(|pair| pair[1] == pair[0] + 1), "visible items first: {order:?}");
+}
+
+#[test]
+fn article_beads_stay_with_their_own_pages() {
+    // A thread of two beads, one on each page; the second bead has no /T.
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /Threads [7 0 R] >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] /Resources << >> >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /B [8 0 R] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /B [9 0 R] >>")
+        .stream("", "0 0 m 10 10 l S")
+        .stream("", "0 0 m 20 20 l S")
+        .obj("<< /Type /Thread /F 8 0 R >>")
+        .obj("<< /Type /Bead /T 7 0 R /N 9 0 R /V 9 0 R /P 3 0 R /R [0 0 10 10] >>")
+        .obj("<< /Type /Bead /N 8 0 R /V 8 0 R /P 4 0 R /R [0 0 10 10] >>")
+        .build();
+    let out = write_linearized(&open(bytes), &SaveOptions::default()).unwrap();
+    let l = check_linearized(&out, None);
+    let back = open(out);
+    let first = dict(&back.get(ObjRef::new(l.pages[0], 0))).get(b"B").and_then(Object::as_array).unwrap()[0].as_ref().unwrap();
+    let second = dict(&back.get(ObjRef::new(l.pages[1], 0))).get(b"B").and_then(Object::as_array).unwrap()[0].as_ref().unwrap();
+    assert!(l.first_part.contains(&first.num), "the first page's bead is with it");
+    assert!(!l.first_part.contains(&second.num), "the second page's bead stays with its page");
+    let thread = dict(&back.get(first)).reference(b"T").unwrap();
+    assert_eq!(dict(&back.get(second)).reference(b"T"), Some(thread), "every bead names its thread");
+}
+
+/// 1,000 pages that inherit a direct resource dictionary of 10,000 entries: copying it to every
+/// page would copy 10 million objects, past the limit, so the document is refused instead.
+#[test]
+fn pages_inheriting_a_large_direct_dictionary_are_refused() {
+    const ENTRIES: usize = 10_000;
+    const PAGES: usize = 1_000;
+    let entries: Vec<String> = (0..ENTRIES).map(|i| format!("/R{i} {i}")).collect();
+    let kids: Vec<String> = (0..PAGES).map(|i| format!("{} 0 R", 3 + i)).collect();
+    let mut pdf = Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj(format!(
+        "<< /Type /Pages /Kids [{}] /Count {PAGES} /MediaBox [0 0 200 300] /Resources << /Extra << {} >> >> >>",
+        kids.join(" "),
+        entries.join(" ")
+    ));
+    for _ in 0..PAGES {
+        pdf = pdf.obj("<< /Type /Page /Parent 2 0 R >>");
+    }
+    let result = write_linearized(&open(pdf.build()), &SaveOptions::default());
+    assert!(matches!(&result, Err(CosError::Syntax { detail, .. }) if detail.contains("inherit too many")), "{:?}", result.map(|b| b.len()));
 }
 
 /// qpdf's own linearization check, plain and encrypted.

@@ -13,7 +13,10 @@
 //! to. The outline hierarchy ends the first page's part when
 //! `/PageMode` is `/UseOutlines`. The second part, numbered from 1, holds each other page laid out
 //! like the first, the objects several of those pages share, and everything else (the outlines
-//! first, then the page tree, document information, metadata, thumbnails). The file ends with the
+//! first, then the thumbnails in page order, then the page tree, document information and
+//! metadata). Each article bead goes with its own page, and every bead gets a `/T` entry naming
+//! its thread. A page tree that lists a page twice, or whose leaf is a dictionary of another type,
+//! is refused. The file ends with the
 //! main cross-reference table; the first page's table comes right after the linearization
 //! dictionary. The hint stream, written before the first page, carries the page offset, shared
 //! object and outline hint tables, encrypted like any other stream when the document is. It has no
@@ -23,7 +26,8 @@
 //! Content hints give the exact range when all of a page's content streams follow its page object
 //! in its section. Otherwise they give offset 0 and the whole page section's length; content
 //! outside that section is covered by the page's shared object hints. Outlines are written in
-//! display order, depth first through `/First` and `/Next`, followed by their other dependencies.
+//! display order, depth first through `/First` and `/Next`, the descendants of closed items after
+//! the items shown, followed by their other dependencies.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -41,13 +45,18 @@ use crate::cos::writer::{
 const OPEN_KEYS: [&[u8]; 2] = [b"ViewerPreferences", b"OpenAction"];
 /// Page attributes a page inherits from the page tree (ISO 32000-1 Table 30).
 const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
-/// The key whose object is not part of what a page uses: its thumbnail (shown without the page).
-/// A page's `/Parent` leads to the page tree, which the walks of a page do not enter.
+/// The page entry whose object is not part of what the page uses: its thumbnail (shown without the
+/// page). A page's `/Parent` leads to the page tree, which the walks of a page do not enter.
 const NOT_USED: &[u8] = b"Thumb";
+/// A bead's entries leading to its thread and to the beads of other pages, which the walks of a
+/// page do not follow: each bead goes with its own page.
+const BEAD_LINKS: [&[u8]; 3] = [b"T", b"N", b"V"];
 /// Deepest page tree read.
 const MAX_TREE_DEPTH: usize = 64;
 /// Most objects and links counted over the walks of every page: each page walks all it uses, so
-/// pages that share a large set of objects or long link lists cost pages × (objects + links).
+/// pages that share a large set of objects or long link lists cost pages × (objects + links). The
+/// direct objects the pages and page tree nodes inherit are counted against the same limit, once
+/// for each copy.
 const MAX_PAGE_USES: usize = 1 << 23;
 /// Width of the numbers filled in once the layout is known.
 const WIDTH: usize = 10;
@@ -122,7 +131,7 @@ pub fn write_linearized(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, C
     }
     // Objects by index into `order`; `map` gives each reference its index plus one.
     let index = |r: ObjRef| map.get(&r).map(|n| *n as usize - 1);
-    let tree = Graph { objects: &objects, index: &index }.pages(&trailer_in)?;
+    let tree = Graph { objects: &objects, index: &index, pages: &HashSet::new(), beads: &HashSet::new() }.pages(&trailer_in)?;
     // Each page gets what it inherits as its own entries, so the page and what it uses suffice to
     // show it, and the page tree's nodes keep none (ISO 32000-1 F.3.7).
     for (page, inherited) in &tree.inherited {
@@ -145,7 +154,9 @@ pub fn write_linearized(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, C
             objects[*node] = Arc::new(Object::Dict(d));
         }
     }
-    let graph = Graph { objects: &objects, index: &index };
+    let beads = fill_bead_threads(&mut objects, &index, tree.root);
+    let page_set: HashSet<usize> = tree.pages.iter().copied().collect();
+    let graph = Graph { objects: &objects, index: &index, pages: &page_set, beads: &beads };
     let (plan, number) = plan(&graph, &trailer_in, &tree)?;
 
     // Each object serialized under its new number, encrypted when the document is.
@@ -193,6 +204,10 @@ struct Tree {
 struct Graph<'a> {
     objects: &'a [Arc<Object>],
     index: &'a dyn Fn(ObjRef) -> Option<usize>,
+    /// The page objects, whose thumbnails their walks leave out.
+    pages: &'a HashSet<usize>,
+    /// The beads of the catalog's threads, whose walks leave out their thread and neighbors.
+    beads: &'a HashSet<usize>,
 }
 
 impl Graph<'_> {
@@ -216,11 +231,16 @@ impl Graph<'_> {
         collect_refs(o, &mut |r| out.extend((self.index)(r)));
     }
 
-    /// The objects `i` refers to, leaving out a thumbnail ([`NOT_USED`]).
+    /// The objects `i` refers to, leaving out a page's thumbnail ([`NOT_USED`]) and a bead's thread
+    /// and neighbors ([`BEAD_LINKS`]).
     fn links(&self, i: usize, out: &mut Vec<usize>) {
+        let skip: &[&[u8]] = if self.pages.contains(&i) { &[NOT_USED] } else { &[] };
         match self.objects.get(i).map(|o| &**o) {
-            Some(Object::Dict(d)) => d.iter().filter(|(k, _)| k.as_slice() != NOT_USED).for_each(|(_, v)| self.refs(v, out)),
-            Some(Object::Stream(s)) => s.dict.iter().filter(|(k, _)| k.as_slice() != NOT_USED).for_each(|(_, v)| self.refs(v, out)),
+            Some(Object::Dict(d)) => {
+                let skip = if self.beads.contains(&i) { &BEAD_LINKS[..] } else { skip };
+                d.iter().filter(|(k, _)| !skip.contains(&k.as_slice())).for_each(|(_, v)| self.refs(v, out));
+            }
+            Some(Object::Stream(s)) => s.dict.iter().filter(|(k, _)| !skip.contains(&k.as_slice())).for_each(|(_, v)| self.refs(v, out)),
             Some(o) => self.refs(o, out),
             None => {}
         }
@@ -242,34 +262,48 @@ impl Graph<'_> {
         let top = catalog.reference(b"Pages").and_then(|r| (self.index)(r)).ok_or_else(|| failed("no pages"))?;
         let mut tree = Tree { root, pages: vec![], nodes: HashSet::new(), inherited: vec![] };
         let mut seen = HashSet::new();
-        self.page_tree(top, 0, &Dict::new(), &mut tree, &mut seen)?;
+        let mut budget = MAX_PAGE_USES;
+        self.page_tree(top, 0, &Dict::new(), &mut tree, &mut seen, &mut budget)?;
         if tree.pages.is_empty() {
             return Err(failed("no pages"));
         }
         Ok(tree)
     }
 
-    /// The pages under page tree node `n`, which inherits `inherited`.
-    fn page_tree(&self, n: usize, depth: usize, inherited: &Dict, tree: &mut Tree, seen: &mut HashSet<usize>) -> Result<(), CosError> {
+    /// The pages under page tree node `n`, which inherits `inherited`. Each copy of an inherited
+    /// value is counted against `budget`.
+    fn page_tree(
+        &self,
+        n: usize,
+        depth: usize,
+        inherited: &Dict,
+        tree: &mut Tree,
+        seen: &mut HashSet<usize>,
+        budget: &mut usize,
+    ) -> Result<(), CosError> {
+        let too_much = || failed("the pages inherit too many objects between them");
         let node = self.dict(n).ok_or_else(|| failed("a page tree entry isn't a dictionary"))?;
         let kids = node.get(b"Kids");
         if let Some(Object::Ref(r)) = kids {
             tree.nodes.extend((self.index)(*r));
         }
         match kids.and_then(|v| self.resolve(v)) {
-            None if kids.is_none() && node.name(b"Type") != Some(b"Pages") => {
-                if seen.insert(n) {
-                    tree.pages.push(n);
-                    let mut missing = Dict::new();
-                    for (key, value) in inherited.iter().filter(|(k, _)| !self.present(node.get(k))) {
-                        missing.set(key.clone(), value.clone());
-                    }
-                    if !missing.is_empty() {
-                        tree.inherited.push((n, missing));
-                    }
+            None if kids.is_none() && matches!(node.name(b"Type"), None | Some(b"Page")) => {
+                if !seen.insert(n) {
+                    return Err(failed("a page is listed twice"));
+                }
+                tree.pages.push(n);
+                let mut missing = Dict::new();
+                for (key, value) in inherited.iter().filter(|(k, _)| !self.present(node.get(k))) {
+                    charge(value, budget).ok_or_else(too_much)?;
+                    missing.set(key.clone(), value.clone());
+                }
+                if !missing.is_empty() {
+                    tree.inherited.push((n, missing));
                 }
             }
             Some(Object::Array(kids)) if depth < MAX_TREE_DEPTH && tree.nodes.insert(n) => {
+                inherited.iter().try_for_each(|(_, v)| charge(v, budget)).ok_or_else(too_much)?;
                 let mut passed = inherited.clone();
                 for key in INHERITED {
                     if let Some(v) = node.get(key).filter(|v| self.present(Some(v))) {
@@ -279,7 +313,7 @@ impl Graph<'_> {
                 for kid in kids {
                     let Object::Ref(k) = kid else { return Err(failed("a page tree kid isn't a reference")) };
                     let k = (self.index)(*k).ok_or_else(|| failed("a page is missing"))?;
-                    self.page_tree(k, depth + 1, &passed, tree, seen)?;
+                    self.page_tree(k, depth + 1, &passed, tree, seen, budget)?;
                 }
             }
             _ => return Err(failed("bad page tree")),
@@ -315,23 +349,35 @@ impl Graph<'_> {
         Some(out)
     }
 
-    /// The outline hierarchy in display order, then its other dependencies.
+    /// The outline hierarchy in display order, the descendants of closed items (negative `/Count`)
+    /// after the items shown, then its other dependencies.
     fn outlines(&self, starts: &[usize], stop: impl Fn(usize) -> bool) -> Vec<usize> {
         let mut stack: Vec<usize> = starts.iter().rev().copied().collect();
+        let mut closed = vec![];
+        // After the items shown, each closed item's subtree in full.
+        let mut deferring = true;
         let mut seen = HashSet::new();
         let mut order = vec![];
-        while let Some(n) = stack.pop() {
-            if stop(n) || !seen.insert(n) {
-                continue;
-            }
-            order.push(n);
-            if let Some(d) = self.dict(n) {
-                for key in [b"Next".as_slice(), b"First".as_slice()] {
-                    if let Some(i) = d.reference(key).and_then(|r| (self.index)(r)) {
+        loop {
+            while let Some(n) = stack.pop() {
+                if stop(n) || !seen.insert(n) {
+                    continue;
+                }
+                order.push(n);
+                if let Some(d) = self.dict(n) {
+                    if let Some(i) = d.reference(b"Next").and_then(|r| (self.index)(r)) {
                         stack.push(i);
+                    }
+                    if let Some(i) = d.reference(b"First").and_then(|r| (self.index)(r)) {
+                        if deferring && d.int(b"Count").is_some_and(|c| c < 0) { closed.push(i) } else { stack.push(i) }
                     }
                 }
             }
+            if closed.is_empty() {
+                break;
+            }
+            deferring = false;
+            stack.extend(closed.drain(..).rev());
         }
         self.reach(&order, stop)
     }
@@ -481,8 +527,23 @@ fn plan(g: &Graph<'_>, trailer: &Dict, tree: &Tree) -> Result<(Plan, Vec<u32>), 
         outlines = g.outlines(&outline_starts, stop).into_iter().filter(|n| !taken.contains(n)).collect();
         taken.extend(&outlines);
     }
-    let other: Vec<usize> =
-        if outlines_first { vec![] } else { outlines.clone() }.into_iter().chain((0..g.objects.len()).filter(|n| !taken.contains(n))).collect();
+    // The thumbnails in page order, each with what it uses that nothing before it does (F.3.10),
+    // then the rest.
+    let mut thumbnails = vec![];
+    for &p in pages {
+        if let Some(t) = g.dict(p).and_then(|d| d.reference(NOT_USED)).and_then(|r| (g.index)(r)) {
+            for n in g.reach(&[t], |n| stop(n) || taken.contains(&n)) {
+                if !stop(n) && taken.insert(n) {
+                    thumbnails.push(n);
+                }
+            }
+        }
+    }
+    let other: Vec<usize> = if outlines_first { vec![] } else { outlines.clone() }
+        .into_iter()
+        .chain(thumbnails)
+        .chain((0..g.objects.len()).filter(|n| !taken.contains(n)))
+        .collect();
 
     // Their shared object hint table entries: the first page's objects, then the shared ones.
     let entry: HashMap<usize, u32> = first_page.iter().chain(&shared).enumerate().map(|(i, n)| (*n, i as u32)).collect();
@@ -516,6 +577,57 @@ fn plan(g: &Graph<'_>, trailer: &Dict, tree: &Tree) -> Result<(Plan, Vec<u32>), 
         shared_ids,
     };
     Ok((plan, numbers.of))
+}
+
+/// Take one from `budget` for `o` and for each object within it; `None` when the budget runs out.
+fn charge(o: &Object, budget: &mut usize) -> Option<()> {
+    *budget = budget.checked_sub(1)?;
+    match o {
+        Object::Array(a) => a.iter().try_for_each(|v| charge(v, budget)),
+        Object::Dict(d) => d.iter().try_for_each(|(_, v)| charge(v, budget)),
+        _ => Some(()),
+    }
+}
+
+/// Give each bead of the catalog's threads a `/T` entry naming its thread, which outside a
+/// linearized file only a thread's first bead needs (ISO 32000-1 F.3.7), and return the beads. A
+/// bead is walked once: one reached again, from another thread too, ends that thread's walk.
+fn fill_bead_threads(objects: &mut [Arc<Object>], index: &dyn Fn(ObjRef) -> Option<usize>, root: usize) -> HashSet<usize> {
+    let mut beads = HashSet::new();
+    let dict_at = |objects: &[Arc<Object>], i: usize| {
+        objects.get(i).and_then(|o| match &**o {
+            Object::Dict(d) => Some(d.clone()),
+            _ => None,
+        })
+    };
+    let Some(catalog) = dict_at(objects, root) else { return beads };
+    let list = match catalog.get(b"Threads") {
+        Some(Object::Ref(r)) => index(*r).and_then(|i| objects.get(i)).map(|o| (**o).clone()),
+        other => other.cloned(),
+    };
+    let Some(Object::Array(list)) = list else { return beads };
+    for thread in list.iter().filter_map(|t| if let Object::Ref(r) = t { Some(*r) } else { None }) {
+        let first = index(thread).and_then(|t| match objects.get(t).map(|o| &**o) {
+            Some(Object::Dict(d)) => d.reference(b"F"),
+            _ => None,
+        });
+        let Some(mut bead) = first.and_then(index) else { continue };
+        while beads.insert(bead) {
+            let (next, has_thread) = match objects.get(bead).map(|o| &**o) {
+                Some(Object::Dict(d)) => (d.reference(b"N").and_then(index), d.contains(b"T")),
+                _ => break,
+            };
+            if !has_thread && let Some(mut d) = dict_at(objects, bead) {
+                d.set(b"T".to_vec(), Object::Ref(thread));
+                objects[bead] = Arc::new(Object::Dict(d));
+            }
+            match next {
+                Some(n) => bead = n,
+                None => break,
+            }
+        }
+    }
+    beads
 }
 
 /// New object numbers, given in turn.
