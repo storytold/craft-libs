@@ -148,6 +148,29 @@ fn image_size_of(values: ImageSizeValues) -> HostedImageSize {
     HostedImageSize::new(values, |values| ImageSize::new(values))
 }
 
+#[trial]
+fn image_size_leaves_focus_unset_until_tab() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(image_size());
+    let mut fixture = fixture(&host);
+    fixture.settle();
+    assert!(fixture.focused_stop().is_none());
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(1);
+    assert!(fixture.focused_stop().is_some());
+}
+
+#[trial]
+fn a_held_image_size_starts_with_field_focus() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut dialog = image_size();
+    dialog.hold_ok();
+    host.borrow_mut().open(dialog);
+    let mut fixture = fixture(&host);
+    fixture.settle();
+    assert!(fixture.focused_stop().is_some());
+}
+
 fn image_size() -> HostedImageSize {
     image_size_of(ImageSizeValues::new(PICTURE))
 }

@@ -132,6 +132,8 @@ impl Default for ImageSizeValues {
 }
 
 impl SizeForm for ImageSizeValues {
+    const INITIAL_FOCUS: crate::runtime::focus::Initial = crate::runtime::focus::Initial::Keep;
+
     fn pixels(&self) -> PixelSize {
         self.size.pixels()
     }
