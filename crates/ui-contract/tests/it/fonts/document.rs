@@ -36,6 +36,8 @@ struct Tally {
     states: Arc<Mutex<HashMap<String, FaceState>>>,
     /// The widths of the same run in the face "variable" at its default, at `wght` 400 and at 900.
     widths: Arc<Mutex<Vec<f32>>>,
+    /// The width of the Hebrew letter laid out in the face "hebrew".
+    hebrew: Arc<Mutex<Option<f32>>>,
 }
 
 impl Tally {
@@ -159,7 +161,10 @@ impl Component for Owner {
             if let FaceState::Ready(font) = &state {
                 let text = if key == "hebrew" { "\u{5d1}" } else { "Ag" };
                 let runs = [DocRun::new(text, font.clone(), 14.0, DataColor::new(Color32::BLACK))];
-                let _ = cx.layout_doc(&DocText::new(&runs));
+                let laid = cx.layout_doc(&DocText::new(&runs));
+                if key == "hebrew" {
+                    *self.tally.hebrew.lock().expect("the Hebrew width") = Some(laid.size().x);
+                }
                 if key == "variable" {
                     let at = [vec![], vec![(*b"wght", 400.0)], vec![(*b"wght", 900.0)]];
                     let width = |coords: &Vec<([u8; 4], f32)>| {
@@ -231,11 +236,23 @@ fn a_run_is_laid_out_at_its_variation_coordinates() {
 
 /// A document face is drawn hinted, and a face without hinting instructions goes through the automatic hinter, whose
 /// blue zones for a Hebrew letter come from the letter's outline. A letter that is a tall bar lays out and the face is
-/// ready.
+/// ready within a time limit, and the letter has a width.
 #[trial]
 fn a_face_without_hinting_instructions_lays_out_a_tall_hebrew_letter() {
+    // A hinter that loops never returns, so the native build runs the layout under a time limit.
+    #[cfg(not(target_arch = "wasm32"))]
+    let width = craft_testkit::deadline::with_deadline(std::time::Duration::from_secs(60), "a tall Hebrew letter lays out", hebrew_width);
+    #[cfg(target_arch = "wasm32")]
+    let width = hebrew_width();
+    let width = width.unwrap_or_else(|| panic!("the Hebrew letter was laid out"));
+    assert!(width > 0.0 && width.is_finite(), "the Hebrew letter has a width: {width}");
+}
+
+/// Shows the face "hebrew" until it is ready and returns the width its letter was laid out at.
+fn hebrew_width() -> Option<f32> {
     let (mut frames, jobs, tally) = rig();
     shown(&mut frames, &jobs, &tally, &["hebrew".to_owned()]);
+    *tally.hebrew.lock().expect("the Hebrew width")
 }
 
 #[trial]
