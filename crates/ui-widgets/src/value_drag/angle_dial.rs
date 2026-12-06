@@ -142,7 +142,8 @@ impl<'a> AngleDial<'a> {
             return value;
         }
         let (min, max) = self.bounds();
-        if (max - min - TURN).abs() <= TURN_TOLERANCE && !(min..=max).contains(&value) { wrap_value(value, min, TURN) } else { value }
+        let span = max - min;
+        if (span - TURN).abs() <= TURN_TOLERANCE && !(min..=max).contains(&value) { wrap_value(value, min, span) } else { value }
     }
 
     fn bounds(&self) -> (f64, f64) {

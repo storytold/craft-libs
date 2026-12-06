@@ -191,6 +191,35 @@ fn pattern_overlay_angle_accepts_a_signed_full_turn_and_store_zero_at_360() {
     }
 }
 
+#[trial]
+fn batched_number_steps_undo_through_the_normalized_angle() {
+    let kind = EffectKind::PatternOverlay;
+    let mut effect = instance(1, kind, true);
+    effect.params.set("angle", StyleValue::Number(359.0));
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![effect], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(kind)]));
+    let field = one(&fixture, Role::SPIN_BUTTON, "Angle");
+    focus(&mut fixture, &field);
+    fixture.frame(
+        [Key::ArrowUp, Key::ArrowDown]
+            .into_iter()
+            .map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+            .collect(),
+    );
+    let session = host.borrow();
+    let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+    let steps: Vec<_> = session
+        .edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Set { before: Mixed::Same(before), after, .. } => Some((angle(before), angle(after))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [(Some(359.0), Some(0.0)), (Some(0.0), Some(359.0))]);
+}
+
 fn size_spec(kind: EffectKind) -> EffectSpec {
     let field = EffectField { key: "size".into(), label: "Size".into(), kind: FieldKind::Slider { min: 0.0, max: 250.0, unit: FieldUnit::Pixels } };
     let mut defaults = StyleParams::default();
