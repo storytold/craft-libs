@@ -369,8 +369,7 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
         // The first frame with a transform spawns its `Area` fresh, and a new `Area` paints nothing in its first pass, so
         // the row would be missing for a frame; a discard in that pass runs it again with the layer in place.
         let sliding_id = base.with("sliding");
-        let was_sliding = ui.ctx().data(|data| data.get_temp::<bool>(sliding_id)).unwrap_or(false);
-        ui.ctx().data_mut(|data| data.insert_temp(sliding_id, lead != 0.0));
+        let was_sliding = with_session(ui.ctx(), sliding_id, |sliding: &mut bool| std::mem::replace(sliding, lead != 0.0));
         if lead != 0.0 && !was_sliding && craft_ui::runtime::frame::discardable(ui.ctx()) {
             craft_ui::runtime::frame::discard_pass(ui.ctx(), "ribbon: the slide layer appears");
         }
