@@ -1,23 +1,25 @@
 //! Stories of `Section`.
 
 use super::Section;
-use crate::contract::{Props as _, Role, SectionRhythm, Show as _, ShowContainer as _};
+use crate::contract::{Props as _, Role, SectionRhythm, Show as _, ShowContainer as _, Validity};
 use crate::display::Text;
 use crate::layout_components::Stack;
-use crate::runtime::env::with_env;
+use crate::runtime::env::{Message, with_env};
 use crate::sections::sample::body;
 use crate::sections::{GateLook, HeaderAction, HeaderStrength, QuietTitleRow};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
+use craft_behavior::Mixed;
 use egui::Ui;
 
-fn toggle_disclosure(fixture: &mut Fixture) {
-    let lead = fixture.by_role(Role::BUTTON).into_iter().find(|button| fixture.tree().name_of(button.node) == Some("Layers"));
-    if let Some(lead) = lead {
-        fixture.click(&lead);
+/// The section's value is its gate: the drive flips the first gate's switch. The open state is the container's own
+/// binding, not the value, so folding is no drive.
+fn toggle_switch(fixture: &mut Fixture) {
+    if let Some(switch) = fixture.by_role(Role::SWITCH).into_iter().next() {
+        fixture.click(&switch);
     }
 }
 
-#[story(Section<'static>, covers = [Default], drive = Drive::Custom(toggle_disclosure))]
+#[story(Section<'static>, covers = [Default], drive = Drive::Never)]
 fn section(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = Section::new("Layers").open(data.bind("open", true)).show(ui, |ui, _| body(ui));
     shown.output.into()
@@ -86,11 +88,26 @@ fn section_with_controls(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 /// A section gated by the end switch of its header, once on and once off: the switch alone flips the gate, a title
 /// click folds, and the body is disabled while the gate is off.
-#[story(Section<'static>, covers = [], drive = Drive::Never)]
+#[story(Section<'static>, covers = [], drive = Drive::Custom(toggle_switch))]
 fn section_gated_with_a_switch(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let on = Section::new("Symmetry").id_salt("on").gate(data.bind("on", true)).gate_look(GateLook::Switch).show(ui, |ui, _| body(ui));
     Section::new("Mirror").id_salt("off").gate(data.bind("off", false)).gate_look(GateLook::Switch).show(ui, |ui, _| body(ui));
     on.output.into()
+}
+
+/// A gate over a selection that differs: the switch shows mixed and the body stays enabled.
+#[story(Section<'static>, covers = [Mixed], drive = Drive::Never)]
+fn section_gate_mixed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Section::new("Symmetry").gate(data.bind_mixed("mixed", Mixed::Mixed)).gate_look(GateLook::Switch).show(ui, |ui, _| body(ui));
+    shown.output.into()
+}
+
+/// A gate whose on state the binding refuses.
+#[story(Section<'static>, covers = [Invalid], drive = Drive::Never)]
+fn section_gate_invalid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let refuse_on = |on: &bool| if *on { Validity::Refuse(Message::new("Not available")) } else { Validity::Ok };
+    let shown = Section::new("Symmetry").gate(data.bind("gate", true).check(refuse_on)).gate_look(GateLook::Switch).show(ui, |ui, _| body(ui));
+    shown.output.into()
 }
 
 /// A row and two sections under each `SectionRhythm`: `Tight` (the default) gives each rule the stack's gap and its
