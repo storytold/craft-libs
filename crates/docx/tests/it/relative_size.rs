@@ -47,6 +47,23 @@ fn an_anchored_objects_relative_size_is_read_and_saved() {
     assert_eq!(float_of(&craft_docx::read(&saved).unwrap()), f, "read back the same");
 }
 
+/// A size set outright replaces the share for the side it changes, so a save keeps what was set:
+/// Word would otherwise size the object by the share.
+#[test]
+fn a_resize_drops_the_share_of_the_side_it_changes() {
+    let rel = r#"<wp14:sizeRelH relativeFrom="page"><wp14:pctWidth>40000</wp14:pctWidth></wp14:sizeRelH><wp14:sizeRelV relativeFrom="page"><wp14:pctHeight>100000</wp14:pctHeight></wp14:sizeRelV>"#;
+    let mut d = craft_docx::read(&docx(rel)).unwrap();
+    let para = std::sync::Arc::make_mut(&mut d.body[0]);
+    let craft_wordmodel::Block::Para(p) = para else { panic!("a paragraph") };
+    let o = p.objects.iter_mut().find(|o| o.frame().is_some()).unwrap();
+    let (w, _, _) = o.frame().unwrap();
+    o.set_size(w, 200.0);
+    let f = o.frame().unwrap().2.clone();
+    assert_eq!((f.rel_w.map(|r| r.pct), f.rel_h), (Some(40_000), None), "the width kept its share, the height lost it");
+    let xml = document_xml(&craft_docx::write(&d).unwrap());
+    assert!(xml.contains("wp14:sizeRelH") && !xml.contains("wp14:sizeRelV"), "{xml}");
+}
+
 #[test]
 fn every_relative_from_reads_and_a_bad_one_gives_none() {
     for (from, horizontal, want) in [
