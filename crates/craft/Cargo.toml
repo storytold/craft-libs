@@ -242,6 +242,9 @@ craft-pbr = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
 craft-media-catalog = { workspace = true, optional = true }
 craft-tablet = { workspace = true, optional = true }
+craft-crop-geom = { workspace = true, optional = true }
+craft-pathops = { workspace = true, optional = true }
+craft-trace = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -412,6 +415,8 @@ control = ["dep:craft-control"]
 control-agents = ["control", "craft-control/agents"]
 
 control-protocol = ["dep:craft-control-protocol"]
+
+crop-geom = ["dep:craft-crop-geom"]
 
 crs = ["dep:craft-crs"]
 
@@ -734,6 +739,8 @@ pages = ["dep:craft-pages", "keymap", "text"]
 
 palette = ["dep:craft-palette"]
 
+pathops = ["dep:craft-pathops"]
+
 pbr = ["dep:craft-pbr"]
 pbr-materialx = ["pbr", "craft-pbr/materialx"]
 pbr-mesh = ["pbr", "craft-pbr/mesh"]
@@ -1005,6 +1012,8 @@ time = ["dep:craft-time"]
 timeline = ["dep:craft-timeline", "keymap"]
 timeline-otio = ["timeline", "craft-timeline/otio"]
 timeline-xml = ["timeline", "craft-timeline/xml"]
+
+trace = ["dep:craft-trace"]
 
 tracked = ["dep:craft-tracked"]
 tracked-serde = ["tracked", "craft-tracked/serde"]
