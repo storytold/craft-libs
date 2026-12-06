@@ -643,11 +643,12 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
 /// at a light tap, and in a stroke's last moves as the pen lifts. A pen's contact then keeps the force it last reported,
 /// or 0 at its press, as the pen feed keeps the pressure the pen left with (`PenSource::drain`); read as no force, those
 /// moves would paint at a mouse's full pressure. A finger on a screen without force sensing reports none and stays at
-/// none.
+/// none, also after a pen: a pen is known by its own touch id, which keeps while it is in range.
 #[derive(Default)]
 struct TouchForce {
-    /// A pen reports through the touch events: a touch moved with no contact down (a hover) or a contact had a force.
-    pen: bool,
+    /// The touch ids known as a pen's, oldest first: one moved with no contact down (a hover, which a finger never
+    /// makes) or reported a force.
+    pens: Vec<egui::TouchId>,
     /// The contacts down, oldest first, with the force each last reported.
     contacts: Vec<(egui::TouchId, Option<f32>)>,
 }
@@ -655,8 +656,19 @@ struct TouchForce {
 impl crate::runtime::frame::Stored for TouchForce {}
 
 impl TouchForce {
-    /// The most contacts kept: a platform that loses ends does not grow the list without bound.
-    const MOST_CONTACTS: usize = 16;
+    /// The most contacts and pens kept: a platform that loses ends or hands out new ids does not grow the lists without
+    /// bound.
+    const MOST_KEPT: usize = 16;
+
+    /// Keeps `id` as a pen's.
+    fn pen(&mut self, id: egui::TouchId) {
+        if !self.pens.contains(&id) {
+            if self.pens.len() >= Self::MOST_KEPT {
+                self.pens.remove(0);
+            }
+            self.pens.push(id);
+        }
+    }
 
     /// The force of touch event `id` in `phase` that reported `force`, after the contact's earlier events.
     fn feed(&mut self, id: egui::TouchId, phase: TouchPhase, force: Option<f32>) -> Option<f32> {
@@ -664,12 +676,14 @@ impl TouchForce {
         let at = self.contacts.iter().position(|(contact, _)| *contact == id);
         match phase {
             TouchPhase::Start => {
-                self.pen |= force.is_some();
-                let force = force.or(self.pen.then_some(0.0));
+                if force.is_some() {
+                    self.pen(id);
+                }
+                let force = force.or(self.pens.contains(&id).then_some(0.0));
                 match at {
                     Some(at) => self.contacts[at].1 = force,
                     None => {
-                        if self.contacts.len() >= Self::MOST_CONTACTS {
+                        if self.contacts.len() >= Self::MOST_KEPT {
                             self.contacts.remove(0);
                         }
                         self.contacts.push((id, force));
@@ -679,13 +693,15 @@ impl TouchForce {
             }
             TouchPhase::Move => match at {
                 Some(at) => {
-                    self.pen |= force.is_some();
+                    if force.is_some() {
+                        self.pen(id);
+                    }
                     let kept = &mut self.contacts[at].1;
                     *kept = force.or(*kept);
                     *kept
                 }
                 None => {
-                    self.pen = true;
+                    self.pen(id);
                     force
                 }
             },

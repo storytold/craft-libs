@@ -100,7 +100,7 @@ fn touch(id: u64, phase: egui::TouchPhase, x: f32, force: Option<f32>) -> Event 
 }
 
 #[trial]
-fn a_pen_contact_without_a_force_keeps_its_last_one_and_a_finger_without_force_sensing_stays_at_none() {
+fn a_pen_contact_without_a_force_keeps_its_last_one_and_a_finger_without_force_sensing_stays_at_none_also_after_a_pen() {
     use egui::TouchPhase::{End, Move, Start};
     let mut frames = Frames::new();
     frames.idle(2, |_| {});
@@ -126,6 +126,15 @@ fn a_pen_contact_without_a_force_keeps_its_last_one_and_a_finger_without_force_s
     assert_eq!(released.take(), [Some(0.3)], "the release keeps it too");
 
     // A pen tap lighter than the pen's first pressure level reports no force at all: pressure 0, not a mouse click's.
-    assert_eq!(moves(&mut frames, vec![touch(3, Start, 40.0, None), moved(at(40.0)), pointer::press(at(40.0))]), [Some(0.0)]);
-    frames.frame(vec![touch(3, End, 40.0, None), pointer::release(at(40.0))], |_| {});
+    // So does that of a pen known only by its hover, which a finger never makes.
+    assert_eq!(moves(&mut frames, vec![touch(2, Start, 40.0, None), moved(at(40.0)), pointer::press(at(40.0))]), [Some(0.0)]);
+    frames.frame(vec![touch(2, End, 40.0, None), pointer::release(at(40.0))], |_| {});
+    frames.frame(vec![touch(3, Move, 50.0, None)], |_| {});
+    assert_eq!(moves(&mut frames, vec![touch(3, Start, 50.0, None), moved(at(50.0)), pointer::press(at(50.0))]), [Some(0.0)]);
+    frames.frame(vec![touch(3, End, 50.0, None), pointer::release(at(50.0))], |_| {});
+
+    // A finger after the pens still paints as a mouse does: the pens' history is theirs.
+    assert_eq!(moves(&mut frames, vec![touch(4, Start, 60.0, None), moved(at(60.0)), pointer::press(at(60.0))]), [None]);
+    assert_eq!(moves(&mut frames, vec![touch(4, Move, 70.0, None), moved(at(70.0))]), [None]);
+    frames.frame(vec![touch(4, End, 70.0, None), pointer::release(at(70.0))], |_| {});
 }
