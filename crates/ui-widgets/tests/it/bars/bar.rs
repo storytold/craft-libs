@@ -1237,3 +1237,37 @@ fn a_select_in_a_status_bar_opens_its_list_at_the_standard_row_height() {
         assert!((bar - standard).abs() < SLACK, "a row of the status bar's list is {bar} tall, the standard list's {standard}");
     }
 }
+
+/// A press on a bar's bare surface, held and then released: whether the held press counted as captured (Escape goes
+/// to it and tooltips wait for it), and whether the bar reported the click as `surface_clicked`.
+fn surface_press(press: craft_ui::bars::BarBackgroundPress) -> (bool, bool) {
+    use craft_ui::testing::pointer::{self, release};
+    let shown = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, false)));
+    let out = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut button = Rect::NOTHING;
+        let bar = Bar::new("Status", BarKind::Status).background_press(press).show(ui, |ui, _| {
+            button = Button::new("Open").show(ui).rect;
+        });
+        let clicked = out.get().2 || bar.output.surface_clicked;
+        out.set((bar.output.response.rect, button, clicked));
+    });
+    fixture.room(Vec2::new(400.0, 80.0)).settle();
+    let (bar, button, _) = shown.get();
+    let at = egui::pos2(bar.right() - 8.0, bar.center().y);
+    assert!(bar.contains(at) && !button.contains(at), "the press lands on the bar's bare surface: {at:?} in {bar:?}, past {button:?}");
+    fixture.frame(vec![moved(at), pointer::press(at)]).settle();
+    let captured = pointer::press_captured(fixture.ctx());
+    fixture.frame(vec![release(at)]).settle();
+    (captured, shown.get().2)
+}
+
+/// A bar that lets background presses pass through holds none of a press on its bare surface and reports no click
+/// there; one that takes surface clicks reports it.
+#[trial]
+fn a_pass_through_bar_holds_no_surface_press_and_a_click_bar_reports_its_click() {
+    use craft_ui::bars::BarBackgroundPress;
+    assert_eq!(surface_press(BarBackgroundPress::PassThrough), (false, false), "the press passes through the bar");
+    let (_, clicked) = surface_press(BarBackgroundPress::Click);
+    assert!(clicked, "a bar that takes surface clicks reports one");
+}

@@ -61,6 +61,9 @@ pub enum BarBackgroundPress {
     PassThrough,
     /// Owns the initiating press through drag and release without taking keyboard focus.
     Absorb,
+    /// Takes a click on the bar's bare surface, where no member takes it, without taking keyboard focus: the click is
+    /// [`BarOutput::surface_clicked`] (a status bar whose host dismisses its message).
+    Click,
 }
 
 /// The trailing group's content.
@@ -112,7 +115,8 @@ pub struct BarOutput {
     pub committed: bool,
     /// The cancel button was clicked.
     pub cancelled: bool,
-    /// The bar's own surface was clicked, where no member took the click.
+    /// The bar's own surface was clicked, where no member took the click; only a bar that takes such clicks
+    /// ([`BarBackgroundPress::Click`]) reports one.
     pub surface_clicked: bool,
 }
 
@@ -417,14 +421,14 @@ impl Component for Bar<'_> {
         BarStyle { metrics: Metrics::new(), surface }
     }
 
-    /// The bar's own surface, where no member takes a press: a click there is `BarOutput::surface_clicked` (a status
-    /// bar's host dismisses its message).
+    /// The bar's own surface, where no member takes a press: a bar of `BarBackgroundPress::Click` reads a click there
+    /// as `BarOutput::surface_clicked`.
     fn sense(&self) -> Sense {
-        // `sensing::background_shape` ranks below members; its press machine keeps ownership outside the rect. A bar
-        // that passes presses through still sees a click on its bare surface (`Sense::SURFACE`).
+        // `sensing::background_shape` ranks below members; its press machine keeps ownership outside the rect.
         match self.background_press {
-            BarBackgroundPress::PassThrough => Sense::SURFACE,
+            BarBackgroundPress::PassThrough => Sense::empty(),
             BarBackgroundPress::Absorb => Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS,
+            BarBackgroundPress::Click => Sense::SURFACE,
         }
     }
 
