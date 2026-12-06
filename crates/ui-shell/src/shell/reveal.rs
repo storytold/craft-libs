@@ -234,6 +234,8 @@ impl Reveal {
         }
         if aim.frozen || owners.iter().any(Option::is_none) {
             self.cancel_dwell();
+            // A request before this pass may have hidden an edge already; its popups close even while frozen.
+            self.close_hidden(aim.popups, &owners, before);
             return None;
         }
         // The pin holds while the pointer is where the pinning pass saw it (a request carries no pointer, so the first
