@@ -95,7 +95,7 @@ fn is_true(v: &str) -> bool {
 
 /// Whether an audio track is muted on its mixer fader: `AudioTrack/ComponentOwner` points to the
 /// track's component chain, whose `AudioFader` holds Volume (`Param@Index` 0) and Mute (1). Read
-/// by index because the parameter `Name` is localised. Mute automation is not imported: the value
+/// by index because the parameter `Name` is localised. Mute automation is not read: the value
 /// at the start of the sequence (`StartKeyframe`, else `CurrentValue`) is used and a warning says
 /// so. Without automation the mute is `CurrentValue`, else `StartKeyframe`.
 pub(super) fn fader_muted<'a, 'i>(

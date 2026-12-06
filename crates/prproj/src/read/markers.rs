@@ -17,7 +17,7 @@ const MAX_RECORD_BYTES: usize = 64 * 1024;
 const MAX_URL_BYTES: usize = 8192;
 
 /// Master clip markers, read once per master clip however many clips use it, and kept until the
-/// first use that takes them. A clip the import skips only reads them, so it cannot take them from
+/// first use that takes them. A clip the reader skips only reads them, so it cannot take them from
 /// a later clip that is kept.
 #[derive(Default)]
 pub(super) struct MasterMarkers(HashMap<NodeId, Option<Vec<Marker>>>);

@@ -30,7 +30,7 @@ struct Walk<'a, 'i, 'r> {
     out: Vec<ProjectEntry>,
 }
 
-/// The project's bins (parents before children) and the panel items the importer understands, in
+/// The project's bins (parents before children) and the panel items the reader understands, in
 /// panel order. A project without a root bin has none. Media takes the markers of its master clip
 /// that `markers` still holds.
 pub(super) fn read<'a, 'i>(

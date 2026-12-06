@@ -93,7 +93,7 @@ pub struct ProjectEntry {
     /// An adjustment layer's `MasterClip` ObjectUID.
     #[serde(default)]
     pub adjustment_layer: Option<String>,
-    /// An adjustment layer's clip out point: how long its project item lasts.
+    /// An adjustment layer's or generated media's clip out point: how long its project item lasts.
     #[serde(default)]
     pub duration: Option<Tick>,
     /// Whether the master clip's media source is video (otherwise audio).
@@ -134,7 +134,7 @@ pub struct Sequence {
     pub sample_rate: Option<u32>,
     /// The work area's out point (`MZ.WorkOutPoint`); zero when unset.
     pub work_out: Tick,
-    /// Sequence markers, by start; ids are allocated on import.
+    /// Sequence markers, by start.
     #[serde(default)]
     pub markers: Vec<Marker>,
     /// Video, audio and caption tracks, in track group order.
@@ -163,7 +163,7 @@ pub struct Track {
 pub struct Item {
     /// Its ObjectID.
     pub object_id: String,
-    /// The ObjectID of its link group; clips of one group are linked on import.
+    /// The ObjectID of its link group: clips of one group are linked.
     #[serde(default)]
     pub link: Option<String>,
     /// Intrinsic audio controls, by `effect.param` (`volume.level`, `channel_volume.left`...).
@@ -206,7 +206,7 @@ pub struct Item {
     pub nested_sequence: Option<String>,
     /// Static text: a caption's, or a text layer's Source Text.
     pub text: Option<String>,
-    /// Its stored `ESP.Tag` text, kept for provenance.
+    /// Its stored `ESP.Tag` text.
     pub audio_category: Option<String>,
     /// The display name (else match name) of every component on the clip, in chain order.
     pub effects: Vec<String>,
@@ -359,7 +359,7 @@ pub struct SourceTransition {
     pub duration: Tick,
 }
 
-/// Cap diagnostic growth independently of graph size; the original snapshot retains all details.
+/// Add a warning; diagnostics are capped independently of the graph's size.
 fn warning(report: &mut Report, message: impl Into<String>) {
     limited_report(report, Level::Warning, message.into());
 }
@@ -880,7 +880,7 @@ struct Components {
     color: Vec<ColorComponent>,
     graphic: bool,
     text: Option<String>,
-    /// The Lumetri components in the chain; they count as imported only if the clip is kept.
+    /// The Lumetri components in the chain; they count as read only if the clip is kept.
     color_components: Vec<roxmltree::NodeId>,
 }
 
@@ -1401,7 +1401,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
 
     /// The markers of the item's master clip, if no earlier item took them. Read once per master
     /// clip, onto the first kept timeline item that uses it: re-reading for every cut would repeat
-    /// the work, the warnings and the copy. A `skipped` item only reads them: the import drops it,
+    /// the work, the warnings and the copy. A `skipped` item only reads them: the reader drops it,
     /// and they would be lost with it.
     fn media_markers(&mut self, master: Option<Node<'a, 'i>>, label: &str, skipped: bool) -> Result<Vec<Marker>> {
         let Some(master) = master else { return Ok(Vec::new()) };
