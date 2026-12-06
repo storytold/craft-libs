@@ -7,7 +7,7 @@
 use craft_behavior::{EditEvent, SelectionChange};
 use craft_keymap::Mods;
 use craft_theme::LabelColor;
-use craft_ui::contract::{DropPayload, OpenChange};
+use craft_ui::contract::{DropPayload, OpenChange, PlainData};
 
 use super::footer::{LayersFooterAction, LayersFooterButton};
 use crate::ui::filter::LayerFilter;
@@ -310,7 +310,7 @@ pub enum ActivateOn {
 }
 
 /// Where a dropped layer lands relative to its target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
 #[non_exhaustive]
 pub enum LayerPosition {
     /// Above the target.
