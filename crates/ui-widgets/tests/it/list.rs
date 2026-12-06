@@ -135,6 +135,41 @@ fn a_top_aligned_lead_column_starts_the_lead_and_the_label_at_the_rows_top() {
     assert!(top_lead <= centred_lead, "the lead lines start no lower");
 }
 
+/// The lead text's click target follows the lines where the column paints them: in a top-aligned column taller rows
+/// leave the first line at the top, and its target ends at the first hosted field instead of running over it.
+#[trial]
+fn a_top_aligned_lead_columns_text_target_stops_at_its_first_field() {
+    use craft_ui::buttons::Link;
+    use craft_ui::display::Text;
+    use craft_ui::list::{LeadAlign, LeadColumn};
+    fn row(key: usize) -> ListRow<'static> {
+        let lead = LeadColumn::new("00:00").align(LeadAlign::Top).text("1").field(Link::new("In"), |_| {});
+        let caption = "A long caption that wraps across several lines when its row is narrow, so the row grows well past its lead column and keeps going for a few more lines of words";
+        ListRow::new(NAMES[key]).lead_column(lead).label_field(Text::new(caption), |_| {})
+    }
+    let (fixture, _) = rows_rig(Vec2::new(220.0, 600.0), row);
+    let row = fixture.by_label(NAMES[0]).expect("row");
+    let field = fixture.by_label("In").expect("the lead field").rect;
+    let target = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), row.node.into(), craft_behavior::PartKey::new("lead"))
+        .expect("the lead text's target");
+    let painted = fixture.texts().iter().find(|run| run.text == "1").expect("the lead text is painted").rect;
+    assert!(row.rect.bottom() - field.bottom() > field.height(), "the caption makes the row taller than the column: {:?} over {field:?}", row.rect);
+    assert!(target.contains_rect(painted), "the target covers the painted lead text: {target:?} round {painted:?}");
+    assert!(target.bottom() <= field.top() + 0.5, "the target stops at the field: {target:?} over {field:?}");
+}
+
+/// A row with room above its content sets its lead text on the label's line, as it does without that room.
+#[trial]
+fn a_lead_text_stays_on_the_label_line_under_room_above() {
+    let (fixture, _) = rows_rig(Vec2::new(320.0, 400.0), |key| ListRow::new(NAMES[key]).lead_text("12", "999").space_above(true));
+    let texts = fixture.texts();
+    let lead = texts.iter().find(|run| run.text == "12").expect("the lead text is painted").rect;
+    let label = texts.iter().find(|run| run.text == NAMES[0]).expect("the label is painted").rect;
+    let row = fixture.by_label(NAMES[0]).expect("row").rect;
+    assert!(row.contains_rect(lead), "the lead text is inside the row: {lead:?} in {row:?}");
+    assert!((lead.center().y - label.center().y).abs() <= 0.5, "the lead text {lead:?} sits on the label's line {label:?}");
+}
+
 /// A partially scrolled row's icon and action targets stay within the list viewport.
 #[trial]
 fn a_row_scrolled_part_out_keeps_its_part_targets_inside_the_list() {

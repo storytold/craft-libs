@@ -781,6 +781,7 @@ impl ListRow<'_> {
     fn paint_lead(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let rtl = cx.env.direction().is_rtl();
         let rect = cx.rect;
+        let body = self.lead_body(rect, &cx.style.sizes);
         let gap_row = cx.style.sizes.gap_row;
         let Some(slot) = placed.icon else { return };
         let Some(column) = &mut self.lead else {
@@ -792,7 +793,7 @@ impl ListRow<'_> {
         let text_height = ui.draw().layout(&lead_run(&column.widest, column.widest_role(self.lead_role)), f32::INFINITY).size().y;
         let heights: Vec<_> = column.line_heights(text_height).collect();
         let height = heights.iter().sum::<f32>() + gap_row * column.lines.len().saturating_sub(1) as f32;
-        let mut top = column.top(rect, height, cx.style.sizes.gap / 2.0);
+        let mut top = column.top(body, height, cx.style.sizes.gap / 2.0);
         // A page number stands at the slot's end so the labels after it line up; a time and what it is on, and a
         // top-aligned column's lines, read from the slot's start.
         let at_left = (column.at_start || column.align == LeadAlign::Top) != rtl;
@@ -1003,11 +1004,12 @@ impl ListRow<'_> {
             let line_height = cx.layout_at(&lead_run(&column.widest, column.widest_role(self.lead_role)), f32::INFINITY).size().y;
             let heights: Vec<_> = column.line_heights(line_height).collect();
             let total = heights.iter().sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32;
-            let mut top = rect.center().y - total / 2.0;
+            // The lines stand where `paint_lead` draws them.
+            let mut top = column.top(self.lead_body(rect, &sizes), total, sizes.gap / 2.0);
             let mut previous_field_bottom = rect.top();
-            for (at, line) in column.lines.iter().enumerate() {
+            for (at, (line, height)) in column.lines.iter().zip(&heights).enumerate() {
                 if matches!(line, LeadLine::Text(_) | LeadLine::Time(_)) {
-                    let mut next_top = top + heights[at] + sizes.gap_row;
+                    let mut next_top = top + height + sizes.gap_row;
                     let mut bottom = rect.bottom();
                     for (next, height) in column.lines.iter().zip(&heights).skip(at + 1) {
                         if matches!(next, LeadLine::Field(_)) {
@@ -1022,10 +1024,16 @@ impl ListRow<'_> {
                         .pointer_only("The leading text is a pointer target; the keys act on the row");
                     break;
                 }
-                previous_field_bottom = top + heights[at];
-                top += heights[at] + sizes.gap_row;
+                previous_field_bottom = top + height;
+                top += height + sizes.gap_row;
             }
         }
+    }
+
+    /// The part of the row's `rect` its content stands in: below the room it keeps above itself (`room_above`), where
+    /// the label and the lead column's lines are set.
+    fn lead_body(&self, rect: Rect, sizes: &Sizes) -> Rect {
+        Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + self.room_above(sizes)).min(rect.bottom())), rect.max)
     }
 
     /// Keeps the placed rect of each cell node for the access step: the label cell's is the label band, which spans
