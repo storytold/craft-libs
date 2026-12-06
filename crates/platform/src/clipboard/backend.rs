@@ -7,7 +7,7 @@ use super::convert::{trim_cr, uri_list};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::offer;
 #[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
-use super::types::{BITMAP, PDF, PNG, RGBA8, RTF, SVG};
+use super::types::{BITMAP, EMF, EPS, PDF, PNG, RGBA8, RTF, SVG};
 use super::types::{ClipboardError, ClipboardImage, Flavor};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::types::{HTML, TEXT, URI_LIST};
@@ -20,9 +20,9 @@ pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
 pub type TryLaterRead = Box<dyn FnOnce() -> Result<Option<Flavor>, ClipboardError> + Send>;
 
 /// [`ClipboardBackend::try_read_later`] for a backend whose bitmap read is slow (a full decode and an RGBA copy), and
-/// whose RTF, SVG, PDF and PNG reads wait for the source to send every byte.
+/// whose RTF, SVG, PDF, PNG, EMF and EPS reads wait for the source to send every byte.
 ///
-/// The formats before the first bitmap or encoded type (RTF, SVG, PDF or PNG) in `mimes` are read now. When `holds` says the clipboard has
+/// The formats before the first bitmap or encoded type (RTF, SVG, PDF, PNG, EMF or EPS) in `mimes` are read now. When `holds` says the clipboard has
 /// that type, the returned closure opens a backend with `fresh` and reads `mimes` from that type on, so the transfer
 /// runs on the thread that calls the closure, and returns that read's error. An encoded type the clipboard does not
 /// have is skipped. A bitmap it does not have is still read now, as [`ClipboardBackend::read`] does, and the formats
@@ -39,7 +39,7 @@ pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     let mut start = 0;
     loop {
         let rest = &mimes[start..];
-        let Some(at) = rest.iter().position(|&mime| matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG)) else {
+        let Some(at) = rest.iter().position(|&mime| matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG | EMF | EPS)) else {
             return Ok(read_now(backend.read(rest, limit)?));
         };
         if let Some(flavor) = backend.read(&rest[..at], limit)? {
@@ -286,7 +286,15 @@ impl ClipboardBackend for SystemClipboard {
     fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
         for &mime in mimes {
             let found = match mime {
-                TEXT => present(self.open()?.get().text(), true)?.map(|text| Flavor::text(&text)),
+                TEXT => {
+                    self.open()?;
+                    // On Windows read with its size checked first; elsewhere through arboard.
+                    let text = match offer::read_text(&mut self.offer, limit) {
+                        Some(text) => text?,
+                        None => present(self.open()?.get().text(), true)?,
+                    };
+                    text.map(|text| Flavor::text(&text))
+                }
                 HTML => present(self.open()?.get().html(), true)?.map(|html| Flavor::new(HTML, html.into_bytes())),
                 RTF => offer::read_rtf(&mut self.offer, limit)?.map(|text| Flavor::new(RTF, text.into_bytes())),
                 // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
@@ -295,9 +303,16 @@ impl ClipboardBackend for SystemClipboard {
                 SVG => offer::read_encoded(&mut self.offer, SVG, limit)?.map(|data| Flavor::new(SVG, data)),
                 PDF => offer::read_encoded(&mut self.offer, PDF, limit)?.map(|data| Flavor::new(PDF, data)),
                 PNG => offer::read_encoded(&mut self.offer, PNG, limit)?.map(|data| Flavor::new(PNG, data)),
+                EMF => offer::read_encoded(&mut self.offer, EMF, limit)?.map(|data| Flavor::new(EMF, data)),
+                EPS => offer::read_encoded(&mut self.offer, EPS, limit)?.map(|data| Flavor::new(EPS, data)),
                 BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
                 URI_LIST => {
-                    let files = present(self.open()?.get().file_list(), false)?.filter(|files| !files.is_empty());
+                    self.open()?;
+                    let files = match offer::read_files(&mut self.offer, usize::MAX) {
+                        Some(files) => files?,
+                        None => present(self.open()?.get().file_list(), false)?,
+                    };
+                    let files = files.filter(|files| !files.is_empty());
                     files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
                 }
                 _ => None,
@@ -323,7 +338,13 @@ impl ClipboardBackend for SystemClipboard {
 
     // pc: apps/photocraft/src/services.rs:506 image_from_files (trailing '\r' of text/uri-list lines trimmed)
     fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-        let Some(files) = present(self.open()?.get().file_list(), false)? else { return Ok(None) };
+        self.open()?;
+        // On Windows the list is counted in its own block before any name is copied.
+        let files = match offer::read_files(&mut self.offer, limit) {
+            Some(files) => files?,
+            None => present(self.open()?.get().file_list(), false)?,
+        };
+        let Some(files) = files else { return Ok(None) };
         // arboard splits a text/uri-list on LF only, so a path copied in GNOME Files keeps its CR.
         let files: Vec<PathBuf> = files.into_iter().map(trim_cr).collect();
         if files.len() > limit {

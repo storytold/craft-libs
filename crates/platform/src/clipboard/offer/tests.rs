@@ -295,3 +295,160 @@ fn property_reads_must_be_whole_and_capped() {
     assert!(!complete(8, 4, 10), "more left to read");
     assert!(complete(0, 0, 0));
 }
+
+/// Ported from VectorCraft. The enhanced metafile the Windows clipboard holds is copied whole, into a buffer of the
+/// size it gives; one of no records or of more than the limit is not copied, and a failed copy gives nothing.
+#[test]
+fn an_enhanced_metafile_is_copied_within_the_limit() {
+    use super::enhmetafile_bits;
+    let records: Vec<u8> = (0..40).collect();
+    let read = |records: &[u8], fails: bool, limit: usize| {
+        let mut copies = 0;
+        let got = enhmetafile_bits(
+            |buffer| match buffer {
+                None => records.len() as u32,
+                Some(_) if fails => 0,
+                Some(buffer) => {
+                    copies += 1;
+                    assert_eq!(buffer.len(), records.len());
+                    buffer.copy_from_slice(records);
+                    records.len() as u32
+                }
+            },
+            limit,
+        );
+        (got, copies)
+    };
+    assert_eq!(read(&records, false, 40), (Some(records.clone()), 1));
+    assert_eq!(read(&records, false, 39), (None, 0));
+    assert_eq!(read(&[], false, 40), (None, 0));
+    assert_eq!(read(&records, true, 40), (None, 0));
+}
+
+/// Ported from VectorCraft. Clipboard data is copied only when the size the clipboard gives is from 1 byte to the
+/// limit, and the copy is not asked for otherwise.
+#[test]
+fn clipboard_data_is_copied_only_when_its_size_fits() {
+    use super::copy_within;
+    let copy = |size: Option<usize>, got: usize| {
+        let mut asked = false;
+        let data = copy_within(size, 8, || {
+            asked = true;
+            Some(vec![1; got])
+        });
+        (data.map(|d| d.len()), asked)
+    };
+    assert_eq!(copy(Some(8), 8), (Some(8), true));
+    assert_eq!(copy(Some(1), 1), (Some(1), true));
+    for size in [None, Some(0), Some(9), Some(usize::MAX)] {
+        assert_eq!(copy(size, 1), (None, false), "{size:?}");
+    }
+    // Data that comes to more than the limit after all is refused.
+    assert_eq!(copy(Some(8), 9), (None, true));
+}
+
+/// Ported from VectorCraft. Text is bounded before the block is copied: two bytes of UTF-16 are at least one of UTF-8,
+/// so only the start of the block that could hold `limit` bytes is copied. What is read is measured as UTF-8 up to its
+/// first NUL, so padding after the text doesn't count against the limit.
+#[test]
+fn text_is_bounded_by_what_its_utf8_could_come_to() {
+    use super::{utf16_prefix, utf16_text};
+    let read = |block: &[u8], limit: u64| {
+        let prefix = &block[..utf16_prefix(block.len(), limit)];
+        utf16_text(prefix, block.len(), limit).ok()
+    };
+    for text in ["", "a", "\u{20ac}\u{20ac}\u{20ac}", "\u{1f600}", "a\u{20ac}\u{1f600}\u{ffff}"] {
+        let block: Vec<u8> = text.encode_utf16().chain([0; 3]).flat_map(u16::to_le_bytes).collect();
+        assert_eq!(read(&block, text.len() as u64).as_deref(), Some(text), "{text:?}");
+        if !text.is_empty() {
+            assert_eq!(read(&block, text.len() as u64 - 1), None, "{text:?}");
+        }
+    }
+    // `hello` fits five bytes, however much padding its block carries, and only twelve bytes are copied.
+    let hello: Vec<u8> = "hello".encode_utf16().chain([0; 4096]).flat_map(u16::to_le_bytes).collect();
+    assert_eq!(read(&hello, 5).as_deref(), Some("hello"));
+    assert_eq!(utf16_prefix(hello.len(), 5), 12);
+    // Text that runs past the copied start is refused, and a block that ends without a NUL is read whole.
+    let long: Vec<u8> = "abcdefgh".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert_eq!(read(&long, 5), None);
+    assert_eq!(read(&long, 8).as_deref(), Some("abcdefgh"));
+    assert_eq!(utf16_prefix(usize::MAX, u64::MAX), usize::MAX);
+}
+
+/// Padding after EPS in a clipboard block is dropped: PostScript text ends at its last byte that is not NUL, and a
+/// DOS EPS binary file at the last part its header places.
+#[test]
+fn padding_after_eps_is_dropped() {
+    use super::{DOS_EPS, trim_padding};
+    use crate::clipboard::types::EPS;
+    let text = b"%!PS-Adobe-3.0 EPSF-3.0\n%%EOF\n".to_vec();
+    let padded = [text.as_slice(), &[0; 16]].concat();
+    assert_eq!(trim_padding(EPS, padded), text);
+    // A header placing PostScript at 30..40 and a TIFF preview at 40..50, then padding.
+    let mut dos = DOS_EPS.to_vec();
+    for field in [30u32, 10, 0, 0, 40, 10] {
+        dos.extend(field.to_le_bytes());
+    }
+    dos.extend([0xff, 0xff]);
+    dos.extend([b'%'; 10]);
+    dos.extend([0; 10]);
+    let whole = dos.clone();
+    dos.extend([0; 32]);
+    assert_eq!(trim_padding(EPS, dos), whole);
+    // A part that ends past the block, an empty PostScript part, a part inside the header or a header cut short
+    // keeps the block whole.
+    for (at, value) in [(24, 1000u32), (8, 0), (4, 2)] {
+        let mut broken = [whole.as_slice(), &[0; 8]].concat();
+        broken[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(trim_padding(EPS, broken.clone()), broken, "{at}");
+    }
+    assert_eq!(trim_padding(EPS, whole[..28].to_vec()), whole[..28].to_vec());
+}
+
+/// A Windows file list (CF_HDROP) of `names`: a DROPFILES header, the names in UTF-16 or one byte a character, each
+/// ended by a NUL, and one more NUL.
+fn drop_files(names: &[&str], wide: bool) -> Vec<u8> {
+    let mut block = vec![];
+    block.extend(20u32.to_le_bytes());
+    block.extend([0u8; 12]);
+    block.extend(u32::from(wide).to_le_bytes());
+    for name in names.iter().copied().chain([""]) {
+        for unit in name.encode_utf16().chain([0]) {
+            if wide {
+                block.extend(unit.to_le_bytes());
+            } else {
+                block.push(unit as u8);
+            }
+        }
+    }
+    block
+}
+
+/// Ported from VectorCraft. A Windows file list is counted in its block before its names are read.
+#[test]
+fn a_windows_file_list_is_counted_before_its_names_are_read() {
+    use super::drop_files_within;
+    const MAX: usize = 1024;
+    let names = |n: usize| (0..n).map(|i| format!("C:\\art\\{i}.svg")).collect::<Vec<_>>();
+    for wide in [true, false] {
+        let list = |n: usize| drop_files(&names(n).iter().map(String::as_str).collect::<Vec<_>>(), wide);
+        assert_eq!(drop_files_within(&list(MAX), MAX), Some(true), "{wide}");
+        assert_eq!(drop_files_within(&list(MAX + 1), MAX), Some(false), "{wide}");
+        assert_eq!(drop_files_within(&list(0), MAX), Some(true), "{wide}");
+        // Names past the list's closing NUL are not counted.
+        let mut ended = list(2);
+        ended.extend(list(MAX + 1).get(20..).expect("names"));
+        assert_eq!(drop_files_within(&ended, 2), Some(true), "{wide}");
+        // A list cut short counts the names it holds, and is not a whole list while they fit.
+        assert_eq!(drop_files_within(&list(3)[..list(3).len() - 4], 2), Some(false), "{wide}");
+        assert_eq!(drop_files_within(&list(3)[..list(3).len() - 4], MAX), None, "{wide}");
+    }
+    // A header cut short, or names that would start inside the header or past the block's end.
+    assert_eq!(drop_files_within(&drop_files(&["a"], true)[..19], MAX), None);
+    let mut past = drop_files(&["a"], true);
+    past[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(drop_files_within(&past, MAX), None);
+    let mut inside = drop_files(&["a"], true);
+    inside[0..4].copy_from_slice(&4u32.to_le_bytes());
+    assert_eq!(drop_files_within(&inside, MAX), None);
+}

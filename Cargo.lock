@@ -3859,6 +3859,7 @@ dependencies = [
  "craft-png",
  "craft-testkit",
  "craft-theme",
+ "craft-win32",
  "fmv-macos-events",
  "futures-lite",
  "js-sys",
@@ -4988,6 +4989,7 @@ dependencies = [
 name = "craft-win32"
 version = "0.1.0"
 dependencies = [
+ "windows-sys 0.61.2",
  "winsafe",
 ]
 
