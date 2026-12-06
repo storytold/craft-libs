@@ -11,7 +11,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use egui::{Response, Ui};
 
 use super::tree::{LayerProperties, LockKind};
@@ -104,6 +104,9 @@ pub struct BlendRowsOutput {
     pub response: Response,
     /// The edits of this pass, in order.
     pub events: Vec<LayerPropertyEdit>,
+    /// An Opacity or Fill typed past 0 to 100, or with a fraction, this pass, which the field held to the range or
+    /// rounded: the app answers with its range alert. The later of the two fields when both report in one pass.
+    pub out_of_range: Option<RangeAlert>,
 }
 
 impl Outcome for BlendRowsOutput {
@@ -133,6 +136,7 @@ impl<'a> BlendRows<'a> {
         let unavailable = if live { words.background.clone() } else { no_layer.clone() };
 
         let mut events = Vec::new();
+        let mut out_of_range = None;
         let block = Stack::new().fill_width().show(ui, |ui, _| {
             // Opacity ends the blend row and Fill ends the lock row, as in Photoshop, so the two fields share one
             // column; the blend select takes the room before Opacity. A section gap keeps each caption with its field
@@ -147,7 +151,9 @@ impl<'a> BlendRows<'a> {
                     .show(ui);
                 events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
                 let caption = words.opacity.clone();
-                events.extend(percent_field(ui, &caption, props.opacity, editable, &unavailable).into_iter().map(LayerPropertyEdit::Opacity));
+                let opacity = percent_field(ui, &caption, props.opacity, editable, &unavailable);
+                out_of_range = opacity.out_of_range.or(out_of_range.take());
+                events.extend(opacity.edits.into_iter().map(LayerPropertyEdit::Opacity));
             });
             if !locks {
                 return;
@@ -184,26 +190,42 @@ impl<'a> BlendRows<'a> {
                     });
                 });
                 let caption = words.fill.clone();
-                events.extend(percent_field(ui, &caption, props.fill, editable, &unavailable).into_iter().map(LayerPropertyEdit::Fill));
+                let fill = percent_field(ui, &caption, props.fill, editable, &unavailable);
+                out_of_range = fill.out_of_range.or(out_of_range.take());
+                events.extend(fill.edits.into_iter().map(LayerPropertyEdit::Fill));
             });
         });
-        BlendRowsOutput { response: block.output, events }
+        BlendRowsOutput { response: block.output, events, out_of_range }
     }
 }
 
-/// A 0 to 100 % field with its pop-up slider and a caption that scrubs it; returns its edits.
-fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason: &Label) -> EditEvents<f64> {
+/// What a [`percent_field`] reported this pass.
+struct PercentField {
+    /// Its edits.
+    edits: EditEvents<f64>,
+    /// A number typed past the range or with a fraction, which the field held or rounded.
+    out_of_range: Option<RangeAlert>,
+}
+
+/// A 0 to 100 % field in whole percents, with its pop-up slider and a caption that scrubs it; returns its edits and
+/// an entry the field had to hold or round, which the app answers with its range alert.
+fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason: &Label) -> PercentField {
     let mut edit = EditEvents::new();
+    let mut out_of_range = None;
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
         let field = NumberField::new(caption.clone(), Bind::given(Some(value)))
             .range(0.0..=100.0)
             .unit_kind(UnitKind::Percent)
+            // Opacity and Fill are whole percents: a typed fraction is reported like a number past the range,
+            // which is what the app's range alert answers.
+            .whole_only(true)
             .popup_slider(0.0..=100.0)
             .scrub_by_label()
             .enabled(enabled)
             .tooltip(TooltipSpec::new(caption.clone()).disabled_text(reason.clone()))
             .show(ui);
+        out_of_range = field.out_of_range;
         edit = field.edit.events.map(|typed| typed.unwrap_or(value));
     });
-    edit
+    PercentField { edits: edit, out_of_range }
 }
