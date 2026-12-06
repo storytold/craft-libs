@@ -143,6 +143,8 @@ struct MagneticOutline {
     /// Straight-segment mode, after an ⌥-click or an ⌥-drag released with ⌥ held: the live segment is a straight
     /// line to the pointer, also once ⌥ is released, until the next plain click.
     straight: bool,
+    /// The press of the current gesture came with ⌥ (an ⌥-click or ⌥-drag), not a plain press that got ⌥ mid-drag.
+    alt_press: bool,
     /// The button is down (a drag follows the edges or draws freehand).
     down: bool,
     /// The pointer's last position (the trail ends at a fastened point instead after one fastens).
@@ -452,11 +454,12 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
     }
 
     /// The button went up or the gesture was cancelled: an ⌥-drag ends. With `alt` held (a release, not a cancel) an
-    /// ⌥-click or ⌥-drag goes into straight-segment mode from where it stopped.
+    /// ⌥-click or ⌥-drag goes into straight-segment mode from where it stopped; a plain drag that got ⌥ mid-drag goes
+    /// back to the edges.
     fn end_gesture(&mut self, alt: bool) {
         if let Some(o) = self.outline.as_mut() {
             o.down = false;
-            if o.freehand && alt {
+            if o.freehand && o.alt_press && alt {
                 o.straight = true;
             }
             o.end_freehand();
@@ -548,6 +551,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
                 document: probe.document(),
                 freehand: false,
                 straight: false,
+                alt_press: false,
                 down: true,
                 pointer: p,
             });
@@ -559,6 +563,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         }
         o.down = true;
         o.pointer = p;
+        o.alt_press = pointer.mods.alt;
         if pointer.mods.alt {
             // A straight segment to here; dragging on draws freehand.
             if o.path.last().is_none_or(|q| q.distance(p) > 1e-9) {
