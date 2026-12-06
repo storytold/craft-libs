@@ -520,3 +520,28 @@ fn preferences_styles_spread_and_story_schema_helpers_roundtrip() {
     let ch = tracked_change_el("u10", "InsertedText", vec![Node::El(craft_idml::El::new("Content"))]);
     assert_eq!(ch.attr("ChangeType"), Some("InsertedText"));
 }
+
+#[test]
+fn transparency_setting_keeps_shadows_glows_bevel_and_satin() {
+    use craft_idml::model::TransparencySetting;
+
+    let xml = r#"<TransparencySetting>
+        <InnerShadowSetting Applied="true" Size="8" Distance="7" UseGlobalLight="false" EffectColor="Color/Black"/>
+        <OuterGlowSetting Applied="true" Spread="43" Size="22.677" Technique="Precise" BlendMode="Screen"/>
+        <InnerGlowSetting Applied="true" Size="15" Source="CenterSource"/>
+        <BevelAndEmbossSetting Applied="true" Size="10" Style="Emboss" ShadowOpacity="60"/>
+        <SatinSetting Applied="true" Size="15" InvertEffect="true"/>
+    </TransparencySetting>"#;
+    let read = TransparencySetting::from_el(&parse_part(xml.as_bytes()).unwrap());
+    let (inner_shadow, outer_glow) = (read.inner_shadow.clone().unwrap(), read.outer_glow.clone().unwrap());
+    assert!(inner_shadow.applied && inner_shadow.use_global_light == Some(false) && inner_shadow.color.as_deref() == Some("Color/Black"));
+    assert!(outer_glow.applied && outer_glow.spread == Some(43.0) && outer_glow.technique.as_deref() == Some("Precise"));
+    assert_eq!(read.inner_glow.as_ref().and_then(|g| g.source.as_deref()), Some("CenterSource"));
+    assert_eq!(read.bevel_and_emboss.as_ref().and_then(|b| b.style.as_deref()), Some("Emboss"));
+    assert_eq!(read.satin.as_ref().and_then(|s| s.invert_effect), Some(true));
+    // What is written reads back the same, and a turned-off effect is still written, as off.
+    assert_eq!(TransparencySetting::from_el(&read.to_el("u1")), read);
+    let mut off = read.clone();
+    off.satin = Some(craft_idml::model::SatinValues::default());
+    assert_eq!(TransparencySetting::from_el(&off.to_el("u1")).satin, off.satin);
+}
