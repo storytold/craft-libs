@@ -243,6 +243,34 @@ fn a_corners_pen_drag_leaves_no_handles() {
     assert!(p.filed().expect("closed commit").closed);
 }
 
+/// A Corners pen pulls no handle on any drag: not on the last anchor (which retracts its out handle) and not on the
+/// first, which closes the path.
+#[trial]
+fn a_corners_pen_drag_on_an_end_anchor_pulls_no_handle() {
+    let corners = || {
+        let mut tool = PenTool::new();
+        tool.mode(PenMode::Corners);
+        let mut p = pen_with(tool, view_of);
+        for (x, y) in [(60.0, 60.0), (160.0, 60.0), (160.0, 160.0)] {
+            p.click_doc(x, y);
+        }
+        p
+    };
+    let mut p = corners();
+    let last = p.at(160.0, 160.0);
+    p.drag(last, last + vec2(30.0, 20.0), Modifiers::NONE);
+    let knot = p.draft().knots[2];
+    assert_eq!((knot.in_ctrl, knot.out_ctrl), (knot.anchor, knot.anchor), "a drag on the last anchor pulls no handle");
+
+    let mut p = corners();
+    let first = p.at(60.0, 60.0);
+    p.drag(first, first + vec2(-30.0, 20.0), Modifiers::NONE);
+    let done = p.filed().expect("closed commit");
+    assert!(done.closed);
+    let knot = done.knots[0];
+    assert_eq!((knot.in_ctrl, knot.out_ctrl), (knot.anchor, knot.anchor), "a closing drag pulls no handle");
+}
+
 // Over the first anchor of an open draft the Pen's cursor carries the close badge (#4596); over the last anchor and
 // over empty canvas it does not.
 #[trial]
@@ -500,6 +528,33 @@ fn three_curvature_clicks_give_three_anchors() {
             assert_eq!(pen.draft().knots.len(), n + 1, "{what}: {:?}", pen.kinds());
             assert!(pen.kinds().iter().filter(|kind| **kind == "update").count() > updates, "{what}: an Update");
         }
+    }
+}
+
+/// A closed-shape Curvature draft closed by Enter or Escape reflows over its closing segment as one closed by a press
+/// on its first anchor does.
+#[trial]
+fn a_curvature_draft_closed_by_a_key_reflows_as_one_closed_by_a_press() {
+    let closed = |close: Option<egui::Key>| {
+        let mut tool = PenTool::new();
+        tool.mode(PenMode::Curvature).shape(PenShape::closed(3));
+        let mut p = pen_with(tool, view_of);
+        for (x, y) in [(60.0, 160.0), (160.0, 60.0), (260.0, 160.0)] {
+            p.click_doc(x, y);
+        }
+        match close {
+            Some(key) => {
+                p.fixture.fixture().key(key, Modifiers::NONE);
+                p.sync();
+            }
+            None => p.click_doc(60.0, 160.0),
+        }
+        p.filed().expect("closed commit")
+    };
+    let pressed = closed(None);
+    assert!(pressed.closed);
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        assert_eq!(closed(Some(key)), pressed, "{key:?} closes as a press on the first anchor does");
     }
 }
 

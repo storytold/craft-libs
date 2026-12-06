@@ -207,3 +207,34 @@ fn the_table_layout_outlives_a_cancel_and_starts_the_next_dialog() {
     let top = |name: &str| fx.by_label(name).unwrap_or_else(|| panic!("{name} is shown")).rect.top();
     assert!(top("Clip A") < top("Clip B"), "the second dialog sorts by the kept layout");
 }
+
+/// In the host's flow the search ends when the host answers it: the candidates it gives (none here) replace the
+/// "No candidates yet" hint with the end of the search, which is announced.
+#[trial]
+fn a_host_run_search_ends_when_the_host_answers_it() {
+    let (mut fx, app) = host_rig(vec![row(1, "Clip A", "/old/a.mov")]);
+    let hint = "No candidates yet. Search a folder or locate the file.";
+    assert!(fx.by_label(hint).is_some(), "before a search the hint shows");
+    let search = fx.by_label("Search").expect("Search is shown");
+    fx.click(&search).settle();
+    assert!(app.borrow_mut().dialog.take_request().is_some(), "Search files a search");
+    app.borrow_mut().dialog.set_candidates(Vec::new(), None);
+    fx.frame(Vec::new());
+    let tree = fx.tree();
+    let said =
+        tree.with_role(craft_ui::contract::Role::STATUS).into_iter().filter_map(|node| tree.name_of(node).map(str::to_owned)).collect::<Vec<_>>();
+    assert!(said.iter().any(|text| text.starts_with("No candidates found")), "the end of the search is announced: {said:?}");
+    fx.settle();
+    assert!(fx.by_label(hint).is_none(), "the answered search leaves the hint behind");
+    assert!(fx.by_label("No candidates found").is_some(), "the empty answer says nothing was found");
+}
+
+/// In the host's flow the library's match checks are not shown, so with no checks of the app's the Match heading,
+/// which would head nothing, is not shown either.
+#[trial]
+fn a_host_run_dialog_without_checks_shows_no_match_heading() {
+    let (fx, _) = host_rig(vec![row(1, "Clip A", "/old/a.mov")]);
+    assert!(fx.by_label("Match file properties").is_none(), "no heading without checks");
+    let rig = rig(vec![row(1, "Clip A", "/old/a.mov")], &files(&[]), "", false, false);
+    assert!(rig.fx.by_label("Match file properties").is_some(), "the dialog's own flow heads its checks");
+}

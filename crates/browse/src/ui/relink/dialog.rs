@@ -532,6 +532,8 @@ struct Model<K> {
     progress: usize,
     /// The last search ran to its end.
     searched: bool,
+    /// A search filed for the host that it has not answered yet ([`RelinkFlow::Host`]).
+    asked: bool,
     announced: Announced,
     candidates: Vec<Candidate>,
     /// Bumped whenever the candidate list is emptied, so answers for an older list are dropped.
@@ -571,6 +573,7 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> RelinkDialog<K> {
             search: None,
             progress: 0,
             searched: false,
+            asked: false,
             announced: Announced::Nothing,
             candidates: Vec::new(),
             generation: 0,
@@ -640,11 +643,15 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> RelinkDialog<K> {
         m.cand_sel = selected.and_then(|at| candidates.get(at)).map_or_else(Selection::default, |c| Selection::single(c.path.clone()));
         m.auto_selected = false;
         m.candidates = candidates;
+        m.answered();
     }
 
     /// Shows `message` under the candidates, in the bad tone; an empty one shows nothing ([`RelinkFlow::Host`]).
     pub fn set_message(&mut self, message: impl Into<String>) {
         self.model.message = message.into();
+        if !self.model.message.is_empty() {
+            self.model.answered();
+        }
     }
 
     /// The message under the candidates.
@@ -926,6 +933,14 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> Model<K> {
         RelinkOutcome { linked: std::mem::take(&mut self.linked), offline: std::mem::take(&mut self.offline) }
     }
 
+    /// The host answered the search it was asked for ([`RelinkFlow::Host`]): the search has ended, as the dialog's own
+    /// does when its run ends.
+    fn answered(&mut self) {
+        if std::mem::take(&mut self.asked) {
+            self.searched = true;
+        }
+    }
+
     /// Empties the candidate list and stops the search: the selected row changed or was resolved.
     fn clear_candidates(&mut self) {
         self.candidates.clear();
@@ -935,6 +950,7 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> Model<K> {
         self.search = None;
         self.progress = 0;
         self.searched = false;
+        self.asked = false;
     }
 
     /// Selects the next missing row after `row` (wrapping), or none.
@@ -1063,6 +1079,8 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> Model<K> {
             if let Some(row) = self.selected_row() {
                 let (key, folder) = (self.rows[row].link.key.clone(), self.folder.trim().to_owned());
                 self.request = Some(RelinkRequest::Search { key, folder, exact_names: self.options.exact_names });
+                self.searched = false;
+                self.asked = true;
             }
             return;
         }
@@ -1245,8 +1263,12 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> Model<K> {
         let library = self.options.flow == RelinkFlow::Dialog;
         let criteria = &mut self.options.criteria;
         let app = &mut self.options.app_criteria;
+        // The heading names the checks under it: with neither the library's nor the app's, there is nothing to head.
+        let checks = library || !app.is_empty();
         Row::new().wrap(true).show(ui, |ui, _| {
-            Text::new(words.match_heading.clone()).show(ui);
+            if checks {
+                Text::new(words.match_heading.clone()).show(ui);
+            }
             if library {
                 for (id, label, value) in [
                     ("fileName", &words.match_name, &mut criteria.file_name),

@@ -680,6 +680,17 @@ impl<'a> PlotHandle<'a> {
         moved[axis] = Mixed::Same(value);
         Some(moved)
     }
+
+    /// How far an arrow key moves `x`, in the axis's values: the arrows step a share of the axis
+    /// ([`stepped`](Self::stepped)), so on a log axis the step grows with the value. The step up, or the step down at
+    /// the axis's end; `None` for an axis with no span.
+    fn x_step(&self, x: f64) -> Option<f64> {
+        let axis = &self.map.x;
+        let share = axis.position(x);
+        let up = axis.value_at((share + STEP_SHARE).min(1.0)) - x;
+        let step = if up > 0.0 { up } else { x - axis.value_at((share - STEP_SHARE).max(0.0)) };
+        (step.is_finite() && step > 0.0).then_some(step)
+    }
 }
 
 /// The notches a wheel turn counts for: at least one, up positive; none for a turn with no vertical scroll.
@@ -796,7 +807,11 @@ impl Component for PlotHandle<'_> {
             PlotAxis::LogFrequency => words.log_value.fill(&[("x", place.as_str()), ("y", level.as_str())]),
             PlotAxis::Linear(_) => words.linear_value.fill(&[("x", place.as_str()), ("y", level.as_str())]),
         };
-        access.numeric(Numeric::new(x, self.map.x.range()).step(STEP_SHARE).text(text));
+        let numeric = Numeric::new(x, self.map.x.range()).text(text);
+        access.numeric(match self.x_step(x) {
+            Some(step) => numeric.step(step),
+            None => numeric,
+        });
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> NodeOutput {

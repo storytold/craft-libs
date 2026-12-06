@@ -42,7 +42,7 @@ struct Unit {
 /// registered spelling at the start of the letters after a number, so `2inx3` is `2in` times 3 and `2px` stays a
 /// quantity when `px` is registered. A registered spelling that starts with `/` (`/in`) is a unit when the letters after
 /// the `/` start it, so `40/in` is 40 of it; any other `/` divides (`80/2`). A group separator counts only before
-/// exactly three digits.
+/// exactly three digits; so does one space between digits (`1 234`), in any locale.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reader {
     decimal: char,
@@ -133,26 +133,29 @@ impl Reader {
         (parse.at == chars.len() && value.is_finite()).then_some((value, parse.tag)).ok_or(NotAValue)
     }
 
+    /// `text` without its whitespace. One whitespace between a digit and exactly three more is a digit-group mark
+    /// (`1 234`, as fr, ru and pl write it with U+0020, U+00A0 or U+202F, whatever the reader's group mark), so the
+    /// number reads whole; any other whitespace between number characters (`1920 1080`, `1 .5`) refuses the text
+    /// rather than merging two numbers.
     fn squeeze(&self, text: &str) -> Result<Vec<char>, NotAValue> {
         let raw: Vec<char> = text.chars().collect();
         let mut chars = Vec::with_capacity(raw.len());
         let mut at = 0;
-        while at < raw.len() {
-            let c = raw[at];
+        while let Some(&c) = raw.get(at) {
             if !c.is_whitespace() {
                 chars.push(c);
                 at += 1;
                 continue;
             }
             let start = at;
-            while at < raw.len() && raw[at].is_whitespace() {
+            while raw.get(at).is_some_and(|c| c.is_whitespace()) {
                 at += 1;
             }
-            let number_char = |c: char| digit(c).is_some() || c == self.decimal;
-            if start > 0 && at < raw.len() && number_char(raw[start - 1]) && number_char(raw[at]) {
-                if at == start + 1 && Some(c) == self.group && digit(raw[start - 1]).is_some() && three_digits_after(&raw, start) {
-                    chars.push(c);
-                } else {
+            let number_char = |c: &char| digit(*c).is_some() || *c == self.decimal;
+            let before = start.checked_sub(1).and_then(|i| raw.get(i));
+            if before.is_some_and(number_char) && raw.get(at).is_some_and(number_char) {
+                let group = at == start + 1 && before.is_some_and(|c| digit(*c).is_some()) && three_digits_after(&raw, start);
+                if !group {
                     return Err(NotAValue);
                 }
             }
@@ -181,7 +184,7 @@ struct Parse<'a> {
 }
 
 fn three_digits_after(chars: &[char], at: usize) -> bool {
-    chars[at + 1..].iter().take_while(|c| digit(**c).is_some()).count() == 3
+    chars.iter().skip(at + 1).take_while(|c| digit(**c).is_some()).count() == 3
 }
 
 impl Parse<'_> {
@@ -384,6 +387,25 @@ mod tests {
         assert_eq!(Reader::new().group(' ').read("1 234", None), Ok(1234.0));
         assert_eq!(reader.share("1 5%"), None);
         assert_eq!(Reader::new().group(' ').share("1 234%"), Some(12.34));
+    }
+
+    #[test]
+    fn a_space_between_digit_groups_reads_as_one_number() {
+        // fr, ru and pl group with a space (U+0020 typed, U+00A0 or U+202F written); the reader for such a locale has
+        // no group mark, since a whitespace mark is not one (`craft_i18n::Format::separators`).
+        let comma = Reader::new().decimal(',').unit("px", 1.0);
+        for space in [' ', '\u{a0}', '\u{202f}'] {
+            assert_eq!(comma.read(&format!("1{space}234"), None), Ok(1234.0), "{space:?}");
+            assert_eq!(comma.read(&format!("1{space}234{space}567,5"), None), Ok(1_234_567.5), "{space:?}");
+            assert_eq!(comma.read(&format!("12{space}345 px"), None), Ok(12345.0), "{space:?}");
+            assert_eq!(comma.read(&format!("1{space}234+1"), None), Ok(1235.0), "{space:?}");
+            assert_eq!(comma.share(&format!("1{space}234%")), Some(12.34), "{space:?}");
+            assert_eq!(Reader::new().group(',').read(&format!("1{space}234"), None), Ok(1234.0), "{space:?}");
+            for refused in [format!("1920{space}1080"), format!("1{space}23"), format!("1{space}2345")] {
+                assert_eq!(comma.read(&refused, None), Err(NotAValue), "{refused:?}");
+            }
+            assert_eq!(comma.share(&format!("1{space}5%")), None, "{space:?}");
+        }
     }
 
     #[test]
