@@ -370,12 +370,17 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         {
             self.change(craft_behavior::SelectionChange::Clear);
         }
-        self.intent_actions(comp, cx, &props, lead_at, header_held);
+        // A lead in a closed group is not shown, so Space and Enter do not act on it, and its Enter activates nothing.
+        let shown_lead = lead_at.filter(|&at| layout.shown(at));
+        if lead_at.is_some() && shown_lead.is_none() && cx.core.activation.is_some_and(|activation| activation.by_key) {
+            cx.core.activation = None;
+        }
+        self.intent_actions(comp, cx, &props, shown_lead, header_held);
         self.context_key(cx, &layout, at, lead_at);
         self.delete_key(cx, &props, lead_at);
         self.toggle_by_access(cx, &layout, at);
         self.node_by_access(comp, cx, &props, &layout, at);
-        self.reorder_and_rename(comp, cx, &props, lead_at);
+        self.reorder_and_rename(comp, cx, (&props, &layout), lead_at);
         self.requested_rename(comp, cx, &layout);
         self.requested_reveal(comp, &layout);
         self.type_ahead(comp, cx, &layout, lead_at);
@@ -780,17 +785,24 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.follow_anchor(comp, (&ctx, id), &layout, (rect, rtl));
         }
         // The renamed item left the source (removed, renamed or hidden by the app, or folded away): its editor is gone, so the
-        // rename ends rather than waiting for the item to return and open the old draft again.
+        // rename ends rather than waiting for the item to return and open the old draft again. An item that stays in the
+        // source inside a closed group has no editor either, so its rename ends the same way, restoring the item's name.
         if let Some(key) = self.renaming.key.clone()
             && !self.ended_rename
             && !ui.is_sizing_pass()
             && !crate::runtime::measure::active(&ctx)
-            && self.index_of(&key).is_none()
+            && self.index_of(&key).is_none_or(|at| !layout.shown(at))
         {
-            let before = Rename { key, name: self.renaming.draft.clone() };
+            // The name `rename_row` opened the editor over, for an item still in the source.
+            let name = match self.index_of(&key) {
+                Some(at) => self.rename_name(comp, at).unwrap_or_default(),
+                None => self.renaming.draft.clone(),
+            };
+            let before = Rename { key, name };
             self.events.push(CollectionEvent::Rename(EditEvent::cancel(self.renaming.gesture, CancelReason::Removed, Some(Mixed::Same(before)))));
             self.ended_rename = true;
         }
+        self.continue_tab_rename(comp, (&ctx, id), &layout);
         if self.ended_rename {
             self.renaming = Renaming::default();
             if self.refocus {
@@ -1109,17 +1121,28 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.refocus = false;
     }
 
+    /// A rename left by Tab continues on the next renamable row that is shown, past the rows of a closed group; past
+    /// the last one focus returns to the collection.
+    fn continue_tab_rename(&mut self, comp: &C, (ctx, id): (&Context, Id), layout: &C::ItemLayout) {
+        let Some((at, forward)) = self.tab_rename.take() else { return };
+        let renamable = |row: &usize| layout.shown(*row) && self.can_rename_at(comp, *row);
+        let next = if forward { (at + 1..self.source.len()).find(renamable) } else { (0..at).rev().find(renamable) };
+        self.refocus = next.is_none();
+        if let Some(next) = next {
+            request::request_rename(ctx, id, &self.source.key(next));
+        }
+    }
+
     /// The rename editor of the row `(at, key)` being renamed, over its label rect `label`, and the end of the rename
     /// it reports.
     pub(super) fn rename_row(
         &mut self,
         comp: &mut C,
         row_ui: &mut Ui,
-        (ctx, id, rtl): (&Context, Id, bool),
+        (ctx, _id, rtl): (&Context, Id, bool),
         (at, key): (usize, &C::Key),
         label: Rect,
     ) {
-        let len = self.source.len();
         let mut draft = std::mem::take(&mut self.renaming.draft);
         let name = self.rename_name(comp, at).unwrap_or_default();
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
@@ -1183,13 +1206,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 _ => {}
             }
             if let Some(forward) = editor.left_by_tab.filter(|_| self.ended_rename) {
-                // Tab continues the rename on the next renamable row; past the last one focus returns to the collection.
-                let renamable = |row: &usize| self.can_rename_at(comp, *row);
-                let next = if forward { (at + 1..len).find(renamable) } else { (0..at).rev().find(renamable) };
-                self.refocus = next.is_none();
-                if let Some(next) = next {
-                    request::request_rename(ctx, id, &self.source.key(next));
-                }
+                // The next row is chosen once the rows are drawn (`tab_rename`), where the layout tells which are shown.
+                self.tab_rename = Some((at, forward));
             }
         }
     }
