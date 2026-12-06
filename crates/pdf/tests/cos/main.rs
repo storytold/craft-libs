@@ -9,6 +9,7 @@ mod encryption;
 mod file_identifier;
 mod generations;
 mod oracle;
+mod passwords;
 mod proptests;
 mod serialize_format;
 mod shared_streams;
