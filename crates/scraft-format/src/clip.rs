@@ -92,6 +92,17 @@ pub enum ClipContent {
     Video { source: SourceId, offset: Samples },
 }
 
+/// Original notation for one voice of an authored MIDI score.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MuzSource {
+    pub voice: String,
+    pub source: String,
+}
+
+impl MuzSource {
+    pub const MAX_BYTES: usize = 64 * 1024;
+}
+
 /// A clip on a playlist.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Clip {
@@ -102,6 +113,8 @@ pub struct Clip {
     /// Length (samples, > 0).
     pub length: Samples,
     pub content: ClipContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muz_source: Option<std::sync::Arc<MuzSource>>,
     /// Static clip gain in dB.
     #[serde(default)]
     pub gain_db: f32,
@@ -154,6 +167,7 @@ impl Clip {
             start,
             length: length.max(1),
             content: ClipContent::Audio { source, offset },
+            muz_source: None,
             gain_db: 0.0,
             gain_env: Vec::new(),
             fade_in: Fade::default(),
@@ -314,6 +328,12 @@ impl Clip {
     /// keep theirs, fades within the clip, a name that can be drawn, and a usable gain and stretch.
     pub fn sanitize(&mut self) {
         bound(&mut self.start);
+        if self.muz_source.as_deref().is_some_and(|s| {
+            !matches!(self.content, ClipContent::Midi { .. }) || s.voice.is_empty() || s.voice.len() > 128 || s.source.len() > MuzSource::MAX_BYTES
+        }) {
+            // Keep playable notes when an optional source record is invalid. Never truncate executable notation.
+            self.muz_source = None;
+        }
         self.length = self.length.clamp(1, MAX_POSITION);
         bound(&mut self.sync_point);
         self.gain_env.iter_mut().for_each(|(at, _)| bound(at));
@@ -354,7 +374,7 @@ fn env_value(env: &[(Samples, f32)], at: Samples) -> f32 {
                 Some((pt, pv)) if t > pt => {
                     let elapsed = i128::from(at).saturating_sub(i128::from(pt));
                     let span = i128::from(t).saturating_sub(i128::from(pt));
-                    pv + (v - pv) * (elapsed as f32 / span as f32)
+                    (f64::from(pv) + (f64::from(v) - f64::from(pv)) * (elapsed as f64 / span as f64)) as f32
                 }
                 _ => v,
             };
@@ -465,6 +485,7 @@ mod tests {
         let mut c = Clip::audio(ClipId(1), "a", SourceId(1), 0, 0, 1000);
         c.gain_env = vec![(0, 0.0), (1000, -20.0)];
         assert!((c.gain_at(500) - db_to_gain(-10.0)).abs() < 1e-4);
+        assert_eq!(env_value(&[(0, -f32::MAX), (2, f32::MAX)], 1), 0.0);
     }
 
     #[test]
