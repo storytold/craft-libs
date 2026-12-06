@@ -528,6 +528,8 @@ impl Document {
     /// `/Version` reaches `needs.version` (§7.7.2: the later of the two applies), and a catalog
     /// `/Version` below it is raised too, since an extension's `/BaseVersion` may not exceed
     /// either (§7.12.4). The header suffices because a change of security is always saved in full.
+    /// Before PDF 2.0, repair malformed Adobe extension entries. Keep existing `/ADBE` arrays
+    /// and dictionaries against later, readable base versions and raise the version to PDF 2.0.
     fn declare_encryption_version(&mut self, needs: EncryptionVersion) -> Result<(), CosError> {
         let root = self.root();
         let catalog = root.map(|r| self.get(r));
@@ -535,19 +537,23 @@ impl Document {
         let catalog_version = catalog.and_then(|c| c.get(b"Version")).map(|v| self.resolve(v)).and_then(|v| v.as_name().and_then(parse_version));
         let header = parse_version(self.version().as_bytes());
         let declared = header.max(catalog_version);
-        let name = format!("{}.{}", needs.version.0, needs.version.1);
+        let mut version = needs.version;
         let mut catalog_update = Vec::new();
-        if catalog_version.is_some_and(|v| v < needs.version) {
+        // PDF 2.0 defines the encryption itself (Table 20 `V 5`). Earlier files declare the
+        // Adobe extension, repairing malformed entries, or declare PDF 2.0 for existing arrays
+        // and dictionaries against a later, readable base version.
+        if let Some(level) = needs.adbe_extension_level.filter(|_| declared < Some((2, 0))) {
+            match self.with_adbe_extension(catalog.and_then(|c| c.get(b"Extensions")), level) {
+                AdbeExtension::Declared => {}
+                AdbeExtension::Write(extensions) => catalog_update.push((b"Extensions".to_vec(), Object::Dict(extensions))),
+                AdbeExtension::RequiresPdf2 => version = (2, 0),
+            }
+        }
+        let name = format!("{}.{}", version.0, version.1);
+        if catalog_version.is_some_and(|v| v < version) {
             catalog_update.push((b"Version".to_vec(), Object::name(&name)));
         }
-        // PDF 2.0 defines the encryption itself (Table 20 `V 5`); before it, a file says it uses
-        // the extension that added it.
-        if let Some(level) = needs.adbe_extension_level.filter(|_| declared < Some((2, 0)))
-            && let Some(extensions) = self.with_adbe_extension(catalog.and_then(|c| c.get(b"Extensions")), level)
-        {
-            catalog_update.push((b"Extensions".to_vec(), Object::Dict(extensions)));
-        }
-        if declared < Some(needs.version) {
+        if declared < Some(version) {
             self.set_version(name);
         }
         match root {
@@ -560,15 +566,20 @@ impl Document {
         }
     }
 
-    /// The catalog's `/Extensions` with an Adobe extension of at least `level` against base version
-    /// 1.7 (§7.12), or `None` when it already has one, or when `/Extensions` or its `/ADBE` entry is
-    /// something this cannot add to (not a dictionary, an `/ADBE` against a later or unreadable base
-    /// version, or one that is neither a dictionary nor an array), which is kept as it is. Other
-    /// developers' entries are kept. A null `/Extensions` or `/ADBE` counts as missing (§7.3.9).
-    fn with_adbe_extension(&self, extensions: Option<&Object>, level: i64) -> Option<Dict> {
+    /// Return the catalog's `/Extensions` with an Adobe extension of at least `level` against
+    /// base version 1.7 (§7.12), or [`AdbeExtension::Declared`] if it already declares that level.
+    /// Replace a non-dictionary `/Extensions` or an `/ADBE` that is neither a dictionary nor an
+    /// array. Replace an `/ADBE` dictionary whose `/BaseVersion` is missing, unreadable, or earlier
+    /// than 1.7. Keep an `/ADBE` array (§7.12.2) or a dictionary against a later, readable base
+    /// version and return [`AdbeExtension::RequiresPdf2`]. Keep other developers' entries in an
+    /// existing `/Extensions` dictionary. A null `/Extensions` or `/ADBE` counts as missing (§7.3.9).
+    fn with_adbe_extension(&self, extensions: Option<&Object>, level: i64) -> AdbeExtension {
         let mut extensions = match extensions.map(|e| self.resolve(e)).filter(|e| !matches!(&**e, Object::Null)) {
             None => Dict::new(),
-            Some(e) => e.as_dict()?.clone(),
+            Some(e) => match e.as_dict() {
+                Some(d) => d.clone(),
+                None => Dict::new(),
+            },
         };
         let base = |d: &Dict| d.get(b"BaseVersion").map(|b| self.resolve(b)).and_then(|b| b.as_name().and_then(parse_version));
         let reaches = |o: &Object| {
@@ -584,7 +595,7 @@ impl Document {
         let entry = match extensions.get(b"ADBE").map(|a| self.resolve(a)).filter(|a| !matches!(&**a, Object::Null)) {
             None => Object::Dict(adbe),
             Some(existing) => match &*existing {
-                Object::Dict(_) if reaches(&existing) => return None,
+                Object::Dict(_) if reaches(&existing) => return AdbeExtension::Declared,
                 // A lower Adobe level against 1.7 is raised: levels only grow over time and each
                 // includes the earlier ones (§7.12.5).
                 Object::Dict(d) if base(d) == Some((1, 7)) => {
@@ -592,24 +603,24 @@ impl Document {
                     d.set(b"ExtensionLevel".to_vec(), Object::Int(level));
                     Object::Dict(d)
                 }
-                // One against an earlier base version is replaced: it extended a version PDF 1.7
-                // already includes, and an array, which could keep both, is PDF 2.0's (§7.12.2),
-                // not valid in the PDF 1.7 file this declares. One against a later or unreadable
-                // base version is left as it is.
-                Object::Dict(d) if base(d).is_some_and(|b| b < (1, 7)) => Object::Dict(adbe),
-                Object::Dict(_) => return None,
-                Object::Array(list) if list.iter().any(reaches) => return None,
-                Object::Array(list) => {
-                    let mut list = list.clone();
-                    list.push(Object::Dict(adbe));
-                    Object::Array(list)
-                }
-                _ => return None,
+                Object::Dict(d) if base(d).is_some_and(|b| b > (1, 7)) => return AdbeExtension::RequiresPdf2,
+                Object::Array(_) => return AdbeExtension::RequiresPdf2,
+                _ => Object::Dict(adbe),
             },
         };
         extensions.set(b"ADBE".to_vec(), entry);
-        Some(extensions)
+        AdbeExtension::Write(extensions)
     }
+}
+
+/// What [`Document::with_adbe_extension`] found in the catalog's `/Extensions`.
+enum AdbeExtension {
+    /// It already declares the extension level.
+    Declared,
+    /// The `/Extensions` dictionary to write, including any repaired entries.
+    Write(Dict),
+    /// An existing `/ADBE` array or dictionary against a later base version requires PDF 2.0.
+    RequiresPdf2,
 }
 
 /// The repair-log line for an R5/R6 `/Perms` whose byte 8 isn't the `T` or `F` `/EncryptMetadata`

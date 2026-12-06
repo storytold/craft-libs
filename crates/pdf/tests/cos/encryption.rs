@@ -339,15 +339,49 @@ fn encryption_never_lowers_a_version_and_keeps_other_extensions() {
     let extensions = doc.resolve(catalog.get(b"Extensions").unwrap()).as_dict().cloned().unwrap();
     assert!(extensions.get(b"GLGR").is_some() && extensions.get(b"ADBE") == Some(&adbe(8)));
     // An Adobe extension against an earlier base version is superseded by the 1.7 one, never
-    // turned into an array (PDF 2.0 only, §7.12.2); one against an unreadable base version is kept.
-    let (_, doc) = protect_versioned(versioned("1.7", " /Extensions << /ADBE << /BaseVersion /1.6 /ExtensionLevel 2 >> >>"), Algorithm::Aes256);
+    // turned into an array (PDF 2.0 only, §7.12.2).
+    let (saved, doc) = protect_versioned(versioned("1.7", " /Extensions << /ADBE << /BaseVersion /1.6 /ExtensionLevel 2 >> >>"), Algorithm::Aes256);
+    assert!(saved.starts_with(b"%PDF-1.7\n"));
     assert_eq!(catalog_declarations(&doc).1, Some(adbe(8)));
-    let (_, doc) = protect_versioned(versioned("1.7", " /Extensions << /ADBE << /BaseVersion (odd) /ExtensionLevel 2 >> >>"), Algorithm::Aes256);
-    assert!(matches!(catalog_declarations(&doc).1, Some(Object::Dict(d)) if d.get(b"ExtensionLevel") == Some(&Object::Int(2))));
-    // An /Extensions that is not a dictionary is left as it is.
-    let (_, doc) = protect_versioned(versioned("1.7", " /Extensions 7"), Algorithm::Aes256);
-    let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
-    assert_eq!(catalog.get(b"Extensions"), Some(&Object::Int(7)));
+}
+
+/// AES-256 declares PDF 2.0 and keeps an `/ADBE` array (§7.12.2) or a dictionary against a later,
+/// readable base version. PDF 2.0 defines `V 5` itself (Table 20).
+#[test]
+fn aes256_declares_pdf_2_for_later_extension_declarations() {
+    let list = " /Extensions << /ADBE [ << /BaseVersion /1.7 /ExtensionLevel 3 >> ] >>";
+    let (saved, doc) = protect_versioned(versioned("1.7", list), Algorithm::Aes256);
+    assert!(saved.starts_with(b"%PDF-2.0\n"), "/ADBE array");
+    assert_eq!(catalog_declarations(&doc).1, Some(Object::Array(vec![adbe(3)])));
+    let later = " /Extensions << /ADBE << /BaseVersion /2.0 /ExtensionLevel 1 >> >>";
+    let mut expected = craft_pdf::cos::Dict::new();
+    expected.set(b"BaseVersion".to_vec(), Object::name("2.0"));
+    expected.set(b"ExtensionLevel".to_vec(), Object::Int(1));
+    let (saved, doc) = protect_versioned(versioned("1.7", later), Algorithm::Aes256);
+    assert!(saved.starts_with(b"%PDF-2.0\n"), "later base version");
+    assert_eq!(catalog_declarations(&doc).1, Some(Object::Dict(expected.clone())));
+    // A catalog /Version below 2.0 is raised with the header.
+    let (saved, doc) = protect_versioned(versioned("1.4", &format!(" /Version /1.7{later}")), Algorithm::Aes256);
+    assert!(saved.starts_with(b"%PDF-2.0\n"));
+    assert_eq!(catalog_declarations(&doc).0.as_deref(), Some("2.0"));
+    assert_eq!(catalog_declarations(&doc).1, Some(Object::Dict(expected)));
+}
+
+/// AES-256 replaces malformed extension entries with the Adobe extension level 8 against PDF 1.7.
+#[test]
+fn aes256_repairs_malformed_extension_entries() {
+    let (saved, doc) = protect_versioned(versioned("1.7", " /Extensions 7"), Algorithm::Aes256);
+    assert!(saved.starts_with(b"%PDF-1.7\n"), "/Extensions 7");
+    assert_eq!(catalog_declarations(&doc).1, Some(adbe(8)));
+    for entry in ["<< /BaseVersion (odd) /ExtensionLevel 2 >>", "<< /ExtensionLevel 2 >>", "<< /BaseVersion /odd /ExtensionLevel 2 >>", "7"] {
+        let extra = format!(" /Extensions << /ADBE {entry} /GLGR << /BaseVersion /1.7 /ExtensionLevel 1002 >> >>");
+        let (saved, doc) = protect_versioned(versioned("1.7", &extra), Algorithm::Aes256);
+        assert!(saved.starts_with(b"%PDF-1.7\n"), "{entry}");
+        assert_eq!(catalog_declarations(&doc).1, Some(adbe(8)), "{entry}");
+        let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+        let extensions = doc.resolve(catalog.get(b"Extensions").unwrap()).as_dict().cloned().unwrap();
+        assert_eq!(extensions.get(b"GLGR"), Some(&adbe(1002)), "{entry}: other developers' entries are kept");
+    }
 }
 
 /// A null `/Extensions` or `/ADBE` is the same as a missing one (§7.3.9), so AES-256 written as
