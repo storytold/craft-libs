@@ -100,6 +100,8 @@ pub struct Wheel {
     pub touch_rotation: f32,
     /// Two fingers' movement this pass, in points.
     pub touch_pan: Vec2,
+    /// The number of fingers of a touch; 0 without a touch. Summed shares keep the larger count.
+    pub touch_fingers: u8,
     /// The running gesture's scroll gathered so far, this share included, in its owner's points.
     pub gathered: Vec2,
     /// Whether the owner marked the running gesture moved (`Pointer::mark_wheel_moved`).
@@ -268,6 +270,7 @@ impl Wheel {
             rotation: 0.0,
             touch_rotation: 0.0,
             touch_pan: Vec2::ZERO,
+            touch_fingers: 0,
             gathered: Vec2::ZERO,
             moved: false,
             held: mods,
@@ -277,6 +280,13 @@ impl Wheel {
             claimed_zoom_gathered: Vec2::ZERO,
             claimed_spent: Vec2::ZERO,
         }
+    }
+
+    /// The same gesture with `n` touch fingers (`Wheel::touch_fingers`).
+    #[must_use]
+    pub const fn touch_fingers(mut self, n: u8) -> Self {
+        self.touch_fingers = n;
+        self
     }
 
     /// The same gesture with zoom factor `zoom`.
@@ -655,6 +665,7 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
         rotation: 0.0,
         touch_rotation: 0.0,
         touch_pan: Vec2::ZERO,
+        touch_fingers: 0,
         zooms: false,
         ..wheel
     }

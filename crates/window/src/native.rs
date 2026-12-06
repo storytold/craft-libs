@@ -150,6 +150,12 @@ impl NativeWindow {
         }
     }
 
+    /// Windows: strips the `WS_CAPTION` and `WS_BORDER` styles that winit put back, moves a parked maximize inside the
+    /// work area, and stops one pixel short of an auto-hidden taskbar; a no-op once clean and on other platforms.
+    pub fn keep_frameless(&self) {
+        todo!("ch.F1")
+    }
+
     /// Sets the window's opacity, 1 being opaque. Returns whether the platform applied it: a layered window on
     /// Windows, `NSWindow.alphaValue` on macOS, nothing elsewhere.
     pub fn set_opacity(&self, opacity: f32) -> bool {

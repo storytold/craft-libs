@@ -139,12 +139,20 @@ pub struct MultiTouch {
     pub rotation: f32,
     /// The centre of the fingers.
     pub center: Pos2,
+    /// The number of fingers on the screen.
+    pub fingers: u8,
 }
 
 impl MultiTouch {
     /// A gesture around `center`.
     pub const fn new(translation: Vec2, zoom: f32, rotation: f32, center: Pos2) -> Self {
-        MultiTouch { translation, zoom, rotation, center }
+        MultiTouch { translation, zoom, rotation, center, fingers: 2 }
+    }
+
+    /// The same gesture with `n` fingers.
+    pub const fn fingers(mut self, n: u8) -> Self {
+        self.fingers = n;
+        self
     }
 }
 

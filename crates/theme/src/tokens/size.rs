@@ -526,6 +526,8 @@ pub struct ThumbSizes {
     pub lg: f32,
     /// The picture side of a tile card at zoom 1: the cards of a tile grid.
     pub card: f32,
+    /// The height of a brush preview band across a panel's width: the one height of that role.
+    pub band: f32,
     /// The samples of a thumbnail size choice in a panel's options dialog (Layers, Channels, Paths).
     pub sample: ThumbSamples,
 }

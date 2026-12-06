@@ -173,11 +173,12 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     }
     out.line("size.panel_header", len(*panel_header));
     out.line("size.popup_min", len(*popup_min));
-    let ThumbSizes { sm, md, lg, card, sample } = thumbs;
+    let ThumbSizes { sm, md, lg, card, band, sample } = thumbs;
     out.line("size.thumb.sm", len(*sm));
     out.line("size.thumb.md", len(*md));
     out.line("size.thumb.lg", len(*lg));
     out.line("size.thumb.card", len(*card));
+    out.line("size.thumb.band", len(*band));
     let ThumbSamples { sm, md, lg } = sample;
     out.line("size.thumb.sample.sm", len(*sm));
     out.line("size.thumb.sample.md", len(*md));

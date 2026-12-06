@@ -68,6 +68,7 @@ pub struct ValueDrag {
     range: RangeInclusive<f64>,
     warp: bool,
     hide_cursor: bool,
+    hold_pointer: bool,
     fine: f64,
     coarse: Option<f64>,
     modifiers: DragModifiers,
@@ -93,6 +94,7 @@ impl ValueDrag {
             range,
             warp: false,
             hide_cursor: false,
+            hold_pointer: false,
             fine: FINE,
             coarse: None,
             modifiers: DragModifiers::default(),
@@ -107,6 +109,7 @@ impl ValueDrag {
             range,
             warp: false,
             hide_cursor: false,
+            hold_pointer: false,
             fine: FINE,
             coarse: None,
             modifiers: DragModifiers::default(),
@@ -154,6 +157,19 @@ impl ValueDrag {
     /// Whether the pointer warps at a window edge.
     pub const fn warps(&self) -> bool {
         self.warp
+    }
+
+    /// The drag holds the pointer while it runs; [`ValueDrag::value`] keeps its maths without a shift.
+    // P3(controls-w4): ct.C13 (const fn: the field write is the real body)
+    pub const fn hold_pointer(mut self, on: bool) -> Self {
+        self.hold_pointer = on;
+        self
+    }
+
+    /// Whether the drag holds the pointer while it runs.
+    // P3(controls-w4): ct.C13 (const fn: the field read is the real body)
+    pub const fn holds_pointer(&self) -> bool {
+        self.hold_pointer
     }
 
     /// Whether the pointer is hidden while the drag runs.

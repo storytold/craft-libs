@@ -295,6 +295,17 @@ impl Srgba {
     /// Opaque white.
     pub const WHITE: Srgba = Srgba::rgb(1.0, 1.0, 1.0);
 
+    /// An opaque colour from linear-light channels, encoded through the sRGB curve; alpha 1, not clamped.
+    pub fn from_linear_rgb(rgb: [f32; 3]) -> Srgba {
+        let _ = rgb;
+        todo!("ct.C15")
+    }
+
+    /// The colour's channels decoded to linear light, alpha dropped; not clamped.
+    pub fn to_linear_rgb(self) -> [f32; 3] {
+        todo!("ct.C15")
+    }
+
     /// An opaque colour from encoded channels.
     pub const fn rgb(r: f32, g: f32, b: f32) -> Srgba {
         Srgba { r, g, b, a: 1.0 }

@@ -114,6 +114,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.thumb.md" Num 12.0..=96.0 => s.thumb.md;
         "base.size.thumb.lg" Num 12.0..=96.0 => s.thumb.lg;
         "base.size.thumb.card" Num 48.0..=512.0 => s.thumb.card;
+        "base.size.thumb.band" Num 24.0..=256.0 => s.thumb.band;
         "base.size.thumb.sample.sm" Num 12.0..=192.0 => s.thumb.sample.sm;
         "base.size.thumb.sample.md" Num 12.0..=192.0 => s.thumb.sample.md;
         "base.size.thumb.sample.lg" Num 12.0..=192.0 => s.thumb.sample.lg;
