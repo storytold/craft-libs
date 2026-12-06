@@ -54,12 +54,13 @@ fn a_coloured_line_is_one_stroke_in_that_colour_without_the_halo() {
     assert_eq!(leash, vec![LEASH], "the leash is only its own colour, with no halo");
 }
 
-/// The circles one frame paints with a leash from (40, 40) to `to`, ringed `ring` document units, at zoom 2.
-fn ring_circles(to: Point, ring: Option<f64>) -> Vec<(Pos2, f32)> {
+/// The rings one frame paints with a leash from (40, 40) to `to`, ringed `ring` document units, at zoom 2 and
+/// `aspect`: each closed outline in the leash colour as its centre and its half width and half height on screen.
+fn rings(to: Point, ring: Option<f64>, aspect: f64) -> Vec<(Pos2, Vec2)> {
     let mut frames = Frames::new();
     let room = egui::Rect::from_min_size(Pos2::ZERO, ROOM);
     let show = |ui: &mut egui::Ui| {
-        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(100.0, 75.0), 2.0);
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(100.0, 75.0), 2.0).aspect(aspect);
         let _ = Canvas::new("Document").view(view).show(ui, |ui, body| {
             let mut line = StraightLinePreview::new("Leash", Point::new(40.0, 40.0), to).color(DataColor::new(LEASH));
             if let Some(ring) = ring {
@@ -75,7 +76,11 @@ fn ring_circles(to: Point, ring: Option<f64>) -> Vec<(Pos2, f32)> {
         .frame_shapes(|ui| layout::in_region(ui, room, |ui| show(ui)))
         .iter()
         .filter_map(|shape| match shape {
-            egui::Shape::Circle(circle) if circle.stroke.color == LEASH => Some((circle.center, circle.radius)),
+            egui::Shape::Path(path) if path.closed && path.stroke.color == egui::epaint::ColorMode::Solid(LEASH) => {
+                let bounds = egui::Rect::from_points(&path.points);
+                Some((bounds.center(), bounds.size() / 2.0))
+            }
+            egui::Shape::Circle(circle) if circle.stroke.color == LEASH => Some((circle.center, Vec2::splat(circle.radius))),
             _ => None,
         })
         .collect()
@@ -83,16 +88,26 @@ fn ring_circles(to: Point, ring: Option<f64>) -> Vec<(Pos2, f32)> {
 
 #[trial]
 fn a_ring_circles_the_brush_end_at_its_reach_on_screen_even_before_the_string_is_taut() {
-    assert!(ring_circles(Point::new(60.0, 40.0), None).is_empty(), "no ring unless asked for");
+    assert!(rings(Point::new(60.0, 40.0), None, 1.0).is_empty(), "no ring unless asked for");
     // The pointer still at the brush end: no line, but the ring shows.
-    let still = ring_circles(Point::new(40.0, 40.0), Some(30.0));
+    let still = rings(Point::new(40.0, 40.0), Some(30.0), 1.0);
     assert_eq!(still.len(), 1, "{still:?}");
-    let pulled = ring_circles(Point::new(60.0, 40.0), Some(30.0));
+    let pulled = rings(Point::new(60.0, 40.0), Some(30.0), 1.0);
     assert_eq!(pulled.len(), 1, "{pulled:?}");
-    let (centre, radius) = pulled[0];
-    assert_eq!(centre, still[0].0, "centred on the brush end, not the pointer");
+    let (centre, half) = pulled[0];
+    assert!(centre.distance(still[0].0) < 0.5, "centred on the brush end, not the pointer");
     // 30 document units at zoom 2 reach farther on screen than the 20 units to the pointer.
     let pointer_on_screen = 20.0 * 2.0;
-    assert!(radius > pointer_on_screen, "the ring reaches past the slack pointer: {radius}");
-    assert!(ring_circles(Point::new(60.0, 40.0), Some(f64::NAN)).is_empty(), "a radius that is not finite draws nothing");
+    assert!(half.x > pointer_on_screen && half.y > pointer_on_screen, "the ring reaches past the slack pointer: {half:?}");
+    assert!(rings(Point::new(60.0, 40.0), Some(f64::NAN), 1.0).is_empty(), "a radius that is not finite draws nothing");
+}
+
+#[trial]
+fn under_a_pixel_aspect_the_ring_is_the_document_circle_as_the_view_shows_it() {
+    let square = rings(Point::new(40.0, 40.0), Some(30.0), 1.0);
+    let wide = rings(Point::new(40.0, 40.0), Some(30.0), 2.0);
+    assert_eq!((square.len(), wide.len()), (1, 1), "{square:?} {wide:?}");
+    let (square, wide) = (square[0].1, wide[0].1);
+    assert!((square.x - square.y).abs() < 1.0, "a round ring on square pixels: {square:?}");
+    assert!(wide.x > wide.y * 1.5, "wide pixels stretch the ring across: {wide:?}");
 }
