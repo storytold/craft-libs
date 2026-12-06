@@ -4,7 +4,7 @@ use crate::h264::encode::cabac::BinSink;
 use crate::h264::encode::mbinfo::{MbInfo, MbKind, Part};
 use crate::h264::encode::nal::SliceType;
 use crate::h264::encode::syntax::{MbCode, NbCtx};
-use crate::h264::encode::tables::{BLK4_XY, LAST8X8, SIG8X8_FRAME};
+use crate::h264::encode::tables::{BLK4_XY, LAST8X8, SIG8X8_FIELD, SIG8X8_FRAME};
 
 pub fn write_skip_flag<S: BinSink>(s: &mut S, nb: &NbCtx, skip: bool) {
     let cond = |m: Option<&MbInfo>| m.is_some_and(|m| !m.kind.is_skip()) as usize;
@@ -202,7 +202,8 @@ pub enum Cat {
 }
 
 /// Encode one residual block; `coeffs` are the block's coefficients in scan order (length = maxNumCoeff).
-pub fn write_residual<S: BinSink>(s: &mut S, cat: Cat, coeffs: &[i16], cbf_inc: u32) {
+/// `field`: a field macroblock, whose significance maps have their own contexts (Table 9-34).
+pub fn write_residual<S: BinSink>(s: &mut S, cat: Cat, coeffs: &[i16], cbf_inc: u32, field: bool) {
     const CBF_OFF: [usize; 5] = [0, 4, 8, 12, 16];
     const SIG_OFF: [usize; 5] = [0, 15, 29, 44, 47];
     const ABS_OFF: [usize; 5] = [0, 10, 20, 30, 39];
@@ -213,12 +214,17 @@ pub fn write_residual<S: BinSink>(s: &mut S, cat: Cat, coeffs: &[i16], cbf_inc: 
         s.decision(85 + CBF_OFF[ci] + cbf_inc as usize, last.is_some() as u32);
     }
     let Some(last) = last else { return };
-    let (sig_base, last_base, abs_base) =
-        if cat == Cat::Luma8x8 { (402, 417, 426) } else { (105 + SIG_OFF[ci], 166 + SIG_OFF[ci], 227 + ABS_OFF[ci]) };
+    let (sig_base, last_base, abs_base) = match (cat == Cat::Luma8x8, field) {
+        (true, false) => (402, 417, 426),
+        (true, true) => (436, 451, 426),
+        (false, false) => (105 + SIG_OFF[ci], 166 + SIG_OFF[ci], 227 + ABS_OFF[ci]),
+        (false, true) => (277 + SIG_OFF[ci], 338 + SIG_OFF[ci], 227 + ABS_OFF[ci]),
+    };
+    let sig8 = if field { &SIG8X8_FIELD } else { &SIG8X8_FRAME };
     for i in 0..n - 1 {
         let (si, li) = match cat {
             Cat::ChromaDc => (i.min(2), i.min(2)),
-            Cat::Luma8x8 => (SIG8X8_FRAME[i] as usize, LAST8X8[i] as usize),
+            Cat::Luma8x8 => (sig8[i] as usize, LAST8X8[i] as usize),
             _ => (i, i),
         };
         let sig = coeffs[i] != 0;
@@ -340,6 +346,41 @@ fn write_chroma_pred_mode<S: BinSink>(s: &mut S, nb: &NbCtx, c: &MbCode) {
     }
 }
 
+/// ref_idx_lX (9.3.3.1.1.6, unary) of the partition whose top-left 4x4 block is at raster `r`.
+fn write_ref_idx<S: BinSink>(s: &mut S, nb: &NbCtx, r: usize, list: usize, v: u32) {
+    // A neighbour counts when it is an inter partition of this list with a reference index above 0;
+    // skipped and direct-predicted macroblocks count as 0.
+    let cond = |m: Option<&MbInfo>, blk: usize| -> usize {
+        m.is_some_and(|m| !m.kind.is_intra() && !matches!(m.kind, MbKind::PSkip | MbKind::BSkip | MbKind::BDirect) && m.ref_at(list, blk) > 0)
+            as usize
+    };
+    let (x, y) = (r & 3, r >> 2);
+    let a = if x > 0 { cond(Some(nb.cur), r - 1) } else { cond(nb.left, y * 4 + 3) };
+    let b = if y > 0 { cond(Some(nb.cur), r - 4) } else { cond(nb.top, 12 + x) };
+    s.decision(54 + a + 2 * b, (v > 0) as u32);
+    if v > 0 {
+        for k in 1..=v {
+            s.decision(54 + if k == 1 { 4 } else { 5 }, (k < v) as u32);
+        }
+    }
+}
+
+/// ref_idx_lX of every partition that uses each list, for the lists with more than one active reference.
+fn write_ref_idxs<S: BinSink>(s: &mut S, nb: &NbCtx, c: &MbCode) {
+    for list in 0..2 {
+        if nb.num_ref[list] < 2 {
+            continue;
+        }
+        for p in 0..c.part.count() {
+            if !c.uses_list(p, list) {
+                continue;
+            }
+            let (px, py, _, _) = c.part.rect(p);
+            write_ref_idx(s, nb, (py / 4) * 4 + px / 4, list, c.refs[list][p].max(0) as u32);
+        }
+    }
+}
+
 /// mvd_lX components of every partition that uses each list.
 fn write_mvds<S: BinSink>(s: &mut S, nb: &NbCtx, c: &MbCode) {
     for list in 0..2 {
@@ -370,11 +411,11 @@ fn write_qp_delta<S: BinSink>(s: &mut S, nb: &NbCtx, v: i32) {
 /// Luma residual blocks of the macroblock.
 fn write_luma_residual<S: BinSink>(s: &mut S, nb: &NbCtx, c: &MbCode) {
     if c.kind == MbKind::I16x16 {
-        write_residual(s, Cat::LumaDc, &c.luma_dc, cbf_dc(nb, 0));
+        write_residual(s, Cat::LumaDc, &c.luma_dc, cbf_dc(nb, 0), nb.field);
         if c.cbp & 15 != 0 {
             for blk in 0..16 {
                 let (x, y) = BLK4_XY[blk];
-                write_residual(s, Cat::LumaAc, &c.luma4[blk][1..16], cbf_luma(nb, y * 4 + x));
+                write_residual(s, Cat::LumaAc, &c.luma4[blk][1..16], cbf_luma(nb, y * 4 + x), nb.field);
             }
         }
         return;
@@ -384,12 +425,12 @@ fn write_luma_residual<S: BinSink>(s: &mut S, nb: &NbCtx, c: &MbCode) {
             continue;
         }
         if c.t8x8 {
-            write_residual(s, Cat::Luma8x8, &c.luma8[b8], 0);
+            write_residual(s, Cat::Luma8x8, &c.luma8[b8], 0, nb.field);
         } else {
             for i in 0..4 {
                 let blk = b8 * 4 + i;
                 let (x, y) = BLK4_XY[blk];
-                write_residual(s, Cat::Luma4x4, &c.luma4[blk], cbf_luma(nb, y * 4 + x));
+                write_residual(s, Cat::Luma4x4, &c.luma4[blk], cbf_luma(nb, y * 4 + x), nb.field);
             }
         }
     }
@@ -400,13 +441,13 @@ fn write_chroma_residual<S: BinSink>(s: &mut S, nb: &NbCtx, c: &MbCode) {
     let chroma = c.cbp >> 4;
     if chroma != 0 {
         for comp in 0..2 {
-            write_residual(s, Cat::ChromaDc, &c.cdc[comp], cbf_dc(nb, 1 + comp as u8));
+            write_residual(s, Cat::ChromaDc, &c.cdc[comp], cbf_dc(nb, 1 + comp as u8), nb.field);
         }
     }
     if chroma == 2 {
         for comp in 0..2 {
             for b in 0..4 {
-                write_residual(s, Cat::ChromaAc, &c.cac[comp * 4 + b][1..16], cbf_chroma_ac(nb, comp, b));
+                write_residual(s, Cat::ChromaAc, &c.cac[comp * 4 + b][1..16], cbf_chroma_ac(nb, comp, b), nb.field);
             }
         }
     }
@@ -427,6 +468,7 @@ pub fn write_mb<S: BinSink>(s: &mut S, nb: &NbCtx, c: &MbCode) {
         write_chroma_pred_mode(s, nb, c);
     }
     if matches!(c.kind, MbKind::PInter | MbKind::BInter) {
+        write_ref_idxs(s, nb, c);
         write_mvds(s, nb, c);
     }
     // ---- cbp, transform size, qp delta
