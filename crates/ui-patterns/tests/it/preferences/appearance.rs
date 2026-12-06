@@ -1,9 +1,9 @@
-//! The screen tests of craft-theme-store, folded into the lib's test target.
+//! The appearance page of the suite selection.
 
 use craft_theme::builtins;
-use craft_theme_store::ui::AppearancePage;
 use craft_theme_store::{SelectionChange, SuiteClient};
 use craft_ui::contract::Bind;
+use craft_ui::patterns::preferences::appearance::AppearancePage;
 use craft_ui::testing::{Fixture, trial};
 
 /// The page over a memory suite with the first built-in theme a favourite; `keep_only` leaves out favourites, Size and

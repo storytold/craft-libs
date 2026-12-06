@@ -264,7 +264,6 @@ ui = [
     "craft-review?/ui",
     "craft-table?/ui",
     "craft-text?/ui",
-    "craft-theme-store?/ui",
     "craft-timeline?/ui",
     "craft-update?/ui",
     "craft-window?/ui",
@@ -287,7 +286,6 @@ screen-testing = [
     "craft-table?/screen-testing",
     "craft-text?/screen-testing",
     "craft-theme-editor?/screen-testing",
-    "craft-theme-store?/screen-testing",
     "craft-timeline?/screen-testing",
     "craft-update?/screen-testing",
 ]
@@ -309,7 +307,6 @@ suite = [
     "craft-table?/suite",
     "craft-text?/suite",
     "craft-theme-editor?/suite",
-    "craft-theme-store?/suite",
     "craft-timeline?/suite",
     "craft-update?/suite",
 ]

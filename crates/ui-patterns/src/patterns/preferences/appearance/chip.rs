@@ -1,15 +1,15 @@
 //! `ThemeChip`: a miniature of a theme, a member of a row's radio group.
 
 use super::page::AppearanceWords;
-use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, Sense};
-use craft_theme::{Appearance, Contrast, Mode, Size, Stateful, States, TextSize, ThemeDef, ThemeId};
-use craft_ui::choice::RadioKind;
-use craft_ui::contract::{
+use crate::choice::RadioKind;
+use crate::contract::{
     Access, Common, Component, Cx, GroupHandle, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Props as _, Remember as _, Role, Styled as _,
     WordSetCx as _,
 };
-use craft_ui::primitives::{IconSpec, PaintShape, StrokeWidth};
-use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, StyleCx, SurfaceKind};
+use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
+use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, StyleCx, SurfaceKind};
+use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, Sense};
+use craft_theme::{Appearance, Contrast, Mode, Size, Stateful, States, TextSize, ThemeDef, ThemeId};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// The favourite star on the chip's corner.
@@ -103,7 +103,7 @@ impl Sampled {
 /// ink under the pointer, else the card border. A round badge in the top end corner holds a star, filled in the accent
 /// for a favourite and as a muted outline while the pointer is over the chip; its tooltip says what a click does, and a
 /// click on the badge reports `favorite_clicked` and does not pick the theme. The chip is a member of the
-/// [`RadioGroup`](craft_ui::choice::RadioGroup) it is shown in: the group picks it on a click or Space, moves between
+/// [`RadioGroup`](crate::choice::RadioGroup) it is shown in: the group picks it on a click or Space, moves between
 /// chips with the arrow keys and takes Tab to the chosen one.
 #[must_use = "show the chip with `show`"]
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
