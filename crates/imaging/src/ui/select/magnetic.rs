@@ -119,6 +119,8 @@ pub struct MagneticOutlineView<'a> {
     pub operation: SelectionOperation,
     /// An Alt-drag is drawing a freehand segment.
     pub freehand: bool,
+    /// Straight-segment mode: the live segment is a straight line to the pointer until the next plain click.
+    pub straight: bool,
 }
 
 /// The outline being drawn.
@@ -138,6 +140,9 @@ struct MagneticOutline {
     document: u64,
     /// An ⌥-drag is drawing a freehand segment.
     freehand: bool,
+    /// Straight-segment mode, after an ⌥-click or an ⌥-drag released with ⌥ held: the live segment is a straight
+    /// line to the pointer, also once ⌥ is released, until the next plain click.
+    straight: bool,
     /// The button is down (a drag follows the edges or draws freehand).
     down: bool,
     /// The pointer's last position (the trail ends at a fastened point instead after one fastens).
@@ -237,7 +242,9 @@ fn pen_pressure(pointer: &ToolPointer) -> Option<f32> {
 ///   of `spacing / 2` (at most 256) so points keep fastening along it.
 /// - A click fastens a point; ⌥-click adds a straight segment; ⌥-drag draws freehand. Pressing ⌥
 ///   during a drag anchors a point at the pointer and draws freehand from there; releasing it goes
-///   back to the edges.
+///   back to the edges. After an ⌥-click, or an ⌥-drag released with ⌥ held, a straight line follows
+///   the pointer, also once ⌥ is released, until the next plain click fastens its end and the edges
+///   are traced from there.
 /// - A click within the close / zoom of the first point (once the outline is longer
 ///   than twice that) closes along the edges (⌥ straight); so does a double-click, and Enter
 ///   (⌥ Enter straight).
@@ -327,6 +334,7 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
             live: &o.live,
             operation: o.operation,
             freehand: o.freehand,
+            straight: o.straight,
         })
     }
 
@@ -368,9 +376,16 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
         let pointer = o.trail.last().copied();
         o.trail = o.path.last().copied().into_iter().collect();
         // The live segment runs from the earlier point to the pointer again; it fastens only when
-        // the pointer moves on, so Backspace can keep removing points.
+        // the pointer moves on, so Backspace can keep removing points. In straight-segment mode it
+        // stays a straight line.
         if let Some(p) = pointer {
-            self.follow(p, self.settings.search(None), 0.0, false);
+            if o.straight {
+                o.live = o.path.last().map_or_else(Vec::new, |&last| vec![last, p]);
+                // The pointer stays the trail's end, so another Backspace draws the line to it again.
+                o.trail = vec![p];
+            } else {
+                self.follow(p, self.settings.search(None), 0.0, false);
+            }
         }
     }
 
@@ -418,6 +433,12 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
             o.trail = vec![p];
             return;
         }
+        if o.straight {
+            // Straight-segment mode: a straight line from the last point to the pointer.
+            o.live = o.path.last().map_or_else(Vec::new, |&last| vec![last, p]);
+            o.trail = vec![p];
+            return;
+        }
         let search = self.settings.search(pen_pressure(pointer));
         let spacing = self.settings.spacing(zoom);
         let step = (spacing / 2.0).max(1.0);
@@ -430,10 +451,14 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
         }
     }
 
-    /// The button went up or the gesture was cancelled: an ⌥-drag ends.
-    fn end_gesture(&mut self) {
+    /// The button went up or the gesture was cancelled: an ⌥-drag ends. With `alt` held (a release, not a cancel) an
+    /// ⌥-click or ⌥-drag goes into straight-segment mode from where it stopped.
+    fn end_gesture(&mut self, alt: bool) {
         if let Some(o) = self.outline.as_mut() {
             o.down = false;
+            if o.freehand && alt {
+                o.straight = true;
+            }
             o.end_freehand();
         }
     }
@@ -515,6 +540,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
                 operation: SelectionOperation::resolve(tool.bar, pointer.mods, probe.has_selection()),
                 document: probe.document(),
                 freehand: false,
+                straight: false,
                 down: true,
                 pointer: p,
             });
@@ -535,6 +561,12 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
             o.live.clear();
             o.trail = vec![p];
             o.freehand = true;
+            // Straight-segment mode again only if the release comes with Alt held.
+            o.straight = false;
+        } else if std::mem::take(&mut o.straight) {
+            // Straight-segment mode: the click fastens the end of the straight line; edges are traced from there.
+            o.live = o.path.last().map_or_else(Vec::new, |&last| vec![last, p]);
+            o.fasten_live();
         } else {
             // A click fastens a point at the edge near the pointer.
             tool.follow(p, search, 0.0, false);
@@ -553,8 +585,8 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
     }
 
     /// Ends an Alt drag: where it stopped fastens.
-    fn release(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
-        self.tool.end_gesture();
+    fn release(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
+        self.tool.end_gesture(pointer.mods.alt);
     }
 
     /// Button-up moves follow the edges too.
@@ -571,7 +603,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
     /// `ToolHost::cancel` for another reason ends an Alt drag as `release` would and keeps the outline (the app calls
     /// [`reset`](MagneticLassoTool::reset) to drop it).
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
-        self.tool.end_gesture();
+        self.tool.end_gesture(false);
         if reason == CancelReason::Escape {
             self.tool.outline = None;
         }
