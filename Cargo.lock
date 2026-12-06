@@ -1763,6 +1763,7 @@ dependencies = [
  "craft-color-ui",
  "craft-control",
  "craft-control-protocol",
+ "craft-crop-geom",
  "craft-crs",
  "craft-crw",
  "craft-csv",
@@ -1874,6 +1875,7 @@ dependencies = [
  "craft-ora",
  "craft-pages",
  "craft-palette",
+ "craft-pathops",
  "craft-pbr",
  "craft-pcap",
  "craft-pcraft-bundle",
@@ -1939,6 +1941,7 @@ dependencies = [
  "craft-tiff",
  "craft-time",
  "craft-timeline",
+ "craft-trace",
  "craft-tracked",
  "craft-ui",
  "craft-update",
@@ -2181,6 +2184,7 @@ name = "craft-cdr"
 version = "0.1.0"
 dependencies = [
  "craft-cdr",
+ "craft-codepage",
  "crc32fast",
  "flate2",
  "proptest",
@@ -2309,6 +2313,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-crop-geom"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "craft-crs"
 version = "0.1.0"
 dependencies = [
@@ -2392,8 +2404,8 @@ version = "0.1.0"
 dependencies = [
  "craft-color",
  "craft-color-transform",
+ "craft-crop-geom",
  "craft-develop-model",
- "craft-geom",
  "craft-raw",
  "craft-render-parity",
  "craft-testkit",
@@ -2407,7 +2419,7 @@ dependencies = [
 name = "craft-develop-model"
 version = "0.1.0"
 dependencies = [
- "craft-geom",
+ "craft-crop-geom",
  "craft-metadata",
  "miniz_oxide 0.9.1",
  "proptest",
@@ -2906,8 +2918,11 @@ dependencies = [
 name = "craft-geom"
 version = "0.1.0"
 dependencies = [
+ "craft-testkit",
+ "kurbo",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3648,6 +3663,18 @@ dependencies = [
 [[package]]
 name = "craft-palette"
 version = "0.1.0"
+
+[[package]]
+name = "craft-pathops"
+version = "0.1.0"
+dependencies = [
+ "craft-geom",
+ "craft-testkit",
+ "kurbo",
+ "linesweeper",
+ "proptest",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "craft-pbr"
@@ -4409,9 +4436,12 @@ dependencies = [
 name = "craft-testkit"
 version = "0.1.0"
 dependencies = [
+ "craft-geom",
+ "kurbo",
  "libc",
  "log",
  "png 0.18.1",
+ "process-wrap",
  "proptest",
  "rustix 1.1.6",
  "serde_json",
@@ -4546,6 +4576,19 @@ dependencies = [
  "serde",
  "serde_json",
  "web-time",
+]
+
+[[package]]
+name = "craft-trace"
+version = "0.1.0"
+dependencies = [
+ "craft-geom",
+ "craft-image-codecs",
+ "image",
+ "kurbo",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -9132,6 +9175,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "no_std_io2"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10734,6 +10789,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "process-wrap"
+version = "11.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3655b18489c90df24f2c401ac65f908b17210e59cf676127f79890f67f3e30e"
+dependencies = [
+ "indexmap",
+ "nix 0.32.0",
+ "windows",
 ]
 
 [[package]]
@@ -15656,7 +15722,7 @@ dependencies = [
  "getrandom 0.4.3",
  "indexmap",
  "memchr",
- "nix",
+ "nix 0.31.3",
  "typed-path",
  "windows-sys 0.61.2",
 ]
