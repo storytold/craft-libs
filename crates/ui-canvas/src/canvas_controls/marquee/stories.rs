@@ -60,6 +60,14 @@ fn smoothing_string(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     on_canvas(ui, |ui, at, _| StraightLinePreview::new("Smoothing string", Point::new(240.0, 235.0), Point::new(400.0, 155.0)).dot().show_at(ui, at))
 }
 
+#[story(StraightLinePreview, covers = [Default], drive = Drive::Never)]
+fn pulled_string(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let leash = DataColor::new(Color32::from_rgb(255, 74, 255));
+    on_canvas(ui, |ui, at, _| {
+        StraightLinePreview::new("Pulled string", Point::new(240.0, 235.0), Point::new(300.0, 205.0)).color(leash).ring(90.0).show_at(ui, at)
+    })
+}
+
 /// The strokes the stroke story painted, each its points in document units.
 type Strokes = Vec<Vec<Point>>;
 
