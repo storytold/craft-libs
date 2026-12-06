@@ -475,7 +475,8 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         if self.tool.outline.as_ref().is_some_and(|o| !o.down) { ToolClaims::NONE.keyboard().deletes() } else { ToolClaims::NONE }
     }
 
-    /// The width circle under the canvas's precise cursor (`width * zoom`, at least the slop); otherwise the arrow on
+    /// The width circle with a centre mark under the canvas's precise cursor (`width * zoom`, at least the slop; four
+    /// dots round the hotspot at the minimum width); otherwise the arrow on
     /// the pointer with the lasso icon beside it and the operation's badge.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
@@ -483,8 +484,13 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
             && let Some(place) = Place::of(cx)
         {
             let (min, max) = MagneticSettings::WIDTH_RANGE;
-            let radius = (f64::from(tool.settings.width.clamp(min, max)) * place.zoom()) as f32;
-            return PaintedCursor::circle(radius.max(cx.slop)).into();
+            let width = tool.settings.width.clamp(min, max);
+            // The width shows rounded in the options bar, so a fractional width that reads 1 takes the dots too.
+            if width.round() <= min {
+                return PaintedCursor::FourDots.into();
+            }
+            let radius = (f64::from(width) * place.zoom()) as f32;
+            return PaintedCursor::circle(radius.max(cx.slop)).marked(true, None).into();
         }
         let badge = match &tool.outline {
             Some(o) => o.operation.badge(),
