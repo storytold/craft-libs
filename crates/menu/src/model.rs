@@ -143,9 +143,10 @@ impl BitOr for Platforms {
 /// One entry of a menu.
 #[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps, craft_ui::contract::PlainData)]
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant)] // `Node::Item(Item)` is the shape every app matches and builds
 pub enum Node {
     /// An item the user can choose.
-    Item(Box<Item>),
+    Item(Item),
     /// A dividing line.
     Separator,
     /// A nested menu.
@@ -480,7 +481,7 @@ impl Item {
 
 impl From<Item> for Node {
     fn from(item: Item) -> Node {
-        Node::Item(Box::new(item))
+        Node::Item(item)
     }
 }
 
@@ -816,7 +817,7 @@ pub fn from_items(tops: &[&str], rows: &[Row]) -> MenuBar {
         for slot in slots {
             match slot {
                 Slot::Leaf(it) if it.label == "---" => out.push(Node::Separator),
-                Slot::Leaf(it) => out.push(Node::Item(Box::new(Item {
+                Slot::Leaf(it) => out.push(Node::Item(Item {
                     english: it.english.clone(),
                     shortcut: it.shortcut,
                     enabled: it.enabled,
@@ -826,7 +827,7 @@ pub fn from_items(tops: &[&str], rows: &[Row]) -> MenuBar {
                     alternate: it.alternate.clone(),
                     swatch: it.swatch,
                     ..Item::new(it.command.clone(), it.label.clone())
-                }))),
+                })),
                 Slot::Group(name, members) => out.push(Node::submenu(name, level(&members, depth + 1))),
             }
         }
