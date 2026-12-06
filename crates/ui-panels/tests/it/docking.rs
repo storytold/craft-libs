@@ -6,12 +6,13 @@ use craft_behavior::dock::{Layout, Node, PanelPlace, Permissions, SplitSize, Wor
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
 use craft_ui::docking::tree::FrameRules;
-use craft_ui::docking::{DockCommands, DockScene, DockSizes, FloatSpace, actions};
+use craft_ui::docking::{DockCommands, DockScene, DockSizes, DockWords, FloatSpace, actions};
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::runtime::env::Env;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::style::{tokens, with_cx};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Pos2, Rect, vec2};
+use egui::{Key, Modifiers, Pos2, Rect, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -98,6 +99,82 @@ fn a_pair_keeps_each_pane_its_least_size_and_a_double_click_asks_for_reset() {
     fixture.click_at(at).click_at(at);
     assert_eq!(resets.borrow().as_slice(), [Vec::<bool>::new()], "a double click asks for a reset of the pair's split");
     assert_eq!(size.get(), held, "the area moves nothing; the host sets the default back");
+}
+
+/// A pair whose second pane folds: the divider's fold button asks for the fold by click or Enter and starts no
+/// resize, the folded pane takes no room, and a drag on the rest of the divider still resizes.
+#[trial]
+fn a_fold_hides_the_second_pane_and_a_click_or_enter_on_the_divider_asks_for_it_and_a_drag_still_resizes() {
+    let size = Rc::new(Cell::new(SplitSize::Ratio(0.5)));
+    let folded = Rc::new(Cell::new(false));
+    let asked = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+    let mut fixture = Fixture::new({
+        let (size, folded, asked, rects) = (size.clone(), folded.clone(), asked.clone(), rects.clone());
+        move |ui| {
+            let limits = |_: &usize| SizeLimits::default();
+            let pair = SplitArea::pair("Pair", Axis::X, (0, 1), size.get(), FrameRules::new(&limits), 0).fold_second(folded.get(), "Console");
+            let area = pair.show(ui, |_, body| {
+                *rects.borrow_mut() = body.group_frames::<usize>();
+            });
+            for event in area.output.pair_size() {
+                if let Some(next) = event.value() {
+                    size.set(*next);
+                }
+            }
+            asked.borrow_mut().extend(area.output.fold);
+        }
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let rect_of = |panel: usize| rects.borrow().iter().find(|(key, _)| *key == panel).map(|(_, rect)| *rect);
+    let first = rect_of(0).expect("the first pane is shown");
+    let second = rect_of(1).expect("the second pane is shown");
+    let given = size.get();
+    let words = DockWords::default();
+    let hide_name = words.hide_pane.fill(&[("pane", "Console")]);
+    let show_name = words.show_pane.fill(&[("pane", "Console")]);
+
+    let hide = fixture.by_label(&hide_name).expect("the fold button is named for the pane it hides");
+    fixture.click_at(hide.rect.center()).settle();
+    assert_eq!(asked.borrow().as_slice(), [true], "a click on the fold button asks to fold");
+    assert_eq!(size.get(), given, "a click on the fold button starts no resize");
+    assert!(rect_of(1).is_some(), "the area folds nothing itself; the host hands the state back");
+
+    folded.set(true);
+    asked.borrow_mut().clear();
+    fixture.settle();
+    assert!(rect_of(1).is_none_or(|rect| rect.area() <= 0.0), "the folded pane takes no room");
+    let widened = rect_of(0).expect("the first pane is shown");
+    assert!(widened.right() > second.center().x, "the first pane takes the room the folded one left");
+
+    assert!(fixture.by_label(&show_name).is_some(), "the fold button's name follows the state");
+    // The click left focus on the button, so the walk starts again from the divider.
+    let handle = fixture.by_role(Role::SPLITTER).into_iter().next().expect("the divider is exposed");
+    fixture.access(AccessActionKind::Focus, &handle);
+    fixture.idle(2);
+    let on_fold = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        tree.name_of(craft_ui::testing::access::focused_key(tree)) == Some(show_name.as_str())
+    };
+    assert!(!on_fold(&fixture), "focus starts on the divider");
+    for _ in 0..3 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        if on_fold(&fixture) {
+            break;
+        }
+    }
+    assert!(on_fold(&fixture), "the fold button is its own Tab stop");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(asked.borrow().as_slice(), [false], "Enter on the focused fold button asks to unfold");
+
+    folded.set(false);
+    asked.borrow_mut().clear();
+    fixture.settle();
+    let divider = fixture.by_role(Role::SPLITTER).first().expect("the divider is exposed").rect;
+    let rest = divider.center() + vec2(0.0, divider.height() / 4.0);
+    fixture.drag_at(rest, vec2(-100.0, 0.0)).settle();
+    assert!(rect_of(0).expect("the first pane is shown").width() < first.width(), "a drag on the rest of the divider still resizes");
+    assert!(asked.borrow().is_empty(), "a drag asks for no fold");
 }
 
 #[trial]

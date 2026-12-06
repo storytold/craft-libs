@@ -69,23 +69,26 @@ pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _, MemoKey, MemoProps as _,
-    Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
+    Name, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
 };
+use crate::controls::disclosure::{Disclosure, DisclosureTurn};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::derived::derived;
 use crate::runtime::env::{AppValues, EnvValue, Label};
 use crate::runtime::focus::KeyUse;
 use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use craft_behavior::dock::{DockEdge, Layout, Node, SplitSize};
-use craft_behavior::{Axis, EditEvents, Flow, Metrics, PartKey, Sense};
+use craft_behavior::{Axis, EditEvents, Flow, HitLevel, HitPriority, Metrics, PartKey, Sense};
 use divider::{Divider, Drag};
-use egui::{Rect, Response, Vec2};
+use egui::{Pos2, Rect, Response, Vec2};
 use std::fmt::Debug;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use tree::{FrameRules, SplitHandle};
 
 const HANDLE: PartKey = PartKey::new("handle");
+/// The fold button at the centre of a pair's handle (`SplitArea::fold_second`).
+const FOLD: PartKey = PartKey::new("fold");
 
 /// The stable key of a panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, crate::contract::MemoProps, crate::contract::PlainData)]
@@ -252,6 +255,9 @@ pub struct SplitAreaStyle {
     focus: FocusLook,
     /// The docking sizes: the dividers' gap, reach and key steps, and the groups' least extent and strip.
     sizes: DockSizes,
+    /// The side of the fold button, as its disclosure face measures ([`Disclosure::side`]): a pair with a fold lays its
+    /// handle out this thick.
+    fold: f32,
 }
 
 /// What a split area reports: the layout's edits.
@@ -321,6 +327,11 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     reset: Option<Vec<bool>>,
     /// The frames of this run: the ones its revision keys, or those of the layout its own edit set.
     frames: Option<Arc<SplitFrames<P>>>,
+    /// The fold option of a pair ([`SplitArea::fold_second`]): whether the second body is folded, and the name of the
+    /// pane it folds.
+    fold: Option<(bool, Label)>,
+    /// The fold state the fold button asked for this pass.
+    asked: Option<bool>,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> {
@@ -328,8 +339,20 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     /// and of everything the rules read: it moves whenever either changes. A mixed layout shows no handles.
     pub fn new(label: impl Into<Label>, layout: Bind<'a, Layout<P>>, rules: FrameRules<'a, P>, revision: u128) -> Self {
         let props = ContainerProps::new().arena(true).sizing(Sizing::Fill).pad(Pad::None);
-        SplitArea { common: Common::new(), props, layout, rules, revision, divider_label: None, declared: Vec::new(), reset: None, frames: None }
-            .label(label)
+        SplitArea {
+            common: Common::new(),
+            props,
+            layout,
+            rules,
+            revision,
+            divider_label: None,
+            declared: Vec::new(),
+            reset: None,
+            frames: None,
+            fold: None,
+            asked: None,
+        }
+        .label(label)
     }
 
     /// A two-body area: `bodies.0` first along `axis` and `bodies.1` after it, with one divider between them. The first
@@ -352,10 +375,31 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     /// A named option on the two-body [`pair`](SplitArea::pair): the divider handle carries a fold button named for
     /// `pane` that folds or unfolds the second body. `folded` is the state the host holds; the area reports the state
     /// asked for in [`SplitAreaOutput::fold`]. Folded, the second body takes no room and the divider stays as the handle.
+    /// The handle is as thick as the fold button, shown or folded, so the button never paints over a body.
     #[must_use]
-    pub fn fold_second(self, folded: bool, pane: impl Into<Label>) -> Self {
-        let _ = (folded, pane.into());
-        todo!("ct.C40")
+    pub fn fold_second(mut self, folded: bool, pane: impl Into<Label>) -> Self {
+        self.fold = Some((folded, pane.into()));
+        self
+    }
+
+    /// Whether the second body is folded.
+    fn folded(&self) -> bool {
+        matches!(self.fold, Some((true, _)))
+    }
+
+    /// The docking sizes this area lays out with: a pair with a fold lays its handle out as thick as the fold button.
+    fn sizes_of(&self, style: &SplitAreaStyle) -> DockSizes {
+        match self.fold {
+            Some(_) => DockSizes { gap: style.fold, ..style.sizes },
+            None => style.sizes,
+        }
+    }
+
+    /// The fold button's name, which follows the state: "Show <pane>" while folded, "Hide <pane>" while shown.
+    fn fold_name(cx: &Cx<'_, Self>, folded: bool, pane: &Label) -> String {
+        let words = cx.words::<DockWords>();
+        let template = if folded { &words.show_pane } else { &words.hide_pane };
+        template.fill(&[("pane", cx.env.resolve(pane).as_str())])
     }
 
     /// The frames of this run (`SplitArea::frames`), else the ones derived for the caller's revision of `layout` in
@@ -364,19 +408,21 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         if let Some(frames) = &self.frames {
             return Arc::clone(frames);
         }
-        let key = FramesKey { revision: self.revision, rect, sizes: *sizes, rtl };
-        derived(ctx, id.with("frames"), &key, || SplitFrames::of(layout, rect, sizes, &self.rules, rtl))
+        let folded = self.folded();
+        let key = FramesKey { revision: self.revision, rect, sizes: *sizes, rtl, folded };
+        derived(ctx, id.with("frames"), &key, || SplitFrames::of(layout, rect, sizes, &self.rules, rtl, folded))
     }
 }
 
-/// What a split area's frames are built from: the caller's revision of the layout and rules, the room, the sizes and
-/// the direction.
+/// What a split area's frames are built from: the caller's revision of the layout and rules, the room, the sizes, the
+/// direction and whether a pair's second body is folded.
 #[derive(crate::contract::MemoProps)]
 struct FramesKey {
     revision: u128,
     rect: Rect,
     sizes: DockSizes,
     rtl: bool,
+    folded: bool,
 }
 
 /// A split area's layout laid out in its rect: each group as its anchor panel and rect, each dock as its window edge
@@ -388,9 +434,45 @@ struct SplitFrames<P: Send + Sync> {
 }
 
 impl<P: Clone + Send + Sync> SplitFrames<P> {
-    fn of(layout: &Layout<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, rtl: bool) -> Self {
+    /// `layout` laid out in `rect`; `folded` folds the second body of a pair.
+    fn of(layout: &Layout<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, rtl: bool, folded: bool) -> Self {
         let Some(root) = layout.root.as_ref() else { return Self::none() };
-        let frames = tree::frames(root, rect, sizes, rules, rtl);
+        if folded && let Node::Split { axis, first, .. } = root {
+            return Self::folded(first, *axis, rect, sizes, rules, rtl);
+        }
+        let mut frames = tree::frames(root, rect, sizes, rules, rtl);
+        let handles = std::mem::take(&mut frames.handles)
+            .into_iter()
+            .map(|handle| {
+                let range = tree::drag_range(root, rect, sizes, rules, &handle.path);
+                (handle, range)
+            })
+            .collect();
+        Self::with_handles(&frames, handles)
+    }
+
+    /// A pair with its second body folded: the first body fills the room but a strip `sizes.gap` thick at the end
+    /// edge, which keeps the pair's handle. The handle travels nowhere, as the folded body has no size to give.
+    fn folded(first: &Node<P>, axis: Axis, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, rtl: bool) -> Self {
+        let (body, strip) = match axis {
+            Axis::X => {
+                let edge = (rect.max.x - sizes.gap).max(rect.min.x);
+                (Rect::from_min_max(rect.min, Pos2::new(edge, rect.max.y)), Rect::from_min_max(Pos2::new(edge, rect.min.y), rect.max))
+            }
+            _ => {
+                let edge = (rect.max.y - sizes.gap).max(rect.min.y);
+                (Rect::from_min_max(rect.min, Pos2::new(rect.max.x, edge)), Rect::from_min_max(Pos2::new(rect.min.x, edge), rect.max))
+            }
+        };
+        // `body` and `strip` are in reading order; the frames and the handle are mirrored for right-to-left.
+        let flow = Flow::new(rect, rtl);
+        let frames = tree::frames(first, flow.to_physical(body), sizes, rules, rtl);
+        let handle = SplitHandle { path: Vec::new(), axis, divider: flow.to_physical(strip), split: rect };
+        Self::with_handles(&frames, vec![(handle, (0.0, 0.0))])
+    }
+
+    /// The groups and docks of `frames`, with `handles`.
+    fn with_handles(frames: &tree::Frames<'_, P>, handles: Vec<(SplitHandle, (f32, f32))>) -> Self {
         let (anchors, rects): (Vec<P>, Vec<Rect>) = frames.groups.iter().filter_map(|group| Some((group.anchor()?.clone(), group.rect))).unzip();
         let (edges, dock_rects): (Vec<DockEdge>, Vec<Rect>) = frames
             .groups
@@ -400,14 +482,6 @@ impl<P: Clone + Send + Sync> SplitFrames<P> {
                 _ => None,
             })
             .unzip();
-        let handles = frames
-            .handles
-            .into_iter()
-            .map(|handle| {
-                let range = tree::drag_range(root, rect, sizes, rules, &handle.path);
-                (handle, range)
-            })
-            .collect();
         SplitFrames {
             groups: SplitGroups { anchors: Arc::from(anchors), rects: Arc::from(rects) },
             docks: SplitDocks { edges: Arc::from(edges), rects: Arc::from(dock_rects) },
@@ -513,7 +587,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     type Output = SplitAreaOutput<P>;
 
     fn style(cx: &StyleCx<'_>, _: SplitAreaStyleKey<P>) -> SplitAreaStyle {
-        SplitAreaStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx) }
+        // PLAN: the face cannot be measured with `cx.face` in `parts`: a body's measuring run lays the frames out in
+        // `content_env` without running `parts`, so the thickness comes from the face's own size rule.
+        SplitAreaStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx), fold: Disclosure::side(cx.control()) }
     }
 
     fn sense(&self) -> Sense {
@@ -524,14 +600,25 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         Some(self.layout.reborrow())
     }
 
-    /// The handles: edge parts above the groups, each its own Tab stop that the arrow keys move.
+    /// The handles: edge parts above the groups, each its own Tab stop that the arrow keys move. A pair with a fold
+    /// adds the fold button at its handle's centre, its own Tab stop.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(layout) = cx.value() else { return };
-        let (sizes, rtl) = (cx.style.sizes, cx.flow.is_rtl());
+        let (sizes, rtl, side) = (self.sizes_of(&cx.style), cx.flow.is_rtl(), cx.style.fold);
         let frames = self.frames_of(cx.ui.ctx(), cx.id, layout, rect, &sizes, rtl);
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
             let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
             divider::declare(cx, rect, HANDLE, at as u64, &divider);
+        }
+        if self.fold.is_some()
+            && let Some((handle, _)) = frames.handles.first()
+        {
+            // A tier above the divider's edge part: a press on the button folds, a press on the rest of the handle drags.
+            cx.part(FOLD, Rect::from_center_size(handle.divider.center(), Vec2::splat(side)))
+                .sense(Sense::CLICK | Sense::FOCUS)
+                .priority(HitPriority::new(HitLevel::Handle, 0))
+                .focusable()
+                .over();
         }
         self.declared = frames.handles.iter().map(|(handle, _)| handle.path.clone()).collect();
         self.frames = Some(frames);
@@ -539,15 +626,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(layout) = cx.value().cloned() else { return };
-        let (rect, rtl, sizes, rules) = (cx.rect, cx.flow.is_rtl(), cx.style.sizes, self.rules);
+        let (rect, rtl, sizes, rules) = (cx.rect, cx.flow.is_rtl(), self.sizes_of(&cx.style), self.rules);
+        let folded = self.folded();
         let frames = self.frames_of(&cx.core.ctx, cx.core.id, &layout, rect, &sizes, rtl);
+        if let Some((shown_folded, _)) = &self.fold
+            && cx.part_activated(FOLD).is_some()
+        {
+            self.asked = Some(!*shown_folded);
+        }
         let mut edited = false;
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
             if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
                 self.reset = Some(handle.path.clone());
             }
             let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
-            let dragged = divider::pointer(cx, HANDLE, at as u64, &divider);
+            // Folded, the handle has no travel: the folded body has no size to give.
+            let dragged = divider::pointer(cx, HANDLE, at as u64, &divider).filter(|_| !folded);
             if let Some(Drag::Start(_)) = dragged {
                 cx.begin();
             }
@@ -564,7 +658,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
             }
         }
         let focused = cx.active_part().filter(|part| part.key == HANDLE).and_then(|part| part.index);
-        if let Some(index) = focused
+        if !folded
+            && let Some(index) = focused
             && let Some((handle, range)) = frames.handles.get(index as usize)
         {
             let divider = divider_of(handle, *range, rect, &sizes, rtl);
@@ -577,7 +672,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         }
         // The layout this pass edited lays out from its own frames, in this pass.
         let frames = match cx.value() {
-            Some(shown) if edited => Arc::new(SplitFrames::of(shown, rect, &sizes, &rules, rtl)),
+            Some(shown) if edited => Arc::new(SplitFrames::of(shown, rect, &sizes, &rules, rtl, folded)),
             _ => frames,
         };
         self.frames = Some(frames);
@@ -587,7 +682,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     /// run after `update`'s divider edits.
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
         let frames = match cx.value() {
-            Some(layout) => self.frames_of(&cx.core.ctx, cx.core.id, layout, cx.rect, &cx.style.sizes, cx.flow.is_rtl()),
+            Some(layout) => self.frames_of(&cx.core.ctx, cx.core.id, layout, cx.rect, &self.sizes_of(&cx.style), cx.flow.is_rtl()),
             None => Arc::new(SplitFrames::none()),
         };
         values.set(frames.groups.clone());
@@ -596,16 +691,24 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
 
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(layout) = cx.value() else { return };
-        let (sizes, rtl) = (cx.style.sizes, cx.flow.is_rtl());
+        let (sizes, rtl) = (self.sizes_of(&cx.style), cx.flow.is_rtl());
         let frames = self.frames_of(&cx.core.ctx, cx.core.id, layout, cx.rect, &sizes, rtl);
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
             ui.face(HANDLE.at(at as u64), Splitter::new(handle.axis));
+        }
+        if let Some((folded, pane)) = &self.fold
+            && let Some((handle, _)) = frames.handles.first()
+        {
+            // The caret points where a click moves the divider: toward the second body while it shows, back while it
+            // is folded.
+            let name = Self::fold_name(cx, *folded, pane);
+            ui.face(FOLD, Disclosure::new(Bind::given(!*folded)).node(false).turn(DisclosureTurn::Along(handle.axis)).label(name));
         }
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(layout) = cx.value() else { return };
-        let (rect, rtl, sizes) = (cx.rect, cx.flow.is_rtl(), cx.style.sizes);
+        let (rect, rtl, sizes) = (cx.rect, cx.flow.is_rtl(), self.sizes_of(&cx.style));
         let words = cx.words::<DockWords>();
         let given = self.divider_label.as_ref().map(|label| cx.env.resolve(label));
         let name = given.as_ref().map_or_else(|| words.resize.as_str(), Label::as_str);
@@ -613,6 +716,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         for (at, (handle, range)) in frames.handles.iter().enumerate() {
             let divider = divider_of(handle, *range, rect, &sizes, rtl);
             divider::describe(access, HANDLE, at as u64, &divider, name, sizes.step);
+        }
+        if let Some((folded, pane)) = &self.fold
+            && !frames.handles.is_empty()
+        {
+            let node = access.node(FOLD, Role::BUTTON);
+            node.name = Name::Text(Self::fold_name(cx, *folded, pane));
+            node.expanded = Some(!*folded);
         }
     }
 
@@ -627,7 +737,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                 Some((path, rect, crate::runtime::access::sub_node_id(cx.core.id, part)))
             })
             .collect();
-        SplitAreaOutput { edit: cx.edit_response(), dividers, reset: self.reset, fold: None }
+        SplitAreaOutput { edit: cx.edit_response(), dividers, reset: self.reset, fold: self.asked }
     }
 }
 

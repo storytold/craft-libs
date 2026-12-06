@@ -5,8 +5,8 @@ use super::group::MENU;
 use super::stack::{StackSection, StackSections};
 use super::tree::FrameRules;
 use super::{
-    DockCommands, DockGroup, DragUnit, GroupGrip, HANDLE, PanelDocument, PanelKey, PanelSpec, PanelSpecs, PanelTitle, SplitArea, Splitter, Titles,
-    WindowMenuRows,
+    DockCommands, DockGroup, DragUnit, FOLD, GroupGrip, HANDLE, PanelDocument, PanelKey, PanelSpec, PanelSpecs, PanelTitle, SplitArea, Splitter,
+    Titles, WindowMenuRows,
 };
 use crate::buttons::Button;
 use crate::contract::SizeLimits;
@@ -98,6 +98,45 @@ fn a_pair_sized_in_points(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     }
     if area.output.reset.is_some() {
         *data.value("size", PAIR_DEFAULT) = PAIR_DEFAULT;
+    }
+    area.output.edit.into()
+}
+
+const FOLD_SIZE: SplitSize = SplitSize::Ratio(0.5);
+
+/// A click on the fold button of the pair's divider.
+fn click_fold(fixture: &mut Fixture) {
+    if let Some(button) = fixture.root_id().and_then(|id| fixture.part(id, FOLD)) {
+        fixture.click(&button);
+        fixture.settle();
+    }
+}
+
+/// A pair whose second pane folds from the button on its divider: folded, the first pane takes the room and the
+/// divider stays as the handle; the host holds the state and hands back what the button asks.
+#[story(SplitArea<'static, usize>, covers = [], drive = Drive::Custom(click_fold))]
+fn a_pair_with_a_fold(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let size = *data.value("size", FOLD_SIZE);
+    let folded = *data.value("folded", false);
+    let least = Env::of(ui).tokens.size.control.md;
+    let limits = move |_: &usize| SizeLimits::at_least(Vec2::splat(least));
+    // The rules read only `least`: it is their revision.
+    let area = SplitArea::pair("Pair", Axis::X, (LAYERS, CHANNELS), size, FrameRules::new(&limits), u128::from(least.to_bits()))
+        .fold_second(folded, "Channels")
+        .show(ui, |ui, body| {
+            for (anchor, rect) in body.group_frames::<usize>() {
+                let panels = titles(&[anchor]);
+                let active = panels[0].key;
+                DockGroup::new(anchor, Titles::from_content(panels), active).show_at(ui, rect, |_, _| ());
+            }
+        });
+    for event in area.output.pair_size() {
+        if let Some(next) = event.value() {
+            *data.value("size", FOLD_SIZE) = *next;
+        }
+    }
+    if let Some(next) = area.output.fold {
+        *data.value("folded", false) = next;
     }
     area.output.edit.into()
 }
