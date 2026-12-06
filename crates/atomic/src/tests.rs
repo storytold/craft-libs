@@ -1114,6 +1114,60 @@ fn a_checked_write_replaces_the_requested_hard_link() {
     assert_no_temp(&root.join("inside"));
 }
 
+/// On a volume that ignores letter case, a file renamed in letter case while the new content is
+/// written is checked and replaced under its new spelling. (Skipped where the volume keeps letter
+/// case apart.)
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_follows_a_rename_in_letter_case_while_it_fills() {
+    let (_d, root, _) = checked_folders("anchored_recase");
+    let first = root.join("inside/Report.txt");
+    let renamed = root.join("inside/REPORT.txt");
+    std::fs::write(&first, b"old").unwrap();
+    if !renamed.exists() {
+        return;
+    }
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |p: &Path| {
+        seen.borrow_mut().push(p.to_path_buf());
+        Ok(())
+    };
+    atomic_write_checked(
+        &root.join("inside/report.txt"),
+        |f| {
+            // Through another name: a rename in letter case alone may keep the old spelling.
+            let between = root.join("inside/between.txt");
+            std::fs::rename(&first, &between)?;
+            std::fs::rename(&between, &renamed)?;
+            f.write_all(b"new")
+        },
+        check,
+    )
+    .unwrap();
+    assert_eq!(seen.borrow().last(), Some(&renamed), "{:?}", seen.borrow());
+    let names: Vec<_> = std::fs::read_dir(root.join("inside")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("REPORT.txt")]);
+    assert_eq!(std::fs::read(&renamed).unwrap(), b"new");
+}
+
+/// A socket at the file's name is replaced by the file; its attributes are not read.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_checked_write_replaces_a_socket_at_its_name() {
+    // A socket path holds at most 104 bytes, which the usual temporary folder leaves no room for.
+    let root = std::fs::canonicalize("/tmp").unwrap().join(format!("ca-sock-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("s");
+    let _ = std::fs::remove_file(&path);
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let r = atomic_write_checked(&path, |f| f.write_all(b"new"), under(&root));
+    drop(listener);
+    let kept = (std::fs::symlink_metadata(&path).map(|m| m.is_file()).ok(), std::fs::read(&path).ok());
+    let _ = std::fs::remove_dir_all(&root);
+    r.unwrap();
+    assert_eq!(kept, (Some(true), Some(b"new".to_vec())));
+}
+
 /// The extended attributes and creation date come from the file in the folder that was opened,
 /// not from a file now at the folder's old path.
 #[cfg(target_os = "macos")]

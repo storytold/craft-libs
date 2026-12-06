@@ -100,6 +100,10 @@ fn create_stage(dir: &OwnedFd, name: &OsStr, replacing: bool) -> io::Result<(OsS
 /// error that names the file where the write started.
 fn still_allowed(dir: &OwnedFd, real: &Path, name: &OsStr, target: &Path, check: Check<'_>) -> io::Result<OsString> {
     let moved = || io::Error::other(format!("{}: the folder moved while the file was written", target.display()));
+    // The name the file is stored under now: it may have been renamed in letter case meanwhile.
+    // Read first, so that a folder listing does not widen the gap between the path check and the
+    // call to `check`.
+    let name = stored_name(dir, name);
     let here = folder_now(dir, real);
     let open = rustix::fs::fstat(dir)?;
     // The path itself, not a link that leads to the folder from elsewhere.
@@ -109,7 +113,6 @@ fn still_allowed(dir: &OwnedFd, real: &Path, name: &OsStr, target: &Path, check:
     if !same(&here) {
         return Err(moved());
     }
-    let name = if here == real { name.to_os_string() } else { stored_name(dir, name) };
     let result = check(&here.join(&name));
     if here == real { result } else { result.map_err(|_| moved()) }?;
     Ok(name)
@@ -129,12 +132,20 @@ fn opened_folder_path(dir: &OwnedFd, parent: &Path) -> io::Result<PathBuf> {
 
 /// The name the entry `name` in the open folder `dir` is stored under, read from the folder's
 /// entries. On a volume that ignores letter case, `report.txt` can be stored as `Report.txt`, the
-/// name a grant for that file was given. `name` itself when nothing is there, when an entry has
-/// exactly that name, when no entry differs from it in ASCII letter case alone, or when the
-/// folder can't be listed.
+/// name a grant for that file was given. `name` itself when nothing is there, when the folder
+/// keeps letter case apart for `name` (looked up directly, without listing the folder), when an
+/// entry has exactly that name, when no entry differs from it in ASCII letter case alone, or when
+/// the folder can't be listed.
 fn stored_name(dir: &OwnedFd, name: &OsStr) -> OsString {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(here) = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) else { return name.to_os_string() };
+    let lookup = |n: &OsStr| rustix::fs::statat(dir, n, AtFlags::SYMLINK_NOFOLLOW).ok().map(|s| (s.st_dev, s.st_ino));
+    let Some(here) = lookup(name) else { return name.to_os_string() };
+    // A spelling with every ASCII letter's case flipped. When it is not the same file, or `name`
+    // has no letters, the folder does not fold letter case and the entry is `name` itself.
+    let flipped: Vec<u8> = name.as_bytes().iter().map(|b| if b.is_ascii_alphabetic() { b ^ 0x20 } else { *b }).collect();
+    if flipped == name.as_bytes() || lookup(OsStr::from_bytes(&flipped)) != Some(here) {
+        return name.to_os_string();
+    }
     let Ok(listed) = rustix::fs::openat(dir, ".", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()) else {
         return name.to_os_string();
     };
@@ -148,12 +159,17 @@ fn stored_name(dir: &OwnedFd, name: &OsStr) -> OsString {
         // Only a spelling of `name` itself: another hard link to the same file is another entry,
         // which the rename does not replace.
         let spelling = found.as_bytes().eq_ignore_ascii_case(name.as_bytes());
-        let same = || rustix::fs::statat(dir, found, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|s| (s.st_dev, s.st_ino) == (here.st_dev, here.st_ino));
-        if stored.is_none() && spelling && same() {
+        if stored.is_none() && spelling && lookup(found) == Some(here) {
             stored = Some(found.to_os_string());
         }
     }
-    stored.unwrap_or_else(|| name.to_os_string())
+    // The listing had no entry spelled `name`. `name` names the candidate only when it still finds
+    // that file now: an entry `name` removed before the listing, beside a hard link spelled
+    // differently, no longer resolves, and the rename must not replace that other link.
+    match stored {
+        Some(found) if lookup(name) == Some(here) => found,
+        _ => name.to_os_string(),
+    }
 }
 
 /// The folder at `parent`, opened for looking names up in it. On Linux, Android and FreeBSD that
@@ -228,6 +244,12 @@ fn keep_attributes_at(dir: &OwnedFd, name: &OsStr, stage: &File) -> io::Result<(
 
     use rustix::io::Errno;
 
+    // Only a plain file has attributes to keep; opening a socket fails with `EOPNOTSUPP`.
+    match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(s) if FileType::from_raw_mode(s.st_mode) == FileType::RegularFile => {}
+        Ok(_) | Err(Errno::NOENT) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let (source, readable) = match rustix::fs::openat(dir, name, flags | OFlags::RDONLY, Mode::empty()) {
         Ok(fd) => (File::from(fd), true),

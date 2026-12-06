@@ -79,7 +79,8 @@ On Linux, Android, FreeBSD and Apple platforms, `atomic_write_checked` opens the
 folder once and creates, renames and flushes through that open folder. A folder replaced after it
 is opened does not receive the file. When the folder moved while the file was written, the check
 is called with its new path, and a check error is then returned as a "the folder moved" error
-instead of unchanged.
+instead of unchanged. Where the system does not report a moved folder's new path (FreeBSD, or
+Linux without `/proc`), the check is not called again and the save fails with that error.
 
 ### Removing Orphaned Staging Files
 
