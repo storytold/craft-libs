@@ -161,14 +161,19 @@ impl Shared {
         }
     }
 
-    /// Gives keyboard focus to `to`, on the first or last widget of its Tab order.
-    fn move_focus(&mut self, window: &Context, to: Owner, first: bool) {
-        // The window's memory is not current while another viewport's input is handled: ask for the change there.
+    /// Takes the keyboard from its owner. The window's memory is not current while another viewport's input is
+    /// handled, so the window's surrender waits for its own pass.
+    fn leave(&mut self, window: &Context) {
         if self.keyboard == Owner::Window {
             self.pending_surrender = true;
         } else {
             surrender(&self.ctx(window, self.keyboard));
         }
+    }
+
+    /// Gives keyboard focus to `to`, on the first or last widget of its Tab order.
+    fn move_focus(&mut self, window: &Context, to: Owner, first: bool) {
+        self.leave(window);
         if let Some((a, b)) = self.tab_ends(to) {
             let focus = if first { a } else { b };
             if to == Owner::Window {
@@ -192,8 +197,8 @@ impl Shared {
             None => true,
             Some((first, last)) => focused.is_some() && focused == Some(if back { first } else { last }),
         };
-        // With nothing focused in the window, egui's own Tab picks its first widget.
-        if !at_end || (here == Owner::Window && focused.is_none()) {
+        // With nothing focused in the window, egui's own Tab picks its first widget, if it has one.
+        if !at_end || (here == Owner::Window && focused.is_none() && self.tab_ends(here).is_some()) {
             return Some(here);
         }
         let cycle = self.cycle();
@@ -504,7 +509,7 @@ impl egui::plugin::Plugin for Plugin {
                     let to = if *pressed { here } else { shared.capture.unwrap_or(here) };
                     if *pressed {
                         if shared.capture.is_none() && shared.keyboard != to {
-                            surrender(&shared.ctx(ctx, shared.keyboard));
+                            shared.leave(ctx);
                             shared.keyboard = to;
                         }
                         if shared.capture.is_none()
@@ -590,7 +595,7 @@ impl egui::plugin::Plugin for Plugin {
                                 && shared.keyboard != Owner::Pane(i)
                                 && shared.focusable.contains(&request.target_node)
                             {
-                                surrender(&shared.ctx(ctx, shared.keyboard));
+                                shared.leave(ctx);
                                 shared.keyboard = Owner::Pane(i);
                             }
                             let mut request = request.clone();
@@ -603,7 +608,7 @@ impl egui::plugin::Plugin for Plugin {
                                 && shared.keyboard != Owner::Window
                                 && shared.focusable.contains(&request.target_node)
                             {
-                                surrender(&shared.ctx(ctx, shared.keyboard));
+                                shared.leave(ctx);
                                 shared.keyboard = Owner::Window;
                             }
                             Owner::Window
@@ -635,7 +640,10 @@ impl egui::plugin::Plugin for Plugin {
         let Some(viewport_id) = self.passes.pop() else { return };
         let Some(shared) = shared_of(ctx, viewport_id) else { return };
         let mut shared = lock(&shared);
-        shared.window_tab = ctx.memory(|m| tab_ends(m.focus_candidates()));
+        // A child viewport's Tab ends were read in its own pass (`on_end_pass`); here egui holds its parent's memory.
+        if viewport_id == ViewportId::ROOT {
+            shared.window_tab = ctx.memory(|m| tab_ends(m.focus_candidates()));
+        }
         let (hover, capture, keyboard) = (shared.hover, shared.capture, shared.keyboard);
         let mut drag = false;
         // Panes placed before the window's content come first among the root's children, in their order.
