@@ -355,8 +355,9 @@ impl PsdBuilder {
             }
             return Ok(());
         }
-        if p.len() != n * p.spp() {
-            return Err(PsdError::invalid(format!("pixel buffer has {} samples, expected {}", p.len(), n * p.spp())));
+        let expected = n.checked_mul(p.spp()).ok_or(PsdError::LimitExceeded("layer sample count"))?;
+        if p.len() != expected {
+            return Err(PsdError::invalid(format!("pixel buffer has {} samples, expected {expected}", p.len())));
         }
         Ok(())
     }
@@ -367,10 +368,19 @@ impl PsdBuilder {
 
     /// A `w` × `h` channel of one `sample` (big-endian, at the document depth). An RLE channel
     /// repeats one packed row, so its plane is never built; raw and ZIP channels hold or encode
-    /// the whole plane, within the decoded-size limit.
-    fn solid_channel(&self, id: i16, sample: &[u8], w: usize, h: usize) -> Result<ChannelData> {
+    /// the whole plane, within the decoded-size limit. The repeated RLE rows and raw planes are
+    /// taken out of `budget`, which every solid channel of one build shares.
+    fn solid_channel(&self, id: i16, sample: &[u8], w: usize, h: usize, budget: &mut u64) -> Result<ChannelData> {
+        let mut charge = |len: Option<usize>| -> Result<()> {
+            *budget =
+                len.and_then(|len| budget.checked_sub(len as u64)).ok_or(PsdError::LimitExceeded("solid layers exceed the solid layer budget"))?;
+            Ok(())
+        };
         if w == 0 || h == 0 {
-            return self.channel(id, &[], w, h);
+            // An empty RLE channel still holds a byte count for every row.
+            let empty = self.channel(id, &[], w, h)?;
+            charge(Some(empty.data.len()))?;
+            return Ok(empty);
         }
         // `parts`, each repeated `times`, one after the other, allocated fallibly.
         let repeat = |parts: &[&[u8]], times: usize| -> Result<Vec<u8>> {
@@ -396,10 +406,13 @@ impl PsdBuilder {
                 let one = self.channel(id, &row, w, 1)?;
                 let count_len = if self.version == Version::Psb { 4 } else { 2 };
                 let (count, packed) = one.data.split_at_checked(count_len).ok_or_else(|| PsdError::invalid("RLE row"))?;
+                charge((count.len() + packed.len()).checked_mul(h))?;
                 Ok(ChannelData::new(id, Some(Compression::Rle), repeat(&[count, packed], h)?))
             }
             Compression::Raw => {
+                // Stored as is, so the whole plane comes out of the budget.
                 within(row.len().checked_mul(h))?;
+                charge(row.len().checked_mul(h))?;
                 Ok(ChannelData::new(id, Some(Compression::Raw), repeat(&[&row], h)?))
             }
             _ => {
@@ -417,14 +430,13 @@ impl PsdBuilder {
         Ok(v)
     }
 
-    fn layer_record(&self, spec: &LayerSpec, cc: usize, id: u32) -> Result<LayerRecord> {
+    fn layer_record(&self, spec: &LayerSpec, cc: usize, id: u32, budget: &mut u64) -> Result<LayerRecord> {
         let right = i32::try_from(i64::from(spec.left) + i64::from(spec.width)).map_err(|_| PsdError::LimitExceeded("layer right edge"))?;
         let bottom = i32::try_from(i64::from(spec.top) + i64::from(spec.height)).map_err(|_| PsdError::LimitExceeded("layer bottom edge"))?;
         let rect = Rect { left: spec.left, top: spec.top, right, bottom };
+        // The 30,000 px PSD limit is the canvas's; a layer may reach past the canvas up to the
+        // 300,000 px that `Rect::size` allows in either version.
         let (w, h) = rect.size()?;
-        if spec.width > self.version.max_dimension() || spec.height > self.version.max_dimension() {
-            return Err(PsdError::LimitExceeded("layer dimensions exceed file version limit"));
-        }
         // A solid fill has no pixel buffer to size.
         let n = match spec.pixels {
             PixelData::Solid(_) => 0,
@@ -434,7 +446,7 @@ impl PsdBuilder {
         let mut channels = Vec::with_capacity(cc + 2);
         for (id, c) in std::iter::once((-1, cc)).chain((0..cc).map(|c| (c as i16, c))) {
             channels.push(match &spec.pixels {
-                PixelData::Solid(one) => self.solid_channel(id, &one.plane(c, 1), w, h)?,
+                PixelData::Solid(one) => self.solid_channel(id, &one.plane(c, 1), w, h, budget)?,
                 pixels => self.channel(id, &pixels.plane(c, n), w, h)?,
             });
         }
@@ -475,6 +487,24 @@ impl PsdBuilder {
 
     /// Builds the file model.
     pub fn build(&self) -> Result<PsdFile> {
+        self.build_within(self.solid_budget())
+    }
+
+    /// Bytes the stored rows of all solid RLE and raw layers may take: the decoded-size limit, and
+    /// for PSD also the 32-bit length of the layer section that holds them.
+    fn solid_budget(&self) -> u64 {
+        let limit = crate::compression::MAX_DECODED_BYTES;
+        match self.version {
+            Version::Psd => limit.min(u64::from(u32::MAX)),
+            Version::Psb => limit,
+        }
+    }
+
+    /// [`Self::build`] with `budget` bytes for the stored rows of every solid RLE and raw layer.
+    fn build_within(&self, mut budget: u64) -> Result<PsdFile> {
+        if self.version == Version::Psd && (self.width > self.version.max_dimension() || self.height > self.version.max_dimension()) {
+            return Err(PsdError::LimitExceeded("PSD dimensions exceed 30000; use PSB"));
+        }
         if let Some(dpi) = self.bad_resolution {
             return Err(PsdError::invalid(format!("a resolution of {dpi} pixels per inch can't be stored")));
         }
@@ -488,7 +518,7 @@ impl PsdBuilder {
         let mut layers = Vec::new();
         for (id, e) in (1u32..).zip(self.entries.iter()) {
             match e {
-                Entry::Layer(spec) => layers.push(self.layer_record(spec, cc, id)?),
+                Entry::Layer(spec) => layers.push(self.layer_record(spec, cc, id, &mut budget)?),
                 Entry::GroupStart => layers.push(LayerRecord {
                     channels: self.empty_channels(cc)?,
                     blending_ranges: BlendingRanges::full(cc),
@@ -587,3 +617,6 @@ impl PsdBuilder {
         self.build()?.to_bytes()
     }
 }
+
+#[cfg(test)]
+mod tests;
