@@ -166,7 +166,8 @@ impl Mesh {
 
     /// Vertex indices of triangle `t`.
     pub fn tri(&self, t: usize) -> Option<[usize; 3]> {
-        let i = self.indices.get(t * 3..t * 3 + 3)?;
+        let start = t.checked_mul(3)?;
+        let i = self.indices.get(start..start.checked_add(3)?)?;
         Some([i[0] as usize, i[1] as usize, i[2] as usize])
     }
 
@@ -380,8 +381,11 @@ impl Mesh {
 
     /// Material of triangle `t`.
     pub fn material_of(&self, t: usize) -> Option<usize> {
-        let idx = (t * 3) as u32;
-        self.submeshes.iter().find(|s| idx >= s.start && idx < s.start.saturating_add(s.count)).map(|s| s.material)
+        if t >= self.triangle_count() {
+            return None;
+        }
+        let idx = u64::try_from(t.checked_mul(3)?).ok()?;
+        self.submeshes.iter().find(|s| idx >= u64::from(s.start) && idx < u64::from(s.start) + u64::from(s.count)).map(|s| s.material)
     }
 
     /// Triangle index range belonging to material `m` (all submeshes of that material), in
@@ -475,9 +479,36 @@ impl Mesh {
             return Err(GeomError::Invalid("mesh has non-finite normals, UVs, tangents or colors".into()));
         }
         for s in &self.submeshes {
-            if u64::from(s.start) + u64::from(s.count) > self.indices.len() as u64 || s.material >= self.materials.len().max(1) {
+            let end = u64::from(s.start) + u64::from(s.count);
+            let whole_triangles = s.start.is_multiple_of(3) && s.count.is_multiple_of(3);
+            if !whole_triangles || end > self.indices.len() as u64 || s.material >= self.materials.len().max(1) {
                 return Err(GeomError::Invalid(format!("submesh {} is out of range", s.name)));
             }
+        }
+        self.check_material_overlaps()
+    }
+
+    /// Fails when two submeshes of different materials list the same triangle: a UV edit of one
+    /// material would also change the other's triangle. Submeshes of one material may overlap.
+    fn check_material_overlaps(&self) -> Result<()> {
+        let mut ranges: Vec<(u64, u64, &SubMesh)> = self
+            .submeshes
+            .iter()
+            .map(|s| (u64::from(s.start), u64::from(s.start) + u64::from(s.count), s))
+            .filter(|(start, end, _)| start < end)
+            .collect();
+        ranges.sort_unstable_by_key(|(start, _, _)| *start);
+        // The furthest end seen so far and its material. While no two materials overlap, the
+        // submesh reaching furthest is the only earlier one that can contain `start`.
+        let mut furthest: Option<(u64, usize)> = None;
+        for (start, end, s) in ranges {
+            furthest = match furthest {
+                Some((e, material)) if material == s.material => Some((e.max(end), material)),
+                Some((e, _)) if e > start => {
+                    return Err(GeomError::Invalid(format!("submesh {} overlaps a submesh of another material", s.name)));
+                }
+                _ => Some((end, s.material)),
+            };
         }
         Ok(())
     }
@@ -1460,7 +1491,16 @@ impl Mesh {
 
     /// A single-material mesh from raw attributes; computes missing normals and tangents.
     pub fn from_parts(positions: Vec<Vec3>, normals: Option<Vec<Vec3>>, uvs: Vec<Vec2>, indices: Vec<u32>, material: &str) -> Result<Mesh> {
-        let count = indices.len() as u32;
+        let count = u32::try_from(indices.len()).map_err(|_| GeomError::Invalid("the index count does not fit in u32".into()))?;
+        if !indices.len().is_multiple_of(3) {
+            return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
+        }
+        if indices.len() / 3 > MAX_TRIANGLES {
+            return Err(GeomError::Invalid(format!("mesh has more than {MAX_TRIANGLES} triangles")));
+        }
+        if let Some(bad) = indices.iter().find(|&&i| i as usize >= positions.len()) {
+            return Err(GeomError::Invalid(format!("index {bad} out of range ({} vertices)", positions.len())));
+        }
         let mut m = Mesh {
             normals: normals.unwrap_or_default(),
             uvs,
@@ -3618,6 +3658,65 @@ mod tests {
         let mut m = quad();
         m.uvs.pop();
         assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_unaligned_and_overflowing_submeshes() {
+        for (start, count) in [(1, 3), (0, 4), (3, 6), (u32::MAX, u32::MAX)] {
+            let mut m = quad();
+            m.submeshes[0].start = start;
+            m.submeshes[0].count = count;
+            assert!(m.validate().is_err(), "start {start}, count {count}");
+        }
+    }
+
+    #[test]
+    fn validate_rejects_submeshes_of_different_materials_that_share_a_triangle() {
+        let with_second = |material: usize, start: u32, count: u32| {
+            let mut m = quad();
+            m.materials.push(m.materials[0].clone());
+            m.submeshes[0].count = 3;
+            m.submeshes.push(SubMesh { name: "B".into(), material, start, count });
+            m
+        };
+        // Material 1 also lists triangle 0, which belongs to material 0
+        assert!(with_second(1, 0, 6).validate().is_err());
+        // A later submesh that starts inside a longer earlier one of another material
+        let mut m = with_second(1, 3, 3);
+        m.submeshes[0].count = 6;
+        assert!(m.validate().is_err());
+        // A second submesh of material 0 reaches triangle 1, which material 1 also lists
+        let mut m = with_second(0, 0, 6);
+        m.submeshes.push(SubMesh { name: "C".into(), material: 1, start: 3, count: 3 });
+        assert!(m.validate().is_err());
+        // Disjoint ranges, and two submeshes of one material listing the same triangle, are valid
+        with_second(1, 3, 3).validate().unwrap();
+        with_second(0, 0, 6).validate().unwrap();
+        // An empty submesh lists no triangle
+        with_second(1, 0, 0).validate().unwrap();
+    }
+
+    #[test]
+    fn triangle_lookups_survive_huge_indices_and_ranges() {
+        let mut m = quad();
+        assert_eq!(m.tri(usize::MAX), None);
+        assert_eq!(m.tri(usize::MAX / 3 + 1), None);
+        // 1_431_655_766 * 3 is 2 modulo 2^32, which a truncating cast would take for triangle 0's index range
+        assert_eq!(m.material_of(1_431_655_766), None);
+        assert_eq!(m.material_of(usize::MAX), None);
+        m.submeshes[0].start = 3;
+        m.submeshes[0].count = u32::MAX - 2;
+        assert_eq!(m.triangles_of(0).take(2).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(m.material_of(1_431_655_765), None);
+    }
+
+    #[test]
+    fn from_parts_refuses_an_out_of_range_index_without_crashing() {
+        let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
+        let uvs = vec![Vec2::ZERO, Vec2::X, Vec2::Y];
+        assert!(Mesh::from_parts(positions.clone(), None, uvs.clone(), vec![0, 1, 3], "M").is_err());
+        assert!(Mesh::from_parts(positions.clone(), None, uvs.clone(), vec![0, 1], "M").is_err());
+        assert!(Mesh::from_parts(positions, None, uvs, vec![0, 1, 2], "M").is_ok());
     }
 
     #[test]
