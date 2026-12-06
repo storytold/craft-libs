@@ -137,6 +137,12 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// A typed value committed outside the range and was clamped, in the pass it committed (Enter, Tab, focus loss);
     /// never for arrow, wheel, scrub or accessibility steps.
     pub out_of_range: Option<RangeAlert>,
+    /// A keystroke that left the text outside the range and changed the value the field wrote, in the pass it was
+    /// typed while the field was still being edited and before any commit; `None` in the pass the text commits, where
+    /// [`Self::out_of_range`] reports it, and for a later keystroke that proposes the same held value again. The field
+    /// wrote the range's end into its value either way, so a host that applies only in-range keystrokes as they are
+    /// typed leaves its own value where the last in-range keystroke left it.
+    pub live_out_of_range: Option<RangeAlert>,
     /// The committed text held more than the codec reads, in the pass it committed.
     pub cut: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
