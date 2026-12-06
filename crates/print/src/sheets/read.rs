@@ -37,14 +37,23 @@ impl Sheet {
 
 /// A print-ready PDF's sheets, and what an update to it needs.
 pub(crate) struct Sheets<'a> {
+    #[cfg(any(test, windows))]
     pub(super) data: &'a [u8],
+    /// Elsewhere the sheets are only read: nothing of the PDF is kept for an update.
+    #[cfg(not(any(test, windows)))]
+    _data: std::marker::PhantomData<&'a [u8]>,
     pub(crate) sheets: Vec<Sheet>,
+    #[cfg(any(test, windows))]
     pub(super) trailer: Dict,
+    #[cfg(any(test, windows))]
     pub(super) catalog: Dict,
     /// The newest cross-reference section is a stream (so is the update's).
+    #[cfg(any(test, windows))]
     pub(super) xref_stream: bool,
+    #[cfg(any(test, windows))]
     pub(super) startxref: usize,
     /// The first unused object number.
+    #[cfg(any(test, windows))]
     pub(super) size: u32,
 }
 
@@ -62,8 +71,8 @@ pub(crate) fn read(data: &[u8]) -> Result<Sheets<'_>, Error> {
     let start = startxref(data).ok_or_else(|| unreadable("no cross-reference table"))?;
     let mut entries = HashMap::new();
     let mut budget = Budget::default();
-    let mut trailer = None;
-    let mut xref_stream = false;
+    // The newest section's trailer, and whether that section is a stream.
+    let mut newest = None;
     let mut seen = HashSet::new();
     let mut next = Some(start);
     while let Some(offset) = next {
@@ -72,25 +81,26 @@ pub(crate) fn read(data: &[u8]) -> Result<Sheets<'_>, Error> {
         }
         let Some((section, is_stream)) = xref_section(data, offset, &mut entries, &mut budget) else {
             // An older section that can't be read only loses objects the newer ones replaced.
-            if budget.exhausted || trailer.is_none() {
+            if budget.exhausted || newest.is_none() {
                 return Err(unreadable("the cross-reference table is damaged"));
             }
             break;
         };
         next = get(&section, b"Prev").and_then(Obj::int).and_then(|v| usize::try_from(v).ok());
-        if trailer.is_none() {
-            xref_stream = is_stream;
-            trailer = Some(section);
+        if newest.is_none() {
+            newest = Some((section, is_stream));
         }
     }
-    let trailer = trailer.ok_or_else(|| unreadable("no trailer"))?;
+    let newest = newest.ok_or_else(|| unreadable("no trailer"))?;
+    let trailer = &newest.0;
+    #[cfg(any(test, windows))]
     let size = entries
         .keys()
         .max()
         .map_or(0, |m| m.saturating_add(1))
-        .max(get(&trailer, b"Size").and_then(Obj::int).and_then(|s| u32::try_from(s).ok()).unwrap_or(0));
+        .max(get(trailer, b"Size").and_then(Obj::int).and_then(|s| u32::try_from(s).ok()).unwrap_or(0));
     let mut reader = Reader { data, entries, objstms: HashMap::new(), budget };
-    let root = get(&trailer, b"Root").cloned().ok_or_else(|| unreadable("no document catalog"))?;
+    let root = get(trailer, b"Root").cloned().ok_or_else(|| unreadable("no document catalog"))?;
     let catalog = reader.resolve(&root).and_then(|c| c.dict().cloned()).ok_or_else(|| unreadable("no document catalog"))?;
     let pages_root = get(&catalog, b"Pages").cloned().ok_or_else(|| unreadable("no page tree"))?;
 
@@ -198,5 +208,23 @@ pub(crate) fn read(data: &[u8]) -> Result<Sheets<'_>, Error> {
     if sheets.is_empty() {
         return Err(Error::Spool("the print-ready PDF has no pages".into()));
     }
-    Ok(Sheets { data, sheets, trailer, catalog, xref_stream, startxref: start, size })
+    #[cfg(any(test, windows))]
+    let (trailer, xref_stream) = newest;
+    Ok(Sheets {
+        #[cfg(any(test, windows))]
+        data,
+        #[cfg(not(any(test, windows)))]
+        _data: std::marker::PhantomData,
+        sheets,
+        #[cfg(any(test, windows))]
+        trailer,
+        #[cfg(any(test, windows))]
+        catalog,
+        #[cfg(any(test, windows))]
+        xref_stream,
+        #[cfg(any(test, windows))]
+        startxref: start,
+        #[cfg(any(test, windows))]
+        size,
+    })
 }
