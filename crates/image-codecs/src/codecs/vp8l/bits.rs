@@ -1,6 +1,8 @@
 //! The VP8L bit writer: values go out least significant bit first, packed into bytes from the
 //! lowest bit up (RFC 9649 §3.2 read in reverse).
 
+use crate::error::CodecError;
+
 pub(super) struct BitWriter {
     out: Vec<u8>,
     acc: u64,
@@ -8,13 +10,15 @@ pub(super) struct BitWriter {
 }
 
 impl BitWriter {
-    pub(super) fn with_capacity(bytes: usize) -> Self {
-        Self { out: Vec::with_capacity(bytes), acc: 0, n: 0 }
+    pub(super) fn new() -> Self {
+        Self { out: Vec::new(), acc: 0, n: 0 }
     }
 
-    /// Reserves room for about `bits` more bits.
-    pub(super) fn reserve_bits(&mut self, bits: u64) {
-        self.out.reserve(usize::try_from(bits / 8 + 8).unwrap_or(0));
+    /// Reserves room for about `bits` more bits; an allocator refusal is
+    /// [`CodecError::LimitExceeded`].
+    pub(super) fn reserve_bits(&mut self, bits: u64) -> Result<(), CodecError> {
+        let bytes = usize::try_from(bits / 8 + 8).unwrap_or(usize::MAX);
+        self.out.try_reserve(bytes).map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {bytes} bytes for the WebP bitstream")))
     }
 
     /// Writes the low `n` bits of `value` (`n` ≤ 32).
@@ -31,9 +35,9 @@ impl BitWriter {
     }
 
     /// Appends everything `other` wrote, bit for bit.
-    pub(super) fn append(&mut self, other: BitWriter) {
+    pub(super) fn append(&mut self, other: BitWriter) -> Result<(), CodecError> {
+        self.reserve_bits(other.out.len() as u64 * 8)?;
         let (words, rest) = other.out.as_chunks::<4>();
-        self.out.reserve(other.out.len() + 8);
         for w in words {
             self.put(u32::from_le_bytes(*w), 32);
         }
@@ -41,6 +45,7 @@ impl BitWriter {
             self.put(u32::from(b), 8);
         }
         self.put((other.acc & 0xffff_ffff) as u32, other.n);
+        Ok(())
     }
 
     /// The bytes written, the last one padded with zero bits.

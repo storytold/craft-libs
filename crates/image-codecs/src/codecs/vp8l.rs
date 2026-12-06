@@ -92,7 +92,7 @@ fn encode_tuned(data: &[u8], channels: usize, w: u32, h: u32, tuning: Tuning) ->
     if !(1..=4).contains(&channels) || data.len() != wu * hu * channels {
         return Err(CodecError::encode(Format::WebP, "pixel data does not match the size"));
     }
-    let mut bw = BitWriter::with_capacity(64);
+    let mut bw = BitWriter::new();
     bw.put(SIGNATURE, 8);
     bw.put(w - 1, 14);
     bw.put(h - 1, 14);
@@ -112,7 +112,7 @@ pub(crate) fn encode_alpha(alpha: &[u8], w: u32, h: u32) -> Result<Vec<u8>, Code
     if alpha.len() != wu * hu {
         return Err(CodecError::encode(Format::WebP, "alpha plane does not match the size"));
     }
-    let mut bw = BitWriter::with_capacity(64);
+    let mut bw = BitWriter::new();
     write_predicted(&mut bw, Pixels::Alpha(alpha), wu, hu, Tuning::default())?;
     Ok(bw.finish())
 }
@@ -124,10 +124,9 @@ fn write_predicted(bw: &mut BitWriter, src: Pixels<'_>, w: usize, h: usize, tuni
     bw.put(1, 1);
     bw.put(TRANSFORM_PREDICTOR, 2);
     bw.put(predict::TILE_BITS - 2, 3);
-    entropy::write_image(bw, &res.modes, res.tiles_x, false, None);
+    entropy::write_image(bw, &res.modes, res.tiles_x, false, None)?;
     bw.put(0, 1);
-    entropy::write_image(bw, &res.px, w, true, tuning.cache_bits);
-    Ok(())
+    entropy::write_image(bw, &res.px, w, true, tuning.cache_bits)
 }
 
 /// `f` over pieces of `items` of `chunk` elements, with each piece's index; in parallel on

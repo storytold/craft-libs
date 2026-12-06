@@ -12,6 +12,7 @@ use super::backref::{self, BackRef, PIECE, prefix};
 use super::bits::BitWriter;
 use super::huffman::{self, Code};
 use super::{par_map, par_map_owned};
+use crate::error::CodecError;
 
 /// Color cache sizes (in bits; 0 is none) tried for the main image.
 pub(super) const CACHE_CANDIDATES: [u32; 3] = [0, 6, 10];
@@ -229,7 +230,7 @@ impl Codes {
 /// Writes `px` (`w` pixels wide) as an entropy-coded image: the color cache bits, for the main
 /// image the (absent) meta prefix codes flag, the five prefix codes and the pixels. Sub-images
 /// (`main` false) use no color cache.
-pub(super) fn write_image(bw: &mut BitWriter, px: &[u32], w: usize, main: bool, cache: Option<u32>) {
+pub(super) fn write_image(bw: &mut BitWriter, px: &[u32], w: usize, main: bool, cache: Option<u32>) -> Result<(), CodecError> {
     let refs = backref::find(px, w);
     let pieces = pieces(px.len(), &refs);
     let candidates: &[u32] = match (main, &cache) {
@@ -260,12 +261,13 @@ pub(super) fn write_image(bw: &mut BitWriter, px: &[u32], w: usize, main: bool, 
     let bits_per_pixel = hist.cost() / px.len() as f64;
     let parts = par_map_owned(starts, |k, cache| {
         let piece = &pieces[k];
-        let mut part = BitWriter::with_capacity(0);
-        part.reserve_bits((bits_per_pixel * piece.range.len() as f64) as u64 + 32 * piece.refs.len() as u64 + 64);
+        let mut part = BitWriter::new();
+        part.reserve_bits((bits_per_pixel * piece.range.len() as f64) as u64 + 32 * piece.refs.len() as u64 + 64)?;
         tokens(px, piece.range.clone(), piece.refs, cache, |t| codes.put(&mut part, t));
-        part
+        Ok::<_, CodecError>(part)
     });
     for part in parts {
-        bw.append(part);
+        bw.append(part?)?;
     }
+    Ok(())
 }

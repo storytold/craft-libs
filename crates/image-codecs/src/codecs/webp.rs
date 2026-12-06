@@ -175,7 +175,7 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     };
     let (w, h) = img.dimensions();
     let frame = super::vp8l::encode(img.data(), channels, w, h)?;
-    Ok(riff(w, h, Picture::Lossless { frame: &frame, alpha: img.layout().has_alpha() }, &Extras::of(&img, opts)))
+    riff(w, h, Picture::Lossless { frame: &frame, alpha: img.layout().has_alpha() }, &Extras::of(&img, opts))
 }
 
 /// Lossy: the picture as a VP8 key frame, alpha (when any pixel is translucent) as an `ALPH`
@@ -200,16 +200,24 @@ fn encode_lossy(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
         None
     };
     let alph = alpha.map(|a| alph_payload(a, w, h)).transpose()?;
-    Ok(riff(w, h, Picture::Lossy { frame: &frame, alph: alph.as_deref() }, &Extras::of(img, opts)))
+    riff(w, h, Picture::Lossy { frame: &frame, alph: alph.as_deref() }, &Extras::of(img, opts))
 }
 
 /// An `ALPH` chunk's payload: the header byte (no pre-processing, no filtering) and the plane
 /// compressed losslessly (method 1, a VP8L image stream with the values in green), or stored
-/// raw (method 0) when compression would not make it smaller.
+/// raw (method 0) when compression would not make it smaller, or when the memory to compress it
+/// cannot be had.
 fn alph_payload(alpha: Vec<u8>, w: u32, h: u32) -> Result<Vec<u8>, CodecError> {
-    let packed = super::vp8l::encode_alpha(&alpha, w, h)?;
-    let (method, body) = if packed.len() < alpha.len() { (1, packed) } else { (0, alpha) };
-    let mut out = Vec::with_capacity(body.len() + 1);
+    let packed = match super::vp8l::encode_alpha(&alpha, w, h) {
+        Ok(packed) => Some(packed),
+        Err(CodecError::LimitExceeded(_)) => None,
+        Err(e) => return Err(e),
+    };
+    let (method, body) = match packed {
+        Some(p) if p.len() < alpha.len() => (1, p),
+        _ => (0, alpha),
+    };
+    let mut out = reserved(body.len() + 1)?;
     out.push(method);
     out.extend_from_slice(&body);
     Ok(out)
@@ -280,6 +288,14 @@ enum Picture<'a> {
     Lossless { frame: &'a [u8], alpha: bool },
 }
 
+/// An empty buffer with room for `len` bytes; an allocator refusal is
+/// [`CodecError::LimitExceeded`].
+fn reserved(len: usize) -> Result<Vec<u8>, CodecError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {len} bytes for the WebP file")))?;
+    Ok(v)
+}
+
 /// The bytes a chunk with this payload takes: header, payload, padding.
 fn chunk_len(payload: &[u8]) -> usize {
     8 + payload.len() + payload.len() % 2
@@ -287,7 +303,7 @@ fn chunk_len(payload: &[u8]) -> usize {
 
 /// The WebP container around a picture: the simple form when there is nothing else, else the
 /// extended form (`VP8X`) with the alpha plane and the metadata chunks in the specified order.
-fn riff(w: u32, h: u32, picture: Picture<'_>, extras: &Extras<'_>) -> Vec<u8> {
+fn riff(w: u32, h: u32, picture: Picture<'_>, extras: &Extras<'_>) -> Result<Vec<u8>, CodecError> {
     let (fourcc, frame, alph, alpha) = match picture {
         Picture::Lossy { frame, alph } => (b"VP8 ", frame, alph, alph.is_some()),
         Picture::Lossless { frame, alpha } => (b"VP8L", frame, None, alpha),
@@ -296,7 +312,7 @@ fn riff(w: u32, h: u32, picture: Picture<'_>, extras: &Extras<'_>) -> Vec<u8> {
     let extended = alph.is_some() || icc.is_some() || exif.is_some() || xmp.is_some();
     let extra_len = [icc, alph, exif, xmp].iter().flatten().map(|c| chunk_len(c)).sum::<usize>();
     let body_len = 4 + chunk_len(frame) + if extended { chunk_len(&[0; 10]) + extra_len } else { 0 };
-    let mut out = Vec::with_capacity(8 + body_len);
+    let mut out = reserved(8 + body_len)?;
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&(body_len as u32).to_le_bytes());
     out.extend_from_slice(b"WEBP");
@@ -323,5 +339,5 @@ fn riff(w: u32, h: u32, picture: Picture<'_>, extras: &Extras<'_>) -> Vec<u8> {
     if let Some(xmp) = xmp {
         chunk(&mut out, b"XMP ", xmp);
     }
-    out
+    Ok(out)
 }
