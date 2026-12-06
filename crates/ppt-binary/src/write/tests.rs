@@ -1165,3 +1165,24 @@ fn long_sound_names_are_cut_outside_a_surrogate_pair() {
     assert!(media.name.starts_with(&"s".repeat(254)), "{}", media.name);
     assert!(!media.name.contains('\u{FFFD}') && !media.name.contains('\u{1F600}'), "the half pair at the limit is left out: {}", media.name);
 }
+
+#[test]
+fn a_plain_cut_transition_is_named() {
+    let mut p = deck();
+    let cut = |option: &str| craft_pptx::Transition {
+        kind: "cut".into(),
+        option: option.into(),
+        duration_ms: 500,
+        advance_on_click: true,
+        ..Default::default()
+    };
+    Arc::make_mut(&mut p.slides[0]).transition = Some(cut(""));
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("plain cut")), "{lost:?}");
+    assert_eq!(read(&bytes).slides[0].transition, None);
+    // Through black has an effect of its own.
+    Arc::make_mut(&mut p.slides[0]).transition = Some(cut("throughBlack"));
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.is_empty(), "{lost:?}");
+    assert_eq!(read(&bytes).slides[0].transition.as_ref().map(|t| t.option.as_str()), Some("throughBlack"));
+}

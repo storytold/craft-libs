@@ -417,6 +417,9 @@ impl Writer<'_> {
             if t.shortened {
                 self.lose("waits before advancing past 23:59:59 (written as 23:59:59)");
             }
+            if t.cut {
+                self.lose("plain cut transitions (written as no transition, which looks the same)");
+            }
             if t.rounded {
                 self.lose("transition lengths other than 0.25, 0.5 or 0.75 seconds (written at the nearest)");
             }
