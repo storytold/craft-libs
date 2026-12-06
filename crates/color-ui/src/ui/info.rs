@@ -5,7 +5,7 @@ use craft_cms::convert::CmykConverter;
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{IconButton, PopupMark};
-use craft_ui::contract::{BodyCx, Entry, Gap, Outcome as _, Pattern, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{BodyCx, Entry, Gap, Pattern, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Divider, Icon, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::{CellAlign, GridFit};
@@ -322,8 +322,8 @@ fn drag_start_block(ui: &mut Ui, left: &[Cell], group: Label, start: &[Cell]) {
 }
 
 /// Announces a drag's start point once, politely, when it appears or moves. The start is remembered in the panel's own
-/// slot, so two panels keep theirs apart. It is forgotten when the drag ends and when the panel's readouts come back
-/// after a time away (the no-document notice in their place), so the next drag from the same point is announced again.
+/// slot, so two panels keep theirs apart. It is forgotten when the drag ends, while the panel shows the no-document
+/// notice and when the panel comes back after a time unshown, so the next drag from the same point is announced again.
 /// A measuring run neither announces nor remembers.
 fn announce_drag_start(ui: &Ui, cx: &mut BodyCx<'_>, said: Option<String>) {
     use craft_ui::contract::{Politeness, announce};
@@ -406,16 +406,20 @@ impl<'a> InfoPanel<'a> {
     fn show_grid(self, ui: &mut Ui, ruler_units: Option<(&[UnitKind], UnitKind)>) -> (Response, Option<UnitKind>) {
         let InfoPanel { label, readings } = self;
         let words = Env::of(ui).words::<InfoWords>();
-        let Some([width, height]) = readings.document else {
-            return (Notice::new(Tone::Neutral, words.no_document.clone()).layout(NoticeLayout::Centred).show(ui).response().clone(), None);
-        };
         let name = |label: &Label| -> Label { label.clone() };
         let rgb_names = [name(&words.r), name(&words.g), name(&words.b)];
         let cmyk_names = [name(&words.c), name(&words.m), name(&words.y), name(&words.k)];
         let mut picked = None;
+        // The panel's Stack is shown with and without a document, so each panel keeps one id and its remembered drag
+        // start: a sibling panel's notice cannot hand this panel another panel's Stack.
         let response = Stack::new()
             .label(label)
             .show(ui, |ui, cx| {
+                let Some([width, height]) = readings.document else {
+                    *cx.memory::<Option<String>>() = None;
+                    let _ = Notice::new(Tone::Neutral, words.no_document.clone()).layout(NoticeLayout::Centred).show(ui);
+                    return;
+                };
                 let color = readings.color;
                 let rgb = rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect();
                 let cmyk = cmyk_names.iter().enumerate().map(|(at, name)| (name.clone(), percent(color.map(|color| color.cmyk[at])))).collect();

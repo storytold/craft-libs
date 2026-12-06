@@ -2085,6 +2085,35 @@ fn a_drag_start_is_announced_again_after_the_no_document_state() {
     assert!(said.len() == 1 && said[0].contains("20"), "the same start on a new drag is announced again: {said:?}");
 }
 
+/// When the first of two Info panels loses its document, the second keeps its own remembered drag start: its unchanged
+/// start is not announced again.
+#[trial]
+fn a_panel_keeps_its_drag_start_when_the_panel_before_it_loses_its_document() {
+    use craft_color_ui::ui::{InfoMeasure, InfoPanel, InfoReadings};
+
+    let document = Rc::new(Cell::new(true));
+    let held = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        let first = if held.get() {
+            InfoReadings::new().measure(Some(InfoMeasure::drag_start(["20", "21"]))).document(Some([640, 480]))
+        } else {
+            InfoReadings::new()
+        };
+        let _ = InfoPanel::new("Info", &first).show(ui);
+        let second = InfoReadings::new().measure(Some(InfoMeasure::drag_start(["35", "12"]))).document(Some([640, 480]));
+        let _ = InfoPanel::new("Info", &second).show(ui);
+    });
+    let announced = |fixture: &Fixture| craft_ui::runtime::frame::take_output(fixture.ctx()).announcements;
+    fixture.room(COLOR_ROOM).settle();
+    assert_eq!(announced(&fixture).len(), 2, "each start is announced");
+
+    document.set(false);
+    fixture.settle();
+    assert!(fixture.by_label("No document").is_some(), "the first panel shows no document");
+    let said = announced(&fixture);
+    assert!(said.is_empty(), "the second panel's unchanged start is not announced again: {said:?}");
+}
+
 /// A missing readout shows an en dash.
 #[trial]
 fn the_info_panel_shows_a_dash_for_a_missing_readout() {
