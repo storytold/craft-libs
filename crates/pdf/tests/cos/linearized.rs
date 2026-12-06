@@ -941,7 +941,14 @@ fn closed_outline_items_write_their_descendants_after_the_items_shown() {
 
 #[test]
 fn article_beads_stay_with_their_own_pages() {
-    // A thread of two beads, one on each page; the second bead has no /T.
+    // A thread of two beads, one on each page; the second bead has no /T, a null one or one to
+    // nothing.
+    for t in ["", " /T null", " /T 99 0 R"] {
+        article_beads_stay_with_their_own_pages_when(t);
+    }
+}
+
+fn article_beads_stay_with_their_own_pages_when(second_t: &str) {
     let bytes = Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R /Threads [7 0 R] >>")
         .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] /Resources << >> >>")
@@ -951,7 +958,7 @@ fn article_beads_stay_with_their_own_pages() {
         .stream("", "0 0 m 20 20 l S")
         .obj("<< /Type /Thread /F 8 0 R >>")
         .obj("<< /Type /Bead /T 7 0 R /N 9 0 R /V 9 0 R /P 3 0 R /R [0 0 10 10] >>")
-        .obj("<< /Type /Bead /N 8 0 R /V 8 0 R /P 4 0 R /R [0 0 10 10] >>")
+        .obj(format!("<< /Type /Bead{second_t} /N 8 0 R /V 8 0 R /P 4 0 R /R [0 0 10 10] >>"))
         .build();
     let out = write_linearized(&open(bytes), &SaveOptions::default()).unwrap();
     let l = check_linearized(&out, None);
@@ -961,7 +968,7 @@ fn article_beads_stay_with_their_own_pages() {
     assert!(l.first_part.contains(&first.num), "the first page's bead is with it");
     assert!(!l.first_part.contains(&second.num), "the second page's bead stays with its page");
     let thread = dict(&back.get(first)).reference(b"T").unwrap();
-    assert_eq!(dict(&back.get(second)).reference(b"T"), Some(thread), "every bead names its thread");
+    assert_eq!(dict(&back.get(second)).reference(b"T"), Some(thread), "{second_t:?}: every bead names its thread");
 }
 
 /// 1,000 pages that inherit a direct resource dictionary of 10,000 entries: copying it to every

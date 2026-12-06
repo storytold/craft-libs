@@ -543,7 +543,7 @@ fn plan(g: &Graph<'_>, trailer: &Dict, tree: &Tree) -> Result<(Plan, Vec<u32>), 
     // then the rest.
     let mut thumbnails = vec![];
     for &p in &tree.pages {
-        if let Some(t) = g.dict(p).and_then(|d| d.reference(NOT_USED)).and_then(|r| (g.index)(r)) {
+        if let Some(t) = g.dict(p).and_then(|d| d.reference(NOT_USED)).and_then(|r| (g.index)(r)).filter(|t| !stop(*t) && !taken.contains(t)) {
             for n in g.reach(&[t], |n| stop(n) || taken.contains(&n)) {
                 if !stop(n) && taken.insert(n) {
                     thumbnails.push(n);
@@ -646,7 +646,7 @@ fn fill_bead_threads(objects: &mut [Arc<Object>], index: &dyn Fn(ObjRef) -> Opti
         let Some(mut bead) = first.and_then(index) else { continue };
         while beads.insert(bead) {
             let (next, has_thread) = match objects.get(bead).map(|o| &**o) {
-                Some(Object::Dict(d)) => (d.reference(b"N").and_then(index), d.contains(b"T")),
+                Some(Object::Dict(d)) => (d.reference(b"N").and_then(index), d.reference(b"T").and_then(index).is_some()),
                 _ => break,
             };
             if !has_thread && let Some(mut d) = dict_at(objects, bead) {
