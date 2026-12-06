@@ -115,6 +115,19 @@ pub(crate) struct Flow {
     /// The bits of the centre and height of the row line a memoized view's children take their slots on
     /// (`Flow::on_line`), so a moved line runs the view.
     line: Option<(u32, u32)>,
+    /// The bits of the height of the wrapping row's line the view's direct children take (`Scoped::view_line`), so a
+    /// line of another height runs the view.
+    wrap_line: Option<u32>,
+}
+
+/// The line of a wrapping row a memoized view goes on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewLine {
+    /// The view whose content takes the line: its direct children are counted for it (`lazy::ContentFacts`).
+    pub view: Id,
+    /// The line's height, while every direct child stayed on the content's first line (`lazy::content_facts`);
+    /// `None` otherwise and before a pass planned the line.
+    pub height: Option<f32>,
 }
 
 /// The resolved width of a memoized view's grid cell and whether its content can widen it.
@@ -137,6 +150,12 @@ impl Flow {
     /// `Grid` cell it takes (`layout::view_cell_width`).
     pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<ViewCell>) -> Flow {
         Flow { start, gap: gap.map(f32::to_bits), cell: cell.map(|cell| (cell.width.to_bits(), cell.content)), ..self }
+    }
+
+    /// These facts for a view whose direct children take the height `line` of the wrapping row's line it goes on
+    /// (`layout::view_line`).
+    pub(crate) fn on_wrap_line(self, line: Option<ViewLine>) -> Flow {
+        Flow { wrap_line: line.and_then(|line| line.height).map(f32::to_bits), ..self }
     }
 
     /// These facts for a view whose content fills the axis the body shares, with `share` the share of one weight the
@@ -239,6 +258,10 @@ pub struct Scoped {
     /// The width and content sizing of the `Grid` cell a memoized view takes: the scope's direct children take that
     /// width, widened for their content in a content column (`layout::take_in_flow`).
     pub(crate) view_cell: Option<ViewCell>,
+    /// The view and optional height of the wrapping row line it goes on, in this pass's measuring run. The scope's
+    /// direct children take the height while all stay on their first line, at its middle when they are one line, as
+    /// they do shown in the row without the view (`layout::place_in_cell`, `layout::view_line`).
+    pub(crate) view_line: Option<ViewLine>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
     pub(crate) after_rule: bool,
@@ -584,6 +607,7 @@ impl Scoped {
         self.flow_body = None;
         self.view_flow = None;
         self.view_cell = None;
+        self.view_line = None;
         self.column_row = false;
         self.fill_body = None;
         self.fill_share = None;
@@ -607,6 +631,7 @@ impl Scoped {
             || self.flow_body.is_some()
             || self.view_flow.is_some()
             || self.view_cell.is_some()
+            || self.view_line.is_some()
             || self.column_row
             || self.fill_body.is_some()
             || self.fill_share.is_some()
@@ -635,12 +660,14 @@ impl Scoped {
     /// `flow` is the flow the content's direct children go on with (`view_flow`, from `layout::open_view_flow`): they
     /// keep the gap a `Stack` body around the view leaves before it. `cell` is the width and content sizing of the
     /// `Grid` cell the view takes (`view_cell`, from `layout::view_cell_width`): its direct children take that width,
-    /// widened for their content in a content column. `on_line` says whether they take their own slots on the line of
-    /// the row around the view (`contract::lazy::children_on_line`).
+    /// widened for their content in a content column. `wrap_line` is the line of a wrapping row the view goes on
+    /// (`view_line`, from `layout::view_line`): its direct children take its height while all stay on their first line.
+    /// `on_line` says whether they take their own slots on the line of the row around the view
+    /// (`contract::lazy::children_on_line`).
     pub(crate) fn start_view_room(
         &mut self,
         view: Id,
-        (flow, cell): (Option<Id>, Option<ViewCell>),
+        (flow, cell, wrap_line): (Option<Id>, Option<ViewCell>, Option<ViewLine>),
         fills: Option<craft_behavior::Axis>,
         on_line: bool,
     ) {
@@ -664,6 +691,7 @@ impl Scoped {
         self.row_line = line;
         self.view_flow = flow;
         self.view_cell = cell;
+        self.view_line = wrap_line;
         self.stack_gap = flow.zip(gap);
         self.fill_view = shares.map(|axis| (view, axis));
         if shares.is_some() {
@@ -768,6 +796,7 @@ impl Scoped {
             gap: None,
             cell: None,
             line: None,
+            wrap_line: None,
         }
     }
 
@@ -926,6 +955,7 @@ impl Env {
                 stack_gap: None,
                 view_flow: None,
                 view_cell: None,
+                view_line: None,
                 after_rule: false,
                 column_row: false,
                 bracket: None,

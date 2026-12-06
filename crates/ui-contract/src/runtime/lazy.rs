@@ -185,6 +185,8 @@ struct Entry {
     sizes: [Option<Measured>; 2],
     /// The pass of the last measuring run in `sizes`.
     measuring_pass: u64,
+    /// The pass and content facts of the latest sizing result selected in it, whether measured or replayed.
+    sizing_content_facts: Option<(u64, ContentFacts)>,
     /// What the sizing runs that showed a memoized view measured, one per layout context (the key of the content it
     /// showed, the flow of the body around it and the room's size), each with the last pass that measured or took it,
     /// the most recently used last, at most `MEASURES`. A sizing run in one of these contexts replays (`settled`). A
@@ -213,6 +215,19 @@ struct Entry {
     touched: u64,
 }
 
+/// What the direct children of a memoized view's content did in one run.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ContentFacts {
+    /// Every direct child sat on the content's first line; true for content with no direct children.
+    pub(crate) one_line: bool,
+}
+
+impl Default for ContentFacts {
+    fn default() -> Self {
+        Self { one_line: true }
+    }
+}
+
 /// What a run that showed a child measured: the extent it took, the key of the content it showed, the room it was
 /// offered (`Rect::NOTHING` for a collection row, whose extent its collection reports), the flow of the body around
 /// it (the default for a collection row) and the axis that body shares which a memoized view's content filled, with the
@@ -227,6 +242,8 @@ pub(crate) struct Measured {
     pub(crate) fills: Option<(craft_behavior::Axis, f32)>,
     /// The measuring axis filled by its content, independently of the shared axis.
     pub(crate) content_fills: Option<craft_behavior::Axis>,
+    /// What the direct children of a memoized view's content did in the run.
+    pub(crate) content_facts: ContentFacts,
 }
 
 impl Measured {
@@ -565,13 +582,15 @@ pub(crate) fn decide(ctx: &Context, id: Id, view: &View, at: impl FnOnce(Vec2) -
 }
 
 /// Records what a run that showed the child `id` found: what it measured in a run of this kind and, from a real run,
-/// what it registered with the focus service, and from a memoized view's sizing run what it handed forward.
+/// what it registered with the focus service, and from a memoized view's sizing run what it handed forward. A sizing
+/// run also publishes its content facts for this pass's real run.
 pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (measured, handed): (Measured, Handed), registered: Option<Transcript>) {
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(owner, id, frame);
         entry.sizes[usize::from(!sizing)] = Some(measured);
         if sizing {
             entry.measuring_pass = pass_nr;
+            entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
             if matches!(measured.key, Key::Memo(_)) {
                 entry.keep_measure(measured, handed, pass_nr);
             }
@@ -590,6 +609,23 @@ pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<(craft_behavi
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.sizes[own].or(entry.sizes[other])).and_then(|measured| measured.fills))
 }
 
+/// What the direct children of the memoized view `id`'s content did. A sizing run takes the last sizing run's facts,
+/// else the last real run's. A real run takes the facts of this pass's latest selected sizing result, whether measured
+/// or replayed, else the last real run's facts, else the last sizing run's. Returns the default before any run showed it.
+pub(crate) fn content_facts(ctx: &Context, id: Id, sizing: bool) -> ContentFacts {
+    let (own, other) = (usize::from(!sizing), usize::from(sizing));
+    with(ctx, |store, pass_nr, _| {
+        store
+            .entries
+            .get(&id)
+            .and_then(|entry| {
+                let selected = entry.sizing_content_facts.filter(|(pass, _)| !sizing && *pass == pass_nr).map(|(_, facts)| facts);
+                selected.or_else(|| entry.sizes[own].or(entry.sizes[other]).map(|measured| measured.content_facts))
+            })
+            .unwrap_or_default()
+    })
+}
+
 /// The extent the child `id` took in this pass's measuring run once it ran, else in the last real run that showed it,
 /// at whatever room it had; `None` before any run showed it.
 pub(crate) fn last_extent(ctx: &Context, id: Id) -> Option<Vec2> {
@@ -598,6 +634,12 @@ pub(crate) fn last_extent(ctx: &Context, id: Id) -> Option<Vec2> {
         let measured = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
         measured.or(entry.sizes[1]).map(|measured| measured.size)
     })
+}
+
+/// The extent the child `id` took in its last sizing run, else its last real run; `None` before any run showed it.
+/// A skipped sizing run takes this extent (`decide`), so a real skip on a wrapping line places by the same extent.
+pub(crate) fn sizing_extent(ctx: &Context, id: Id) -> Option<Vec2> {
+    with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.sizes[0].or(entry.sizes[1])).map(|measured| measured.size))
 }
 
 /// Registers what the skipped child `id` registered with the focus service in the last real run that showed it, in
@@ -632,7 +674,8 @@ pub(crate) struct Replay {
 /// that shows other content runs and leaves the decision to the calls after it. A sizing run takes the extent a sizing
 /// run measured of the content the kept run showed (its key) in a room of the size it offers now and in the same flow
 /// (`Entry::measures`), and hands forward again what that run handed forward, which content outside the view reads in
-/// the pass; when none did, it runs once as a measuring run, which keeps no record, so the real run still replays.
+/// the pass. Selecting that measure also publishes its content facts for this pass's real run. When none did, it runs
+/// once as a measuring run, which keeps no record, so the real run still replays.
 ///
 /// It replays when its last run was in an earlier pass, of this frame or an earlier one, and since then:
 /// - nothing in it moves: no animation off its end value, no repaint asked from inside it, no texture it shows still
@@ -719,6 +762,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
             let (size, fills, content_fills, handed) = match sizing {
                 Some(room) => {
                     let (measured, handed) = entry.measure_in(settled.key, flow, room.size(), pass_nr)?;
+                    entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
                     (measured.size, measured.fills, measured.content_fills, handed)
                 }
                 None => {
@@ -953,7 +997,15 @@ pub(crate) fn note_edit(ctx: &Context, key: BindKey) {
 pub(crate) fn remember(ctx: &Context, owner: Id, id: Id, size: Vec2) {
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(Some(owner), id, frame);
-        entry.sizes[1] = Some(Measured { size, key: Key::None, room: Rect::NOTHING, flow: Flow::default(), fills: None, content_fills: None });
+        entry.sizes[1] = Some(Measured {
+            size,
+            key: Key::None,
+            room: Rect::NOTHING,
+            flow: Flow::default(),
+            fills: None,
+            content_fills: None,
+            content_facts: ContentFacts::default(),
+        });
         entry.measured_in = Some(pass_nr);
     });
 }

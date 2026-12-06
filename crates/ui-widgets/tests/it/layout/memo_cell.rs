@@ -91,6 +91,45 @@ fn a_memoized_line_lands_where_a_direct_one_does() {
     assert!(off.is_empty(), "a memoized line lands where a direct one does:\n{}", off.join("\n"));
 }
 
+/// Where a line of text lands in the first cell of a grid whose first column takes its content's width, above a wider
+/// block in that column, in `direction`, in the last of four frames: shown directly or, with `memo`, in a `MemoView`.
+fn line_above_a_wider_block(direction: Direction, memo: bool) -> Rect {
+    let mut frames = Frames::new();
+    let mut seen = Rect::NOTHING;
+    frames.idle(4, |ui| {
+        with_env(
+            ui,
+            |o| o.direction = Some(direction),
+            |ui| {
+                Grid::new(&CONTENT_FIRST).fill().show(ui, |ui, _| {
+                    seen = if memo { MemoView::new("line", (), line).show(ui).unwrap_or(Rect::NOTHING) } else { line(&mut (), ui) };
+                    let _ = Block::new(Vec2::new(20.0, 20.0)).show(ui);
+                    let _ = Block::new(Vec2::new(150.0, 20.0)).show(ui);
+                    let _ = Block::new(Vec2::new(20.0, 20.0)).show(ui);
+                });
+            },
+        );
+    });
+    seen
+}
+
+/// A memoized line in a content column takes the column's width when a wider block below it sets that width, as the
+/// line shown directly does. A memoized view moves by whole pixels, so its middle lies within half a pixel of the
+/// direct one's.
+#[trial]
+fn a_memoized_line_takes_the_width_a_wider_row_gives_its_content_column() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let direct = line_above_a_wider_block(direction, false);
+        assert_eq!(direct.width(), 150.0, "{direction:?}: the direct line takes its column's width: {direct:?}");
+        let memoized = line_above_a_wider_block(direction, true);
+        assert_eq!(memoized.x_range(), direct.x_range(), "{direction:?}: the memoized line spans the direct one: {memoized:?} {direct:?}");
+        assert!(
+            memoized.height() == direct.height() && (memoized.center().y - direct.center().y).abs() <= SLACK,
+            "{direction:?}: the memoized line sits where the direct one does: {memoized:?} {direct:?}"
+        );
+    }
+}
+
 /// A block that records the rect it returns in each run of its content, and whether the run measures.
 fn observed_content_block(width: &mut u32, ui: &mut Ui) {
     let rect = block_of(width, ui);
@@ -177,6 +216,334 @@ fn a_line_after_a_memoized_stack_in_a_wrapping_row_sits_at_the_lines_middle() {
     let direct = line_after_a_stack(false);
     assert!(direct.is_positive(), "the line is placed: {direct:?}");
     assert_eq!(line_after_a_stack(true), direct, "a line after a memoized stack lands where it lands after a direct one");
+}
+
+/// What a memoized view's content is in `content_after_a_tall_block`.
+#[derive(Clone, Copy, Debug)]
+enum Content {
+    /// A block of one line, 20 tall.
+    Line,
+    /// A stack of four lines, whose first line lies above its middle.
+    Lines,
+}
+
+/// Where `content` lands in a wrapping row after a block as tall as each of `tall`, one frame each: shown directly or,
+/// with `memo`, in a `MemoView`.
+fn content_after_a_tall_block(content: Content, memo: bool, tall: &[f32]) -> Vec<Rect> {
+    let mut frames = Frames::new();
+    tall.iter()
+        .map(|&tall| {
+            let mut seen = Rect::NOTHING;
+            frames.frame(vec![], |ui| {
+                Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                    let _ = Block::new(Vec2::new(100.0, tall)).show(ui);
+                    let show = |lines: &mut bool, ui: &mut Ui| {
+                        if *lines {
+                            Stack::new().show(ui, |ui, _| four_lines(&mut (), ui)).output.rect
+                        } else {
+                            Block::new(Vec2::new(100.0, 20.0)).show(ui).rect
+                        }
+                    };
+                    let mut lines = matches!(content, Content::Lines);
+                    seen =
+                        if memo { MemoView::new("after a tall block", lines, show).show(ui).unwrap_or(Rect::NOTHING) } else { show(&mut lines, ui) };
+                });
+            });
+            seen
+        })
+        .collect()
+}
+
+/// Regression: in a wrapping row a memoized block sat at the top of its line, while the same block shown directly takes
+/// the line's height and sits at its middle. Content of more than one line sits at the line's top either way. A line
+/// that becomes shorter moves the memoized block with it.
+#[trial]
+fn a_memoized_block_in_a_wrapping_row_sits_where_a_direct_one_does() {
+    let tall = [100.0, 100.0, 100.0, 100.0, 60.0, 60.0];
+    for content in [Content::Line, Content::Lines] {
+        let direct = content_after_a_tall_block(content, false, &tall);
+        let memoized = content_after_a_tall_block(content, true, &tall);
+        for (frame, (direct, memoized)) in direct.iter().zip(&memoized).enumerate().skip(1) {
+            assert!(direct.is_positive(), "{content:?} frame {frame}: the content is placed: {direct:?}");
+            assert_eq!(memoized, direct, "{content:?} frame {frame}: the memoized content lands where the direct content does");
+        }
+    }
+}
+
+/// Direct children of a memoized view that wrap onto two lines inside its content do not take the height of the line
+/// the view goes on: the first sits at the line's top at its own height, and the second follows it on the next line of
+/// the content.
+#[trial]
+fn wrapped_children_of_a_memoized_view_keep_their_own_heights() {
+    let mut frames = Frames::new();
+    for frame in 0..6 {
+        let mut seen = None;
+        frames.frame(vec![], |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 600.0)), |ui| {
+                Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                    let _ = Block::new(Vec2::new(40.0, 100.0)).show(ui);
+                    seen = MemoView::new("wrapped children", (), |_, ui| {
+                        let first = Block::new(Vec2::new(180.0, 20.0)).show(ui).rect;
+                        let second = Block::new(Vec2::new(180.0, 20.0)).show(ui).rect;
+                        (first, second)
+                    })
+                    .show(ui);
+                });
+            });
+        });
+        if frame > 0 {
+            let (first, second) = seen.expect("the wrapped children are visible");
+            assert_eq!((first.top(), first.height()), (0.0, 20.0), "frame {frame}: the first child sits at the line's top: {first:?}");
+            assert!(
+                second.top() > first.top() && second.top() < first.bottom() + 10.0,
+                "frame {frame}: the second child follows the first: {first:?} {second:?}"
+            );
+        }
+    }
+}
+
+/// Children that wrap when props change sit at the line's top at their own heights in the changed frame and the
+/// frame after it, where the same children in a wrapping row without a view sit.
+#[trial]
+fn children_that_start_wrapping_in_a_memoized_view_keep_their_own_heights() {
+    let mut direct = Vec::new();
+    for memo in [false, true] {
+        let mut frames = Frames::new();
+        for (frame, wraps) in [false, false, false, true, true].into_iter().enumerate() {
+            let mut seen = None;
+            let mut tall = Rect::NOTHING;
+            frames.frame(vec![], |ui| {
+                in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 600.0)), |ui| {
+                    Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                        tall = Block::new(Vec2::new(40.0, 100.0)).show(ui).rect;
+                        let content = |wraps: &mut bool, ui: &mut Ui| {
+                            let first = Block::new(Vec2::new(180.0, 20.0)).show(ui).rect;
+                            let second = wraps.then(|| Block::new(Vec2::new(180.0, 20.0)).show(ui).rect);
+                            (first, second)
+                        };
+                        seen = if memo {
+                            MemoView::new("children that wrap", wraps, content).show(ui)
+                        } else {
+                            Row::new().wrap(true).show(ui, |ui, _| content(&mut { wraps }, ui)).inner
+                        };
+                    });
+                });
+            });
+            let (first, second) = seen.expect("the wrapped children are visible");
+            if !memo {
+                direct.push((first, second));
+            }
+            if wraps {
+                let second = second.expect("the content shows a second child");
+                assert_eq!(first.height(), 20.0, "memo {memo} frame {frame}: the first child keeps its height: {first:?}");
+                assert_eq!(second.height(), first.height(), "memo {memo} frame {frame}: both children keep their own heights");
+                assert!(
+                    (first.top() - tall.top()).abs() <= SLACK,
+                    "memo {memo} frame {frame}: the first child sits at the tall sibling's top: {first:?} {tall:?}"
+                );
+                assert!(
+                    second.top() >= first.bottom() && second.top() < first.bottom() + 10.0,
+                    "memo {memo} frame {frame}: the second child follows the first: {first:?} {second:?}"
+                );
+                if memo {
+                    assert_eq!((first, Some(second)), direct[frame], "frame {frame}: the memoized children land where the direct children do");
+                }
+            }
+        }
+    }
+}
+
+/// A skipped view uses the current line height after its tall sibling shrinks above the viewport.
+#[trial]
+fn a_skipped_memoized_view_uses_the_current_wrapping_line_height() {
+    use craft_ui::testing::{MemoRun, last_pass_memo_runs};
+
+    let mut direct = Vec::<Rect>::new();
+    for memo in [false, true] {
+        let mut frames = Frames::new();
+        for frame in 0..14 {
+            let mut tall = Rect::NOTHING;
+            let mut later = Rect::NOTHING;
+            let mut viewport = Rect::NOTHING;
+            let height = if frame < 10 { 100.0 } else { 40.0 };
+            let events = match frame {
+                4 => vec![pointer::moved(Pos2::new(150.0, 100.0))],
+                5 => vec![pointer::wheel(-300.0)],
+                _ => vec![],
+            };
+            frames.frame(events, |ui| {
+                in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+                    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                        viewport = cx.rect;
+                        Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                            tall = Block::new(Vec2::new(40.0, height)).show(ui).rect;
+                            let content = |_: &mut (), ui: &mut Ui| Block::new(Vec2::new(180.0, 20.0)).show(ui).rect;
+                            if memo {
+                                let _ = MemoView::new("short scrolled block", (), content).show(ui);
+                            } else {
+                                content(&mut (), ui);
+                            }
+                            later = Block::new(Vec2::new(280.0, 20.0)).show(ui).rect;
+                        });
+                        let _ = Block::new(Vec2::new(100.0, 1000.0)).show(ui);
+                    });
+                });
+            });
+            if memo {
+                assert_eq!(later, direct[frame], "frame {frame}: the later line lands where the direct content places it");
+            } else {
+                direct.push(later);
+            }
+            assert!(
+                later.top() >= tall.bottom() && later.top() < tall.bottom() + 10.0,
+                "memo {memo} frame {frame}: the later line follows the current line: {tall:?} {later:?}"
+            );
+            if frame >= 9 {
+                assert!(tall.bottom() < viewport.top(), "memo {memo} frame {frame}: the first line is above the viewport");
+                if memo {
+                    let runs = last_pass_memo_runs(&frames.ctx);
+                    assert!(
+                        !runs.is_empty() && runs.iter().all(|run| run.2 == MemoRun::OutOfView),
+                        "frame {frame}: the short view is skipped: {runs:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Direct egui allocations that wrap keep the preceding Craft block out of the outer line's alignment slot.
+#[trial]
+fn direct_allocations_that_wrap_in_a_memoized_view_keep_their_own_heights() {
+    let mut direct = Vec::new();
+    for memo in [false, true] {
+        let mut frames = Frames::new();
+        for frame in 0..6 {
+            let mut seen = None;
+            let mut tall = Rect::NOTHING;
+            frames.frame(vec![], |ui| {
+                in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 600.0)), |ui| {
+                    Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                        tall = Block::new(Vec2::new(40.0, 100.0)).show(ui).rect;
+                        let content = |_: &mut (), ui: &mut Ui| {
+                            let first = Block::new(Vec2::new(180.0, 20.0)).show(ui).rect;
+                            let second = ui.allocate_space(Vec2::new(180.0, 20.0)).1;
+                            (first, second)
+                        };
+                        seen = if memo {
+                            MemoView::new("direct allocation that wraps", (), content).show(ui)
+                        } else {
+                            Row::new().wrap(true).show(ui, |ui, _| content(&mut (), ui)).inner
+                        };
+                    });
+                });
+            });
+            let (first, second) = seen.expect("the wrapped children are visible");
+            if !memo {
+                direct.push((first, second));
+            }
+            assert_eq!(first.height(), 20.0, "memo {memo} frame {frame}: the first child keeps its height");
+            assert_eq!(second.height(), first.height(), "memo {memo} frame {frame}: both children keep their own heights");
+            assert!((first.top() - tall.top()).abs() <= SLACK, "memo {memo} frame {frame}: the first child sits at the tall sibling's top");
+            assert!(
+                second.top() >= first.bottom() && second.top() < first.bottom() + 10.0,
+                "memo {memo} frame {frame}: the direct allocation follows the first child: {first:?} {second:?}"
+            );
+            if memo {
+                assert_eq!((first, second), direct[frame], "frame {frame}: the memoized children land where the direct children do");
+            }
+        }
+    }
+}
+
+/// A view containing only a nested view passes its wrapping line's height to the nested block in every frame.
+#[trial]
+fn a_nested_memoized_block_in_a_wrapping_row_sits_where_a_direct_one_does() {
+    fn content(_: &mut (), ui: &mut Ui) -> Rect {
+        Block::new(Vec2::new(180.0, 20.0)).show(ui).rect
+    }
+
+    let mut direct = Vec::new();
+    for memo in [false, true] {
+        let mut frames = Frames::new();
+        for frame in 0..6 {
+            let mut seen = None;
+            frames.frame(vec![], |ui| {
+                in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 600.0)), |ui| {
+                    Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                        let _ = Block::new(Vec2::new(40.0, 100.0)).show(ui);
+                        seen = if memo {
+                            MemoView::new("outer wrapping view", (), |_, ui| {
+                                MemoView::new("nested wrapping block", (), content).show(ui).expect("the nested block is visible")
+                            })
+                            .show(ui)
+                        } else {
+                            Some(content(&mut (), ui))
+                        };
+                    });
+                });
+            });
+            let seen = seen.expect("the block is visible");
+            assert!(seen.is_positive(), "memo {memo} frame {frame}: the block is placed: {seen:?}");
+            if memo {
+                assert_eq!(seen, direct[frame], "frame {frame}: the nested memoized block lands where the direct block does");
+            } else {
+                direct.push(seen);
+            }
+        }
+    }
+}
+
+/// An egui allocation that wraps after a nested view follows the block at its own height.
+#[trial]
+fn an_allocation_that_wraps_after_a_nested_memoized_block_keeps_its_own_height() {
+    fn content(nested: &mut bool, ui: &mut Ui) -> (Rect, Rect) {
+        let block = |_: &mut (), ui: &mut Ui| Block::new(Vec2::new(180.0, 20.0)).show(ui).rect;
+        let first = if *nested {
+            MemoView::new("nested block before wrapping allocation", (), block).show(ui).expect("the nested block is visible")
+        } else {
+            block(&mut (), ui)
+        };
+        let second = ui.allocate_space(Vec2::new(180.0, 20.0)).1;
+        (first, second)
+    }
+
+    let mut direct = Vec::new();
+    for memo in [false, true] {
+        let mut frames = Frames::new();
+        for frame in 0..6 {
+            let mut seen = None;
+            let mut tall = Rect::NOTHING;
+            frames.frame(vec![], |ui| {
+                in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 600.0)), |ui| {
+                    Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                        tall = Block::new(Vec2::new(40.0, 100.0)).show(ui).rect;
+                        seen = if memo {
+                            MemoView::new("outer view with wrapping allocation", true, content).show(ui)
+                        } else {
+                            Row::new().wrap(true).show(ui, |ui, _| content(&mut false, ui)).inner
+                        };
+                    });
+                });
+            });
+            let (first, second) = seen.expect("the block and allocation are visible");
+            if !memo {
+                direct.push((first, second));
+            }
+            if frame > 0 {
+                assert_eq!(first.height(), 20.0, "memo {memo} frame {frame}: the nested block keeps its height");
+                assert_eq!(second.height(), first.height(), "memo {memo} frame {frame}: the allocation keeps its own height");
+                assert!((first.top() - tall.top()).abs() <= SLACK, "memo {memo} frame {frame}: the nested block sits at the line's top");
+                assert!(
+                    second.top() >= first.bottom() && second.top() < first.bottom() + 10.0,
+                    "memo {memo} frame {frame}: the allocation follows the nested block: {first:?} {second:?}"
+                );
+                if memo {
+                    assert_eq!((first, second), direct[frame], "frame {frame}: the nested block and allocation land where the direct content does");
+                }
+            }
+        }
+    }
 }
 
 /// Where a memoized line keyed `key` and the block 400 tall beside it land in a grid cell under a block 150 tall, in a

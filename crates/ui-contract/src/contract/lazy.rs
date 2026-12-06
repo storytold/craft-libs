@@ -115,7 +115,9 @@ impl Lazy {
             _ => None,
         };
         let available = room_of(ui, &env, (id, memo), cap.map(|cap| cap.width));
-        let row = if memo { centered_grid_row(ui, &env) } else { None };
+        // A memoized view's direct children take the height of the wrapping row's line it goes on, which its place
+        // holds, so a line of another height runs it.
+        let (row, wrap_line) = if memo { (centered_grid_row(ui, &env), crate::layout::view_line(ui, &env, id)) } else { (None, None) };
         let owner = view.map(|view| view.owner);
         // A run around this one that is replayed later keeps the child's entry.
         replay::journal(&ctx, || (owner, id), |ctx, &(owner, id)| lazy::keep(ctx, owner, id));
@@ -128,9 +130,15 @@ impl Lazy {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }
             if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
-                let took = if memo { place_view(ui, &env, view_rect(ui, &env, available, size)) } else { take_in_flow(ui, &env, size).0 };
+                let mut slot = size;
+                if real && let Some(height) = wrap_line.and_then(|line| line.height) {
+                    // Take the extent the sizing skip planned with, then grow it to the current line's height.
+                    slot = lazy::sizing_extent(&ctx, id).unwrap_or(size);
+                    slot.y = slot.y.max(height);
+                }
+                let took = if memo { place_view(ui, &env, view_rect(ui, &env, available, slot)) } else { take_in_flow(ui, &env, size).0 };
                 if real {
-                    layout_memory::backstop(&ctx, id, size);
+                    layout_memory::backstop(&ctx, id, slot);
                     lazy::replay(&ctx, id);
                     lazy::place(&ctx, &view, id, took, row_bounds(took, row));
                 }
@@ -152,7 +160,7 @@ impl Lazy {
             access_map: access.then(|| crate::runtime::egui::areas::to_parent(&ctx, ui.layer_id())).flatten(),
             opacity: ui.opacity(),
             env: env.key,
-            flow: flow_around(&ctx, &env, memo, id, sizing),
+            flow: flow_around(&ctx, &env, memo, id, sizing).on_wrap_line(wrap_line),
         };
         if real && memo {
             crate::runtime::memory::claim_id(&ctx, id, "two memoized views share an id in one pass");
@@ -208,6 +216,7 @@ impl Lazy {
         }
         if memo {
             crate::layout::open_view_fill(&ctx, id);
+            crate::layout::open_view_children(&ctx, id);
         }
         let mut child = alloc::child(ui, UiBuilder::new().max_rect(available).layout(layout).scope_id(id));
         // Its extent in the body around it comes from its content's measure, so a change inside reaches that body. The
@@ -220,7 +229,11 @@ impl Lazy {
         // The child `Ui` writes its widget rect when it drops: the record holds it as written.
         drop(child);
         let rect = measured_rect(ui, &env, available, rect, (memo, real));
-        let fills = if memo { crate::layout::take_view_fill(&ctx, id) } else { None };
+        let (fills, content_facts) = if memo {
+            (crate::layout::take_view_fill(&ctx, id), crate::layout::close_view_children(&ctx, id, wrap_line.map(|_| rect.size())))
+        } else {
+            (None, Default::default())
+        };
         forward_fills(&ctx, &env, id, fills);
         let content_fills = crate::layout::take_view_content_fill(&ctx, &env, id, memo);
         let record = run.recording.then(|| replay::close(&ctx, place.layer));
@@ -244,7 +257,7 @@ impl Lazy {
         }
         if view.is_some() || memo {
             let registered = real.then(|| record.as_ref().map_or_else(|| focus::transcript(&ctx, mark), |record| record.focus.clone()));
-            let measured = lazy::Measured { size: rect.size(), key, room: available, flow: place.flow, fills, content_fills };
+            let measured = lazy::Measured { size: rect.size(), key, room: available, flow: place.flow, fills, content_fills, content_facts };
             lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered);
         }
         if let Some(view) = view
