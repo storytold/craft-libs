@@ -450,3 +450,25 @@ fn the_signing_certificate_attribute_gives_the_issuer_as_a_name() {
     assert!(named_by(&[&c, &o, &cn]).names(&cert), "the same name in other string types and case");
     assert!(!named_by(&[&cn, &o, &c]).names(&cert), "the same RDNs in reverse order");
 }
+
+/// A domainComponent matches without regard to ASCII case (RFC 5280 §7.3); other IA5String values
+/// still compare by their bytes. Text folds a word-final capital sigma to sigma, as RFC 3454 B.2
+/// does, so the name matches however its sigma is written.
+#[test]
+fn a_domain_component_matches_in_any_case_and_a_final_sigma_is_a_sigma() {
+    const DC: &str = "0.9.2342.19200300.100.1.25";
+    const EMAIL: &str = "1.2.840.113549.1.9.1";
+    const CN: &str = "2.5.4.3";
+    let rdn = |oid: &str, value: Vec<u8>| der::set_of(&[&der::seq(&[&der::oid(oid), &value])]);
+    let same = |a: &[&[u8]], b: &[&[u8]]| Name { attrs: Vec::new(), raw: der::seq(a) }.same_as(&der::seq(b));
+    let dc = |v: &str| rdn(DC, der::ia5(v));
+    let cn = |v: &str| rdn(CN, der::utf8(v));
+
+    assert!(same(&[&dc("EXAMPLE"), &dc("COM")], &[&dc("example"), &dc("com")]), "domain components in another case");
+    assert!(!same(&[&dc("example")], &[&dc("example.org")]), "another domain component");
+    let email = |v: &str| rdn(EMAIL, der::ia5(v));
+    assert!(!same(&[&email("A@EXAMPLE.COM")], &[&email("a@example.com")]), "another IA5String value in another case");
+    assert!(same(&[&cn("ΟΣ")], &[&cn("οσ")]), "a word-final capital sigma");
+    assert!(same(&[&cn("ος")], &[&cn("οσ")]), "a final sigma");
+    assert!(!same(&[&cn("ος")], &[&cn("οτ")]), "another letter");
+}
