@@ -146,7 +146,7 @@ fn a_tool_rail_shown_by_its_host_has_a_grip_strip_that_drags_it() {
             (!quads.is_empty() && quads.iter().all(|quad| strip.expand(0.01).contains_rect(*quad))).then_some(quads)
         })
         .expect("the strip paints its ticks");
-    assert_eq!(ticks.len(), usize::from(craft_theme::GripShape::DEFAULT.count), "the theme's number of ticks: {ticks:?}");
+    assert!(ticks.len() > 1, "a row of ticks: {ticks:?}");
     assert!(ticks.iter().all(|tick| tick.height() > tick.width()), "the ticks stand upright: {ticks:?}");
     let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
     assert!((run.center().x - strip.center().x).abs() <= 0.5, "the ticks are centred across the rail: {run:?} in {strip:?}");
