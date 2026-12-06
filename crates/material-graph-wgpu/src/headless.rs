@@ -13,6 +13,9 @@ impl Headless {
 
     /// A device with `limits` on the test adapter. An eligible adapter that cannot create it is an error, not a skip.
     pub(crate) fn with_limits(limits: wgpu::Limits) -> Result<Option<Self>, String> {
+        // Some drivers hang when one process drives wgpu devices from several test threads at once. The lock is held
+        // until this test's thread ends, so a parallel `cargo test` runs the GPU tests one at a time.
+        craft_testkit::serial::hold_gpu_lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
             eprintln!("skipping the GPU parity tests: no GPU adapter");

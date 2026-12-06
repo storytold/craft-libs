@@ -3367,6 +3367,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "craft-material-graph",
+ "craft-testkit",
  "log",
  "pollster 0.4.0",
  "wgpu",

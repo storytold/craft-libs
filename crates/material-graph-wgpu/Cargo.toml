@@ -17,5 +17,7 @@ log = { workspace = true }
 wgpu = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# The process-wide GPU lock, so parallel tests create and drive one wgpu device at a time.
+craft-testkit = { workspace = true }
 pollster = { workspace = true }
 wgpu = { workspace = true, features = ["dx12", "gles", "metal", "vulkan"] }
