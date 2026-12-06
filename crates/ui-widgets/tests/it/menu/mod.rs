@@ -39,7 +39,7 @@ pub(crate) mod submenus;
 pub(crate) mod tab_exits;
 
 use craft_behavior::IconId;
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::contract::{Role, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::IconSpec;
@@ -67,10 +67,44 @@ fn rows_of_an_inline_menu_shown_from_its_container_record_take_the_columns_of_la
     }
     let x = |fixture: &Fixture, label: &str| at(fixture, label).expect("the row is shown");
     for frame in 0..3 {
-        assert_eq!(x(&fixture, "Layers"), x(&fixture, "Swatches"), "frame {frame}: a plain row takes the mark and icon columns");
-        assert_eq!(x(&fixture, "History"), x(&fixture, "Swatches"), "frame {frame}: an iconed row takes the mark column");
+        assert_eq!(x(&fixture, "Layers"), x(&fixture, "Swatches"), "frame {frame}: a plain row takes the shared leading space");
+        assert_eq!(x(&fixture, "History"), x(&fixture, "Swatches"), "frame {frame}: an iconed row aligns with a checked row");
         fixture.frame(vec![]);
     }
+}
+
+/// Mixed checks and icons use the same amount of leading space as icons alone, unless one row shows both.
+#[trial]
+fn menu_marks_share_the_leading_slot_with_icons_on_other_rows() {
+    let label_left = |checked: bool, icon_on_checked_row: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().show(ui, |ui, _| {
+                Menu::inline("Edit").show(ui, |ui, _| {
+                    MenuItem::new("Undo").icon(IconSpec::svg(IconId::new("history"))).show(ui);
+                    let transform = MenuItem::new("Free Transform");
+                    let transform = if checked { transform.check(true) } else { transform };
+                    let transform = if icon_on_checked_row { transform.icon(IconSpec::svg(IconId::new("history"))) } else { transform };
+                    transform.show(ui);
+                    MenuItem::new("Redo").show(ui);
+                });
+            });
+        });
+        fixture.settle();
+        let x = |name| fixture.texts().iter().find(|text| text.text.replace('&', "") == name).expect("the row label").rect.left();
+        let left = x("Redo");
+        assert_eq!(left, x("Undo"));
+        assert_eq!(left, x("Free Transform"));
+        if checked {
+            let item = fixture.by_label("Free Transform").expect("the named checked row");
+            assert_eq!(fixture.tree().role_of(item.node), Some(Role::MENU_ITEM_CHECK_BOX));
+        }
+        left
+    };
+    let icons_only = label_left(false, false);
+    let separate_rows = label_left(true, false);
+    let same_row = label_left(true, true);
+    assert_eq!(separate_rows, icons_only, "a check on its own row does not add a column");
+    assert!(same_row > separate_rows, "a row with both still reserves room for both");
 }
 
 /// A text-only row shows no icon and reserves no icon column, even with an icon set: its menu's labels start where a

@@ -24,11 +24,8 @@ use super::level::{MenuLevel, ValueMark};
 /// The part a row's shortcut text shows in, as the face of a `Kbd`.
 const SHORTCUT: PartKey = PartKey::new("shortcut");
 
-/// The column of a level's check and radio marks, and the gap after it, in the menu body's column group.
-const MARKS: ColumnKey = ColumnKey::new("menu_marks");
-
-/// The column of a level's row icons, and the gap after it, after the mark column.
-const ICONS: ColumnKey = ColumnKey::new("menu_icons");
+/// The level's shared leading space, including each mark or icon's trailing gap.
+const LEADING: ColumnKey = ColumnKey::new("menu_leading");
 
 /// The column of a level's samples, and the gap before it, between the label and the shortcut.
 const SAMPLES: ColumnKey = ColumnKey::new("menu_samples");
@@ -462,12 +459,15 @@ impl<'a> MenuItem<'a> {
         level.register(ctx.cumulative_pass_nr(), id, label, self.mnemonic, enabled);
     }
 
-    /// The row's mark and icon columns with the gap after each: as wide as the column group of the menu body gives
-    /// them (the widest of its rows, from this pass's measuring run), or the row's own outside a group.
+    /// A mark and an icon share the leading position on different rows. A row with both places
+    /// its mark first, then its icon. The widest row's combined leading space aligns the labels.
     fn lead_columns(&self, ctx: &Context, side: f32, gap: f32, command: Option<&ResolvedCommand>, level: &MenuLevel) -> (f32, f32) {
-        let own = |on: bool| if on { side + gap } else { 0.0 };
-        let shared = |column: &ColumnKey, width: f32| crate::layout::ambient_width(ctx, column, width).unwrap_or(width);
-        (shared(&MARKS, own(self.mark(command, level).is_some())), shared(&ICONS, own(self.lead_icon(command).is_some())))
+        let slot = side + gap;
+        let mark = if self.mark(command, level).is_some() { slot } else { 0.0 };
+        let icon = if self.lead_icon(command).is_some() { slot } else { 0.0 };
+        let own = mark + icon;
+        let leading = crate::layout::ambient_width(ctx, &LEADING, own).unwrap_or(own);
+        (mark, leading - mark)
     }
 
     /// The row's sample column with the gap before it: as wide as the column group of the menu body gives it (the
@@ -571,9 +571,9 @@ impl Component for MenuItem<'_> {
         // A sample-only row's sample stands in the label's place: the label takes no width.
         let shown = if self.sample_replaces_label() { 0.0 } else { label.x };
         let rest = shown.max(detail.x) + step(columns.trail, cx.style.shortcut_gap.max(gap));
-        // A row measured before the level's widest mark, icon or sample read narrower columns: the body's group adds
-        // the widest columns to what the rows reach past them.
-        crate::layout::report_beyond(cx.ui.ctx(), &[MARKS, ICONS, SAMPLES], padding.start + padding.end + rest);
+        // A row measured before the level's widest leading space or sample read narrower columns: the body's group
+        // adds the widest columns to what the rows reach past them.
+        crate::layout::report_beyond(cx.ui.ctx(), &[LEADING, SAMPLES], padding.start + padding.end + rest);
         let width = columns.mark + columns.icon + columns.sample + rest;
         Vec2::new(cx.room.map_or(width, |room| width.min(room)), line + detail.y)
     }
