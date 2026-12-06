@@ -357,11 +357,13 @@ impl Component for TitleBar<'_> {
 }
 
 impl Container for TitleBar<'_> {
-    /// The start end: the room for the traffic lights, or the captions at the start edge. A double click on the free
-    /// band acts here, once a pass.
+    /// The start end: the room for the traffic lights, or the captions at the start edge. Outside full screen
+    /// a double click on the free band acts here, once a pass.
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let window = self.window(cx);
-        act_on_double_click(cx, &window);
+        if !window.full_screen {
+            act_on_double_click(cx, &window);
+        }
         self.end_of(ui, cx, &window.ends.start, &window);
     }
 
