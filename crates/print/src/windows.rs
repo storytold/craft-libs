@@ -68,6 +68,61 @@ pub(crate) fn two_sided_named(name: &str) -> Option<bool> {
     PrinterDevice::all().ok()?.iter().find(|d| d.name() == name).and_then(two_sided)
 }
 
+pub(super) fn query_queues() -> Result<Vec<Printer>, Error> {
+    let devices = PrinterDevice::all().map_err(spool_error)?;
+    Ok(crate::printer_list(devices.iter().map(|d| (d.name().to_string(), None)), default_printer().as_deref()))
+}
+
+pub(super) fn capabilities(name: &str) -> Option<crate::query::Capabilities> {
+    let _com = winsafe::CoInitializeEx(winsafe::co::COINIT::MULTITHREADED).ok()?;
+    let _provider = print_ticket_provider();
+    let devices = PrinterDevice::all().ok()?;
+    let device = devices.iter().find(|d| d.name() == name)?;
+    let xml = PrintCapabilities::fetch_xml_for_ticket(device, None).ok();
+    let settings = crate::rgb::default_settings(name).ok();
+    let default_paper = settings
+        .as_ref()
+        .and_then(|s| crate::rgb::page(name, Some(s)).ok())
+        .map(|page| crate::query::PaperSize { width_pt: page.paper.0, height_pt: page.paper.1 });
+    metadata_from_capabilities(xml, default_paper)
+}
+
+fn metadata_from_capabilities(xml: Option<Vec<u8>>, default_paper: Option<crate::query::PaperSize>) -> Option<crate::query::Capabilities> {
+    let two_sided = xml.as_deref().and_then(|xml| std::str::from_utf8(xml).ok()).and_then(ticket::two_sided);
+    let papers = xml
+        .and_then(|xml| PrintCapabilitiesDocument::parse_from_bytes(xml).ok())
+        .map(|document| papers_from_capabilities(&PrintCapabilities { document }))
+        .unwrap_or_default();
+    if two_sided.is_none() && papers.is_empty() && default_paper.is_none() {
+        return None;
+    }
+    Some(crate::query::Capabilities { two_sided, papers, default_paper })
+}
+
+fn papers_from_capabilities(capabilities: &PrintCapabilities) -> Vec<crate::query::Paper> {
+    use winprint::ticket::FeatureOptionPackWithPredefined as _;
+    let mut papers = Vec::new();
+    for media in capabilities.page_media_sizes() {
+        let size = media.size();
+        let w_pts = (size.width_in_micron() as f64) * 72.0 / 25_400.0;
+        let h_pts = (size.height_in_micron() as f64) * 72.0 / 25_400.0;
+        if w_pts.is_finite() && h_pts.is_finite() && w_pts > 0.0 && h_pts > 0.0 && w_pts <= 14400.0 && h_pts <= 14400.0 {
+            let name = media.display_name().map(str::to_string).unwrap_or_else(|| {
+                if let Some(predefined) = media.as_predefined_name() { format!("{predefined:?}") } else { format!("{w_pts:.1} x {h_pts:.1} pt") }
+            });
+            let w_pts = (w_pts * 100.0).round() / 100.0;
+            let h_pts = (h_pts * 100.0).round() / 100.0;
+            if !papers
+                .iter()
+                .any(|p: &crate::query::Paper| p.name == name && (p.size.width_pt - w_pts).abs() < 0.1 && (p.size.height_pt - h_pts).abs() < 0.1)
+            {
+                papers.push(crate::query::Paper { name, size: crate::query::PaperSize { width_pt: w_pts, height_pt: h_pts } });
+            }
+        }
+    }
+    papers
+}
+
 /// Whether the driver of the queue `name` renders XPS itself (`PRINTER_DRIVER_XPS`); `None`
 /// when no queue has that name or its driver can't be read.
 pub(crate) fn xps_driver_named(name: &str) -> Option<bool> {
@@ -441,6 +496,34 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
 pub(crate) mod tests {
     use super::*;
     use craft_ui::testing::trial;
+
+    #[trial]
+    fn unavailable_capabilities_do_not_discard_a_readable_default_paper() {
+        let default = crate::query::PaperSize { width_pt: 612.0, height_pt: 792.0 };
+        for xml in [None, Some(b"not XML".to_vec())] {
+            let caps = metadata_from_capabilities(xml.clone(), Some(default.clone())).unwrap();
+            assert_eq!(caps.default_paper, Some(default.clone()));
+            assert_eq!(caps.two_sided, None);
+            assert!(caps.papers.is_empty());
+            assert!(metadata_from_capabilities(xml, None).is_none(), "no readable metadata remains unavailable");
+        }
+    }
+
+    #[trial]
+    fn driver_papers_keep_narrow_labels_and_reject_invalid_dimensions() {
+        use winprint::ticket::document::{PrintCapabilitiesDocument, reader::ParsableXmlDocument};
+        let mut xml = String::from(
+            r#"<psf:PrintCapabilities xmlns:psf="http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework" xmlns:psk="http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" version="1"><psf:Feature name="psk:PageMediaSize">"#,
+        );
+        for (width, height) in [(15000, 65000), (0, 65000), (-1, 65000), (6000000, 65000), (15000, 0)] {
+            xml.push_str(&format!(r#"<psf:Option name="psk:Custom"><psf:ScoredProperty name="psk:MediaSizeWidth"><psf:Value xsi:type="xsd:integer">{width}</psf:Value></psf:ScoredProperty><psf:ScoredProperty name="psk:MediaSizeHeight"><psf:Value xsi:type="xsd:integer">{height}</psf:Value></psf:ScoredProperty></psf:Option>"#));
+        }
+        xml.push_str("</psf:Feature></psf:PrintCapabilities>");
+        let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(xml.into_bytes()).unwrap() };
+        let papers = papers_from_capabilities(&capabilities);
+        assert_eq!(papers.len(), 1);
+        assert_eq!(papers[0].size, crate::query::PaperSize { width_pt: 42.52, height_pt: 184.25 });
+    }
 
     #[trial]
     fn one_thread_at_a_time_is_in_the_print_ticket_provider() {
