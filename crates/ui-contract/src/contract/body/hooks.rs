@@ -10,8 +10,8 @@ use super::regions::{
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
-    Glide, Jumps, STRIP_BACK, STRIP_FORWARD, ScrollState, aim_glide, follow_anchor, jump_frame, overflow_inset, scroll_of, scroll_strip_height,
-    strips_of, view_within,
+    ChildStarts, Glide, Jumps, STRIP_BACK, STRIP_FORWARD, ScrollState, aim_glide, follow_anchor, jump_frame, overflow_inset, past_end_room,
+    scroll_of, scroll_strip_height, strips_of, view_within,
 };
 use super::size::MeasureKey;
 use super::view::{BodyParts, ContainerMeasure, ContainerPass, ContainerView, MeasureOf, PassOf};
@@ -20,6 +20,7 @@ use super::{BodyHooks, BodyView};
 use crate::contract::cx::CxCore;
 use crate::contract::cx::{BodyCx, BodyOwner, RegionShare};
 use crate::contract::label::{self, LabelIn};
+use crate::contract::overlay::{Anchor, Place};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
 use crate::contract::{Container, ContainerProps, Cx, DragBand, Gap, Internal, Mount, PartsCx, Resolved, Scroll, SetPosition, Sizing, ValueOf};
 use crate::layout::{self};
@@ -276,7 +277,8 @@ impl BodyHooks<'_> {
 
     fn host_in(&mut self, props: &ContainerProps, at: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
         let moving = overlay_of(props).filter(|overlay| overlay.movable).and_then(|_| self.mode.running_move(at.ui.ctx(), at.id));
-        let mounted = crate::contract::mount::host(props, &at, self.open, at.label, moving);
+        let resolved = panel_anchored(props, at.env.panel_rect);
+        let mounted = crate::contract::mount::host(resolved.as_ref().unwrap_or(props), &at, self.open, at.label, moving);
         if mounted.exiting {
             self.exiting = true;
             self.open = true;
@@ -769,6 +771,9 @@ impl BodyHooks<'_> {
                 layout_memory::ask_discard(ctx);
             }
             state.extent = (extent.x, extent.y);
+            if let Some(starts) = self.child_starts.take() {
+                state.starts = starts;
+            }
         }
         if self.extent.is_some() || self.view.is_some() {
             stage.shown::<BodyView>(sub(id, "view")).view = self.view.map(|view| [view.min.x, view.min.y, view.max.x, view.max.y]);
@@ -1354,6 +1359,41 @@ fn body_ui(run: &BodyRun<'_>, parent: &mut Ui, at: Rect) -> Box<Ui> {
     body_ui
 }
 
+/// `props` with every `Anchor::Panel` of its layer (the place's and each opener's) turned into `panel_rect`, the rect of
+/// the panel the container's caller runs in, in that caller's layer space, which is the opener's: the host places the
+/// layer from it as from any rect anchor. `None` when nothing names `Anchor::Panel` or no panel encloses the caller;
+/// the variant then hangs from the opener's rect (`resolve_anchor`). `Opener::new` sees only the opener's response,
+/// so this is the first step that holds both the layer's overlay and the caller's env.
+fn panel_anchored(props: &ContainerProps, panel_rect: Option<Rect>) -> Option<ContainerProps> {
+    let panel = panel_rect?;
+    let overlay = overlay_of(props)?;
+    let named = matches!(&overlay.place, Place::Anchored { anchor: Anchor::Panel, .. })
+        || overlay.opener.as_ref().is_some_and(|opener| std::iter::once(opener).chain(&opener.others).any(|one| one.anchor == Some(Anchor::Panel)));
+    if !named {
+        return None;
+    }
+    let mut resolved = props.clone();
+    let overlay = match &mut resolved.mount {
+        Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay,
+        _ => return None,
+    };
+    if let Place::Anchored { anchor, .. } = &mut overlay.place
+        && *anchor == Anchor::Panel
+    {
+        *anchor = Anchor::Rect(panel);
+    }
+    let to_rect = |anchor: &mut Option<Anchor>| {
+        if *anchor == Some(Anchor::Panel) {
+            *anchor = Some(Anchor::Rect(panel));
+        }
+    };
+    if let Some(opener) = &mut overlay.opener {
+        to_rect(&mut opener.anchor);
+        opener.others.iter_mut().for_each(|other| to_rect(&mut other.anchor));
+    }
+    Some(resolved)
+}
+
 struct BodyFacts<'p> {
     node: bool,
     owner: BodyOwner<'p>,
@@ -1428,6 +1468,9 @@ impl BodyHooks<'_> {
         let region_env = env.derive(|scoped| {
             self.scope_regions(scoped, props, core, window, values, real);
             scoped.surface = SurfaceKind::under(surface, scoped.surface);
+            if surface == Some(SurfaceKind::Panel) {
+                scoped.panel_rect = Some(rect);
+            }
         });
         // The size and glyph role the container gives its children reach every region: header, body, end region and
         // footer.
@@ -1502,6 +1545,7 @@ impl BodyHooks<'_> {
         // The stops of the parts at the header's end edge come after the header's children.
         let after_header = std::mem::take(&mut core.header_stops);
         let share = plan.share(true);
+        // PLAN: the `BodyCx::new` in `contract/items/hooks.rs` needs the container id too; owner controls-w1.
         let mut bcx = BodyCx::new(
             plan.body_id,
             plan.region_env.view(),
@@ -1511,6 +1555,7 @@ impl BodyHooks<'_> {
             &mut plan.open,
             plan.gate.as_mut(),
             Some(share),
+            plan.id,
         );
         let trailing = props.header.is_some_and(|header| header.trailing);
         let inset = props.header.map_or(0.0, |header| pad_of(&env.tokens, header.inset));
@@ -1581,6 +1626,7 @@ impl BodyHooks<'_> {
             &mut plan.open,
             plan.gate.as_mut(),
             Some(share),
+            plan.id,
         )
         .with_exiting(self.exiting);
         // The end region shares the body's line, above a scroll bar under the body: its children sit on the
@@ -1717,8 +1763,17 @@ impl BodyHooks<'_> {
         };
         let body_rect = plan.body_rect;
         let share = plan.share(false);
-        let mut bcx =
-            BodyCx::new(plan.body_id, body_env.view(), plan.resolved, body_rect, &mut *core.memory, &mut plan.open, plan.gate.as_mut(), Some(share));
+        let mut bcx = BodyCx::new(
+            plan.body_id,
+            body_env.view(),
+            plan.resolved,
+            body_rect,
+            &mut *core.memory,
+            &mut plan.open,
+            plan.gate.as_mut(),
+            Some(share),
+            plan.id,
+        );
         let mut bars = Vec2::ZERO;
         let mut end = |ui: &mut Ui, bcx: &mut BodyCx<'_>| comp.fill_body_end(ui, bcx);
         self.body_size = match props.transform {
@@ -1903,9 +1958,22 @@ impl BodyHooks<'_> {
         let (ctx, id) = (run.ctx, run.id);
         let ScrollRegion { ui: region_ui, installed, seen, max, shown, bar, lays_out, laid_for, .. } = region;
         Env::restore(ctx, installed);
-        let extent = region_ui.min_rect().size();
-        if lays_out {
-            let placed = crate::runtime::lazy::placed(ctx, id);
+        let content = region_ui.min_rect().size();
+        let placed = lays_out.then(|| crate::runtime::lazy::placed(ctx, id));
+        // The room past the end is measured from the last child's start: this run's where it placed the children, else
+        // the last real run's.
+        let last_start = match &placed {
+            Some(placed) => {
+                let starts = ChildStarts::of(placed, shown, seen.size());
+                let last = starts.last();
+                self.child_starts = Some(starts);
+                last
+            }
+            None => MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).starts.last(),
+        };
+        // Everything that bounds or sizes the scroll reads the content with that room.
+        let extent = content + past_end_room(scroll, content, seen.size(), last_start);
+        if let Some(placed) = placed {
             crate::contract::run::draw_bar_rules(&region_ui, &placed.line);
             let keeps = !self.scroll_bound && !self.follows_end;
             follow_anchor(ctx, (&placed, scroll, keeps), (extent, seen.size()), (&mut self.offset, self.offset_at_read), &mut self.anchor);
@@ -2023,8 +2091,17 @@ impl BodyHooks<'_> {
         let mut footer_ui = plan.frame().region(ui, "footer", at);
         let share = plan.share(false);
         let (comp, core) = pass.split();
-        let mut bcx =
-            BodyCx::new(plan.body_id, plan.region_env.view(), plan.resolved, at, &mut *core.memory, &mut plan.open, plan.gate.as_mut(), Some(share));
+        let mut bcx = BodyCx::new(
+            plan.body_id,
+            plan.region_env.view(),
+            plan.resolved,
+            at,
+            &mut *core.memory,
+            &mut plan.open,
+            plan.gate.as_mut(),
+            Some(share),
+            plan.id,
+        );
         let installed = Env::install_for(&footer_ui, plan.footer_env.clone());
         comp.fill_footer(&mut footer_ui, &mut bcx);
         Env::restore(&plan.ctx, installed);
@@ -2083,6 +2160,7 @@ impl BodyHooks<'_> {
             &mut plan.open,
             plan.gate.as_mut(),
             Some(share),
+            plan.id,
         )
         .with_footer_fit(self.squeezed, retry);
         let installed = Env::install_for(&footer_ui, plan.footer_env.clone());

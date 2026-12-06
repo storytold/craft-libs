@@ -123,8 +123,8 @@ pub struct Scoped {
     /// The surface the scope's content sits on: the innermost container surface that paints a fill, set by that
     /// container for its body. The window's background at the root and where a layer starts.
     pub(crate) surface: SurfaceKind,
-    /// The placed rect of the nearest enclosing container whose surface is a panel, for `Anchor::Panel`.
-    #[allow(dead_code)] // P3(controls-w7): ct.C10
+    /// The placed rect of the nearest enclosing container whose surface is a panel, in that container's layer space,
+    /// for `Anchor::Panel`. Not part of `key`: it moves whenever a panel resizes, and only a layer that opens reads it.
     pub(crate) panel_rect: Option<Rect>,
     /// The key of everything above that the style cache depends on.
     #[doc(hidden)]
@@ -523,6 +523,8 @@ impl Scoped {
         self.item_facts = None;
         self.ink = Ink::default();
         self.surface = SurfaceKind::Background;
+        // A panel rect is in its layer's space: a layer's content sees only its own panels.
+        self.panel_rect = None;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
     }

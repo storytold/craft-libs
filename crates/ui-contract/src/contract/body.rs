@@ -144,6 +144,8 @@ pub(super) struct BodyHooks<'b> {
     end_fit: Option<f32>,
     end_unfit: Option<f32>,
     extent: Option<Vec2>,
+    /// Where the keyed children started in this run, when it laid the scrolled content out; recorded with `extent`.
+    child_starts: Option<scroll::ChildStarts>,
     /// The content extent a measuring run found that leaves another view than the one the run laid the content out
     /// for: the run lays it out again at that view.
     view_moves: Option<(f32, f32)>,
@@ -267,6 +269,7 @@ impl<'b> BodyHooks<'b> {
             end_fit: None,
             end_unfit: None,
             extent: None,
+            child_starts: None,
             view_moves: None,
             lane_overflows: None,
             view: None,

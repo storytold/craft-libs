@@ -487,3 +487,81 @@ fn a_release_outside_the_window_picks_the_colour_under_the_pointer_on_any_monito
     assert_eq!(color, under(&monitors[1]), "the pixel under the pointer on the monitor it is over");
     assert_ne!(color, under(&monitors[0]), "not the same coordinates on the first monitor");
 }
+
+/// An armed pick waits while the pointer is over the app's window, on its last pixel too, and the OS reporting the
+/// pointer gone (what it sends one pixel out) starts the capture once, though the pass it left in runs again. The
+/// window losing the focus and a second arm end the wait; a host answer completes it for its owner only, and
+/// `answer_armed` completes the waiting pick once.
+#[trial]
+fn an_armed_pick_waits_in_the_app_starts_when_the_pointer_leaves_ends_on_focus_loss_and_takes_a_host_answer() {
+    use craft_ui::testing::pointer;
+    let pick = Rc::new(RefCell::new(ScreenPick::new()));
+    let starts = Rc::new(Cell::new(0_u32));
+    let rerun = Rc::new(Cell::new(false));
+    let (shared, counted, discard) = (pick.clone(), starts.clone(), rerun.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if frame::discardable(ui.ctx()) && discard.replace(false) {
+            frame::discard_pass(ui.ctx(), "rerun the pass the pointer left in");
+        }
+        let mut pick = shared.borrow_mut();
+        let counted = counted.clone();
+        pick.tick_with(ui.ctx(), 1, &move || -> Box<dyn CaptureSource> {
+            counted.set(counted.get() + 1);
+            Box::new(StillCapture::new(Ok(craft_platform::screen::Capture::Images(vec![monitor([0, 0], [200, 150], 1)]))))
+        });
+        ScreenColorPicker::new(&mut pick, "Test").show(ui);
+    });
+    fixture.window(vec2(300.0, 200.0));
+    fixture.settle();
+    let key = ScreenPick::key("a");
+
+    // The pointer on the window's last pixel is over it: the pick stays armed and captures nothing.
+    fixture.frame(vec![pointer::moved(Pos2::new(299.5, 199.5))]);
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]).frame(vec![]);
+    assert_eq!(pick.borrow().armed(), Some(key), "an armed pick waits over the window");
+    assert_eq!(starts.get(), 0, "and starts no capture");
+
+    // The window losing the focus ends the wait.
+    fixture.frame(vec![pointer::window_blurred()]);
+    assert_eq!(pick.borrow().armed(), None, "focus loss ends the armed pick");
+    fixture.frame(vec![egui::Event::WindowFocused(true)]);
+
+    // A second arm ends the wait too.
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]);
+    pick.borrow_mut().arm("b");
+    fixture.frame(vec![]);
+    assert_eq!(pick.borrow().armed(), None, "a second arm ends the armed pick");
+
+    // A host answer completes the armed pick of its owner only.
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]);
+    pick.borrow_mut().answer("b", PICKED);
+    assert_eq!(pick.borrow().armed(), Some(key), "another owner's answer leaves the pick armed");
+    pick.borrow_mut().answer("a", PICKED);
+    fixture.frame(vec![]);
+    assert_eq!(pick.borrow_mut().take("a"), Some(PICKED), "the owner's answer is its colour");
+    assert_eq!(pick.borrow().armed(), None, "and ends the pick");
+
+    // `answer_armed` completes whatever pick waits, once.
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]);
+    assert!(pick.borrow_mut().answer_armed(PICKED), "a waiting pick takes the answer");
+    assert_eq!(pick.borrow_mut().take("a"), Some(PICKED), "for its owner");
+    assert!(!pick.borrow_mut().answer_armed(PICKED), "with nothing waiting no pick takes it");
+    assert_eq!(starts.get(), 0, "no wait so far captured");
+
+    // The pointer leaving the window starts the capture, once across both passes of the frame.
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]);
+    rerun.set(true);
+    fixture.frame(vec![pointer::gone()]);
+    assert!(fixture.passes() > 1, "the frame the pointer left in ran its pass again");
+    assert_eq!(starts.get(), 1, "the pointer leaving starts one capture");
+    assert!(pick.borrow().busy(), "the capture windows show");
+    assert_eq!(pick.borrow().armed(), Some(key), "for the armed owner");
+    pick.borrow_mut().cancel();
+    fixture.settle();
+    assert!(!pick.borrow().busy() && pick.borrow_mut().take("a").is_none(), "a cancel ends it without a colour");
+}

@@ -199,15 +199,16 @@ impl crate::runtime::env::EnvValue for LayerFloor {
     }
 }
 
-/// The anchor a layer opened by `opener` hangs from: the opener's own, else the layer's `Pointer` or `Corner`
-/// place, else the pointer for a context request a secondary release made, else the rect a key's context request
-/// named, else the opener's rect.
+/// The anchor a layer opened by `opener` hangs from: the opener's own, else the layer's `Pointer`, `Corner`, `Parent`
+/// or `Panel` place, else the pointer for a context request a secondary release made, else the rect a key's context
+/// request named, else the opener's rect. A `Panel` still here had no enclosing panel (the container step turns one
+/// it finds into a rect), and the placement hangs it from the opener's rect.
 pub(super) fn opener_anchor(opener: &Opener, opening: Opening, place: &Place) -> Anchor {
     if let Some(anchor) = &opener.anchor {
         return anchor.clone();
     }
     match (place, opening) {
-        (Place::Anchored { anchor: anchor @ (Anchor::Pointer | Anchor::Corner(..) | Anchor::Parent), .. }, _) => anchor.clone(),
+        (Place::Anchored { anchor: anchor @ (Anchor::Pointer | Anchor::Corner(..) | Anchor::Parent | Anchor::Panel), .. }, _) => anchor.clone(),
         (_, Opening::Pointer) => Anchor::Pointer,
         (_, Opening::At(rect)) => Anchor::Rect(rect),
         (_, Opening::Plain) => Anchor::Response,

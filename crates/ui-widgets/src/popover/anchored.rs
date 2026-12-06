@@ -2,8 +2,8 @@
 
 use crate::contract::overlay::{Anchor, Dismiss, OverlayFit};
 use crate::contract::{
-    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, NoValue, Outcome, Overlay, POPOVER_PAD, Pad, Props as _, Role, SaveKey,
-    Trigger,
+    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, Mount, NoValue, Outcome, Overlay, POPOVER_PAD,
+    Pad, Props as _, Role, SaveKey, Trigger,
 };
 use crate::runtime::env::Label;
 use crate::runtime::focus::{FocusPolicy, Initial};
@@ -79,13 +79,17 @@ pub struct Popover<'a> {
     props: ContainerProps,
     open: Bind<'a, bool>,
     closed: Option<CloseReason>,
+    header: Option<HeaderFn<'a>>,
 }
+
+/// The closure that fills a popover's header region.
+type HeaderFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
 impl<'a> Popover<'a> {
     /// A popover named `label`, open while `open` is true.
     pub fn new(label: impl Into<Label>, open: Bind<'a, bool>) -> Self {
         let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(POPOVER_PAD).mount(Mount::Layer(Overlay::popover()));
-        Popover { common: Common::new(), props, open, closed: None }.label(label)
+        Popover { common: Common::new(), props, open, closed: None, header: None }.label(label)
     }
 
     /// The popover has no surface and no padding of its own: its content (a `Bar` with `surface(SurfaceKind::Floating)`)
@@ -134,9 +138,10 @@ impl<'a> Popover<'a> {
     /// A header region filled by `header`, a move handle over a rule: the popover becomes movable, and
     /// `cx.request_close()` in the header closes it with `CloseReason::Requested`.
     #[must_use]
-    pub fn header(self, header: impl FnMut(&mut Ui, &mut crate::contract::BodyCx<'_>) + 'a) -> Self {
-        let _ = header;
-        todo!("ct.C37")
+    pub fn header(mut self, header: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.props = self.props.header(HeaderRegion::new().band(DragBand::Move).rule(true));
+        self.header = Some(Box::new(header));
+        self.overlay(|overlay| overlay.movable(true))
     }
 
     /// Hangs the popover from `at`, a point in the parent's layer space, instead of from an opener.
@@ -232,6 +237,12 @@ impl Container for Popover<'_> {
 
     fn closed(&mut self, why: CloseReason) {
         self.closed.get_or_insert(why);
+    }
+
+    fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        if let Some(header) = self.header.as_mut() {
+            header(ui, cx);
+        }
     }
 }
 

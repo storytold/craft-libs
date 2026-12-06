@@ -594,8 +594,12 @@ pub fn held_in_any_window(ctx: &Context) -> Buttons {
 /// True while any live viewport's pass record holds a pointer position: the OR of the per-viewport records
 /// [`held_in_any_window`] reads. Filled from the OS enter and leave events on every platform.
 pub fn over_any_window(ctx: &Context) -> bool {
-    let _ = ctx;
-    todo!("ct.C36a")
+    crate::runtime::replay::note_input(ctx, Input::Pointer);
+    let mut over = false;
+    PerViewport::<Stamped<Arc<PassPointer>>>::each(ctx, |record| {
+        over |= record.value().frame.as_ref().is_some_and(|frame| frame.pos.is_some());
+    });
+    over
 }
 
 /// The press state of the running pass. A tracked input (`Input::Press`): a memoized view that reads it runs on a

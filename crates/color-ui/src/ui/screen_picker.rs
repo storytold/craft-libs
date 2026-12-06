@@ -18,6 +18,7 @@
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
+use craft_behavior::CursorPriority;
 use craft_cms::{Builtin, Intent, Profile, Transform};
 use craft_host::Wake;
 use craft_host::target::Caps;
@@ -27,10 +28,12 @@ use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{Pattern, Props as _, Show as _, ShowContainer as _};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::{cursor, pointer};
 use craft_ui::runtime::windows::{ScreenshotSlot, WindowHost};
 use egui::{Color32, Context, Pos2, Rect, Ui, pos2, vec2};
 
 use super::ScreenPickGesture;
+use super::eyedropper::eyedropper_cursor;
 
 pub(crate) mod capture;
 #[cfg(feature = "suite")]
@@ -188,6 +191,8 @@ struct Hold {
 ///   running pick.
 /// - After a click on the picker's button the capture of each monitor shows in a window over that monitor until the
 ///   pick ends.
+/// - An [`arm`](Self::arm)ed pick waits over the app's windows: the host answers a click on its own content
+///   ([`answer`](Self::answer)), and the pointer leaving every app window starts the capture.
 #[derive(Default)]
 pub struct ScreenPick {
     request: Option<u64>,
@@ -208,12 +213,10 @@ pub struct ScreenPick {
     zoom: usize,
     /// Counts the picks, so each pick's capture windows are new windows.
     generation: u64,
-}
-
-fn key_of(owner: impl Hash) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    owner.hash(&mut hasher);
-    hasher.finish()
+    /// The owner of a pick that waits over the app's windows ([`arm`](Self::arm)) and has no capture yet.
+    armed: Option<u64>,
+    /// A pick that ended outside a pass left captured images in the store; the next settle drops them.
+    drop_captures: bool,
 }
 
 /// The capture windows of a running pick, one over each captured monitor. Show it once per pass, after the app's UI.
@@ -233,9 +236,13 @@ impl<'a> ScreenColorPicker<'a> {
     /// Shows the capture windows of `pick`'s running pick, one over each captured monitor, borderless and above every other
     /// window; `app` is the app's name, for the windows' title. A click picks the pixel under it, as a release outside
     /// the app's windows does; Escape, a right-click or closing a window cancels. The wheel steps the loupe's zoom
-    /// ([`LOUPE_ZOOM`]). Every window closes when the pick ends.
+    /// ([`LOUPE_ZOOM`]). Every window closes when the pick ends. While a pick is armed or runs, the pointer over the
+    /// window `show` runs in is the eyedropper, above what any component under it asks for.
     pub fn show(self, ui: &mut Ui) {
         let ScreenColorPicker { pick, app } = self;
+        if pick.armed().is_some() {
+            cursor::request(ui.ctx(), eyedropper_cursor().into(), CursorPriority::Drag);
+        }
         if pick.images.is_empty() || pick.answer.is_some() {
             return;
         }
@@ -245,7 +252,7 @@ impl<'a> ScreenColorPicker<'a> {
         let (mut picked, mut cancelled, mut notches) = (None, false, 0);
         for (n, snapshot) in pick.images.iter().enumerate() {
             let [x, y, w, h] = capture::area(snapshot).cover();
-            let key = key_of((pick.generation, n));
+            let key = ScreenPick::key((pick.generation, n));
             let window = CaptureWindow::new(title.clone(), Rect::from_min_size(pos2(x, y), vec2(w, h))).id_salt((
                 "craft-color-ui screen pick",
                 pick.generation,
@@ -279,46 +286,59 @@ impl ScreenPick {
         Self::default()
     }
 
-    /// Waits over the app's windows with the painted eyedropper and captures when the pointer leaves; Escape, focus
-    /// loss or a second arm ends it.
-    #[allow(dead_code)] // P3(controls-w7): ct.C36
+    /// Waits over the app's windows with the painted eyedropper and captures when the pointer leaves; Escape (the
+    /// host's [`cancel`](Self::cancel)), focus loss or a second arm ends it. While it waits the host may sample its own
+    /// content under a click and [`answer`](Self::answer) it. Nothing happens while a pick runs or waits for its
+    /// capture.
     pub fn arm(&mut self, owner: impl Hash) {
-        let _ = owner;
-        todo!("ct.C36")
+        if self.owner.is_some() || self.request.is_some() {
+            return;
+        }
+        self.armed = match self.armed {
+            Some(_) => None,
+            None => Some(Self::key(owner)),
+        };
     }
 
-    /// Completes a pick of `owner` with a host sample `color`.
-    #[allow(dead_code)] // P3(controls-w7): ct.C36
+    /// Completes a pick of `owner` with a host sample `color`, as a capture would: [`take`](Self::take) gives it to
+    /// the owner and the capture windows close. A pick of another owner is left alone.
     pub fn answer(&mut self, owner: impl Hash, color: Srgba) {
-        let _ = (owner, color);
-        todo!("ct.C36")
+        if self.armed().is_some_and(|key| key == Self::key(owner)) {
+            self.answer_armed(color);
+        }
     }
 
-    /// The key of the pick that waits, if one does.
-    #[allow(dead_code)] // P3(controls-w7): ct.C36
+    /// The key of the pick that is armed or runs, if one does: the host routes its own clicks to it.
     pub fn armed(&self) -> Option<u64> {
-        todo!("ct.C36")
+        self.armed.or(self.owner)
     }
 
-    /// Completes whatever pick is waiting with `color` and returns true when one was, for a host that holds only the
-    /// [`armed`](Self::armed) key.
-    #[allow(dead_code)] // P3(controls-w7): ct.C36
+    /// Completes whatever pick is armed or runs with `color` and returns true when one was, for a host that holds
+    /// only the [`armed`](Self::armed) key.
     pub fn answer_armed(&mut self, color: Srgba) -> bool {
-        let _ = color;
-        todo!("ct.C36")
+        if let Some(armed) = self.armed.take() {
+            // An armed pick has no capture yet: it completes as a capture that answered at once.
+            self.owner = Some(armed);
+        } else if self.owner.is_none() {
+            return false;
+        }
+        self.answer = Some(Ok(Some(color)));
+        // The capture windows' images leave the store in the next tick, which has the context.
+        self.conclude();
+        true
     }
 
     /// The key `owner` is known by, as [`armed`](Self::armed) reports it.
-    #[allow(dead_code)] // P3(controls-w7): ct.C36
     pub fn key(owner: impl Hash) -> u64 {
-        let _ = owner;
-        todo!("ct.C36")
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        owner.hash(&mut hasher);
+        hasher.finish()
     }
 
-    /// Asks for a pick for `owner`; nothing happens while another pick runs.
+    /// Asks for a pick for `owner`; nothing happens while another pick runs, waits for its capture or is armed.
     pub fn start(&mut self, owner: impl Hash) {
-        if self.owner.is_none() && self.request.is_none() {
-            self.request = Some(key_of(owner));
+        if self.owner.is_none() && self.request.is_none() && self.armed.is_none() {
+            self.request = Some(Self::key(owner));
         }
     }
 
@@ -338,6 +358,22 @@ impl ScreenPick {
     pub fn tick_with(&mut self, ctx: &Context, target: u64, start: &dyn Fn() -> Box<dyn CaptureSource>) {
         if self.completed.is_some() && self.target != Some(target) {
             self.completed = None;
+        }
+        if std::mem::take(&mut self.drop_captures) {
+            capture::store(ctx).clear(ctx);
+        }
+        if let Some(armed) = self.armed {
+            // Both facts are per-window records the OS fills (enter, leave and focus events), not this pass's
+            // events, so a second pass of the frame reads them as the first did; the first pass that starts the
+            // capture also clears `armed`, so the second starts nothing.
+            self.target = Some(target);
+            if !WindowHost::of(ctx).any_focused() {
+                self.armed = None;
+            } else if !pointer::over_any_window(ctx) && pointer::held_in_any_window(ctx).is_empty() {
+                // The pointer on a window's edge pixel is still over it; one pixel out the OS reports it gone.
+                self.armed = None;
+                self.request = Some(armed);
+            }
         }
         if let Some(owner) = self.request.take() {
             self.completed = None;
@@ -385,22 +421,31 @@ impl ScreenPick {
         self.settle(ctx);
     }
 
-    /// Ends the pick with the answer it has.
+    /// Ends the pick with the answer it has, and drops the images of capture windows that closed.
     fn settle(&mut self, ctx: &Context) {
-        let Some(answer) = self.answer.take() else { return };
+        if self.conclude() {
+            ctx.request_repaint();
+        }
+        if std::mem::take(&mut self.drop_captures) {
+            capture::store(ctx).clear(ctx);
+        }
+    }
+
+    /// Ends the pick with the answer it has; true when it had one. The captured images are dropped from the store by
+    /// the next [`settle`](Self::settle).
+    fn conclude(&mut self) -> bool {
+        let Some(answer) = self.answer.take() else { return false };
         let owner = self.owner.take();
         self.source = None;
         self.release = None;
-        if !self.images.is_empty() {
-            capture::store(ctx).clear(ctx);
-        }
+        self.drop_captures |= !self.images.is_empty();
         self.images.clear();
         match answer {
             Ok(Some(color)) => self.completed = owner.map(|owner| (owner, color)),
             Ok(None) => {}
             Err(notice) => self.notice = Some(notice),
         }
-        ctx.request_repaint();
+        true
     }
 
     /// Whether a pick runs or waits for its capture; the picker's button is disabled meanwhile.
@@ -413,8 +458,9 @@ impl ScreenPick {
         caps.contains(Caps::SCREEN_CAPTURE) && !self.unsupported
     }
 
-    /// Cancels a running or requested pick: Esc, a closed capture window and a right-click all end here.
+    /// Cancels an armed, running or requested pick: Esc, a closed capture window and a right-click all end here.
     pub fn cancel(&mut self) {
+        self.armed = None;
         if self.owner.is_some() {
             self.answer = Some(Ok(None));
         } else {
@@ -425,7 +471,7 @@ impl ScreenPick {
 
     /// The colour `owner` picked, once. Only the owner takes it.
     pub fn take(&mut self, owner: impl Hash) -> Option<Srgba> {
-        let key = key_of(owner);
+        let key = Self::key(owner);
         if self.completed.as_ref().is_some_and(|(id, _)| *id == key) { self.completed.take().map(|(_, color)| color) } else { None }
     }
 
@@ -461,7 +507,7 @@ impl ScreenPick {
     /// samples the app's last frame each pass (the colour returned); a release inside takes the colour under it, and
     /// a release outside the app's windows starts the capture.
     pub fn hold(&mut self, ctx: &Context, owner: impl Hash, gesture: ScreenPickGesture) -> Option<Srgba> {
-        let key = key_of(&owner);
+        let key = Self::key(&owner);
         if self.busy() {
             self.hold = None;
             return None;

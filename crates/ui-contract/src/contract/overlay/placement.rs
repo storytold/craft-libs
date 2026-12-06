@@ -22,6 +22,8 @@ pub(crate) fn resolve_anchor(ctx: &Context, id: Id, overlay: &Overlay, own: Rect
             Anchor::Rect(rect) | Anchor::Corner(rect, _) => to_screen * rect,
             Anchor::Point(at) => to_screen * Rect::from_min_max(at, at),
             Anchor::Parent => parent_rect(ctx).unwrap_or(to_screen * opener.rect),
+            // Includes `Panel`: the container step turns one inside a panel into that panel's rect, so one left here
+            // had no panel and hangs from the opener.
             _ => to_screen * opener.rect,
         };
     }

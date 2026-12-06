@@ -276,7 +276,7 @@ pub(super) const HOTSPOT: [f32; 2] = [2.0, 22.0];
 /// The one eyedropper tool cursor, with its hotspot: the eyedropper tool, the dropper and the armed screen picker show
 /// it.
 pub fn eyedropper_cursor() -> PaintedCursor {
-    todo!("ct.C36c")
+    PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None)
 }
 
 /// The ring's outer radius in points.
@@ -403,7 +403,7 @@ impl CanvasTool for EyedropperTool<'_> {
         if cx.precise() {
             return PaintedCursor::Crosshair.into();
         }
-        PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None).into()
+        eyedropper_cursor().into()
     }
 
     fn autoscrolls(&self) -> bool {

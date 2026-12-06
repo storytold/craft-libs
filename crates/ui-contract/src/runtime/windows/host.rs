@@ -364,9 +364,10 @@ impl WindowHost {
     /// True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet
     /// counts as focused.
     pub fn any_focused(&self) -> bool {
-        let live = crate::runtime::egui::pass::live_viewports(&self.ctx);
-        let reported = |viewport| PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.facts.map(|facts| facts.focused)).flatten();
-        live.is_empty() || live.into_iter().any(|viewport| reported(viewport) != Some(false))
+        // The open windows come from the input: a record may not exist yet for a window that has run no pass.
+        viewports::reported(&self.ctx).iter().any(|(viewport, _)| {
+            PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.facts).flatten().is_none_or(|facts| facts.focused)
+        })
     }
 
     /// The window that has the keys: the one the platform reports focused, else the main window. A key the platform
