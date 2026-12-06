@@ -676,9 +676,8 @@ impl<'a> GraphEditor<'a> {
         }
     }
 
-    /// The handles: a drag moves one, or with Alt breaks the pair.
+    /// The plot itself: a click on empty graph clears, a drag sweeps a box.
     fn press_plot(&mut self, cx: &mut Cx<'_, Self>, hold: &Hold, axis: &TimeAxis, frame: &Frame, left: f32) {
-        // The plot itself: a click on empty graph clears, a drag sweeps a box.
         let press = cx.part(PLOT).press;
         if primary(&press) {
             match press.phase {
@@ -719,6 +718,7 @@ impl<'a> GraphEditor<'a> {
         }
     }
 
+    /// The handles: a drag moves one, or with Alt breaks the pair.
     fn press_handles(&mut self, cx: &mut Cx<'_, Self>, hold: &Hold, axis: &TimeAxis, frame: &Frame, left: f32, shown_range: (f64, f64)) {
         let handles: Vec<_> = self
             .keys_of_curves()
