@@ -39,8 +39,8 @@ names a method differently, or lacks one, says so in its table (`Methods::NONE` 
 The app hands the crate its control channel as a `Request`; the crate never knows the app's
 internals. Using VectorCraft's channel (the same one the desktop control server uses) as the example:
 
-`page::reply` converts a reply receiver into a future and a wake function. Install the wake function
-on the request's reply sender before dispatch; a send or the last sender being dropped wakes the future.
+`page::reply` converts a reply receiver into a future that resolves with the reply, or with an error once
+the sender is dropped unanswered.
 
 ```rust
 use std::rc::Rc;
@@ -50,11 +50,9 @@ use craft_web_api::page::{self, PageApi, Request};
 
 // Send a ControlRequest to the app and await its reply object ({ok, result} / {ok: false, error}).
 let request: Request = Rc::new(move |method: String, params: serde_json::Value| {
-    let (mut req, rx) = ControlRequest::new(method, params);
-    let (wake, reply) = page::reply(rx);
-    req.reply.on_send(wake);
+    let (req, rx) = ControlRequest::new(method, params);
     control_tx.send(req);
-    reply
+    page::reply(rx) // resolves when the app answers the request
 });
 let page = Rc::new(PageApi::new("vectorcraft", Methods::default(), request));
 page.install()?; // window.vectorcraft

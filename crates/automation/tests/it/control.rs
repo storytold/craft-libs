@@ -799,3 +799,16 @@ fn idle_unauthenticated_connections_are_limited() {
     drop((stream, reader));
     assert!(nothing_more_dispatched(&rx, server, &ended, 1));
 }
+
+/// A request's reply is a plain `Sender<ControlResponse>`: an app may swap in its own channel (to read the answer
+/// itself and pass it on later) and send on the one it took out.
+#[trial]
+fn a_requests_reply_is_a_plain_sender_the_app_can_swap() {
+    let (mut req, original) = ControlRequest::new("ui.click", json!({}));
+    let (mine, answers): (std::sync::mpsc::Sender<ControlResponse>, Receiver<ControlResponse>) = channel();
+    let taken = std::mem::replace(&mut req.reply, mine);
+    req.reply.send(json!({"ok": true, "result": "first"})).expect("the swapped-in channel takes the reply");
+    assert_eq!(answers.recv_timeout(Duration::from_secs(1)), Ok(json!({"ok": true, "result": "first"})));
+    taken.send(json!({"ok": true, "result": "passed on"})).expect("the original sender still reaches the transport");
+    assert_eq!(original.recv_timeout(Duration::from_secs(1)), Ok(json!({"ok": true, "result": "passed on"})));
+}
