@@ -287,6 +287,9 @@ impl TestImage {
                 w.string("mask");
                 w.end();
                 let hs = w.slot();
+                if self.version >= 26 {
+                    w.ptr(0); // v26 channel/mask effect-list terminator.
+                }
                 let h = hierarchy(&mut w, layer.width, layer.height, bytes, mask, self.compression);
                 w.patch(hs, h);
             }
@@ -302,6 +305,9 @@ impl TestImage {
             }
             w.end();
             let hs = w.slot();
+            if self.version >= 26 {
+                w.ptr(0); // Saved channels have the same v26 effect-list tail as masks.
+            }
             let h = hierarchy(&mut w, self.width, self.height, bytes, data, self.compression);
             w.patch(hs, h);
         }
@@ -1129,15 +1135,16 @@ fn duplicate_parasites_keep_order_and_last_value() {
 #[test]
 fn a_user_unit_property_is_measured_not_trusted() {
     // PROP_USER_UNIT's length word is wrong in every release: three strings (XCF 21+) or five.
-    // Which it is, is decided by whether a property header follows the third: a fourth string
-    // shorter than 64 bytes would look like one, so the five-string case here has a long one.
+    // The file version determines the layout; following properties do not identify
+    // how many strings belong to a unit.
     let long = "s".repeat(70);
-    for strings in [3, 5] {
+    for (strings, singular) in [(3, "s"), (5, "s"), (5, long.as_str())] {
         let mut img = TestImage::rgb8(2, 2);
+        img.version = if strings == 3 { 21 } else { 20 };
         let mut unit = W { out: Vec::new(), wide: true };
         unit.out.extend_from_slice(&25.4f32.to_be_bytes());
         unit.u32(2);
-        (0..strings).for_each(|i| unit.string(["id", "sym", "abbr", long.as_str(), "plural"][i]));
+        (0..strings).for_each(|i| unit.string(["id", "sym", "abbr", singular, "plural"][i]));
         img.image_props.push((24, unit.out));
         img.image_props.push((19, [96.0f32, 96.0].into_iter().flat_map(f32::to_be_bytes).collect()));
         img.layers.push(TestLayer::rgba("L", 2, 2, rgba(2, 2, |_, _| [4, 5, 6, 255])));
@@ -1184,4 +1191,37 @@ fn channel_names_are_charged_to_the_metadata_budget() {
     let results: Vec<_> = (0..40).map(|i| xcf.channel(i, &mut budget, GO).map(|(c, _)| c.name.len())).collect();
     assert!(results[..32].iter().all(|r| *r == Ok(MAX_STRING - 1)), "32 copies fit the 32 MiB budget");
     assert!(results[32..].iter().all(|r| *r == Err(Error::Invalid("channel metadata exceeds the budget".into()))));
+}
+
+#[test]
+fn tiles_before_the_level_table_cannot_consume_its_dimensions() {
+    for complete in [false, true] {
+        let mut image = TestImage::rgb8(2, 1);
+        image.compression = Compression::None;
+        let mut file = W { out: image.write(), wide: true };
+        let hierarchy = file.out.len();
+        for value in [2, 1, 4] {
+            file.u32(value);
+        }
+        let level_slot = file.slot();
+        file.ptr(0); // Mandatory hierarchy pointer-list terminator.
+        let pixels_at = file.out.len();
+        file.out.extend([22, 44, 66, 255]);
+        if complete {
+            file.out.extend([88, 110, 132, 255]);
+        }
+        let level = file.out.len();
+        file.patch(level_slot, level);
+        file.u32(2);
+        file.u32(1);
+        file.ptr(pixels_at);
+        file.ptr(0);
+        let xcf = open(&file.out).unwrap();
+        let result = xcf.hierarchy(hierarchy, 4, false, &mut 32, GO);
+        if complete {
+            assert_eq!(result.unwrap().data, [22_u8, 44, 66, 255, 88, 110, 132, 255].map(|v| f32::from(v) / 255.0));
+        } else {
+            assert!(result.is_err(), "level width bytes cannot become the second pixel");
+        }
+    }
 }
