@@ -391,6 +391,31 @@ fn the_default_composite_follows_the_decoded_size_limit() {
 }
 
 #[test]
+fn long_unicode_name_is_cut_on_a_character_boundary() {
+    // 254 units, then a character of two: the pair would pass 255 units and is left out whole.
+    let name = "a".repeat(254) + "\u{1F600}";
+    let mut b = PsdBuilder::new(4, 4);
+    b.push_layer(LayerSpec::new(name.clone(), 0, 0, 1, 1, PixelData::Rgba8(vec![0, 0, 0, 255])));
+    b.begin_group(GroupSpec::new(name));
+    b.end_group().unwrap();
+    let f = built(&b);
+    let names: Vec<String> = f.iter_layers().map(|l| l.name()).collect();
+    assert_eq!(names[0], "a".repeat(254));
+    assert_eq!(names[2], "a".repeat(254), "the group's name");
+    // The legacy name is cut at the same place: 127 emoji (254 units), then "AB".
+    let name = "\u{1F600}".repeat(127) + "AB";
+    let mut b = PsdBuilder::new(4, 4);
+    b.push_layer(LayerSpec::new(name, 0, 0, 1, 1, PixelData::Rgba8(vec![0, 0, 0, 255])));
+    let f = built(&b);
+    assert_eq!(f.layer(0).unwrap().record.name, [b"?".repeat(127), b"A".to_vec()].concat());
+    // A name of exactly 255 units is kept whole.
+    let full = "b".repeat(253) + "\u{1F600}";
+    let mut b = PsdBuilder::new(4, 4);
+    b.push_layer(LayerSpec::new(full.clone(), 0, 0, 1, 1, PixelData::Rgba8(vec![0, 0, 0, 255])));
+    assert_eq!(built(&b).layer(0).unwrap().name(), full);
+}
+
+#[test]
 fn a_solid_layer_writes_the_same_file_as_its_pixels() {
     let (w, h) = (300u32, 7u32);
     let n = (w * h) as usize;

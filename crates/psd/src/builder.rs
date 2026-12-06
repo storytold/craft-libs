@@ -142,7 +142,8 @@ pub struct MaskSpec {
 /// A raster layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayerSpec {
-    /// Name (written both as legacy Pascal name and `luni`).
+    /// Name (written both as legacy Pascal name and `luni`, cut to at most 255 UTF-16 code
+    /// units on a character boundary).
     pub name: String,
     /// Left edge.
     pub left: i32,
@@ -211,6 +212,19 @@ impl GroupSpec {
     pub fn new(name: impl Into<String>) -> Self {
         GroupSpec { name: name.into(), blend_mode: BlendMode::PassThrough, opacity: 255, visible: true, open: true }
     }
+}
+
+/// `name` cut to at most 255 UTF-16 code units, the longest name a layer can hold, before the
+/// character that would pass the limit (never inside a surrogate pair).
+fn layer_name(name: &str) -> &str {
+    let mut units = 0;
+    for (at, c) in name.char_indices() {
+        units += c.len_utf16();
+        if units > 255 {
+            return &name[..at];
+        }
+    }
+    name
 }
 
 /// Whether `dpi` is a resolution the 16.16 fixed-point fields store as more than zero.
@@ -455,7 +469,7 @@ impl PsdBuilder {
         }
         let mut flags = LayerFlags(0);
         flags.set_hidden(!spec.visible);
-        let mut blocks = vec![TaggedBlock::unicode_name(&spec.name), TaggedBlock::layer_id(id)];
+        let mut blocks = vec![TaggedBlock::unicode_name(layer_name(&spec.name)), TaggedBlock::layer_id(id)];
         if let Some(f) = spec.fill_opacity {
             blocks.push(TaggedBlock::fill_opacity(f));
         }
@@ -470,7 +484,7 @@ impl PsdBuilder {
             filler: 0,
             mask,
             blending_ranges: BlendingRanges::full(cc),
-            name: encode_legacy_name(&spec.name),
+            name: encode_legacy_name(layer_name(&spec.name)),
             blocks,
             extra_trailing: Vec::new(),
         })
@@ -514,9 +528,9 @@ impl PsdBuilder {
                         opacity: g.opacity,
                         flags,
                         blending_ranges: BlendingRanges::full(cc),
-                        name: encode_legacy_name(&g.name),
+                        name: encode_legacy_name(layer_name(&g.name)),
                         blocks: vec![
-                            TaggedBlock::unicode_name(&g.name),
+                            TaggedBlock::unicode_name(layer_name(&g.name)),
                             TaggedBlock::layer_id(id),
                             TaggedBlock::section_divider(kind, Some(g.blend_mode), None),
                         ],
