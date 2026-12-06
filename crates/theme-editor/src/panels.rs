@@ -85,10 +85,12 @@ impl<'a> ThemePanels<'a> {
                 let _ = MemoView::new(id, TokensProps { subject, saved, pick, reveal }, tokens_view).show(ui);
             }
             ThemePanel::Detail => {
+                // Only a picked colour has an editor to follow a gesture; without one the detail keys on the draft alone.
+                let live = matches!(&**pick, Some(Pick::Token(_))).then(|| session.live());
                 let props = DetailProps {
                     subject,
                     pick,
-                    live: session.live(),
+                    live,
                     read_only: ReadOnly::of(session.source()),
                     refused,
                     edits: Outbox::new(&mut self.edits),
@@ -159,7 +161,7 @@ struct DetailProps<'a> {
     subject: ThemeSubject<'a>,
     pick: &'a Tracked<Option<Pick>>,
     edits: Outbox<'a, SessionEdit>,
-    live: &'a Tracked<Option<Arc<ThemeDef>>>,
+    live: Option<&'a Tracked<Option<Arc<ThemeDef>>>>,
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
@@ -173,8 +175,8 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
     // Only a picked colour has an editor to follow a gesture; a detail without one does not read `live`.
     if let Some(pick) = &***pick {
         detail = detail.pick(pick);
-        if matches!(pick, Pick::Token(_)) {
-            let shown = (***live).as_deref().unwrap_or(subject.theme());
+        if let (Pick::Token(_), Some(live)) = (pick, live) {
+            let shown = (**live).as_deref().unwrap_or(subject.theme());
             detail = detail.editing(Editing { theme: shown, layer: &layer, read_only: *read_only, refused: (***refused).as_ref() });
         }
     }
