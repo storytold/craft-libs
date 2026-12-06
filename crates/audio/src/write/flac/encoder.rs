@@ -1,9 +1,10 @@
 //! The FLAC encoder (RFC 9639): planar integer samples (8–32 bit, 1–8 channels) → `fLaC`, STREAMINFO,
 //! a VORBIS_COMMENT naming the encoder, then fixed-size frames. Each channel of each frame is coded
 //! as constant, verbatim, a fixed polynomial predictor or linear prediction, whichever is smallest,
-//! with partitioned Rice codes; stereo frames also try left/side, side/right and mid/side. The
-//! STREAMINFO sizes and MD5 are only known at the end: [`Encoder::streaminfo`] is written over
-//! [`STREAMINFO_OFFSET`] once [`Encoder::finish`] has run.
+//! with partitioned Rice codes; of the linear prediction orders, only the one whose Levinson–Durbin
+//! error promises the fewest bits is coded (the best three at level 8). Stereo frames also try
+//! left/side, side/right and mid/side. The STREAMINFO sizes and MD5 are only known at the end:
+//! [`Encoder::streaminfo`] is written over [`STREAMINFO_OFFSET`] once [`Encoder::finish`] has run.
 //!
 //! From FilmCraft's `filmcraft-flac` (storytold/filmcraft@8fda2f2).
 
@@ -104,6 +105,13 @@ impl Encoder {
             md5: super::md5::Md5::default(), // NOSONAR
             window: Vec::new(),
         })
+    }
+
+    /// Code every linear prediction order fully instead of the best estimated ones: the reference
+    /// the size tests compare with.
+    #[cfg(all(test, feature = "flac-decode"))]
+    pub(super) fn code_every_order(&mut self) {
+        self.effort.lpc_coded = usize::MAX;
     }
 
     /// `fLaC`, the STREAMINFO block (sizes and MD5 unknown yet: see [`Encoder::streaminfo`]) and a
@@ -268,5 +276,49 @@ impl Encoder {
         self.min_frame = if self.min_frame == 0 { size } else { self.min_frame.min(size) };
         self.max_frame = self.max_frame.max(size);
         data
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "flac-decode")]
+mod tests {
+    use super::*;
+
+    /// Two seconds of synthesised speech over a guitar, 44.1 kHz 16-bit stereo
+    /// (`tests/fixtures/speech-guitar.py`).
+    fn clip() -> Vec<Vec<i32>> {
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/speech-guitar.flac")).unwrap();
+        crate::flac::decode(&bytes).unwrap().channels
+    }
+
+    fn encode(planar: &[Vec<i32>], level: u8, every_order: bool) -> Vec<u8> {
+        let mut enc = Encoder::new(EncoderConfig { level, ..EncoderConfig::new(44_100, 2, 16) }).unwrap();
+        if every_order {
+            enc.code_every_order();
+        }
+        let mut file = enc.header(&[]);
+        let refs: Vec<&[i32]> = planar.iter().map(Vec::as_slice).collect();
+        file.extend(enc.encode(&refs).unwrap());
+        file.extend(enc.finish());
+        let at = STREAMINFO_OFFSET as usize;
+        file[at..at + 34].copy_from_slice(&enc.streaminfo());
+        file
+    }
+
+    /// Coding only the best estimated linear prediction orders makes files at most 0.1% larger
+    /// than coding every order, at each level that searches orders; they still decode to the clip,
+    /// and level 8 stays the smallest level.
+    #[test]
+    fn estimated_orders_cost_at_most_a_tenth_of_a_percent() {
+        let clip = clip();
+        let mut sizes = Vec::new();
+        for level in 3..=8 {
+            let file = encode(&clip, level, false);
+            let every = encode(&clip, level, true).len();
+            assert!(file.len() * 1000 <= every * 1001, "level {level}: {} bytes, {every} coding every order", file.len());
+            assert_eq!(crate::flac::decode(&file).unwrap().channels, clip, "level {level}");
+            sizes.push(file.len());
+        }
+        assert!(sizes[5] <= sizes[4], "level 8 is larger than level 7: sizes of levels 3-8 {sizes:?}");
     }
 }
