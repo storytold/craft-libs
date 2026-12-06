@@ -9,6 +9,7 @@ use egui::{CornerRadius, Pos2, Rect as ScreenRect, Vec2};
 use kurbo::Point;
 use serde::{Deserialize, Serialize};
 
+use super::drag::{PressRule, cursor_over};
 use super::lasso::{DraftKey, draft_command, outline_access};
 use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionProbe, SelectionShape};
 
@@ -475,10 +476,21 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         if self.tool.outline.as_ref().is_some_and(|o| !o.down) { ToolClaims::NONE.keyboard().deletes() } else { ToolClaims::NONE }
     }
 
-    /// The width circle under the canvas's precise cursor (`width * zoom`, at least the slop); otherwise the arrow on
-    /// the pointer with the lasso icon beside it and the operation's badge.
+    /// With no outline open, over the selection: the Lasso's cursors there ([`cursor_over`]: the move cursor, the
+    /// scissors with Cmd and Cmd+Shift, the copy badge with Cmd+Alt), also under the precise cursor. Otherwise the
+    /// width circle under the canvas's precise cursor (`width * zoom`, at least the slop), else the arrow on the
+    /// pointer with the lasso icon beside it and the operation's badge.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
+        if tool.outline.is_none()
+            && let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx))
+        {
+            // Cmd+Shift shows the scissors as Cmd does; what a press there does is unchanged.
+            let mods = if cx.mods.cmd && cx.mods.shift && !cx.mods.alt { Mods { shift: false, ..cx.mods } } else { cx.mods };
+            if let Some(over) = cursor_over(self.probe, place.doc(pointer.pos), mods, tool.bar, PressRule::Drags, None) {
+                return over;
+            }
+        }
         if cx.precise()
             && let Some(place) = Place::of(cx)
         {
