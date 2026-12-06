@@ -214,5 +214,5 @@ fn a_seed_drag_reruns_only_the_basics_and_builds_once_at_its_commit() {
         assert_eq!(editor.builds(), 0, "an update builds nothing");
     }
     editor.edit(SessionEdit::commit(DRAG));
-    assert_eq!(editor.builds(), 1, "the commit builds one explanation");
+    assert_eq!(editor.builds(), 2, "the commit builds one explanation and one diff, which the token browser reads");
 }

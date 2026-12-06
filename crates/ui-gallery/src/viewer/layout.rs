@@ -77,6 +77,8 @@ pub enum PanelId {
     AppSizes,
     /// The theme's name, variants, seeds, shape and icons.
     Basics,
+    /// The differences between the saved theme and the draft.
+    Changes,
 }
 
 impl PanelId {
@@ -100,6 +102,7 @@ impl PanelId {
             PanelId::Problems => "Problems".to_owned(),
             PanelId::AppSizes => "App sizes".to_owned(),
             PanelId::Basics => "Basics".to_owned(),
+            PanelId::Changes => "Changes".to_owned(),
         }
     }
 
@@ -110,7 +113,9 @@ impl PanelId {
                 workspace == Workspace::Components
             }
             PanelId::Tokens => true,
-            PanelId::Preview | PanelId::Detail | PanelId::Problems | PanelId::AppSizes | PanelId::Basics => workspace == Workspace::Theme,
+            PanelId::Preview | PanelId::Detail | PanelId::Problems | PanelId::AppSizes | PanelId::Basics | PanelId::Changes => {
+                workspace == Workspace::Theme
+            }
         }
     }
 
@@ -145,7 +150,7 @@ pub fn default_components() -> Dock<PanelId> {
 /// at the end edge, the basics in front. The problems come before the tokens in the tree, so they are shown before the
 /// tokens in a pass: the token browser reveals the row a problem picks in the same pass.
 pub fn default_theme() -> Dock<PanelId> {
-    let first = Group::new(vec![PanelId::Basics, PanelId::Problems, PanelId::Detail, PanelId::AppSizes], 0);
+    let first = Group::new(vec![PanelId::Basics, PanelId::Problems, PanelId::Changes, PanelId::Detail, PanelId::AppSizes], 0);
     let side = Column::new(vec![first, Group::new(vec![PanelId::Tokens], 0)]);
     let root = Node::split(Axis::X, BESIDE_DOCK, Node::tabs(vec![PanelId::Preview], 0), Node::dock(DockEdge::End, vec![side]));
     Dock::new(Layout::new(Some(root), Vec::new()))

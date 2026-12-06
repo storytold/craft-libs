@@ -6,7 +6,7 @@ use super::rows::{Filters, Row, TokenRows};
 use super::subject::Pick;
 use super::words::{layer_words, value_words};
 use craft_behavior::{Selection, SelectionChange};
-use craft_theme::{Explained, Mode};
+use craft_theme::{ColorToken, Explained, Mode};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, CollectionEvent, Held, Pattern, Props, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::display::{Shade, Text};
@@ -16,6 +16,7 @@ use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::TypeRole;
 use craft_ui::text::TextField;
 use egui::Ui;
+use std::collections::HashSet;
 
 /// What the browser keeps between passes: the filters and which groups are open.
 #[derive(Clone, Default)]
@@ -38,17 +39,20 @@ pub struct TokenBrowser<'a> {
     /// The row to bring into view in this pass.
     #[prop]
     reveal: Option<&'a Pick>,
+    /// The tokens the draft changed from the saved theme: their rows carry the edited mark.
+    #[prop]
+    changed: Option<&'a HashSet<ColorToken>>,
 }
 
 impl<'a> TokenBrowser<'a> {
     /// A browser over `explained` that shows and edits `pick`.
     pub fn new(explained: &'a Explained, pick: Bind<'a, Option<Pick>>) -> Self {
-        TokenBrowser { explained, pick: Held::new(pick), reveal: None }
+        TokenBrowser { explained, pick: Held::new(pick), reveal: None, changed: None }
     }
 
     /// Shows the browser across the room offered.
     pub fn show(self, ui: &mut Ui) {
-        let TokenBrowser { explained, mut pick, reveal } = self;
+        let TokenBrowser { explained, mut pick, reveal, changed } = self;
         Stack::new()
             .fill()
             .header(|ui, cx| {
@@ -79,7 +83,7 @@ impl<'a> TokenBrowser<'a> {
                 if let Some(row) = revealed.filter(|row| rows.contains(row)) {
                     list = list.reveal(row);
                 }
-                let events = list.show_items(ui, &rows, &mut |key, _| row_of(explained, &rows, key)).events;
+                let events = list.show_items(ui, &rows, &mut |key, _| row_of(explained, &rows, changed, key)).events;
                 let session = cx.memory::<Session>();
                 let mut picked = None;
                 for event in events {
@@ -114,13 +118,15 @@ fn overview(explained: &Explained) -> String {
 }
 
 /// The list row of `key`: a heading, or a token with its colour chip and value, or a size with its value and layer.
-fn row_of(explained: &Explained, rows: &TokenRows, key: &Row) -> ListRow<'static> {
+fn row_of(explained: &Explained, rows: &TokenRows, changed: Option<&HashSet<ColorToken>>, key: &Row) -> ListRow<'static> {
     let depth = rows.depth_of(key);
     match key {
         Row::Group(name) => ListRow::new(*name).heading().depth(depth).group(rows.is_open(key)),
         Row::Token(token) => {
             let value = explained.resolved.tokens.color(*token);
-            ListRow::new(token.path()).depth(depth).thumb(ThumbSize::Small, chip(value)).trailing(value.to_hex())
+            let row = ListRow::new(token.path()).depth(depth).thumb(ThumbSize::Small, chip(value));
+            let row = if changed.is_some_and(|changed| changed.contains(token)) { row.trailing_named("\u{25cf}", "edited") } else { row };
+            row.trailing(value.to_hex())
         }
         Row::Size(at) => match explained.sizes.get(*at) {
             Some(origin) => {

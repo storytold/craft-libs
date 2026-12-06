@@ -98,7 +98,7 @@ impl ThemeWorkspace {
                 _ => None,
             };
             let clears = match &edit {
-                SessionEdit::Set { .. } | SessionEdit::Revert { .. } => true,
+                SessionEdit::Set { .. } | SessionEdit::Revert { .. } | SessionEdit::RevertAll { .. } => true,
                 SessionEdit::Commit { .. } => session.live().is_some(),
                 _ => false,
             };
