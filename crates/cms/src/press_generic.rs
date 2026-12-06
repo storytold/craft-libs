@@ -633,13 +633,31 @@ impl GenericCmyk {
             return self.black_point_build();
         }
         let target = self.gamut_map(src, intent, bpc);
-        // Within the paper-white tolerance, a tiny ink budget can still display a dark color.
-        if compensated && target.l >= 99.99 && target.a.abs() < 0.01 && target.b.abs() < 0.01 {
-            let black = self.black_point();
-            let paper = self.to_lab_rel([0.0; 4]);
-            if black.l >= 99.99 && target.delta_e2000(black) < target.delta_e2000(paper) {
-                return self.black_point_build();
+        // Within the paper-white tolerance, a tiny ink budget can still display grays: the black
+        // point's build is scaled until its relative luminance matches the target's, so a gray ramp
+        // displays in order between paper white and black.
+        if compensated && target.l >= 99.99 && target.a.abs() < 0.01 && target.b.abs() < 0.01 && self.black_point().l >= 99.99 {
+            let build = self.black_point_build();
+            let y = |t: f32| self.to_xyz_rel(build.map(|v| v * t))[1];
+            let want = lab_to_xyz(target)[1];
+            let (paper, black) = (y(0.0), y(1.0));
+            if want >= paper || paper <= black {
+                return [0.0; 4];
             }
+            if want <= black {
+                return build;
+            }
+            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            for _ in 0..40 {
+                let mid = 0.5 * (lo + hi);
+                if y(mid) > want {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let t = 0.5 * (lo + hi);
+            return build.map(|v| v * t);
         }
         self.separate(target)
     }

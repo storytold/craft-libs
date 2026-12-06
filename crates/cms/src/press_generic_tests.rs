@@ -352,6 +352,25 @@ fn a_tiny_ink_limit_keeps_near_black_dark() {
     }
 }
 
+/// With a tiny ink budget, a neutral ramp from black to white displays in order, without a jump
+/// from black to white between neighboring grays.
+#[test]
+fn a_tiny_ink_limit_keeps_a_gray_ramp_in_order() {
+    let g = GenericCmyk::new(GenericCmykParams { tac: 0.0001, ..swop_like() }).unwrap();
+    for intent in [Intent::Perceptual, Intent::RelativeColorimetric, Intent::Saturation] {
+        let mut prev = -1.0f32;
+        for i in 0..=50 {
+            let ink = g.from_lab(Lab::new(i as f32 * 2.0, 0.0, 0.0), intent, true);
+            assert!(ink.iter().sum::<f32>() <= g.params().tac + 1e-6, "{intent:?} L {}: {ink:?}", i * 2);
+            let shown = xyz_to_lab(g.display_xyz(ink, false, true)).l;
+            assert!(shown >= prev - 0.5, "{intent:?} L {}: shows {shown}, the darker step before showed {prev}", i * 2);
+            assert!(shown - prev.max(0.0) < 25.0, "{intent:?} L {}: shows {shown} after {prev}", i * 2);
+            prev = shown;
+        }
+        assert!(prev > 95.0, "{intent:?}: white shows as {prev}");
+    }
+}
+
 /// At zero ink, the gamut grid evaluates paper white once.
 #[test]
 fn a_zero_ink_limit_samples_paper_once() {
