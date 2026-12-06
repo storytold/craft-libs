@@ -900,6 +900,8 @@ pub(crate) struct Counts {
     triangles: usize,
     /// Object and group lines.
     objects: usize,
+    /// Material and smoothing lines.
+    changes: usize,
 }
 
 impl Counts {
@@ -909,6 +911,7 @@ impl Counts {
             faces: self.faces.saturating_add(other.faces),
             triangles: self.triangles.saturating_add(other.triangles),
             objects: self.objects.saturating_add(other.objects),
+            changes: self.changes.saturating_add(other.changes),
         }
     }
 }
@@ -927,6 +930,7 @@ fn count_lines(text: &str, first: bool, limits: &Limits) -> Counts {
                 counts.triangles = counts.triangles.saturating_add(words.count().saturating_sub(2));
             }
             Some("o" | "g") => counts.objects += 1,
+            Some("usemtl" | "s") => counts.changes += 1,
             _ => {}
         }
         Ok(())
@@ -938,7 +942,9 @@ fn count_lines(text: &str, first: bool, limits: &Limits) -> Counts {
 /// pass. Every stretch keeps its faces until they are joined, so a file whose faces may give more
 /// triangles than the limit is read in one pass, which stops where the limit trips. Objects of a
 /// face or two (an object or group line for every two faces) are also read in one pass: joining
-/// them costs more than it saves.
+/// them costs more than it saves. So are files with a material or smoothing line for about every
+/// face: each such line is kept as an owned event with a run of its own until the join, which
+/// takes more memory than one pass.
 pub(crate) fn plan<'t>(text: &'t str, size: usize, limits: &Limits) -> Option<(Vec<&'t str>, Vec<Counts>)> {
     let stretches = split(text, size);
     if stretches.len() < 2 {
@@ -946,7 +952,9 @@ pub(crate) fn plan<'t>(text: &'t str, size: usize, limits: &Limits) -> Option<(V
     }
     let counts = each(&stretches, |i, s| count_lines(s, i == 0, limits));
     let total = counts.iter().fold(Counts::default(), Counts::and);
-    let one_pass = total.triangles > limits.max_triangles || total.objects.saturating_mul(2) > total.faces;
+    let one_pass = total.triangles > limits.max_triangles
+        || total.objects.saturating_mul(2) > total.faces
+        || (total.changes > 0 && total.changes >= total.faces);
     (!one_pass).then_some((stretches, counts))
 }
 
