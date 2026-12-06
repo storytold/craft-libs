@@ -103,21 +103,30 @@ pub(crate) struct Flow {
     start: Option<bool>,
     /// The bits of the gap, so the facts compare exactly.
     gap: Option<u32>,
-    /// The bits of the width of the `Grid` cell the view takes (`Scoped::view_cell`).
-    cell: Option<u32>,
+    /// The width bits and content sizing of the `Grid` cell the view takes (`Scoped::view_cell`).
+    cell: Option<(u32, bool)>,
+}
+
+/// The resolved width of a memoized view's grid cell and whether its content can widen it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewCell {
+    /// The width resolved for the cell before the view's content runs.
+    pub width: f32,
+    /// Whether the column lets the child widen its cell.
+    pub content: bool,
 }
 
 impl Flow {
     /// The width of the grid cell whose span the view's direct children take.
     pub(crate) fn cell_width(self) -> Option<f32> {
-        self.cell.map(f32::from_bits)
+        self.cell.map(|(width, _)| f32::from_bits(width))
     }
 
     /// These facts for a view that stands at `start` in the flow of the body around it (`layout::flow_start`), with
-    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the width of the `Grid` cell it takes
-    /// (`layout::view_cell_width`).
-    pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<f32>) -> Flow {
-        Flow { start, gap: gap.map(f32::to_bits), cell: cell.map(f32::to_bits), ..self }
+    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the width and content sizing of the
+    /// `Grid` cell it takes (`layout::view_cell_width`).
+    pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<ViewCell>) -> Flow {
+        Flow { start, gap: gap.map(f32::to_bits), cell: cell.map(|cell| (cell.width.to_bits(), cell.content)), ..self }
     }
 }
 
@@ -204,9 +213,9 @@ pub struct Scoped {
     /// (`layout::open_view_flow`), and each one follows the gap a `Stack` body left before the view (`stack_gap`), as
     /// the same children shown in that body without the view would.
     pub(crate) view_flow: Option<Id>,
-    /// The width of the `Grid` cell a memoized view takes, when the view is a cell of a grid: the scope's direct children
-    /// take the cell's width, as the same children shown in the cell without the view would (`layout::take_in_flow`).
-    pub(crate) view_cell: Option<f32>,
+    /// The width and content sizing of the `Grid` cell a memoized view takes: the scope's direct children take that
+    /// width, widened for their content in a content column (`layout::take_in_flow`).
+    pub(crate) view_cell: Option<ViewCell>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
     pub(crate) after_rule: bool,
@@ -599,9 +608,10 @@ impl Scoped {
     ///
     /// `fills` is the body's measuring axis for separate content-fill bookkeeping (`layout::view_fill_axis`).
     /// `flow` is the flow the content's direct children go on with (`view_flow`, from `layout::open_view_flow`): they
-    /// keep the gap a `Stack` body around the view leaves before it. `cell` is the width of the `Grid` cell the view
-    /// takes (`view_cell`, from `layout::view_cell_width`): its direct children take that width, as in the cell.
-    pub(crate) fn start_view_room(&mut self, view: Id, (flow, cell): (Option<Id>, Option<f32>), fills: Option<craft_behavior::Axis>) {
+    /// keep the gap a `Stack` body around the view leaves before it. `cell` is the width and content sizing of the
+    /// `Grid` cell the view takes (`view_cell`, from `layout::view_cell_width`): its direct children take that width,
+    /// widened for their content in a content column.
+    pub(crate) fn start_view_room(&mut self, view: Id, (flow, cell): (Option<Id>, Option<ViewCell>), fills: Option<craft_behavior::Axis>) {
         let fits = self.view_fits();
         let row_unit = matches!(self.shrink, Some(Shrink::Count(_) | Shrink::Least(_) | Shrink::Apply(_)));
         let shares = self.shares();

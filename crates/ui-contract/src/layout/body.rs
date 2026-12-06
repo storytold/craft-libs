@@ -5,7 +5,7 @@ use super::column_group::{ColumnGroup, Columns};
 use crate::contract::InBar;
 use crate::runtime::access::scope;
 use crate::runtime::egui::{alloc, child};
-use crate::runtime::env::{ColumnSweep, Env, RowLine, Shrink};
+use crate::runtime::env::{ColumnSweep, Env, RowLine, Shrink, ViewCell};
 use crate::runtime::layout_memory;
 use crate::runtime::measure;
 use crate::runtime::memory::sub;
@@ -1725,11 +1725,12 @@ pub(crate) fn take_view_in_flow(ui: &mut Ui, env: &Env, rect: Rect) {
 /// `rect`, which a child placed under `env` took in flow in `ui`, across the width of the `Grid` cell a memoized view
 /// takes when the child is a direct child of that view's content (`Scoped::view_cell`), from `ui`'s start edge: the
 /// rect the same child takes shown in the cell, while the view's extent stays what the child took. Any other rect stays
-/// as it is.
+/// as it is. A content column keeps at least the child's width; fixed and fill columns keep their resolved width.
 fn across_view_cell(ui: &Ui, env: &Env, rect: Rect) -> Rect {
-    let Some(width) = env.view_cell.filter(|_| env.flow_body.is_none()) else {
+    let Some(cell) = env.view_cell.filter(|_| env.flow_body.is_none()) else {
         return rect;
     };
+    let width = if cell.content { cell.width.max(rect.width()) } else { cell.width };
     let region = ui.max_rect();
     let x = if ui.layout().prefer_right_to_left() {
         egui::Rangef::new(region.max.x - width, region.max.x)
@@ -1755,12 +1756,14 @@ pub(crate) fn next_grid_row(ctx: &egui::Context, env: &Env) -> Option<egui::Rang
     next_grid_cell(ctx, env, Vec2::ZERO).filter(|cell| cell.height() > 0.0).map(|cell| cell.y_range())
 }
 
-/// The width of the `Grid` cell the memoized view `id`, placed in flow under `env`, takes at the extent its last run
+/// The width and content sizing of the `Grid` cell the memoized view `id` takes at the extent its last run
 /// took (`lazy::last_extent`), at no extent before a run measured it; a view that is a direct child of the content of a
 /// view in a cell takes that view's (`Scoped::view_cell`). `None` outside a grid.
-pub(crate) fn view_cell_width(ctx: &egui::Context, env: &Env, id: Id) -> Option<f32> {
+pub(crate) fn view_cell_width(ctx: &egui::Context, env: &Env, id: Id) -> Option<ViewCell> {
     let size = crate::runtime::lazy::last_extent(ctx, id).unwrap_or(Vec2::ZERO);
-    next_grid_cell(ctx, env, size).map(|cell| cell.width()).or(env.view_cell.filter(|_| env.flow_body.is_none()))
+    next_grid_cell(ctx, env, size)
+        .map(|cell| ViewCell { width: cell.width(), content: in_grid_content_column(ctx, env) })
+        .or(env.view_cell.filter(|_| env.flow_body.is_none()))
 }
 
 /// Leaves the next cell of the `Grid` body that encloses `ui` directly empty: the next child takes the cell after it.

@@ -415,7 +415,7 @@ fn decided_extent(ctx: &egui::Context, env: &Env, id: egui::Id, available: Rect)
     let row = crate::layout::next_grid_cell(ctx, env, Vec2::ZERO)
         .filter(|_| !env.grid_top)
         .map(|_| crate::layout::next_grid_row(ctx, env).unwrap_or(available.y_range()));
-    (crate::layout::view_cell_width(ctx, env, id), row)
+    (crate::layout::view_cell_width(ctx, env, id).map(|cell| cell.width), row)
 }
 
 /// The vertical span of the row of the next cell under `env`, when that cell is in a `Grid` that sets its cells in the

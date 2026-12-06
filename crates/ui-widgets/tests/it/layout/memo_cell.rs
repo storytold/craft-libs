@@ -91,6 +91,67 @@ fn a_memoized_line_lands_where_a_direct_one_does() {
     assert!(off.is_empty(), "a memoized line lands where a direct one does:\n{}", off.join("\n"));
 }
 
+/// A block that records the rect it returns in each run of its content, and whether the run measures.
+fn observed_content_block(width: &mut u32, ui: &mut Ui) {
+    let rect = block_of(width, ui);
+    let measuring = craft_ui::testing::is_measuring(ui.ctx());
+    ui.ctx().data_mut(|data| {
+        data.get_temp_mut_or_default::<Vec<(bool, Rect)>>(egui::Id::unique("content cell rects")).push((measuring, rect));
+    });
+}
+
+/// The rects observed inside a content cell in its first frame and the first frame after its block grows.
+fn growing_content_column(direction: Direction, memo: bool) -> Vec<Vec<(bool, Rect)>> {
+    let mut frames = Frames::new();
+    let mut seen = Vec::new();
+    let observations = egui::Id::unique("content cell rects");
+    for (frame, width) in [40, 40, 40, 40, 180].into_iter().enumerate() {
+        frames.ctx.data_mut(|data| data.insert_temp(observations, Vec::<(bool, Rect)>::new()));
+        frames.frame(vec![], |ui| {
+            with_env(
+                ui,
+                |o| o.direction = Some(direction),
+                |ui| {
+                    in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+                        Grid::new(&CONTENT_FIRST).fill().show(ui, |ui, _| {
+                            if memo {
+                                let _ = MemoView::new("growing content cell", width, observed_content_block).show(ui);
+                            } else {
+                                observed_content_block(&mut { width }, ui);
+                            }
+                            let _ = Block::new(Vec2::new(20.0, 20.0)).show(ui);
+                        });
+                    });
+                },
+            );
+        });
+        if frame == 0 || frame == 4 {
+            seen.push(frames.ctx.data(|data| data.get_temp::<Vec<(bool, Rect)>>(observations).unwrap_or_default()));
+        }
+    }
+    seen
+}
+
+/// In a content column, every real run of a memoized view's direct child gives it the rect the same child shown
+/// directly takes, in the first frame and in the frame new props widen it.
+#[trial]
+fn a_memoized_content_cell_grows_with_its_direct_child() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let direct = growing_content_column(direction, false);
+        let memoized = growing_content_column(direction, true);
+        for (frame, (direct, memoized)) in direct.iter().zip(&memoized).enumerate() {
+            let direct = direct.iter().rev().find(|(measuring, _)| !measuring).expect("the direct child has a real run").1;
+            assert!(direct.is_positive(), "{direction:?} frame {frame}: the direct child is placed: {direct:?}");
+            let real: Vec<Rect> = memoized.iter().filter(|(measuring, _)| !measuring).map(|(_, rect)| *rect).collect();
+            assert!(!real.is_empty(), "{direction:?} frame {frame}: the memoized content really runs");
+            assert!(
+                real.iter().all(|rect| *rect == direct),
+                "{direction:?} frame {frame}: the real child lands where the direct child does: {real:?} {direct:?}"
+            );
+        }
+    }
+}
+
 /// Where a line of text lands in a wrapping row, after a stack of four lines shown directly or, with `memo`, in a
 /// `MemoView`, in the last of four frames.
 fn line_after_a_stack(memo: bool) -> Rect {
