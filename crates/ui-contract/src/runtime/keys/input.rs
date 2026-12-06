@@ -709,6 +709,15 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 if matches!(read, KeyEvent::Release { .. }) || matches!(arrived.event, egui::Event::WindowFocused(false)) {
                     note_pressed(&mut stage.pressed, &arrived.event, &read);
                 }
+                // An Alt hold the modal cut into is no lone Alt. Alt goes up and down here as the platform says, and up
+                // with the focus, so the first modifier change after the modal closes reads no stale hold.
+                if let KeyEvent::Modifiers(held) = read {
+                    stage.alt.down = held.alt;
+                    stage.alt.last = Some(held);
+                    stage.alt.other_key = true;
+                } else if matches!(arrived.event, egui::Event::WindowFocused(false)) {
+                    stage.alt.down = false;
+                }
             }
         });
         let (removed, press, wheel) = raw_input::drop_under_modal(events, hole.as_ref(), pointer);

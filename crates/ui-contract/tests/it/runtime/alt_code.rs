@@ -305,6 +305,30 @@ fn an_alt_release_with_a_focus_loss_is_no_lone_alt() {
     }
 }
 
+/// An app modal in another window drops the held window's input, Alt's release and its focus loss (Alt+Tab) among it.
+/// The Alt hold ends with them, so the first modifier change after the modal closes is no lone Alt, and the next lone
+/// Alt still is one.
+#[trial]
+fn an_alt_hold_a_modal_elsewhere_cuts_into_is_no_lone_alt() {
+    let dialog = ViewportId::from_hash_of("alt_code_dialog");
+    let ctrl = |down| Event::ModifiersChanged(if down { Modifiers::CTRL } else { Modifiers::NONE });
+    let lost = || Event::WindowFocused(false);
+    for under_modal in [vec![alt(false)], vec![alt(false), lost()], vec![lost(), alt(false)], vec![lost()]] {
+        let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+        assert_eq!(session.send(vec![vec![alt(true)]]), typed(""), "Alt goes down");
+        session.frames.frame_in_viewport(dialog, Vec::new(), |_| {});
+        // The modal blocks the window from the frame after it opens, and lets it go in the frame after it closes.
+        session.frames.app_modal(Some(dialog));
+        let blocked = session.send(vec![vec![], under_modal.clone(), vec![Event::WindowFocused(true)]]);
+        assert!(!blocked.lone_alt, "the modal takes {under_modal:?}");
+        session.frames.app_modal(None);
+        let after = session.send(vec![vec![], vec![ctrl(true)], vec![ctrl(false)]]);
+        assert!(!after.lone_alt, "{under_modal:?} under the modal, then Ctrl: no lone Alt");
+        let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+        assert!(lone.lone_alt, "a lone Alt after {under_modal:?} under the modal alerts");
+    }
+}
+
 /// The press, text and release that winit on Windows reports a composed Alt code's character with: the press has no
 /// physical key, and its key is the one egui names the character by.
 fn composed_on_key(key: Key, composed: &str) -> Vec<Event> {
