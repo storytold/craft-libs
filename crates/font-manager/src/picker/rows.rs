@@ -289,11 +289,15 @@ fn format_label(format: FontFormat, words: &FontPickerWords) -> Label {
 /// offers scripts, and Clear All.
 fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut bool, current: &str, scripts: &[FontScript], words: &FontPickerWords) {
     Row::new().show(ui, |ui, _| {
-        let icon = if *hide_classes { "chevrons_right" } else { "chevrons_left" };
+        // The similar view ranks families, so it shows no classes and its own list of them would only mislead: the
+        // column reads as collapsed and the two toggles that narrow the plain list are off-limits. None of this
+        // touches the remembered collapse, which the user set.
+        let similar = filters.similar.is_some();
+        let icon = if *hide_classes || similar { "chevrons_right" } else { "chevrons_left" };
         ToggleButton::new(words.collapse_classes.clone(), Bind::bound(hide_classes)).icon(IconId::new(icon)).icon_only().show(ui);
-        ToggleButton::new(words.variable_tip.clone(), Bind::bound(&mut filters.variable)).icon(IconId::new("font_variable")).icon_only().show(ui);
+        ToggleButton::new(words.variable_tip.clone(), Bind::bound(&mut filters.variable)).enabled(!similar).icon(IconId::new("font_variable")).icon_only().show(ui);
         let star = if filters.favorites { "star_filled" } else { "star" };
-        ToggleButton::new(words.favorites.clone(), Bind::bound(&mut filters.favorites)).icon(IconId::new(star)).icon_only().show(ui);
+        ToggleButton::new(words.favorites.clone(), Bind::bound(&mut filters.favorites)).enabled(!similar).icon(IconId::new(star)).icon_only().show(ui);
         let mut similar = filters.similar.is_some();
         ToggleButton::new(words.similar.clone(), Bind::bound(&mut similar)).icon(IconId::new("font_similar")).icon_only().show(ui);
         if similar != filters.similar.is_some() {
@@ -844,7 +848,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 Divider::horizontal().show(ui);
             }
             Row::new().show(ui, |ui, _| {
-                if let (Some(filters), false, false) = (filters.as_mut(), hide_classes, chips) {
+                // The similar view reads as its own collapsed column; Typing.hide_classes stays as the user left it.
+                let classes_off = hide_classes || filters.as_ref().is_some_and(|filters| filters.similar.is_some());
+                if let (Some(filters), false, false) = (filters.as_mut(), classes_off, chips) {
                     class_column(ui, filters, &words);
                 }
                 Stack::new().show(ui, |ui, _| {
