@@ -105,14 +105,14 @@ impl VideoSpec {
             _ => return None,
         };
         let mut v = VideoSpec::new(fourcc, params.width?, params.height?, rate, scale);
-        if params.codec == CodecId::Cinepak {
+        if params.codec == CodecId::Cinepak
+            && let Some(palette) = params.palette.as_deref().filter(|palette| palette.len() == 768)
+        {
             v.format.bit_count = 8;
             v.format.size_image = params.width?.saturating_mul(params.height?);
-            if let Some(palette) = params.palette.as_deref().filter(|palette| palette.len() == 768) {
-                v.format.colors_used = 256;
-                for color in palette.as_chunks::<3>().0 {
-                    v.format.extra.extend_from_slice(&[color[2], color[1], color[0], 0]);
-                }
+            v.format.colors_used = 256;
+            for color in palette.as_chunks::<3>().0 {
+                v.format.extra.extend_from_slice(&[color[2], color[1], color[0], 0]);
             }
         }
         v.format.extra.extend_from_slice(&params.extradata);

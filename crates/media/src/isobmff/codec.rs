@@ -270,18 +270,40 @@ mod tests {
     }
 
     #[test]
-    fn cinepak_rejects_missing_or_truncated_color_tables() {
+    fn cinepak_opens_without_missing_or_truncated_color_tables() {
+        use crate::isobmff::{Brand, Mp4Writer, TrackConfig, WriteSample, WriterOptions, open};
+        use std::io::Cursor;
+
         let format = FourCc(*b"cvid");
         let mut entry = SampleEntry::cinepak(4, 4);
         entry.codec = CodecConfig::Cinepak { fourcc: format, color_table_id: 0, color_table: None };
         let mut bytes = BoxBuf::new();
         entry.write(&mut bytes, true).expect("write");
         bytes.buf[84..86].copy_from_slice(&0i16.to_be_bytes());
-        assert!(parse_sample_entry(format, &bytes.buf[8..], FourCc(*b"vide"), true).is_err());
+        let parsed = parse_sample_entry(format, &bytes.buf[8..], FourCc(*b"vide"), true).expect("missing table is not fatal");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: 0, color_table: None, .. }));
+
+        let mut valid = SampleEntry::cinepak(4, 4);
+        valid.codec = CodecConfig::Cinepak { fourcc: format, color_table_id: 0, color_table: Some(color_table()) };
+        let mut bytes = BoxBuf::new();
+        valid.write(&mut bytes, true).expect("write");
+        bytes.buf.truncate(bytes.buf.len() - 1);
+        let parsed = parse_sample_entry(format, &bytes.buf[8..], FourCc(*b"vide"), true).expect("truncated table is not fatal");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: 0, color_table: None, .. }));
 
         entry.codec = CodecConfig::Cinepak { fourcc: format, color_table_id: 0, color_table: Some(vec![0; 8]) };
         let mut bytes = BoxBuf::new();
-        assert!(entry.write(&mut bytes, true).is_err());
+        assert!(entry.write(&mut bytes, true).is_err(), "the writer still refuses malformed tables");
+
+        let mut writer = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+        let track = writer.add_track(TrackConfig::new(SampleEntry::cinepak(4, 4), 100)).expect("track");
+        writer.write_sample(track, WriteSample { data: &[0], duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+        let mut mov = writer.finish().expect("finish").into_inner();
+        let cvid = mov.windows(4).position(|window| window == b"cvid").expect("Cinepak sample entry");
+        mov[cvid + 80..cvid + 82].copy_from_slice(&0i16.to_be_bytes());
+        let file = open(mov.as_slice()).expect("MOV with bare ctab id 0");
+        assert_eq!(file.tracks[0].codec_params().codec, CodecId::Cinepak);
+        assert!(file.tracks[0].codec_params().palette.is_none());
     }
 
     fn roundtrip(e: &SampleEntry, qt: bool, handler: &[u8; 4]) -> SampleEntry {

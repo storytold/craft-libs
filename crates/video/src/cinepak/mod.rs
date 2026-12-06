@@ -358,8 +358,7 @@ impl Decoder {
             let hdr = StripHeader::parse(strip_hdr_data)?;
 
             let strip_end = offset + hdr.size;
-            let raw_bounds =
-                hdr.resolve_bounds_with_mode(s_idx == 0, prev_bottom_y, width, height, !inherit_between_strips && (hdr.id & 0x0100) == 0)?;
+            let raw_bounds = hdr.resolve_bounds(s_idx == 0, prev_bottom_y, width, height)?;
             prev_bottom_y = raw_bounds.3;
             let bounds = (raw_bounds.0.min(width), raw_bounds.1.min(height), raw_bounds.2.min(width), raw_bounds.3.min(height));
 

@@ -588,6 +588,27 @@ fn test_multistrip_relative_coordinates() {
 }
 
 #[test]
+fn absolute_multistrip_coordinates_ignore_the_previous_bottom() {
+    let red = ([72, 72, 72, 72], -37, 91);
+    let blue = ([72, 72, 72, 72], 91, -37);
+    let strips = [strip_with_codebook(0, 4, Some(red)), strip_with_codebook(4, 8, Some(blue))];
+    let frame = decode_frame(&frame_of(0, 12, &strips)).expect("absolute multistrip");
+    assert_eq!(frame.pixel_rgb(0, 0), frame.pixel_rgb(1, 3));
+    assert_ne!(frame.pixel_rgb(0, 0), frame.pixel_rgb(0, 4));
+    assert_eq!(frame.pixel_rgb(0, 10), Some([0, 0, 0]), "the absolute strip ends at row 8");
+}
+
+#[test]
+fn frame_flag_one_keeps_y_zero_strips_relative() {
+    let red = ([72, 72, 72, 72], -37, 91);
+    let blue = ([72, 72, 72, 72], 91, -37);
+    let strips = [strip_with_codebook(0, 4, Some(red)), strip_with_codebook(0, 4, Some(blue))];
+    let frame = decode_frame(&frame_of(1, 8, &strips)).expect("relative flag-one strips");
+    assert_ne!(frame.pixel_rgb(0, 0), frame.pixel_rgb(0, 4));
+    assert_eq!(frame.pixel_rgb(0, 4), Some(frame.pixel_rgb(1, 7).expect("bottom pixel")));
+}
+
+#[test]
 fn test_partial_codebook_updates() {
     let mut decoder = Decoder::new();
 
