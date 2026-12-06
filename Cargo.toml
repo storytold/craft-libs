@@ -37,6 +37,7 @@ craft-shared-vec = { path = "crates/shared-vec" }
 acadrust = { git = "https://github.com/storytold/acadrust.git", rev = "468b9d8e317755209020d5d3f2f1c8a76210c47f" }
 log = "0.4"
 # internal: add each crate here as `craft-<name> = { path = "crates/<name>" }`
+craft-dispatch = { path = "crates/dispatch" }
 craft-plist = { path = "crates/plist" }
 craft-gpu-device = { path = "crates/gpu-device" }
 craft-wasm = { path = "crates/wasm" }
