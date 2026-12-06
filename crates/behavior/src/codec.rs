@@ -62,6 +62,12 @@ pub trait Codec {
         true
     }
 
+    /// Whether a key typed into a part that refuses keys (`TextOptions::refuse_keys`) reaches its text. Only typed
+    /// keys meet this test: pasted and composed text meets [`filter`](Self::filter) alone. The default is `filter`.
+    fn takes_key(&self, c: char) -> bool {
+        self.filter(c)
+    }
+
     /// Whether a paste the codec reads whole replaces the field's text, wherever the caret is.
     fn whole_paste(&self, _pasted: &str) -> bool {
         false
@@ -106,6 +112,10 @@ impl<C: Codec + ?Sized> Codec for &C {
 
     fn filter(&self, c: char) -> bool {
         (**self).filter(c)
+    }
+
+    fn takes_key(&self, c: char) -> bool {
+        (**self).takes_key(c)
     }
 
     fn whole_paste(&self, pasted: &str) -> bool {
@@ -175,7 +185,7 @@ pub struct NumberCodec {
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
-    /// Typing takes only digits, `-` and `%` ([`NumberCodec::whole_percent_typing`]).
+    /// Typed keys take only digits, `-` and `%` ([`NumberCodec::whole_percent_typing`]).
     whole_percent: bool,
 }
 
@@ -299,8 +309,9 @@ impl NumberCodec {
         self
     }
 
-    /// The same codec with the typing rules of a whole-percent field: only digits, `-` and `%` go in as typed, so a
-    /// letter or a decimal separator never reaches the text ("a7b" types as "7", "5.5" as "55"). Reading is unchanged.
+    /// The same codec with the typing rules of a whole-percent field: only digits, `-` and `%` go in as typed keys, so
+    /// a typed letter or decimal separator never reaches the text ("a7b" types as "7", "5.5" as "55"). Pasted and
+    /// composed text and reading are unchanged ([`Codec::takes_key`]).
     pub fn whole_percent_typing(mut self) -> Self {
         self.whole_percent = true;
         self
@@ -497,12 +508,18 @@ impl Codec for NumberCodec {
     }
 
     /// Zoom typing takes digits of any script the reader reads, `/` and the decimal separator, with an optional minus;
-    /// whole-percent typing takes those digits, `-` and `%`; other fields take every character.
+    /// other fields take every character.
     fn filter(&self, c: char) -> bool {
+        !self.zoom || crate::quantity::digit(c).is_some() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
+    }
+
+    /// A whole-percent field takes typed digits of any script the reader reads, `-` and `%`; a pasted or composed
+    /// decimal keeps its separator and reads as on any field.
+    fn takes_key(&self, c: char) -> bool {
         if self.whole_percent {
             return crate::quantity::digit(c).is_some() || c == '-' || c == '%';
         }
-        !self.zoom || crate::quantity::digit(c).is_some() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
+        self.filter(c)
     }
 
     fn sample(&self, _current: &Option<f64>) -> Cow<'_, str> {

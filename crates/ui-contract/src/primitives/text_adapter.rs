@@ -164,8 +164,8 @@ pub(crate) struct AdapterIn<'a> {
     pub rect: Rect,
     pub shown: &'a str,
     pub options: &'a TextOptions,
-    /// The codec's filter: whether the part takes a character as typed (`TextOptions::refuse_keys`).
-    pub filter: &'a dyn Fn(char) -> bool,
+    /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
+    pub takes_key: &'a dyn Fn(char) -> bool,
     pub keys: KeyUse,
     pub read_only: bool,
     pub enabled: bool,
@@ -547,10 +547,11 @@ pub(crate) fn clear_history(ctx: &Context, id: Id) {
     text_edit::clear_history(ctx, id);
 }
 
-/// Takes the typed characters the codec refuses out of this pass's input before the widget sees them, when the part
-/// asks for it (`TextOptions::refuse_keys`), and refuses the pass if it took any. A composition keeps its text.
+/// Takes the typed characters the codec's `takes_key` refuses out of this pass's input before the widget sees them,
+/// when the part asks for it (`TextOptions::refuse_keys`), and refuses the pass if it took any. A composition and a
+/// paste keep their text.
 fn refuse_keys(ctx: &Context, input: &AdapterIn<'_>, composing: bool) {
-    if input.focused && !input.read_only && input.options.refuse_keys && !composing && egui_input::take_refused(ctx, input.filter) {
+    if input.focused && !input.read_only && input.options.refuse_keys && !composing && egui_input::take_refused(ctx, input.takes_key) {
         crate::runtime::frame::refuse(ctx);
     }
 }

@@ -14,7 +14,7 @@ use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, Room, trial};
 use craft_ui::text::RangeAlert;
-use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Shape, TextureId};
+use egui::{Color32, ColorImage, Event, ImeEvent, Key, Modifiers, Pos2, Shape, TextureId};
 
 struct Host {
     values: PaintValues<u32>,
@@ -346,4 +346,39 @@ fn whole_percent_typing_leaves_smoothing_as_it_was() {
     type_into(&mut fixture, "Smoothing", "5.5");
     let amount = host.borrow().values.smoothing.amount;
     assert!(amount < 0.1, "Smoothing reads the separator: {amount}");
+}
+
+/// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5.5"
+/// in Opacity or Flow keeps its separator and reads as the bar without the filter reads it, never as 55.
+#[trial]
+fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
+    let entered = |label: &str, whole: bool, events: &dyn Fn() -> Vec<Vec<Event>>| {
+        let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, whole, 0.07);
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
+        fixture.click(&field);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        for frame in events() {
+            fixture.frame(frame);
+        }
+        fixture.settle();
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.settle();
+        let host = host.borrow();
+        if label == "Opacity" { host.values.opacity } else { host.values.flow }
+    };
+    let paste = || vec![vec![Event::Paste("5.5".to_owned())]];
+    let compose = || {
+        vec![
+            vec![Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None })],
+            vec![Event::Ime(ImeEvent::Commit("5.5".to_owned()))],
+        ]
+    };
+    for label in ["Opacity", "Flow"] {
+        for (how, events) in [("paste", &paste as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose)] {
+            let filtered = entered(label, true, events);
+            let unfiltered = entered(label, false, events);
+            assert!(filtered < 0.1, "{label} {how} of 5.5 dropped the separator: {filtered}");
+            assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how}: {filtered} != {unfiltered} without the filter");
+        }
+    }
 }
