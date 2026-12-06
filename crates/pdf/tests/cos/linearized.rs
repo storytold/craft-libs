@@ -804,6 +804,36 @@ fn pages_sharing_a_long_repeated_link_list_are_refused() {
     assert!(matches!(&result, Err(CosError::Syntax { detail, .. }) if detail.contains("too many objects")), "{:?}", result.map(|b| b.len()));
 }
 
+/// 1,000 pages whose walks scan about 8.2 million links between them, just under the limit, all
+/// naming one thumbnail that uses an array of 200,000 links: the thumbnail walk counts against the
+/// same limit, so the document is refused. Without the thumbnail it is written.
+#[test]
+fn a_thumbnail_counts_against_the_limit_the_pages_share() {
+    const LINKS: usize = 8_200;
+    const THUMB_LINKS: usize = 200_000;
+    const PAGES: usize = 1_000;
+    let build = |thumb: &str| {
+        // 1 catalog, 2 page tree, 3 the pages' array, 4 the object it repeats, 5 the thumbnail,
+        // 6 its array, 7 the object that repeats, then the pages.
+        let kids: Vec<String> = (0..PAGES).map(|i| format!("{} 0 R", 8 + i)).collect();
+        let mut pdf = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj(format!("<< /Type /Pages /Kids [{}] /Count {PAGES} /MediaBox [0 0 200 300] >>", kids.join(" ")))
+            .obj(format!("[{}]", vec!["4 0 R"; LINKS].join(" ")))
+            .obj("<< /N 0 >>")
+            .stream("/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Extra 6 0 R", [9u8])
+            .obj(format!("[{}]", vec!["7 0 R"; THUMB_LINKS].join(" ")))
+            .obj("<< /N 1 >>");
+        for _ in 0..PAGES {
+            pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R{thumb} /Resources << /Shared 3 0 R >> >>"));
+        }
+        write_linearized(&open(pdf.build()), &SaveOptions::default())
+    };
+    assert!(build("").is_ok(), "the pages alone fit within the limit");
+    let result = build(" /Thumb 5 0 R");
+    assert!(matches!(&result, Err(CosError::Syntax { detail, .. }) if detail.contains("too many objects")), "{:?}", result.map(|b| b.len()));
+}
+
 #[test]
 fn an_image_its_xobject_map_names_thumb_stays_with_its_page() {
     // The second page draws an image that its indirect XObject map names /Thumb, and has a

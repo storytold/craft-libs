@@ -540,11 +540,14 @@ fn plan(g: &Graph<'_>, trailer: &Dict, tree: &Tree) -> Result<(Plan, Vec<u32>), 
         taken.extend(&outlines);
     }
     // The thumbnails in page order, each with what it uses that nothing before it does (F.3.10),
-    // then the rest.
+    // then the rest. Their walks count against the pages' budget.
     let mut thumbnails = vec![];
     for &p in &tree.pages {
         if let Some(t) = g.dict(p).and_then(|d| d.reference(NOT_USED)).and_then(|r| (g.index)(r)).filter(|t| !stop(*t) && !taken.contains(t)) {
-            for n in g.reach(&[t], |n| stop(n) || taken.contains(&n)) {
+            let used = g
+                .reach_within(&[t], |n| stop(n) || taken.contains(&n), &mut budget)
+                .ok_or_else(|| failed("the pages and their thumbnails use too many objects between them"))?;
+            for n in used {
                 if !stop(n) && taken.insert(n) {
                     thumbnails.push(n);
                 }
