@@ -6,7 +6,9 @@ use craft_behavior::EditEvent;
 use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::FakeLayers;
-use craft_layers::ui::panel::{LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersPanel, MaskMove, MenuTarget};
+use craft_layers::ui::panel::{
+    LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove, MenuTarget,
+};
 use craft_layers::ui::tree::{LayerPart, LayerRowKey, LayerTree as _};
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, ListDrag, Tracked};
@@ -203,6 +205,25 @@ fn right_click_reports_the_effects_badge_separately_from_the_row() {
     }
 }
 
+/// A right-click on a group's disclosure triangle opens the row's menu marked as asked on the triangle, and leaves
+/// the group as it is; on the row's name it is not marked.
+#[trial]
+fn right_click_reports_a_groups_disclosure_separately_from_the_row() {
+    for arrow in [true, false] {
+        let (mut fixture, seen, asked) = rig();
+        let row = node(&fixture, "Group 1");
+        let at =
+            if arrow { testing::disclosure_rect(fixture.ctx(), row.node.into()).expect("the group's disclosure").center() } else { row.center() };
+        right_click(&mut fixture, at);
+        let asked = asked.borrow();
+        let target = asked.last().expect("the group opened its context menu");
+        assert_eq!(target.row, Some(LayerRowKey::Layer(1)));
+        assert!(target.part.is_none(), "the triangle is not a thumbnail");
+        assert_eq!(target.on_disclosure, arrow);
+        assert!(!seen.borrow().iter().any(|event| matches!(event, LayersEvent::Open(_))), "a right-click does not open or close the group");
+    }
+}
+
 /// The row menu ends with the Label Color submenu, whose pick colours the row's layer as the eye's menu does.
 #[trial]
 fn the_row_menus_label_color_submenu_colours_the_layer() {
@@ -362,4 +383,47 @@ fn alt_click_on_the_line_between_two_sibling_layers_clips_the_upper_one() {
     assert_eq!(alt_click(&mut fixture, clipped), [(2, true)], "Clipped is released");
     let group = line(&fixture, "Group 1");
     assert_eq!(alt_click(&mut fixture, group), [], "the line into an open group");
+}
+
+/// Footer drops retain the button release's modifiers through deferred delivery, rather than
+/// the modifiers at drag start or the keys held after release.
+#[trial]
+fn footer_mask_drops_keep_release_modifiers_when_keys_change_before_delivery() {
+    // Hosts that synthesize a legacy two-argument event retain a plain, unmodified drop.
+    assert!(matches!(LayersEvent::<u32>::footer_drop(LayersFooterButton::Delete, Vec::new()),
+        LayersEvent::FooterDrop { mods, .. } if mods == craft_keymap::Mods::NONE));
+    for (pressed, released, after) in [
+        (Modifiers::NONE, Modifiers::ALT, Modifiers::NONE),
+        (Modifiers::ALT, Modifiers::NONE, Modifiers::ALT),
+        (Modifiers::NONE, Modifiers::SHIFT, Modifiers::NONE),
+    ] {
+        let (mut fixture, seen, _) = rig();
+        let from = mask_thumb(&fixture, MASKED);
+        let to = node(&fixture, "Delete Layer").center();
+        fixture.hold(pressed).drag_hold_at(from, to - from);
+        seen.borrow_mut().clear();
+        fixture.hold(released).frame(vec![egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: released,
+        }]);
+        fixture.hold(after).frame(vec![egui::Event::ModifiersChanged(after)]).idle(3);
+        let drops: Vec<_> = seen
+            .borrow_mut()
+            .drain(..)
+            .filter_map(|event| match event {
+                LayersEvent::FooterDrop { button, rows, mods, .. } => Some((button, rows, mods)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            drops,
+            vec![(
+                LayersFooterButton::Delete,
+                vec![LayerRowKey::Mask(MASKED, LayerPart::LayerMask)],
+                craft_keymap::Mods { alt: released.alt, shift: released.shift, ..craft_keymap::Mods::NONE }
+            )]
+        );
+    }
 }

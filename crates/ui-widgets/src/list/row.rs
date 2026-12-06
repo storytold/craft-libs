@@ -498,6 +498,14 @@ pub struct ListRow<'a> {
     pub(super) cell_bounds: Vec<(PartRef, Rect)>,
 }
 
+impl ListRow<'_> {
+    /// The row part a group row's disclosure triangle is: a host tells a menu asked for on the triangle
+    /// (`ContextMenuRequest::part`) from one asked for on the row by it.
+    pub fn disclosure_part() -> PartRef {
+        show::DISCLOSURE.into()
+    }
+}
+
 impl<'a> ListRow<'a> {
     /// A full-height bar at the start of the row's content, after its toggle cells and before the indent. It takes no
     /// room from the label and mirrors in right-to-left. It is not the `striped` list tint.
