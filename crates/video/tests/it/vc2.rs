@@ -1,0 +1,390 @@
+//! Integration and black-box `ffmpeg` oracle tests for the SMPTE ST 2042-1 (VC-2) decoder and
+//! encoder.
+
+use std::process::Command;
+
+use craft_video::frame::{ColorFamily, Samples, Subsampling, VideoFrame};
+use craft_video::vc2::{
+    ChromaFormat, Decoder, Encoder, EncoderConfig, Error, Frame, PARSE_INFO_PREFIX, ParseCode, Profile, QuantMatrixMode, RateControl, WaveletFilter,
+    decode_frame, probe, split_parse_units,
+};
+
+fn synth_frame(width: u32, height: u32, chroma: ChromaFormat, bit_depth: u8, t: u32) -> Frame {
+    let mut f = Frame::new(width, height, chroma, bit_depth);
+    let max_val = (1u32 << bit_depth) - 1;
+    let scale = 1u32 << (bit_depth - 8);
+    let (w, h) = (width as usize, height as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let v = (16 + ((x as u32 * 5 + y as u32 * 3 + t * 11) % 219)) * scale;
+            f.y[y * w + x] = v.min(max_val) as u16;
+        }
+    }
+    let cw = chroma.chroma_width(width) as usize;
+    let ch = chroma.chroma_height(height) as usize;
+    for y in 0..ch {
+        for x in 0..cw {
+            let u = (16 + ((x as u32 * 7 + y as u32 * 2 + t * 5) % 224)) * scale;
+            let v = (16 + (223 - ((x as u32 * 3 + y as u32 * 9 + t * 7) % 224))) * scale;
+            f.cb[y * cw + x] = u.min(max_val) as u16;
+            f.cr[y * cw + x] = v.min(max_val) as u16;
+        }
+    }
+    f
+}
+
+fn psnr_u16(a: &[u16], b: &[u16], bit_depth: u8) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let se: f64 = a.iter().zip(b).map(|(&x, &y)| (f64::from(x) - f64::from(y)).powi(2)).sum();
+    if se == 0.0 {
+        return 99.0;
+    }
+    let peak = ((1u32 << bit_depth) - 1) as f64;
+    10.0 * (peak * peak * (a.len() as f64) / se).log10()
+}
+
+fn unpack_raw_planar(raw: &[u8], width: u32, height: u32, chroma: ChromaFormat, bit_depth: u8) -> (Vec<u16>, Vec<u16>, Vec<u16>) {
+    let ny = (width * height) as usize;
+    let nc = (chroma.chroma_width(width) * chroma.chroma_height(height)) as usize;
+    if bit_depth == 8 {
+        assert_eq!(raw.len(), ny + 2 * nc);
+        let y = raw[..ny].iter().map(|&v| u16::from(v)).collect();
+        let u = raw[ny..ny + nc].iter().map(|&v| u16::from(v)).collect();
+        let v = raw[ny + nc..].iter().map(|&v| u16::from(v)).collect();
+        (y, u, v)
+    } else {
+        assert_eq!(raw.len(), 2 * (ny + 2 * nc));
+        let read_u16 = |slice: &[u8]| slice.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes).collect::<Vec<u16>>();
+        let y = read_u16(&raw[..2 * ny]);
+        let u = read_u16(&raw[2 * ny..2 * (ny + nc)]);
+        let v = read_u16(&raw[2 * (ny + nc)..]);
+        (y, u, v)
+    }
+}
+
+fn pack_raw_planar(f: &Frame) -> Vec<u8> {
+    if f.bit_depth == 8 {
+        let mut out = Vec::with_capacity(f.y.len() + f.cb.len() + f.cr.len());
+        out.extend(f.y.iter().map(|&v| v as u8));
+        out.extend(f.cb.iter().map(|&v| v as u8));
+        out.extend(f.cr.iter().map(|&v| v as u8));
+        out
+    } else {
+        let mut out = Vec::with_capacity(2 * (f.y.len() + f.cb.len() + f.cr.len()));
+        for plane in [&f.y, &f.cb, &f.cr] {
+            for &v in plane {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        out
+    }
+}
+
+#[test]
+fn lossless_roundtrip_all_reversible_wavelets_and_profiles() {
+    for profile in [Profile::HighQuality, Profile::LowDelay] {
+        for wavelet in [
+            WaveletFilter::DeslauriersDubuc9_7,
+            WaveletFilter::LeGall5_3,
+            WaveletFilter::DeslauriersDubuc13_7,
+            WaveletFilter::HaarNoShift,
+            WaveletFilter::HaarWithShift,
+        ] {
+            let mut cfg = EncoderConfig::new(64, 32, ChromaFormat::Yuv422, 10);
+            cfg.profile = profile;
+            cfg.wavelet = wavelet;
+            cfg.depth = 3;
+            cfg.slices_x = 2;
+            cfg.slices_y = 2;
+            cfg.quant_matrix = QuantMatrixMode::Flat;
+            cfg.rate = RateControl::QuantIndex(0);
+
+            let mut enc = Encoder::new(cfg).expect("encoder");
+            let src = synth_frame(64, 32, ChromaFormat::Yuv422, 10, 0);
+            let mut bs = enc.encode(&src).expect("encode");
+            bs.extend_from_slice(&enc.finish());
+
+            let seq = probe(&bs).expect("probe");
+            assert_eq!(seq.width, 64);
+            assert_eq!(seq.height, 32);
+            assert_eq!(seq.profile, profile);
+
+            let dec = decode_frame(&bs).expect("decode");
+            assert_eq!(dec.y, src.y, "Y mismatch for {profile:?} {wavelet:?}");
+            assert_eq!(dec.cb, src.cb, "Cb mismatch for {profile:?} {wavelet:?}");
+            assert_eq!(dec.cr, src.cr, "Cr mismatch for {profile:?} {wavelet:?}");
+        }
+    }
+}
+
+#[test]
+fn roundtrip_all_chroma_formats_bit_depths_and_filters() {
+    for (chroma, bit_depth, wavelet) in [
+        (ChromaFormat::Yuv420, 8, WaveletFilter::DeslauriersDubuc9_7),
+        (ChromaFormat::Yuv422, 10, WaveletFilter::LeGall5_3),
+        (ChromaFormat::Yuv444, 12, WaveletFilter::DeslauriersDubuc13_7),
+        (ChromaFormat::Yuv422, 8, WaveletFilter::HaarWithShift),
+        (ChromaFormat::Yuv444, 10, WaveletFilter::Fidelity),
+        (ChromaFormat::Yuv420, 12, WaveletFilter::Daubechies9_7),
+    ] {
+        let mut cfg = EncoderConfig::new(64, 32, chroma, bit_depth);
+        cfg.wavelet = wavelet;
+        cfg.depth = 2;
+        cfg.rate = RateControl::QuantIndex(4);
+        let mut enc = Encoder::new(cfg).expect("encoder");
+        let src = synth_frame(64, 32, chroma, bit_depth, 1);
+        let pkt = enc.encode(&src).expect("encode");
+        let dec = decode_frame(&pkt).expect("decode");
+        assert!(psnr_u16(&src.y, &dec.y, bit_depth) >= 36.0);
+        assert!(psnr_u16(&src.cb, &dec.cb, bit_depth) >= 36.0);
+        assert!(psnr_u16(&src.cr, &dec.cr, bit_depth) >= 36.0);
+
+        let vf = VideoFrame::try_from(dec).expect("VideoFrame");
+        assert_eq!(vf.width(), 64);
+        assert_eq!(vf.height(), 32);
+        assert_eq!(vf.family(), ColorFamily::YCbCr);
+        let want_sub = match chroma {
+            ChromaFormat::Yuv420 => Subsampling::S420,
+            ChromaFormat::Yuv422 => Subsampling::S422,
+            ChromaFormat::Yuv444 => Subsampling::S444,
+        };
+        assert_eq!(vf.subsampling(), want_sub);
+        assert_eq!(vf.planes()[0].bit_depth(), bit_depth);
+        assert!(matches!(vf.planes()[0].samples(), Samples::U16(_)));
+    }
+}
+
+#[test]
+fn target_frame_bytes_rate_control_and_multi_frame_sequence() {
+    let mut cfg = EncoderConfig::new(128, 64, ChromaFormat::Yuv422, 8);
+    cfg.rate = RateControl::TargetFrameBytes(3200);
+    cfg.quant_matrix = QuantMatrixMode::Color;
+    let mut enc = Encoder::new(cfg).expect("encoder");
+    let mut stream = Vec::new();
+    let mut srcs = Vec::new();
+    for t in 0..3 {
+        let f = synth_frame(128, 64, ChromaFormat::Yuv422, 8, t);
+        let pkt = enc.encode(&f).expect("encode");
+        assert!(pkt.len() <= 3600, "packet size {} respected target budget", pkt.len());
+        stream.extend_from_slice(&pkt);
+        srcs.push(f);
+    }
+    stream.extend_from_slice(&enc.finish());
+
+    let units = split_parse_units(&stream).expect("split_parse_units");
+    assert_eq!(units.last().map(|u| u.code), Some(ParseCode::EndOfSequence));
+
+    let mut dec = Decoder::new();
+    let frames = dec.decode(&stream).expect("decode sequence");
+    assert_eq!(frames.len(), 3);
+    for (i, (got, want)) in frames.iter().zip(&srcs).enumerate() {
+        assert_eq!(got.picture_number, i as u32);
+        assert!(psnr_u16(&want.y, &got.y, 8) >= 28.0);
+    }
+}
+
+#[test]
+fn decoder_matches_ffmpeg_bit_exactly_on_ffmpeg_vc2_streams() {
+    let Some(ff) = craft_media_testkit::ffmpeg_or_skip("vc2 decoder oracle") else { return };
+    for (pix_fmt, chroma, bit_depth, wtype, qm) in [
+        ("yuv420p", ChromaFormat::Yuv420, 8, "9_7", "default"),
+        ("yuv422p", ChromaFormat::Yuv422, 8, "5_3", "color"),
+        ("yuv444p", ChromaFormat::Yuv444, 8, "haar", "flat"),
+        ("yuv422p10le", ChromaFormat::Yuv422, 10, "9_7", "default"),
+        ("yuv444p12le", ChromaFormat::Yuv444, 12, "haar_noshift", "default"),
+    ] {
+        let src = synth_frame(64, 32, chroma, bit_depth, 2);
+        let raw_in = pack_raw_planar(&src);
+
+        // Encode with ffmpeg's vc2 encoder:
+        let mut child = Command::new(&ff)
+            .args([
+                "-hide_banner",
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                pix_fmt,
+                "-s",
+                "64x32",
+                "-r",
+                "25",
+                "-i",
+                "-",
+                "-c:v",
+                "vc2",
+                "-b:v",
+                "4M",
+                "-wavelet_type",
+                wtype,
+                "-wavelet_depth",
+                "2",
+                "-qm",
+                qm,
+                "-slice_width",
+                "32",
+                "-slice_height",
+                "16",
+                "-f",
+                "dirac",
+                "-",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn ffmpeg vc2 encode");
+        use std::io::Write;
+        child.stdin.take().expect("stdin").write_all(&raw_in).expect("write raw_in");
+        let enc_out = child.wait_with_output().expect("wait ffmpeg vc2 encode");
+        assert!(enc_out.status.success(), "ffmpeg vc2 encode failed: {}", String::from_utf8_lossy(&enc_out.stderr));
+        let vc2_stream = enc_out.stdout;
+
+        // Decode the same stream with ffmpeg's dirac decoder as the reference oracle:
+        let mut dec_child = Command::new(&ff)
+            .args(["-hide_banner", "-nostdin", "-v", "error", "-f", "dirac", "-i", "-", "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn ffmpeg dirac decode");
+        dec_child.stdin.take().expect("stdin").write_all(&vc2_stream).expect("write vc2_stream");
+        let ref_out = dec_child.wait_with_output().expect("wait ffmpeg dirac decode");
+        assert!(ref_out.status.success(), "ffmpeg dirac decode failed: {}", String::from_utf8_lossy(&ref_out.stderr));
+        let (want_y, want_u, want_v) = unpack_raw_planar(&ref_out.stdout, 64, 32, chroma, bit_depth);
+
+        // Decode with our clean-room VC-2 decoder and assert 100% bit-exact agreement!
+        let got = decode_frame(&vc2_stream).expect("craft vc2 decode");
+        assert_eq!(got.width, 64);
+        assert_eq!(got.height, 32);
+        assert_eq!(got.chroma, chroma);
+        assert_eq!(got.bit_depth, bit_depth);
+        assert_eq!(got.y, want_y, "Y bit-exact match for {pix_fmt} {wtype} {qm}");
+        assert_eq!(got.cb, want_u, "Cb bit-exact match for {pix_fmt} {wtype} {qm}");
+        assert_eq!(got.cr, want_v, "Cr bit-exact match for {pix_fmt} {wtype} {qm}");
+    }
+}
+
+#[test]
+fn ffmpeg_decodes_our_vc2_encoder_bit_exactly() {
+    let Some(ff) = craft_media_testkit::ffmpeg_or_skip("vc2 encoder oracle") else { return };
+    for (pix_fmt, chroma, bit_depth, profile, wavelet, rate) in [
+        ("yuv420p", ChromaFormat::Yuv420, 8, Profile::HighQuality, WaveletFilter::DeslauriersDubuc9_7, RateControl::QuantIndex(4)),
+        ("yuv422p", ChromaFormat::Yuv422, 8, Profile::HighQuality, WaveletFilter::LeGall5_3, RateControl::QuantIndex(4)),
+        ("yuv444p", ChromaFormat::Yuv444, 8, Profile::HighQuality, WaveletFilter::DeslauriersDubuc13_7, RateControl::QuantIndex(4)),
+        ("yuv444p", ChromaFormat::Yuv444, 8, Profile::HighQuality, WaveletFilter::HaarNoShift, RateControl::QuantIndex(4)),
+        ("yuv422p10le", ChromaFormat::Yuv422, 10, Profile::HighQuality, WaveletFilter::HaarWithShift, RateControl::QuantIndex(4)),
+        ("yuv444p12le", ChromaFormat::Yuv444, 12, Profile::HighQuality, WaveletFilter::DeslauriersDubuc9_7, RateControl::QuantIndex(4)),
+        ("yuv422p10le", ChromaFormat::Yuv422, 10, Profile::LowDelay, WaveletFilter::LeGall5_3, RateControl::QuantIndex(4)),
+        ("yuv422p", ChromaFormat::Yuv422, 8, Profile::LowDelay, WaveletFilter::Fidelity, RateControl::QuantIndex(4)),
+        ("yuv422p", ChromaFormat::Yuv422, 8, Profile::LowDelay, WaveletFilter::DeslauriersDubuc9_7, RateControl::TargetFrameBytes(1200)),
+    ] {
+        let mut cfg = EncoderConfig::new(64, 32, chroma, bit_depth);
+        cfg.profile = profile;
+        cfg.wavelet = wavelet;
+        cfg.depth = 2;
+        cfg.slices_x = 2;
+        cfg.slices_y = 2;
+        cfg.rate = rate;
+
+        let mut enc = Encoder::new(cfg).expect("encoder");
+        let src = synth_frame(64, 32, chroma, bit_depth, 3);
+        let mut bs = enc.encode(&src).expect("encode");
+        bs.extend_from_slice(&enc.finish());
+
+        // Decode with our decoder:
+        let our_dec = decode_frame(&bs).expect("our decode");
+
+        // Decode with ffmpeg's dirac decoder:
+        let mut child = Command::new(&ff)
+            .args(["-hide_banner", "-nostdin", "-v", "warning", "-f", "dirac", "-i", "-", "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn ffmpeg");
+        use std::io::Write;
+        child.stdin.take().expect("stdin").write_all(&bs).expect("write bs");
+        let out = child.wait_with_output().expect("wait ffmpeg");
+        let diag = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && diag.trim().is_empty(), "{pix_fmt} {profile:?} {wavelet:?}: {diag}");
+        let (ff_y, ff_u, ff_v) = unpack_raw_planar(&out.stdout, 64, 32, chroma, bit_depth);
+
+        assert_eq!(our_dec.y, ff_y, "encoder/decoder Y matches ffmpeg bit-exactly for {pix_fmt} {profile:?} {wavelet:?} {rate:?}");
+        assert_eq!(our_dec.cb, ff_u, "encoder/decoder Cb matches ffmpeg bit-exactly for {pix_fmt} {profile:?} {wavelet:?} {rate:?}");
+        assert_eq!(our_dec.cr, ff_v, "encoder/decoder Cr matches ffmpeg bit-exactly for {pix_fmt} {profile:?} {wavelet:?} {rate:?}");
+    }
+
+    // `ffmpeg`'s `daub97` IDWT truncates `>> 1` instead of rounding `(v + 1) >> 1` per
+    // SMPTE ST 2042-1 §15.4.4 across 2 decomposition levels, which amplifies through the
+    // `6497/4096` Daubechies lifting gain by up to 3-4 LSBs.
+    let mut cfg = EncoderConfig::new(64, 32, ChromaFormat::Yuv444, 8);
+    cfg.profile = Profile::HighQuality;
+    cfg.wavelet = WaveletFilter::Daubechies9_7;
+    cfg.depth = 2;
+    cfg.slices_x = 2;
+    cfg.slices_y = 2;
+    cfg.rate = RateControl::QuantIndex(4);
+
+    let mut enc = Encoder::new(cfg).expect("encoder");
+    let src = synth_frame(64, 32, ChromaFormat::Yuv444, 8, 3);
+    let mut bs = enc.encode(&src).expect("encode");
+    bs.extend_from_slice(&enc.finish());
+    let our_dec = decode_frame(&bs).expect("our decode");
+
+    let mut child = Command::new(&ff)
+        .args(["-hide_banner", "-nostdin", "-v", "warning", "-f", "dirac", "-i", "-", "-f", "rawvideo", "-pix_fmt", "yuv444p", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn ffmpeg");
+    use std::io::Write;
+    child.stdin.take().expect("stdin").write_all(&bs).expect("write bs");
+    let out = child.wait_with_output().expect("wait ffmpeg");
+    let diag = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && diag.trim().is_empty(), "yuv444p HighQuality Daubechies9_7: {diag}");
+    let (ff_y, ff_u, ff_v) = unpack_raw_planar(&out.stdout, 64, 32, ChromaFormat::Yuv444, 8);
+    for (plane_name, ours, theirs) in [("Y", &our_dec.y, &ff_y), ("Cb", &our_dec.cb, &ff_u), ("Cr", &our_dec.cr, &ff_v)] {
+        let max_diff = ours.iter().zip(theirs).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(max_diff <= 4, "Daubechies9_7 {plane_name} max_diff={max_diff} exceeds 4 LSBs");
+    }
+}
+
+#[test]
+fn hostile_and_invalid_inputs_return_errors_without_panicking() {
+    assert_eq!(decode_frame(&[]), Err(Error::Truncated));
+    assert_eq!(decode_frame(b"BBCD\x00\x00\x00\x00"), Err(Error::Truncated));
+    assert!(matches!(decode_frame(b"XXXX\x00\x00\x00\x00\x0d\x00\x00\x00\x00"), Err(Error::Invalid(_))));
+
+    // Picture unit without preceding sequence header:
+    let mut pic_only = Vec::new();
+    pic_only.extend_from_slice(&PARSE_INFO_PREFIX);
+    pic_only.push(0xE8);
+    pic_only.extend_from_slice(&20u32.to_be_bytes());
+    pic_only.extend_from_slice(&0u32.to_be_bytes());
+    pic_only.extend_from_slice(&[0u8; 7]);
+    assert!(matches!(decode_frame(&pic_only), Err(Error::Invalid(_))));
+
+    // Truncated next_parse_offset:
+    let mut trunc = Vec::new();
+    trunc.extend_from_slice(&PARSE_INFO_PREFIX);
+    trunc.push(0x00);
+    trunc.extend_from_slice(&100u32.to_be_bytes());
+    trunc.extend_from_slice(&0u32.to_be_bytes());
+    trunc.extend_from_slice(&[0u8; 4]);
+    assert_eq!(decode_frame(&trunc), Err(Error::Truncated));
+
+    // Invalid encoder configs:
+    assert!(Encoder::new(EncoderConfig::new(0, 32, ChromaFormat::Yuv422, 8)).is_err());
+    assert!(Encoder::new(EncoderConfig::new(31, 32, ChromaFormat::Yuv422, 8)).is_err());
+    assert!(Encoder::new(EncoderConfig::new(32, 31, ChromaFormat::Yuv420, 8)).is_err());
+    assert!(Encoder::new(EncoderConfig::new(32, 32, ChromaFormat::Yuv422, 9)).is_err());
+    let mut cfg = EncoderConfig::new(32, 32, ChromaFormat::Yuv422, 8);
+    cfg.depth = 0;
+    assert!(Encoder::new(cfg.clone()).is_err());
+    cfg.depth = 6;
+    assert!(Encoder::new(cfg).is_err());
+}
