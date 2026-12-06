@@ -989,31 +989,76 @@ fn a_table_without_normal_table_starts_at_the_margin() {
     assert_eq!(craft_docx::read(&saved).unwrap().body[0].as_table().unwrap().props.indent, Some(3.75));
 }
 
-/// Word reads a table's own `w:tblInd` of 0 as none, in every mode: the table takes its style's
-/// indent, and before mode 15 an indent from nowhere else leaves its edge at the margin; where a
-/// style sets one, it stands out by its first cell's margin (measured in Word for Windows). A style's
-/// indent of 0 is set.
+/// Word reads a `w:tblInd` in twips (`dxa`, the default) as set, even to 0 and with no `w:w`, and
+/// one of type `nil`, `pct` or `auto` as cleared, whatever its `w:w`: the table's own first, then
+/// its style's chain from the style down. Set, before mode 15 the table stands out by its first
+/// cell's margin; cleared, its edge is at the margin, past a style's indent or Normal Table behind
+/// it (measured in Word for Windows, wordcraft#6973).
 #[test]
-fn a_tables_own_indent_of_zero_is_none() {
+fn a_tables_indent_is_set_in_twips_and_cleared_by_nil_pct_or_auto() {
     let own = r#"<w:tblCellMar><w:left w:w="75" w:type="dxa"/><w:right w:w="75" w:type="dxa"/></w:tblCellMar>"#;
-    let zero = format!(r#"<w:tblInd w:w="0" w:type="dxa"/>{own}"#);
-    let nil = format!(r#"<w:tblInd w:w="0" w:type="nil"/>{own}"#);
+    let ind = |w: &str, ty: &str| {
+        let w = if w.is_empty() { String::new() } else { format!(r#" w:w="{w}""#) };
+        let ty = if ty.is_empty() { String::new() } else { format!(r#" w:type="{ty}""#) };
+        format!("<w:tblInd{w}{ty}/>{own}")
+    };
     let indent = |mode, styles: Option<&str>, pr: &str| table_in_file(mode, styles, pr, false).props.indent;
-    for pr in [zero.as_str(), nil.as_str()] {
-        assert_eq!(indent(14, None, pr), Some(15.0), "{pr}: settled as with none");
-        assert_eq!(indent(15, None, pr), None, "{pr}");
-    }
-    // A style's indent: the table takes it, in mode 14 out by the first cell's margin.
-    let by_default =
+    let normal = r#"<w:style w:type="table" w:default="1" w:styleId="TN"><w:name w:val="Normal Table"/></w:style>"#;
+    let style = |id: &str, base: &str, ind: &str| {
+        let base = if base.is_empty() { String::new() } else { format!(r#"<w:basedOn w:val="{base}"/>"#) };
+        format!(r#"<w:style w:type="table" w:styleId="{id}"><w:name w:val="{id}"/>{base}<w:tblPr>{ind}</w:tblPr></w:style>"#)
+    };
+    let set = |w: &str| format!(r#"<w:tblInd w:w="{w}" w:type="dxa"/>"#);
+    let cleared = |ty: &str| format!(r#"<w:tblInd w:w="240" w:type="{ty}"/>"#);
+    let named = |pr: &str| format!(r#"<w:tblStyle w:val="T"/>{pr}"#);
+
+    // The table's own: set in twips, even to 0 or with no length, whatever its style says.
+    let t720 = style("T", "", &set("720"));
+    let foo720 =
         r#"<w:style w:type="table" w:default="1" w:styleId="F"><w:name w:val="Foo"/><w:tblPr><w:tblInd w:w="720" w:type="dxa"/></w:tblPr></w:style>"#;
-    let named = r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/></w:tblPr></w:style>"#;
     for mode in [14, 15] {
-        assert_eq!(indent(mode, Some(by_default), &zero), None, "mode {mode}: the style's 36 pt");
-        assert_eq!(indent(mode, Some(named), &format!(r#"<w:tblStyle w:val="T"/>{zero}"#)), None, "mode {mode}");
+        for pr in [ind("0", "dxa"), ind("0", ""), ind("", "dxa")] {
+            assert_eq!(indent(mode, None, &pr), Some(0.0), "mode {mode}: {pr}");
+            assert_eq!(indent(mode, Some(normal), &pr), Some(0.0), "mode {mode}: {pr}");
+            assert_eq!(indent(mode, Some(&t720), &named(&pr)), Some(0.0), "mode {mode}: {pr}");
+            assert_eq!(indent(mode, Some(foo720), &pr), Some(0.0), "mode {mode}: {pr}");
+        }
+        assert_eq!(indent(mode, None, &ind("240", "")), Some(12.0), "mode {mode}");
+        assert_eq!(indent(mode, None, &ind("-20", "dxa")), Some(-1.0), "mode {mode}");
     }
-    // Any other indent of the table's own stays.
-    assert_eq!(indent(14, None, &format!(r#"<w:tblInd w:w="20" w:type="dxa"/>{own}"#)), Some(1.0));
-    assert_eq!(indent(14, None, &format!(r#"<w:tblInd w:w="-20" w:type="dxa"/>{own}"#)), Some(-1.0));
+    // Cleared: at the margin, before mode 15 by cancelling the first cell's 15 pt margin, from
+    // mode 15 by cancelling a style's indent.
+    for pr in [ind("0", "nil"), ind("240", "nil"), ind("240", "pct"), ind("240", "auto")] {
+        assert_eq!(indent(14, None, &pr), Some(15.0), "{pr}");
+        assert_eq!(indent(14, Some(normal), &pr), Some(15.0), "{pr}: past Normal Table");
+        assert_eq!(indent(14, Some(&t720), &named(&pr)), Some(15.0), "{pr}: past the style's");
+        assert_eq!(indent(14, Some(foo720), &pr), Some(15.0), "{pr}: past the default style's");
+        assert_eq!(indent(15, None, &pr), None, "{pr}");
+        assert_eq!(indent(15, Some(normal), &pr), None, "{pr}");
+        assert_eq!(indent(15, Some(&t720), &named(&pr)), Some(0.0), "{pr}: the style's 36 pt cancelled");
+        assert_eq!(indent(15, Some(foo720), &pr), Some(0.0), "{pr}: the default style's 36 pt cancelled");
+    }
+
+    // A style's: the nearest in its chain decides, the table taking a set one.
+    let b720 = style("B", "", &set("720"));
+    for (styles, expected) in [
+        (style("T", "", &set("0")), None),
+        (format!("{b720}{}", style("T", "B", &set("0"))), None),
+        (format!("{b720}{}", style("T", "B", r#"<w:tblInd w:type="dxa"/>"#)), None),
+        (format!("{normal}{}", style("T", "TN", r#"<w:tblInd w:w="240"/>"#)), None),
+        (style("T", "", &cleared("nil")), Some(15.0)),
+        (format!("{normal}{}", style("T", "TN", &cleared("nil"))), Some(15.0)),
+        (format!("{normal}{}", style("T", "TN", &cleared("pct"))), Some(15.0)),
+        (format!("{b720}{}", style("T", "B", &cleared("nil"))), Some(15.0)),
+        (format!("{b720}{}", style("T", "B", &cleared("pct"))), Some(15.0)),
+        (format!("{b720}{}", style("T", "B", &cleared("auto"))), Some(15.0)),
+    ] {
+        assert_eq!(indent(14, Some(&styles), &named(own)), expected, "{styles}");
+        // From mode 15 a cleared indent is 0 and overrides the base's.
+        assert_eq!(indent(15, Some(&styles), &named(own)), None, "{styles}");
+    }
+    let d = craft_docx::read(&file_with_table(15, Some(&format!("{b720}{}", style("T", "B", &cleared("nil")))), &named(own), false)).unwrap();
+    assert_eq!(d.styles.table_style("T").unwrap().parts.indent, Some(0.0), "the base's indent cleared");
 }
 
 /// A table style defined again is its last definition: what decides where a table starts comes

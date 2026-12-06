@@ -3,6 +3,7 @@ use super::{
     Reader, Rels, RevisionKind, Row, Run, RunCtx, StoryCtx, Table, children_of_choice, clean_text, collect, last_para_mut, para_block,
     placeholder_of, sectpr, tcpr, trpr,
 };
+use crate::read::props::TableIndent;
 
 impl Reader<'_> {
     /// Read a story's blocks from a container element (`w:body`, `w:hdr`, `w:tc`, `w:txbxContent`…).
@@ -366,13 +367,10 @@ impl Reader<'_> {
 
     fn read_table(&mut self, sc: &mut StoryCtx, t: &El, rels: &Rels, depth: usize) -> Option<Table> {
         let mut table = Table::default();
+        let mut own_indent = None;
         if let Some(p) = t.child("w:tblPr") {
             table.props = self.pc.tblpr(p);
-            // Word reads a table's own `w:tblInd` of 0 as none: the table takes its style's indent,
-            // and before mode 15 its edge stays at the margin (measured in Word for Windows; it
-            // reports the style's indent, or the first cell's margin, and saves that instead).
-            table.props.indent = table.props.indent.filter(|i| *i != 0.0);
-            // Sides `w:tblCellMar` leaves out keep the margins Word gives without it.
+            own_indent = p.child("w:tblInd").and_then(crate::read::props::table_indent); // Sides `w:tblCellMar` leaves out keep the margins Word gives without it.
             if let Some(m) = p.child("w:tblCellMar") {
                 let base = self.table_margin_base(table.props.style.as_deref());
                 table.props.cell_margins = Some(crate::read::props::margins_over(m, base));
@@ -447,7 +445,7 @@ impl Reader<'_> {
             table.grid = if t.child("w:tblGrid").is_none() { grid_from_cells(&table) } else { vec![72.0; table.cols().clamp(1, MAX_COLS)] };
         }
         if sc.cell_depth == 0 {
-            self.settle_start_without_normal_table(&mut table);
+            self.settle_start(&mut table, own_indent);
         }
         // The cells' paragraphs, with the run formatting the table style gives each cell (a
         // table inside has marked its own).
@@ -466,26 +464,45 @@ impl Reader<'_> {
         Some(table)
     }
 
-    /// Before mode 15 Word stands a table in the text out by its first cell's margin only when an
-    /// indent is set: its own (not 0, [`Self::read_table`]), or one in its style's chain, where
-    /// Normal Table always counts as an indent of 0 whatever the file says. Otherwise its edge is
-    /// at the margin (measured in Word for Windows). That goes on the table as the indent that
+    /// Where a table in the text starts, as Word reads its indent (measured in Word for Windows):
+    /// the nearest `w:tblInd` that sets or clears one, its own first, then its style's chain from
+    /// the style down, where Normal Table always sets 0 whatever the file says. Set, even to 0, it
+    /// stays: before mode 15 the table stands out by its first cell's margin. Cleared, or set
+    /// nowhere, the edge is at the margin. Before mode 15 that goes on the table as the indent that
     /// cancels the margin, as Word reports and saves it, so the layout need not know the file's
-    /// styles and a save, which may add Normal Table, looks the same in Word. A margin of zero has
-    /// nothing to cancel.
-    fn settle_start_without_normal_table(&self, table: &mut Table) {
-        if self.doc.settings.effective_compat_mode() >= 15 || table.props.indent.is_some() || table.props.float.is_some() {
+    /// styles and a save, which may add Normal Table, looks the same in Word; a margin of zero has
+    /// nothing to cancel. From mode 15 the edge is at the margin anyway, and an indent the style
+    /// gives is cancelled with an indent of 0.
+    fn settle_start(&self, table: &mut Table, own: Option<TableIndent>) {
+        if table.props.float.is_some() {
             return;
         }
         let styles = &self.doc.styles;
         let style = self.table_style_in_effect(table.props.style.as_deref());
-        if style.is_some_and(|id| {
-            styles.table_style_has_normal_table(id) || styles.chain(id).iter().any(|s| self.pc.table_styles_with_indent.contains(&s.id))
-        }) {
+        let nearest = own.or_else(|| {
+            styles.chain(style?).iter().rev().find_map(|s| {
+                if s.is_normal_table() {
+                    return Some(TableIndent::Set(0.0));
+                }
+                self.pc.table_style_indents.iter().find(|(id, _)| *id == s.id).map(|(_, i)| *i)
+            })
+        });
+        if matches!(nearest, Some(TableIndent::Set(_))) {
             return;
         }
-        let Some(margins) = table.props.cell_margins.or_else(|| styles.table_style(style?)?.parts.cell_margins) else { return };
-        table.props.indent = table.rows.first().and_then(|r| r.cells.first()).map(|c| c.props.resolved_margins(margins)[1]).filter(|m| *m > 0.0);
+        // The style's own indent, which the table would otherwise take.
+        let styled = style.and_then(|id| styles.table_style(id)?.parts.indent).is_some_and(|i| i != 0.0);
+        let cancel = if styled { Some(0.0) } else { None };
+        if self.doc.settings.effective_compat_mode() >= 15 {
+            table.props.indent = cancel;
+            return;
+        }
+        let Some(margins) = table.props.cell_margins.or_else(|| styles.table_style(style?)?.parts.cell_margins) else {
+            table.props.indent = cancel;
+            return;
+        };
+        let margin = table.rows.first().and_then(|r| r.cells.first()).map_or(0.0, |c| c.props.resolved_margins(margins)[1]);
+        table.props.indent = if margin > 0.0 { Some(margin) } else { cancel };
     }
 }
 

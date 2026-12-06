@@ -285,15 +285,18 @@ impl Reader<'_> {
     /// defined again is its last definition, whole, so what an earlier one noted goes.
     fn note_table_style(&mut self, s: &El, st: &Style) {
         self.pc.default_table_styles.retain(|id| *id != st.id);
-        self.pc.table_styles_with_indent.retain(|id| *id != st.id);
+        self.pc.table_style_indents.retain(|(id, _)| *id != st.id);
         if st.kind != StyleKind::Table {
             return;
         }
         if style_is_default(s) {
             self.pc.default_table_styles.push(st.id.clone());
         }
-        if !st.is_normal_table() && st.table.as_ref().is_some_and(|t| t.indent.is_some()) {
-            self.pc.table_styles_with_indent.push(st.id.clone());
+        if st.is_normal_table() {
+            return;
+        }
+        if let Some(i) = s.child("w:tblPr").and_then(|p| p.child("w:tblInd")).and_then(props::table_indent) {
+            self.pc.table_style_indents.push((st.id.clone(), i));
         }
     }
 
@@ -307,14 +310,11 @@ impl Reader<'_> {
             }
             t.fill = tp.child("w:shd").and_then(|e| self.pc.shd_fill(e));
             t.cell_margins = tp.child("w:tblCellMar").map(props::margins);
-            // Only a twips indent (`dxa`, the default) is a length: `nil` is no indent, and `pct`
-            // or `auto` have no meaning for an indent (ECMA-376 §17.4.50), so the style sets none.
-            // A `w:w` left out is 0 (`CT_TblWidth`), which still overrides a based-on style's.
-            t.indent = tp.child("w:tblInd").and_then(|e| match e.attr("w:type").unwrap_or("dxa") {
-                "dxa" if e.attr("w:w").is_none() => Some(0.0),
-                "dxa" => tw(e, "w:w").map(|i| i.clamp(-1584.0, 1584.0)),
-                "nil" => Some(0.0),
-                _ => None,
+            // A cleared indent (`nil`, `pct` or `auto`) overrides a based-on style's as 0, where
+            // Word 2013 layout puts the edge; before it the reader settles each table's start.
+            t.indent = tp.child("w:tblInd").and_then(props::table_indent).map(|i| match i {
+                props::TableIndent::Set(i) => i.clamp(-1584.0, 1584.0),
+                props::TableIndent::Clear => 0.0,
             });
             t.band_size = tp.child_val("w:tblStyleRowBandSize").and_then(u32_of).map(|n| n.min(1000));
             t.col_band_size = tp.child_val("w:tblStyleColBandSize").and_then(u32_of).map(|n| n.min(1000));
