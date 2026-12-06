@@ -10,7 +10,7 @@ use crate::format::FormatErrors;
 use crate::id::{AppId, IconPackId};
 use crate::ramp::Mode;
 use crate::theme::{
-    AppOverrides, ContrastIntent, EdgeSeed, GripSeed, LocatorSeed, ModePins, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
+    AppOverrides, ContrastIntent, EdgeSeed, ModePins, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
 };
 use crate::tokens::{ColorToken, KnobShape, RadiusSet, WellShape};
 
@@ -138,10 +138,6 @@ pub enum ShapeValue {
     Knob(Option<KnobShape>),
     /// [`ShapeSeed::wells`].
     Wells(Option<WellShape>),
-    /// [`ShapeSeed::grip`].
-    Grip(Option<GripSeed>),
-    /// [`ShapeSeed::locator`].
-    Locator(Option<LocatorSeed>),
 }
 
 /// Which field of the shape a [`ShapeValue`] holds.
@@ -159,22 +155,16 @@ pub enum ShapeField {
     Knob,
     /// [`ShapeSeed::wells`].
     Wells,
-    /// [`ShapeSeed::grip`].
-    Grip,
-    /// [`ShapeSeed::locator`].
-    Locator,
 }
 
 impl ShapeField {
-    const ALL: [ShapeField; 8] = [
+    const ALL: [ShapeField; 6] = [
         ShapeField::Radius,
         ShapeField::RadiusOffset,
         ShapeField::ButtonRadius,
         ShapeField::Edge,
         ShapeField::Knob,
         ShapeField::Wells,
-        ShapeField::Grip,
-        ShapeField::Locator,
     ];
 
     fn get(self, s: &ShapeSeed) -> ShapeValue {
@@ -185,8 +175,6 @@ impl ShapeField {
             ShapeField::Edge => ShapeValue::Edge(s.edge),
             ShapeField::Knob => ShapeValue::Knob(s.knob),
             ShapeField::Wells => ShapeValue::Wells(s.wells),
-            ShapeField::Grip => ShapeValue::Grip(s.grip),
-            ShapeField::Locator => ShapeValue::Locator(s.locator),
         }
     }
 }
@@ -200,8 +188,6 @@ impl ShapeValue {
             ShapeValue::Edge(_) => ShapeField::Edge,
             ShapeValue::Knob(_) => ShapeField::Knob,
             ShapeValue::Wells(_) => ShapeField::Wells,
-            ShapeValue::Grip(_) => ShapeField::Grip,
-            ShapeValue::Locator(_) => ShapeField::Locator,
         }
     }
 
@@ -213,14 +199,12 @@ impl ShapeValue {
             ShapeValue::Edge(v) => s.edge = v,
             ShapeValue::Knob(v) => s.knob = v,
             ShapeValue::Wells(v) => s.wells = v,
-            ShapeValue::Grip(v) => s.grip = v,
-            ShapeValue::Locator(v) => s.locator = v,
         }
     }
 }
 
 const NO_SHAPE: ShapeSeed =
-    ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None, grip: None, locator: None };
+    ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None };
 
 /// A theme's name, variants, contrast intent or icon pack.
 #[derive(Clone, Debug, PartialEq)]
