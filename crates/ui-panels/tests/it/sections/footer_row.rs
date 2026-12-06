@@ -663,3 +663,48 @@ fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
         assert!(end > bar.max.x - 1.0, "leading {leading}: the buttons end at {end}, short of the bar's end {}", bar.max.x);
     }
 }
+
+/// A media bin's footer, three view modes and a bare thumbnail slider leading six actions, in the footer region of a
+/// filling stack (a panel's bin), keeps every action inside the room at every width: once the slider has narrowed as
+/// far as it goes, the actions move below the leading controls rather than run past the room's end edge.
+#[trial]
+fn a_bin_footer_keeps_its_actions_inside_a_narrow_panel_at_every_width() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let modes = [
+            Entry::new(0u8, "List").icon(IconId::new("list")),
+            Entry::new(1, "Icons").icon(IconId::new("grid")),
+            Entry::new(2, "Freeform").icon(IconId::new("layout_grid")),
+        ];
+        // As a bin's: Delete and New Item take dropped rows, New Item and Sort open menus.
+        let icons = ["trash", "plus", "new_folder", "search", "copy", "sort"];
+        let actions = icons.map(|icon| {
+            let action = FooterAction::new(IconId::new(icon), icon);
+            let action = if matches!(icon, "plus" | "sort") { action.popup(craft_ui::contract::PopupKind::Menu) } else { action };
+            if matches!(icon, "trash" | "plus") { action.accepts_drops(|_: &ListDrag<u8>| true) } else { action }
+        });
+        let footer = |ui: &mut Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
+            let (output, _) = FooterBar::actions(actions.clone()).show_footer_leading(ui, |ui, _| {
+                Segmented::new("View", Bind::given(1u8), &modes).show(ui);
+                ThumbnailSlider::bare("Size", Bind::given(1.0), TileZoom::Ladder).show(ui);
+            });
+            *out.borrow_mut() = output.responses.iter().map(|response| response.rect).collect::<Vec<_>>();
+        };
+        Stack::new().fill().footer(footer).show(ui, |_, _| {});
+    });
+    let mut past = Vec::new();
+    // Narrowing from a wide panel, as a window that shrinks does, and then widening.
+    let narrowing = (200..520).rev().step_by(6);
+    for at in narrowing.clone().chain(narrowing.rev()) {
+        let width = at as f32;
+        fixture.room(Vec2::new(width, 300.0)).settle();
+        let actions = seen.borrow().clone();
+        assert_eq!(actions.len(), 6);
+        let end = actions.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max);
+        if end > width + 0.5 {
+            past.push((at, end));
+        }
+    }
+    assert!(past.is_empty(), "widths at which the actions run past the room's end edge (width, end): {past:?}");
+}
