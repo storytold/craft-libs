@@ -2184,6 +2184,7 @@ name = "craft-cdr"
 version = "0.1.0"
 dependencies = [
  "craft-cdr",
+ "craft-codepage",
  "crc32fast",
  "flate2",
  "proptest",

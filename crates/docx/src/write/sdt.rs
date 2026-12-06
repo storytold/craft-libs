@@ -218,7 +218,8 @@ pub fn open(w: &mut W, c: &ContentControl) {
     if let Some(id) = c.id {
         w.val("w:id", &id.to_string());
     }
-    if let Some(l) = c.lock.ooxml() {
+    let lock = if c.radio_state().is_some() { craft_wordmodel::control::ControlLock::from_flags(!c.lock.can_delete(), true) } else { c.lock };
+    if let Some(l) = lock.ooxml() {
         w.val("w:lock", l);
     }
     if !c.placeholder.is_empty() {
@@ -235,13 +236,27 @@ pub fn open(w: &mut W, c: &ContentControl) {
     for x in c.extra.iter().filter(early) {
         w.raw(x);
     }
-    kind(w, &c.kind);
+    if c.radio_state().is_none() {
+        kind(w, &c.kind);
+    }
     for x in c.extra.iter().filter(|x| !early(x)) {
         w.raw(x);
     }
     w.close("w:sdtPr");
     w.raw(&c.end_pr_xml);
     w.open("w:sdtContent", &[]);
+    if c.radio_state().is_some() && !c.title.is_empty() {
+        // ODT labels otherwise live only in the SDT alias, which is not visible page content.
+        if c.block {
+            w.open("w:p", &[]);
+        }
+        w.open("w:r", &[]);
+        w.leaf("w:t", &[("xml:space", "preserve")], &format!("{} ", c.title));
+        w.close("w:r");
+        if c.block {
+            w.close("w:p");
+        }
+    }
 }
 
 /// Close `w:sdtContent` and `w:sdt`.
