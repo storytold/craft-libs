@@ -15,19 +15,24 @@ type Events = Rc<RefCell<Vec<CollectionEvent<usize, RowEvent>>>>;
 
 const NAMES: [&str; 3] = ["Artboard 1", "Artboard 2", "Artboard 3"];
 
-/// The leading icon is exposed with the row's name and its own automation key.
+/// The leading icon adds no node of its own: the row's name says what it shows, and a screen reader meets that name
+/// once, on the row. The icon stays a pointer part of the row, at the icon's place.
 #[trial]
-fn a_rows_leading_icon_is_an_image_node_named_by_the_row() {
+fn a_rows_leading_icon_repeats_no_name_and_keeps_its_pointer_part() {
     use craft_ui::contract::{Role, Show as _};
     use craft_ui::primitives::IconSpec;
     let mut fixture = Fixture::new(|ui| {
         ListRow::new("Layer").automation_key("layer").icon(IconSpec::svg(craft_behavior::IconId::new("eye"))).show(ui);
     });
     fixture.settle();
-    let icons = fixture.tree().find_key("layer.icon");
-    assert_eq!(icons.len(), 1);
-    assert_eq!(fixture.tree().role_of(icons[0]), Some(Role::IMAGE));
-    assert_eq!(fixture.tree().name_of(icons[0]), Some("Layer"));
+    let tree = fixture.tree();
+    assert!(tree.find_key("layer.icon").is_empty(), "the icon has no node of its own");
+    let images: Vec<_> = tree.with_role(Role::IMAGE).into_iter().filter(|key| tree.name_of(*key) == Some("Layer")).collect();
+    assert!(images.is_empty(), "no image repeats the row's name: {images:?}");
+    let row = fixture.by_label("Layer").expect("the row is exposed");
+    let icon = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), row.node.into(), craft_behavior::PartKey::new("icon"))
+        .expect("the icon's pointer part");
+    assert!(row.rect.contains_rect(icon), "the icon's part is inside the row: {icon:?} in {:?}", row.rect);
 }
 
 /// A disabled trailing action does not report a press and is skipped by keyboard navigation.
@@ -173,7 +178,7 @@ fn a_lead_text_stays_on_the_label_line_under_room_above() {
 /// A partially scrolled row's icon and action targets stay within the list viewport.
 #[trial]
 fn a_row_scrolled_part_out_keeps_its_part_targets_inside_the_list() {
-    use craft_ui::contract::{Role, Sizing};
+    use craft_ui::contract::Sizing;
     use craft_ui::list::{TrailingFace, TrailingPart};
     use craft_ui::primitives::IconSpec;
     use craft_ui::testing::pointer;
@@ -194,11 +199,8 @@ fn a_row_scrolled_part_out_keeps_its_part_targets_inside_the_list() {
     fixture.frame(vec![pointer::moved(list.center()), pointer::wheel(-first.height() / 2.0)]).settle();
     let row = fixture.by_label("Layer 0").expect("partially visible row");
     assert!(row.rect.height() < first.height() && row.rect.bottom() > list.top(), "the row is partly visible");
-    let icon = fixture.by_role(Role::IMAGE).into_iter().find(|target| fixture.tree().key_of(target.node) == Some("layer.0.icon")).expect("icon");
     let action = fixture.by_label("Action 0").expect("action");
-    for target in [icon, action] {
-        assert!(list.contains_rect(target.rect), "part target is clipped to the viewport: {:?} in {list:?}", target.rect);
-    }
+    assert!(list.contains_rect(action.rect), "part target is clipped to the viewport: {:?} in {list:?}", action.rect);
     for part in [craft_behavior::PartKey::new("icon").into(), TrailingPart::new(0).part()] {
         let rect = pointer::part_rect_of_node(fixture.ctx(), row.node.into(), part).expect("the part's hit rect");
         assert!(list.contains_rect(rect), "part hit rect is clipped to the viewport: {rect:?} in {list:?}");

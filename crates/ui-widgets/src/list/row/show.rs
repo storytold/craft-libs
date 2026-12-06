@@ -518,11 +518,6 @@ impl Component for ListRow<'_> {
         if self.progress.is_some() {
             access.node(PROGRESS, Role::PROGRESS_INDICATOR).name = Name::Text(label.to_owned());
         }
-        if self.shows_icon(&cx.style.sizes) {
-            let node = access.node(ICON, Role::IMAGE);
-            node.name = Name::Text(label.to_owned());
-            node.automation_key("icon");
-        }
         self.keyed_part_nodes(access, cx, label);
         if let Some((_, name)) = &self.label_chip {
             access.node(CHIP, Role::IMAGE).name = Name::Text(name.as_str().to_owned());
