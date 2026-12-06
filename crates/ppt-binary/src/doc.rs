@@ -395,20 +395,31 @@ pub fn outline_numbering(document: &Rec) -> HashMap<(u32, u32), Vec<Vec<crate::t
     out
 }
 
-/// The hyperlinks of the document's `ExObjListContainer` ([MS-PPT] §2.10.1, §2.10.16): each
-/// `ExHyperlinkContainer`'s `exHyperlinkId` with its `TargetAtom` (CString instance 1: a URL or a
-/// file path). A later hyperlink with the same id is ignored.
-pub fn hyperlink_targets(document: &Rec) -> HashMap<u32, String> {
+/// An `ExHyperlinkContainer`'s strings ([MS-PPT] §2.10.16), each empty when missing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkTarget {
+    /// `FriendlyNameAtom` (CString instance 0): the text shown for the link.
+    pub friendly: String,
+    /// `TargetAtom` (CString instance 1): a URL or a file path.
+    pub target: String,
+    /// `LocationAtom` (CString instance 3): a place in the target, or in this presentation.
+    pub location: String,
+}
+
+/// The hyperlinks of the document's `ExObjListContainer` ([MS-PPT] §2.10.1, §2.10.16) by
+/// `exHyperlinkId`. A later hyperlink with the same id is ignored.
+pub fn hyperlink_targets(document: &Rec) -> HashMap<u32, LinkTarget> {
     let mut out = HashMap::new();
     let Some(list) = document.child(rt::EX_OBJ_LIST) else { return out };
     for link in list.children_of(rt::EX_HYPERLINK) {
         let Some(id) = link.child(rt::EX_HYPERLINK_ATOM).and_then(|a| a.u32(0)) else { continue };
-        let target = link
-            .children()
-            .find(|r| r.kind == rt::CSTRING && r.instance == 1)
-            .map(|r| String::from_utf16_lossy(&cstring_units(r.data).collect::<Vec<u16>>()))
-            .unwrap_or_default();
-        out.entry(id).or_insert(target);
+        let text = |instance: u16| {
+            link.children()
+                .find(|r| r.kind == rt::CSTRING && r.instance == instance)
+                .map(|r| String::from_utf16_lossy(&cstring_units(r.data).collect::<Vec<u16>>()))
+                .unwrap_or_default()
+        };
+        out.entry(id).or_insert_with(|| LinkTarget { friendly: text(0), target: text(1), location: text(3) });
     }
     out
 }

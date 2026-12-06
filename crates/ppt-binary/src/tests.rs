@@ -1350,9 +1350,8 @@ fn a_text_range_links_only_its_characters() {
     assert!(runs.iter().all(|r| r.props.hover.is_none()), "{runs:?}");
 }
 
-/// Actions the model can't hold, a slide link whose location format [MS-PPT] doesn't give, a
-/// link whose target is missing, and an action container of an unknown instance are left out
-/// rather than guessed.
+/// Actions the model can't hold, a slide link that names no slide, a link whose target is
+/// missing, and an action container of an unknown instance are left out rather than guessed.
 #[test]
 fn unknown_actions_are_left_out() {
     let with = |info: Vec<u8>, spid: u32| {
@@ -1361,7 +1360,7 @@ fn unknown_actions_are_left_out() {
     let shapes = [
         // A macro.
         with(interactive(0, 0x01, 0, 0, 0, 0), 2049),
-        // A link to a specific slide (LT_SlideNumber).
+        // A link to a specific slide (LT_SlideNumber) whose hyperlink names no slide.
         with(interactive(0, 0x04, 0, 7, 0x07, 0), 2050),
         // A web link to an id the object list doesn't have.
         with(interactive(0, 0x04, 0, 99, 0x08, 0), 2051),
@@ -1371,6 +1370,121 @@ fn unknown_actions_are_left_out() {
     let p = file_with_shapes(&shapes, &[(7, "Slide 2")]);
     assert!(p.slides[0].shapes.len() >= 4);
     assert!(p.slides[0].shapes.iter().all(|s| s.click.is_none() && s.hover.is_none()));
+}
+
+/// An `ExHyperlinkContainer` with id `id` and a CString of each (instance, text).
+fn ex_hyperlink(id: u32, strings: &[(u16, &str)]) -> Vec<u8> {
+    let mut kids = vec![atom(rt::EX_HYPERLINK_ATOM, 0, &id.to_le_bytes())];
+    kids.extend(strings.iter().map(|(instance, text)| atom(rt::CSTRING, *instance, &utf16(text))));
+    container(rt::EX_HYPERLINK, 0, &kids)
+}
+
+/// A file whose slide holds `shapes`, with `links` (`ExHyperlinkContainer`s) in the document's
+/// object list. With `second`, a copy of the slide follows it as a second slide with that slide id.
+fn file_with_links(second: Option<u32>, shapes: &[Vec<u8>], links: &[Vec<u8>]) -> Presentation {
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, shapes)]);
+    let list = container(rt::EX_OBJ_LIST, 0, &[&[atom(0x040A, 0, &[0; 4])], links].concat());
+    let Some(id) = second else {
+        let (cu, doc, pics) = streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], &[list]);
+        return import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    };
+    // As in `a_notes_page_goes_to_one_slide`: persist id 6, added by a second edit, is the copy.
+    let again = container(rt::SLIDE_LIST_WITH_TEXT, 0, &[atom(rt::SLIDE_PERSIST_ATOM, 0, &le32(&[6, 0, 0, id, 0]))]);
+    let (_, mut stream, pics) = streams_with_document(0xE391_C05F, 1, master(), slide.clone(), None, &[], &[list, again]);
+    let first_edit = stream.len() as u32 - 36;
+    let copy_at = stream.len() as u32;
+    stream.extend_from_slice(&slide);
+    let dir_at = stream.len() as u32;
+    stream.extend_from_slice(&atom(rt::PERSIST_DIRECTORY, 0, &le32(&[6 | (1 << 20), copy_at])));
+    let edit_at = stream.len() as u32;
+    let mut edit = le32(&[0, 0x0300_03F4, first_edit, dir_at, 1, 7]);
+    edit.extend_from_slice(&[0; 4]);
+    stream.extend_from_slice(&atom(rt::USER_EDIT, 0, &edit));
+    let cu = atom(rt::CURRENT_USER, 0, &le32(&[0x14, 0xE391_C05F, edit_at, 0, 0]));
+    import(&build(&[("Current User", &cu), ("PowerPoint Document", &stream), ("Pictures", &pics)])).unwrap()
+}
+
+/// A shape with a click action from `info`.
+fn clickable(spid: u32, info: Vec<u8>) -> Vec<u8> {
+    container(rt::SP_CONTAINER, 0, &[fsp(1, spid, 0xA00), anchor(400, 500, 2000, 1200), container(rt::CLIENT_DATA, 0, &[info])])
+}
+
+/// A link to a slide of the presentation finds it by the slide id in its location, else by the
+/// slide number there, else by the number in a friendly name "Slide n"; one none of them finds is
+/// left out.
+#[test]
+fn a_slide_link_finds_its_slide_by_id_then_number_then_name() {
+    let shapes = [
+        clickable(2049, interactive(0, 0x04, 0, 1, 0x07, 0)),
+        clickable(2050, interactive(0, 0x04, 0, 2, 0x07, 0)),
+        clickable(2051, interactive(0, 0x04, 0, 3, 0x07, 0)),
+        clickable(2052, interactive(0, 0x04, 0, 4, 0x07, 0)),
+    ];
+    const SECOND_ID: u32 = SLIDE_ID + 44;
+    let links = [
+        // The id names the second slide; the number and the name would name the first.
+        ex_hyperlink(1, &[(0, "Slide 1"), (3, &format!("{SECOND_ID},1,Slide 1"))]),
+        // No slide has the id; the number names the first slide, the name would name the second.
+        ex_hyperlink(2, &[(0, "Slide 2"), (3, "999,1,Slide 2")]),
+        // No location: the name names the second slide.
+        ex_hyperlink(3, &[(0, "Slide 2")]),
+        // Nothing names a slide there is.
+        ex_hyperlink(4, &[(0, "Slide 9"), (3, "999,9,Slide 9")]),
+    ];
+    let p = file_with_links(Some(SECOND_ID), &shapes, &links);
+    assert_eq!(p.slides.len(), 2);
+    let (first, second) = (p.slides[0].id, p.slides[1].id);
+    assert_ne!(first, second);
+    let jumps: Vec<Option<craft_pptx::text::Action>> = p.slides[0].shapes.iter().map(|s| s.click.as_ref().map(|c| c.action.clone())).collect();
+    let slide = |slide| Some(craft_pptx::text::Action::Slide { slide });
+    assert_eq!(jumps.iter().filter(|j| **j == slide(first)).count(), 1, "by number: {jumps:?}");
+    assert_eq!(jumps.iter().filter(|j| **j == slide(second)).count(), 2, "by id and by name: {jumps:?}");
+    assert_eq!(jumps.iter().filter(|j| j.is_some()).count(), 3, "a link to no slide is left out: {jumps:?}");
+}
+
+/// A web link with no target keeps its address in the friendly name, ended by a CR.
+#[test]
+fn a_web_link_without_a_target_takes_its_friendly_name() {
+    let p =
+        file_with_links(None, &[clickable(2049, interactive(0, 0x04, 0, 1, 0x08, 0))], &[ex_hyperlink(1, &[(0, "http://www.example.com/foo\r")])]);
+    let click = p.slides[0].shapes.iter().find_map(|s| s.click.as_ref()).unwrap();
+    assert_eq!(click.action, craft_pptx::text::Action::Url { url: "http://www.example.com/foo".into() });
+}
+
+/// A link to another file keeps the place in it after a `#`, as a `.pptx` link does.
+#[test]
+fn a_link_to_another_file_keeps_its_location() {
+    let p = file_with_links(
+        None,
+        &[clickable(2049, interactive(0, 0x04, 0, 1, 0x09, 0))],
+        &[ex_hyperlink(1, &[(0, "other"), (1, "other.ppt"), (3, "257,2,Slide 2")])],
+    );
+    let click = p.slides[0].shapes.iter().find_map(|s| s.click.as_ref()).unwrap();
+    assert_eq!(click.action, craft_pptx::text::Action::Url { url: "other.ppt#257,2,Slide 2".into() });
+}
+
+/// A link highlighted when clicked (fAnimated) says so; one that isn't doesn't.
+#[test]
+fn a_link_highlighted_on_click_says_so() {
+    let shapes = [clickable(2049, interactive(0, 0x03, 0x01, 0, 0, 0x01)), clickable(2050, interactive(0, 0x03, 0x02, 0, 0, 0))];
+    let p = file_with_links(None, &shapes, &[]);
+    let clicks: Vec<_> = p.slides[0].shapes.iter().filter_map(|s| s.click.as_ref()).collect();
+    assert_eq!(clicks.len(), 2);
+    let highlighted = |action| clicks.iter().find(|c| c.action == action).unwrap().highlight_click;
+    assert!(highlighted(craft_pptx::text::Action::NextSlide));
+    assert!(!highlighted(craft_pptx::text::Action::PreviousSlide));
+}
+
+/// A text range may end one past the text, taking in its closing paragraph mark: it links the
+/// text to its end.
+#[test]
+fn a_text_range_may_end_past_the_last_character() {
+    let text = text_box(0, "go", &[interactive(0, 0x04, 0, 9, 0x08, 0), atom(rt::TEXT_INTERACTIVE_INFO_ATOM, 0, &le32(&[0, 3]))]);
+    let shape = container(rt::SP_CONTAINER, 0, &[fsp(202, 2049, 0xA00), anchor(400, 500, 2000, 1200), text]);
+    let p = file_with_shapes(&[shape], &[(9, "https://example.com/")]);
+    let runs = &p.slides[0].shapes.iter().find_map(|s| s.text.as_ref()).unwrap().paragraphs[0].runs;
+    let linked: String = runs.iter().filter(|r| r.props.link.is_some()).map(|r| r.text.as_str()).collect();
+    assert_eq!(linked, "go");
 }
 
 /// "Stop other sounds" is ignored when the action plays a sound of its own ([MS-PPT] §2.6.10),

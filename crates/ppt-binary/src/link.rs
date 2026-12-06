@@ -2,19 +2,24 @@
 //! `MouseOverInteractiveInfoContainer` of a shape's client data or of a text range ([MS-PPT]
 //! §2.6.8–2.6.11, §2.9.56–2.9.59), with link targets from the document's `ExObjListContainer`.
 //!
-//! What is read: jumps to the next, previous, first, last and last viewed slide and to the end of
-//! the show; web and file links (the `TargetAtom`); named shows, programs to run and media to
-//! play, as the `.pptx` reader keeps them; and "stop other sounds". What is left out: macros and
-//! OLE verbs (the model holds neither), the sound to play (this reader has no sound collection),
-//! and a link to a specific slide of the same presentation, whose `LocationAtom` format
-//! [MS-PPT] does not specify.
+//! What is read: jumps to the next, previous, first, last and last viewed slide, to a slide of
+//! this presentation and to the end of the show; web and file links (the `TargetAtom`, with a
+//! file's `LocationAtom` after a `#`, as a `.pptx` link keeps a place in its target); named shows,
+//! programs to run and media to play, as the `.pptx` reader keeps them; "stop other sounds"; and
+//! whether the link is highlighted when clicked. What is left out: macros and OLE verbs (the
+//! model holds neither), and the sound to play (this reader has no sound collection).
+//!
+//! [MS-PPT] does not give a slide link's `LocationAtom` format; files hold "slideId,slideNumber,
+//! title" there, and "Slide n" as the friendly name. The slide is found by the id, else the
+//! number, else the friendly name's number; a link none of them finds is left out.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 
+use craft_pptx::SlideId;
 use craft_pptx::text::{Action, Hyperlink};
 
-use crate::doc::{cstring_units, rt};
+use crate::doc::{LinkTarget, cstring_units, rt};
 use crate::record::Rec;
 
 /// `MouseClickInteractiveInfoContainer` / `MouseClickTextInteractiveInfoAtom` record instance.
@@ -34,6 +39,7 @@ const LT_NEXT_SLIDE: u8 = 0x00;
 const LT_PREVIOUS_SLIDE: u8 = 0x01;
 const LT_FIRST_SLIDE: u8 = 0x02;
 const LT_LAST_SLIDE: u8 = 0x03;
+const LT_SLIDE_NUMBER: u8 = 0x07;
 const LT_URL: u8 = 0x08;
 const LT_OTHER_PRESENTATION: u8 = 0x09;
 const LT_OTHER_FILE: u8 = 0x0A;
@@ -56,6 +62,7 @@ pub struct Info {
     link_type: u8,
     stop_sound: bool,
     show_returns: bool,
+    highlight_click: bool,
     /// The macro, program or named show.
     name: String,
 }
@@ -80,22 +87,48 @@ pub fn read(container: &Rec) -> Option<Info> {
         // when soundIdRef names a sound to play.
         stop_sound: flags & 0x02 != 0 && sound == 0,
         show_returns: flags & 0x04 != 0,
+        highlight_click: flags & 0x01 != 0,
         link_type: atom.u8(12)?,
         name,
     })
 }
 
+/// What links resolve against: the document's hyperlinks by `exHyperlinkId`, and its slides.
+#[derive(Debug, Default)]
+pub struct Links {
+    pub targets: HashMap<u32, LinkTarget>,
+    /// Slides by persist `slideId` (`SlidePersistAtom`).
+    pub slide_ids: HashMap<u32, SlideId>,
+    /// Slides in order: slide number n is `slides[n - 1]`.
+    pub slides: Vec<SlideId>,
+}
+
+impl Links {
+    /// The slide a slide link names: by the location's slide id, else its slide number, else the
+    /// number in a friendly name "Slide n".
+    fn slide(&self, t: &LinkTarget) -> Option<SlideId> {
+        let mut fields = t.location.splitn(3, ',').map(str::trim);
+        if let Some(id) = fields.next().and_then(|f| f.parse::<u32>().ok()).and_then(|id| self.slide_ids.get(&id)) {
+            return Some(*id);
+        }
+        let number = fields.next().and_then(|f| f.parse::<usize>().ok());
+        let named = || t.friendly.trim().strip_prefix("Slide ")?.trim().parse::<usize>().ok();
+        self.slides.get(number.or_else(named)?.checked_sub(1)?).copied()
+    }
+}
+
 /// An action, or one whose text (a link target, a show name or a program path) is not copied yet.
 enum Planned<'t> {
     Action(Action),
-    Url(&'t str),
+    /// A target, and a place in it to add after a `#`.
+    Url(&'t str, Option<&'t str>),
     CustomShow(&'t str),
     Program(&'t str),
 }
 
 /// What `info` does, without copying any text. `None` for no action, one the model can't hold,
-/// or a link whose target is missing.
-fn plan<'t>(info: &'t Info, targets: &'t HashMap<u32, String>) -> Option<Planned<'t>> {
+/// or a link whose target (or slide) is missing.
+fn plan<'t>(info: &'t Info, links: &'t Links) -> Option<Planned<'t>> {
     let named = Some(info.name.as_str()).filter(|n| !n.is_empty());
     let action = match info.action {
         // InteractiveInfoJumpEnum (§2.13.14).
@@ -113,8 +146,16 @@ fn plan<'t>(info: &'t Info, targets: &'t HashMap<u32, String>) -> Option<Planned
             LT_PREVIOUS_SLIDE => Action::PreviousSlide,
             LT_FIRST_SLIDE => Action::FirstSlide,
             LT_LAST_SLIDE => Action::LastSlide,
-            LT_URL | LT_OTHER_PRESENTATION | LT_OTHER_FILE => {
-                return Some(Planned::Url(targets.get(&info.link).filter(|t| !t.is_empty())?));
+            LT_SLIDE_NUMBER => Action::Slide { slide: links.slide(links.targets.get(&info.link)?)? },
+            LT_URL => {
+                // A web link may keep its address in the friendly name alone, ended by a CR.
+                let t = links.targets.get(&info.link)?;
+                let url = if t.target.is_empty() { t.friendly.trim_end_matches(['\r', ' ']) } else { t.target.as_str() };
+                return Some(Planned::Url(Some(url).filter(|u| !u.is_empty())?, None));
+            }
+            LT_OTHER_PRESENTATION | LT_OTHER_FILE => {
+                let t = links.targets.get(&info.link).filter(|t| !t.target.is_empty())?;
+                return Some(Planned::Url(&t.target, Some(t.location.as_str()).filter(|l| !l.is_empty())));
             }
             _ => return None,
         },
@@ -127,24 +168,33 @@ fn plan<'t>(info: &'t Info, targets: &'t HashMap<u32, String>) -> Option<Planned
 }
 
 /// Whether [`hyperlink`] gives `info` an action, given enough of the link-target budget.
-pub fn resolves(info: &Info, targets: &HashMap<u32, String>) -> bool {
-    plan(info, targets).is_some()
+pub fn resolves(info: &Info, links: &Links) -> bool {
+    plan(info, links).is_some()
 }
 
-/// The action `info` performs, with `targets` the document's hyperlink targets by id. The text
-/// an action copies (a link's target, a show name or a program path) is charged to `budget`
-/// (bytes left of [`MAX_LINK_TARGET_BYTES`]). `None` for no action, one the model can't hold, a
-/// link whose target is missing, or one past the budget.
-pub fn hyperlink(info: &Info, targets: &HashMap<u32, String>, budget: &Cell<usize>) -> Option<Hyperlink> {
-    let copy = |text: &str| {
-        budget.set(budget.get().checked_sub(text.len())?);
-        Some(text.to_owned())
+/// The action `info` performs, with `links` the document's hyperlinks and slides. The text an
+/// action copies (a link's target, a show name or a program path) is charged to `budget` (bytes
+/// left of [`MAX_LINK_TARGET_BYTES`]). `None` for no action, one the model can't hold, a link
+/// whose target (or slide) is missing, or one past the budget.
+pub fn hyperlink(info: &Info, links: &Links, budget: &Cell<usize>) -> Option<Hyperlink> {
+    // Charged before anything is copied.
+    let copy = |parts: &[&str]| {
+        budget.set(budget.get().checked_sub(parts.iter().map(|p| p.len()).sum())?);
+        Some(parts.concat())
     };
-    let action = match plan(info, targets)? {
+    let action = match plan(info, links)? {
         Planned::Action(action) => action,
-        Planned::Url(target) => Action::Url { url: copy(target)? },
-        Planned::CustomShow(name) => Action::CustomShow { name: copy(name)?, returns: info.show_returns },
-        Planned::Program(path) => Action::Program { path: copy(path)? },
+        Planned::Url(target, None) => Action::Url { url: copy(&[target])? },
+        Planned::Url(target, Some(place)) => Action::Url { url: copy(&[target, "#", place])? },
+        Planned::CustomShow(name) => Action::CustomShow { name: copy(&[name])?, returns: info.show_returns },
+        Planned::Program(path) => Action::Program { path: copy(&[path])? },
     };
-    Some(Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: info.stop_sound, zoom_return: None })
+    Some(Hyperlink {
+        action,
+        tooltip: String::new(),
+        highlight_click: info.highlight_click,
+        sound: None,
+        stop_sound: info.stop_sound,
+        zoom_return: None,
+    })
 }
