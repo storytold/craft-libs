@@ -1,4 +1,18 @@
-# XCF transport references and dependency notices
+# XCF reader provenance
+
+## Migration history
+
+The enhanced reader began in PhotoCraft. The original
+[#7098](https://github.com/storytold/photocraft/pull/7098) was closed and
+[superseded by a six-part stack](https://github.com/storytold/photocraft/pull/7098#issuecomment-6603177553):
+[#11009](https://github.com/storytold/photocraft/pull/11009) and
+[#11029](https://github.com/storytold/photocraft/pull/11029) through
+[#11033](https://github.com/storytold/photocraft/pull/11033). Part 2 held the
+enhanced decoder before the split between shared parsing and app conversion.
+The original shared reader itself had already landed separately in
+[craft-libs #960](https://github.com/storytold/craft-libs/pull/960).
+
+## Wrapper references and dependency notices
 
 The wrapper code in `src/transport.rs` and `src/transport/xz.rs` can be reviewed
 against these public format descriptions:
@@ -10,11 +24,24 @@ against these public format descriptions:
   compressed and uncompressed data sizes; section 4.3: comparing the decoded
   block size pairs with the Index using constant memory; section 5.3.1: LZMA2.
 
-These references document the current review basis. They do not establish which
-materials the original author read while writing the code. No retained firsthand
-record was available for this follow-up to substantiate a historical claim that
-no other implementation was read. That author declaration remains outstanding.
-No implementation code or new fixtures were copied or added in this follow-up.
+Retained review records show that XZ format 1.2.1 was opened while reviewing
+PhotoCraft #11029, including the block header, LZMA2 framing and the
+constant-memory Index comparison. The shared validator carries the same
+block walk and Index comparison forward from the
+[PhotoCraft validator](https://github.com/storytold/photocraft/blob/4b9913bb0d653882c8f37bf31f55b6f40afc890e/crates/io/src/xcf/transport/xz.rs)
+into [the transport extraction](https://github.com/storytold/craft-libs/commit/f9a63fc4b70d02ce7a04bf8a9059ccaa6783df74).
+The earlier dependency qualification also checked the pinned Rust decoder
+packages and their APIs. RFC 1952 is a public review reference for gzip.
+The retained records establish those sources and checks. They are incomplete
+as a record of all sources consulted during the original implementation.
+
+The PhotoCraft review records also contain an excerpt from GIMP 3.2.0
+`app/xcf/xcf-load.c` from a lookup about tile-offset comparisons. That is
+implementation source and falls outside the project's clean-room standard.
+The lookup records source exposure. It does not establish that code was
+copied or which parts of the shared tile logic were influenced. The
+affected tile-framing lineage requires maintainer review against the public
+XCF specification and independently sourced fixtures.
 
 The existing transport test module records its small framing fixtures as original
 work from public format descriptions and identifies its minimal XCF compressed
@@ -36,6 +63,13 @@ third-party implementation provenance.
 
 ## Precision visitor: evidence and compatibility policies
 
+The precision visitor was extracted from the PhotoCraft part 2 work. The
+[pre-migration sample reader](https://github.com/storytold/photocraft/blob/4b9913bb0d653882c8f37bf31f55b6f40afc890e/crates/io/src/xcf/samples.rs)
+and the [shared visitor commit](https://github.com/storytold/craft-libs/commit/5c3fa27eee15210f55ac4863cd396aea13622042)
+document that lineage. The migration research cites the public XCF format
+description and the existing project readers. The retained records do not
+identify an original source for the full perceptual precision mapping.
+
 The public [XCF format description](https://developer.gimp.org/core/standards/xcf/)
 provides the baseline precision table and documents the high-depth sample-order
 warning for versions 7 through 11 in its Tile data organization section.
@@ -52,8 +86,9 @@ establish the XCF numeric mapping or its version boundary.
 
 The [PhotoCraft XCF corpus](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/README.md#gimp-gimp-xcf-oracles)
 attributes its original procedural assets to PhotoCraft contributors under
-MIT OR Apache-2.0. At that revision, reading the big-endian precision word
-at byte 26 of the XCF header gives:
+MIT OR Apache-2.0. The files below were added by
+[photocraft-corpus #9](https://github.com/storytold/photocraft-corpus/pull/9).
+At the pinned revision, the big-endian precision word at byte 26 gives:
 
 | GIMP 3.2.6 corpus fixtures | XCF version | Precision word |
 | --- | --- | --- |
