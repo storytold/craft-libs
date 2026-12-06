@@ -84,7 +84,7 @@ impl PixelFormat {
 pub enum Compression {
     None,
     Lz4,
-    /// Tiles of JPEG 2000 (`tilesCount` of them; see [`super::jp2_tiles`]).
+    /// Tiles of JPEG 2000 (`tilesCount` of them; see `decode::jp2_tiles`).
     Jp2,
 }
 

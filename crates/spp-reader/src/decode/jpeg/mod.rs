@@ -1,4 +1,4 @@
-//! JPEG images, as compiled graphs store them: baseline greyscale ones by [`baseline_gray`] (for its inverse DCT, which
+//! JPEG images, as compiled graphs store them: baseline greyscale ones by `baseline_gray` (for its inverse DCT, which
 //! is nearer to the reference's), anything else by `zune-jpeg`. The result is 8-bit samples, greyscale or RGB.
 
 mod baseline_gray;
