@@ -59,17 +59,22 @@ pub fn pad_of(tokens: &UiTokens, pad: Pad) -> f32 {
         Pad::Roomy => pads.roomy,
         Pad::Page => pads.roomy * 2.5,
         Pad::PageMargin => tokens.tokens().space.inset.page_margin,
+        Pad::Message => pads.message_x,
         _ => 0.0,
     }
 }
 
 /// A container's padding on each side along each axis: its tier on `edges`, none on the others.
 pub(super) fn pad_vec(tokens: &UiTokens, pad: Pad, edges: PadEdges) -> Vec2 {
-    let pad = pad_of(tokens, pad);
+    // A message box's margins differ along the two axes; every other tier is one value.
+    let (x, y) = match pad {
+        Pad::Message => (tokens.tokens().space.pad.message_x, tokens.tokens().space.pad.message_y),
+        _ => (pad_of(tokens, pad), pad_of(tokens, pad)),
+    };
     match edges {
-        PadEdges::All => Vec2::splat(pad),
-        PadEdges::Block => Vec2::new(0.0, pad),
-        PadEdges::Inline => Vec2::new(pad, 0.0),
+        PadEdges::All => Vec2::new(x, y),
+        PadEdges::Block => Vec2::new(0.0, y),
+        PadEdges::Inline => Vec2::new(x, 0.0),
     }
 }
 

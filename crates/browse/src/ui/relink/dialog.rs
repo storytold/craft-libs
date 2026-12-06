@@ -1456,7 +1456,7 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> Model<K> {
         let pane = PreviewPane::state(words.preview.clone(), state, &PreviewView::fitting());
         match self.options.preview_size.filter(|(width, height)| *width > 0 && *height > 0) {
             Some((width, height)) => {
-                let mut pane = Some(pane.sizing(Sizing::FillWidth).aspect(f32::from(width) / f32::from(height)));
+                let mut pane = Some(pane.sizing(Sizing::FillWidth).sized(f32::from(width) / f32::from(height)));
                 Stack::new().width(LeastWidth::Points(width)).show(ui, |ui, _| {
                     if let Some(pane) = pane.take() {
                         keyed(self.key.as_deref(), pane, "preview").show(ui);

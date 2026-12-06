@@ -313,6 +313,13 @@ impl<'a> Dialog<'a> {
         self
     }
 
+    /// A message box's margins (`Pad::Message`).
+    #[must_use]
+    pub(super) fn message_margins(mut self) -> Self {
+        self.props = self.props.pad(crate::contract::Pad::Message);
+        self
+    }
+
     /// The larger frame margin.
     #[must_use]
     pub fn roomy(mut self, on: bool) -> Self {

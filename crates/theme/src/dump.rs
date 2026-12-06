@@ -109,7 +109,8 @@ fn space_lines(out: &mut Lines, space: &SpaceTokens) {
     ] {
         out.line(&format!("space.gap.{k}"), len(*v));
     }
-    let Pads { control, regular, dialog, roomy, chip, segment } = pad;
+    // `space.pad.message_x` and `message_y` are not dumped, as `typography.page_title`: they follow the roomy pad.
+    let Pads { control, regular, dialog, roomy, chip, segment, message_x: _, message_y: _ } = pad;
     for (k, v) in [("control", control), ("regular", regular), ("dialog", dialog), ("roomy", roomy), ("chip", chip), ("segment", segment)] {
         out.line(&format!("space.pad.{k}"), len(*v));
     }
@@ -236,7 +237,8 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.drop.ghost", len(*ghost));
     let FaderSizes { least } = fader;
     out.line("size.fader.least", len(*least));
-    let DialogSizes { least, list, table, wrap, columns, wide, message, button, side_button, button_height } = dialog;
+    // `size.dialog.message_button` is not dumped, as `typography.page_title`: it follows the footer button's height.
+    let DialogSizes { least, list, table, wrap, columns, wide, message, button, side_button, button_height, message_button: _ } = dialog;
     out.line("size.dialog.least", len(*least));
     out.line("size.dialog.list", len(*list));
     out.line("size.dialog.table", len(*table));
@@ -282,7 +284,8 @@ fn slot(s: FontSlot) -> &'static str {
 fn type_lines(out: &mut Lines, t: &TypeTokens) {
     // PLAN: `typography.page_title` is not dumped, as `motion.slide`: a dump line changes every golden file under
     // `tests/dumps/tokens`, which need regenerating with the role added below; owner: the lead (a blessed rerun).
-    let TypeTokens { caption, label, body, body_strong, title, heading, body_large, mono, display, page_title: _ } = t;
+    let TypeTokens { caption, label, body, body_strong, title, heading, body_large, mono, display, page_title: _, message_title: _, message_body: _ } =
+        t;
     let roles = [
         ("caption", caption),
         ("label", label),

@@ -36,6 +36,7 @@
         "least": 380.0,
         "list": 380.0,
         "message": 440.0,
+        "message_button": 30.0,
         "side_button": 96.0,
         "table": 380.0,
         "wide": 820.0,
@@ -179,6 +180,8 @@
         "chip": 6.0,
         "control": 8.0,
         "dialog": 12.0,
+        "message_x": 20.0,
+        "message_y": 20.0,
         "regular": 12.0,
         "roomy": 20.0,
         "segment": 14.0
@@ -229,6 +232,16 @@
         "font": "ui",
         "line_height": 18.0,
         "size": 12.5
+      },
+      "message_body": {
+        "font": "ui",
+        "line_height": 18.0,
+        "size": 13.0
+      },
+      "message_title": {
+        "font": "ui",
+        "line_height": 24.0,
+        "size": 17.0
       },
       "mono": {
         "font": "mono",

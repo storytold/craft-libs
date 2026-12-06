@@ -190,6 +190,10 @@ pub struct Pads {
     pub chip: f32,
     /// Beside the label of a medium segment of a segmented control.
     pub segment: f32,
+    /// Beside a message box's content (`Pad::Message`); the roomy pad unless the app sets its own.
+    pub message_x: f32,
+    /// Above and under a message box's content (`Pad::Message`); the roomy pad unless the app sets its own.
+    pub message_y: f32,
 }
 
 /// Spacing.
@@ -467,6 +471,9 @@ pub struct DialogSizes {
     /// The height of a footer button. An app that sets `size.button` and not this keeps its footer buttons a push
     /// button high.
     pub button_height: f32,
+    /// The height of a message box's answers (`ThemeScope::message_box`). An app that sets `size.dialog.button_height`
+    /// and not this keeps its message boxes' answers that high.
+    pub message_button: f32,
     /// The least width of a button in a column beside the body.
     pub side_button: f32,
 }

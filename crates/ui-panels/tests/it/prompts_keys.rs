@@ -106,27 +106,38 @@ fn a_message_prompt_rounds_its_answers_and_a_dialog_prompt_keeps_the_apps_button
     assert!(!message.contains(&FILLED), "no filled tile is left: {message:?}");
 }
 
-/// The OK answer's rect and the title's text rect of a prompt under `look`.
-fn answer_and_title(look: craft_ui::dialog::PromptLook) -> (egui::Rect, egui::Rect) {
+/// The OK answer's rect, the title's text rect and the dialog's rect of a prompt under `look`, in an app that sets
+/// FilmCraft's message box sizes.
+fn answer_title_and_dialog(look: craft_ui::dialog::PromptLook) -> (egui::Rect, egui::Rect, egui::Rect) {
     use craft_ui::contract::Role;
     let host = Rc::new(RefCell::new(DialogHost::new()));
     host.borrow_mut().open(StandardPrompt::new(PromptKind::TrashVectorMask).automation_key("p"));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-    fixture.root_value(look);
+    let sizes = br#"{"all":{"size.dialog.message_button":30,"space.pad.message_x":28,"space.pad.message_y":24,
+        "typography.message_title.size":18,"typography.message_title.line_height":24}}"#;
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+    fixture.root(root).root_value(look);
     fixture.idle(6);
     let ok = fixture.by_label("OK").expect("the prompt has its OK answer").rect;
     let row = fixture.by_role(Role::HEADING).first().expect("the prompt has a title").rect;
     let title = fixture.texts().iter().find(|run| row.contains(run.rect.center())).expect("the title is painted in its row").rect;
-    (ok, title)
+    let dialog = fixture.by_role(Role::DIALOG).into_iter().chain(fixture.by_role(Role::ALERT_DIALOG)).next().expect("the prompt is a dialog").rect;
+    (ok, title, dialog)
 }
 
-/// A message-box prompt reads at the comfortable density whatever the app's: taller answers and a larger title than
-/// a dialog-look prompt at the compact density.
+/// A message-box prompt reads in the app's message box sizes (`ThemeScope::message_box`, `Pad::Message`): its answers
+/// `size.dialog.message_button` high, its title in `typography.message_title` and its margin `space.pad.message_x`; a
+/// dialog-look prompt keeps the app's dialog sizes.
 #[trial]
-fn a_message_prompt_has_taller_answers_and_a_larger_title() {
+fn a_message_prompt_takes_the_message_box_sizes() {
     use craft_ui::dialog::PromptLook;
-    let ((dialog_ok, dialog_title), (message_ok, message_title)) = (answer_and_title(PromptLook::Dialog), answer_and_title(PromptLook::Message));
-    assert!(message_ok.height() > dialog_ok.height() + 2.0, "taller answers: {message_ok:?} against {dialog_ok:?}");
-    assert!(message_title.height() > dialog_title.height(), "a larger title: {message_title:?} against {dialog_title:?}");
+    let (dialog_ok, dialog_title, _) = answer_title_and_dialog(PromptLook::Dialog);
+    let (message_ok, message_title, message_box) = answer_title_and_dialog(PromptLook::Message);
+    assert!((message_ok.height() - 30.0).abs() < 0.5, "the answers stand 30 points high: {message_ok:?}");
+    assert!(dialog_ok.height() < 29.0, "a dialog-look prompt keeps its buttons: {dialog_ok:?}");
+    assert!(message_title.height() > dialog_title.height() + 2.0, "a larger title: {message_title:?} against {dialog_title:?}");
+    let inset = message_title.left() - message_box.left();
+    assert!((27.0..=31.0).contains(&inset), "the title stands the message margin in from the edge: {inset}");
 }
