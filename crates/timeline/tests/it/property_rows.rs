@@ -648,3 +648,13 @@ fn a_drag_on_a_row_turned_off_mid_drag_ends_cancelled() {
     let ends: Vec<_> = seen.gesture.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect();
     assert!(matches!(ends.as_slice(), [EditEvent::Cancel { .. }]), "the drag ends once, cancelled: {:?}", seen.gesture);
 }
+
+/// A group row's effect switch shows the suite's `fx` unless the app asks for the large one.
+#[trial]
+fn the_effect_switch_shows_the_suites_fx_unless_the_app_asks_for_the_large_one() {
+    use craft_behavior::IconId;
+    use craft_timeline::ui::GateGlyph;
+    assert_eq!(GateGlyph::default(), GateGlyph::Standard, "the standard glyph is the default");
+    assert_eq!(GateGlyph::Standard.on_icon(), IconId::new("fx"));
+    assert_eq!(GateGlyph::Large.on_icon(), IconId::new("fx_large"));
+}

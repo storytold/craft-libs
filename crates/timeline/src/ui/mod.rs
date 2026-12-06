@@ -72,7 +72,7 @@ pub use overview::{OverviewRun, OverviewRuns, TimelineOverview, TimelineOverview
 pub use panel::{Timeline, TimelineEdit, TimelineOutput, TimelineRow, TimelineToolbar, ToolbarLead, TopStrip, TopStripStyle, TrackSwitch};
 pub use preview::{FrameFit, FramePreview, Letterbox, OutlineAround, frame_rect};
 pub use property_rows::{
-    Cell, KeyEvents, NavigatorState, PropertyRowInfo, PropertyRows, PropertyRowsOutput, PropertyRowsWords, RowEvent, RowKey, RowKind,
+    Cell, GateGlyph, KeyEvents, NavigatorState, PropertyRowInfo, PropertyRows, PropertyRowsOutput, PropertyRowsWords, RowEvent, RowKey, RowKind,
 };
 pub use render_queue::{
     RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderQueueListOutput, RenderQueueLook, RenderQueueStyle, RenderQueueWords,
