@@ -15,7 +15,7 @@ A few controls share an engine command but have different routes:
 
 ## Coverage by section
 
-1967 entries in 25 sections. A command can appear in more than one menu.
+1968 entries in 25 sections. A command can appear in more than one menu.
 
 | Section | Direct | Equivalent | Inspect | Guide |
 |---|---:|---:|---:|---:|
@@ -43,7 +43,7 @@ A few controls share an engine command but have different routes:
 | View | 5 | 6 | 1 | 52 |
 | Window | 0 | 1 | 2 | 24 |
 | Wingman | 0 | 0 | 0 | 24 |
-| Workbook | 41 | 0 | 4 | 174 |
+| Workbook | 41 | 0 | 4 | 175 |
 
 ## Automate
 
@@ -1998,6 +1998,7 @@ A few controls share an engine command but have different routes:
 |  | Show Objects | `view.showObjects` | guide | — |
 |  | Show Outline Levels | `data.showLevels` | guide | — |
 |  | Show Outline Symbols | `view.showOutlineSymbols` | guide | — |
+|  | Show Page Breaks | `view.showPageBreaks` | guide | — |
 |  | Show Scenario | `data.scenarioShow` | guide | — |
 |  | Show Sheet Tabs | `view.showSheetTabs` | guide | — |
 |  | Show Vertical Scroll Bar | `view.showVerticalScrollBar` | guide | — |

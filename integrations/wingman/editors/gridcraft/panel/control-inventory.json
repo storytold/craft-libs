@@ -1828,6 +1828,7 @@
 ["Workbook","","Show Objects","view.showObjects","guide",""],
 ["Workbook","","Show Outline Levels","data.showLevels","guide",""],
 ["Workbook","","Show Outline Symbols","view.showOutlineSymbols","guide",""],
+["Workbook","","Show Page Breaks","view.showPageBreaks","guide",""],
 ["Workbook","","Show Scenario","data.scenarioShow","guide",""],
 ["Workbook","","Show Sheet Tabs","view.showSheetTabs","guide",""],
 ["Workbook","","Show Vertical Scroll Bar","view.showVerticalScrollBar","guide",""],

@@ -138,7 +138,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     }
     // The binding uses the absolute source path in the pinned dependency. Its
     // sources are read-only: regenerate into the *editor's* build directory.
-    let integration = Path::new(file!()).parent().and_then(Path::parent).ok_or("Cannot locate the pinned GridCraft integration")?;
+    let integration = Path::new(craft_wingman::bind!(gridcraft_index_root));
     let panel = integration.join("panel");
     let ui = root.join("crates/ui-egui/src");
     let mut index = Inventory::default();
