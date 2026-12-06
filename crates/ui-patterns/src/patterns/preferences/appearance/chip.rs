@@ -7,7 +7,7 @@ use crate::contract::{
     WordSetCx as _,
 };
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
-use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, StyleCx, SurfaceKind};
+use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, Sense};
 use craft_theme::{Appearance, Contrast, Mode, Size, Stateful, States, TextSize, ThemeDef, ThemeId};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
@@ -46,8 +46,10 @@ pub struct ThemeChipStyle {
     focus: FocusLook,
     /// The chip's size inside its padding: a medium control's height across, a small control's height down.
     size: Vec2,
-    /// The outline: the card border, the muted ink under the pointer, the accent when chosen.
-    outline: Stateful<StyleColor>,
+    /// The card's raised surface, with the card border (the muted ink under the pointer) as its edge on a flat theme.
+    outline: SurfaceLook,
+    /// The ring of a chosen chip, over the card's edge: the accent.
+    ring: Stateful<StyleColor>,
     /// The corner radius of the outline and of the miniature.
     radius: CornerRadius,
     /// The room between the outline and the miniature.
@@ -157,14 +159,22 @@ impl Component for ThemeChip<'_> {
         let muted = cx.color(colors.text.muted);
         let accent = cx.color(colors.accent.solid);
         let disabled = cx.color(colors.text.disabled);
+        let clear = cx.color(craft_theme::Rgba::TRANSPARENT);
+        let radius = cx.surface(SurfaceKind::Raised).radius;
+        let line = Stateful::new(rest).off(States::new(rest, muted, muted, disabled)).on(States::new(clear, clear, clear, clear));
         let mut metrics = Metrics::new();
         metrics.padding = Insets::uniform(space.pad.control);
         ThemeChipStyle {
             metrics,
             focus: cx.focus_look(),
             size: Vec2::new(size.control.md, size.control.sm),
-            outline: Stateful::new(rest).off(States::new(rest, muted, muted, disabled)).on(States::new(accent, accent, accent, disabled)),
-            radius: cx.surface(SurfaceKind::Raised).radius,
+            outline: SurfaceLook::new(Stateful::new(clear))
+                .kind(SurfaceKind::Raised)
+                .radius(radius)
+                .border(cx.kind_edge(SurfaceKind::Raised, line), tokens.stroke.thin)
+                .border_replaces_edge(),
+            ring: Stateful::new(clear).on(States::new(accent, accent, accent, disabled)),
+            radius,
             inset: space.gap.tight,
             strip: space.gap.inline,
             dot: size.handle.sm,
@@ -238,8 +248,10 @@ impl Component for ThemeChip<'_> {
         let toward_end = style.strip;
         let x = if rtl { inner.left() + toward_end } else { inner.right() - toward_end };
         draw.data_fill(&PaintShape::Circle(Pos2::new(x, inner.bottom() - toward_end), style.dot / 2.0), accent);
-        let width = if self.checked { StrokeWidth::Medium } else { StrokeWidth::Thin };
-        draw.stroke(&PaintShape::Rect(rect, style.radius), width, cx.resolve(&style.outline));
+        draw.surface_look(rect, &style.outline, cx.state());
+        if self.checked {
+            draw.stroke(&PaintShape::Rect(rect, style.radius), StrokeWidth::Medium, cx.resolve(&style.ring));
+        }
         if let Some(badge) = self.star {
             let disc = PaintShape::Circle(badge.center(), badge.width() / 2.0);
             draw.fill(&disc, style.badge_fill);

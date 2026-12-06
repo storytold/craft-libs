@@ -9,7 +9,7 @@ use crate::contract::{
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::env::UnitKind;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceLook};
+use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::geometry::crop::snap_angle;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
 use craft_behavior::{HitShape, Metrics, MoveMods, NavMove, PartKey, PressPhase, Sense, Wheel, decimals_for_step, wheel_step, wrap_value};
@@ -258,7 +258,11 @@ impl Component for AngleDial<'_> {
         let face = states(colors.surface.sunken, colors.surface.sunken, colors.surface.sunken, disabled);
         let edge = states(colors.line.control_edge, colors.text.normal, colors.text.normal, colors.line.control_edge);
         AngleDialStyle {
-            surface: SurfaceLook::new(face).radius(CornerRadius::same((side / 2.0).round() as u8)).border(edge, cx.tokens.stroke.thin),
+            surface: SurfaceLook::new(face)
+                .kind(SurfaceKind::Sunken)
+                .radius(CornerRadius::same((side / 2.0).round() as u8))
+                .border(cx.kind_edge(SurfaceKind::Sunken, edge), cx.tokens.stroke.thin)
+                .border_replaces_edge(),
             metrics: Metrics::new().min_size(Vec2::splat(side)),
             focus: cx.focus_look(),
             needle: cx.accent_fill(),

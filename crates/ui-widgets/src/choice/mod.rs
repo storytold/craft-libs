@@ -37,16 +37,16 @@ pub enum ChoiceLook {
 }
 
 /// The well of a check box, radio button or switch track with `radius` corners: the sunken surface, so a bevelled theme
-/// draws its bevel, filled with the off fill or the on accent. A flat theme draws the outline as its edge, in the failure
-/// colour while the value is invalid.
+/// draws its bevel, filled with the off fill or the on accent. A flat theme draws the outline as its edge. The edge takes
+/// the failure colour while the value is invalid, over a bevel too.
 fn indicator(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crate::style::SurfaceLook {
     use crate::style::{Flags, SurfaceKind, SurfaceLook};
-    let mut look = SurfaceLook::new(well(cx).on(on_fill(cx).off)).kind(SurfaceKind::Sunken).radius(radius).border_replaces_edge();
-    if matches!(cx.surface(SurfaceKind::Sunken).edge, crate::style::SurfaceEdge::Border(_)) {
-        let edge = outline(cx).on(on_fill(cx).off).when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
-        look = look.border(edge, cx.tokens.stroke.medium);
-    }
-    look
+    let line = outline(cx).on(on_fill(cx).off).when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
+    SurfaceLook::new(well(cx).on(on_fill(cx).off))
+        .kind(SurfaceKind::Sunken)
+        .radius(radius)
+        .border(cx.kind_edge(SurfaceKind::Sunken, line), cx.tokens.stroke.medium)
+        .border_replaces_edge()
 }
 
 /// The well of a quiet check box: dark in either state with a thin faint edge, so the box reads over a picture and
