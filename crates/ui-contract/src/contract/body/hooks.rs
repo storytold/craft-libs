@@ -320,7 +320,13 @@ impl BodyHooks<'_> {
         self.given.1 |= self.given_room(props, env, at, ui.ctx(), id);
         let frame = self.frame_size(props, scx.tokens, top_band(props, ui.ctx(), id, scx.tokens));
         let measured = self.measured_body.unwrap_or(Vec2::ZERO);
-        let body = if self.presence.visible { Vec2::new(measured.x, measured.y * self.presence.t) } else { Vec2::ZERO };
+        let body = if self.shown_closed {
+            measured
+        } else if self.presence.visible {
+            Vec2::new(measured.x, measured.y * self.presence.t)
+        } else {
+            Vec2::ZERO
+        };
         let room = self.room.x - 2.0 * self.pads(props, scx.tokens).x;
         let width = if self.measured_body.is_some() { self.shared_width(room, props) } else { 0.0 };
         self.overflow = self.wanted_width(props).map_or(0.0, |wanted| (wanted - room.max(0.0)).max(0.0));
@@ -369,6 +375,7 @@ impl BodyHooks<'_> {
         let (ctx, id) = (at.ui.ctx().clone(), at.resolved.id);
         let layer = matches!(props.mount, Mount::Layer(_) | Mount::FullWindow | Mount::Viewport { .. });
         let fading = layer && !self.open && crate::runtime::motion::layer_fading(&ctx, sub(id, "presence"));
+        self.shown_closed = fading;
         self.takes_room = false;
         self.flow_unbounded = false;
         let fit_id = sub(id, "footer fit");
