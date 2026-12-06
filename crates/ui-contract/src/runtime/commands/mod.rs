@@ -564,6 +564,7 @@ pub struct CommandInput {
     pub(crate) gate: Option<CommandGate>,
     pub(crate) catalog: Option<AppCatalog>,
     pub(crate) holds: Option<f64>,
+    pub(crate) shortcut_repeats: Option<(ViewportId, Arc<[String]>)>,
     pub(crate) paste_reads_clipboard: bool,
 }
 
@@ -593,6 +594,15 @@ impl CommandInput {
     #[must_use]
     pub fn holds(mut self, delay: Option<f64>) -> Self {
         self.holds = delay;
+        self
+    }
+
+    /// Limits keyboard repeats to the given command ids in this viewport for the coming frame.
+    /// The winning command must be on the list. An empty list disables all shortcut repeats in this
+    /// viewport. Other viewports keep the root environment's repeat setting.
+    #[must_use]
+    pub fn shortcut_repeats(mut self, viewport: ViewportId, command_ids: Arc<[String]>) -> Self {
+        self.shortcut_repeats = Some((viewport, command_ids));
         self
     }
 

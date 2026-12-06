@@ -6,7 +6,7 @@ use crate::runtime::commands::{self, EditCommands, FirePhase, NavCommand, Window
 use crate::runtime::egui::input::{self as raw_input, Arrived, KeyEvent, RawInput};
 use crate::runtime::env::Env;
 use crate::runtime::focus::{self, EditSet, EndKey, KeyUse};
-use crate::runtime::frame::{ChromeToggle, request_chrome_toggle};
+use crate::runtime::frame::{ChromeToggle, request_chrome_toggle, shortcut_repeat_ids};
 use crate::runtime::overlay;
 use crate::runtime::sampler;
 use craft_behavior::{EditCommand, OwnerClass};
@@ -69,7 +69,7 @@ struct Strip<'a> {
     alt_code_ended: bool,
     /// Whether the window's keymap binds a chord to a command that is enabled now (`commands::runs_now`).
     bound: &'a dyn Fn(&Chord) -> bool,
-    /// A held key's repeats are shortcuts too (`RootEnv::shortcuts_repeat`).
+    /// Whether to retain held-key repeats as shortcut candidates.
     repeats: bool,
 }
 
@@ -753,7 +753,8 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     // disabled (Word's Alt+Shift+- Collapse outside Outline) leaves the text typed (Option+Shift+- is an em dash).
     let bound = |chord: &Chord| commands::runs_now(ctx, viewport, chord);
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
-    let repeats = Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat);
+    let repeats = shortcut_repeat_ids(ctx, viewport)
+        .map_or_else(|| Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat), |ids| !ids.is_empty());
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
     let latest_pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
     let (batch, visible, later, split) = with(ctx, viewport, |stage| {
