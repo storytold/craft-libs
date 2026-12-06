@@ -283,6 +283,7 @@ pub(super) fn theme_panel(panel: &PanelId) -> Option<ThemePanel> {
         PanelId::Problems => Some(ThemePanel::Problems),
         PanelId::AppSizes => Some(ThemePanel::AppSizes),
         PanelId::Basics => Some(ThemePanel::Basics),
+        PanelId::Changes => Some(ThemePanel::Changes),
         _ => None,
     }
 }

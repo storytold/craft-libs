@@ -7,6 +7,7 @@
 
 pub(crate) mod basics;
 pub(crate) mod browser;
+mod changes;
 mod chip;
 pub(crate) mod detail;
 #[cfg(not(target_arch = "wasm32"))]
@@ -26,6 +27,7 @@ mod words;
 
 pub use basics::Basics;
 pub use browser::TokenBrowser;
+pub use changes::Changes;
 pub use detail::{Editing, TokenDetail};
 #[cfg(not(target_arch = "wasm32"))]
 pub use drafts::Drafts;

@@ -1,6 +1,7 @@
 //! The integration binary of craft-theme-editor: the panels' stories and every trial.
 
 pub(crate) mod basics;
+pub(crate) mod changes;
 pub(crate) mod drafts;
 pub(crate) mod editor;
 pub(crate) mod fixtures;

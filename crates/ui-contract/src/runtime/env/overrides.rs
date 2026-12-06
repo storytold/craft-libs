@@ -21,7 +21,7 @@ use std::sync::Arc;
 #[derive(Clone, Default)]
 pub struct ThemeScope {
     theme: Option<Arc<ThemeDef>>,
-    accent: Option<AccentSeeds>,
+    accent: AccentScope,
     mode: Option<Mode>,
     contrast: Option<Contrast>,
     density: Option<Size>,
@@ -42,7 +42,14 @@ impl ThemeScope {
     /// Seeds the accent with `seeds` over whichever theme resolves, as the root's accent does: an app's brand colour on
     /// its update prompt.
     pub fn accent(mut self, seeds: AccentSeeds) -> Self {
-        self.accent = Some(seeds);
+        self.accent = AccentScope::Seeds(seeds);
+        self
+    }
+
+    /// Drops the inherited accent, the user's at the root included, so the theme's own shows: a theme editor's preview
+    /// of the theme as its file holds it.
+    pub fn without_accent(mut self) -> Self {
+        self.accent = AccentScope::Clear;
         self
     }
 
@@ -71,8 +78,10 @@ impl ThemeScope {
             inputs.theme = def.id.clone();
             inputs.theme_def = Some(def.clone());
         }
-        if let Some(accent) = self.accent {
-            inputs.accent = Some(accent);
+        match self.accent {
+            AccentScope::Inherit => {}
+            AccentScope::Seeds(seeds) => inputs.accent = Some(seeds),
+            AccentScope::Clear => inputs.accent = None,
         }
         if let Some(mode) = self.mode {
             inputs.mode = mode;
@@ -109,6 +118,18 @@ impl std::fmt::Debug for ThemeScope {
             .field("density", &self.density)
             .finish()
     }
+}
+
+/// What a [`ThemeScope`] does with the inherited accent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum AccentScope {
+    /// Keeps it.
+    #[default]
+    Inherit,
+    /// Seeds the accent with these over whichever theme resolves.
+    Seeds(AccentSeeds),
+    /// Drops it: the theme's own accent shows.
+    Clear,
 }
 
 /// How the wheel takers of a scope take the wheel.

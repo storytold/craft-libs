@@ -7,6 +7,7 @@ use super::state::{Preview, Viewer, Workspace};
 use craft_settings::Settings;
 use craft_theme::ThemeId;
 use craft_ui::runtime::env::RootEnv;
+use craft_ui::shell::ScreenMode;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -38,6 +39,8 @@ pub struct GallerySettings {
     pub workspace: String,
     /// What the theme workspace's preview shows: `app` or `components`.
     pub preview: String,
+    /// The screen mode the scene previews show: `standard`, `focus` or `immersive`.
+    pub scene_mode: String,
     /// Whether the theme workspace shows the open draft in the editor's chrome too.
     pub show_edits: bool,
     /// The slug of the level the Overview shows; empty when none is chosen.
@@ -79,6 +82,7 @@ impl GallerySettings {
             direction: DIRECTIONS.name(env.direction).to_owned(),
             workspace: workspace_name(viewer.workspace).to_owned(),
             preview: preview_name(viewer.preview).to_owned(),
+            scene_mode: scene_mode_name(viewer.scene_mode).to_owned(),
             show_edits: viewer.show_edits,
             level: (*browser.level).clone(),
             stories: browser.story_of.iter().map(|(component, story)| ((*component).to_owned(), (*story).to_owned())).collect(),
@@ -117,7 +121,12 @@ impl GallerySettings {
 
     /// The preview these settings show; the app when the name is unknown.
     pub fn preview(&self) -> Preview {
-        if self.preview == preview_name(Preview::Components) { Preview::Components } else { Preview::App }
+        if self.preview == preview_name(Preview::Components) { Preview::Components } else { Preview::CanvasApp }
+    }
+
+    /// The scene mode these settings show; Standard when the name is unknown.
+    pub fn scene_mode(&self) -> ScreenMode {
+        SCENE_MODES.into_iter().find(|mode| scene_mode_name(*mode) == self.scene_mode).unwrap_or_default()
     }
 
     /// The story each component shows, for the components and stories `catalog` has.
@@ -140,9 +149,20 @@ fn workspace_name(workspace: Workspace) -> &'static str {
     }
 }
 
+/// The screen modes the scene previews switch between.
+pub const SCENE_MODES: [ScreenMode; 3] = [ScreenMode::Standard, ScreenMode::Focus, ScreenMode::Immersive];
+
+fn scene_mode_name(mode: ScreenMode) -> &'static str {
+    match mode {
+        ScreenMode::Focus => "focus",
+        ScreenMode::Immersive => "immersive",
+        _ => "standard",
+    }
+}
+
 fn preview_name(preview: Preview) -> &'static str {
     match preview {
-        Preview::App => "app",
+        Preview::CanvasApp => "app",
         Preview::Components => "components",
     }
 }

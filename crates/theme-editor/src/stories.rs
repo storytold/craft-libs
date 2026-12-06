@@ -1,7 +1,8 @@
 //! Stories of the theme panels, over the first built-in theme.
 
-use super::{AppLayerEditor, Basics, EditLayer, Pick, Problems, ReadOnly, SessionEdit, ThemeSubject, TokenBrowser, TokenDetail, TokenEditor};
-use craft_theme::edit::apply;
+use super::{AppLayerEditor, Basics, Changes, EditLayer, Pick, Problems, ReadOnly, SessionEdit, ThemeSubject, TokenBrowser, TokenDetail, TokenEditor};
+use crate::editing::LayerHeader;
+use craft_theme::edit::{Change, Edit, PinSlot, Seed, apply, diff};
 use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Contrast, Explained, Mode, Size, TextSize, ThemeDef, builtins, explain_sized};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
@@ -121,5 +122,58 @@ fn basics_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let layer = EditLayer::of(&FIRST, appearance(), None);
     let edits = Basics::new(&FIRST, &EXPLAINED, &layer, appearance().size).read_only(ReadOnly::Builtin).show(ui);
     debug_assert!(edits.is_empty(), "a read-only Basics sends no edit");
+    StoryOutput::default()
+}
+
+/// The first built-in theme with its accent seed and a text pin changed: what a draft differs from the saved theme by.
+static EDITED: LazyLock<Vec<Change>> = LazyLock::new(|| {
+    let saved = &builtins()[0];
+    let seeded = apply(saved, &Edit::SetSeed { seed: Seed::Accent, color: craft_theme::Rgba::rgb(200, 60, 90) }).expect("an accent seed is valid");
+    let pinned = apply(
+        &seeded,
+        &Edit::SetPin {
+            slot: PinSlot::theme(),
+            mode: Mode::Light,
+            token: craft_theme::ColorToken::TextNormal,
+            color: craft_theme::Rgba::rgb(20, 20, 30),
+        },
+    )
+    .expect("a text pin is valid");
+    diff(saved, &pinned)
+});
+
+// A Revert on a row or Revert all sends its edit out; the story has no session to take it.
+#[story(Changes<'static>, covers = [], drive = Drive::Activate)]
+fn changes(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let _ = Changes::new(&EDITED, &FIRST.id).show(ui);
+    StoryOutput::default()
+}
+
+// A built-in theme takes no edits: the buttons are off and the notice says why.
+#[story(Changes<'static>, covers = [])]
+fn changes_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let _ = Changes::new(&EDITED, &FIRST.id).read_only(ReadOnly::Builtin).show(ui);
+    StoryOutput::default()
+}
+
+// No differences: the line says so and Revert all is off.
+#[story(Changes<'static>, covers = [])]
+fn changes_none(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let _ = Changes::new(&[], &FIRST.id).show(ui);
+    StoryOutput::default()
+}
+
+// The layer an editing panel writes, here Dark in High contrast: a read-only line.
+#[story(LayerHeader<'static>, covers = [], drive = Drive::Never)]
+fn layer_header(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let appearance = Appearance { mode: Mode::Dark, contrast: Contrast::High, ..appearance() };
+    LayerHeader::new(&EditLayer::of(&FIRST, appearance, None), None).show(ui);
+    StoryOutput::default()
+}
+
+// A built-in theme: the layer line, then the notice that its edits are refused.
+#[story(LayerHeader<'static>, covers = [], drive = Drive::Never)]
+fn layer_header_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    LayerHeader::new(&EditLayer::of(&FIRST, appearance(), None), Some(ReadOnly::Builtin)).show(ui);
     StoryOutput::default()
 }

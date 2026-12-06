@@ -8,17 +8,21 @@ use craft_behavior::dock::Permissions;
 use craft_behavior::geometry::Directions;
 use craft_behavior::kurbo::{Rect as DocRect, Size};
 use craft_behavior::{ColumnKey, ColumnWidth, PixelSize, RulerUnits, Ticks, keyed};
+use craft_theme::Srgba;
 use craft_ui::canvas::{
     Canvas, CanvasScrollbars, CanvasSpace, NoTool, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource, RulerText, Rulers, ToolHost,
     tool_pass,
 };
 use craft_ui::canvas_controls::{Guides, Marquee};
+use craft_ui::choice::Swatch;
 use craft_ui::contract::{
-    Bind, BodyCx, CollectionEvent, ColumnKind, ColumnSpec, MemoProps, MemoView, Props as _, Remember as _, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _, SweepApply, SweepStep, ToggleColumn, WordSetCx as _,
+    Bind, BodyCx, CollectionEvent, ColumnKind, ColumnSpec, LabelScheme, MemoProps, MemoView, Props as _, Remember as _, Scroll, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _, SweepApply, SweepStep, ToggleColumn, WordSetCx as _,
 };
 use craft_ui::contract::{SizeLimits, Tracked};
 use craft_ui::docking::{DockGrid, DockPanels, GroupAt, PanelSpec, PanelSpecs};
+use craft_ui::form::{Field, FieldGroup, SliderField};
+use craft_ui::layout_components::Stack;
 use craft_ui::list::{ListRow, ToggleCell};
 use craft_ui::patterns::canvas::NavigatorPanel;
 use craft_ui::primitives::textures::Revision;
@@ -27,6 +31,7 @@ use craft_ui::runtime::env::UnitKind;
 use craft_ui::shell::CanvasPanel;
 use craft_ui::table::Table;
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+use craft_ui::text::NumberField;
 use egui::{Color32, ColorImage, Ui};
 use std::borrow::Cow;
 
@@ -50,6 +55,9 @@ pub(super) struct Panels<'a> {
     pub(super) slots: &'a Tracked<Vec<ToolSlot<Tool>>>,
     /// The tool the toolbar picked in this pass.
     pub(super) picked: Option<Tool>,
+    /// The opacity and hardness the Properties panel edits.
+    pub(super) opacity: &'a mut f64,
+    pub(super) hardness: &'a mut f64,
 }
 
 /// The dock's panel specs: fixed for the mock's four panels.
@@ -92,6 +100,7 @@ fn name(panel: Panel) -> &'static str {
         Panel::Canvas => "Canvas",
         Panel::Navigator => "Navigator",
         Panel::Layers => "Layers",
+        Panel::Properties => "Properties",
     }
 }
 
@@ -124,6 +133,7 @@ impl DockPanels<Panel> for Panels<'_> {
                 let _ = MemoView::new("navigator", props, navigator).show(ui);
             }
             Panel::Layers => layers(ui, cx, self.document),
+            Panel::Properties => properties(ui, self.document, self.opacity, self.hardness),
             Panel::Canvas | Panel::Tools => {}
         }
     }
@@ -302,4 +312,34 @@ fn layers(ui: &mut Ui, cx: &mut BodyCx<'_>, document: &mut Document) {
         }
     }
     document.keep_current();
+}
+
+/// The Properties panel: the current layer's fill colour well, opacity and hardness sliders, and its bounds as number
+/// fields.
+fn properties(ui: &mut Ui, document: &mut Document, opacity: &mut f64, hardness: &mut f64) {
+    let Some(at) = document.current_index() else { return };
+    let layer = &mut document.layers[at];
+    let bounds = layer.bounds;
+    let mut edited = [bounds.x0, bounds.y0, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0].map(|value| Some(f64::from(value)));
+    // The body scrolls when the window is smaller than its content, as a docked panel does.
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        FieldGroup::new("Layer").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            Field::new("Fill").show(ui, |ui, _| {
+                Swatch::new("Fill colour", Srgba::from(layer.color)).show(ui);
+            });
+            SliderField::new("Opacity", Bind::bound(&mut *opacity), 0.0..=100.0).show(ui);
+            SliderField::new("Hardness", Bind::bound(&mut *hardness), 0.0..=100.0).show(ui);
+            for (value, name) in edited.iter_mut().zip(["X", "Y", "Width", "Height"]) {
+                Field::new(name).show(ui, |ui, _| {
+                    NumberField::new(name, Bind::bound(&mut *value)).unit("px").show(ui);
+                });
+            }
+        });
+    });
+    let [x, y, width, height] = edited.map(|value| value.map_or(0, |value| value.round() as i32));
+    let next = PixelRect::new(x, y, x + width.max(1), y + height.max(1));
+    if next != bounds {
+        layer.bounds = next;
+        document.dirty = true;
+    }
 }

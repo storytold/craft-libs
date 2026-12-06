@@ -4538,13 +4538,11 @@ name = "craft-theme-store"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
- "craft-behavior",
  "craft-theme",
  "craft-tracked",
  "craft-ui",
  "craft-ui-macros",
  "dirs",
- "egui",
  "serde",
  "serde_json",
  "tempfile",
@@ -4792,6 +4790,7 @@ dependencies = [
  "craft-keymap",
  "craft-pdf 0.1.0",
  "craft-theme",
+ "craft-theme-store",
  "craft-ui-macros",
  "craft-ui-panels",
  "craft-ui-patterns",
@@ -4814,6 +4813,7 @@ dependencies = [
  "craft-platform",
  "craft-svg",
  "craft-theme",
+ "craft-theme-store",
  "craft-ui-macros",
  "craft-ui-panels",
  "craft-ui-shell",
@@ -4824,6 +4824,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "tempfile",
  "web-time",
 ]
 

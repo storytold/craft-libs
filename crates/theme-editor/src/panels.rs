@@ -4,6 +4,7 @@
 //! it edited ([`PanelsOutput`]); the host applies them.
 
 use crate::basics::Basics;
+use crate::changes::{Changes, ChangesSubject, changed_tokens, changes};
 use crate::detail::Editing;
 use crate::editing::{EditLayer, ReadOnly, Refusal};
 use crate::session::SessionEdit;
@@ -26,6 +27,8 @@ pub enum ThemePanel {
     Problems,
     /// The app layer editor.
     AppSizes,
+    /// The differences between the saved theme and the draft.
+    Changes,
     /// The theme's name, variants, seeds, shape and icons.
     Basics,
 }
@@ -78,7 +81,8 @@ impl<'a> ThemePanels<'a> {
         let id = ("craft-theme-editor.panel", panel);
         match panel {
             ThemePanel::Tokens => {
-                let _ = MemoView::new(id, TokensProps { subject, pick, reveal }, tokens_view).show(ui);
+                let saved = session.saved();
+                let _ = MemoView::new(id, TokensProps { subject, saved, pick, reveal }, tokens_view).show(ui);
             }
             ThemePanel::Detail => {
                 let props = DetailProps {
@@ -93,6 +97,13 @@ impl<'a> ThemePanels<'a> {
             }
             ThemePanel::Problems => {
                 let _ = MemoView::new(id, ProblemsProps { subject, pick, reveal }, problems_view).show(ui);
+            }
+            ThemePanel::Changes => {
+                let subject = ChangesSubject { draft: session.draft(), saved: session.saved() };
+                let read_only = ReadOnly::of(session.source());
+                let edits = Outbox::new(&mut self.edits);
+                let props = ChangesProps { subject, read_only, refused, edits };
+                let _ = MemoView::new(id, props, changes_view).show(ui);
             }
             ThemePanel::AppSizes => {
                 let edited = Outbox::new(&mut self.sizes);
@@ -121,15 +132,18 @@ impl<'a> ThemePanels<'a> {
 #[derive(MemoProps)]
 struct TokensProps<'a> {
     subject: ThemeSubject<'a>,
+    /// The saved theme, which the edited marks differ from.
+    saved: &'a Tracked<Arc<ThemeDef>>,
     pick: &'a mut Tracked<Option<Pick>>,
     reveal: &'a mut Tracked<Option<Pick>>,
 }
 
 fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
-    let TokensProps { subject, pick, reveal } = props;
+    let TokensProps { subject, saved, pick, reveal } = props;
     let explained = explained(ui.ctx(), subject);
+    let changed = changed_tokens(&changes(ui.ctx(), &ChangesSubject { draft: subject.theme, saved: *saved }));
     let revealed = (***reveal).clone();
-    let mut browser = TokenBrowser::new(&explained, bind_tracked!(pick));
+    let mut browser = TokenBrowser::new(&explained, bind_tracked!(pick)).changed(&changed);
     if let Some(row) = &revealed {
         browser = browser.reveal(row);
     }
@@ -229,6 +243,32 @@ fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
         basics = basics.refused(refusal);
     }
     for edit in basics.show(ui) {
+        edits.send(edit);
+    }
+}
+
+/// What the Changes panel reads, and where it sends its reverts. The diff reads the committed draft and the saved
+/// theme, so a running gesture builds nothing.
+#[derive(MemoProps)]
+struct ChangesProps<'a> {
+    subject: ChangesSubject<'a>,
+    #[memo_props(hash = "a plain enum")]
+    read_only: Option<ReadOnly>,
+    refused: &'a Tracked<Option<Refusal>>,
+    edits: Outbox<'a, SessionEdit>,
+}
+
+fn changes_view(props: &mut ChangesProps<'_>, ui: &mut Ui) {
+    let ChangesProps { subject, read_only, refused, edits } = props;
+    let diff = changes(ui.ctx(), subject);
+    let mut panel = Changes::new(&diff, &subject.draft.id);
+    if let Some(read_only) = *read_only {
+        panel = panel.read_only(read_only);
+    }
+    if let Some(refusal) = &***refused {
+        panel = panel.refused(refusal);
+    }
+    for edit in panel.show(ui) {
         edits.send(edit);
     }
 }

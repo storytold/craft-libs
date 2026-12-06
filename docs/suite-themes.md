@@ -176,9 +176,13 @@ never reaches the others.
   `Shown { theme, appearance, resolved, notices }`. `System` mode or contrast uses what the OS
   reports (`SystemAppearance`); with no answer, mode uses `fallback_mode` (notice
   `SystemSilent`) and contrast is standard.
-- An unknown theme id falls back to the app default's slot, then to `SUITE_DEFAULT`, with an
-  `UnknownTheme` notice. A single-variant theme in the other mode's slot shows its own variant
+- `theme_for(&pair, mode, &defaults, lookup)` picks the theme for one mode. An unknown theme id falls back to the
+  app default's slot, then to `SUITE_DEFAULT`, with an `UnknownTheme` notice. A single-variant theme in the other mode's slot shows its own variant
   (notice `OnlyVariant`).
+- A UI app follows the suite through `craft::ui::shell::SuiteFollow` (craft-framework.md 2.2): it holds the app's
+  `SuiteClient`, its `AppDefaults` and its `AppChoice`, and puts the result into the app's `RootEnv` each frame, a
+  library theme as its definition (`RootEnv::set_library_theme`). A theme editor's preview drops the user's accent
+  with `ThemeScope::without_accent`.
 
 ## Suite folder and store
 
@@ -196,6 +200,7 @@ Web builds are always in memory, with the same operations.
 ArtCraft/themes/selection.json                     suite selection and revisions
 ArtCraft/themes/selection.lock                     lock file, never deleted
 ArtCraft/themes/library/<id>.json                  one user theme per file
+ArtCraft/themes/icons/<id>.json                    one icon pack per file
 ArtCraft/themes/selection.broken-<unix-ts>.json    a damaged selection, moved aside on the next write
 ```
 
@@ -238,17 +243,53 @@ Library operations take the same lock and bump `library_revision`:
 Ids a user couldn't create (`craft.` prefix, device names) are `NotFound` and never reach the
 file system. A failed write is undone and the error returned.
 
+Importing a theme that names a library icon pack the library doesn't have still works:
+`Imported::missing_pack` names the pack, and the theme draws the default icons until it is added.
+
+### Icon pack files
+
+An icon pack is one JSON file in `icons/`, read and written by `craft_theme::icon_pack`:
+
+```json
+{
+  "schema": "craft-icon-pack", "schema_version": 1,
+  "id": "user.rounded", "name": "Rounded", "version": 1,
+  "stroke_width": 1.5,
+  "icons": { "close": "<svg ...>...</svg>", "arrow-left-right": "<svg ...>...</svg>" }
+}
+```
+
+| Key | Required | Value |
+|---|---|---|
+| `schema`, `schema_version` | yes | `"craft-icon-pack"`, `1`; a newer version is `TooNew`, another schema `OtherSchema` |
+| `id` | yes | the pack id, which is also the file name; `craft.` ids are the built-in sets and are never files |
+| `name` | no | display name; default the id |
+| `version` | no | the author's revision, default 1 |
+| `stroke_width` | no | the drawings' own stroke width in view-box units, above 0. Set, every `stroke-width` is scaled to the theme's icon stroke; absent, drawn as drawn |
+| `icons` | yes | icon id (`[a-z0-9][a-z0-9_-]{0,63}`: catalog names use `_`, app icon names `-`) to SVG text of at most 64 KiB. Ids no catalog or running app has are kept |
+
+A pack file is at most 4 MiB; unknown top-level keys are kept and written back. The SVG text is
+checked when the pack is drawn: a drawing that fails falls back to the default icon.
+
+Packs take the same lock and `library_revision` as themes. `import_icon_pack` (with "as copy"),
+`save_icon_pack` (stamp-checked), `export_icon_pack` and `load_icon_pack` work as their theme
+counterparts. `delete_icon_pack` refuses a pack that a theme in either suite slot names (`InUse`);
+other themes that name it draw the default icons. Built-in ids are `BuiltIn`.
+
 ### Watching
 
 Apps use `SuiteWatch::open(dir, options, wake)`, which owns the store on a worker thread and
-publishes an immutable `Snapshot` (`accepted`, `index`, `active`, `app_theme`, `problems`,
-`results`, `generation`). The worker checks the stamp of `selection.json` and of the themes in
-use every 500 ms, compares bytes every 10 s, and lists the library only when `library_revision`
-changes or on `Op::Rescan`. Each change publishes a snapshot and calls `wake` once.
+publishes an immutable `Snapshot` (`accepted`, `index`, `active`, `app_theme`, `packs`,
+`active_packs`, `problems`, `results`, `generation`). `active_packs` holds the library icon packs
+the suite's and the app's themes name. The worker checks the stamp of `selection.json` and of the
+themes and packs in use every 500 ms, compares bytes every 10 s, and lists the library's themes and
+packs only when `library_revision` changes or on `Op::Rescan`. Each change publishes a snapshot and
+calls `wake` once.
 
 Each frame the app compares `generation()` (one atomic load) with its cache key and rebuilds its
 styles only when it changed. Changes go through `request(Op)`: `Update`, `Import`, `Save`,
-`Delete`, `Export`, `Rescan` and `AppTheme`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
+`Delete`, `Export`, their icon pack counterparts `ImportPack`, `SavePack`, `DeletePack` and
+`ExportPack`, `Rescan` and `AppTheme`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
 runs without a thread, applying each request before it returns.
 
 The lock file and revision protocol follow
