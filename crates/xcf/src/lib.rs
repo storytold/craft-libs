@@ -2,8 +2,8 @@
 //! GIMP XCF (`.xcf`, `.xcf.gz`), read. Layout from the public specification
 //! (<https://developer.gimp.org/core/standards/xcf/>, versions 0 to 26): a header, image
 //! properties, then pointers to layer, channel and path structures; each drawable's pixels sit in
-//! 64×64 tiles, uncompressed, RLE-coded or zlib-coded. Written from the specification and from
-//! files GIMP 3.2 writes; no GIMP code.
+//! 64×64 tiles, uncompressed, RLE-coded or zlib-coded. The crate's `PROVENANCE.md` records
+//! documented format facts, reader policies and outstanding original-file/precision evidence.
 //!
 //! - [`Xcf::parse`] reads the header, the image properties and every layer's structure into an
 //!   [`Image`]: no pixel is decoded.
