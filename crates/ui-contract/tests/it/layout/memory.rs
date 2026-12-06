@@ -274,7 +274,8 @@ fn shrinking_row(leaf: f32) -> impl Fn(&mut Ui) -> Vec<Rect> {
 }
 
 /// A nested body in a row that shrinks its children, whose ideal width changes while the bodies around it serve their
-/// kept measurements with it as a hole, leaves every block where a fresh measurement places it in that frame.
+/// kept measurements with it as a hole, growing and then shrinking, leaves every block where a fresh measurement places
+/// it in that frame.
 #[trial]
 fn a_hole_whose_ideal_width_changes_in_a_shrinking_row_places_every_block_in_its_frame() {
     let mut failures = Vec::new();
@@ -284,7 +285,8 @@ fn a_hole_whose_ideal_width_changes_in_a_shrinking_row_places_every_block_in_its
         let show = |ui: &mut Ui| *last.borrow_mut() = shrinking_row(leaf.get())(ui);
         let mut frames = Frames::new();
         frames.idle(4, show);
-        for step in [60.0, width] {
+        // The last step shrinks the nested body back in one frame.
+        for step in [60.0, width, 40.0] {
             leaf.set(step);
             frames.frame(vec![], show);
             let mut fresh_frames = Frames::new();

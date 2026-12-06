@@ -217,8 +217,9 @@ enum Undo {
     Store(TakeBack),
     /// A run of a hole (`Kept::holes`) the draft made: checked when the outermost draft is kept (`check_hole`).
     Hole(Id, Arc<Transcript>),
-    /// The hole a transcript the draft took served around, before the draft opened it.
-    HoleOpen(Id, Option<Hole>),
+    /// The hole a transcript the draft took served around, before the draft opened it, and whether opening it
+    /// displaced another transcript's unchecked hole (`Entries::displaced`).
+    HoleOpen(Id, Option<Hole>, bool),
 }
 
 impl Scope {
@@ -317,6 +318,9 @@ pub(crate) struct Entries {
     /// The holes a kept transcript served around in this pass (`Kept::holes`): by the nested body, the body whose
     /// transcript served and what that transcript holds for the nested body.
     holes: IdMap<Hole>,
+    /// The bodies whose unchecked hole another transcript's hole for the same nested body replaced in this pass: no run
+    /// is checked against what they hold for it, so they measure again (`end_hook`).
+    displaced: Vec<Id>,
     /// The last frame a kept transcript moved (`Kept::moved`): before the frame after it, no body is unsettled.
     last_moved: Option<u64>,
 }
@@ -512,10 +516,15 @@ impl Entries {
                 Undo::Contribution(undo) => later.push((undo, true)),
                 Undo::Store(undo) => later.push((undo, false)),
                 Undo::Hole(..) => {}
-                Undo::HoleOpen(id, hole) => match hole {
-                    Some(hole) => drop(self.holes.insert(id, hole)),
-                    None => drop(self.holes.remove(&id)),
-                },
+                Undo::HoleOpen(id, hole, displaced) => {
+                    if displaced {
+                        self.displaced.pop();
+                    }
+                    match hole {
+                        Some(hole) => drop(self.holes.insert(id, hole)),
+                        None => drop(self.holes.remove(&id)),
+                    }
+                }
             }
         }
         if let Some((at, len)) = draft.items
@@ -977,26 +986,32 @@ fn check_hole(memory: &mut Entries, frame: u64, body: Id, now: &Arc<Transcript>,
 }
 
 /// Whether the components of `was` and `now`, and of the bodies nested in them, got other answers: another
-/// component, another number of calls, or another size.
+/// component, another number of calls, another size, or another least kept apart from the leaves (`note_least`).
 fn leaves_differ(was: &Transcript, now: &Transcript, tolerance: f32) -> bool {
     let answers = |transcript: &Transcript| {
         let mut out: Vec<(Id, Vec<Vec2>)> = Vec::new();
+        let mut least: Vec<(Id, Vec<Vec2>)> = Vec::new();
         let mut pending = vec![transcript];
         while let Some(transcript) = pending.pop() {
             out.extend(transcript.leaves.iter().map(|(id, leaf)| (*id, leaf.calls.iter().map(|call| call.took).collect())));
+            least.extend(transcript.least.iter().map(|(id, (took, _))| (*id, vec![*took])));
             pending.extend(transcript.items.iter().filter_map(|item| match item {
                 Item::Body(_, inner) => Some(&**inner),
                 _ => None,
             }));
         }
         out.sort_unstable_by_key(|(id, _)| id.value());
-        out
+        least.sort_unstable_by_key(|(id, _)| id.value());
+        (out, least)
     };
-    let (was, now) = (answers(was), answers(now));
-    was.len() != now.len()
-        || was.iter().zip(&now).any(|((was_id, was), (now_id, now))| {
-            was_id != now_id || was.len() != now.len() || was.iter().zip(now).any(|(a, b)| (*a - *b).abs().max_elem() > tolerance)
-        })
+    let differ = |was: &[(Id, Vec<Vec2>)], now: &[(Id, Vec<Vec2>)]| {
+        was.len() != now.len()
+            || was.iter().zip(now).any(|((was_id, was), (now_id, now))| {
+                was_id != now_id || was.len() != now.len() || was.iter().zip(now).any(|(a, b)| (*a - *b).abs().max_elem() > tolerance)
+            })
+    };
+    let ((was, was_least), (now, now_least)) = (answers(was), answers(now));
+    differ(&was, &now) || differ(&was_least, &now_least)
 }
 
 /// Whether `transcript` holds the transcript of the body `id` at any depth.
@@ -1639,9 +1654,19 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
                         let opens = !hole && holes.contains(at);
                         if opens {
                             let several = memory.holes.get(at).is_some_and(|hole| hole.from == body);
+                            // Another transcript's hole for the same body, not yet checked, is replaced: that
+                            // transcript is not checked against a run, so it measures again at the end of the pass.
+                            let displaced = memory
+                                .holes
+                                .get(at)
+                                .filter(|hole| hole.from != body && !hole.checked && !Arc::ptr_eq(&hole.was, inner))
+                                .map(|hole| hole.from);
+                            if let Some(from) = displaced {
+                                memory.displaced.push(from);
+                            }
                             let before = memory.holes.insert(*at, Hole { from: body, was: inner.clone(), several, checked: false });
                             if let Some(draft) = memory.drafts.last_mut() {
-                                draft.undo.push(Undo::HoleOpen(*at, before));
+                                draft.undo.push(Undo::HoleOpen(*at, before, displaced.is_some()));
                             }
                         }
                         nested.push((*at, inner.clone(), hole || opens));
@@ -1825,7 +1850,9 @@ pub(crate) fn end_hook(ctx: &Context) {
         // A hole no run of the pass checked (its body did not measure: a row dropped it by the served layout) leaves
         // the transcript around it unproven: it measures again.
         // Every transcript that holds it measures again too: it served by what the unproven one held.
-        let unchecked: Vec<Id> = memory.holes.values().filter(|hole| !hole.checked).map(|hole| hole.from).collect();
+        // So does a transcript whose unchecked hole another one's replaced (`displaced`).
+        let mut unchecked: Vec<Id> = memory.holes.values().filter(|hole| !hole.checked).map(|hole| hole.from).collect();
+        unchecked.append(&mut memory.displaced);
         for from in unchecked {
             memory.changed(moment.frame, Some(from));
             let around: Vec<Id> = memory.kept.iter().filter(|(_, kept)| kept.valid && holds(&kept.transcript, from)).map(|(id, _)| *id).collect();
