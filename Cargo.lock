@@ -2786,6 +2786,7 @@ dependencies = [
 name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
+ "craft-font-os-windows",
  "fontique",
  "harfrust 0.13.3",
  "kurbo",
@@ -2823,6 +2824,8 @@ dependencies = [
 name = "craft-font-os-windows"
 version = "0.1.0"
 dependencies = [
+ "tempfile",
+ "windows",
  "windows-registry",
  "windows-sys 0.61.2",
 ]
