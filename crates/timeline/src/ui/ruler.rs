@@ -63,6 +63,8 @@ const LABEL_GAP_LINES: f32 = 7.0;
 /// Under [`TimelineLook::Video`]: room for a timecode label and the gap that keeps it apart from the next, as video
 /// editors space their rulers.
 const VIDEO_LABEL_GAP_LINES: f32 = 8.0;
+/// Under [`TimelineLook::Video`]: a minor tick's length as a share of a major one's.
+const VIDEO_MINOR_SHARE: f32 = 0.4;
 /// Ticks are at least this many label heights apart.
 const TICK_GAP_LINES: f32 = 0.75;
 
@@ -300,6 +302,11 @@ pub struct TimelineRulerStyle {
     marker_reach: f32,
     /// How many label heights apart labelled ticks stand at least.
     label_gap: f32,
+    /// Under [`TimelineLook::Video`]: the room over the marker row's flags, and the major ticks' length and the gap
+    /// under them, over the render bar. The other looks use none of them.
+    marker_inset: f32,
+    tick_depth: f32,
+    tick_gap: f32,
     /// The app's timeline look is [`TimelineLook::Video`]: the pentagon head on the tick row, In and Out shading the
     /// ticks under the labels' line. Else the head is a triangle at the top over a line through the ruler, and In and
     /// Out shade the whole tick row.
@@ -327,7 +334,18 @@ fn body_height(tokens: &UiTokens) -> f32 {
 /// The split-mark row along the bottom of the tick body: video brackets hang from its top, audio brackets stand on its
 /// bottom, and their tags stay inside it, clear of the tick labels above.
 fn mark_row(body: Rect, style: &TimelineRulerStyle) -> Rect {
+    if style.video {
+        return tick_row(body, style);
+    }
     Rect::from_min_max(Pos2::new(body.left(), body.bottom() - style.line), body.max)
+}
+
+/// Under [`TimelineLook::Video`]: the row the ticks stand in along the bottom of the tick body, a gap over the render
+/// bar, as deep as a major tick. The labels stand on its top, the In/Out shading and the split marks fill it, and the
+/// playhead's head stands on the render bar across it.
+fn tick_row(body: Rect, style: &TimelineRulerStyle) -> Rect {
+    let bottom = (body.bottom() - style.tick_gap).max(body.top());
+    Rect::from_min_max(Pos2::new(body.left(), (bottom - style.tick_depth).max(body.top())), Pos2::new(body.right(), bottom))
 }
 
 /// The rows of the ruler inside `rect`: the work-area band, the tick body and the render bar.
@@ -586,9 +604,16 @@ impl TimelineRuler<'_> {
     /// How far below the top the ruler's own rows start. The timeline look's work-area band and the monitor look's top
     /// row share the bottom of the marker row, as production's bars ran under their flags, so the markers make the
     /// ruler no taller than their row less the band: the monitor's In/Out band starts where the flags end.
+    ///
+    /// Under [`TimelineLook::Video`] the timeline look's flags stand a small inset below its top and the work-area band
+    /// starts under them, as production's: its flags were the marker row's whole height.
     fn rows_top(&self, style: &TimelineRulerStyle) -> f32 {
         let row = self.marker_row(style);
-        if matches!(self.look, RulerLook::Timeline | RulerLook::Monitor) { (row - style.band).max(0.0) } else { row }
+        match self.look {
+            RulerLook::Timeline if style.video && row > 0.0 => row + style.marker_inset,
+            RulerLook::Timeline | RulerLook::Monitor => (row - style.band).max(0.0),
+            RulerLook::Lane => row,
+        }
     }
 
     /// The monitor look under the head: the In/Out band (as dragged, while a drag runs) with a brace at each set end,
@@ -622,6 +647,37 @@ impl TimelineRuler<'_> {
             })
             .collect();
         ui.content_painter(cx).ticks(band, TickEdge::Bottom, RulerFace::Edge, &marks);
+    }
+
+    /// The ticks and labels under [`TimelineLook::Video`]: short ticks in the tick row, a major one its depth and the
+    /// rest a share of it, with no mid length, and each label centred over its major tick, standing on the row's top.
+    /// A label cut by the ruler's ends shows its part inside, as production's did.
+    fn paint_video_ticks(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, ticks: &[TimeTick], rect: Rect, body: Rect) {
+        let style = cx.style;
+        let left = rect.left();
+        let row = tick_row(body, style);
+        let short = Rect::from_min_max(Pos2::new(row.left(), row.bottom() - row.height() * VIDEO_MINOR_SHARE), row.max);
+        // Each length paints as a major tick across its own rect, so the minor ones take the share, not the fixed
+        // minor length.
+        let (majors, minors): (Vec<&TimeTick>, Vec<&TimeTick>) = ticks.iter().partition(|tick| matches!(tick.rank, TickRank::Major));
+        let marks = |ticks: &[&TimeTick]| -> Vec<TickMark> {
+            ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, TickRank::Major)).collect()
+        };
+        let painter = ui.content_painter(cx);
+        painter.ticks(row, TickEdge::Bottom, RulerFace::Edge, &marks(&majors));
+        painter.ticks(short, TickEdge::Bottom, RulerFace::Edge, &marks(&minors));
+        let draw = ui.draw();
+        let color = cx.resolve(&style.label.color);
+        draw.clipped(rect, |draw| {
+            for (tick, text) in majors.iter().filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
+                let layout = draw.layout(&TextRun::new(text.as_str()).role(style.label.role).color(color), f32::INFINITY);
+                let size = layout.size();
+                let at = Pos2::new(axis.x_of(tick.at, left) - size.x / 2.0, row.top() - size.y);
+                if rect.intersects(Rect::from_min_size(at, size)) {
+                    draw.galley(at, &layout);
+                }
+            }
+        });
     }
 }
 
@@ -716,9 +772,10 @@ impl Component for TimelineRuler<'_> {
             needs_render: cx.color(c.data.red),
             on_disk: cx.color(c.data.blue),
             label: TextLook::new(LABEL_ROLE, Stateful::new(cx.color(c.text.muted))),
-            body: body_height(cx.tokens),
+            // a video editor's tick body is the label line over the ticks, and its render bar thinner
+            body: if video { cx.tokens.typography.get(LABEL_ROLE).line_height + cx.tokens.size.handle.md } else { body_height(cx.tokens) },
             band: handle,
-            render: cx.tokens.stroke.heavy,
+            render: if video { cx.tokens.stroke.thick } else { cx.tokens.stroke.heavy },
             head_width: cx.tokens.size.icon.glyph_sm,
             head_height: cx.tokens.size.icon.sm,
             head_side: handle,
@@ -736,6 +793,9 @@ impl Component for TimelineRuler<'_> {
             // the bar's top edge: as thick as its caps
             marker_reach: cx.tokens.stroke.thick,
             label_gap: if video { VIDEO_LABEL_GAP_LINES } else { LABEL_GAP_LINES },
+            marker_inset: cx.tokens.stroke.thick,
+            tick_depth: cx.tokens.size.icon.glyph_sm,
+            tick_gap: cx.tokens.stroke.thin,
             video,
         }
     }
@@ -980,11 +1040,11 @@ impl Component for TimelineRuler<'_> {
         if self.in_out.0.is_some() || self.in_out.1.is_some() {
             let from = self.in_out.0.unwrap_or(Tick::ZERO);
             let to = self.in_out.1.map_or(axis.end, |out| out + rate.frame_duration());
-            // A video editor's range shades the ticks under the labels' line, not the labels; the standard one the whole
-            // tick row.
-            let line = if style.video { draw.layout(&TextRun::new("0").role(style.label.role).color(color), f32::INFINITY).size().y } else { 0.0 };
-            let top = (body.top() + line).min(body.bottom());
-            let span = Rect::from_min_max(Pos2::new(axis.x_of(from, left), top), Pos2::new(axis.x_of(to, left), body.bottom())).intersect(rect);
+            // A video editor's range shades the tick row under the labels, not the labels; the standard one the whole
+            // tick body.
+            let shaded = if style.video { tick_row(body, style) } else { body };
+            let span =
+                Rect::from_min_max(Pos2::new(axis.x_of(from, left), shaded.top()), Pos2::new(axis.x_of(to, left), shaded.bottom())).intersect(rect);
             draw.fill(&shape(span), style.shade);
         }
         for span in self.render_bar.iter().filter(|span| !lane && !span.range.is_empty()) {
@@ -1015,9 +1075,13 @@ impl Component for TimelineRuler<'_> {
         }
 
         let ticks = ruler_ticks(&axis, rect.width(), spaced_ladder(rate.timecode_base(), style.line, style.label_gap));
-        let marks: Vec<TickMark> = ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
-        ui.content_painter(cx).ticks(body, TickEdge::Bottom, RulerFace::Edge, &marks);
-        for (tick, text) in ticks.iter().filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
+        if style.video {
+            self.paint_video_ticks(ui, cx, &axis, &ticks, rect, body);
+        } else {
+            let marks: Vec<TickMark> = ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
+            ui.content_painter(cx).ticks(body, TickEdge::Bottom, RulerFace::Edge, &marks);
+        }
+        for (tick, text) in ticks.iter().filter(|_| !style.video).filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
             let layout = draw.layout(&TextRun::new(text.as_str()).role(style.label.role).color(color), f32::INFINITY);
             let at = Pos2::new(axis.x_of(tick.at, left) + style.pad, body.top());
             let text_rect = Rect::from_min_size(at, layout.size());
@@ -1154,8 +1218,16 @@ impl Component for TimelineRuler<'_> {
             let rect = cx.rect;
             // The markers reach over the work-area bar's top edge and no further: under the timeline look the bar shares
             // the bottom of their row, and the rest of it is the bar's.
-            let reach = self.rows_top(cx.style) + cx.style.marker_reach;
-            Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + reach).min(rect.bottom())))
+            // Under `TimelineLook::Video` the flags fill their row, under the inset, and end over the bar.
+            let (top, bottom) = if self.look == RulerLook::Timeline && cx.style.video {
+                (cx.style.marker_inset, self.rows_top(cx.style))
+            } else {
+                (0.0, self.rows_top(cx.style) + cx.style.marker_reach)
+            };
+            Rect::from_min_max(
+                Pos2::new(rect.left(), (rect.top() + top).min(rect.bottom())),
+                Pos2::new(rect.right(), (rect.top() + bottom).min(rect.bottom())),
+            )
         });
         TimelineRulerResponse {
             markers,

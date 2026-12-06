@@ -1069,9 +1069,9 @@ fn looked_ruler(look: TimelineLook, points_per_second: f64) -> Fixture {
     fixture
 }
 
-/// The timecode labels a ruler paints.
+/// The timecode labels a ruler paints whole: the video look also shows the part of a label its ends cut.
 fn painted_labels(fixture: &Fixture) -> usize {
-    fixture.texts().iter().filter(|run| run.text.matches(':').count() == 3).count()
+    fixture.texts().iter().filter(|run| run.text.matches(':').count() == 3 && run.clip.expand(0.5).contains_rect(run.rect)).count()
 }
 
 /// A video editor's ruler (`TimelineLook::Video`) spaces its labels wider: at no zoom does it paint more labels than
