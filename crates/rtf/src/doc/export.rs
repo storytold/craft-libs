@@ -54,11 +54,20 @@ pub(super) struct Annotation {
     blocks: Vec<FBlock>,
 }
 
+/// How one level of a written list numbers: bulleted or not, the number of its first item and the label
+/// (format and text) the source gave it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LevelDef {
+    ordered: bool,
+    start: u32,
+    label: Option<model::Label>,
+}
+
 pub(super) struct Writer {
     pub(super) marks: Vec<Mark>,
     pub(super) t: Tables,
     /// List definitions: per list, the ordered flag per level.
-    pub(super) lists: Vec<[bool; 9]>,
+    pub(super) lists: Vec<[LevelDef; 9]>,
     /// Authors of tracked changes (`\revtbl` entries after "Unknown"), when the text has any.
     pub(super) authors: Option<Interned<String, String>>,
     /// The character formatting the current paragraph's style gives its runs (heading bold and
@@ -746,20 +755,20 @@ impl Writer {
                                 Some(id) => id,
                                 None => {
                                     // Level kinds from the whole run of list paragraphs.
-                                    let mut kinds = [li.ordered; 9];
+                                    let mut kinds = [LevelDef { ordered: li.ordered, start: 1, label: None }; 9];
                                     let mut seen = [false; 9];
                                     for q in blocks.iter().skip(i) {
                                         let FBlock::Para(q) = q else { break };
                                         let Some(ql) = q.list else { break };
                                         let l = ql.level.min(8) as usize;
-                                        if l == 0 && seen[0] && kinds[0] != ql.ordered {
+                                        if l == 0 && seen[0] && kinds[0].ordered != ql.ordered {
                                             break;
                                         }
                                         if let (Some(s), Some(k)) = (seen.get_mut(l), kinds.get_mut(l))
                                             && !*s
                                         {
                                             *s = true;
-                                            *k = ql.ordered;
+                                            *k = LevelDef { ordered: ql.ordered, start: ql.start, label: ql.label };
                                         }
                                     }
                                     self.lists.push(kinds);
@@ -864,20 +873,67 @@ impl Writer {
     }
 }
 
-fn level_def(ordered: bool, l: usize) -> String {
+/// A list level in a `\\listtable`: its number format and start (a bullet's are fixed), its level text with
+/// a placeholder byte for each level shown, and the indents of its paragraphs.
+fn level_def(def: LevelDef, l: usize) -> String {
+    use craft_wordmodel::section::NumFormat;
     let indent = 720 * (l + 1);
-    if ordered {
-        let nfc = [0, 4, 2].get(l % 3).copied().unwrap_or(0);
-        format!(
-            "{{\\listlevel\\levelnfc{nfc}\\levelnfcn{nfc}\\leveljc0\\leveljcn0\\levelfollow0\\levelstartat1\\levelspace0\\levelindent0{{\\leveltext\\'02\\'{l:02x}.;}}{{\\levelnumbers\\'01;}}\\fi-360\\li{indent}\\lin{indent}}}"
-        )
+    // Word's number format codes 0x00 to 0x27 are the order of `NumFormat::ALL`, as the reader takes them;
+    // a format past them has no such code here and is written as decimal.
+    let format = def.label.map_or(NumFormat::Decimal, |b| b.format);
+    let code = |f: NumFormat| NumFormat::ALL.iter().position(|x| *x == f).filter(|i| *i <= 0x27).unwrap_or(0);
+    let (nfc, start, text) = if def.ordered {
+        let nfc = match def.label.filter(|b| b.format != NumFormat::Bullet) {
+            Some(_) => code(format),
+            None => [0, 4, 2][l % 3],
+        };
+        let text = match def.label.filter(|b| b.format != NumFormat::Bullet) {
+            Some(b) => {
+                // The prefix, the numbers of the levels shown (bytes 0 to 8) joined by dots, the suffix.
+                let shown = usize::from(b.shown.clamp(1, 9)).min(l + 1);
+                let mut chars = b.prefix.as_str().to_string();
+                for k in 0..shown {
+                    if k > 0 {
+                        chars.push('.');
+                    }
+                    chars.push(char::from((l + 1 - shown + k) as u8));
+                }
+                chars += b.suffix.as_str();
+                chars
+            }
+            None => format!("{}.", char::from(l as u8)),
+        };
+        (nfc, def.start, text)
     } else {
-        let ch = ['\u{2022}', '\u{25E6}', '\u{25AA}'].get(l % 3).copied().unwrap_or('\u{2022}');
-        format!(
-            "{{\\listlevel\\levelnfc23\\levelnfcn23\\leveljc0\\leveljcn0\\levelfollow0\\levelstartat1\\levelspace0\\levelindent0{{\\leveltext\\'01\\u{}?;}}{{\\levelnumbers;}}\\fi-360\\li{indent}\\lin{indent}}}",
-            ch as u32 as i16
-        )
+        let bullet = def.label.and_then(|b| b.prefix.as_str().chars().next());
+        (23, 1, bullet.unwrap_or(['\u{2022}', '\u{25E6}', '\u{25AA}'][l % 3]).to_string())
+    };
+    // The level text is its length in characters and the text, placeholders as bytes, escaped as RTF.
+    let hex = |n: usize| format!("\\'{n:02x}");
+    let escaped: String = text.chars().map(|c| if (c as u32) < 9 { hex(c as usize) } else { esc(&c.to_string()) }).collect();
+    // Where in the text each level's number stands, counted from 1, in UTF-16 units as Word counts them.
+    let mut unit = 0;
+    let mut places = String::new();
+    for c in text.chars() {
+        unit += c.len_utf16();
+        if (c as u32) < 9 {
+            places += &hex(unit);
+        }
     }
+    let leading = [
+        ("levelnfc", nfc),
+        ("levelnfcn", nfc),
+        ("leveljc", 0),
+        ("leveljcn", 0),
+        ("levelfollow", 0),
+        ("levelstartat", start as usize),
+        ("levelspace", 0),
+        ("levelindent", 0),
+    ];
+    let leading: String = leading.iter().map(|(name, value)| format!("\\{name}{value}")).collect();
+    let (len, tail) = (hex(text.encode_utf16().count()), [("fi", -360), ("li", indent as i32), ("lin", indent as i32)]);
+    let tail: String = tail.iter().map(|(name, value)| format!("\\{name}{value}")).collect();
+    format!("{{\\listlevel{leading}{{\\leveltext{len}{escaped};}}{{\\levelnumbers{places};}}{tail}}}")
 }
 
 /// The application [`export`] names in the `\generator` group.
@@ -900,7 +956,8 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    // List levels keep their number format, start and text, which the flow only gives when asked.
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, lists: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
     let mut body = String::new();
