@@ -257,6 +257,16 @@ fn lookups_list_the_offer_once_and_take_the_platforms_own_answer() {
     assert_eq!(listed, 1);
 }
 
+// EPS is offered as available only where it is read: another platform's format of that name does not enable Paste.
+#[test]
+fn eps_is_available_only_on_macos() {
+    use super::held;
+    use crate::clipboard::types::EPS;
+
+    let mut offered = None;
+    assert_eq!(held(EPS, None, &mut offered, || vec!["application/postscript".to_owned()]), cfg!(target_os = "macos"));
+}
+
 // A Wayland offer serves the copy's text under every plain-text name, never its HTML or SVG
 // markup, and a picture with SVG but no text offers no plain text at all.
 #[cfg(all(unix, not(target_os = "macos")))]

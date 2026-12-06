@@ -221,7 +221,7 @@ pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
 /// Whether the offer holds `mime`. [`RTF`], [`SVG`] and [`PNG`] on Windows, and [`RTF`], [`SVG`], [`PDF`] and [`PNG`]
 /// on macOS, are looked up by the one format [`read_rtf`] or [`read_encoded`] reads, so a bitmap in another format does not count as PNG, and a
 /// format past the fixed count [`formats`] lists is still found. Any other type is looked up in [`formats`], which
-/// is asked once and kept in `offered` for the next lookup.
+/// is asked once and kept in `offered` for the next lookup. EPS is held only on macOS, where it is read.
 pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Vec<String>>) -> bool {
     let encoded = platform::holds_encoded(&mut offer.state, mime);
     held(mime, encoded, offered, || formats(offer))
@@ -230,6 +230,9 @@ pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Vec<Stri
 /// Whether `mime` is on offer: `encoded`, the platform's answer for a type it looks up by its own format, else a
 /// lookup in the formats on offer, which `formats` lists the first time `offered` is empty.
 fn held(mime: &str, encoded: Option<bool>, offered: &mut Option<Vec<String>>, formats: impl FnOnce() -> Vec<String>) -> bool {
+    if mime == EPS && !cfg!(target_os = "macos") {
+        return false;
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     let lookup = unix::offered_has;
     #[cfg(any(windows, target_os = "macos"))]
