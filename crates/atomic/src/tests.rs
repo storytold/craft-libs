@@ -605,6 +605,60 @@ fn hidden_and_system_attributes_are_kept() {
     assert_no_temp(&d.0);
 }
 
+/// A file downloaded from the internet stays marked as such when it is saved: the replaced file's
+/// `Zone.Identifier` stream is kept. A file without one does not gain one, nor does a new file.
+#[cfg(windows)]
+#[test]
+fn a_replaced_files_zone_identifier_is_kept() {
+    let d = TempDir::new("zone");
+    let zone = |p: &Path| {
+        let mut stream = p.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        PathBuf::from(stream)
+    };
+    let marked = d.0.join("downloaded.pdf");
+    std::fs::write(&marked, ORIGINAL).unwrap();
+    let mark = b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/sample.pdf\r\n";
+    if let Err(e) = std::fs::write(zone(&marked), mark) {
+        eprintln!("skipped: the temporary folder's volume has no alternate data streams ({e})");
+        return;
+    }
+    atomic_write(&marked, b"new").unwrap();
+    assert_eq!(std::fs::read(&marked).unwrap(), b"new");
+    assert_eq!(std::fs::read(zone(&marked)).ok().as_deref(), Some(&mark[..]), "the saved file keeps its zone");
+
+    let local = d.0.join("local.pdf");
+    std::fs::write(&local, ORIGINAL).unwrap();
+    atomic_write(&local, b"new").unwrap();
+    assert!(std::fs::metadata(zone(&local)).is_err(), "a file without a zone gains none");
+
+    let fresh = d.0.join("new.pdf");
+    atomic_write(&fresh, b"new").unwrap();
+    assert!(std::fs::metadata(zone(&fresh)).is_err(), "a new file has no zone");
+    assert_no_temp(&d.0);
+}
+
+/// A one-letter file name with a stream name after it would read as a path on that drive
+/// (`c:Zone.Identifier`), so a bare name's stream is named through the current folder (`.\c`).
+/// Qualified paths keep their form. Changing the current folder is not safe while tests run in
+/// parallel, so the path is checked rather than a file in the current folder.
+#[cfg(windows)]
+#[test]
+fn a_bare_names_stream_is_not_read_as_a_drive() {
+    use std::path::{Component, Prefix};
+    let stream = data_stream(Path::new("c"), "Zone.Identifier");
+    assert!(
+        !stream.components().any(|c| matches!(c, Component::Prefix(p) if matches!(p.kind(), Prefix::Disk(_)))),
+        "{} names a drive",
+        stream.display()
+    );
+    assert_eq!(stream.components().next(), Some(Component::CurDir), "{} is in the current folder", stream.display());
+    for qualified in [r"docs\c", r"C:\docs\c", r".\c"] {
+        let stream = data_stream(Path::new(qualified), "Zone.Identifier");
+        assert!(stream.as_os_str().to_string_lossy().starts_with(&format!("{qualified}:")), "{} keeps its form", stream.display());
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 #[test]
 fn wasm_atomic_write_returns_unsupported() {
