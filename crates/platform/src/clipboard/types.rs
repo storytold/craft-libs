@@ -19,6 +19,9 @@ pub const SVG: &str = "image/svg+xml";
 pub const PDF: &str = "application/pdf";
 /// `text/uri-list`: copied files, one `file://` URI per line (CRLF line ends, RFC 2483).
 pub const URI_LIST: &str = "text/uri-list";
+/// `x-special/gnome-copied-files`: files copied in GNOME Files, a first line of `copy` or `cut`
+/// and then one `file://` URI per line. Read as copied files when no `text/uri-list` names any.
+pub const GNOME_COPIED_FILES: &str = "x-special/gnome-copied-files";
 /// Any bitmap the clipboard holds (`image/png`, `image/bmp`, a TIFF on macOS…). A read returns it
 /// as an [`RGBA8`] flavor, never PNG (a [`PNG`] read takes only encoded bytes the clipboard holds);
 /// [`ClipboardBackend::read_image`](crate::clipboard::ClipboardBackend::read_image)
@@ -106,13 +109,13 @@ pub struct ClipboardLimits {
     /// Bytes of text, rich text and SVG markup: 128 MiB (PhotoCraft's `MAX_CLIPBOARD_SVG_BYTES`,
     /// the size an `.svgz` may inflate to).
     pub text_bytes: u64,
-    /// Paths in one list of copied files: 10 000.
+    /// Paths in one list of copied files: 1,024. A longer list reads as too large.
     pub files: usize,
 }
 
 impl ClipboardLimits {
-    /// The limits used when none are set: 1 GiB of image data, 128 MiB of text, 10 000 files.
-    pub const DEFAULT: ClipboardLimits = ClipboardLimits { image_bytes: 4 * 16384 * 16384, text_bytes: 128 << 20, files: 10_000 };
+    /// The limits used when none are set: 1 GiB of image data, 128 MiB of text, 1,024 files.
+    pub const DEFAULT: ClipboardLimits = ClipboardLimits { image_bytes: 4 * 16384 * 16384, text_bytes: 128 << 20, files: 1024 };
 }
 
 impl Default for ClipboardLimits {

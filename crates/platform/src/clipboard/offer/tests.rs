@@ -172,6 +172,19 @@ fn svg_and_pdf_are_found_on_offer() {
     assert!(offered_has(&names(&["image/png"]), PNG));
 }
 
+// Files copied in GNOME Files, offered under its own type alone, count as copied files.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_gnome_file_list_alone_is_found_as_copied_files() {
+    use super::unix::offered_has;
+    use crate::clipboard::types::{GNOME_COPIED_FILES, TEXT, URI_LIST};
+    let offered = ["TARGETS".to_string(), "X-Special/GNOME-Copied-Files".to_string()];
+    assert!(offered_has(&offered, URI_LIST));
+    assert!(!offered_has(&offered, GNOME_COPIED_FILES));
+    assert!(!offered_has(&offered, TEXT));
+    assert!(!offered_has(&["application/x-kde-cutselection".to_string()], URI_LIST));
+}
+
 // A read finds the name an offer lists in any letter case, as discovery does, and reads it by the source's spelling.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
