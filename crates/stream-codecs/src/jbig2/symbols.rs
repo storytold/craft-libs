@@ -793,11 +793,12 @@ mod tests {
         let (columns, rows) = (picture[0].len() as u32, picture.len() as u32);
         let data = samples(picture);
         let page = page(&data, columns).unwrap();
+        let expected = unpack(&data, columns, rows);
         let mut plans = 0;
         for copies in [1, 2] {
             for log_strips in 0..4 {
                 if let Some(coded) = plan(&page, columns, rows, copies, Some(log_strips), None) {
-                    assert_eq!(decode(&coded), unpack(&data, columns, rows), "{copies} copies, strips of {}", 1 << log_strips);
+                    assert_eq!(decode(&coded), expected, "{copies} copies, strips of {}", 1 << log_strips);
                     plans += 1;
                 }
             }

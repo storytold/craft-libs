@@ -2,6 +2,7 @@
 
 pub(crate) mod blend_rows;
 pub(crate) mod comps;
+pub(crate) mod inherited_lock;
 #[path = "../../src/ui/filter/kind_button_look_tests.rs"]
 mod kind_button_look_tests;
 pub(crate) mod options;

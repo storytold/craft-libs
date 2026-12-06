@@ -63,6 +63,15 @@ struct Held {
     press: Option<Press>,
 }
 
+/// The edit target of the last pass; `seen` is false before the first one. `dead` marks a press that was open when the
+/// target changed, until it ends.
+#[derive(Clone, Default)]
+struct Target {
+    seen: bool,
+    key: Option<egui::IdSalt>,
+    dead: bool,
+}
+
 /// The one zero-origin model grid both input policies land on: rounded to `step` from zero, then clamped to `bounds`.
 /// A step that is not finite and positive selects no grid.
 fn model_grid_landing(value: f64, step: f64, bounds: (f64, f64)) -> Option<f64> {
@@ -120,6 +129,8 @@ pub struct Slider<'a> {
     key_policy: Option<ScalarKeyPolicy>,
     /// A SliderField declares the full real row; its child must not register a competing track-only row.
     scalar_delegate: bool,
+    /// The target of the value, from a SliderField's edit target. A change cancels a running drag.
+    edit_target: Option<egui::IdSalt>,
     /// Continuous pointer fine/coarse bindings. Keyboard, wheel and accessibility steps are independent.
     #[prop]
     pointer_modifiers: craft_behavior::DragModifiers,
@@ -191,6 +202,7 @@ impl<'a> Slider<'a> {
             track_press: TrackPress::OnRelease,
             key_policy: None,
             scalar_delegate: false,
+            edit_target: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
@@ -204,6 +216,13 @@ impl<'a> Slider<'a> {
     pub(crate) fn delegated_scalar(mut self, policy: ScalarKeyPolicy) -> Self {
         self.key_policy = Some(policy);
         self.scalar_delegate = true;
+        self
+    }
+
+    /// Names what the value belongs to. When the target changes during a drag, the drag ends with
+    /// `CancelReason::HostChanged` and the rest of the press changes nothing, even when the two values are equal.
+    pub(crate) fn edit_target(mut self, target: Option<egui::IdSalt>) -> Self {
+        self.edit_target = target;
         self
     }
 
@@ -357,6 +376,21 @@ impl Component for Slider<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // A press open when the target changes, or ending in that pass, is dead until it ends: it neither moves nor sets
+        // the value of the new target.
+        let phases = [Self::THUMB, TRACK].map(|key| cx.part(key).press.phase);
+        let pressed = phases.iter().any(PressPhase::is_press);
+        let last = cx.memory::<Target>().clone();
+        let changed = last.seen && last.key != self.edit_target;
+        // A press whose button goes down in this pass starts on the new target.
+        let carried = phases.iter().any(|phase| phase.is_press() && !matches!(phase, PressPhase::Down { .. }));
+        let dead = (changed && carried) || (last.dead && pressed);
+        // Only a press still held carries the mark to the next pass, so the next press starts live.
+        let held = dead && phases.iter().any(PressPhase::button_down);
+        *cx.memory::<Target>() = Target { seen: true, key: self.edit_target, dead: held };
+        if changed {
+            cx.cancel(craft_behavior::CancelReason::HostChanged);
+        }
         let scale = self.track_scale();
         let bounds = (scale.min, scale.max);
         let along = self.along(cx.rect, cx.style, cx.flow);
@@ -382,7 +416,8 @@ impl Component for Slider<'_> {
         };
         // Multi-clicks keep the legacy track path: reset wins on Down, and a later drag
         // can still begin from the reset value through the existing DragStart handling.
-        let follow_track_on_down = self.track_press == TrackPress::OnPress
+        let follow_track_on_down = !dead
+            && self.track_press == TrackPress::OnPress
             && cx.part(TRACK).press.phase.start().is_none_or(|start| start.button != craft_behavior::PointerButton::Primary || start.clicks < 2);
         if follow_track_on_down {
             let press = cx.part(TRACK).press;
@@ -411,7 +446,7 @@ impl Component for Slider<'_> {
             }
         }
         for key in [Self::THUMB, TRACK] {
-            if key == TRACK && follow_track_on_down {
+            if dead || (key == TRACK && follow_track_on_down) {
                 continue;
             }
             let press = cx.part(key).press;
