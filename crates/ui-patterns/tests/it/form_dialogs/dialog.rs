@@ -909,6 +909,50 @@ fn enter_on_a_focused_cancel_cancels_the_form() {
     assert!(matches!(closed, Some((reason, false)) if !matches!(reason, CloseReason::Activated | CloseReason::Enter)), "Enter cancels: {closed:?}");
 }
 
+#[trial]
+fn enter_closes_an_opted_in_slider_before_it_accepts_the_form() {
+    use craft_ui::value_drag::SliderScale;
+
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let accepted = Rc::new(Cell::new(None));
+    let (shown, result) = (Rc::clone(&values), Rc::clone(&accepted));
+    let mut fixture = Fixture::new(move |ui| {
+        if result.get().is_some() {
+            return;
+        }
+        let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear))
+            .decimals(0)
+            .step(1.0)
+            .popup_slider()
+            .popup_slider_close_on_enter();
+        let dialog = ParamDialog::new("layer", "New Layer", vec![opacity]).values(Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        if let Some(ok) = dialog.result {
+            result.set(ok.fields.number("opacity"));
+        }
+    });
+    fixture.settle();
+    let arrow = fixture.by_label("Slider").expect("opacity slider arrow");
+    fixture.click(&arrow).settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the open slider");
+    fixture.click_at(egui::pos2(slider.rect.left() + slider.rect.width() * 0.38, slider.center().y)).settle();
+    let opacity = values.borrow().number("opacity").expect("the edited opacity");
+    assert!((10.0..50.0).contains(&opacity), "the slider changed opacity to {opacity}");
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after changing the value");
+
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(accepted.get(), None, "the first Enter only closes the slider");
+    assert!(fixture.by_role(Role::SLIDER).is_empty());
+    assert_eq!(values.borrow().number("opacity"), Some(opacity));
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the opacity field remains");
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), field.node, "focus returns to Opacity");
+    let id = fixture.focused_stop().expect("the field's focus stop").0;
+    let selected = fixture.tree().text_selection(id).map(|(anchor, focus)| anchor.1.abs_diff(focus.1));
+    assert_eq!(selected, Some(2), "both digits are selected");
+
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(accepted.get(), Some(opacity), "the second Enter confirms the retained opacity");
+}
+
 // One Escape in a number field holding typed text cancels the dialog, as in Word and the old apps: the draft does
 // not take the Escape first, and the dialog answers no OK, so the typing goes with it. A field with nothing typed
 // leaves the Escape to the dialog too, also where Escape otherwise takes a field's focus (`escape_leaves_fields`).
