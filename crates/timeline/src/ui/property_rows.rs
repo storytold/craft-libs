@@ -6,8 +6,8 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use craft_behavior::{
-    ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, MarqueeSelect, Metrics, Mixed, PartKey, PressPhase, Proposal, Selection,
-    SelectionChange, Sense, SizeHint, SpanLayout,
+    ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, MarqueeSelect, Metrics, Mixed, PartKey, PressCancel, PressPhase, Proposal,
+    Selection, SelectionChange, Sense, SizeHint, SpanLayout,
 };
 use craft_theme::ControlSize;
 use craft_ui::buttons::{ActiveLook, IconButton, ToggleButton};
@@ -380,12 +380,17 @@ impl<'a> PropertyRows<'a> {
                         Some(key) => lane_view.automation_key(format!("{key}.lane")).parts_key(Arc::clone(key)),
                         None => lane_view,
                     };
-                    let out = lane_view.show_at(ui, lane);
+                    let mut out = lane_view.show_at(ui, lane);
                     if row.enabled {
                         if let Some(event) = &out.delta {
                             write_drag(&mut key_drag, event, row.label.as_str());
                         }
                         gathered.take(out);
+                    } else if let Some(close) = out.delta.take().and_then(closed_off) {
+                        // A row turned off mid-drag edits nothing, but the drag it began still ends: as cancelled, with
+                        // its preview gone.
+                        write_drag(&mut key_drag, &close, row.label.as_str());
+                        gathered.keys.delta = gathered.keys.delta.take().or(Some(close));
                     }
                 }
             }
@@ -462,6 +467,15 @@ impl Gathered {
         self.ended |= marquee_ended;
         self.snapped = self.snapped.or(snapped_at);
         self.places.extend(places);
+    }
+}
+
+/// The close of a drag on a row that is off: its commit or cancel, as a cancel; `None` for any other step.
+fn closed_off(event: EditEvent<Tick>) -> Option<EditEvent<Tick>> {
+    match event {
+        EditEvent::Commit { id, before, .. } => Some(EditEvent::cancel(id, PressCancel::Disabled.into(), Some(before))),
+        EditEvent::Cancel { .. } => Some(event),
+        _ => None,
     }
 }
 

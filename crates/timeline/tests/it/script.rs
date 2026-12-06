@@ -55,6 +55,8 @@ struct Doc {
     take_scroll: f32,
     take: Option<u64>,
     edit: Option<Edit>,
+    /// The script takes no edits.
+    read_only: bool,
 }
 
 impl Doc {
@@ -154,6 +156,7 @@ fn show(ui: &mut egui::Ui, doc: &mut Doc, seen: &Shared<Vec<ScriptEvent>>) {
             .view(doc.view)
             .editor(editor)
             .automation_key("script")
+            .read_only(doc.read_only)
             .show(ui);
         (out.events, out.editor.is_some())
     };
@@ -607,4 +610,21 @@ fn an_alt_press_on_a_thumbnail_lassos_instead_of_dragging_it() {
         "the lasso reports the two rows and the setup: {events:?}"
     );
     assert!(!events.iter().any(|event| matches!(event, ScriptEvent::Setup { .. })), "the thumbnail does not move: {events:?}");
+}
+
+/// A wrap-margin drag held while the script turns read-only ends there: the margin goes back to where it was and
+/// stays there once the script takes edits again, and no margin was reported.
+#[trial]
+fn a_drag_held_while_the_script_turns_read_only_lets_go() {
+    let (mut fixture, doc, events) = script(Doc::of(&["One.", "Two.", LONG]), vec2(900.0, 500.0));
+    let rest = must(&fixture, "script.margin.right");
+    fixture.drag_hold_at(rest.center(), vec2(-120.0, 0.0));
+    assert!(must(&fixture, "script.margin.right").center().x < rest.center().x - 60.0, "premise: the caret follows the drag");
+    doc.borrow_mut().read_only = true;
+    fixture.idle(2);
+    fixture.release_at(rest.center() + vec2(-120.0, 0.0)).settle();
+    doc.borrow_mut().read_only = false;
+    fixture.settle();
+    assert!(same_rect(must(&fixture, "script.margin.right"), rest), "the caret is back where it was");
+    assert!(!events.borrow().iter().any(|event| matches!(event, ScriptEvent::Margins(_))), "no margin moved: {:?}", events.borrow());
 }

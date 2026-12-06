@@ -169,3 +169,72 @@ fn a_click_on_a_key_reports_it_and_a_drag_does_not() {
     assert!(dragged.borrow().selection.items.is_empty());
     assert!(matches!(dragged.borrow().changes.last(), Some(SelectionChange::Clear)));
 }
+
+/// A lane on its own resolves its marquee: a sweep over two keys selects them, as the lane's own output.
+#[trial]
+fn a_marquee_on_a_lane_on_its_own_selects_the_keys_it_covers() {
+    let (mut fixture, seen) = lane_in(None, None);
+    let (first, second) = (key_at(&fixture, 1.0).rect, key_at(&fixture, 3.0).rect);
+    let from = egui::pos2(first.left() - 10.0, first.top() - 2.0);
+    let to = egui::pos2(second.right() + 10.0, second.bottom() + 2.0);
+    fixture.drag_at(from, to - from);
+    let mut picked: Vec<u64> = seen.borrow().selection.items.iter().map(|id| id.get()).collect();
+    picked.sort_unstable();
+    assert_eq!(picked, vec![1, 2], "the swept keys are selected: {:?}", seen.borrow().changes);
+}
+
+/// How a clip lane on its own stops taking edits mid-drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stop {
+    Locked,
+    ReadOnly,
+    Disabled,
+}
+
+/// A clip drag on a lane on its own that locks, turns read-only or turns disabled mid-drag still ends its gesture, as
+/// cancelled: the host never holds a begun drag open.
+#[trial]
+fn a_clip_drag_on_a_lane_that_stops_taking_edits_ends_cancelled() {
+    use craft_timeline::ui::{ClipLane, TimelineTool};
+    use craft_timeline::{ClipEdit, ClipId, ClipInfo, TrackId};
+    use craft_ui::contract::Props as _;
+    for stop in [Stop::Locked, Stop::ReadOnly, Stop::Disabled] {
+        let off = Rc::new(std::cell::Cell::new(false));
+        let seen: Rc<RefCell<Vec<EditEvent<ClipEdit>>>> = Rc::new(RefCell::new(Vec::new()));
+        let (flag, captured) = (off.clone(), seen.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let clip = ClipInfo {
+                id: ClipId(4),
+                track: TrackId(1),
+                range: TimeRange::from_bounds(seconds(1.0), seconds(4.0)),
+                name: "Standalone",
+                label: None,
+                enabled: true,
+                source: None,
+                ..Default::default()
+            };
+            let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+            TimelineView::new("Timeline", view, format(), seconds(10.0)).strip().show(ui, |ui, _| {
+                let lane = ClipLane::new(std::slice::from_ref(&clip)).tool(TimelineTool::Selection);
+                let lane = match stop {
+                    Stop::Locked => lane.locked(flag.get()),
+                    Stop::ReadOnly => lane.read_only(flag.get()),
+                    Stop::Disabled => lane.enabled(!flag.get()),
+                };
+                captured.borrow_mut().extend(lane.show(ui).edit);
+            });
+        });
+        fixture.room(vec2(900.0, 160.0)).settle();
+        let clip = fixture.by_label("Standalone").expect("the clip").rect;
+        let from = clip.center();
+        fixture.drag_hold_at(from, vec2(40.0, 0.0));
+        assert!(seen.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. })), "{stop:?}: premise, the drag began");
+        off.set(true);
+        fixture.frame(vec![craft_ui::testing::pointer::moved(from + vec2(60.0, 0.0))]);
+        fixture.release_at(from + vec2(60.0, 0.0));
+        fixture.settle();
+        let seen = seen.borrow();
+        let ends: Vec<_> = seen.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect();
+        assert!(matches!(ends.as_slice(), [EditEvent::Cancel { .. }]), "{stop:?}: the drag ends once, cancelled: {seen:?}");
+    }
+}

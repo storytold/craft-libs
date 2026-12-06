@@ -15,12 +15,12 @@ use craft_ui::contract::{
     Props as _, Remember as _, Role, SetPosition, Show as _, ShowContainer as _, clicked,
 };
 use craft_ui::layout_components::Row;
-use craft_ui::primitives::{IconSpec, Mirror};
+use craft_ui::primitives::{IconSpec, Mirror, PaintShape, StrokeWidth};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx};
-use egui::{Pos2, Rect, Response, Vec2, pos2, vec2};
+use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::context_menu;
 use super::{TimeAxis, time_axis};
@@ -162,6 +162,10 @@ pub struct KeyframeLaneStyle {
     mark: f32,
     /// How near the playhead or another key a Shift-dragged key snaps, in points.
     snap_reach: f32,
+    /// The marquee's fill, on a lane shown on its own.
+    marquee_fill: StyleColor,
+    /// The marquee's outline, on a lane shown on its own.
+    marquee_edge: StyleColor,
 }
 
 /// A key drag under way: the keys it moves and the press it measures from.
@@ -192,13 +196,17 @@ struct Seen {
     group: Vec<KeyframeId>,
     /// The delta the dragged keys are drawn moved by.
     shown: Tick,
+    /// The marquee a lane shown on its own draws, clipped to the lane.
+    marquee: Option<Rect>,
 }
 
 /// The keyframes of one property row on its lane.
 ///
 /// - The selection is the app's [`Selection`] of keys; clicks, the marquee and keys change it and the lane reports each
 ///   change as a [`SelectionChange`]: a click replaces, Shift+click and Cmd/Ctrl+click toggle the key; a drag on empty
-///   lane draws a marquee ([`MarqueeSelect`]: Shift adds, Cmd/Ctrl toggles, Alt subtracts).
+///   lane sweeps a marquee ([`MarqueeSelect`]: Shift adds, Cmd/Ctrl toggles, Alt subtracts). A lane on its own draws
+///   the marquee and reports the selection it covers; a lane in a [`KeyGroup`] only reports the marquee
+///   ([`KeyframeLaneOutput::marquee`]), which the group's owner resolves over all its lanes and draws.
 /// - Dragging a selected key moves every selected key by the same delta, snapped to frames and kept inside
 ///   the group's bounds; with Shift it snaps to the group's playhead and the other keys within the
 ///   snap reach. The delta is the lane's value: one gesture from press to release, Esc cancels. The lane draws the
@@ -326,6 +334,8 @@ impl Component for KeyframeLane<'_> {
             glyph: tokens.size.icon.md,
             mark: if cx.env::<KeyframeLook>() == KeyframeLook::Video { tokens.size.icon.sm } else { tokens.size.icon.md },
             snap_reach: tokens.size.hit.target,
+            marquee_fill: cx.color(tokens.color.accent.soft),
+            marquee_edge: cx.color(tokens.color.accent.border),
         }
     }
 
@@ -483,6 +493,18 @@ impl Component for KeyframeLane<'_> {
                 out.places.push((key.id, rect));
             }
         }
+        // A lane on its own resolves and draws its marquee itself; a group's owner does both over all its lanes.
+        if self.group.is_none()
+            && let Some(marquee) = &out.marquee
+        {
+            let items = sorted.iter().map(|key| (key.id, Self::glyph_rect(key.time, &axis, lane, glyph)));
+            if out.select.is_none() {
+                out.select = restore(marquee.selection(items), selection);
+            }
+            if !out.marquee_ended {
+                seen.marquee = Some(marquee.rect().intersect(lane));
+            }
+        }
         *cx.memory::<Seen>() = seen;
 
         // The keyboard.
@@ -517,6 +539,11 @@ impl Component for KeyframeLane<'_> {
                 (true, false) => style.key,
             };
             draw.icon(Rect::from_center_size(at.center(), vec2(style.mark, style.mark)), &keyframe_icon(key.interpolation).color(color));
+        }
+        if let Some(area) = seen.marquee {
+            let shape = PaintShape::Rect(area, CornerRadius::ZERO);
+            draw.fill(&shape, style.marquee_fill);
+            draw.stroke(&shape, StrokeWidth::Hairline, style.marquee_edge);
         }
     }
 
@@ -633,7 +660,8 @@ pub struct KeyframeLaneOutput {
     pub delete: bool,
     /// A press and release on a key without a drag sets it; a drag never does.
     pub clicked: Option<KeyframeId>,
-    /// The marquee a drag on the lane sweeps, for the owner to resolve and draw.
+    /// The marquee a drag on the lane sweeps, for a [`KeyGroup`]'s owner to resolve and draw; a lane on its own has
+    /// already drawn it and reported its selection in `select`.
     pub marquee: Option<MarqueeSelect<KeyframeId>>,
     /// The marquee ended in this pass.
     pub marquee_ended: bool,

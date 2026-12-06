@@ -1131,3 +1131,79 @@ fn the_standard_head_hangs_from_the_top_and_the_video_head_stands_on_the_ticks()
     assert_eq!(points, 5, "the video head is a pentagon");
     assert!(video.top() > ruler.top() + 0.5 && (video.bottom() - ruler.bottom()).abs() < head.height(), "it stands low: {video:?} in {ruler:?}");
 }
+
+/// A work-area drag whose ruler turns read-only or disabled mid-drag still ends, as cancelled, and leaves nothing for
+/// a later drag: the host never holds a begun drag open.
+#[trial]
+fn a_work_area_drag_on_a_ruler_that_stops_taking_edits_ends_cancelled() {
+    for read_only in [true, false] {
+        let off = Rc::new(Cell::new(false));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (flag, report) = (off.clone(), seen.clone());
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let mut playhead = Tick::ZERO;
+        let mut fixture = Fixture::new(move |ui| {
+            let format = TimeFormat::timecode(FrameRate::FPS_30);
+            TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
+                let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).work_area(TimeRange::from_bounds(secs(2.0), secs(6.0)));
+                let ruler = if read_only { ruler.read_only(flag.get()) } else { ruler.enabled(!flag.get()) };
+                report.borrow_mut().extend(ruler.show(ui).work_area);
+            });
+        });
+        fixture.room(vec2(600.0, 120.0)).settle();
+        let bar = fixture.by_label("Work Area").expect("the work-area bar").rect;
+        let from = bar.center();
+        fixture.drag_hold_at(from, vec2(40.0, 0.0));
+        assert!(seen.borrow().iter().any(|event| matches!(event, DragEvent::Begin(_))), "premise: the drag began");
+        off.set(true);
+        fixture.frame(vec![pointer::moved(from + vec2(60.0, 0.0))]);
+        fixture.release_at(from + vec2(60.0, 0.0));
+        fixture.settle();
+        let ends: Vec<_> = seen.borrow().iter().filter(|event| matches!(event, DragEvent::Commit(_) | DragEvent::Cancel)).cloned().collect();
+        assert!(matches!(ends.as_slice(), [DragEvent::Cancel]), "read-only {read_only}: the drag ends once, cancelled: {:?}", seen.borrow());
+
+        // Taking edits again, a click on the bar starts nothing from the old drag.
+        off.set(false);
+        fixture.settle();
+        seen.borrow_mut().clear();
+        fixture.click_at(from);
+        fixture.frame(vec![pointer::moved(from + vec2(1.0, 0.0))]);
+        assert!(seen.borrow().iter().all(|event| !matches!(event, DragEvent::Update(_))), "no stale hold feeds an update: {:?}", seen.borrow());
+    }
+}
+
+/// A marker's end dragged back onto its start loses its part (a marker of no length has no end), and the drag still
+/// commits.
+#[trial]
+fn a_marker_end_dragged_to_no_length_still_commits() {
+    let markers =
+        Rc::new(RefCell::new(vec![Marker { id: MarkerId(2), start: secs(2.0), duration: secs(3.0), name: "Swell".into(), ..Marker::default() }]));
+    let spans = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (markers.clone(), spans.clone());
+    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), secs(60.0)).strip().show(ui, |ui, _| {
+            let now = shown.borrow().clone();
+            let out = MarkerStrip::new("Markers", &now).automation_key("markers").show(ui);
+            // The host shows the drag as it runs, as an app applies each update.
+            if let Some(span) = out.span.as_ref().and_then(|event| event.value()) {
+                for marker in shown.borrow_mut().iter_mut().filter(|marker| marker.id == span.id) {
+                    marker.duration = span.duration;
+                }
+            }
+            seen.borrow_mut().extend(out.span);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let end = fixture.tree().find_key("markers.markerEnd.2");
+    let at = fixture.tree().bounds_of(end[0]).expect("the end's bounds").center();
+    fixture.drag_at(at, vec2(-4.0 * POINTS_PER_SECOND as f32, 0.0));
+    fixture.settle();
+    let spans = spans.borrow();
+    assert!(spans.iter().any(|event| matches!(event, craft_behavior::EditEvent::Begin { .. })), "premise: the end drag began");
+    let committed = spans.iter().rev().find_map(|event| match event {
+        craft_behavior::EditEvent::Commit { after, .. } => Some(*after),
+        _ => None,
+    });
+    assert_eq!(committed.map(|span| span.duration), Some(Tick::ZERO), "the drag commits the marker with no length: {spans:?}");
+}

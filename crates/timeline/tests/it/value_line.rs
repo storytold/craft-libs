@@ -239,6 +239,26 @@ fn a_resting_line_or_key_drag_reports_no_new_update_until_it_moves() {
     }
 }
 
+/// A key drag whose key scrolls out of the line's band mid-drag still ends: the line hears the release though the
+/// key is no longer declared, so the host's gesture closes.
+#[trial]
+fn a_key_drag_scrolled_out_of_view_still_ends() {
+    let (mut fixture, model, seen) = panel();
+    let place = Place::of(&fixture);
+    let from = place.at(3.0);
+    fixture.drag_hold_at(from, vec2(12.0, 0.0));
+    assert!(line_events(&seen.borrow()).iter().any(|(_, event)| matches!(event, EditEvent::Begin { .. })), "premise: the key drag began");
+    // The view moves on past the key: the key's glyph leaves the band, the clip and its line stay in view.
+    model.borrow_mut().view = TimeView::new(seconds(4.0), POINTS_PER_SECOND);
+    fixture.frame(vec![pointer::moved(from + vec2(16.0, 0.0))]);
+    fixture.release_at(from + vec2(16.0, 0.0));
+    fixture.settle();
+    let events = line_events(&seen.borrow());
+    let begun = events.iter().filter(|(_, event)| matches!(event, EditEvent::Begin { .. })).count();
+    let closed = events.iter().filter(|(_, event)| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).count();
+    assert_eq!(closed, begun, "every begun drag closes: {events:?}");
+}
+
 /// Regression: a track's line spanned its whole lane, name band too, so the level a clip's line drew under the clip's
 /// name stood higher on the track's line (production drew both under the name). The same level stands at one height.
 #[trial]

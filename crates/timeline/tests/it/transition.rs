@@ -19,11 +19,20 @@ fn seconds(value: f64) -> Tick {
 type Kept<T> = Rc<RefCell<Vec<T>>>;
 
 fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Kept<TransitionEdit>, Kept<EditEvent<TransitionEdit>>) {
+    lane_with(targets, one_sided, 10.0, Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 80.0))))
+}
+
+/// `lane` in a sequence `end` seconds long, over the host's `view`.
+fn lane_with(
+    targets: SnapTargets,
+    one_sided: bool,
+    end: f64,
+    view: Rc<RefCell<TimeView>>,
+) -> (Fixture, Kept<TransitionEdit>, Kept<EditEvent<TransitionEdit>>) {
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
     let phases = Rc::new(RefCell::new(Vec::new()));
     let phase_sink = phases.clone();
-    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 80.0)));
     let mut fixture = Fixture::new(move |ui| {
         if ui.ctx().current_pass_index() == 0 {
             ui.ctx().request_discard("exercise an input-free second pass");
@@ -46,7 +55,7 @@ fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Kept<TransitionEdit>
         };
         let a = clip(1, 1.0, 5.0);
         let b = clip(2, 5.0, 9.0);
-        let out = TimelineView::new("Timeline", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+        let out = TimelineView::new("Timeline", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_24), seconds(end))
             .strip()
             .show(ui, |ui, _| {
                 TransitionLane::new("Transition", &info, if one_sided { None } else { Some(&a) }, Some(&b)).snap(Some(&targets)).show(ui)
@@ -104,6 +113,29 @@ fn span_drags_slide_resize_from_an_end_and_roll_the_cut() {
     let rect = fixture.by_label("Dissolve").expect("the transition is visible").rect;
     fixture.drag_at(rect.center(), vec2(40.0, 0.0));
     assert!(!events.borrow().iter().any(|event| matches!(event, TransitionEdit::Roll { .. })));
+}
+
+#[trial]
+fn a_drag_whose_span_scrolls_out_of_the_row_still_ends() {
+    // The host's view moves on while a slide runs, until the span has left the row and no part of it is declared: the
+    // gesture still gets its close.
+    for reach in [300.0, 500.0] {
+        let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 80.0)));
+        let (mut fixture, _, phases) = lane_with(SnapTargets::new(), false, 60.0, view.clone());
+        let rect = fixture.by_label("Dissolve").expect("the transition is visible").rect;
+        let from = pos2(rect.left() + rect.width() * 0.3, rect.center().y);
+        fixture.drag_hold_at(from, vec2(reach / 2.0, 0.0));
+        *view.borrow_mut() = TimeView::new(seconds(20.0), 80.0);
+        fixture.frame(vec![craft_ui::testing::pointer::moved(from + vec2(reach, 0.0))]);
+        assert!(fixture.by_label("Dissolve").is_none_or(|span| !span.rect.is_positive()), "premise: the span scrolled out of the row");
+        fixture.release_at(from + vec2(reach, 0.0));
+        fixture.settle();
+        let phases = phases.borrow();
+        let begun = phases.iter().filter(|event| matches!(event, EditEvent::Begin { .. })).count();
+        let closed = phases.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).count();
+        assert_eq!(begun, 1, "a {reach} pt drag begins once");
+        assert_eq!(closed, begun, "a {reach} pt drag ends the gesture it began: {phases:?}");
+    }
 }
 
 #[trial]

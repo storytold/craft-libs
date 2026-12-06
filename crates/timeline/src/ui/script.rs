@@ -1720,6 +1720,9 @@ impl Component for LinedScript<'_> {
         let mut events = Vec::new();
         self.scroll(cx, &geometry);
         let asked = if cx.resolved.read_only {
+            // A read-only script edits nothing: a grab under way when it turned read-only ends unapplied, so it
+            // neither keeps drawing nor applies when the script takes edits again.
+            *cx.press_slot::<Held>() = None;
             None
         } else {
             let asked = self.presses(cx, &parts, &geometry, &mut events);

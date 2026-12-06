@@ -191,10 +191,11 @@ impl SplitMarks {
     }
 }
 
-/// A range drag under way (the work area's or the In/Out band's; a press takes one part): what was grabbed, the
-/// range then and where the pointer went down.
+/// A range drag under way (the work area's or the In/Out band's; a press takes one part): which range, what was
+/// grabbed, the range then and where the pointer went down. It lasts from the drag's start to its release or cancel.
 #[derive(Clone, Copy, Debug)]
 struct RangeHold {
+    of: Moving,
     grab: RangeGrab,
     anchor: TimeRange,
     press_x: f32,
@@ -202,7 +203,7 @@ struct RangeHold {
 
 impl Default for RangeHold {
     fn default() -> Self {
-        RangeHold { grab: RangeGrab::Move, anchor: TimeRange::default(), press_x: 0.0 }
+        RangeHold { of: Moving::WorkArea, grab: RangeGrab::Move, anchor: TimeRange::default(), press_x: 0.0 }
     }
 }
 
@@ -232,7 +233,7 @@ fn in_out_event(grab: RangeGrab, event: DragEvent<TimeRange>) -> DragEvent<InOut
 }
 
 /// What a drag moves, so its snap targets leave out its own times.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Moving {
     Playhead,
     WorkArea,
@@ -502,9 +503,13 @@ impl<'a> TimelineRuler<'a> {
         // senses no click) finds none and reports nothing.
         let slot = cx.press_slot::<RangeHold>();
         if matches!(press.phase, PressPhase::DragStart { .. }) {
-            *slot = Some(RangeHold { grab, anchor: range, press_x: start.origin.x });
+            *slot = Some(RangeHold { of: moving, grab, anchor: range, press_x: start.origin.x });
         }
         let held = (*slot)?;
+        // The hold ends with the press, so a later press never reads it.
+        if matches!(press.phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) {
+            *slot = None;
+        }
         let targets = self.targets(press.mods.shift, playhead, moving);
         let rate = axis.format.rate;
         let next = |x: f32| {
@@ -893,7 +898,8 @@ impl Component for TimelineRuler<'_> {
         }
 
         // The monitor's In/Out: an end moves its mark, the band moves both; a click on the band scrubs there.
-        if let Some(range) = marked_range(self.in_out, &axis).filter(|_| live && self.look == RulerLook::Monitor) {
+        let in_out_live = live && self.look == RulerLook::Monitor && marked_range(self.in_out, &axis).is_some();
+        if let Some(range) = marked_range(self.in_out, &axis).filter(|_| in_out_live) {
             for (grab, key) in [(RangeGrab::Move, IN_OUT_BAND), (RangeGrab::Start, IN_END), (RangeGrab::End, OUT_END)] {
                 if cx.part_if_declared(key).is_none() {
                     continue;
@@ -908,6 +914,20 @@ impl Component for TimelineRuler<'_> {
                     self.in_out_drag = Some(in_out_event(held, event));
                 }
             }
+        }
+        // A range drag whose ruler turned read-only or disabled, or whose range went, mid-drag ends as cancelled, so
+        // the host hears the close of the begin it was sent; a press on the ruler that runs on edits nothing more.
+        let held_on = cx.press_slot::<RangeHold>().map(|hold| (hold.of, hold.grab));
+        match held_on {
+            Some((Moving::WorkArea, _)) if !live || self.work_area.is_none() => {
+                *cx.press_slot::<RangeHold>() = None;
+                self.work = Some(DragEvent::Cancel);
+            }
+            Some((Moving::InOut, grab)) if !in_out_live => {
+                *cx.press_slot::<RangeHold>() = None;
+                self.in_out_drag = Some(in_out_event(grab, DragEvent::Cancel));
+            }
+            _ => {}
         }
 
         // The keys: a frame (Shift: five) either way, or the start or the end.
