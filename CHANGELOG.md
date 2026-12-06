@@ -41,9 +41,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### Transparent popup windows
 
-- Repinned egui at `430deab94d2b6c1826783bfbe4556eda9a36eb0b`, the head of egui's `next` branch and the current
-  `craft::egui_fork::REV`, which brings storytold/egui#97, #75 and #49 on top of #94 and #35. Each window's surface
-  now takes its own builder's transparency. Apps that patch egui set `rev` to that full revision.
+- Repinned egui at `430deab94d2b6c1826783bfbe4556eda9a36eb0b`, which brings storytold/egui#97, #75 and #49 on top
+  of #94 and #35. Each window's surface now takes its own builder's transparency. A later pin replaces this revision;
+  apps that patch egui set `rev` to the revision under "egui window surfaces".
 - `WindowSpec::transparent` and its builder set whether a window is transparent where its content draws nothing.
   `WindowSpec::popup` sets it, so a popup's rounded corners show the windows behind it. On X11 without a compositing
   window manager the corners stay opaque.
@@ -52,9 +52,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - Repinned egui at `6efc317490d9aaac118cd7a2bc9471b0a2eca96d`, the head of egui's `next` branch and the current
   `craft::egui_fork::REV`, which brings storytold/egui#76, #99 and #100. `ViewportCommand::Transparent` now changes
-  the transparency of the window's surface, closing a window after the GPU device was lost no longer panics, and a
-  document window that is recreated gets a surface at its restored size. Apps that patch egui set `rev` to that full
-  revision.
+  the transparency of the window's surface, and a document window that is recreated gets a surface at its restored
+  size. Closing a window after the GPU device was lost no longer panics on a device that egui creates. A direct
+  `wgpu::Device::set_device_lost_callback` call, `DeviceHealth::watch` included, replaces egui's callback and turns
+  this fix off; an app registers its own callback with `RenderState::set_device_lost_callback` instead. Apps that
+  patch egui set `rev` to that full revision.
 
 ### craft-platform file watching
 
