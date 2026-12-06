@@ -26,6 +26,8 @@ pub enum Event {
     /// A key equivalent was pressed: the shortcut, to be handled as the key press it was. No key-up
     /// of it reaches egui, so the driver adds the release too.
     Key(Chord),
+    /// A held key equivalent repeated: the shortcut, to be handled as the auto-repeat it was, with its release too.
+    Repeat(Chord),
     /// An item whose shortcut a text field handles itself (Edit › Copy, Undo) was clicked while a
     /// text field has the keys: the shortcut, to be handled as a press and release of it.
     Tap(Chord),
@@ -411,7 +413,8 @@ impl NativeMenu {
         host.menu_open(root, self.backend.tracking());
         for e in self.backend.drain() {
             match e {
-                Event::Key(chord) | Event::Tap(chord) => self.add_key(&host, &chord),
+                Event::Key(chord) | Event::Tap(chord) => self.add_key(&host, &chord, false),
+                Event::Repeat(chord) => self.add_key(&host, &chord, true),
                 Event::Click(command) => self.clicks.push(command),
                 Event::Handled(_) => {}
                 // A menu opening changes nothing the menus show, so it does not re-sync them.
@@ -430,8 +433,10 @@ impl NativeMenu {
     }
 
     /// A press of `chord` and its release: no key-up follows a key equivalent ([`NativeMenu::poll`]) or a click
-    /// that stands for the key.
-    fn add_key(&mut self, host: &WindowHost, chord: &Chord) {
+    /// that stands for the key. A `repeat` is the auto-repeat of a held key equivalent: a repeat press and its
+    /// release, so the key stage's repeat rules apply to it.
+    fn add_key(&mut self, host: &WindowHost, chord: &Chord, repeat: bool) {
+        let tap = if repeat { KeyEquivalent::Repeat(*chord) } else { KeyEquivalent::Tap(*chord) };
         let clipboard = self.clipboard == ClipboardKeys::Egui && chord.mods == Mods::CMD && !self.gate.recording_shortcut;
         let key_window = host.key_window();
         let (equivalent, to) = match chord.key {
@@ -443,8 +448,8 @@ impl NativeMenu {
             }
             // While a shortcut is recorded the press goes to the window with the keys, for the recorder; else to the
             // window the equivalent belongs to (a tool window's own shortcuts).
-            _ if self.gate.recording_shortcut => (KeyEquivalent::Tap(*chord), key_window),
-            _ => (KeyEquivalent::Tap(*chord), host.key_equivalent_window()),
+            _ if self.gate.recording_shortcut => (tap, key_window),
+            _ => (tap, host.key_equivalent_window()),
         };
         host.key_equivalent(to, equivalent);
     }

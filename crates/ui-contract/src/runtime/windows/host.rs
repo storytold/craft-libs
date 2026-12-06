@@ -47,6 +47,9 @@ pub enum KeyEquivalent {
     /// reaches egui (AppKit took its key-down, and egui-winit passes on no key-up of a key-down it didn't deliver).
     /// A key-up of the key already in the input stands for the release.
     Tap(Chord),
+    /// A [`KeyEquivalent::Tap`] whose press is the auto-repeat of the held key, so the key stage's repeat rules apply
+    /// to it.
+    Repeat(Chord),
     /// The platform's copy command: egui's copy event.
     Copy,
     /// The platform's cut command: egui's cut event.
