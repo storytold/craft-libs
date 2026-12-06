@@ -25,7 +25,10 @@ impl Writer<'_> {
             return;
         }
         let del = self.is_del(props);
-        let sym_font = props.sym_font.as_deref().filter(|f| !f.trim().is_empty());
+        // A retained form cache has one formatting context, which can come from only part of a
+        // mixed result. Do not promote its ordinary characters to symbols using that shared font.
+        // Keep the added symbol emission scoped to fields without retained form data.
+        let sym_font = props.sym_font.as_deref().filter(|f| form.is_empty() && !f.trim().is_empty());
         let run = |w: &mut W, f: &dyn Fn(&mut W)| {
             w.open("w:r", &[]);
             rpr(w, props);
