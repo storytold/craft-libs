@@ -158,19 +158,14 @@ impl Reader<'_> {
                 if self.bookmarks.len() >= 100_000 {
                     return None;
                 }
-                let name = e.attr("w:name").map(str::trim).unwrap_or("").to_string();
-                if name.is_empty() || name.len() > 256 {
-                    return None;
-                }
+                // The name as written, spaces included: a `REF` or `PAGEREF` field names it the same way.
+                let name = bookmark_name(e.attr("w:name")?)?;
                 self.bookmarks.insert(id, name.clone());
                 Some(InlineObject::BookmarkStart { name })
             }
-            "w:bookmarkEnd" => self
-                .bookmarks
-                .get(&id)
-                .cloned()
-                .or_else(|| e.attr("w:name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 256).map(str::to_string))
-                .map(|name| InlineObject::BookmarkEnd { name }),
+            "w:bookmarkEnd" => {
+                self.bookmarks.get(&id).cloned().or_else(|| e.attr("w:name").and_then(bookmark_name)).map(|name| InlineObject::BookmarkEnd { name })
+            }
             "w:commentRangeStart" => self.comment_id(&id).map(|id| InlineObject::CommentStart { id }),
             "w:permStart" => {
                 // Bounded: a hostile file can't grow the map without end.
@@ -497,4 +492,17 @@ fn grid_from_cells(table: &Table) -> Vec<f32> {
         }
     }
     grid.into_iter().map(|w| w.unwrap_or(72.0).clamp(MIN_GRID_COL, crate::units::MAX_LEN_PT)).collect()
+}
+
+/// The bookmark name to keep: as written, edge spaces included, unless the spaces would make it
+/// longer than `MAX_PADDED_NAME` bytes, then without them. `None` for a name that is empty or,
+/// without its edge spaces, over 256 bytes. Every bookmark end clones this name, so what a file
+/// can make us keep per end must stay small.
+fn bookmark_name(raw: &str) -> Option<String> {
+    const MAX_PADDED_NAME: usize = 512;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return None;
+    }
+    Some(if raw.len() <= MAX_PADDED_NAME { raw } else { trimmed }.to_string())
 }
