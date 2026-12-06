@@ -1655,11 +1655,13 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
                         if opens {
                             let several = memory.holes.get(at).is_some_and(|hole| hole.from == body);
                             // Another transcript's hole for the same body, not yet checked, is replaced: that
-                            // transcript is not checked against a run, so it measures again at the end of the pass.
+                            // transcript is not checked against a run, so it measures again at the end of the pass. A
+                            // hole it holds several times is replaced even by the same records: one run does not
+                            // check every one.
                             let displaced = memory
                                 .holes
                                 .get(at)
-                                .filter(|hole| hole.from != body && !hole.checked && !Arc::ptr_eq(&hole.was, inner))
+                                .filter(|hole| hole.from != body && !hole.checked && (hole.several || !Arc::ptr_eq(&hole.was, inner)))
                                 .map(|hole| hole.from);
                             if let Some(from) = displaced {
                                 memory.displaced.push(from);
