@@ -226,7 +226,7 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
                 0x0A => Some(Underline::DotDotDash),
                 0x0B => Some(Underline::Wave),
                 0x14 => Some(Underline::Dotted),
-                0x17 => Some(Underline::Thick),
+                0x17 => Some(Underline::DashHeavy),
                 0x18 => Some(Underline::Dash),
                 0x19 => Some(Underline::DotDash),
                 0x1A => Some(Underline::DotDotDash),
