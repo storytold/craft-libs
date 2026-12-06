@@ -8,6 +8,7 @@ use crate::runtime::access::text::{Line, Run};
 use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, memory as egui_memory, repaint, text_edit};
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
+use crate::runtime::text_budget::utf16_insert;
 use crate::runtime::{commands, ime, wheel};
 use craft_behavior::{EditCommand, EditorInput, Intent, PartKey, TextPos};
 use craft_keymap::Mods;
@@ -352,22 +353,6 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
     }
 }
 
-/// The insertion prefix that fits after replacing `selection` (character indices), keeping supplementary characters whole.
-pub(crate) fn utf16_insert<'a>(text: &str, selection: std::ops::Range<usize>, insert: &'a str, limit: Option<usize>) -> &'a str {
-    let Some(limit) = limit else { return insert };
-    let used = text.chars().enumerate().filter(|(at, _)| !selection.contains(at)).map(|(_, c)| c.len_utf16()).fold(0usize, usize::saturating_add);
-    let mut room = limit.saturating_sub(used);
-    let mut end = 0;
-    for (at, c) in insert.char_indices() {
-        if c.len_utf16() > room {
-            break;
-        }
-        room -= c.len_utf16();
-        end = at + c.len_utf8();
-    }
-    insert.get(..end).unwrap_or_default()
-}
-
 /// Inserts `insert` over the selection `(a, b)` (characters); returns the caret and accepted character count.
 fn replace(text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> (usize, usize) {
     let len = text.chars().count();
@@ -531,7 +516,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                         *text = previous;
                         changed = true;
                     }
-                    None => commands::fall_through(ctx, command),
+                    None => commands::fall_through(ctx, command, None),
                 }
             }
             _ => {}
@@ -943,7 +928,3 @@ fn record_access_edits(ctx: &egui::Context, owner: egui::Id, state: &mut TextSta
     saved.record(&report, before, after, &changes);
     state.access_edits = Some(Arc::new(saved));
 }
-
-#[cfg(test)]
-#[path = "text_adapter_utf16_tests.rs"]
-mod utf16_tests;

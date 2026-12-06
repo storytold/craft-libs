@@ -1,12 +1,12 @@
 //! The offer on Windows.
 //!
 //! arboard writes first and empties the clipboard; the formats it doesn't hold are added after
-//! it without emptying, each with `clipboard-win`, and the owner marker last.
+//! it without emptying, each with `clipboard-win`, SVG markup among them, and the owner marker last.
 
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
-use super::{Plan, Primary, arboard_write, wrap_cf_html};
-use crate::clipboard::types::{ClipboardError, HTML, MATHML, PNG, RTF, TEXT, URI_LIST};
+use super::{Plan, Primary, arboard_write, read_padded, wrap_cf_html};
+use crate::clipboard::types::{ClipboardError, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// The registered format the owner marker goes under.
 const OWNER_FORMAT: &str = "Craft Clipboard Owner";
@@ -16,6 +16,8 @@ const RTF_FORMAT: &str = "Rich Text Format";
 const HTML_FORMAT: &str = "HTML Format";
 /// The encoded picture's registered format.
 const PNG_FORMAT: &str = "PNG";
+/// SVG markup's registered format, named by its MIME type as browsers and drawing programs name it.
+const SVG_FORMAT: &str = SVG;
 /// The clipboard format names for MathML that Windows programs read (W3C MathML 3 §6.2.4; Office
 /// reads and writes both).
 const MATHML_FORMATS: [&str; 2] = ["MathML", "MathML Presentation"];
@@ -97,12 +99,34 @@ pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &P
         // arboard's file list is the whole copy.
         Primary::Files => {}
     }
+    // Windows has no standard PDF format, so a PDF is not added.
+    if primary != Primary::Files
+        && let Some(svg) = plan.encoded.iter().find(|encoded| encoded.mime == SVG)
+    {
+        add(SVG_FORMAT, svg.data);
+    }
     state.unmarked = !add(OWNER_FORMAT, owner);
     Ok(index)
 }
 
 pub(super) fn rtf(_state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    let Some(format) = register(RTF_FORMAT) else { return Ok(None) };
+    read_registered(RTF_FORMAT, limit)
+}
+
+/// A clipboard block can be larger than the bytes put in it, so the block is read as
+/// [`read_padded`] says.
+pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let name = match mime {
+        SVG => SVG_FORMAT,
+        PNG => PNG_FORMAT,
+        _ => return Ok(None),
+    };
+    read_padded(mime, limit, |padded| read_registered(name, padded))
+}
+
+/// The bytes of the registered format `name`, at most `limit` of them.
+fn read_registered(name: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let Some(format) = register(name) else { return Ok(None) };
     let _open = open()?;
     if !raw::is_format_avail(format) {
         return Ok(None);
@@ -126,6 +150,7 @@ fn mime(format: u32, name: Option<&str>) -> Option<&'static str> {
         _ => match name? {
             HTML_FORMAT => Some(HTML),
             PNG_FORMAT => Some(PNG),
+            SVG_FORMAT => Some(SVG),
             RTF_FORMAT => Some(RTF),
             name if MATHML_FORMATS.contains(&name) => Some(MATHML),
             _ => None,
@@ -149,6 +174,19 @@ pub(super) fn formats(_state: &mut State) -> Vec<String> {
         }
     }
     names
+}
+
+/// Whether the clipboard holds the registered format [`encoded`] (or [`rtf`]) reads `mime` from, asked of that format
+/// alone, so a format past the first [`MAX_FORMATS`] that [`formats`] lists is still found. `None` for any other type.
+pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
+    let name = match mime {
+        SVG => SVG_FORMAT,
+        PNG => PNG_FORMAT,
+        RTF => RTF_FORMAT,
+        _ => return None,
+    };
+    let Some(format) = register(name) else { return Some(false) };
+    Some(raw::is_format_avail(format))
 }
 
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {

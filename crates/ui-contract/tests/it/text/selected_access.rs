@@ -2376,3 +2376,59 @@ fn editor_access_requests_keep_their_places_among_keys_and_text() {
         "each access request follows the keys and text that precede it"
     );
 }
+
+/// The 240-code-unit boundary accepts a whole-character prefix through the actual paste route.
+#[trial]
+fn a_240_unit_paste_preserves_complete_characters_and_the_caret() {
+    for (input, expected) in [
+        ("A".repeat(600), "A".repeat(240)),
+        ("ä".repeat(300), "ä".repeat(240)),
+        ("字".repeat(300), "字".repeat(240)),
+        (format!("{}{}", "😀".repeat(150), "Z".repeat(10)), "😀".repeat(120)),
+    ] {
+        let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
+        value.borrow_mut().clear();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(vec![Event::Paste(input)]).settle();
+        assert_eq!(&*value.borrow(), &expected);
+        fixture.frame(vec![Event::Text("Q".into())]).settle();
+        assert_eq!(&*value.borrow(), &expected, "later input cannot displace the accepted prefix");
+        fixture.frame(vec![key_press(egui::Key::Backspace, egui::Modifiers::NONE)]).settle();
+        let mut shorter = expected;
+        shorter.pop();
+        assert_eq!(&*value.borrow(), &shorter, "the caret follows the accepted whole characters");
+    }
+}
+
+#[trial]
+fn a_utf16_budget_preserves_existing_text_and_refuses_a_partial_pair_prefix() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "A".repeat(200);
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 200, 200)).settle();
+    fixture.frame(vec![Event::Paste("B".repeat(200))]).settle();
+    let expected = format!("{}{}", "A".repeat(200), "B".repeat(40));
+    assert_eq!(&*value.borrow(), &expected);
+    fixture.frame(vec![Event::Text("C".repeat(200))]).settle();
+    assert_eq!(&*value.borrow(), &expected);
+
+    *value.borrow_mut() = "A".repeat(239);
+    fixture.settle();
+    fixture.frame(select(&fixture, id, 0, 0)).settle();
+    fixture.frame(vec![Event::Paste("😀Z".into())]).settle();
+    assert_eq!(&*value.borrow(), &"A".repeat(239), "an unfitting first character does not admit a later one");
+}
+
+#[trial]
+fn a_field_without_a_utf16_budget_keeps_the_existing_character_semantics() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    value.borrow_mut().clear();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let input = "😀".repeat(240);
+    fixture.frame(vec![Event::Paste(input.clone())]).settle();
+    assert_eq!(&*value.borrow(), &input);
+    assert_eq!(value.borrow().encode_utf16().count(), 480);
+}

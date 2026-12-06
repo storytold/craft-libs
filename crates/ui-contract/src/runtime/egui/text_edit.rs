@@ -2,6 +2,8 @@
 
 use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 use crate::runtime::env::Env;
+use crate::runtime::text_budget::utf16_insert;
+use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use craft_theme::TypeRole;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
@@ -296,6 +298,11 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         }
         shown
     };
+    // egui's own text cursor lives in this pass's output only, which a settled view's replay does not repeat: ask for it
+    // through the cursor service too, whose requests a replay makes again, so a replayed field keeps its I-beam.
+    if focusable && pointer && output.response.hovered() {
+        crate::runtime::cursor::request(ui.ctx(), Cursor::System(CursorIcon::Text), CursorPriority::Hover);
+    }
     // A multi-line text taller than its part scrolls inside it: the part is the view, and the text, which the clip
     // above cuts to the view, the content (S-L186: the text adapter owns the offset).
     if multiline && galley.is_none() && output.response.rect.height() > rect.height() {
@@ -502,7 +509,7 @@ impl egui::TextBuffer for TrackedText<'_> {
     }
 
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
-        let text = crate::primitives::text_adapter::utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units);
+        let text = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units);
         let inserted = egui::TextBuffer::insert_text(self.text, text, at);
         if inserted != 0 {
             self.edits.push((at.0, 0, inserted));
