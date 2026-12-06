@@ -417,6 +417,9 @@ impl Writer<'_> {
             if t.shortened {
                 self.lose("waits before advancing past 23:59:59 (written as 23:59:59)");
             }
+            if t.cut {
+                self.lose("plain cut transitions (written as no transition, which looks the same)");
+            }
             if t.rounded {
                 self.lose("transition lengths other than 0.25, 0.5 or 0.75 seconds (written at the nearest)");
             }
@@ -562,6 +565,17 @@ fn color_scheme_of(s: &craft_pptx::ColorScheme) -> Vec<u8> {
         SchemeSlot::FolHlink,
     ];
     slots.iter().flat_map(|sl| rgb4(s.get(*sl))).collect()
+}
+
+/// `s` as UTF-16 cut to `max` units, never between the halves of a surrogate pair; true when cut.
+pub(crate) fn utf16_cut(s: &str, max: usize) -> (Vec<u16>, bool) {
+    let mut units: Vec<u16> = s.encode_utf16().collect();
+    if units.len() <= max {
+        return (units, false);
+    }
+    let n = if max > 0 && (0xD800..0xDC00).contains(&units[max - 1]) { max - 1 } else { max };
+    units.truncate(n);
+    (units, true)
 }
 
 pub(crate) fn rgb4(c: Rgba) -> [u8; 4] {
