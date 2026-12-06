@@ -3,7 +3,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse};
-use craft_automation::dialogs::{MAX_DIALOG_FIELDS, closing_over, dialog_method, dialog_reply, inspect, open_ids};
+use craft_automation::dialogs::{MAX_DIALOG_FIELDS, closing_over, dialog_id, dialog_method, dialog_reply, inspect, open_ids};
 use craft_ui::contract::{Bind, SaveKey};
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, HeldOk, PromptChoice, PromptKind, StackDialog, StandardPrompt};
 use craft_ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
@@ -303,6 +303,39 @@ fn a_dialog_whose_held_ok_was_accepted_is_not_open_to_automation() {
     assert!(host.cancel_by_id(&ctx, over));
     assert!(host.confirm_by_id(&ctx, blur), "the accepted dialog closes with its answer");
     assert!(matches!(host.take_keyed::<HostedParamDialog>(), Some((DialogResult::Ok(_), _))));
+}
+
+/// Inspection lists each id once in stack order, using the first matching dialog's fields, with `"top"` last
+/// when a held OK is accepted.
+#[trial]
+fn inspection_matches_top_with_a_shared_id_under_an_accepted_dialog() {
+    let ctx = Context::default();
+    let mut host = DialogHost::new();
+    let first = host.open(StandardPrompt::new(PromptKind::TrashMask).instance("first"));
+    let first_row = inspect(&host)[0].clone();
+    let second = host.open(StandardPrompt::confirm_delete(["Layer 1"], 1).instance("second"));
+    host.open(OtherDialog(first));
+    let blur = host.open(
+        HostedParamDialog::new(&ctx, "blur", DialogFields::new(), |fields| {
+            ParamDialog::new("blur", "Blur", Param::parse_list(r#"{"radius":0.1..1000=1}"#)).values(Bind::bound(fields))
+        })
+        .held_ok(),
+    );
+    assert_eq!(host.open_dialogs().len(), 4, "both dialogs with the shared id are open");
+    assert_eq!(call(&mut host, &ctx, "ui.dialog.confirm", json!({"dialog": "top"})), Ok(Value::Null));
+    assert!(held(&mut host, blur).take_ok().is_some(), "OK filed the answer for the app");
+    held(&mut host, blur).answer_ok(Ok(()));
+
+    let listed = inspect(&host);
+    let rows = listed.as_array().expect("the inspection list");
+    let ids: Vec<_> = rows.iter().map(|row| row["id"].clone()).collect();
+    assert_eq!(ids, [json!(first.value().to_string()), json!(second.value().to_string())]);
+    assert_eq!(rows[0], first_row, "the shared id lists the first matching dialog");
+    let top = dialog_id(&host, &json!({"dialog": "top"})).expect("the top dialog is open");
+    assert_eq!(rows.last().expect("an open dialog")["id"], top.value().to_string());
+    for row in rows {
+        assert_eq!(rows.iter().filter(|other| other["id"] == row["id"]).count(), 1, "each id is listed once");
+    }
 }
 
 /// A dialog under an accepted child is `"top"`, but a confirm or cancel of it is refused until the child closes: a

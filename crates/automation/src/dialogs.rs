@@ -17,14 +17,16 @@ use crate::protocol::Params;
 /// The most `fields` one `ui.dialog.set` call takes.
 pub const MAX_DIALOG_FIELDS: usize = 256;
 
-/// The open dialogs, the top one last: `{id, parent, key, fields}`, `null` for a missing parent, key or fields. Ids
-/// are 64-bit hashes, so they are listed as decimal strings, which every JSON reader keeps exact. A dialog whose held
-/// OK the app accepted is not listed, nor are the dialogs over it: the host's next run closes them ([`open_ids`]).
+/// The open dialogs, one row per id in stack order, the top one last, matching what `"top"` names:
+/// `{id, parent, key, fields}`, `null` for a missing parent, key or fields. Each row uses the first open dialog with
+/// that id, as the by-id methods do. Ids are 64-bit hashes, so they are listed as decimal strings, which every JSON
+/// reader keeps exact. A dialog whose held OK the app accepted is not listed, nor are the dialogs over it: the host's
+/// next run closes them ([`open_ids`]).
 pub fn inspect(host: &DialogHost) -> Value {
-    let open = open_ids(host);
-    host.open_dialogs()
+    let dialogs = host.open_dialogs();
+    open_ids(host)
         .into_iter()
-        .filter(|dialog| open.contains(&dialog.id))
+        .filter_map(|id| dialogs.iter().find(|dialog| dialog.id == id))
         .map(|dialog| {
             json!({
                 "id": dialog.id.value().to_string(),
