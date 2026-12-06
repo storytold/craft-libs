@@ -5,7 +5,7 @@ use super::column_group::{ColumnGroup, Columns};
 use crate::contract::InBar;
 use crate::runtime::access::scope;
 use crate::runtime::egui::{alloc, child};
-use crate::runtime::env::{ColumnSweep, Env, RowLine, Shrink};
+use crate::runtime::env::{ColumnSweep, Env, RowLine, Shrink, ViewCell, ViewLine};
 use crate::runtime::layout_memory;
 use crate::runtime::measure;
 use crate::runtime::memory::sub;
@@ -160,6 +160,22 @@ pub(crate) struct ViewFills(IdMap<(Axis, IdMap<f32>)>);
 #[derive(Default)]
 pub(crate) struct ViewContentFills(IdMap<Axis>);
 
+/// What the direct children of each memoized view's content run under way did so far (`count_view_child`).
+#[derive(Default)]
+pub(crate) struct ViewChildren(IdMap<ViewChildCount>);
+
+/// What the direct children of one memoized view's content did so far.
+#[derive(Clone, Copy, Default)]
+struct ViewChildCount {
+    facts: crate::runtime::lazy::ContentFacts,
+    /// The tallest slot a child took.
+    height: f32,
+    /// The tallest child at its own height, without the height of the line it took.
+    own: f32,
+    /// Whether a child was counted.
+    counted: bool,
+}
+
 /// What makes a child of a content-sized `Stack` column a held child: it measures at its own width while the column
 /// settles its width from the others, and the column's second sweep gives it the settled width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,15 +329,16 @@ fn wraps(ui: &Ui, width: f32) -> bool {
 /// in this pass's measuring run while each child so far went on the line it went on there; `None` outside a wrapping
 /// row, in a measuring run, and once the lines differ.
 fn wrap_line(ui: &Ui, env: &Env, size: Vec2, first: Option<f32>) -> Option<f32> {
+    wrap_line_on(ui, env, size, first, wraps(ui, size.x))
+}
+
+/// `wrap_line` for a child that `starts` a new line when egui put it on one.
+fn wrap_line_on(ui: &Ui, env: &Env, size: Vec2, first: Option<f32>, starts: bool) -> Option<f32> {
     let body = env.flow_body.filter(|_| ui.layout().main_wrap)?;
-    let (starts, top) = (wraps(ui, size.x), ui.cursor().top());
+    let top = ui.cursor().top();
     pass_state::with::<WrapRows, _>(ui.ctx(), |rows| {
         let took = rows.0.get_mut(&body)?;
-        let line = match (took.children.last(), took.top) {
-            (Some(&(last, _)), Some(was)) if starts || top > was + ONE_LINE_SLACK => last + 1,
-            (Some(&(last, _)), _) => last,
-            (None, _) => 0,
-        };
+        let line = took.next_line(top, starts);
         let i = took.children.len();
         took.children.push((line, size.y));
         took.line.add(first, size.y);
@@ -331,6 +348,49 @@ fn wrap_line(ui: &Ui, env: &Env, size: Vec2, first: Option<f32>) -> Option<f32> 
         }
         planned
     })
+}
+
+impl WrapTook {
+    /// The line the next child goes on, whose slot's top is `top`: the line after the last child's when the child
+    /// `starts` a new line or sits below the last child's slot, else the last child's.
+    fn next_line(&self, top: f32, starts: bool) -> usize {
+        match (self.children.last(), self.top) {
+            (Some(&(last, _)), Some(was)) if starts || top > was + ONE_LINE_SLACK => last + 1,
+            (Some(&(last, _)), _) => last,
+            (None, _) => 0,
+        }
+    }
+}
+
+/// The height, in this pass's measuring run, of the line of `ui`, the block of the wrapping `Row` body that places the
+/// children under `env`, that a memoized view goes on when its extent is `width` wide: the next line when it does not
+/// fit the rest of the line (`wrapped_region`). The view's direct children take that height, at its middle when they
+/// are one line, as they do shown without the view (`place_in_cell`). `None` where `wrap_line` would give none: outside
+/// a wrapping row, in a measuring run, and once a child went on another line than there. The row counts nothing.
+fn view_wrap_line(ui: &Ui, env: &Env, width: f32) -> Option<f32> {
+    if env.grid.is_some() {
+        return None;
+    }
+    let body = env.flow_body.filter(|_| ui.layout().main_wrap)?;
+    let (top, starts) = (ui.cursor().top(), wraps(ui, width));
+    pass_state::with::<WrapRows, _>(ui.ctx(), |rows| {
+        let took = rows.0.get(&body)?;
+        let line = took.next_line(top, starts);
+        took.planned.as_ref()?.get(took.children.len()).filter(|(at, _)| *at == line).map(|(_, height)| *height)
+    })
+}
+
+/// The region of the next line of `ui`, the block of the wrapping `Row` body that places the children under `env`, when
+/// the next child, `width` wide, does not fit the rest of its line: from the line's start edge, the item spacing below
+/// what the block holds, as egui sets a child it allocates there (`Layout::next_frame`). A memoized view, whose content
+/// runs in a room of its own, takes that region, and the flow goes on past it on that line (`take_view_in_flow`).
+/// `None` when the child fits the line, and outside a wrapping row.
+pub(crate) fn wrapped_region(ui: &Ui, env: &Env, width: f32) -> Option<Rect> {
+    if env.grid.is_some() || env.flow_body.is_none() || !ui.layout().main_wrap || !wraps(ui, width) {
+        return None;
+    }
+    let (max, top) = (ui.max_rect(), ui.min_rect().bottom() + ui.spacing().item_spacing.y);
+    Some(Rect::from_min_max(egui::pos2(max.left(), top), egui::pos2(max.right(), max.bottom().max(top))))
 }
 
 /// Notes the top and the width of the `slot` a child took in `ui`, the block of the wrapping `Row` body that places the
@@ -1659,11 +1719,17 @@ pub(crate) fn place_in_cell(ui: &mut Ui, env: &Env, size: Vec2, child: InFlow) -
     });
     let centre = bracket.and_then(|(_, centre)| centre).or_else(|| line.and_then(|line| line.centre));
     let above = centre.zip(child.first).map_or(0.0, |(centre, first)| (centre - first).max(0.0));
-    // A child of a wrapping row takes the height of its line; a one-line child sits at its middle.
-    let wrapped = if line.is_none() { wrap_line(ui, env, size, child.first) } else { None };
+    // A child of a wrapping row takes the height of its line; a one-line child sits at its middle. A direct child of a
+    // memoized view's content takes the height of the line the view goes on (`Scoped::view_line`).
+    let wrapped = if line.is_none() {
+        wrap_line(ui, env, size, child.first).or(env.view_line.filter(|_| env.flow_body.is_none()).and_then(|line| line.height))
+    } else {
+        None
+    };
     let height = line.and_then(|line| line.height).or(wrapped);
     let slot = Vec2::new(size.x, height.map_or(above + size.y, |height| height.max(above + size.y)));
     let (rect, in_cell) = take_in_flow(ui, env, slot);
+    count_view_child(ui, env, rect, above + size.y);
     wrap_took(ui, env, rect);
     let placed = if child.fill && in_cell {
         rect
@@ -1703,8 +1769,120 @@ pub(crate) fn take_in_flow(ui: &mut Ui, env: &Env, size: Vec2) -> (Rect, bool) {
     close_flow_start(ui.ctx(), env);
     match cell_in(ui, env.grid, size) {
         Some(cell) => (cell, true),
-        None => (alloc::space(ui, size), false),
+        None => {
+            let rect = alloc::space(ui, size);
+            (across_view_cell(ui, env, rect), false)
+        }
     }
+}
+
+/// Moves the flow of `ui` past `rect`, the extent of a memoized view placed in flow under `env` outside a cell of a `Grid`
+/// or spread `Row` body; the body's flow start closes. In a wrapping `Row` the view counts on its line as a child `rect`
+/// tall with no line of its own, so the line is as tall as the view, as it is as tall as the same content shown without
+/// the view (`place_in_cell`). It counts on the line it was placed on (`wrapped_region`): a new one when `rect` lies
+/// below the line the flow is on. A memoized view whose content holds this one counts it `own` tall, the height it
+/// reports to the layout memory (`lazy::ContentFacts::line_extent`).
+pub(crate) fn take_view_in_flow(ui: &mut Ui, env: &Env, rect: Rect, own: f32) {
+    let starts = rect.top() > ui.cursor().top() + ONE_LINE_SLACK;
+    wrap_line_on(ui, env, rect.size(), None, starts);
+    close_flow_start(ui.ctx(), env);
+    alloc::advance_past(ui, rect);
+    count_view_child(ui, env, rect, own);
+    wrap_took(ui, env, rect);
+}
+
+/// `rect`, which a child placed under `env` took in flow in `ui`, across the width of the `Grid` cell a memoized view
+/// takes when the child is a direct child of that view's content (`Scoped::view_cell`), from `ui`'s start edge: the
+/// rect the same child takes shown in the cell, while the view's extent stays what the child took. Any other rect stays
+/// as it is. A content column keeps at least the child's width; fixed and fill columns keep their resolved width.
+fn across_view_cell(ui: &Ui, env: &Env, rect: Rect) -> Rect {
+    let Some(cell) = env.view_cell.filter(|_| env.flow_body.is_none()) else {
+        return rect;
+    };
+    let width = if cell.content { cell.width.max(rect.width()) } else { cell.width };
+    let region = ui.max_rect();
+    let x = if ui.layout().prefer_right_to_left() {
+        egui::Rangef::new(region.max.x - width, region.max.x)
+    } else {
+        egui::Rangef::new(region.min.x, region.min.x + width)
+    };
+    Rect::from_x_y_ranges(x, rect.y_range())
+}
+
+/// The cell the next child of measured `size` placed under `env` takes, when the body that places it is a `Grid`;
+/// `None` elsewhere. The grid's cursor does not move.
+pub(crate) fn next_grid_cell(ctx: &egui::Context, env: &Env, size: Vec2) -> Option<Rect> {
+    let grid = env.grid?;
+    pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get(&grid)? {
+        Cursor::Grid(cursor) => Some(cursor.next_cell(size)),
+        Cursor::Spread(_) => None,
+    })
+}
+
+/// The vertical span of the row of the cell the next child placed under `env` takes, when the body that places it is a
+/// `Grid` and a pass measured that row; `None` elsewhere. The grid's cursor does not move.
+pub(crate) fn next_grid_row(ctx: &egui::Context, env: &Env) -> Option<egui::Rangef> {
+    next_grid_cell(ctx, env, Vec2::ZERO).filter(|cell| cell.height() > 0.0).map(|cell| cell.y_range())
+}
+
+/// The width and content sizing of the `Grid` cell the memoized view `id` takes at the extent its last run
+/// took (`lazy::last_extent`), at no extent before a run measured it; a view that is a direct child of the content of a
+/// view in a cell takes that view's (`Scoped::view_cell`). `None` outside a grid.
+pub(crate) fn view_cell_width(ctx: &egui::Context, env: &Env, id: Id) -> Option<ViewCell> {
+    let size = crate::runtime::lazy::last_extent(ctx, id).unwrap_or(Vec2::ZERO);
+    next_grid_cell(ctx, env, size)
+        .map(|cell| ViewCell { width: cell.width(), content: in_grid_content_column(ctx, env) })
+        .or(env.view_cell.filter(|_| env.flow_body.is_none()))
+}
+
+/// The line of the wrapping `Row` body placing the children under `env` that the memoized view `id` goes on, at the
+/// extent its last run took (`view_wrap_line`); a view that is a direct child of the content of a view on such a line
+/// takes that view's line (`Scoped::view_line`). The line's height is set while every direct child of the view's
+/// content stayed on the content's first line according to `lazy::content_facts`, which prefers this pass's selected
+/// sizing result in a real run. `None` outside a wrapping row.
+pub(crate) fn view_line(ui: &Ui, env: &Env, id: Id) -> Option<ViewLine> {
+    let inherited = env.view_line.filter(|_| env.flow_body.is_none());
+    if inherited.is_none() && (env.flow_body.is_none() || !ui.layout().main_wrap || env.grid.is_some()) {
+        return None;
+    }
+    let width = crate::runtime::lazy::last_extent(ui.ctx(), id).map_or(0.0, |size| size.x);
+    let height = if inherited.is_some() { inherited.and_then(|line| line.height) } else { view_wrap_line(ui, env, width) };
+    let one_line = crate::runtime::lazy::content_facts(ui.ctx(), id, ui.is_sizing_pass()).one_line;
+    Some(ViewLine { view: id, height: height.filter(|_| one_line) })
+}
+
+/// Opens the count of the direct children of the memoized view `view`'s content, before the content runs.
+pub(crate) fn open_view_children(ctx: &egui::Context, view: Id) {
+    pass_state::with::<ViewChildren, _>(ctx, |children| children.0.insert(view, Default::default()));
+}
+
+/// Closes the count of the direct children of the memoized view `view`'s content, after the content ran, and returns
+/// what they did, which the run's measure keeps (`lazy::Measured::content_facts`). `content` is the content's extent on
+/// a wrapping row's line, and `stretched` whether its direct children took that line's height.
+pub(crate) fn close_view_children(ctx: &egui::Context, view: Id, content: Option<Vec2>, stretched: bool) -> crate::runtime::lazy::ContentFacts {
+    let ViewChildCount { mut facts, height, own, counted } =
+        pass_state::with::<ViewChildren, _>(ctx, |children| children.0.remove(&view)).unwrap_or_default();
+    // A direct egui allocation can wrap without placing a tracked child on another line.
+    if counted && let Some(content) = content {
+        facts.one_line &= content.y <= height + ONE_LINE_SLACK;
+    }
+    facts.own_height = (counted && stretched && facts.one_line).then_some(own);
+    facts
+}
+
+/// Counts a child placed under `env` whose slot is `rect` in `ui`, `own` tall at its own height, when it is a direct
+/// child of the content of a memoized view on a wrapping row's line (`Scoped::view_line`): a child whose slot starts
+/// below the content's first line takes the line's height from the view no longer.
+fn count_view_child(ui: &Ui, env: &Env, rect: Rect, own: f32) {
+    let Some(line) = env.view_line.filter(|_| env.flow_body.is_none()) else { return };
+    pass_state::with::<ViewChildren, _>(ui.ctx(), |children| {
+        if let Some(count) = children.0.get_mut(&line.view) {
+            count.counted = true;
+            count.facts.one_line &= rect.top() <= ui.max_rect().top() + ONE_LINE_SLACK;
+            count.height = count.height.max(rect.height());
+            count.own = count.own.max(own.min(rect.height()));
+        }
+    });
 }
 
 /// Leaves the next cell of the `Grid` body that encloses `ui` directly empty: the next child takes the cell after it.

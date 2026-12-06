@@ -3655,7 +3655,7 @@ mod tests {
         seam.diagonals = vec![0b100, 0b001];
         seam.uvs[3] = Vec2::new(0.9, 0.9);
         let mut mesh = seam.clone();
-        mesh.append(&seam);
+        mesh.append(&seam).unwrap();
         mesh.materials.truncate(1);
         for submesh in &mut mesh.submeshes {
             submesh.material = 0;
