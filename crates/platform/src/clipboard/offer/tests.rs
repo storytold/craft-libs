@@ -200,6 +200,56 @@ fn svg_and_pdf_are_found_on_offer() {
     assert!(offered_has(&names(&["image/png"]), PNG));
 }
 
+// Files copied in GNOME Files, offered under its own type alone, count as copied files.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_gnome_file_list_alone_is_found_as_copied_files() {
+    use super::unix::offered_has;
+    use crate::clipboard::types::{GNOME_COPIED_FILES, TEXT, URI_LIST};
+    let offered = ["TARGETS".to_string(), "X-Special/GNOME-Copied-Files".to_string()];
+    assert!(offered_has(&offered, URI_LIST));
+    assert!(!offered_has(&offered, GNOME_COPIED_FILES));
+    assert!(!offered_has(&offered, TEXT));
+    assert!(!offered_has(&["application/x-kde-cutselection".to_string()], URI_LIST));
+}
+
+// On X11 a file list past the targets read is still requested and counts as held when the owner's
+// reply was cut; a whole reply that does not name it, even one of exactly 128 names, is not.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn an_x11_file_list_past_the_targets_read_is_still_requested() {
+    use super::unix::{x11_file_list_target, x11_may_hold_file_list};
+    use crate::clipboard::types::URI_LIST;
+    let full: Vec<String> = (0..128).map(|i| format!("application/x-type-{i}")).collect();
+    assert_eq!(x11_file_list_target(&full, true, URI_LIST), Some(URI_LIST));
+    assert_eq!(x11_file_list_target(&full[..120], true, URI_LIST), Some(URI_LIST));
+    assert_eq!(x11_file_list_target(&full, false, URI_LIST), None);
+    assert!(x11_may_hold_file_list(&full, true));
+    assert!(!x11_may_hold_file_list(&full, false));
+    let listed = ["TARGETS".to_string(), "Text/URI-List".to_string()];
+    assert_eq!(x11_file_list_target(&listed, false, URI_LIST), Some("Text/URI-List"));
+    assert!(x11_may_hold_file_list(&["x-special/gnome-copied-files".to_string()], false));
+}
+
+// A Wayland offer keeps the file-list types it lists past the first 128 types, and a long offer
+// that lists none gains none.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_wayland_file_list_past_the_types_kept_is_still_found() {
+    use super::unix::{limit_types, offered_has, offered_name};
+    use crate::clipboard::types::URI_LIST;
+    let mut long: Vec<String> = (0..200).map(|i| format!("application/x-type-{i}")).collect();
+    long[150] = "Text/URI-List".to_string();
+    long[190] = "x-special/gnome-copied-files".to_string();
+    let kept = limit_types(long);
+    assert_eq!(kept.len(), 130);
+    assert_eq!(offered_name(&kept, URI_LIST), Some("Text/URI-List"));
+    assert_eq!(offered_name(&kept, "x-special/gnome-copied-files"), Some("x-special/gnome-copied-files"));
+    let none = limit_types((0..200).map(|i| format!("application/x-type-{i}")).collect());
+    assert_eq!(none.len(), 128);
+    assert!(!offered_has(&none, URI_LIST));
+}
+
 // A read finds the name an offer lists in any letter case, as discovery does, and reads it by the source's spelling.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
@@ -285,6 +335,16 @@ fn lookups_list_the_offer_once_and_take_the_platforms_own_answer() {
     assert_eq!(listed, 1);
 }
 
+// EPS is offered as available only where it is read: another platform's format of that name does not enable Paste.
+#[test]
+fn eps_is_available_only_on_macos() {
+    use super::held;
+    use crate::clipboard::types::EPS;
+
+    let mut offered = None;
+    assert_eq!(held(EPS, None, &mut offered, || vec!["application/postscript".to_owned()]), cfg!(target_os = "macos"));
+}
+
 // A Wayland offer serves the copy's text under every plain-text name, never its HTML or SVG
 // markup, and a picture with SVG but no text offers no plain text at all.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -322,4 +382,16 @@ fn property_reads_must_be_whole_and_capped() {
     assert!(!complete(11, 0, 10), "over the cap");
     assert!(!complete(8, 4, 10), "more left to read");
     assert!(complete(0, 0, 0));
+}
+
+// On macOS, EPS another app copied is read from the system's EPS type, and that type is listed as
+// EPS among the formats on offer.
+#[test]
+fn macos_reads_eps_under_its_pasteboard_type() {
+    use super::pasteboard::{mime, pasteboard_type};
+    use crate::clipboard::types::{EPS, PDF, SVG};
+    assert_eq!(pasteboard_type(EPS), Some("com.adobe.encapsulated-postscript"));
+    assert_eq!(mime("com.adobe.encapsulated-postscript"), Some(EPS));
+    assert_eq!(pasteboard_type(PDF), Some("com.adobe.pdf"));
+    assert_eq!(pasteboard_type(SVG), Some("public.svg-image"));
 }
