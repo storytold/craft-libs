@@ -31,7 +31,8 @@ pub use model::{
     PresetNames, PresetRow, PresetRowMenu, PresetTiles, Preview, ThumbInfo, children_end, has_captions, nest_allowed,
 };
 pub use named::{
-    BuiltInMark, NameCheck, NameRefuses, NamedPresetCommands, NamedPresetEvent, NamedPresetOutput, NamedPresetRow, NamedPresetStyle, Naming,
+    BuiltInMark, NameCheck, NameRefuses, NamedPresetCommands, NamedPresetEvent, NamedPresetIconOrder, NamedPresetOutput, NamedPresetRow,
+    NamedPresetStyle, Naming,
 };
 pub use panel_menu::{PresetCommands, PresetMenuAction, PresetPanelMenu};
 pub use picker::{PickerField, PickerHead, PresetPicker, PresetPickerOutput, PresetPickerStyle};

@@ -65,6 +65,20 @@ pub enum BuiltInMark {
     Untagged,
 }
 
+/// The order of a [`NamedPresetRow`]'s icon buttons ([`NamedPresetStyle::Icons`]). An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum NamedPresetIconOrder {
+    /// Save as New and Delete, then the file entries.
+    #[default]
+    Standard,
+    /// Save as New, the file entries, then Delete at the end: FilmCraft's Label Color Presets row, as production
+    /// ordered it.
+    DeleteLast,
+}
+
 /// How a [`NamedPresetRow`] lays out its commands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -389,9 +403,15 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                             .label(words.save_as_new.clone())
                             .keeps_name(true);
                         let _ = keyed(save, key("save")).show(ui);
+                        let delete_last = Env::of(ui).get::<NamedPresetIconOrder>() == NamedPresetIconOrder::DeleteLast;
+                        if delete_last {
+                            file_buttons(ui, files, held.as_ref(), &key, true);
+                        }
                         let delete = IconButton::command(IconId::new("trash"), NamedPresetCommands::Delete).keeps_name(true);
                         let _ = keyed(delete, key("delete")).show(ui);
-                        file_buttons(ui, files, held.as_ref(), &key, true);
+                        if !delete_last {
+                            file_buttons(ui, files, held.as_ref(), &key, true);
+                        }
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
                                 let _ = MenuItem::command(NamedPresetCommands::Rename).show(ui);

@@ -242,6 +242,11 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// Edge grips resize the popover, and the size the user leaves it at is saved under this key.
     #[prop]
     resizable: Option<SaveKey>,
+    /// How the closed field takes its width, over the form's (a field that fills its cell where the form fills its
+    /// selects): `Sizing::Content` keeps it as wide as its widest preset name, so the buttons after it in a narrow row
+    /// keep their line (FilmCraft's Label Color Presets).
+    #[prop]
+    face_sizing: Option<crate::contract::Sizing>,
     opened_at: Option<(Pos2, Bind<'a, bool>)>,
     /// Names the picker field for automation.
     #[prop(into)]
@@ -294,6 +299,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             face_thumb: self.face_thumb.clone(),
             columns: self.columns,
             resizable: self.resizable.clone(),
+            face_sizing: self.face_sizing,
             opened_at: self.opened_at.as_mut().map(|(at, open)| (*at, open.reborrowed())),
             automation_key: self.automation_key.clone(),
         }
@@ -346,6 +352,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             face_thumb: None,
             columns: 6,
             resizable: None,
+            face_sizing: None,
             opened_at: None,
             automation_key: None,
         }
@@ -406,13 +413,14 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             face_thumb,
             columns,
             resizable,
+            face_sizing,
             mut opened_at,
             automation_key,
         } = self;
         let name: Arc<str> = Arc::from(label.as_str());
         // The face is the picker's control: where a label's cell fills a select (an inspector's row, a form's under
         // `FormControls::Fill`), the picker and its face fill it as a select does; the `Stack` ends that fill.
-        let fills = crate::layout::cell_fills(ui, Role::COMBO_BOX);
+        let fills = crate::layout::cell_fills(ui, Role::COMBO_BOX) && face_sizing != Some(crate::contract::Sizing::Content);
         let stack = if fills { Stack::new().fill_width() } else { Stack::new() };
         let shown = stack.show(ui, |ui, cx| {
             let mut session = cx.memory::<Session>().clone();
@@ -440,7 +448,11 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                         edit_requested: false,
                     }
                     .label(label.clone());
-                    let face = if fills { face.sizing(crate::contract::Sizing::FillWidth) } else { face };
+                    let face = match face_sizing {
+                        Some(sizing) => face.sizing(sizing),
+                        None if fills => face.sizing(crate::contract::Sizing::FillWidth),
+                        None => face,
+                    };
                     let face = match automation_key.clone() {
                         Some(key) => face.automation_key(key),
                         None => face,

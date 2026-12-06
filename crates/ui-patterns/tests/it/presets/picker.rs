@@ -232,3 +232,28 @@ fn a_preset_picker_in_a_filling_form_ends_with_its_selects() {
     assert!(preset.width() > own.width() + 1.0, "the picker widens: {preset:?} from {own:?}");
     assert!((preset.max.x - select.max.x).abs() <= 1.0, "and ends where the select ends: {preset:?} {select:?}");
 }
+
+/// A picker sized to its content (`face_sizing(Sizing::Content)`) keeps the width of its widest preset name in a form
+/// that fills its selects, and stays narrower than the field length's default.
+#[trial]
+fn a_content_sized_picker_keeps_its_names_width_in_a_filling_form() {
+    let shown = |content: bool| {
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(1u32, "Default", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            FieldGroup::new("Labels").show(ui, |ui, _| {
+                Field::new("Preset").show(ui, |ui, _| {
+                    let picker = PresetPicker::new("Preset", Bind::given(Some(1)), &rows, Bind::bound(&mut state));
+                    let picker = if content { picker.face_sizing(craft_ui::contract::Sizing::Content) } else { picker };
+                    let _ = picker.show(ui);
+                });
+            });
+        });
+        fixture.root_value(FormControls::Fill);
+        fixture.room(Vec2::new(600.0, 400.0));
+        fixture.settle();
+        fixture.by_role(Role::COMBO_BOX).into_iter().map(|target| target.rect).next().expect("the picker shows")
+    };
+    let (filled, content) = (shown(false), shown(true));
+    assert!(content.width() + 100.0 < filled.width(), "the content-sized picker stays narrow: {content:?} against {filled:?}");
+}

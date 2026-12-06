@@ -240,3 +240,27 @@ fn the_icons_prompt_keeps_its_field_and_save_on_one_line() {
     );
     assert!(field.rect.right() <= commit.rect.left(), "the field ends before Save: {:?} then {:?}", field.rect, commit.rect);
 }
+
+/// The keyed icons of an Icons row from the start edge, with the app's icon order `order`.
+fn icon_order(order: craft_ui::patterns::presets::NamedPresetIconOrder) -> Vec<&'static str> {
+    let mut rig = rig(NamedPresetStyle::Icons, MINE);
+    rig.fixture.root_value(order).room(egui::Vec2::new(1200.0, 300.0)).settle();
+    let mut keyed: Vec<(f32, &'static str)> = ["save", "delete", "import", "replace", "export", "folder"]
+        .into_iter()
+        .filter_map(|part| {
+            let node = rig.fixture.tree().find_key(&format!("contour.{part}")).into_iter().next()?;
+            Some((rig.fixture.target(node)?.rect.left(), part))
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    keyed.into_iter().map(|(_, part)| part).collect()
+}
+
+/// An Icons row stands Delete after Save by default, and at the end under `NamedPresetIconOrder::DeleteLast`
+/// (FilmCraft's Label Color Presets), after the file entries.
+#[trial]
+fn an_icons_row_can_stand_delete_last() {
+    use craft_ui::patterns::presets::NamedPresetIconOrder;
+    assert_eq!(icon_order(NamedPresetIconOrder::Standard), ["save", "delete", "import", "replace", "export", "folder"]);
+    assert_eq!(icon_order(NamedPresetIconOrder::DeleteLast), ["save", "import", "replace", "export", "folder", "delete"]);
+}
