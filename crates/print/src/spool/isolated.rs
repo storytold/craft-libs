@@ -141,7 +141,13 @@ impl Submission {
                 return true;
             }
             State::Cancelled => return true,
-            State::Finished | State::Sending(_) => return false,
+            State::Finished => return false,
+            State::Sending(input) => {
+                // Too late for the job under way; the helper sends no further copy of it (collated
+                // copies a driver takes one job each). A broken pipe means it has finished.
+                let _ = input.write_all(b"cancel\n").and_then(|_| input.flush());
+                return false;
+            }
             State::Running(input) => {
                 if input.write_all(b"cancel\n").and_then(|_| input.flush()).is_err() {
                     return false;
@@ -344,8 +350,9 @@ pub(crate) fn helper(
                 }
             }
             // If the parent disappears, never leave a waiting driver process behind. Sending
-            // jobs finish normally so the OS gets their pages even if the UI has gone away.
-            if cancel_request(&listener) {
+            // jobs finish normally, every copy of them, so the OS gets their pages even if the UI
+            // has gone away: only a job with nothing sent is cancelled here.
+            if listener.cancel_unsent() {
                 std::process::exit(0);
             }
         })
