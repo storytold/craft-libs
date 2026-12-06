@@ -16,7 +16,7 @@ stl = []
 obj = []
 ply = []
 gltf = []
-fbx = ["dep:miniz_oxide", "dep:craft-zip", "dep:rayon"]
+fbx = ["dep:zlib-rs", "dep:craft-zip", "dep:rayon"]
 threemf = ["dep:craft-opc", "dep:craft-xml"]
 dae = ["dep:craft-xml"]
 abc = []
@@ -24,8 +24,9 @@ abc = []
 [dependencies]
 # glTF reading and writing, and the `extensions` and `extras` values in the model.
 serde_json = { workspace = true }
-# zlib-compressed arrays in binary FBX.
-miniz_oxide = { version = "0.9", optional = true }
+# zlib-compressed arrays in binary FBX. Used directly, not through flate2, so that it does not
+# switch an app's flate2 backend (see crates/zip/Cargo.toml). `std`: runtime SIMD detection.
+zlib-rs = { version = "0.6.8", default-features = false, features = ["std"], optional = true }
 craft-zip = { workspace = true, optional = true }
 # 3MF is an OPC package of XML parts.
 craft-opc = { workspace = true, optional = true }
@@ -37,4 +38,6 @@ craft-xml = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The tests write binary FBX arrays with another zlib implementation than the reader's.
+miniz_oxide = "0.9"
 craft-testkit = { workspace = true }

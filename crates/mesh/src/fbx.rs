@@ -334,10 +334,14 @@ struct Packed<'a> {
 
 impl Packed<'_> {
     fn inflate(&self) -> Result<Prop> {
-        // The status only: the error's Debug form prints what was decompressed.
-        let inflated = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(self.data, self.want)
-            .map_err(|e| malformed(KIND, format!("array zlib: {:?}", e.status)))?;
-        Ok(array(self.t, inflated.get(..self.want).ok_or_else(|| malformed(KIND, "array shorter than its length"))?))
+        // A stream with more than `want` bytes fails (`BufError`). Deflate expands at most 1032
+        // times, so a short stream declaring a large array does not reserve its declared size.
+        let mut inflated = vec![0u8; self.want.min(self.data.len().saturating_mul(1032))];
+        let (raw, status) = zlib_rs::decompress_slice(&mut inflated, self.data, zlib_rs::InflateConfig::default());
+        if status != zlib_rs::ReturnCode::Ok {
+            return Err(malformed(KIND, format!("array zlib: {status:?}")));
+        }
+        Ok(array(self.t, raw.get(..self.want).ok_or_else(|| malformed(KIND, "array shorter than its length"))?))
     }
 }
 
