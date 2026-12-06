@@ -132,8 +132,13 @@ fn the_json_form_adds_to_the_listing() {
 
 /// A hosted print dialog on a three-sheet document, run through a `DialogHost`.
 fn hosted() -> (Fixture, Rc<RefCell<DialogHost>>) {
+    hosted_dialog(HostedPrint::new(State::default(), DialogFields::default(), Vec::new()))
+}
+
+/// `dialog` on a three-sheet document, run through a `DialogHost`.
+fn hosted_dialog(dialog: HostedPrint) -> (Fixture, Rc<RefCell<DialogHost>>) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
-    host.borrow_mut().open(HostedPrint::new(State::default(), DialogFields::default(), Vec::new()));
+    host.borrow_mut().open(dialog);
     let shared = host.clone();
     let mut fixture = Fixture::new(move |ui| {
         let image = Rect::from_min_size(IMAGE_AT, IMAGE_SIZE);
@@ -151,6 +156,18 @@ fn hosted() -> (Fixture, Rc<RefCell<DialogHost>>) {
 
 fn shown_sheet(host: &Rc<RefCell<DialogHost>>) -> usize {
     host.borrow().get::<HostedPrint>().expect("the dialog is open").sheet_index()
+}
+
+/// The host's title replaces "Print Settings"; without one the dialog keeps it.
+#[trial]
+fn the_host_titles_the_dialog() {
+    let painted = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text == text);
+    let (fixture, _host) = hosted_dialog(HostedPrint::new(State::default(), DialogFields::default(), Vec::new()).title("Print Artwork"));
+    assert!(painted(&fixture, "Print Artwork"), "the host's title is shown");
+    assert!(!painted(&fixture, "Print Settings"), "the default title is replaced");
+
+    let (fixture, _host) = hosted();
+    assert!(painted(&fixture, "Print Settings"), "without a title from the host the default stays");
 }
 
 /// `choice: "done"` makes the next `confirm` answer Done once, any other choice is refused, and the sheet step moves the

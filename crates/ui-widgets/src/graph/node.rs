@@ -6,7 +6,9 @@ use crate::contract::{
     Pointer as _, Props as _, Role, Styled as _,
 };
 use crate::primitives::{Draw, HAlign, PaintShape, StrokeWidth, TextRun};
-use crate::style::{ComponentStyle, Corners, Flags, HandleLook, RuleKind, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TypeRole};
+use crate::style::{
+    ComponentStyle, Corners, DataColor, Flags, HandleLook, RuleKind, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TypeRole,
+};
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, HitShape, Insets, Metrics, PartKey, PointerButton, PressPhase, PressState, Sense};
 use craft_theme::Rgba;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
@@ -220,30 +222,39 @@ impl DropTarget<WireDrag> for PortsTarget {
 
 impl<E: 'static> Node<'_, E> {
     /// Paints the name of each port beside it, inward, on a popup plate in the caption role.
-    // PLAN: SG-5 puts the names outward from the ports, but an item's paint is clipped to its rect grown by
-    // `paint_outset` (`contract/run/typed.rs:929`); outward names need `NodeGraph::paint_over` (graph-w4).
     fn paint_port_labels(&self, draw: &Draw<'_>, rect: Rect, style: &NodeStyle) {
-        let gap = style.label_gap;
-        for port in 0..self.kind.port_count() {
-            let name = self.kind.port_name(port);
-            let run = TextRun::new(name.as_str()).role(TypeRole::Caption).elide();
-            let side = self.kind.port_side(port);
-            let room = match side {
-                PortSide::Left | PortSide::Right => rect.width() / 2.0 - gap,
-                PortSide::Top | PortSide::Bottom => rect.width(),
-            };
-            let layout = draw.layout(&run, room.max(0.0));
-            let size = layout.size();
-            let center = port_center(self.kind, rect, port);
-            let min = match side {
-                PortSide::Left => Pos2::new(center.x + gap, center.y - size.y / 2.0),
-                PortSide::Right => Pos2::new(center.x - gap - size.x, center.y - size.y / 2.0),
-                PortSide::Top => Pos2::new(center.x - size.x / 2.0, center.y + gap),
-                PortSide::Bottom => Pos2::new(center.x - size.x / 2.0, center.y - gap - size.y),
-            };
-            draw.surface(Rect::from_min_size(min, size).expand(style.label_pad), SurfaceKind::Popup, Corners::All);
-            draw.galley(min, &layout);
-        }
+        paint_port_names(self.kind, draw, rect, (style.label_gap, style.label_pad), false);
+    }
+}
+
+/// Paints the name of each port of a node of `kind` at `rect` beside the port on a popup plate in the caption role,
+/// `gap` from the port's centre with `pad` around the name: inward, within half the card, or `outward`, away from the
+/// card, whole.
+pub(super) fn paint_port_names<E: 'static>(kind: &dyn NodeKind<E>, draw: &Draw<'_>, rect: Rect, (gap, pad): (f32, f32), outward: bool) {
+    for port in 0..kind.port_count() {
+        let name = kind.port_name(port);
+        let run = TextRun::new(name.as_str()).role(TypeRole::Caption).elide();
+        let side = kind.port_side(port);
+        let room = match side {
+            _ if outward => f32::INFINITY,
+            PortSide::Left | PortSide::Right => rect.width() / 2.0 - gap,
+            PortSide::Top | PortSide::Bottom => rect.width(),
+        };
+        let layout = draw.layout(&run, room.max(0.0));
+        let size = layout.size();
+        let center = port_center(kind, rect, port);
+        // Inward the name stands on the card's side of its port; outward on the other.
+        let away = if outward { -1.0 } else { 1.0 };
+        let min = match side {
+            PortSide::Left if outward => Pos2::new(center.x - gap - size.x, center.y - size.y / 2.0),
+            PortSide::Right if outward => Pos2::new(center.x + gap, center.y - size.y / 2.0),
+            PortSide::Left => Pos2::new(center.x + gap, center.y - size.y / 2.0),
+            PortSide::Right => Pos2::new(center.x - gap - size.x, center.y - size.y / 2.0),
+            PortSide::Top => Pos2::new(center.x - size.x / 2.0, center.y + away * gap - if outward { size.y } else { 0.0 }),
+            PortSide::Bottom => Pos2::new(center.x - size.x / 2.0, center.y - away * gap - if outward { 0.0 } else { size.y }),
+        };
+        draw.surface(Rect::from_min_size(min, size).expand(pad), SurfaceKind::Popup, Corners::All);
+        draw.galley(min, &layout);
     }
 }
 
@@ -375,7 +386,8 @@ impl<E: 'static> Component for Node<'_, E> {
         let (header, tones) = ui.with_style(variant, |scx| {
             (self.kind.header(scx), (0..self.kind.port_count()).map(|port| self.kind.port_tone(port, scx)).collect::<Vec<_>>())
         });
-        let footer = self.kind.footer();
+        // A footer below the card is the graph's to paint (`NodeGraph::paint_body_over`), outside the card's clip.
+        let footer = self.kind.footer().filter(|footer| !footer.below);
         let (bounds, zoom) = self.text;
         let title_scale = NodeTextBounds::scale(bounds.title, style.text_sizes.0, zoom);
         let footer_scale = NodeTextBounds::scale(bounds.footer, style.text_sizes.1, zoom);
@@ -396,26 +408,74 @@ impl<E: 'static> Component for Node<'_, E> {
                     draw.stroke(&circle, StrokeWidth::Medium, cx.resolve(&style.ring));
                 }
             } else {
-                // The kind paints between the header band and the footer band, so its body never covers either.
+                // The kind paints between the header band and the footer band, so its body never covers either; an
+                // overlay header lies over the body's top instead.
+                let top = header.as_ref().filter(|header| !header.overlay).map_or(0.0, |header| header.height);
                 let body = Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.top() + header.as_ref().map_or(0.0, |header| header.height)),
+                    Pos2::new(rect.left(), rect.top() + top),
                     Pos2::new(rect.right(), rect.bottom() - footer.as_ref().map_or(0.0, |footer| footer.height)),
                 );
                 ui.with_style(variant, |scx| self.kind.paint_body(&draw, body, scx));
                 match &header {
                     Some(header) => {
                         let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header.height));
-                        let radius = CornerRadius { sw: 0, se: 0, ..style.surface.radius };
-                        draw.data_fill(&PaintShape::Rect(band, radius), header.tone);
-                        draw.rule(RuleKind::Divider, band.left_bottom(), band.right_bottom());
+                        // An overlay header clears while the pointer is over the node, so the whole body shows.
+                        let cleared = header.overlay && hovered;
                         let mut title = band.shrink2(Vec2::new(style.pad, 0.0));
-                        if let Some(icon) = &header.icon {
-                            let mark = Rect::from_min_max(Pos2::new(title.right() - band.height(), band.top()), title.right_bottom());
-                            draw.icon(mark, icon);
+                        let mark = header
+                            .icon
+                            .as_ref()
+                            .map(|icon| (Rect::from_min_max(Pos2::new(title.right() - band.height(), band.top()), title.right_bottom()), icon));
+                        // The title's room stays the same whether the band shows or clears, so it never moves on hover;
+                        // a centred title gives up the icon's width on both sides, so it centres on the band.
+                        if let Some((mark, _)) = &mark {
                             title.max.x = mark.left();
+                            // A node too narrow for both widths gives up the left inset, so the room is never negative
+                            // and the title never starts over the icon.
+                            if header.centered && title.min.x + mark.width() <= title.max.x {
+                                title.min.x += mark.width();
+                            }
                         }
-                        let ink = ui.with_style(variant, |scx| scx.ink_on(header.tone));
-                        draw.text(title, &TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale).color(ink).elide());
+                        if !cleared {
+                            let radius = CornerRadius { sw: 0, se: 0, ..style.surface.radius };
+                            draw.data_fill(&PaintShape::Rect(band, radius), header.tone);
+                            draw.rule(RuleKind::Divider, band.left_bottom(), band.right_bottom());
+                            if let Some((mark, icon)) = mark {
+                                draw.icon(mark, icon);
+                            }
+                        }
+                        if !cleared || header.keeps_title {
+                            let mut run = TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale).elide();
+                            if header.centered {
+                                run = run.align(HAlign::Center);
+                            }
+                            let ink = match header.ink {
+                                Some(ink) => ink.0,
+                                None => ui.with_style(variant, |scx| scx.ink_on(header.tone)).egui(),
+                            };
+                            if cleared {
+                                // A coarse shadow rings the title, so it reads on any picture: the theme's halo or the
+                                // mark that reads on it, whichever has the more contrast with the ink. The ring is one
+                                // title-scale unit wide, so it keeps its proportion to the title at any zoom.
+                                let shade = ui.with_style(variant, |scx| {
+                                    let overlay = &scx.tokens.color.overlay;
+                                    let ink = craft_theme::Rgba::from(ink);
+                                    let mark = overlay.stroke.with_alpha(overlay.halo.a());
+                                    let pick = if craft_theme::contrast_ratio(overlay.halo, ink) >= craft_theme::contrast_ratio(mark, ink) {
+                                        overlay.halo
+                                    } else {
+                                        mark
+                                    };
+                                    scx.color(pick).egui()
+                                });
+                                let shadow = run.clone().data_color(DataColor::new(shade));
+                                let reach = title_scale;
+                                for (x, y) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                                    draw.text(title.translate(Vec2::new(x, y) * reach), &shadow);
+                                }
+                            }
+                            draw.text(title, &run.data_color(DataColor::new(ink)));
+                        }
                         below.min.y = band.bottom() + style.pad;
                     }
                     None => {
@@ -451,6 +511,7 @@ impl<E: 'static> Component for Node<'_, E> {
                 }
                 draw.stroke(&circle, StrokeWidth::Thin, style.handle.stroke);
             }
+            // `PortLabels::Outside` is the graph's to paint, past the card's clip.
             if self.port_labels == PortLabels::OnHover && hovered {
                 self.paint_port_labels(&draw, rect, style);
             }
