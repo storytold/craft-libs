@@ -786,7 +786,13 @@ fn char_shapes(r: &Records, ref_list: &mut Element, recs: &[usize]) {
             push(&mut cp, Element::new("hh:bold"));
         }
         let ut = (attr >> 2) & 3;
-        if ut != 0 {
+        // kind 2 draws its line through the middle of the characters, as a strikeout (viewer);
+        // HWPX has no underline of that kind
+        let center = ut == 2 && (attr >> 18) & 7 == 0;
+        if center {
+            push(&mut cp, el!("hh:strikeout", "shape" => pick(LINE_TYPES, ((attr >> 4) & 0xF) + 1, "SOLID"), "color" => color(under)));
+        }
+        if ut != 0 && !center {
             // Underline/strikeout shapes use the specification's table as is (0 = solid); their
             // presence is a separate field.
             push(
@@ -892,6 +898,9 @@ fn para_shapes(r: &Records, ref_list: &mut Element, recs: &[usize]) {
         let a1 = u32_(d, 0);
         let [left, right, indent, prev, nxt, old_ls] = [4, 8, 12, 16, 20, 24].map(|o| i32_(d, o));
         let (a3, ls) = if d.len() >= 54 { (u32_(d, 46), u32_(d, 50)) } else { (a1 & 3, old_ls) };
+        // a line height (fixed, least, or space between lines) is stored doubled, like the
+        // margins: Hancom's viewer drew a least height of 6000 as 30pt
+        let ls = if a3 & 0x1F == 0 { ls } else { ls / 2 };
         // bits 9-15: the minimum space width (Hancom: 공백 최소값; public specification, table 44)
         let mut pp = el!("hh:paraPr", "id" => i, "tabPrIDRef" => u16_(d, 28), "condense" => (a1 >> 9) & 0x7F);
         push(&mut pp, el!("hh:align", "horizontal" => pick(ALIGNS, (a1 >> 2) & 7, "JUSTIFY")));

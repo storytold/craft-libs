@@ -175,7 +175,9 @@ pub(crate) fn patch_para(d: &mut [u8], old: &Element, new: &Element) {
     if spacing(old) != spacing(new) {
         let [t, v] = spacing(new);
         let t = index(LINE_SPACING, &t).unwrap_or(0);
-        let v = num(&v) as u32;
+        // a line height other than a percentage is stored doubled, like the margins (see the
+        // reader)
+        let v = if t == 0 { num(&v) } else { num(&v).saturating_mul(2) } as u32;
         if d.len() >= 54 {
             put_bits(d, 46, 0, 5, t);
             put(d, 50, &v.to_le_bytes());
