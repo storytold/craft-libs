@@ -117,7 +117,12 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut Generations) -> R) -> R {
 
 /// Moves the generation of `input` in the running viewport: its value changed.
 pub(crate) fn bump(ctx: &Context, input: Input) {
-    with(ctx, |generations| generations.gens[input as usize] += 1);
+    bump_in(ctx, pass::current_viewport(ctx), input);
+}
+
+/// Moves the generation of `input` in `viewport`.
+pub(crate) fn bump_in(ctx: &Context, viewport: egui::ViewportId, input: Input) {
+    PerViewport::<Generations>::with(ctx, viewport, |generations| generations.gens[input as usize] += 1);
 }
 
 /// Notes the value `input` has now in the running viewport, and moves its generation when it differs from the last
