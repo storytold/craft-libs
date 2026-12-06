@@ -486,7 +486,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         self.open = open;
         self.held = held;
         self.double = cx.press().double_pressed() && cx.press().mods.is_none();
-        self.activated = activated && !held;
+        // The second click of a double-click that opened the flyout is still a click, not a hold.
+        self.activated = activated && (!held || click_opening);
         if alt {
             // The release that ends a hold or a drag away fires nothing, with Alt held or not.
             if let Some(at) = stepped.filter(|_| !held) {

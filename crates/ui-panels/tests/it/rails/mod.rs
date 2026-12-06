@@ -40,6 +40,7 @@ struct Rig {
     fixture: Fixture,
     selected: Rc<RefCell<Vec<u8>>>,
     doubles: Rc<Cell<u32>>,
+    activations: Rc<Cell<u32>>,
 }
 
 /// A button over the three tools that shows the tool last selected, with `click` as its click command.
@@ -50,8 +51,9 @@ fn build(hold_selects: bool, click: Option<EditCommands>) -> Rig {
 fn build_double(hold_selects: bool, click: Option<EditCommands>, double_open: bool) -> Rig {
     let selected = Rc::new(RefCell::new(Vec::new()));
     let doubles = Rc::new(Cell::new(0_u32));
+    let activations = Rc::new(Cell::new(0_u32));
     let shown = Rc::new(Cell::new(UNDO));
-    let (seen, counted, current) = (selected.clone(), doubles.clone(), shown);
+    let (seen, counted, current, activated) = (selected.clone(), doubles.clone(), shown, activations.clone());
     let mut fixture = Fixture::new(move |ui| {
         let all = tools(&[UNDO, REDO, CUT]);
         let at = current.get();
@@ -70,9 +72,12 @@ fn build_double(hold_selects: bool, click: Option<EditCommands>, double_open: bo
         if out.double_clicked {
             counted.set(counted.get() + 1);
         }
+        if out.activated {
+            activated.set(activated.get() + 1);
+        }
     });
     fixture.settle();
-    Rig { fixture, selected, doubles }
+    Rig { fixture, selected, doubles, activations }
 }
 
 fn rig(hold_selects: bool) -> Rig {
@@ -720,8 +725,10 @@ fn double_click_open_keeps_click_command_and_no_hold_selection_semantics() {
         rig.fixture.press(&target).idle(2);
         assert!(!rig.fixture.by_role(Role::MENU).is_empty(), "the second press opens the popup");
         assert_eq!(fired(&rig), 0, "opening on Down never runs the click early");
+        let before = rig.activations.get();
         rig.fixture.release(&target).idle(3);
         assert_eq!(fired(&rig), 1, "the second click activates once on release");
+        assert!(rig.activations.get() > before, "the output reports the second click as an activation");
         let expected_selected = if command.is_some() { Vec::new() } else { vec![UNDO, UNDO] };
         assert_eq!(*rig.selected.borrow(), expected_selected);
     }
@@ -760,8 +767,10 @@ fn real_holds_after_single_or_double_press_keep_their_release_suppression() {
             let selected = rig.selected.borrow().clone();
             rig.fixture.press(&target).advance(HELD).idle(3);
             assert!(!rig.fixture.by_role(Role::MENU).is_empty());
+            let before = rig.activations.get();
             rig.fixture.release(&target).idle(3);
             assert_eq!(fired(&rig), 0, "a genuine held release never activates the face");
+            assert_eq!(rig.activations.get(), before, "the output reports no activation for a held release");
             assert_eq!(*rig.selected.borrow(), selected);
         }
     }
