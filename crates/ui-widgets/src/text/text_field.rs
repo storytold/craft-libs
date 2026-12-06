@@ -297,6 +297,13 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// An additional UTF-16 insertion budget. Input is cut at whole characters without replacing text past the selection.
+    #[must_use]
+    pub fn max_utf16_units(mut self, units: usize) -> Self {
+        self.options.max_utf16_units = Some(units);
+        self
+    }
+
     /// Tab inserts a tab; off, Tab moves focus.
     #[must_use]
     pub fn tab_inserts(mut self, on: bool) -> Self {

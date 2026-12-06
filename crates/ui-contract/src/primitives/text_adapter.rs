@@ -8,6 +8,7 @@ use crate::runtime::access::text::{Line, Run};
 use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, memory as egui_memory, repaint, text_edit};
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
+use crate::runtime::text_budget::utf16_insert;
 use crate::runtime::{commands, ime, wheel};
 use craft_behavior::{EditCommand, EditorInput, Intent, PartKey, TextPos};
 use craft_keymap::Mods;
@@ -352,32 +353,41 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
     }
 }
 
-/// Inserts `insert` over the selection `(a, b)` (characters) of `text`; returns the caret after it.
-fn replace(text: &mut String, selection: (usize, usize), insert: &str) -> usize {
+/// Inserts `insert` over the selection `(a, b)` (characters); returns the caret and accepted character count.
+fn replace(text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> (usize, usize) {
     let len = text.chars().count();
     let (lo, hi) = (selection.0.min(selection.1).min(len), selection.0.max(selection.1).min(len));
     let (start, end) = (byte_of(text, lo), byte_of(text, hi));
+    let insert = utf16_insert(text, lo..hi, insert, max_utf16_units);
+    let inserted = insert.chars().count();
     text.replace_range(start..end, insert);
-    lo + insert.chars().count()
+    (lo + inserted, inserted)
 }
 
-/// Replaces `selection` (characters) of `text` with `insert` and puts the caret after it, in the widget as well.
-fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str) {
-    let caret = replace(text, selection, insert);
+/// Replaces `selection` and moves the widget's caret after the accepted text; returns the accepted character count.
+fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> usize {
+    let (caret, inserted) = replace(text, selection, insert, max_utf16_units);
     text_edit::select(ctx, widget, caret, caret);
+    inserted
 }
 
-/// `text` with the selection of the text widget `widget` replaced by `insert` as typed text replaces it, the caret put
-/// after it. A widget with no selection takes `insert` at the end of the text.
-pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &str) -> String {
+/// Replaces the widget's selection (or inserts at the end) with the accepted prefix of `insert`.
+pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &str, max_utf16_units: Option<usize>) -> String {
     let end = text.chars().count();
     let mut text = text.to_owned();
-    replace_selection(ctx, widget, &mut text, text_edit::selection(ctx, widget).unwrap_or((end, end)), insert);
+    replace_selection(ctx, widget, &mut text, text_edit::selection(ctx, widget).unwrap_or((end, end)), insert, max_utf16_units);
     text
 }
 
 /// Applies the IME engine's edits `edits` to the draft `text`; returns whether the text changed.
-pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String, widget: Id, edits: Vec<EditorInput>) -> bool {
+pub(crate) fn apply_ime(
+    ctx: &Context,
+    state: &mut TextState,
+    text: &mut String,
+    widget: Id,
+    edits: Vec<EditorInput>,
+    max_utf16_units: Option<usize>,
+) -> bool {
     let mut changed = false;
     let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
     for edit in edits {
@@ -389,7 +399,7 @@ pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String,
             EditorInput::ImeCommit => {}
             EditorInput::Text(typed) => {
                 let at = state.preedit.take().map_or_else(|| selection(text), |p| (p.at, p.at));
-                replace_selection(ctx, widget, text, at, &typed);
+                replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
                 changed = true;
             }
             // The input method deletes around the caret, or around the marked text while it composes: the characters the
@@ -447,18 +457,18 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
     if let Some(preedit) = ime::take_leaving(ctx, widget).filter(|preedit| !preedit.is_empty()) {
         let at = state.preedit.take().map_or_else(|| text.chars().count(), |p| p.at);
-        replace_selection(ctx, widget, text, (at, at), &preedit);
+        replace_selection(ctx, widget, text, (at, at), &preedit, input.options.max_utf16_units);
         changed = true;
     }
     if let Some(insert) = &input.options.replace_selection {
-        replace_selection(ctx, widget, text, selection(text), insert);
+        replace_selection(ctx, widget, text, selection(text), insert, input.options.max_utf16_units);
         changed = true;
     }
     let edits = ime::take(ctx, widget, input.read_only);
     if !input.focused {
         return changed;
     }
-    changed |= apply_ime(ctx, state, text, widget, edits);
+    changed |= apply_ime(ctx, state, text, widget, edits, input.options.max_utf16_units);
     while let Some(command) = input.intents.take_edit() {
         if input.read_only && !EditorInput::Edit(command).is_read_only_safe() {
             continue;
@@ -471,7 +481,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                     let (lo, hi) = (a.min(b), a.max(b));
                     clipboard::copy_text(ctx, text[byte_of(text, lo)..byte_of(text, hi)].to_owned());
                     let before = text.clone();
-                    replace_selection(ctx, widget, text, (lo, hi), "");
+                    replace_selection(ctx, widget, text, (lo, hi), "", input.options.max_utf16_units);
                     record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, 0)]);
                     changed = true;
                 }
@@ -479,7 +489,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
             EditCommand::Delete => {
                 let (a, b) = selection(text);
                 if a != b {
-                    replace_selection(ctx, widget, text, (a.min(b), a.max(b)), "");
+                    replace_selection(ctx, widget, text, (a.min(b), a.max(b)), "", input.options.max_utf16_units);
                     changed = true;
                 }
             }
@@ -492,8 +502,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                         let pasted = if input.options.multiline() { pasted.to_string() } else { pasted.replace(['\n', '\r'], " ") };
                         (selection(text), pasted)
                     };
-                    let inserted = pasted.chars().count();
-                    replace_selection(ctx, widget, text, range, &pasted);
+                    let inserted = replace_selection(ctx, widget, text, range, &pasted, input.options.max_utf16_units);
                     let end = before.chars().count();
                     let (lo, hi) = (range.0.min(range.1).min(end), range.0.max(range.1).min(end));
                     record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
@@ -612,13 +621,13 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     if let Some((range, insert)) = state.completions.take(&base) {
         let chars = |byte: usize| base.get(..byte).map_or_else(|| base.chars().count(), |head| head.chars().count());
         let selection = (chars(range.start), chars(range.end));
-        replace_selection(ctx, widget, &mut base, selection, &insert);
+        replace_selection(ctx, widget, &mut base, selection, &insert, input.options.max_utf16_units);
         edited = true;
     }
     match state.change.take() {
         Some(DraftChange::Text(text)) => {
             let all = (0, base.chars().count());
-            replace_selection(ctx, widget, &mut base, all, &text);
+            replace_selection(ctx, widget, &mut base, all, &text, input.options.max_utf16_units);
             edited = true;
         }
         Some(DraftChange::Revert) => state.end = Some(End::Revert),
@@ -730,6 +739,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         ink: input.ink,
         filter,
         char_limit: input.options.limit,
+        max_utf16_units: input.options.max_utf16_units,
         preedit: preedit.clone(),
         rtl: input.rtl,
         centred: input.options.centred,
@@ -874,6 +884,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
             ink,
             filter: egui_focus::event_filter(keep, false),
             char_limit: None,
+            max_utf16_units: None,
             preedit: None,
             rtl: false,
             centred: false,

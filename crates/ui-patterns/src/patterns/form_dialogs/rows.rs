@@ -1571,6 +1571,9 @@ impl<'p> Pass<'p> {
             let typed = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
+                    if let Some(max) = line.param.option().max_utf16_units() {
+                        row = row.max_utf16_units(max);
+                    }
                     if let Some(hint) = line.param.hint_text() {
                         row = row.placeholder(hint.clone());
                     }
@@ -1588,6 +1591,9 @@ impl<'p> Pass<'p> {
                     }
                     if let Some(max) = options.max_chars() {
                         field = field.limit(Some(max));
+                    }
+                    if let Some(max) = options.max_utf16_units() {
+                        field = field.max_utf16_units(max);
                     }
                     if options.mono() {
                         field = field.mono();
