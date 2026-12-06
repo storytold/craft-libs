@@ -33,7 +33,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::list::ListWords;
 use craft_ui::menu::MenuRow;
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::runtime::memory::Remember as _;
 use egui::{Response, Ui};
 
@@ -189,6 +189,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     visibility_key: Option<craft_keymap::Chord>,
     blend_rows: bool,
     filter_bar: bool,
+    filter_enabled: bool,
     filter_types: Vec<FilterBy>,
     no_matches_message: Option<Label>,
     find_name: bool,
@@ -269,6 +270,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key: None,
             blend_rows: true,
             filter_bar: true,
+            filter_enabled: true,
             filter_types: FilterBy::ALL.to_vec(),
             no_matches_message: None,
             find_name: false,
@@ -338,6 +340,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// `children()` itself turns it off.
     pub fn filter_bar(mut self, filter_bar: bool) -> Self {
         self.filter_bar = filter_bar;
+        self
+    }
+
+    /// Takes edits in the filter bar (default on). Off, the bar is drawn greyed in its place: it shows the filter and
+    /// takes no edit, and the rows sit where they sit with the bar on.
+    pub fn filter_enabled(mut self, enabled: bool) -> Self {
+        self.filter_enabled = enabled;
         self
     }
 
@@ -431,6 +440,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key,
             blend_rows,
             filter_bar,
+            filter_enabled,
             filter_types,
             no_matches_message,
             find_name,
@@ -490,7 +500,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 let mut edited = false;
                 if filter_bar && settings.show_filters && !filter_types.is_empty() {
                     let modes = tree.blend_modes(false, &before.mode);
-                    match filter.as_mut() {
+                    let mut bar = |ui: &mut Ui| match filter.as_mut() {
                         Some(bind) => {
                             let out = LayerFilterBar::new(bind.reborrowed())
                                 .filter_types(filter_types.as_slice())
@@ -511,6 +521,11 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                             filter_focused.set(out.search_focused);
                             edited = out.changed;
                         }
+                    };
+                    if filter_enabled {
+                        bar(ui);
+                    } else {
+                        with_env(ui, |set| set.enabled = Some(false), bar);
                     }
                 }
                 let mut listed = held(&mut filter, stack);
