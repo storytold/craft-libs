@@ -68,13 +68,17 @@ pub struct Patch {
 const MAX_PATCHES: usize = 20_000;
 
 /// The values of a CGATS data row: words separated by white space, where a double-quoted string
-/// is one value. `None` when a quote is not closed.
+/// is one value. `None` when a quote is not closed or a closing quote is followed by anything other
+/// than white space.
 fn fields_of(line: &str) -> Option<Vec<&str>> {
     let mut out = vec![];
     let mut rest = line.trim_start();
     while !rest.is_empty() {
         let end =
             if let Some(quoted) = rest.strip_prefix('"') { quoted.find('"')? + 2 } else { rest.find(char::is_whitespace).unwrap_or(rest.len()) };
+        if !rest[end..].is_empty() && !rest[end..].starts_with(char::is_whitespace) {
+            return None;
+        }
         out.push(&rest[..end]);
         rest = rest[end..].trim_start();
     }
@@ -96,7 +100,8 @@ fn without_comment(line: &str) -> &str {
 
 /// The patches of a CGATS / ISO 28178 characterization data file with `CMYK_C`, `CMYK_M`,
 /// `CMYK_Y`, `CMYK_K`, `LAB_L`, `LAB_A` and `LAB_B` fields. Comments starting with `#` outside
-/// double-quoted strings are ignored. `None` when a field is missing, a
+/// double-quoted strings are ignored. `None` when one of those fields is missing or named twice, a
+/// `NUMBER_OF_FIELDS` in the header is not the number of fields in the format block, a
 /// row does not hold one value per field (a double-quoted string is one value) or holds a
 /// selected value that is not a finite number, an ink is outside 0 to 100, the
 /// file has no rows, the rows do not end with `END_DATA`, or a `NUMBER_OF_SETS` in the header is
@@ -105,14 +110,18 @@ pub fn parse(data: &[u8]) -> Option<Vec<Patch>> {
     let text = std::str::from_utf8(data).ok()?;
     // Lines end with LF, CR LF or CR alone.
     let all_lines = || text.split(['\r', '\n']).map(without_comment).map(str::trim);
-    let sets = all_lines().take_while(|l| *l != "BEGIN_DATA").find_map(|l| {
-        let mut words = l.split_whitespace();
-        (words.next() == Some("NUMBER_OF_SETS")).then(|| words.next().map(|n| n.trim_matches('"')))
-    });
-    let sets = match sets {
-        Some(n) => Some(n?.parse::<usize>().ok()?),
-        None => None,
+    // A header keyword's count, `Some(None)` when the keyword is absent. The keyword is followed by
+    // exactly one value, a number either bare or in one pair of double quotes.
+    let count = |keyword: &str, until: &str| -> Option<Option<usize>> {
+        let Some(line) = all_lines().take_while(|l| *l != until).find(|l| l.split_whitespace().next() == Some(keyword)) else {
+            return Some(None);
+        };
+        let [_, n] = fields_of(line)?[..] else { return None };
+        let n = n.strip_prefix('"').map_or(Some(n), |q| q.strip_suffix('"'))?;
+        Some(Some(n.parse::<usize>().ok()?))
     };
+    let sets = count("NUMBER_OF_SETS", "BEGIN_DATA")?;
+    let field_count = count("NUMBER_OF_FIELDS", "BEGIN_DATA_FORMAT")?;
     let mut lines = all_lines();
     lines.by_ref().find(|l| *l == "BEGIN_DATA_FORMAT")?;
     let mut fields = vec![];
@@ -122,7 +131,15 @@ pub fn parse(data: &[u8]) -> Option<Vec<Patch>> {
         }
         fields.extend(line.split_whitespace());
     }
-    let at = |f: &str| fields.iter().position(|x| *x == f);
+    if field_count.is_some_and(|n| n != fields.len()) {
+        return None;
+    }
+    // A field named twice is ambiguous.
+    let at = |f: &str| {
+        let mut found = fields.iter().enumerate().filter(|(_, x)| **x == f).map(|(i, _)| i);
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    };
     let cols = [at("CMYK_C")?, at("CMYK_M")?, at("CMYK_Y")?, at("CMYK_K")?, at("LAB_L")?, at("LAB_A")?, at("LAB_B")?];
     lines.by_ref().find(|l| *l == "BEGIN_DATA")?;
     let mut out = vec![];

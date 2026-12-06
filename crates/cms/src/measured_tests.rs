@@ -92,10 +92,62 @@ fn malformed_data_is_refused() {
         ("NUMBER_OF_SETS\t3", None),
         ("NUMBER_OF_SETS\t1", None),
         ("NUMBER_OF_SETS\tx", None),
+        ("NUMBER_OF_SETS\t\"2", None),
+        ("NUMBER_OF_SETS\t2 2", None),
         ("NUMBER_OF_SETS", None),
     ] {
         assert_eq!(parse(format!("{}END_DATA\n", header(sets)).as_bytes()).map(|p| p.len()), len, "{sets}");
     }
+}
+
+/// A CMYK or Lab field named twice makes the file ambiguous.
+#[test]
+fn a_repeated_field_is_refused() {
+    let file = |format: &str, rows: &str| format!("ISO28178\nBEGIN_DATA_FORMAT\n{format}\nEND_DATA_FORMAT\nBEGIN_DATA\n{rows}\nEND_DATA\n");
+    for field in ["CMYK_C", "CMYK_K", "LAB_L", "LAB_B"] {
+        let format = format!("SAMPLE_ID CMYK_C CMYK_M CMYK_Y CMYK_K LAB_L LAB_A LAB_B {field}");
+        assert_eq!(parse(file(&format, "1 0 0 0 0 95 1 -6 50").as_bytes()), None, "{field}");
+    }
+}
+
+/// A NUMBER_OF_FIELDS in the header counts the fields of the format block.
+#[test]
+fn number_of_fields_counts_the_format_block() {
+    let file = |count: &str| {
+        format!(
+            "ISO28178\n{count}\nBEGIN_DATA_FORMAT\nSAMPLE_ID CMYK_C CMYK_M CMYK_Y CMYK_K LAB_L LAB_A LAB_B\nEND_DATA_FORMAT\nBEGIN_DATA\n1 0 0 0 0 95 1 -6\nEND_DATA\n"
+        )
+    };
+    for (count, len) in [
+        ("", Some(1)),
+        ("NUMBER_OF_FIELDS\t8", Some(1)),
+        ("NUMBER_OF_FIELDS\t\"8\" # fields", Some(1)),
+        ("NUMBER_OF_FIELDS\t7", None),
+        ("NUMBER_OF_FIELDS\t9", None),
+        ("NUMBER_OF_FIELDS\tx", None),
+        ("NUMBER_OF_FIELDS\t\"8", None),
+        ("NUMBER_OF_FIELDS\t8\"", None),
+        ("NUMBER_OF_FIELDS\t8 9", None),
+        ("NUMBER_OF_FIELDS", None),
+    ] {
+        assert_eq!(parse(file(count).as_bytes()).map(|p| p.len()), len, "{count}");
+    }
+}
+
+/// A closing quote ends a value only where white space or the end of the line follows it.
+#[test]
+fn a_quote_must_be_followed_by_white_space() {
+    assert_eq!(fields_of("\"a\" b"), Some(vec!["\"a\"", "b"]));
+    assert_eq!(fields_of("\"a\"\tb"), Some(vec!["\"a\"", "b"]));
+    assert_eq!(fields_of("\"a\""), Some(vec!["\"a\""]));
+    assert_eq!(fields_of("\"a\"b c"), None);
+    let file = |rows: &str| {
+        format!(
+            "ISO28178\nBEGIN_DATA_FORMAT\nSAMPLE_ID SAMPLE_NAME CMYK_C CMYK_M CMYK_Y CMYK_K LAB_L LAB_A LAB_B\nEND_DATA_FORMAT\nBEGIN_DATA\n{rows}\nEND_DATA\n"
+        )
+    };
+    assert_eq!(parse(file("1 \"paper\" 0 0 0 0 95 1 -6").as_bytes()).map(|p| p.len()), Some(1));
+    assert_eq!(parse(file("1 \"paper\"0 0 0 0 95 1 -6 7").as_bytes()), None);
 }
 
 /// A paper measured as black has no XYZ to make the other patches relative to.
