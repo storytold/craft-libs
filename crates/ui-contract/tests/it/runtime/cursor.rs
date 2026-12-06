@@ -307,9 +307,10 @@ fn the_black_arrow_stays_black_under_a_light_cursor_theme() {
     let themed = painted(&mut frames, PaintedCursor::arrow(false)).image.unwrap();
     let black = painted(&mut frames, PaintedCursor::BlackArrow).image.unwrap();
     let count = |image: &CustomCursorImage, dark: bool| {
-        image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200 && if dark { p[0] < 30 } else { p[0] > 225 }).count()
+        image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200 && p[..3].iter().all(|&c| if dark { c < 30 } else { c > 225 })).count()
     };
-    assert!(count(&black, true) > count(&black, false), "the black arrow's body is black, its edge white");
+    assert!(count(&black, true) > count(&black, false), "the black arrow's body is black");
+    assert!(count(&black, false) > 0, "the black arrow's edge is white");
     assert!(count(&themed, false) > count(&themed, true), "the plain arrow takes the theme's white cursor colour");
     assert_eq!((black.size, black.hotspot), (themed.size, themed.hotspot), "the same arrow, tip on the same hotspot");
 }
