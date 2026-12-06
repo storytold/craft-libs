@@ -820,6 +820,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         .filter(|press| press.button == craft_behavior::PointerButton::Primary && pointer && !on_part)
         .map(|press| press.origin)
         .filter(|at| core.visible.contains(*at));
+    let by_pointer = by_pointer || (decl.options.pointer_caret_on_focus && press.is_some());
     if arrived_before && !access_selected {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
@@ -900,9 +901,14 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
         && crate::runtime::focus::focused_rec(ctx)
             .and_then(|rec| crate::runtime::focus::origin(ctx, &rec))
             .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Open);
-    if by_pointer && decl.options.select_on_focus && !opened && !select_all {
-        state.select_on_click = true;
-        return;
+    if by_pointer && !opened && !select_all {
+        if decl.options.pointer_caret_on_focus {
+            return;
+        }
+        if decl.options.select_on_focus {
+            state.select_on_click = true;
+            return;
+        }
     }
     // A multi-line field that asks for it (`open_at_start`) opens on its first line with nothing selected, so the text
     // reads from its start.

@@ -236,6 +236,66 @@ fn opacity_and_flow_hold_one_to_a_hundred_percent_and_smoothing_still_takes_zero
     assert!(host.alerts.is_empty(), "and reports nothing: {:?}", host.alerts);
 }
 
+#[trial]
+fn brush_opacity_and_flow_keep_a_clicked_caret_and_select_on_double_click_or_tab() {
+    use craft_ui::testing::access::focused_key;
+
+    for label in ["Opacity", "Flow"] {
+        let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| {
+            v.opacity = 1.0;
+            v.flow = 1.0;
+        });
+        let field = fixture.by_label(label).expect("the Brush bar has the named field");
+        let text = fixture
+            .texts()
+            .iter()
+            .find(|run| run.text.starts_with("100") && field.rect.contains(run.rect.center()))
+            .expect("the field shows its initial number");
+        let at = Pos2::new(text.rect.left() + text.rect.width() * 0.40, text.rect.center().y);
+        fixture.click_at(at);
+        assert_eq!(focused_key(fixture.tree()), field.node);
+        let focused = fixture.focused().expect("the click focuses the field");
+        let (anchor, focus) = fixture.tree().text_selection(focused).expect("the focused field exposes its caret");
+        assert_eq!(anchor, focus, "a click places a caret in {label}");
+        assert!(focus.1 > 0 && focus.1 < 3, "the caret is between the digits: {focus:?}");
+        assert!(host.borrow().edits.is_empty(), "a click makes no edit");
+        fixture.type_text("5");
+        let want = format!("{}5{}", &"100"[..focus.1], &"100"[focus.1..]);
+        assert!(fixture.tree().value_of(field.node).is_some_and(|value| value.starts_with(&want)));
+
+        let (mut twice, _) = harness(PaintTool::Brush, EraserMode::Brush, |_| {});
+        let field = twice.by_label(label).expect("the Brush bar has the named field");
+        craft_ui::runtime::windows::WindowHost::of(twice.ctx()).inject_click(
+            egui::ViewportId::ROOT,
+            at,
+            craft_behavior::PointerButton::Primary,
+            2,
+            craft_keymap::Mods::NONE,
+            false,
+        );
+        twice.run_injected().idle(2);
+        assert_eq!(focused_key(twice.tree()), field.node);
+        let focused = twice.focused().expect("the double-click focuses the field");
+        let (anchor, focus) = twice.tree().text_selection(focused).expect("a double-click exposes its selection");
+        assert!(anchor.1.abs_diff(focus.1) >= 3, "double-click selects the number in {label}");
+    }
+
+    let (mut fixture, _) = harness(PaintTool::Brush, EraserMode::Brush, |_| {});
+    let opacity = fixture.by_label("Opacity").expect("the Opacity field");
+    let flow = fixture.by_label("Flow").expect("the Flow field");
+    fixture.click(&opacity);
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        if focused_key(fixture.tree()) == flow.node {
+            break;
+        }
+    }
+    assert_eq!(focused_key(fixture.tree()), flow.node, "Tab reaches Flow");
+    let focused = fixture.focused().expect("Tab focuses Flow");
+    let (anchor, focus) = fixture.tree().text_selection(focused).expect("Tab brings a selection to Flow");
+    assert!(anchor.1.abs_diff(focus.1) >= 3, "Tab still selects the number");
+}
+
 /// The Pencil's bar has the smoothing gear after Smoothing, its options waiting for an amount as on the Brush, and the
 /// brush tip's Angle after it (photocraft#11963, photocraft#11964): whole degrees from -180 to 180, a typed value past
 /// them kept at the closest end and reported once. The edit's `before` keeps the host's own angle, a fraction too, so

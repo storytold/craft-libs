@@ -418,6 +418,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// A pointer click places the caret in the number. Keyboard focus keeps the codec's normal selection rule.
+    #[must_use]
+    pub fn pointer_caret_on_focus(mut self, enabled: bool) -> Self {
+        self.options.pointer_caret_on_focus = enabled;
+        self
+    }
+
     /// Identifies the target of this field's edit, for a control reused across drawings or selections.
     /// Changing the key discards the previous draft, editor Undo/Redo and input-method composition even when the
     /// two bound values are equal. Late composition commits cannot enter the new target's draft.
