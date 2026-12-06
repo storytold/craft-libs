@@ -120,15 +120,10 @@ fn a_release_and_a_new_press_in_one_frame_give_two_gestures() {
     frames.frame(vec![pointer::moved(restart)], &mut show);
     let before_restart = value.borrow().expect("a value");
     assert!(before_restart > START, "the first scrub moved the value: {before_restart}");
-    eprintln!("DIAG a_release_and_a_new_press_in_one_frame_give_two_gestures: before restart {before_restart} {:?}", bounds(&events.borrow()));
     frames.frame(vec![pointer::release(restart), pointer::press(restart)], &mut show);
-    eprintln!("DIAG a_release_and_a_new_press_in_one_frame_give_two_gestures: release+press {:?} {:?}", value.borrow(), bounds(&events.borrow()));
     frames.frame(vec![pointer::moved(restart + Vec2::new(10.0, 0.0))], &mut show);
-    eprintln!("DIAG a_release_and_a_new_press_in_one_frame_give_two_gestures: move 10 {:?} {:?}", value.borrow(), bounds(&events.borrow()));
     frames.frame(vec![pointer::moved(restart + Vec2::new(20.0, 0.0))], &mut show);
-    eprintln!("DIAG a_release_and_a_new_press_in_one_frame_give_two_gestures: move 20 {:?} {:?}", value.borrow(), bounds(&events.borrow()));
     frames.frame(vec![pointer::release(restart + Vec2::new(20.0, 0.0))], &mut show);
-    eprintln!("DIAG a_release_and_a_new_press_in_one_frame_give_two_gestures: release {:?} {:?}", value.borrow(), bounds(&events.borrow()));
     frames.idle(2, &mut show);
     assert!(value.borrow().expect("a value") > before_restart, "the second scrub moved the value on");
     assert_eq!(
