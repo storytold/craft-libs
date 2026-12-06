@@ -3,7 +3,7 @@
 use super::fill::{Held, scrolled_fixture};
 use craft_behavior::ColumnWidth;
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, ContainerProps, Cx, Edit as _, EditResponse, MeasureCx, PlainData, Props as _, Role, Scroll, Show as _,
+    Bind, BindMut, Common, Component, ContainerProps, Cx, Edit as _, EditResponse, MeasureCx, Pages, PlainData, Props as _, Role, Scroll, Show as _,
     ShowContainer as _, Sizing, Tracked, bind_tracked,
 };
 use craft_ui::layout::{BodyLayout, RowAlign};
@@ -475,4 +475,50 @@ fn an_edit_rerun_measures_only_the_bodies_that_read_the_edited_value() {
     let mut fresh = Frames::new();
     fresh.idle(6, |ui| show(ui, Some(11), None));
     assert_eq!((reader_rect.get(), sibling.borrow().rect), edited, "the layout after the rerun equals a fresh measurement");
+}
+
+/// An edit of a value read only inside a measurement nested in an enclosing body's real run (a hidden page's body)
+/// reruns the pass, and the rerun measures the enclosing body again: its layout equals a fresh measurement of the
+/// edited content.
+#[trial]
+fn an_edit_of_a_value_a_nested_measurement_read_measures_the_enclosing_body_again() {
+    let record = egui::Id::unique("nested record");
+    let outer_body = RefCell::new(Seen::default());
+    let outer_rect = Cell::new(Rect::NOTHING);
+    // The hidden page's body reads the record when `reads`, which starts in the frame of the edit.
+    let show = |ui: &mut Ui, reads: bool, before: Option<usize>, after: Option<usize>| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), |ui| {
+            if let Some(at) = before {
+                inspect::point_at(ui.ctx(), record, Some(at));
+            }
+            let outer = Panel::new().layout(BodyLayout::row()).seen(&outer_body).id_salt("outer").show(ui, |ui, _| {
+                Pages::new("pages", &[0, 1], &0).show(ui, |ui, page| {
+                    if *page == 0 {
+                        Block::new(Vec2::new(40.0, 12.0)).show(ui);
+                        return;
+                    }
+                    Panel::new().layout(BodyLayout::row()).id_salt("hidden").show(ui, |ui, _| {
+                        let steps = if reads { inspect::pointed(ui.ctx(), record).unwrap_or(0) } else { 0 };
+                        Block::new(Vec2::new(40.0 + 10.0 * steps as f32, 12.0)).show(ui);
+                    });
+                });
+            });
+            outer_rect.set(outer.rect);
+            if let Some(at) = after {
+                inspect::point_at(ui.ctx(), record, Some(at));
+            }
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(6, |ui| show(ui, false, None, None));
+    let mut after = Some(11);
+    let passes = frames.frame(vec![], |ui| show(ui, true, None, after.take()));
+    let runs = last_pass_measuring_runs(&frames.ctx);
+    let edited = outer_rect.get();
+    assert_eq!(passes, 2, "the edit reruns the pass");
+    assert!(measured(&runs, &outer_body), "the rerun measures the enclosing body: {runs:?}");
+    assert!((edited.width() - 150.0).abs() < 0.5, "the enclosing body takes the edited width of the hidden page in the frame: {edited:?}");
+    let mut fresh = Frames::new();
+    fresh.idle(6, |ui| show(ui, true, Some(11), None));
+    assert_eq!(outer_rect.get(), edited, "the layout after the rerun equals a fresh measurement");
 }
