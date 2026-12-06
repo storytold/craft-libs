@@ -22,8 +22,9 @@
 //!   1. **Content Flush (`sync_file`)**: The staging file's payload is forced to non-volatile storage
 //!      (`F_FULLFSYNC` on macOS, `sync_all` on Windows/Linux) *before* the atomic rename.
 //!   2. **Directory Flush (`sync_dir`, Unix only)**: On Unix, flushing the parent directory table is
-//!      attempted *after* the rename on a best-effort basis. If directory sync fails, the error is ignored
-//!      because the rename has already committed and the destination has already been replaced.
+//!      done *after* the rename. If directory sync fails, the call returns an error that says the file
+//!      was saved but may not survive a power loss; the destination has already been replaced. A file
+//!      system that can't sync directories (`Unsupported` or `InvalidInput`) counts as success.
 //!   3. **Hardware Durability Limits**: While this enforces strict kernel dispatch order
 //!      (`sync_file < rename < sync_dir`), software flushes cannot guarantee data survival across
 //!      unbuffered drive controller write-caching or physical power cutoffs.
@@ -357,10 +358,17 @@ fn replace_with_options(
         restore_kept_attributes(&target, replaced);
     }
 
-    // The new bytes are in place; a failed directory fsync can't be undone and must not report
-    // the save as failed, so it is best effort.
-    let _ = fs.sync_dir(&dir);
-    Ok(())
+    sync_written_dir(fs, &dir, path)
+}
+
+/// Flush `dir` after `path` was put in place in it. A folder that can't be flushed on this file
+/// system (`Unsupported`, `InvalidInput`) counts as flushed; any other failure is reported, with
+/// the file already written.
+fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path) -> io::Result<()> {
+    match fs.sync_dir(dir) {
+        Err(e) if !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Err(written_error(e, path)),
+        _ => Ok(()),
+    }
 }
 
 /// A rename replaces a file the user can't write (Unix only needs the folder to be writable), so
@@ -693,9 +701,7 @@ fn create_with_options(
         return Err(write_error(e, path, &dir, existed));
     }
 
-    // The new file is in place; a failed directory fsync can't be undone and is best effort.
-    let _ = fs.sync_dir(&dir);
-    Ok(())
+    sync_written_dir(fs, &dir, path)
 }
 
 /// Copy `tmp` into `target`, which must not exist yet, and flush it. A partly written `target` is
@@ -896,6 +902,49 @@ fn permissions_error(e: io::Error, path: &Path) -> io::Error {
 fn attributes_error(e: io::Error, path: &Path) -> io::Error {
     let msg = format!("cannot save {}: the original's extended attributes cannot be kept ({e}){}", path.display(), unchanged(true));
     io::Error::new(e.kind(), msg)
+}
+
+fn written_error(e: io::Error, path: &Path) -> io::Error {
+    io::Error::new(e.kind(), NotFlushed { path: path.to_path_buf(), source: e })
+}
+
+/// The error inside an [`io::Error`] for a write whose file is in place but whose folder could not
+/// be flushed afterwards. The error keeps the flush failure's kind; [`written_but_not_flushed`]
+/// tells it apart from a write that did not happen.
+#[derive(Debug)]
+pub struct NotFlushed {
+    path: PathBuf,
+    source: io::Error,
+}
+
+impl NotFlushed {
+    /// The file that was written.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl std::fmt::Display for NotFlushed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} was saved, but its folder could not be flushed, so the save may not survive a power loss ({})",
+            self.path.display(),
+            self.source
+        )
+    }
+}
+
+impl std::error::Error for NotFlushed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// Whether `e` reports a file that was written and put in place, with only the folder flush after
+/// it failed ([`NotFlushed`]).
+pub fn written_but_not_flushed(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<NotFlushed>())
 }
 
 fn read_only_error(e: io::Error, path: &Path) -> io::Error {
