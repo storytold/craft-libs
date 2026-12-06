@@ -33,6 +33,8 @@ pub(crate) mod pasteboard;
 
 pub(crate) mod raster;
 
+pub(crate) mod rotate_angle_field;
+
 pub(crate) mod rulers;
 
 pub(crate) mod rotate_compass_overlay;
