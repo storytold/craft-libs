@@ -414,8 +414,11 @@ impl Look {
             .thumb(self.thumb)
             .short(self.short)
             .label(name.clone())
-            .pointer_modifiers(self.pointer_modifiers)
-            .edit_target(self.edit_target);
+            .pointer_modifiers(self.pointer_modifiers);
+        let slider = match self.edit_target {
+            Some(target) => slider.edit_target(target),
+            None => slider,
+        };
         let slider = if self.blank { slider.hide_empty_thumb() } else { slider };
         let slider = match self.pointer_model_step {
             Some(step) => slider.pointer_model_step(step),

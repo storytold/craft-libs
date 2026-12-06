@@ -119,8 +119,8 @@ impl ReadKind {
 
     fn read(self, catalog: &Catalog, face: &FaceInfo) -> FontRead {
         match self {
-            Self::Shape => FontRead::Shape(read_shape(catalog, face).unwrap_or_default()),
-            Self::Scripts => FontRead::Scripts(read_scripts(catalog, face).unwrap_or_default()),
+            Self::Shape => FontRead::Shape(read_shape(catalog, face, &mut |_| {}).unwrap_or_default()),
+            Self::Scripts => FontRead::Scripts(read_scripts(catalog, face, &mut |_| {}).unwrap_or_default()),
         }
     }
 }
@@ -439,7 +439,7 @@ impl FamilyInfos {
         if let Some(shape) = lock(&self.shapes).get(family) {
             return *shape;
         }
-        let shape = self.families.get(family).and_then(|i| read_shape(catalog, &i.regular)).unwrap_or_default();
+        let shape = self.families.get(family).and_then(|i| read_shape(catalog, &i.regular, &mut |_| {})).unwrap_or_default();
         lock(&self.shapes).insert(family.to_owned(), shape);
         shape
     }
@@ -478,7 +478,7 @@ impl FamilyInfos {
         if let Some(scripts) = lock(&self.scripts).get(family) {
             return scripts.clone();
         }
-        let scripts = self.families.get(family).and_then(|i| read_scripts(catalog, &i.regular)).unwrap_or_default();
+        let scripts = self.families.get(family).and_then(|i| read_scripts(catalog, &i.regular, &mut |_| {})).unwrap_or_default();
         lock(&self.scripts).insert(family.to_owned(), scripts.clone());
         scripts
     }
@@ -596,25 +596,20 @@ const INDIC_KA: u32 = 0x15;
 const INDIC_AA: u32 = 0x3E;
 
 /// The data of `face` for reading its tables: a face the app carries in its binary is read in place, without a copy.
-fn face_data(catalog: &Catalog, face: &FaceInfo) -> Option<FaceData> {
-    let data = catalog.face_data(face).ok();
-    #[cfg(feature = "screen-testing")]
-    READ_FROM.set(data.as_ref().map(|d| d.bytes().as_ptr()));
-    data
-}
-
-#[cfg(feature = "screen-testing")]
-thread_local! {
-    /// The bytes the last table read on this thread used, for regression trials.
-    static READ_FROM: Cell<Option<*const u8>> = const { Cell::new(None) };
+/// `seen` gets the bytes the read uses.
+fn face_data(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<FaceData> {
+    let data = catalog.face_data(face).ok()?;
+    seen(data.bytes());
+    Some(data)
 }
 
 /// The scripts a face covers: Latin, the basic Latin letters in its `cmap`; East Asian, its East Asian Windows code
 /// pages, CJK/kana/Hangul Unicode ranges, CJK ideographs in `cmap`, or a CJK localized name; Japanese, the JIS code
 /// page, the kana or CJK Unicode ranges of its `OS/2` table, or a Japanese family name; Thai, ก and า in its `cmap`;
-/// an Indic script, its letter KA and vowel sign AA in its `cmap` (no code page covers these scripts).
-fn read_scripts(catalog: &Catalog, face: &FaceInfo) -> Option<Vec<FontScript>> {
-    let data = face_data(catalog, face)?;
+/// an Indic script, its letter KA and vowel sign AA in its `cmap` (no code page covers these scripts). `seen` gets the
+/// bytes the read uses.
+fn read_scripts(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<Vec<FontScript>> {
+    let data = face_data(catalog, face, seen)?;
     let font = FontRef::from_index(data.bytes(), data.index()).ok()?;
     let map = font.charmap();
     let mapped = |c: char| map.map(c).is_some();
@@ -760,9 +755,9 @@ fn panose_contrast(panose: [u8; 10]) -> Option<Grade> {
 
 /// The x-height, contrast, case and figures of a face at its variation location (a named instance's), from its
 /// `OS/2` metrics (with `MVAR`'s deltas) and the outlines of `x`, `H`, `o`, `0` and the Latin letters. `None` when the
-/// face can't be loaded or states no units per em.
-fn read_shape(catalog: &Catalog, face: &FaceInfo) -> Option<Shape> {
-    let data = face_data(catalog, face)?;
+/// face can't be loaded or states no units per em. `seen` gets the bytes the read uses.
+fn read_shape(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<Shape> {
+    let data = face_data(catalog, face, seen)?;
     let font = FontRef::from_index(data.bytes(), data.index()).ok()?;
     let em = f32::from(font.head().ok()?.units_per_em());
     if em <= 0.0 {
@@ -1122,9 +1117,9 @@ pub fn replaced_reads_hold(jobs: &Arc<craft_host::ManualJobs>) -> (usize, usize)
 #[doc(hidden)]
 #[cfg(feature = "screen-testing")]
 pub fn table_reads(catalog: &Catalog, face: &FaceInfo) -> (Option<*const u8>, Option<*const u8>, Vec<FontScript>) {
-    READ_FROM.set(None);
-    let scripts = read_scripts(catalog, face).unwrap_or_default();
-    let scripts_from = READ_FROM.take();
-    let _ = read_shape(catalog, face);
-    (scripts_from, READ_FROM.take(), scripts)
+    let mut scripts_from = None;
+    let scripts = read_scripts(catalog, face, &mut |bytes| scripts_from = Some(bytes.as_ptr())).unwrap_or_default();
+    let mut shape_from = None;
+    let _ = read_shape(catalog, face, &mut |bytes| shape_from = Some(bytes.as_ptr()));
+    (scripts_from, shape_from, scripts)
 }
