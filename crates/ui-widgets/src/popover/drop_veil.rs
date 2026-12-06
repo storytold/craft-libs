@@ -2,13 +2,13 @@
 //! dims the body, frames it and shows a card with the label; a drop is reported in the output.
 
 use crate::contract::{
-    Access, Accessible as _, Common, Component, Container, ContainerProps, Cx, DropMark, DropOperation, Inner, MeasureCx, NoValue, OsFiles, Outcome,
-    Pad, PaintUi, PartsCx, Pointer as _, Politeness, Props as _, Remember as _, Role, ShowContainer, Sizing, WindowDropTarget, WordSetCx as _,
+    Accessible as _, Common, Component, Container, ContainerProps, Cx, DropMark, DropOperation, Inner, NoValue, OsFiles, Outcome, Pad, PaintUi,
+    PartsCx, Pointer as _, Politeness, Props as _, Remember as _, Role, ShowContainer, Sizing, WindowDropTarget, WordSetCx as _,
 };
-use crate::display::Text;
+use crate::display::StatusCard;
 use crate::runtime::drag;
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, Corners, Insets, Stateful, StyleCx, SurfaceKind, SurfaceLook, TypeRole, UiTokens};
+use crate::style::{ComponentStyle, Corners, StyleCx, SurfaceKind};
 use craft_behavior::{Metrics, Proposal, Sense};
 use egui::{Rect, Response, Ui};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,77 +22,6 @@ pub(crate) mod stories;
 pub struct DropVeilStyle {
     #[style(metrics)]
     metrics: Metrics,
-}
-
-/// The style of the veil's card: a popup surface with the dialog padding around its text.
-#[derive(Clone, Debug, PartialEq, ComponentStyle)]
-#[non_exhaustive]
-pub struct VeilCardStyle {
-    #[style(surface)]
-    surface: SurfaceLook,
-    #[style(metrics)]
-    metrics: Metrics,
-}
-
-/// The card of a veil: a popup surface around the label's `Text`, as wide and high as the text with its padding.
-#[derive(crate::contract::Component)]
-#[component(sample = VeilCard::sample)]
-struct VeilCard {
-    #[common]
-    common: Common,
-}
-
-impl VeilCard {
-    fn sample() -> Self {
-        VeilCard::new("Drop files here")
-    }
-
-    fn new(label: impl Into<Label>) -> Self {
-        VeilCard { common: Common::new() }.label(label)
-    }
-}
-
-impl Component for VeilCard {
-    const ROLE: Role = Role::LABEL;
-    const PARTS: bool = false;
-    const STOPS: bool = false;
-    const ALT_ROLES: &'static [Role] = &[Role::None];
-    const INPUT: craft_behavior::Input = craft_behavior::Input::Display;
-    const OVERLAYS: bool = false;
-    type Style = VeilCardStyle;
-    type Output = Response;
-
-    fn style(cx: &StyleCx<'_>, _: VeilCardStyleKey) -> VeilCardStyle {
-        let radius = UiTokens::corner(cx.tokens.shape.radius.surface);
-        let surface =
-            SurfaceLook::new(Stateful::new(cx.color(cx.tokens.color.surface.panel))).kind(SurfaceKind::Popup).radius(radius).corners(Corners::All);
-        VeilCardStyle { surface, metrics: Metrics::new().padding(Insets::uniform(cx.tokens.space.pad.roomy)) }
-    }
-
-    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> egui::Vec2 {
-        let padding = cx.style.metrics().padding;
-        let proposal = match cx.proposal {
-            Proposal::Width(width) => Proposal::Width((width - padding.start - padding.end).max(0.0)),
-            other => other,
-        };
-        cx.child("text", &mut card_text(cx.resolved.label.to_owned()), proposal)
-    }
-
-    fn sense(&self) -> Sense {
-        Sense::empty()
-    }
-
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
-        access.role(Role::None);
-    }
-
-    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.child("text", cx.content_rect, card_text(cx.resolved.label.to_owned()));
-    }
-
-    fn finish(self, cx: Cx<'_, Self>) -> Response {
-        cx.response.clone()
-    }
 }
 
 /// What a drop veil reports: its response and the files dropped on it in this pass.
@@ -196,11 +125,6 @@ impl DropVeil {
     }
 }
 
-/// The card's text.
-fn card_text(label: impl Into<Label>) -> Text {
-    Text::new(label).role(TypeRole::Title)
-}
-
 impl Component for DropVeil {
     const ROLE: Role = Role::GROUP;
     const OVERLAYS: bool = false;
@@ -218,7 +142,7 @@ impl Component for DropVeil {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let held = drag::active::<OsFiles>(cx.ui.ctx()).is_some_and(|files| !files.files.is_empty());
         self.card = held.then(|| {
-            let size = cx.child("card", &mut VeilCard::new(cx.label()), Proposal::Width(rect.width()));
+            let size = cx.child("card", &mut StatusCard::new(cx.label()), Proposal::Width(rect.width()));
             Rect::from_center_size(rect.center(), size)
         });
     }
@@ -248,7 +172,7 @@ impl Component for DropVeil {
         let draw = ui.draw();
         draw.surface(cx.rect, SurfaceKind::Scrim, Corners::None);
         if let Some(card) = self.card {
-            ui.child("card", card, VeilCard::new(cx.label()));
+            ui.child("card", card, StatusCard::new(cx.label()));
         }
     }
 

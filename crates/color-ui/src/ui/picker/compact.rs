@@ -2,7 +2,11 @@
 //! screen-pick button). The Full layout is in `full.rs`.
 
 use craft_theme::ColorModel;
+use craft_theme::variant::Tone;
+use craft_ui::buttons::Button;
+use craft_ui::choice::Swatch;
 use craft_ui::contract::{Bind, Entry, Gap, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
@@ -32,6 +36,10 @@ pub(super) struct Body<'a> {
     pub dynamic_tracks: bool,
     pub eyedropper: bool,
     pub eyedropper_busy: bool,
+    pub keeps_incomplete_hex: bool,
+    pub key: Option<String>,
+    pub panel_error: Option<Label>,
+    pub retry_panel: bool,
 }
 
 impl<'a> Body<'a> {
@@ -40,7 +48,32 @@ impl<'a> Body<'a> {
         match self.layout {
             ColorPickerLayout::Compact => self.compact(ui, pass, got),
             ColorPickerLayout::Full => self.full(ui, pass, got),
+            ColorPickerLayout::SystemPanel => self.system_panel(ui, pass, got),
         }
+        if self.retry_panel {
+            let words = Env::of(ui).words::<ColorPickerWords>();
+            self.choose_button(ui, &words, got);
+        }
+        if let Some(error) = &self.panel_error {
+            Text::new(error.clone()).tone(Tone::Bad).show(ui);
+        }
+    }
+
+    fn system_panel(&self, ui: &mut Ui, pass: &Pass<'a>, got: &mut Collected) {
+        let words = Env::of(ui).words::<ColorPickerWords>();
+        Row::new().show(ui, |ui, _| {
+            let _ = Swatch::new(words.new_color.clone(), pass.shown.color).show(ui);
+            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label(ui)).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
+            self.choose_button(ui, &words, got);
+        });
+    }
+
+    fn choose_button(&self, ui: &mut Ui, words: &ColorPickerWords, got: &mut Collected) {
+        let mut button = Button::new(words.choose_color.clone());
+        if let Some(key) = &self.key {
+            button = button.automation_key(format!("{key}.native"));
+        }
+        got.choose = button.show(ui).clicks > 0;
     }
 
     /// The area at plot proportions and the strip, which set the width, over rows across it: the channel rows of one
@@ -86,7 +119,7 @@ impl<'a> Body<'a> {
         }
         // The hex field at the row's start; the rest of the row puts the screen-pick button at its end.
         Row::new().fill_width().show(ui, |ui, _| {
-            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label()).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
+            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label(ui)).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
             Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| self.sample_button(ui, &words, got));
         });
     }
@@ -103,6 +136,9 @@ impl<'a> Body<'a> {
                 .names([channel_name(model, across, visible), channel_name(model, down, visible)])
                 .shape(shape);
             let mut strip = ColorStrip::new(channel_name(model, mode.strip(), visible), mode, Bind::given(values));
+            if let Some(key) = &self.key {
+                area = area.automation_key(format!("{key}.area"));
+            }
             if let Some(levels) = levels {
                 area = area.quantize(levels);
                 strip = strip.quantize(levels);
@@ -136,7 +172,9 @@ impl<'a> Body<'a> {
     pub(super) fn hex_field(&self, ui: &mut Ui, pass: &Pass<'a>, words: &ColorPickerWords, sizing: Option<Sizing>, got: &mut Collected) {
         let field =
             TextField::hex(words.hex.as_str().to_owned(), Bind::given(pass.shows(pass.shown.color.to_rgba()))).empty(pass.shown.color.to_rgba());
-        let field = if self.layout == ColorPickerLayout::Compact { field.submits() } else { field };
+        let field = if self.layout != ColorPickerLayout::Full { field.submits() } else { field };
+        let field = if self.keeps_incomplete_hex { field.keeps_rejected() } else { field };
+        let field = if let Some(key) = &self.key { field.automation_key(format!("{key}.hex")) } else { field };
         let edit = match sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,

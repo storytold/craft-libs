@@ -8,7 +8,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::HexField;
+use craft_ui::text::{HexField, HexPrefix};
 use egui::{Event, Key, Modifiers};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -111,6 +111,30 @@ fn a_pasted_colour_replaces_the_digits_with_or_without_its_hash() {
     paste(&mut fixture, "12");
     assert_eq!(text(&fixture), "FF880012", "a paste that is no colour is inserted at the caret");
     assert_eq!(*value.borrow(), start, "and the colour stays");
+}
+
+/// In a scope whose hex fields write the `#` (`HexPrefix::Hash`) the field's text starts with it, a typed colour still
+/// applies with or without it, and the field's row shows no `#` of its own before the field: the text holds the only
+/// one.
+#[trial]
+fn under_the_hash_prefix_the_field_writes_the_only_hash() {
+    let value = Rc::new(RefCell::new(Rgba::rgb(0xff, 0x88, 0x00)));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let side = HexField::hash_label(ui);
+        Field::new("Hex color").side(side).show(ui, |ui, _| HexField::hex("Hex color", Bind::bound(&mut *shown.borrow_mut())).show(ui));
+    });
+    fixture.root_value(HexPrefix::Hash);
+    fixture.settle();
+    assert_eq!(text(&fixture), "#FF8800", "the # leads the field's text");
+    assert!(!fixture.texts().iter().any(|run| run.text == HexField::HASH), "the row shows no # before the field");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("336699");
+    assert_eq!(*value.borrow(), Rgba::rgb(0x33, 0x66, 0x99), "digits typed without the # are a colour");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("#00ff00");
+    assert_eq!(*value.borrow(), Rgba::rgb(0x00, 0xff, 0x00), "and with it");
 }
 
 /// A content-sized hex field is as wide as its digits in the monospace face it draws them in, not in the body face:

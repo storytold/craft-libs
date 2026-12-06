@@ -27,6 +27,14 @@ name = "HistogramScale"
 old = "craft_ui::composites::histogram::HistogramScale"
 new = "craft_imaging::ui::histogram::HistogramScale"
 status = "moved"
+note = "Sqrt scales bin heights by the square root of their normalized counts."
+
+[[type]]
+name = "HistogramAxis"
+old = ""
+new = "craft_imaging::ui::histogram::HistogramAxis"
+status = "replaced"
+note = "Selects the direction in which histogram levels run."
 
 [[type]]
 name = "ChannelColor"

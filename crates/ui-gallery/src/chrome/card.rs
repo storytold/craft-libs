@@ -351,6 +351,7 @@ impl StoryBody {
             panel_pad: self.panel_pad,
         };
         let show = self.story.story.show;
+        state.data.sync_commands(ui.ctx());
         if state.dialog.hidden {
             state.note_start();
             if Button::new("Show dialog").show(ui).clicks == 0 {

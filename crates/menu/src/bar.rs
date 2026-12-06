@@ -203,7 +203,10 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
         .map(|((menu, title), level)| {
             // The commands the title holds, for the palette's callout; a built-in has no command of the app.
             let held = menu.children.iter().flat_map(node_commands).filter(|command| Builtin::of(command).is_none()).collect::<Vec<_>>();
-            let row = MenuTitle::new(title.label.clone(), move |ui| shared.show(ui, &menu.children, level)).holds(held);
+            let mut row = MenuTitle::new(title.label.clone(), move |ui| shared.show(ui, &menu.children, level)).holds(held);
+            if let Some(key) = &menu.key {
+                row = row.automation_key(key.as_str());
+            }
             match title.hidden {
                 Some(letter) => row.mnemonic(letter),
                 None => row,

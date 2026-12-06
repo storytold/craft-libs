@@ -53,5 +53,9 @@ fn without_an_opener_the_request_stays_for_the_integration() {
     craft_ui::install(&frames.ctx, install_spec()).expect("the runtime installs once");
     frames.idle(2, |_| {});
     frames.frame(Vec::new(), |ui| ask(ui, "https://example.com/help"));
-    assert_eq!(frames.opened(), [("https://example.com/help".to_owned(), true)], "the integration gets the request as it was asked");
+    assert_eq!(
+        frames.opened(),
+        [craft_ui::runtime::open::OpenRequest::url("https://example.com/help", true)],
+        "the integration gets the request as it was asked"
+    );
 }

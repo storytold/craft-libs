@@ -1625,16 +1625,23 @@ pub(crate) mod tests {
         for percent in [false, true] {
             let opening = Srgba::new(0.25, 2.000001, -0.125, 0.37);
             let (mut fixture, host) = float_rgb_panel(percent, opening);
-            type_rgb_channel(&mut fixture, 0, "0.12345679");
+            let typed = "0.12345679";
+            type_rgb_channel(&mut fixture, 0, typed);
             fixture.key(Key::Tab, Modifiers::NONE).settle();
             let after = host.get();
-            // design: allow[test/literal-size](a colour component value, not a size)
-            assert_eq!(after.r, 0.12345679_f32, "native component precision is independent of the stored percent setting");
+            assert_eq!(Some(after.r), typed.parse::<f32>().ok(), "native component precision is independent of the stored percent setting");
             assert_eq!([after.g, after.b, after.a], [opening.g, opening.b, opening.a]);
-            let tracks = fixture.by_role(craft_ui::contract::Role::SLIDER);
-            fixture.click_at(tracks[0].rect.center()).settle();
-            // design: allow[test/literal-size](a colour component range, not a size)
-            assert!((0.45..=0.55).contains(&host.get().r), "the Float RGB track still selects SDR components");
+            // The Float RGB track spans the SDR components, black to white, though the row holds an HDR value.
+            let track = fixture.by_role(craft_ui::contract::Role::SLIDER)[0].rect;
+            let inside = egui::vec2(1.0, 0.0);
+            fixture.click_at(track.left_center() + inside).settle();
+            let low = host.get().r;
+            fixture.click_at(track.right_center() - inside).settle();
+            let high = host.get().r;
+            fixture.click_at(track.center()).settle();
+            let middle = host.get().r;
+            assert_eq!([low, high], [Srgba::BLACK.r, Srgba::WHITE.r], "the Float RGB track's ends are SDR black and white");
+            assert!(low < middle && middle < high, "the track's middle selects an SDR component between its ends: {middle}");
             assert_eq!([host.get().g, host.get().b, host.get().a], [opening.g, opening.b, opening.a]);
         }
         for bounded in [false, true] {

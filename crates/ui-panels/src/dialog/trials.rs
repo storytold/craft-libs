@@ -18,7 +18,7 @@ use crate::list::{List, ListRow};
 use crate::runtime::overlay::CloseReason;
 use crate::sections::{DialogRole, FooterButton};
 use crate::testing::input::key_press;
-use crate::testing::relations::{aligned_left, apart_above, grows_with, inside, off_foot, same_column};
+use crate::testing::relations::{aligned_left, apart_above, centred_across, grows_with, inside, off_foot, same_column};
 use crate::testing::{Fixture, Frames, trial};
 use crate::text::TextField;
 use craft_behavior::{ColumnWidth, keyed};
@@ -579,6 +579,7 @@ fn a_dialog_moves_by_its_title_band_stays_on_screen_and_reopens_where_left() {
         fixture.by_role(Role::HEADING).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Options")).expect("the title band")
     };
     let start = dialog(&fixture);
+    assert!(centred_across(start, fixture.ctx().content_rect()), "the dialog opens centred across the window");
 
     let from = start.center_bottom() + IN_BODY;
     fixture.drag_at(from, BODY_DRAG).settle();
@@ -1198,6 +1199,156 @@ fn an_armed_answer_waits_until_its_prompt_was_seen() {
     assert_eq!(closed.get(), Some(CloseReason::Activated), "after the delay the answer takes the click");
 }
 
+#[trial]
+fn escape_on_a_prompt_without_cancel_answers_cancel() {
+    let prompt = || {
+        StandardPrompt::custom("Continue?")
+            .button(PromptChoice::Proceed, "Continue")
+            .button(PromptChoice::Alternate, "Other")
+            .alternate_role(DialogRole::Alternative)
+    };
+    assert_eq!(prompt_answer_to(prompt(), Key::Escape), Some(PromptChoice::Cancel));
+    assert_eq!(prompt_answer_to(link_prompt(), Key::Escape), Some(PromptChoice::Cancel));
+    let (host, mut fixture) = hosted(prompt());
+    let close = fixture.by_label("Close").expect("close action");
+    fixture.click(&close).idle(2);
+    assert!(
+        matches!(host.borrow_mut().take::<StandardPrompt>(), Some(DialogResult::Ok(answer)) if answer.choice == PromptChoice::Cancel && !answer.skip)
+    );
+}
+
+#[trial]
+fn a_prompts_footer_buttons_answer_to_its_key() {
+    let prompt = || {
+        StandardPrompt::custom("Continue?")
+            .button(PromptChoice::Proceed, "Continue")
+            .button(PromptChoice::Alternate, "Other")
+            .button(PromptChoice::Cancel, "Cancel")
+            .automation_key("question")
+    };
+    for (part, expected) in [("ok", PromptChoice::Proceed), ("cancel", PromptChoice::Cancel), ("alternate", PromptChoice::Alternate)] {
+        let (host, mut fixture) = hosted(prompt());
+        let key = format!("question.{part}");
+        let node = fixture.tree().keys().into_iter().find(|node| fixture.tree().key_of(*node) == Some(key.as_str())).expect("keyed footer button");
+        let target = fixture.target(node).expect("footer button has bounds");
+        fixture.click(&target).idle(2);
+        assert!(
+            matches!(host.borrow_mut().take::<StandardPrompt>(), Some(DialogResult::Ok(answer)) if answer.choice == expected),
+            "{key} answers {expected:?}"
+        );
+    }
+    let (_, fixture) = hosted(StandardPrompt::custom("Continue?").button(PromptChoice::Proceed, "Continue"));
+    assert!(fixture.tree().keys().into_iter().all(|node| fixture.tree().key_of(node).is_none()), "an unkeyed prompt gives its buttons no keys");
+}
+
+#[trial]
+fn a_blocked_save_gives_no_save_answer_and_refuses_the_script_choice() {
+    let (host, fixture) =
+        hosted(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster").save_blocked(Some("Unavailable".into()))));
+    let save = fixture.by_label("Save").or_else(|| fixture.by_label("Yes")).expect("Save is shown");
+    assert!(fixture.tree().is_disabled_key(save.node));
+    let mut host = host.borrow_mut();
+    let dialog = host.get_mut::<HostedUnsavedChangesDialog>().expect("open dialog");
+    let ctx = fixture.ctx();
+    assert!(dialog.confirm(ctx).is_none());
+    let value = serde_json::json!("save");
+    assert_eq!(dialog.set_json_field(ctx, "choice", value.clone()), Err(super::FieldRefusal::Rejects(&value).message("choice")));
+    assert!(dialog.json_fields().is_some_and(|fields| fields["saveBlocked"] == "Unavailable"));
+    dialog.set_save_blocked(None);
+    assert!(dialog.set_json_field(ctx, "choice", serde_json::json!("save")).is_ok());
+    assert!(dialog.confirm(ctx).is_some_and(|answer| answer.answer == CloseAnswer::Save));
+}
+
+#[trial]
+fn a_recovery_offer_shows_its_note_and_location_and_escape_answers_nothing() {
+    let document = || RecoveredDocument::new("poster", "poster", Duration::from_secs(30)).note("Session ended").location("Recovery folder");
+    let (host, mut fixture) = hosted(RecoveryDialog::new(document()));
+    assert!(fixture.by_label("Session ended").is_some());
+    assert!(fixture.by_label("Recovery folder").is_some());
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(matches!(host.borrow_mut().take::<RecoveryDialog>(), Some(DialogResult::Cancel)));
+    let (host, mut fixture) = hosted(RecoveryDialog::new(document()));
+    let close = fixture.by_label("Close").expect("close action");
+    fixture.click(&close).idle(2);
+    assert!(matches!(host.borrow_mut().take::<RecoveryDialog>(), Some(DialogResult::Cancel)));
+    let (host, mut fixture) = hosted(RecoveryDialog::new(document()).remaining(2));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<RecoveryDialog>().expect("open dialog");
+        assert!(dialog.set_json_field(fixture.ctx(), "applyToAll", serde_json::json!(true)).is_ok());
+        assert!(dialog.confirm(fixture.ctx()).is_some_and(|answer| answer.apply_to_all));
+    }
+    fixture.key(Key::Enter, Modifiers::NONE).idle(2);
+    assert!(
+        matches!(host.borrow_mut().take::<RecoveryDialog>(), Some(DialogResult::Ok(answer)) if answer.answer == RecoveryAnswer::Recover && answer.apply_to_all)
+    );
+    for (label, expected) in [("Discard", RecoveryAnswer::Discard), ("Recover", RecoveryAnswer::Recover)] {
+        let (host, mut fixture) = hosted(RecoveryDialog::new(document()));
+        let button = fixture.by_label(label).expect("recovery answer button");
+        fixture.click(&button).idle(2);
+        assert!(matches!(host.borrow_mut().take::<RecoveryDialog>(), Some(DialogResult::Ok(answer)) if answer.answer == expected));
+    }
+}
+
+#[trial]
+fn the_session_list_answers_for_the_chosen_row_and_not_now_keeps_every_copy() {
+    let dialog = || {
+        let documents = ["first", "second"].map(|key| RecoveredDocument::new(key, key, Duration::from_secs(30)));
+        RecoveryDialog::sessions(documents).expect("documents to offer")
+    };
+    assert!(RecoveryDialog::sessions([]).is_none());
+    let (host, mut fixture) = hosted(dialog());
+    let later = fixture.by_label("Not Now").expect("Not Now answer");
+    fixture.click(&later).idle(2);
+    assert!(matches!(host.borrow_mut().take::<RecoveryDialog>(), Some(DialogResult::Cancel)));
+    for (label, expected) in [("Discard", RecoveryAnswer::Discard), ("Recover", RecoveryAnswer::Recover)] {
+        let (host, mut fixture) = hosted(dialog());
+        let rows = fixture.by_role(Role::RADIO_BUTTON);
+        assert_eq!(rows.len(), 2, "one row per session");
+        fixture.click(&rows[1]).idle(2);
+        assert!(host.borrow_mut().get_mut::<RecoveryDialog>().is_some_and(|dialog| dialog.document().key == "second"));
+        let button = fixture.by_label(label).expect("recovery answer button");
+        fixture.click(&button).idle(2);
+        let taken = host.borrow_mut().take::<RecoveryDialog>();
+        assert!(matches!(taken, Some(DialogResult::Ok(answer)) if answer.answer == expected && answer.document == 1 && !answer.apply_to_all));
+    }
+    let (host, fixture) = hosted(RecoveryDialog::sessions([RecoveredDocument::new("only", "only", Duration::from_secs(30))]).expect("a document"));
+    assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "a single session lists no rows");
+    let mut host = host.borrow_mut();
+    let dialog = host.get_mut::<RecoveryDialog>().expect("open dialog");
+    assert!(dialog.set_json_field(fixture.ctx(), "document", serde_json::json!("missing")).is_err());
+}
+
+/// Shown without a host, the session list keeps the chosen row across passes itself, so Recover answers for it.
+#[trial]
+fn an_unhosted_session_list_keeps_the_chosen_row_until_the_answer() {
+    let answered = Rc::new(RefCell::new(None));
+    let seen = Rc::clone(&answered);
+    let mut fixture = Fixture::new(move |ui| {
+        let documents = ["first", "second"].map(|key| RecoveredDocument::new(key, key, Duration::from_secs(30)));
+        let shown = RecoveryDialog::sessions(documents).expect("documents to offer").show(ui);
+        if let Some(choice) = shown.answer {
+            *seen.borrow_mut() = Some(choice);
+        }
+    });
+    fixture.settle();
+    let rows = fixture.by_role(Role::RADIO_BUTTON);
+    assert_eq!(rows.len(), 2, "one row per session");
+    fixture.click(&rows[1]).idle(2);
+    let recover = fixture.by_label("Recover").expect("Recover answer");
+    fixture.click(&recover).idle(2);
+    let choice = answered.borrow_mut().take().expect("Recover answers");
+    assert!(choice.answer == RecoveryAnswer::Recover && choice.document == 1, "the answer is for the chosen row");
+}
+
+#[trial]
+fn unsaved_dialog_exposes_its_stable_automation_key() {
+    let mut fixture = Fixture::new(|ui| {
+        UnsavedChangesDialog::new(CloseScope::Close, "Document").automation_key("unsaved").show(ui);
+    });
+    fixture.settle();
+    assert_eq!(fixture.tree().find_key("unsaved").len(), 1);
+}
 /// The default size of the dialog in the trial below.
 const OPTIONS_SIZE: Vec2 = Vec2::new(700.0, 400.0);
 

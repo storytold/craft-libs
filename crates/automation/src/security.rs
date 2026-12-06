@@ -371,6 +371,12 @@ fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     }
 }
 
+/// The given server token: `supplied` (validated) or an existing `token_file`'s content, read with the file checks of
+/// [`server_token`]. Neither given, or a missing file, is an error; it never generates or writes a token.
+pub fn given_server_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
+    given_token(supplied, token_file)?.ok_or_else(|| AutomationError::BadRequest("a control token or token file is required".into()))
+}
+
 /// The server's token, lower-cased. Both given is
 /// `BadRequest("use either a control token or a control token file, not both")`. `supplied` is
 /// validated. Neither given: a generated token. A `token_file` that exists is read: it must be a
@@ -428,18 +434,20 @@ pub fn client_token(
     flags: &crate::args::FlagNames,
     env: &crate::args::EnvNames,
 ) -> Result<String, AutomationError> {
-    if supplied.is_some() && token_file.is_some() {
-        return Err(token_conflict());
-    }
-    if let Some(token) = supplied {
-        validate_token(token)?;
-        return Ok(token.to_ascii_lowercase());
-    }
-    match token_file {
-        Some(path) => read_token_file(path).map(|v| v.to_ascii_lowercase()),
-        None => {
-            Err(AutomationError::BadRequest(format!("bridge mode needs {}, {}, {}, or {}", flags.token, flags.token_file, env.token, env.token_file)))
+    given_token(supplied, token_file)?.ok_or_else(|| {
+        AutomationError::BadRequest(format!("bridge mode needs {}, {}, {}, or {}", flags.token, flags.token_file, env.token, env.token_file))
+    })
+}
+
+fn given_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<Option<String>, AutomationError> {
+    match (supplied, token_file) {
+        (Some(_), Some(_)) => Err(token_conflict()),
+        (Some(token), None) => {
+            validate_token(token)?;
+            Ok(Some(token.to_ascii_lowercase()))
         }
+        (None, Some(path)) => read_token_file(path).map(|token| Some(token.to_ascii_lowercase())),
+        (None, None) => Ok(None),
     }
 }
 

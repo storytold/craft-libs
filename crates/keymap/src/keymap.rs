@@ -46,7 +46,6 @@ pub enum Lookup {
 
 /// What a press runs, by catalog position.
 enum Winners {
-    None,
     Run(usize),
     Cycle(Vec<usize>),
 }
@@ -450,8 +449,7 @@ impl Keymap {
 
     /// The command a hold of `chord` runs where it applies, ranked as the other lookups rank.
     pub fn hold_of(&self, chord: &Chord, active: &Active<'_>) -> Option<CommandRef> {
-        match self.winners(Trigger { chord: chord.effective(self.platform), press: PressKind::Hold }, active, &[], &|_| true) {
-            Winners::None => None,
+        match self.winners(Trigger { chord: chord.effective(self.platform), press: PressKind::Hold }, active, &[], &|_| true)?.0 {
             Winners::Run(i) => Some(self.catalog[i].command.clone()),
             Winners::Cycle(cycle) => cycle.first().map(|&i| self.catalog[i].command.clone()),
         }
@@ -471,24 +469,38 @@ impl Keymap {
     /// [`lookup_nested`](Self::lookup_nested) among the commands `accept` takes: the bindings of a command it refuses
     /// (one disabled where the press lands) are passed over, so the chord's next binding, in an outer scope, runs.
     pub fn lookup_where(&self, chord: &Chord, double: bool, active: &Active, outer: &[&str], accept: &dyn Fn(&CommandRef) -> bool) -> Lookup {
+        self.ranked_lookup(chord, double, active, outer, accept).map_or(Lookup::None, |(_, lookup)| lookup)
+    }
+
+    /// [`lookup_where`](Self::lookup_where) with the rank of the scope its binding holds in ([`Scopes::rank_nested`],
+    /// lower is nearer the focus); `None` when no binding matches.
+    pub(crate) fn ranked_lookup(
+        &self,
+        chord: &Chord,
+        double: bool,
+        active: &Active,
+        outer: &[&str],
+        accept: &dyn Fn(&CommandRef) -> bool,
+    ) -> Option<(u8, Lookup)> {
         let command = |i: usize| self.catalog[i].command.clone();
-        match self.winners(
+        let (winners, rank) = self.winners(
             Trigger { chord: chord.effective(self.platform), press: if double { PressKind::Double } else { PressKind::Single } },
             active,
             outer,
             accept,
-        ) {
-            Winners::None => Lookup::None,
+        )?;
+        let lookup = match winners {
             Winners::Run(i) => Lookup::Run(command(i)),
             Winners::Cycle(cycle) => Lookup::Cycle(cycle.into_iter().map(command).collect()),
-        }
+        };
+        Some((rank, lookup))
     }
 
     /// The commands, by catalog position, that a press of the effective trigger `want` runs with `active` focus, among
-    /// the commands `accept` takes.
-    fn winners(&self, want: Trigger, active: &Active, outer: &[&str], accept: &dyn Fn(&CommandRef) -> bool) -> Winners {
+    /// the commands `accept` takes, with the rank of the scope they hold in; `None` when none does.
+    fn winners(&self, want: Trigger, active: &Active, outer: &[&str], accept: &dyn Fn(&CommandRef) -> bool) -> Option<(Winners, u8)> {
         let held = active.typing && !self.typing.fires(&want.chord, self.platform);
-        let Some(holders) = self.by_trigger.get(&want) else { return Winners::None };
+        let holders = self.by_trigger.get(&want)?;
         // Each command's nearest rank; `holders` is in catalog order.
         let mut ranks: Vec<(usize, u8)> = Vec::new();
         for &(i, k) in holders {
@@ -505,10 +517,10 @@ impl Keymap {
                 _ => ranks.push((i, r)),
             }
         }
-        let Some(best) = ranks.iter().map(|(_, r)| *r).min() else { return Winners::None };
+        let best = ranks.iter().map(|(_, r)| *r).min()?;
         let winners: Vec<usize> = ranks.iter().filter(|(_, r)| *r == best).map(|(i, _)| *i).collect();
-        match winners.as_slice() {
-            [] => Winners::None,
+        let winners = match winners.as_slice() {
+            [] => return None,
             [i] => Winners::Run(*i),
             [first, rest @ ..] => {
                 if rest.iter().all(|j| self.same_group(*first, *j)) {
@@ -517,7 +529,8 @@ impl Keymap {
                     Winners::Run(*first)
                 }
             }
-        }
+        };
+        Some((winners, best))
     }
 
     /// The chord a menu row, a tooltip or a button shows for `command`: its first single-press binding, one in its
@@ -560,9 +573,9 @@ impl Keymap {
                 ScopeKind::Context => Active { panel: None, contexts: &name, typing: false },
             };
             match self.winners(Trigger { chord: trigger.chord.effective(self.platform), press: PressKind::Single }, &active, &[], &|_| true) {
-                Winners::None => false,
-                Winners::Run(j) => j == i,
-                Winners::Cycle(cycle) => cycle.contains(&i),
+                None => false,
+                Some((Winners::Run(j), _)) => j == i,
+                Some((Winners::Cycle(cycle), _)) => cycle.contains(&i),
             }
         };
         single().filter(|(_, scope)| scope == home).chain(single().filter(|(_, scope)| scope != home)).find(runs).map(|(trigger, _)| trigger.chord)

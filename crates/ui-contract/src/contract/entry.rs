@@ -34,6 +34,8 @@ struct Item<T> {
     description: Option<Label>,
     checked: bool,
     stepped: bool,
+    key: Option<std::sync::Arc<str>>,
+    full_key: Option<std::sync::Arc<str>>,
 }
 
 impl<T> Entry<T> {
@@ -50,6 +52,8 @@ impl<T> Entry<T> {
                 description: None,
                 checked: false,
                 stepped: true,
+                key: None,
+                full_key: None,
             })),
         }
     }
@@ -70,6 +74,26 @@ impl<T> Entry<T> {
     pub fn icon(mut self, icon: impl Into<IconSpec<'static>>) -> Self {
         if let Row::Item(item) = &mut self.row {
             item.icon = Some(icon.into());
+        }
+        self
+    }
+
+    /// A stable key for the entry: the component that shows it names the entry's node `<owner key>.<key>`. A heading
+    /// or separator takes none.
+    #[must_use]
+    pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.key = Some(key.into());
+        }
+        self
+    }
+
+    /// A whole key for the entry: the component that shows it names the entry's node `key` as it is, with no owner
+    /// key before it. A heading or separator takes none.
+    #[must_use]
+    pub fn full_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.full_key = Some(key.into());
         }
         self
     }
@@ -166,6 +190,22 @@ impl<T> Entry<T> {
     pub fn icon_spec(&self) -> Option<&IconSpec<'static>> {
         match &self.row {
             Row::Item(item) => item.icon.as_ref(),
+            Row::Heading(_) | Row::Separator => None,
+        }
+    }
+
+    /// The key set with `key`; `None` for an unkeyed entry, a heading or a separator.
+    pub fn key_text(&self) -> Option<&str> {
+        match &self.row {
+            Row::Item(item) => item.key.as_deref(),
+            Row::Heading(_) | Row::Separator => None,
+        }
+    }
+
+    /// The whole key set with `full_key`; `None` for an entry without one, a heading or a separator.
+    pub fn full_key_text(&self) -> Option<&str> {
+        match &self.row {
+            Row::Item(item) => item.full_key.as_deref(),
             Row::Heading(_) | Row::Separator => None,
         }
     }

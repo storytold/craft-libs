@@ -1,2 +1,18 @@
 config_version = 1
 
+
+[[exception]]
+name = "row-placement-test-fixture-bar-inset"
+kind = "marker"
+rule = "literal-size/vec2"
+path = "crates/ui-widgets/src/list/row/placement.rs"
+reason = "The placement tests' fixed size set gives the stripe bar a literal inset, as it gives every other size a literal."
+count = 1
+
+[[exception]]
+name = "row-placement-test-fixture-bar-corner"
+kind = "marker"
+rule = "literal-size/corner-radius"
+path = "crates/ui-widgets/src/list/row/placement.rs"
+reason = "The placement tests' fixed size set gives the stripe bar a literal corner, as it gives every other size a literal."
+count = 1

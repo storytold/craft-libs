@@ -14,6 +14,7 @@
 //! if let Some(pick) = tool.take() {
 //!     *(if pick.background { &mut background } else { &mut foreground }) = pick.color;
 //! }
+//! if tool.cancelled() { dismiss_eyedropper(); }
 //! ```
 
 use std::f32::consts::{PI, TAU};
@@ -22,7 +23,7 @@ use craft_behavior::kurbo::Point;
 use craft_behavior::{CancelReason, Cursor, EditEvents, IconId, PaintedCursor};
 use craft_host::target::Os;
 use craft_theme::Srgba;
-use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
+use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, EditResponse, Entry, Outcome, Pattern, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Elide, Shade, Text};
@@ -286,14 +287,32 @@ pub struct EyedropperTool<'a> {
     sample: Box<dyn FnMut([f64; 2], SampleSize, SampleSource) -> Option<Srgba> + 'a>,
     held: Option<EyedropperRing>,
     picked: Option<EyedropperPick>,
+    dismissed: bool,
     foreground: Srgba,
+    crosshair: bool,
 }
 
 impl<'a> EyedropperTool<'a> {
     /// A tool sampling through `sample` with the document point, the sample size and the source (`None` outside the
     /// document).
     pub fn new(options: EyedropperOptions, sample: impl FnMut([f64; 2], SampleSize, SampleSource) -> Option<Srgba> + 'a) -> Self {
-        EyedropperTool { options, sample: Box::new(sample), held: None, picked: None, foreground: Srgba::rgb(0.0, 0.0, 0.0) }
+        EyedropperTool {
+            options,
+            sample: Box::new(sample),
+            held: None,
+            picked: None,
+            dismissed: false,
+            foreground: Srgba::rgb(0.0, 0.0, 0.0),
+            crosshair: false,
+        }
+    }
+
+    /// Shows the crosshair over the canvas in place of the pipette, whatever the precise-cursor setting: a host whose
+    /// sampler points at a pixel grid (a video monitor) asks for it.
+    #[must_use]
+    pub fn crosshair(mut self) -> Self {
+        self.crosshair = true;
+        self
     }
 
     /// The current foreground colour: the lower half of the sampling ring.
@@ -319,6 +338,11 @@ impl<'a> EyedropperTool<'a> {
     /// The newest pick, once.
     pub fn take(&mut self) -> Option<EyedropperPick> {
         self.picked.take()
+    }
+
+    /// Whether Escape dismissed the tool since the last call.
+    pub fn cancelled(&mut self) -> bool {
+        std::mem::take(&mut self.dismissed)
     }
 
     fn sample_at(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
@@ -371,6 +395,15 @@ impl CanvasTool for EyedropperTool<'_> {
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
         self.held = None;
         self.picked = None;
+        self.dismissed = false;
+    }
+
+    fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
+        if matches!(key, ToolKey::Cancel) {
+            self.dismissed = true;
+            return true;
+        }
+        false
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
@@ -391,9 +424,10 @@ impl CanvasTool for EyedropperTool<'_> {
         draw.stroke(&ring(inner), StrokeWidth::Hairline, style.color(tokens.color.overlay.halo));
     }
 
-    /// The pipette with its tip on the sampled pixel (the icon's lower left, in its 24-unit box).
+    /// The pipette with its tip on the sampled pixel (the icon's lower left, in its 24-unit box); the crosshair with
+    /// precise cursors or [`EyedropperTool::crosshair`].
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        if cx.precise() {
+        if self.crosshair || cx.precise() {
             return PaintedCursor::Crosshair.into();
         }
         PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None).into()

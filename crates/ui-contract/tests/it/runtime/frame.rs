@@ -176,7 +176,7 @@ fn gate(refuses: bool) -> CommandInput {
 
 /// A modal layer with an empty body.
 #[derive(craft_ui::contract::Component)]
-#[component(container, unregistered)]
+#[component(container, overlay, unregistered)]
 struct Modal {
     #[common]
     common: Common,
@@ -294,6 +294,46 @@ fn a_command_state_change_with_no_input_repaints_the_settled_region() {
     scene.settle(&mut frames);
     assert_eq!(scene.frame(&mut frames), 0, "it settles again");
     assert!(!scene.disabled(&mut frames), "a settled frame keeps Apply enabled");
+}
+
+/// A control bound to a command the modal rule blocks, in the window behind a modal layer: under the default dim
+/// backdrop it shows disabled; under `ModalBackdrop::Clear` (the window behind stays as it is, FilmCraft's) it keeps
+/// its enabled look, as production's tools and buttons stay lit behind its dialogs. The access tree hides what sits
+/// behind the layer, so the probe's own resolved state is read.
+#[trial]
+fn a_control_behind_a_modal_keeps_its_look_under_a_clear_backdrop() {
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::style::ModalBackdrop;
+    let enabled = |backdrop: ModalBackdrop| {
+        let seen = RefCell::new(Seen::default());
+        let open = Cell::new(false);
+        let show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(backdrop);
+                },
+                |ui| {
+                    in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 80.0)), |ui| {
+                        Probe::new(&seen).command(Shown::Apply).show(ui);
+                    });
+                    if open.get() {
+                        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                        Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+                    }
+                },
+            );
+        };
+        let mut frames = Frames::new();
+        frames.idle(30, show);
+        let before = seen.borrow().enabled;
+        open.set(true);
+        frames.idle(30, show);
+        let under = seen.borrow().enabled;
+        (before, under)
+    };
+    assert_eq!(enabled(ModalBackdrop::Dim), (true, false), "under the dim backdrop the blocked control shows disabled behind the modal");
+    assert_eq!(enabled(ModalBackdrop::Clear), (true, true), "under the clear backdrop the blocked control keeps its enabled look behind the modal");
 }
 
 /// fx.F23's count relation: a frame given a new gate closure that answers as the last one did resolves every reader to

@@ -43,6 +43,8 @@ pub enum EscapeRule {
     /// Escape clears the text and commits the empty text; it never restores. A host passes Escape on only while
     /// the text is already empty (a search field).
     Clear,
+    /// Escape ends the run as leaving the field does: the draft commits and the field gives up focus.
+    Keep,
 }
 
 /// What typing did to the run.

@@ -6,7 +6,7 @@
 //!
 //! ```ignore
 //! let frame = ScopeFrame::histogram(HistogramSet::new(&channels).original(adjusted_over.as_deref()).stale(stale))
-//!     .vectorscope(VectorscopeFrame { counts: &scope.counts, hues: HUES, saturations: SATURATIONS, hover: pointer_sample })
+//!     .vectorscope(VectorscopeFrame::new(&scope.counts, HUES, SATURATIONS, pointer_sample))
 //!     .clipping(ClippingFrame { shadows, highlights });
 //! let out = ScopePanel::new(&mut state.scope).frame(&frame).sources(&sources).markers(&marks).show(ui);
 //! if out.refresh { uncached_refresh(app); }
@@ -23,23 +23,28 @@
 //! | Commands | [`ScopeCommand`], [`ScopePanel::panel_rows`], [`ScopePanel::run_command`], [`ScopeMenuAction`] |
 //! | Clipping | [`ClipWarning`], [`ClippingOverlay`], [`ClippingMode`], [`ClippingWarnings`], [`ClippingDiagnostic`] |
 //! | Vectorscope alone | [`VectorscopePlot`], [`scope_point`] |
+//! | Video scopes | [`VideoScopes`], [`VideoScopeFrame`], [`VideoScope`] |
 
 pub(crate) mod clipping;
+pub(crate) mod levels;
 mod menu;
 pub(crate) mod panel;
 mod plot;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 pub(crate) mod vectorscope;
+pub(crate) mod video;
 mod words;
 pub(crate) mod zones;
 
 pub use clipping::{ClipWarning, ClippingDiagnostic, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings};
+pub use levels::{ChannelLayout, LevelCodes, LevelFrame, LevelPlot, LevelPlotStyle, LevelScale};
 pub use menu::{ScopeCommand, ScopeMenuAction};
 pub use panel::{
     COLORS_CHANNEL, ChannelOverlay, HistogramSet, ScopeChannel, ScopeFrame, ScopePanel, ScopePanelOutput, ScopePanelState, ScopeReadout,
     ScopeSettings, ScopeSource, ScopeView,
 };
-pub use vectorscope::{VectorscopeFrame, VectorscopePlot, scope_point};
+pub use vectorscope::{ScopeTarget, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, scope_point};
+pub use video::{ScopeCells, VideoScope, VideoScopeFrame, VideoScopes, video_scope_cells};
 pub use words::ScopeWords;
 pub use zones::{ToneZone, ToneZones, ZoneScale, ZoneValues};

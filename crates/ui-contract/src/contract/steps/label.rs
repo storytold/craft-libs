@@ -85,7 +85,7 @@ pub(crate) fn scrub_by_label<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
 /// [`scrub_by_label`] apart from the component type. It reads the component's scrub twice, once for its sources and
 /// its numbers and once for the press (`ValueSteps::scrub_press`).
 fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
-    use craft_behavior::{PressCancel, PressPhase};
+    use craft_behavior::PressPhase;
     if !v.read_scrub() {
         return;
     }
@@ -131,11 +131,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             }
         }
         PressPhase::Release { .. } if running => v.commit(),
-        PressPhase::Cancel { reason, .. } if running => v.cancel(match reason {
-            PressCancel::Escape => CancelReason::Escape,
-            PressCancel::Removed => CancelReason::Removed,
-            _ => CancelReason::Blur,
-        }),
+        PressPhase::Cancel { reason, .. } if running => v.cancel(reason.into()),
         _ => {}
     }
 }

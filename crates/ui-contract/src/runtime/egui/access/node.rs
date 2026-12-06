@@ -52,6 +52,8 @@ impl NodeAction {
 
 /// Everything one node says, decided by `runtime::access`.
 pub(crate) struct NodeSpec {
+    /// The node's stable script name, written as the AccessKit author id.
+    pub author_id: Option<std::sync::Arc<str>>,
     pub role: NodeRole,
     pub rect: Option<Rect>,
     pub hidden: bool,
@@ -87,6 +89,8 @@ pub(crate) struct NodeSpec {
     pub selected: Option<bool>,
     pub invalid: bool,
     pub busy: bool,
+    /// A state no AccessKit flag names, in words (AccessKit's state description).
+    pub state: Option<String>,
     pub disabled: bool,
     pub read_only: bool,
     pub required: bool,
@@ -104,6 +108,7 @@ impl NodeSpec {
 
     pub(crate) fn new(role: NodeRole) -> Self {
         NodeSpec {
+            author_id: None,
             role,
             rect: None,
             hidden: false,
@@ -134,6 +139,7 @@ impl NodeSpec {
             selected: None,
             invalid: false,
             busy: false,
+            state: None,
             disabled: false,
             read_only: false,
             required: false,
@@ -177,6 +183,9 @@ pub(crate) fn write_name(node: &mut accesskit::Node, text: &str) {
 
 fn write_identity(node: &mut accesskit::Node, spec: &NodeSpec) {
     node.set_role(spec.role);
+    if let Some(key) = &spec.author_id {
+        node.set_author_id(key.to_string());
+    }
     if let Some(rect) = spec.rect {
         node.set_bounds(bounds(rect));
     }
@@ -295,6 +304,9 @@ fn write_states(node: &mut accesskit::Node, spec: &NodeSpec) {
     }
     if spec.invalid {
         node.set_invalid(accesskit::Invalid::True);
+    }
+    if let Some(state) = &spec.state {
+        node.set_state_description(state.clone());
     }
     if spec.ltr_axis {
         node.set_text_direction(accesskit::TextDirection::LeftToRight);

@@ -42,6 +42,12 @@ fn tab_text(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tab::new("General").position(SetPosition::new(1).of(3)).kind(TabKind::Text).selected(true).show(ui).into()
 }
 
+/// A shown filled tab (`DialogTabLook::Filled`): its label on the selection fill.
+#[story(Tab<'static>, covers = [], drive = Drive::Never)]
+fn tab_filled(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tab::new("General").position(SetPosition::new(1).of(3)).kind(TabKind::Filled).selected(true).show(ui).into()
+}
+
 /// A shown ribbon tab: its label in semibold and the accent text colour, with no underline of its own (the strip
 /// slides one).
 #[story(Tab<'static>, covers = [], drive = Drive::Never)]

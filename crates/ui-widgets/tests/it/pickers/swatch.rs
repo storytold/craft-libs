@@ -198,3 +198,40 @@ fn a_focused_round_swatch_has_a_round_ring() {
         assert_eq!(rings > 0, round, "{shape:?}: a circle ring round the focused well");
     }
 }
+
+/// A dot is a small round well in a cell narrower than a round well's, and the ring of the picked dot stands round the
+/// cell, clear of its dot, where a well's ring lies on the well's outline.
+#[trial]
+fn a_picked_dot_wears_its_ring_clear_of_the_dot() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = RadioGroup::new("Channel", Bind::given(0u8)).show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                Swatch::new("Dot", Srgba::rgb(0.9, 0.3, 0.3)).dot().member(0u8).show(ui);
+                Swatch::new("Well", Srgba::rgb(0.2, 0.4, 0.8)).shape(SwatchShape::Round).member(1u8).show(ui);
+            });
+        });
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    let dot = fixture.by_label("Dot").expect("the dot").rect;
+    let well = fixture.by_label("Well").expect("the well").rect;
+    assert!(dot.width() < well.width(), "a dot's cell is smaller than a round well: {dot:?} against {well:?}");
+    let centred = |rect: egui::Rect| rect.center().distance(dot.center()) < 0.5;
+    let shapes = flat(fixture.frame_shapes());
+    let filled = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if centred(r.rect) && r.fill.a() > 0 => Some(r.rect.width()),
+            _ => None,
+        })
+        .fold(f32::INFINITY, f32::min);
+    let ring = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if centred(r.rect) && r.stroke.width > 0.0 => Some(r.rect.width() - r.stroke.width),
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    assert!(filled.is_finite(), "the dot is filled");
+    assert!(ring > filled + 1.0, "the ring's inner edge ({ring}) stands clear of the dot ({filled})");
+}

@@ -43,6 +43,8 @@ pub enum TrimKind {
     Slide,
     /// The clip's speed changes to fill its new length (Rate Stretch).
     Stretch,
+    /// The Remix tool's Out-edge trim, with no media limit.
+    Remix,
 }
 
 /// The clip edge a pointer grabs.
@@ -134,7 +136,8 @@ pub fn selection_trim(command: bool, shift: bool, no_modifier: bool, distance: f
 pub enum ClipEdit {
     /// Clips moved by `delta` and `track_delta` tracks. `new_track`: dropped in the empty space
     /// past the last track of their kind (FilmCraft #1104), the app adds a track there. `copy`:
-    /// Alt was held on the last drag frame, the drop copies. A `ClipLane`
+    /// Alt was held on the last drag frame, the drop copies; `insert`: the command key was, the drop
+    /// inserts. A `ClipLane`
     /// knows only its own row, so it reports `track_delta: 0` and `new_track: false`; the panel
     /// that holds the rows works both out from the pointer and sets them before the edit reaches
     /// the app.
@@ -143,14 +146,18 @@ pub enum ClipEdit {
         clips: Vec<ClipId>,
         /// The shift in time; negative moves earlier.
         delta: Tick,
-        /// The shift in tracks; negative moves up.
+        /// The shift in tracks of the clip's kind, counted away from the video/audio divider:
+        /// positive moves a video clip up and an audio clip down.
         track_delta: i32,
         /// Dropped past the last track of its kind.
         new_track: bool,
         /// The drop copies the clips instead of moving them.
         copy: bool,
+        /// The command key was held on the last drag frame: the drop inserts the clips, pushing what follows later,
+        /// instead of overwriting what lies under them.
+        insert: bool,
     },
-    /// An edge moved by `delta` with `kind` ([`TrimKind::Trim`], `Ripple` or `Stretch`).
+    /// An edge moved by `delta` with `kind` ([`TrimKind::Trim`], `Ripple`, `Stretch` or `Remix`).
     /// `linked`: linked partners trim along (false when Alt was held as the drag started).
     Trim {
         /// The clip whose edge moves.
@@ -193,6 +200,8 @@ pub enum ClipEdit {
         clip: ClipId,
         /// The cut time.
         at: Tick,
+        /// Cut every track at `at`: Shift was held at the Razor press.
+        all_tracks: bool,
     },
     /// Box selection: the clips the marquee touches; `add` keeps the selection from before
     /// (Shift or Cmd).
@@ -209,7 +218,7 @@ pub enum ClipEdit {
 /// it per gesture.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SnapTargets {
-    times: Vec<Tick>,
+    times: Vec<(Option<ClipId>, Tick)>,
 }
 
 impl SnapTargets {
@@ -220,26 +229,32 @@ impl SnapTargets {
 
     /// Add one snap time.
     pub fn push(&mut self, t: Tick) {
-        self.times.push(t);
+        self.times.push((None, t));
     }
 
     /// Both ends of each range.
     pub fn ranges(&mut self, ranges: impl IntoIterator<Item = TimeRange>) {
         for r in ranges {
-            self.times.push(r.start);
-            self.times.push(r.end());
+            self.times.push((None, r.start));
+            self.times.push((None, r.end()));
         }
     }
 
+    /// Both ends of `range`, owned by the clip `owner`: a snap that skips the dragged clips skips these.
+    pub fn owned(&mut self, owner: ClipId, range: TimeRange) {
+        self.times.push((Some(owner), range.start));
+        self.times.push((Some(owner), range.end()));
+    }
+
     /// The snap times in the order they were added.
-    pub fn times(&self) -> &[Tick] {
-        &self.times
+    pub fn times(&self) -> impl Iterator<Item = Tick> + '_ {
+        self.times.iter().map(|(_, t)| *t)
     }
 }
 
 impl Extend<Tick> for SnapTargets {
     fn extend<I: IntoIterator<Item = Tick>>(&mut self, iter: I) {
-        self.times.extend(iter);
+        self.times.extend(iter.into_iter().map(|t| (None, t)));
     }
 }
 
@@ -248,10 +263,11 @@ impl Extend<Tick> for SnapTargets {
 /// snapped to (the timeline draws the snap line there); `t` and `None` when none is in reach.
 // filmcraft: crates/ui-egui/src/panels/timeline/snap.rs:15 `snap_to` (distance in screen
 // points, nearest wins).
-pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32) -> (Tick, Option<Tick>) {
+pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32, except: &[ClipId]) -> (Tick, Option<Tick>) {
     let x = view.x_of(t, 0.0);
     let mut best: Option<(f32, Tick)> = None;
-    for &target in targets.times() {
+    let free = targets.times.iter().filter(|(owner, _)| owner.is_none_or(|o| !except.contains(&o)));
+    for &(_, target) in free {
         let distance = (view.x_of(target, 0.0) - x).abs();
         if distance < tolerance && best.is_none_or(|(d, _)| distance < d) {
             best = Some((distance, target));

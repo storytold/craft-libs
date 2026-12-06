@@ -41,6 +41,8 @@ bitflags! {
         const LEAD = 1 << 14;
         /// The current item of a set: the page on screen, which is neither the lead nor selected.
         const CURRENT = 1 << 15;
+        /// The value is being written live, as it plays (`Live::Recording`).
+        const RECORDING = 1 << 16;
     }
 }
 

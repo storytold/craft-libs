@@ -16,6 +16,9 @@ pub struct MarkerId(pub u64);
 #[serde(transparent)]
 pub struct MarkerColor(pub u8);
 
+/// An sRGB colour of three bytes.
+pub type Srgb8 = [u8; 3];
+
 /// A marker.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Marker {
@@ -31,6 +34,9 @@ pub struct Marker {
     pub comment: String,
     /// The marker's colour label.
     pub color: MarkerColor,
+    /// A colour of the marker's own, in place of its label's; old data has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<Srgb8>,
 }
 
 impl Marker {

@@ -178,7 +178,9 @@ fn read_note(say: &Say, n: ReadNote) -> String {
 fn binding_text(say: &Say, env: &Env<'_>, b: &Binding, home: Option<&craft_keymap::Scope>) -> String {
     let chord = say.trigger(&b.trigger, env.keymap.platform());
     match &b.scope {
-        Some(s) if Some(s) != home => say.words().chord_scope.fill(&[("chord", chord.as_str()), ("scope", say.scope_name(s).as_str())]),
+        Some(s) if Some(s) != home => {
+            say.words().chord_scope.fill(&[("chord", chord.as_str()), ("scope", say.scope_name(env.keymap.scopes(), s).as_str())])
+        }
         _ => chord,
     }
 }

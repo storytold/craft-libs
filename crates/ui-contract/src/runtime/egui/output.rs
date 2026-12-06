@@ -1,4 +1,5 @@
-//! What a pass asks the platform to do through `PlatformOutput`: the cursor icon, the cursor image and opening a URL.
+//! What a pass asks the platform to do through `PlatformOutput`: the cursor icon and image, and the URL requests a
+//! native link opener takes.
 
 use crate::runtime::cursor::CursorBitmap;
 use crate::runtime::install::LinkOpener;
@@ -14,22 +15,6 @@ pub(crate) fn set_cursor(ctx: &Context, icon: CursorIcon) {
 /// it.
 pub(crate) fn set_cursor_image(ctx: &Context, image: Option<&CursorBitmap>) {
     ctx.set_cursor_image(image.map(|image| egui::CustomCursorImage { rgba: image.rgba.clone(), size: image.size, hotspot: image.hotspot }));
-}
-
-/// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set. On the web a new tab
-/// opens through the platform's one web opener, which gives the page no handle on the app (`noopener,noreferrer`).
-pub(crate) fn open_url(ctx: &Context, url: &str, new_tab: bool) {
-    if !crate::runtime::measure::effect(ctx, "open_url") {
-        return;
-    }
-    #[cfg(target_arch = "wasm32")]
-    if new_tab {
-        if let Err(error) = craft_platform::open::open_external(url) {
-            log::warn!("could not open {url:?} in a new tab: {error}");
-        }
-        return;
-    }
-    super::root::open_url(ctx, url, new_tab);
 }
 
 /// The link opener `install` was given, in the context's pass state.
@@ -110,4 +95,10 @@ fn egui_icon(icon: CursorIcon) -> egui::CursorIcon {
         CursorIcon::ZoomOut => E::ZoomOut,
         _ => E::Default,
     }
+}
+
+/// Opens a URL in the current browser tab through egui's platform output (a windowless root's, in its document's
+/// next pass).
+pub(crate) fn open_same_tab(ctx: &egui::Context, url: &str) {
+    super::root::open_url(ctx, url, false);
 }

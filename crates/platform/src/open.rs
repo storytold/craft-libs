@@ -57,6 +57,9 @@ pub struct DroppedFile {
     pub name: String,
     /// The contents, when the platform hands them over instead of a path.
     pub bytes: Option<Arc<[u8]>>,
+    /// A browser-held file the page has not read, resolved with `browser_files::take_file`; `None` for every other
+    /// producer.
+    pub handle: Option<craft_host::FileHandle>,
 }
 
 /// One batch of files to open.
@@ -429,6 +432,14 @@ pub fn open_external(target: &str) -> Result<(), String> {
     command.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Opens a file with the system's default application without changing its path encoding.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_file(path: &Path) -> Result<(), String> {
+    let mut command = open_command(path.as_os_str());
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Opens `target` in the application at `app` (Edit Original's chosen application), never through a shell: on
 /// macOS `open -a app target`, waiting at most 2 s for Launch Services to refuse; elsewhere `app` runs with
 /// `target` as its only argument, without waiting. A path holding `"` is refused on Windows.
@@ -517,18 +528,19 @@ fn executable_file(path: &Path) -> bool {
 
 /// The command that opens `target`; see [`open_external`].
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn open_command(target: &str) -> Command {
+pub(crate) fn open_command(target: impl AsRef<std::ffi::OsStr>) -> Command {
+    let target = target.as_ref();
     if cfg!(target_os = "macos") {
         let mut c = Command::new("open");
-        c.args(["--", target]);
+        c.arg("--").arg(target);
         c
     } else if cfg!(windows) {
         let mut c = Command::new("rundll32");
-        c.args(["url.dll,FileProtocolHandler", target]);
+        c.arg("url.dll,FileProtocolHandler").arg(target);
         c
     } else {
         let mut c = Command::new("xdg-open");
-        c.args(["--", target]);
+        c.arg("--").arg(target);
         c
     }
 }

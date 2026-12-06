@@ -6,8 +6,8 @@ use super::words::TableWords;
 use crate::contract::overlay::Anchor;
 use crate::contract::{
     Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnCommands, ColumnLayout, ColumnRequest, ColumnSpec, Common, Component,
-    ContainerProps, Cx, DropKind, EditResponse, Hosted, HostedKey, Hosting, ListDrag, OverlayUi, Overlays as _, PaintUi, Props as _, Role, RowState,
-    SelectMode, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    ContainerProps, Cx, DragPayload, DropKind, EditResponse, Hosted, HostedKey, Hosting, ListDrag, OverlayUi, Overlays as _, PaintUi, Props as _,
+    Role, RowState, SelectMode, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::display::Divider;
 use crate::list::{DropTest, ListRow, RowEvent, RowTest, RowText};
@@ -21,6 +21,21 @@ use std::hash::Hash;
 /// The header menu's popup.
 const HEADER_MENU: &str = "header_menu";
 
+/// Where a table's label chips stand (`Table::label_chip_column`), app-wide. An app sets it once at its root
+/// (`RootEnv::values`); the default is `InColumn`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum LabelChips {
+    /// In a leading column inside the label column's cell, before the tree indent; the column's header indents past it.
+    #[default]
+    InColumn,
+    /// Centred in a strip of their own before the first column, outside every column: the header leaves the strip
+    /// blank, the columns share the room past it, so the label column keeps its whole width for the name and a saved
+    /// column width keeps meaning the column's own width. FilmCraft's Project panel.
+    Strip,
+}
+
 /// The style of the table: the focus ring of its header cells, and no other look beyond its container's surface.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -29,6 +44,8 @@ pub struct TableStyle {
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
+    /// The width of the leading label column (`label_chip_column`): a row's chip slot and the gap after it.
+    chip_column: f32,
 }
 
 /// A table: one Tab stop, a header row over the columns, the selection rules of the collection contract, type-ahead on
@@ -86,6 +103,18 @@ pub struct Table<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     accepts: Option<DropTest<'a, K>>,
     /// The components hosted in header cells, by column; each is shown once, in the pass that draws its cell.
     header_fields: Vec<(ColumnKey, Option<HeaderField<'a, K>>)>,
+    /// Rows first in the header menu, before Columns and Reset Columns and a divider; each runs its command.
+    #[prop]
+    header_commands: Vec<crate::runtime::commands::CommandRef>,
+    /// A leading label column in this column, the rows' label column: every row's label chip stands at the cell's
+    /// start, before the tree indent, rows without a chip keep its room, and the column's header indents past it.
+    #[prop]
+    label_chip_column: Option<ColumnKey>,
+    /// The label chips stand in a strip before the first column (`LabelChips::Strip`), read from the scope in `update`.
+    label_chip_strip: bool,
+    /// Scale factor for row thumbnails.
+    #[prop(quantity = "scale factor")]
+    thumb_zoom: f32,
 }
 
 /// A component and its output taker, hosted in a header cell.
@@ -109,6 +138,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Table<'a, K> {
             drops: Vec::new(),
             accepts: None,
             header_fields: Vec::new(),
+            header_commands: Vec::new(),
+            thumb_zoom: 1.0,
+            label_chip_column: None,
+            label_chip_strip: false,
         }
         .label(label)
     }
@@ -119,6 +152,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Table<'a, K> {
     pub fn header_field<C: crate::contract::Show + 'a>(mut self, column: ColumnKey, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
         self.header_fields.retain(|(held, _)| *held != column);
         self.header_fields.push((column, Some(Box::new(Hosting::new(field, output)))));
+        self
+    }
+
+    /// Adds a payload to a row drag.
+    pub fn carry(mut self, payload: DragPayload) -> Self {
+        self.items = self.items.carry(payload);
         self
     }
 
@@ -137,10 +176,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
     type Output = CollectionResponse<K, RowEvent>;
 
     fn style(cx: &StyleCx<'_>, _: TableStyleKey<K>) -> TableStyle {
-        TableStyle { metrics: Metrics::default(), focus: cx.focus_look() }
+        TableStyle { metrics: Metrics::default(), focus: cx.focus_look(), chip_column: crate::list::chip_column_width(cx) }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.label_chip_strip = self.label_chip_column.is_some() && cx.env.get::<LabelChips>() == LabelChips::Strip;
         cx.popup(HEADER_MENU);
     }
 
@@ -166,6 +206,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
         let layer = crate::menu::layer(false).anchor(Anchor::Point(at));
         ui.show(popup, layer, |ui, _| {
             Menu::inline(words.columns.clone()).show(ui, |ui, _| {
+                if !self.header_commands.is_empty() {
+                    for command in &self.header_commands {
+                        MenuItem::command(command.clone()).show(ui);
+                    }
+                    Divider::horizontal().show(ui);
+                }
                 if !hideable.is_empty() {
                     MenuItem::new(words.columns.clone()).enabled(false).show(ui);
                     for (key, header) in &hideable {
@@ -234,7 +280,21 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
-        row.rows(self.items.row_height)
+        let row = row.rows(self.items.row_height).thumb_scale(self.thumb_zoom);
+        match () {
+            _ if self.label_chip_strip => row.chip_strip(),
+            _ if self.label_chip_column.is_some() => row.chip_column(),
+            _ => row,
+        }
+    }
+
+    fn header_lead(&self, column: &ColumnKey, style: &TableStyle) -> f32 {
+        if !self.label_chip_strip && self.label_chip_column.as_ref() == Some(column) { style.chip_column } else { 0.0 }
+    }
+
+    fn column_lead(&self, cx: &StyleCx<'_>) -> f32 {
+        let strip = self.label_chip_column.is_some() && cx.env::<LabelChips>() == LabelChips::Strip;
+        if strip { crate::list::chip_strip_width(cx) } else { 0.0 }
     }
 
     fn rename_draft(&self, key: &K) -> Option<String> {

@@ -37,12 +37,12 @@ struct Node {
 struct Project(Vec<Node>);
 
 impl Project {
-    fn sample() -> Self {
+    fn sample(search_glyph: bool) -> Self {
         let bin = |key, name, parent| Node { key, name, parent, bin: true, icon: "folder", duration: "" };
         let item = |key, name, parent, icon, duration| Node { key, name, parent, bin: false, icon, duration };
         Project(vec![
             bin(1, "Footage", None),
-            bin(2, "Archive", None),
+            Node { icon: if search_glyph { "search" } else { "folder" }, ..bin(2, "Archive", None) },
             bin(3, "Interviews", Some(1)),
             item(10, "Beach.mov", Some(1), "image", "00:12:04"),
             item(11, "Clip.mov", Some(1), "image", "00:03:10"),
@@ -78,8 +78,14 @@ impl BinModel<u32> for Project {
                 item.range = Some((0.2, 0.7));
                 item.badges.push(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Glyph(IconId::new("link")), Tone::Accent, Some("Linked".into())));
             }
-            11 => item.label_color = Some(Srgba::rgb(0.82, 0.42, 0.23)),
-            13 => item.status = TileStatus::Offline(None),
+            11 => {
+                item.label_color = Some(Srgba::rgb(0.82, 0.42, 0.23));
+                item.label_name = Some("Orange".into());
+            }
+            13 => {
+                item.status = TileStatus::Offline(None);
+                item.status_tip = Some("Media is unavailable".into());
+            }
             14 => item.status = TileStatus::Failed,
             _ => {}
         }
@@ -87,6 +93,10 @@ impl BinModel<u32> for Project {
 
     fn cell(&self, key: &u32, column: &ColumnKey) -> String {
         if *column == DURATION { self.node(*key).map(|node| node.duration.to_owned()).unwrap_or_default() } else { String::new() }
+    }
+
+    fn cell_swatch(&self, key: &u32, column: &ColumnKey) -> Option<Srgba> {
+        (*key == 11 && *column == DURATION).then_some(Srgba::rgb(0.82, 0.42, 0.23))
     }
 
     fn is_bin(&self, key: &u32) -> bool {
@@ -110,7 +120,7 @@ fn columns() -> Vec<ColumnSpec> {
 }
 
 /// The bin in `view`, keeping its state and selection in the story's data.
-fn show_bin(ui: &mut Ui, data: &mut StoryData, view: BinView, cards: &[FreeformCard<u32>], selected: &[u32]) -> StoryOutput {
+fn show_bin(ui: &mut Ui, data: &mut StoryData, view: BinView, cards: &[FreeformCard<u32>], selected: &[u32], variant: u8) -> StoryOutput {
     let key = match view {
         BinView::List => "list",
         BinView::Icon => "icon",
@@ -127,17 +137,26 @@ fn show_bin(ui: &mut Ui, data: &mut StoryData, view: BinView, cards: &[FreeformC
         .clone();
     let mut selection = Selection::new(selected.to_vec(), selected.last().copied(), selected.last().copied());
     selection = data.value("selection", selection).clone();
-    let project = Project::sample();
+    let project = Project::sample(variant == 3);
     let thumbs = Thumbnails::<u32>::in_context(ui.ctx(), "craft_browse::bin::stories", ThumbnailOptions::new());
     let source = FakeThumbSource::<u32>::new().aspect(16, 9);
-    let out = MediaBin::new("Project", Bind::bound(&mut state), &project)
+    let bin = MediaBin::new("Project", Bind::bound(&mut state), &project)
         .selection(Bind::bound(&mut selection))
         .columns(columns())
         .thumbnails(&thumbs, &source)
         .hover_scrub(true)
         .freeform(cards)
-        .footer_actions([FooterAction::new(IconId::new("plus"), "New Item")])
-        .show(ui);
+        .footer_actions([FooterAction::new(IconId::new("plus"), "New Item")]);
+    let bin = match variant {
+        1 => bin.root_label("Example.fcproj").search_actions([(
+            IconId::new("search"),
+            craft_ui::runtime::commands::CommandRef::from(craft_ui::runtime::commands::EditCommands::Copy),
+        )]),
+        2 => bin.list_thumb_zoom(true),
+        4 => bin.freeform_grid(Some(32.0)).freeform_placement(crate::ui::freebin::FreePlacement::Canvas),
+        _ => bin,
+    };
+    let out = bin.show(ui);
     *data.value(key, BinState::<u32>::default()) = state;
     *data.value("selection", Selection::<u32>::default()) = selection;
     let last = data.note("last", None::<String>);
@@ -150,17 +169,38 @@ fn show_bin(ui: &mut Ui, data: &mut StoryData, view: BinView, cards: &[FreeformC
 
 #[story(MediaBin<'static, u32, dyn BinModel<u32>>, covers = [], drive = Drive::Never)]
 fn media_bin_list(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    show_bin(ui, data, BinView::List, &[], &[11])
+    show_bin(ui, data, BinView::List, &[], &[11], 0)
 }
 
 #[story(MediaBin<'static, u32, dyn BinModel<u32>>, covers = [], drive = Drive::Never)]
 fn media_bin_icon(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    show_bin(ui, data, BinView::Icon, &[], &[])
+    show_bin(ui, data, BinView::Icon, &[], &[], 0)
 }
 
 #[story(MediaBin<'static, u32, dyn BinModel<u32>>, covers = [], drive = Drive::Never)]
 fn media_bin_freeform(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     // Two of the root's four entries are placed; the others flow.
     let cards = [FreeformCard { key: 30, pos: Vec2::ZERO, stack: None }, FreeformCard { key: 31, pos: Vec2::X * NEXT + Vec2::Y * DOWN, stack: None }];
-    show_bin(ui, data, BinView::Freeform, &cards, &[30])
+    show_bin(ui, data, BinView::Freeform, &cards, &[30], 0)
+}
+
+#[story(MediaBin<'static, u32, dyn BinModel<u32>>, covers = [], drive = Drive::Never)]
+fn root_label_and_search_action(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_bin(ui, data, BinView::List, &[], &[], 1)
+}
+
+#[story(MediaBin<'static, u32, dyn BinModel<u32>>, covers = [], drive = Drive::Never)]
+fn list_thumbnails_following_zoom(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_bin(ui, data, BinView::List, &[], &[], 2)
+}
+
+#[story(MediaBin<'static, u32, dyn BinModel<u32>>, covers = [], drive = Drive::Never)]
+fn search_glyph_bin(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_bin(ui, data, BinView::Icon, &[], &[], 3)
+}
+
+#[story(MediaBin<'static, u32, dyn BinModel<u32>>, covers = [], drive = Drive::Never)]
+fn freeform_grid_and_canvas_placement(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let cards = [FreeformCard { key: 30, pos: Vec2::ZERO, stack: None }];
+    show_bin(ui, data, BinView::Freeform, &cards, &[30], 4)
 }

@@ -67,6 +67,8 @@ pub struct Menu {
     pub role: MenuRole,
     /// The menu's entries, top to bottom.
     pub children: Vec<Node>,
+    /// The automation key of the title in the in-window bar, as [`Item::key`] is a row's; native menus ignore it.
+    pub key: Option<String>,
 }
 
 /// What a top-level menu is for, set by the app. macOS treats the app, Window and Help menus
@@ -143,7 +145,7 @@ impl BitOr for Platforms {
 #[non_exhaustive]
 pub enum Node {
     /// An item the user can choose.
-    Item(Item),
+    Item(Box<Item>),
     /// A dividing line.
     Separator,
     /// A nested menu.
@@ -162,6 +164,8 @@ pub enum Node {
         /// Whether it can be opened. A disabled submenu shows its row greyed and never opens
         /// (Open Recent with nothing to list); one whose rows are all disabled is greyed too.
         enabled: bool,
+        /// The automation key of the submenu's head in the in-window bar; native menus ignore it.
+        key: Option<String>,
     },
     /// A caption over the rows that follow it. Never a command.
     Heading(String),
@@ -215,6 +219,11 @@ pub struct Item {
     /// (in-window bar only; the native menu ignores it, as it ignores `tint`).
     // PLAN: mn.M6 gives `Option<FacePaint>`, but the row's cell (mn.M14) needs the aspect too; the sheet follows q182.
     pub sample: Option<(ThumbAspect, FacePaint)>,
+    /// A colour mark shown in the row's mark column by the in-window bar; the native macOS menu
+    /// ignores it. Unlike [`Item::tint`] it does not shade the row's background.
+    pub swatch: Option<Srgba>,
+    /// The automation key of the row in the in-window bar; native menus ignore it.
+    pub key: Option<String>,
 }
 
 /// A plain item, or one with a checked state.
@@ -279,6 +288,20 @@ pub enum Standard {
     BringAllToFront,
     #[allow(missing_docs)]
     CloseWindow,
+    /// Undo, run by the system panel that has the keys.
+    Undo,
+    /// Redo, run by the system panel that has the keys.
+    Redo,
+    /// Cut, run by the system panel that has the keys.
+    Cut,
+    /// Copy, run by the system panel that has the keys.
+    Copy,
+    /// Paste, run by the system panel that has the keys.
+    Paste,
+    /// Delete, run by the system panel that has the keys.
+    Delete,
+    /// Select All, run by the system panel that has the keys.
+    SelectAll,
 }
 
 impl Standard {
@@ -291,6 +314,13 @@ impl Standard {
             Standard::Zoom => "Zoom",
             Standard::BringAllToFront => "Bring All to Front",
             Standard::CloseWindow => "Close Window",
+            Standard::Undo => "Undo",
+            Standard::Redo => "Redo",
+            Standard::Cut => "Cut",
+            Standard::Copy => "Copy",
+            Standard::Paste => "Paste",
+            Standard::Delete => "Delete",
+            Standard::SelectAll => "Select All",
         }
     }
 }
@@ -360,7 +390,21 @@ impl Item {
             tooltip: None,
             alternate: None,
             sample: None,
+            swatch: None,
+            key: None,
         }
+    }
+
+    /// Mark the row with `color` in the in-window bar's mark column.
+    pub fn swatch(mut self, color: impl Into<Srgba>) -> Item {
+        self.swatch = Some(color.into());
+        self
+    }
+
+    /// Give the row an automation key in the in-window bar.
+    pub fn key(mut self, key: impl Into<String>) -> Item {
+        self.key = Some(key.into());
+        self
     }
 
     /// Set the command that runs instead while the alternate's modifiers are held as the item is chosen.
@@ -432,7 +476,7 @@ impl Item {
 
 impl From<Item> for Node {
     fn from(item: Item) -> Node {
-        Node::Item(item)
+        Node::Item(Box::new(item))
     }
 }
 
@@ -444,7 +488,17 @@ impl Node {
 
     /// An enabled submenu shown on every platform.
     pub fn submenu(label: impl Into<String>, children: Vec<Node>) -> Node {
-        Node::Submenu { label: label.into(), english: None, children, role: None, platforms: Platforms::ALL, enabled: true }
+        Node::Submenu { label: label.into(), english: None, children, role: None, platforms: Platforms::ALL, enabled: true, key: None }
+    }
+
+    /// Give an item or a submenu an automation key in the in-window bar.
+    pub fn keyed(mut self, key: impl Into<String>) -> Node {
+        match &mut self {
+            Node::Item(it) => it.key = Some(key.into()),
+            Node::Submenu { key: k, .. } => *k = Some(key.into()),
+            Node::Separator | Node::Heading(_) | Node::Standard { .. } => {}
+        }
+        self
     }
 
     /// Set the English name of an item's label or a submenu's title.
@@ -497,7 +551,7 @@ impl Node {
 impl Menu {
     /// A menu with no special role.
     pub fn new(title: impl Into<String>, children: Vec<Node>) -> Menu {
-        Menu { title: title.into(), english: None, role: MenuRole::Other, children }
+        Menu { title: title.into(), english: None, role: MenuRole::Other, children, key: None }
     }
 
     /// Set the title's English name ([`Menu::english`] field).
@@ -635,6 +689,8 @@ pub struct Row {
     pub tooltip: Option<String>,
     /// The command the row runs while the alternate's modifiers are held as it is chosen.
     pub alternate: Option<Alternate>,
+    /// A colour mark shown in the row's mark column by the in-window bar.
+    pub swatch: Option<Srgba>,
 }
 
 impl Row {
@@ -651,7 +707,14 @@ impl Row {
             tint: None,
             tooltip: None,
             alternate: None,
+            swatch: None,
         }
+    }
+
+    /// Mark the row with `color` in the in-window bar's mark column.
+    pub fn swatch(mut self, color: impl Into<Srgba>) -> Row {
+        self.swatch = Some(color.into());
+        self
     }
 
     /// Set the label's English name.
@@ -731,7 +794,7 @@ pub fn from_items(tops: &[&str], rows: &[Row]) -> MenuBar {
         for slot in slots {
             match slot {
                 Slot::Leaf(it) if it.label == "---" => out.push(Node::Separator),
-                Slot::Leaf(it) => out.push(Node::Item(Item {
+                Slot::Leaf(it) => out.push(Node::Item(Box::new(Item {
                     english: it.english.clone(),
                     shortcut: it.shortcut,
                     enabled: it.enabled,
@@ -739,8 +802,9 @@ pub fn from_items(tops: &[&str], rows: &[Row]) -> MenuBar {
                     tint: it.tint,
                     tooltip: it.tooltip.clone(),
                     alternate: it.alternate.clone(),
+                    swatch: it.swatch,
                     ..Item::new(it.command.clone(), it.label.clone())
-                })),
+                }))),
                 Slot::Group(name, members) => out.push(Node::submenu(name, level(&members, depth + 1))),
             }
         }

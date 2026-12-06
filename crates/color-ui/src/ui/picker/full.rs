@@ -9,7 +9,7 @@ use craft_ui::form::Field;
 use craft_ui::layout::{CellAlign, GridFit, RowAlign, empty_cell};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
-use craft_ui::text::{HexField, NumberField, UnitPlacement};
+use craft_ui::text::{HexField, HexPrefix, NumberField, UnitPlacement};
 use egui::Ui;
 
 use super::channel::{ChannelRule, ChannelUnit, channel_name};
@@ -121,7 +121,13 @@ impl<'a> Body<'a> {
                 self.model_rows(ui, pass, *model, choice, got);
             }
             if hex {
-                Text::new(Label::from(HexField::HASH)).shade(Shade::Muted).show(ui);
+                // The # stands in the letter column, unless the scope's hex fields write it in their text.
+                match Env::of(ui).get::<HexPrefix>() {
+                    HexPrefix::None => {
+                        Text::new(Label::from(HexField::HASH)).shade(Shade::Muted).show(ui);
+                    }
+                    _ => empty_cell(ui),
+                }
                 // Six digits wide from the letter column on; the content-sized row keeps it from stretching to the cell.
                 Row::new().show(ui, |ui, _| self.hex_field(ui, pass, choice.words, Some(Sizing::Content), got));
             }

@@ -25,6 +25,8 @@ struct State {
     installed: Option<Arc<Installed>>,
     /// A stack installed before the OS face resolved, to install again with it.
     pending: Option<Stack>,
+    /// The stack installed last, which answers what the context can draw ([`installed_covers`]).
+    stack: Option<Stack>,
 }
 
 /// The size, in points, at which the leading face's line height is measured. Large, so the pixel rounding of a row
@@ -62,6 +64,13 @@ pub(in crate::fonts) fn record_facts(ctx: &Context, definitions: &FontDefinition
         line_ratio: GlyphProbe::new(definitions.clone(), providers).row_height(&FontRef::proportional(), LINE_PROBE_SIZE) / LINE_PROBE_SIZE,
     };
     memory::with::<State, _>(ctx, |state| state.facts = facts);
+}
+
+/// Whether the stack installed in `ctx` last covers `language` ([`Stack::covers_language`]); `false` before any
+/// install. The stack is cloned out of the context's memory so the glyph probe runs without holding it.
+pub(crate) fn installed_covers(ctx: &Context, language: &str, with_system: bool) -> bool {
+    let stack = memory::with::<State, _>(ctx, |state| state.stack.clone());
+    stack.is_some_and(|stack| stack.covers_language(language, with_system))
 }
 
 /// Installs the stack kept for `ctx` once the OS face has resolved: the first pass after it resolves.
@@ -111,7 +120,7 @@ impl Stack {
         load_with(ctx, self.checked_definitions(), self.providers(false));
         let (system, start_index) = self.context_lookup();
         let (installed, added, replaced) = memory::with::<State, _>(ctx, |state| {
-            let replaced = state.pending.take();
+            let replaced = (state.pending.take(), state.stack.replace(self.clone()));
             state.pending = self.system_ui_pending.then(|| self.clone());
             match &state.installed {
                 Some(installed) => (Arc::clone(installed), false, replaced),

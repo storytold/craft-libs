@@ -15,7 +15,8 @@ pub enum LabelKind {
     #[default]
     Text,
     /// No visible label: the text still names the control. In a body whose labelled rows share a label column, the
-    /// row keeps the column, so its control starts in the control column. A label given content
+    /// row keeps the column, so its control starts in the control column, unless the app sets
+    /// [`UncaptionedRows::Start`]. A label given content
     /// (`BodyCx::labelled_with`) shows the content alone, with the text as its tooltip.
     Hidden,
     /// An icon or a short text shown in place of the label; the text still names the control. Glyph labels share
@@ -121,6 +122,25 @@ impl crate::runtime::env::EnvValue for GlyphColon {
     }
 }
 
+/// Whether a form row's caption that stands over its options (a radio group's caption line) takes the colon a beside
+/// caption takes. An app sets it once at its root (`RootEnv::values`); the default is [`HeadCaptionColon::Bare`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum HeadCaptionColon {
+    /// The caption over the options reads as a heading, with no colon.
+    #[default]
+    Bare,
+    /// The caption over the options takes the language's caption colon ("Override media colour space:"), as an app
+    /// whose captions over a group read as field captions writes them.
+    Colon,
+}
+
+impl crate::runtime::env::EnvValue for HeadCaptionColon {
+    fn root() -> Self {
+        HeadCaptionColon::Bare
+    }
+}
+
 /// The ink of a field's label shown as a link ([`SideLabel::link`]), which opens its control's options. An app sets it
 /// once at its root (`RootEnv::values`); the default is the link look's accent. Either way it stays underlined, so
 /// colour is not its only cue. A free `Link` keeps the accent: one that opens options asks for `Tone::Neutral`.
@@ -206,6 +226,26 @@ impl crate::runtime::env::EnvValue for CaptionColumn {
     }
 }
 
+/// Where a row that shows no caption before its control starts in a form ([`LabelScheme::Form`]) whose labelled rows
+/// share a label column: a check box row (its label after its mark) and a row whose label is hidden. An inspector's
+/// row whose label is hidden stays in its value column under either. An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum UncaptionedRows {
+    /// Past the label column, so its control lines up with the labelled rows' controls.
+    #[default]
+    ControlColumn,
+    /// At the row's start, under the captions: FilmCraft's dialogs, as production drew them.
+    Start,
+}
+
+impl crate::runtime::env::EnvValue for UncaptionedRows {
+    fn root() -> Self {
+        UncaptionedRows::ControlColumn
+    }
+}
+
 /// The gap between a beside label's column and its control, outside a bar (a bar's labels keep `space.gap.item`). A
 /// container sets it for what it holds (`with_env`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
@@ -222,6 +262,26 @@ pub enum LabelGap {
 impl crate::runtime::env::EnvValue for LabelGap {
     fn root() -> Self {
         LabelGap::Inline
+    }
+}
+
+/// How wide the control beside a form's label is ([`LabelScheme::Form`]). An app sets it once at its root
+/// (`RootEnv::values`). An inspector's controls fill their rows whatever it says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum FormControls {
+    /// Each control keeps its own width.
+    #[default]
+    Own,
+    /// A select or a text field fills the width its label leaves, so a form's selects and text fields end at one
+    /// edge; a number field, a button and every other control keep their own width. FilmCraft's dialogs, as
+    /// production drew them.
+    Fill,
+}
+
+impl crate::runtime::env::EnvValue for FormControls {
+    fn root() -> Self {
+        FormControls::Own
     }
 }
 

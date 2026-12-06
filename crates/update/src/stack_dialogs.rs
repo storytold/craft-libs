@@ -10,9 +10,10 @@ use craft_theme::variant::{Emphasis, Tone, Variant};
 use craft_theme::{AccentSeeds, Rgba};
 use craft_ui::buttons::Link;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft_ui::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft_ui::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, PromptLook, StackDialog, dialog_id};
 use craft_ui::display::{Badge, Picture, PictureSize, Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::list::ThumbSize;
 use craft_ui::notices::Notice;
 use craft_ui::runtime::env::{Env, Label, ThemeScope};
 use craft_ui::runtime::focus::Initial;
@@ -57,7 +58,8 @@ craft_ui::words! {
         later: "updateDialog.later" = "Later";
         whats_new: "updateDialog.whatsNew" = "What's New";
         releases_listed: "updateDialog.releasesListed" = "All releases are listed at";
-        version_line: template "updateDialog.versionLine" = "v{running} - {version}";
+        /// The head's second line while a release is offered: the running version, then the new one.
+        version_line: template "updateDialog.versionLine" = "v{running} to {version}";
         by_developer: template "updateDialog.byDeveloper" = "by {developer}";
         installing: "updateDialog.installing" = "Installing…";
         check_title: "updateDialog.checkTitle" = "Check for Updates";
@@ -148,13 +150,17 @@ impl Subject {
         Row::new().show(ui, |ui, _| {
             match image {
                 Some(image) => {
-                    Picture::new("", self.icon_key(), &|| image.clone()).extent(PictureSize::Icon).show(ui);
+                    // The app's mark beside the name and version lines, a medium thumbnail, as the ArtCraft updater's head
+                    // set it beside both lines, not an inline icon of the first.
+                    Picture::new("", self.icon_key(), &|| image.clone()).extent(PictureSize::Thumb(ThumbSize::Medium)).show(ui);
                 }
                 None => {
                     let initial = self.name.chars().next().map_or_else(|| "A".to_owned(), String::from);
                     Badge::new(initial).variant(Variant::look(Emphasis::Solid, Tone::Accent)).show(ui);
                 }
             }
+            // The name with its developer after it on one line, the versions under them in the monospace face, as the
+            // ArtCraft updater set its head.
             Stack::new().show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {
                     Text::new(self.name).role(TypeRole::BodyStrong).show(ui);
@@ -332,6 +338,8 @@ impl UpdatePromptDialog {
             None
         };
         let dialog = Dialog::prompt(words.available_title.clone());
+        // An app whose prompts are message boxes keeps the release sentence to the message line.
+        let dialog = if env.get::<PromptLook>() == PromptLook::Message { dialog.message_line() } else { dialog };
         let dialog = match subject.theme() {
             Some(scope) => dialog.theme(scope),
             None => dialog,

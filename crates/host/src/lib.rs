@@ -13,7 +13,7 @@ use std::sync::Arc;
 use craft_i18n::{I18n, Lang, Words};
 
 pub use files::{
-    FileError, FileFilter, Files, NoPickFiles, PendingPick, PickAnswer, PickId, PickKind, PickRequest, Picked, ScriptedFiles, WriteIntent,
+    FileError, FileFilter, FileHandle, Files, NoPickFiles, PendingPick, PickAnswer, PickId, PickKind, PickRequest, Picked, ScriptedFiles, WriteIntent,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::ThreadJobs;

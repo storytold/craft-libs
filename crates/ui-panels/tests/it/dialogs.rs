@@ -338,6 +338,20 @@ fn automation_answers_a_recovery_prompt_with_discard() {
     );
 }
 
+/// A prompt given an automation key is listed under it while open and keeps its answer under it, so automation finds
+/// the question and the app tells which command asked it.
+#[trial]
+fn a_keyed_prompt_is_listed_and_answered_under_its_key() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(StandardPrompt::new(PromptKind::TrashVectorMask).automation_key("trashVectorMask"));
+    let listed = host.open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.key);
+    assert_eq!(listed.as_deref(), Some("trashVectorMask"), "the open prompt is listed under its key");
+    assert!(host.confirm_by_id(&ctx, id));
+    let (_, key) = host.take_keyed::<StandardPrompt>().expect("the prompt answered");
+    assert_eq!(key.as_deref(), Some("trashVectorMask"), "the answer is kept under the prompt's key");
+}
+
 /// A job window that answered Cancel shows again when the app draws it for the next job.
 #[trial]
 fn a_job_window_shows_again_for_the_next_job_after_cancel() {
@@ -1357,6 +1371,22 @@ fn typing_in_a_freshly_opened_dialog_replaces_its_first_field() {
     assert_eq!(typed_into, [Some("7".to_owned()), Some("7".to_owned())]);
 }
 
+/// A dialog that opens on a single-line field whose text is longer than the field shows the text's start, as a field
+/// nobody has touched does, while the whole text stays selected so typing replaces it.
+#[trial]
+fn a_dialog_that_opens_on_a_long_name_shows_its_start() {
+    let long = "A very long source clip name from the camera card 0001 final take of the second act, scene 14".to_owned();
+    let name = Rc::new(RefCell::new(long.clone()));
+    let mut fixture = first_field_dialog(name.clone(), Rc::new(Cell::new(Some(1.0))), false);
+    fixture.settle();
+    let run = fixture.texts().iter().find(|text| text.text == long).cloned().expect("the name is painted");
+    assert!(run.rect.width() > run.clip.width(), "the name is longer than its field: {run:?}");
+    assert!(run.rect.left() >= run.clip.left() - 0.5, "the name's start shows, not its end: {run:?}");
+    fixture.type_text("7");
+    fixture.idle(2);
+    assert_eq!(*name.borrow(), "7", "the whole name was selected");
+}
+
 /// A dialog around an icon picker takes its size from the picker, so the category picked does not resize or move it.
 #[trial]
 fn a_dialog_around_the_icon_picker_keeps_its_size_across_categories() {
@@ -1532,6 +1562,76 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
         (follows.0 - dialog.0).abs() < 0.5 && (follows.1 - dialog.1).abs() < 0.5,
         "both follow the panel padding and the push button: {follows:?} and {dialog:?}"
     );
+}
+
+/// A resizable dialog whose body is a pick list (`LeastWidth::ListDialog`) opens at least `size.dialog.list` wide over a
+/// narrow body, so it keeps one width as a search narrows its rows, where a dialog without the role follows its content;
+/// an app that sets no list width keeps its list dialogs as wide as its others. Guards against a list dialog's least
+/// width lost in a resizable modal layer, which the size it opens at bypassed.
+#[trial]
+fn a_list_dialog_opens_at_the_apps_list_width_over_a_narrow_body() {
+    let shown = |list: Option<f32>, role: Option<craft_ui::contract::LeastWidth>| {
+        let mut sizes = craft_theme::AppSizes::default();
+        if let Some(list) = list {
+            sizes.all.insert("size.dialog.list".to_owned(), craft_theme::SizeValue::Number(list));
+        }
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let mut dialog =
+                Dialog::new("Presets").opened(Bind::bound(&mut open)).resizable(true).buttons([FooterButton::new("OK", DialogRole::Accept)]);
+            if let Some(role) = role {
+                dialog = dialog.least_width(role);
+            }
+            dialog.show(ui, |ui, _| {
+                Text::new("Short").show(ui);
+            });
+        });
+        fixture.root(root).room(vec2(1400.0, 900.0)).settle();
+        dialog_rect(&fixture).expect("the dialog shows").width()
+    };
+    let list = Some(craft_ui::contract::LeastWidth::ListDialog);
+    let plain = shown(Some(700.0), None);
+    let wide = shown(Some(700.0), list);
+    assert!(wide >= 700.0, "the list dialog opens at least the app's list width: {wide}");
+    assert!(wide > plain + 100.0, "a dialog without the role keeps to its content: {plain} against {wide}");
+    let unset = shown(None, list);
+    assert!((unset - shown(None, None)).abs() < 0.5, "with no list width set, a list dialog is as wide as any other: {unset}");
+}
+
+/// A content-sized dialog whose body is a table (`LeastWidth::TableDialog`) opens at least `size.dialog.table` wide over
+/// a narrower body, where a dialog without the role follows its content; an app that sets no table width keeps its
+/// table dialogs as wide as its others (the token follows `size.dialog.least`).
+#[trial]
+fn a_table_dialog_opens_at_the_apps_table_width_and_follows_the_least_width_unset() {
+    let shown = |table: Option<f32>, role: Option<craft_ui::contract::LeastWidth>| {
+        let mut sizes = craft_theme::AppSizes::default();
+        if let Some(table) = table {
+            sizes.all.insert("size.dialog.table".to_owned(), craft_theme::SizeValue::Number(table));
+        }
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let mut dialog = Dialog::new("Relink").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]);
+            if let Some(role) = role {
+                dialog = dialog.least_width(role);
+            }
+            dialog.show(ui, |ui, _| {
+                Text::new("Short").show(ui);
+            });
+        });
+        fixture.root(root).room(vec2(1400.0, 900.0)).settle();
+        dialog_rect(&fixture).expect("the dialog shows").width()
+    };
+    let table = Some(craft_ui::contract::LeastWidth::TableDialog);
+    let plain = shown(Some(700.0), None);
+    let wide = shown(Some(700.0), table);
+    assert!(wide >= 700.0, "the table dialog opens at least the app's table width: {wide}");
+    assert!(wide > plain + 100.0, "a dialog without the role keeps to its content: {plain} against {wide}");
+    let unset = shown(None, table);
+    assert!((unset - shown(None, None)).abs() < 0.5, "with no table width set, a table dialog is as wide as any other: {unset}");
 }
 
 /// A dialog dragged by its title stays where it was dropped when it closes and opens again and when the window

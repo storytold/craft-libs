@@ -6,7 +6,7 @@ use crate::contract::{
     Bind, Common, Component, Cx, DisabledLook, Focus as _, Input, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     Show as _, ShowContainer as _,
 };
-use crate::display::{Progress, Text};
+use crate::display::{Progress, Shade, Text};
 use crate::layout_components::Row;
 use crate::primitives::ContentPainterCx;
 use crate::runtime::access::Access;
@@ -21,6 +21,7 @@ use craft_behavior::{
 use egui::load::SizedTexture;
 use egui::{Mesh, Pos2, Rect, Response, Shape, Ui, Vec2, pos2};
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -90,6 +91,9 @@ pub enum PreviewState {
     Ready(SizedTexture),
     /// The render failed: the well with this message. The label is resolved when the pane is drawn.
     Failed(Label),
+    /// No picture to show (nothing picked yet, a source without pictures): the well with this placeholder in the muted
+    /// shade, and no progress line. The label is resolved when the pane is drawn.
+    Empty(Label),
 }
 
 /// The view of a preview pane, the one value a caller keeps per pane and passes to the pane and to its
@@ -617,7 +621,7 @@ impl Component for PreviewPane<'_> {
                     }
                 }
                 PreviewState::Pending(_) => painter.checker(inside),
-                PreviewState::Failed(_) => {}
+                PreviewState::Failed(_) | PreviewState::Empty(_) => {}
             }
             inside
         };
@@ -634,6 +638,15 @@ impl Component for PreviewPane<'_> {
             }
             PreviewState::Failed(message) => {
                 ui.child(MESSAGE, inside.shrink(gap), Text::new(message.clone()));
+            }
+            // An empty well names itself at its centre, small and muted, as an empty view's note does.
+            PreviewState::Empty(placeholder) => {
+                let room = inside.shrink(gap);
+                let shown = ui.env.view().resolve(placeholder);
+                let role = crate::style::TypeRole::Caption;
+                let size = ui.draw().layout(&crate::primitives::TextRun::new(shown.as_str()).role(role), room.width()).size();
+                let at = Rect::from_center_size(room.center(), size.min(room.size()));
+                ui.child(MESSAGE, at, Text::new(placeholder.clone()).role(role).shade(Shade::Muted));
             }
             PreviewState::Ready(_) => {}
         }
@@ -753,9 +766,17 @@ pub struct PanePager {
     pub next: bool,
     /// What the pager counts.
     pub unit: PagerUnit,
+    /// The automation keys of the previous and the next button; without them the buttons are unkeyed.
+    pub keys: Option<(Arc<str>, Arc<str>)>,
 }
 
 impl PanePager {
+    /// Gives the previous and the next button the automation keys `back` and `next`.
+    pub fn key_buttons(mut self, back: impl Into<Arc<str>>, next: impl Into<Arc<str>>) -> Self {
+        self.keys = Some((back.into(), next.into()));
+        self
+    }
+
     /// The caption: "Page {p} of {n}" or "Sheet {p} of {n}", or "No pages" or "No sheets" when `count` is 0.
     pub fn caption(&self, env: &Env) -> Label {
         self.caption_in(env, false)
@@ -797,11 +818,21 @@ impl PanePager {
         let caption = self.caption_in(&env, previewing);
         let mut step = None;
         Row::new().show(ui, |ui, _| {
-            let back = IconButton::new(IconId::new("chevron_left")).label(words.previous.clone()).enabled(self.back).show(ui);
+            let back = IconButton::new(IconId::new("chevron_left")).label(words.previous.clone()).enabled(self.back);
+            let back = match &self.keys {
+                Some((key, _)) => back.automation_key(key.clone()),
+                None => back,
+            }
+            .show(ui);
             // An empty pager has no position to report: its caption says so.
             let text = Text::new(caption.clone());
             if self.count > 0 { text.numeric(self.shown as f64) } else { text }.show(ui);
-            let next = IconButton::new(IconId::new("chevron_right")).label(words.next.clone()).enabled(self.next).show(ui);
+            let next = IconButton::new(IconId::new("chevron_right")).label(words.next.clone()).enabled(self.next);
+            let next = match &self.keys {
+                Some((_, key)) => next.automation_key(key.clone()),
+                None => next,
+            }
+            .show(ui);
             if crate::contract::clicked(&back) {
                 step = Some(PagerStep::Back);
             }

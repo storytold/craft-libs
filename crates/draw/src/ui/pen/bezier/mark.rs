@@ -1,15 +1,14 @@
 //! What the path overlay draws besides outlines: the selected segment's look ([`SegmentMark`]), whether anchors show
 //! ([`AnchorsShown`]), and the hover look of the part a press would take ([`HitMark`]).
 
-use craft_behavior::CanvasView;
 use craft_theme::Srgba;
-use craft_ui::canvas_controls::path_runs;
 use craft_ui::primitives::{DataStrokeWidth, DataWidth, Draw, MeshShapes, PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::style::{DataColor, HandleLook, StyleColor};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 use kurbo::{BezPath, ParamCurve as _};
 
 use super::{BezierHit, BezierStyle, EditPath};
+use crate::ui::object_view::ObjectView;
 
 /// How a clicked segment ([`PathSelection::segment`](super::PathSelection::segment)) shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -151,17 +150,19 @@ pub(super) struct Mark {
     pub(super) color: Option<Srgba>,
 }
 
-impl Mark {
-    /// Paints the mark with `looks`: a handle's line from its anchor, then its end; or an anchor.
-    pub(super) fn paint(&self, mut draw: impl Paint, looks: &MarkLooks) {
-        if !self.handle {
-            paint_handle(draw, &looks.anchor, looks.circles, self.at, self.fill, self.color);
-            return;
+/// Paints `marks` with `looks`: every handle's line from its anchor, then the handle ends, then the anchors, so no line
+/// crosses a handle end or an anchor's mark.
+pub(super) fn paint_marks(marks: &[Mark], mut draw: impl Paint, looks: &MarkLooks) {
+    for mark in marks.iter().filter(|mark| mark.handle) {
+        if let Some(from) = mark.from {
+            stroke(&mut draw, &PaintShape::Path(vec![from, mark.at]), StrokeWidth::Thin, mark.color, looks.line);
         }
-        if let Some(from) = self.from {
-            stroke(&mut draw, &PaintShape::Path(vec![from, self.at]), StrokeWidth::Thin, self.color, looks.line);
-        }
-        paint_handle(draw, &looks.control, true, self.at, self.fill, self.color);
+    }
+    for mark in marks.iter().filter(|mark| mark.handle) {
+        paint_handle(&mut draw, &looks.control, true, mark.at, mark.fill, mark.color);
+    }
+    for mark in marks.iter().filter(|mark| !mark.handle) {
+        paint_handle(&mut draw, &looks.anchor, looks.circles, mark.at, mark.fill, mark.color);
     }
 }
 
@@ -198,8 +199,8 @@ pub(super) fn segment_path(curve: kurbo::CubicBez) -> BezPath {
 
 /// The screen points of `path` under `view` as the open or closed runs `path_runs` flattens it to, each as a
 /// `PaintShape::Path` (a closed run repeats its first point).
-pub(super) fn run_shapes(view: &CanvasView, path: &BezPath) -> Vec<PaintShape> {
-    path_runs(view, path)
+pub(super) fn run_shapes(view: &ObjectView, path: &BezPath) -> Vec<PaintShape> {
+    view.runs(path)
         .into_iter()
         .map(|(mut points, closed)| {
             if closed {
@@ -211,7 +212,7 @@ pub(super) fn run_shapes(view: &CanvasView, path: &BezPath) -> Vec<PaintShape> {
 }
 
 /// Draws the hover mark of `mark` over `view` with `style`.
-pub(crate) fn paint_mark(draw: &Draw<'_>, view: &CanvasView, mark: HitMark<'_>, style: &BezierStyle) {
+pub(crate) fn paint_mark(draw: &Draw<'_>, view: &ObjectView, mark: HitMark<'_>, style: &BezierStyle) {
     // pc: crates/ui-egui/src/tools/anchor_tools.rs:171-188 `draw_hit` (segment, then `draw_anchor` at `t`).
     let HitMark { path, hit } = mark;
     if hit.path() != path.key {
@@ -238,5 +239,6 @@ pub(crate) fn paint_mark(draw: &Draw<'_>, view: &CanvasView, mark: HitMark<'_>, 
                 paint_handle(draw, &style.close, true, view.to_screen(knot.handle(side)), Fill::Style(style.close.fill.off.hover), color);
             }
         }
+        BezierHit::Fill { .. } => {}
     }
 }

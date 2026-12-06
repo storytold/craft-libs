@@ -217,12 +217,14 @@ impl<'a> CropBar<'a> {
             Checkbox::new(delete).enabled(!delete_forced).label(words.delete_pixels.clone()).show(ui);
             let deletes = settings.delete_pixels || delete_forced;
             let background = if deletes && !no_background { words.fill_background.clone() } else { words.fill_transparent.clone() };
+            let selected_fill = if settings.fill == CropFill::Background { &background } else { &words.fill_content_aware };
+            let fill_description = selected_fill.as_str().to_owned();
             let fills = [
                 Entry::new(CropFill::Background, background),
                 Entry::new(CropFill::ContentAware, words.fill_content_aware.clone()).enabled(content_aware),
             ];
             Field::new(words.fill_name.clone()).id_salt("fill").show(ui, |ui, _| {
-                let pick = Select::new(words.fill_name.clone(), Bind::given(settings.fill), &fills).show(ui);
+                let pick = Select::new(words.fill_name.clone(), Bind::given(settings.fill), &fills).description(fill_description.clone()).show(ui);
                 if let Some(fill) = pick.value().copied() {
                     settings.fill = fill;
                 }

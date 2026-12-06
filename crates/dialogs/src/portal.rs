@@ -285,7 +285,7 @@ fn save_file(conn: &zbus::blocking::Connection, req: &SaveRequest, cancel: &Canc
 /// A filter as the portal takes it: its label and one `*.ext` glob per pattern (the case-insensitive
 /// patterns [`Filter`] gives rfd).
 fn wire(filter: &Filter) -> (String, Vec<(u32, String)>) {
-    (filter.name.clone(), filter.patterns().iter().map(|p| (0u32, format!("*.{p}"))).collect())
+    (filter.name.clone(), filter.patterns().iter().map(|p| (0u32, if p == "*" { p.clone() } else { format!("*.{p}") })).collect())
 }
 
 /// The `SaveFile` options for `req`.

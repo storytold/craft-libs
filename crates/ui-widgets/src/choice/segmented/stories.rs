@@ -2,7 +2,7 @@
 
 use super::{Segmented, SegmentedLayout};
 use crate::buttons::ActiveLook;
-use crate::contract::{Entry, Props as _, Show as _, Validity};
+use crate::contract::{Entry, Props as _, Show as _, Sizing, Validity};
 use crate::runtime::env::{Message, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::{IconId, Mixed};
@@ -126,4 +126,29 @@ fn segmented_pressed_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         },
         |ui| text_row(ui, data, 3, 0, ControlSize::Md),
     )
+}
+
+/// The row of an app whose icon toggles take the pressed fill and whose labelled toggles a solid accent tile
+/// (`TextToggleLook`, FilmCraft's): a picked text segment is a labelled toggle and takes the tile.
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_add), group = "Text", title = "Labelled toggle look")]
+fn segmented_labelled_toggle_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ActiveLook::Pressed);
+            overrides.values.set(crate::buttons::TextToggleLook::new(ActiveLook::Solid).flat());
+        },
+        |ui| text_row(ui, data, 3, 0, ControlSize::Md),
+    )
+}
+
+/// A strip sized to fill its width: one line, its two segments sharing the width in equal parts, a label too long for
+/// its part cut (with the label as its tooltip), as a source and sequence switcher over a narrow column.
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Never, group = "Text", title = "Fill width")]
+fn segmented_fill_width(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = [Entry::new(0, "Source · Ocean_Sunset.mp4"), Entry::new(1, "Main Edit · Ocean_Sunset.mp4")];
+    let (picked, picked_at) = data.value_at("mode", 0);
+    ui.set_max_width(260.0);
+    let shown: StoryOutput = Segmented::new("Source and sequence", picked_at.bind(&mut *picked), &entries).sizing(Sizing::FillWidth).show(ui).into();
+    shown.readout(format!("Selected: {}", if *picked == 0 { "Source" } else { "Sequence" }))
 }

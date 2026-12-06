@@ -64,6 +64,10 @@ pub struct BarItem {
     pub display: ItemDisplay,
     /// Whether the item may overflow.
     pub keep: FitKeep,
+    /// The item's own automation key.
+    pub automation_key: Option<std::sync::Arc<str>>,
+    /// Whether this item can run its command.
+    pub enabled: bool,
     /// Short text a text face paints in place of the command's label (a node's "F1"), which stays the item's tooltip
     /// and accessible name.
     pub painted: Option<Label>,
@@ -84,7 +88,17 @@ impl BarItem {
 
     /// An item for `command` in section 0, shown as its icon.
     pub fn new(command: impl Into<CommandRef>) -> Self {
-        BarItem { command: command.into(), label: None, icon: None, section: 0, display: ItemDisplay::Icon, keep: FitKeep::Free, painted: None }
+        BarItem {
+            command: command.into(),
+            label: None,
+            icon: None,
+            section: 0,
+            display: ItemDisplay::Icon,
+            keep: FitKeep::Free,
+            automation_key: None,
+            enabled: true,
+            painted: None,
+        }
     }
 
     /// Puts the item in `section`.
@@ -105,6 +119,20 @@ impl BarItem {
     #[must_use]
     pub const fn keep(mut self, keep: FitKeep) -> Self {
         self.keep = keep;
+        self
+    }
+
+    /// Names this item for automation.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
+    }
+
+    /// Enables or disables this item independently of its command.
+    #[must_use]
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
         self
     }
 
@@ -220,18 +248,20 @@ fn face_of(present: &Present, glyphs: GlyphRole) -> Face {
     let toggle = resolved.checked.is_some();
     let face = match (display_of(present), icon) {
         (ItemDisplay::Icon, Some(icon)) if toggle => {
-            Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon).icon_only().glyphs(glyphs)))
+            Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon).icon_only().glyphs(glyphs).enabled(item.enabled)))
         }
-        (ItemDisplay::Icon, Some(icon)) => Face::Action(Box::new(IconButton::command(icon, item.command.clone()).glyphs(glyphs))),
+        (ItemDisplay::Icon, Some(icon)) => {
+            Face::Action(Box::new(IconButton::command(icon, item.command.clone()).glyphs(glyphs).enabled(item.enabled)))
+        }
         (ItemDisplay::IconText, Some(icon)) if toggle => {
-            Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()).icon(icon), item)))
+            Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()).icon(icon).enabled(item.enabled), item)))
         }
         (ItemDisplay::IconText, Some(icon)) => {
-            Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon), item)))
+            Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon).enabled(item.enabled), item)))
         }
-        (_, _) if toggle => Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()), item))),
-        (ItemDisplay::Button, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()), item))),
-        (_, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST), item))),
+        (_, _) if toggle => Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()).enabled(item.enabled), item))),
+        (ItemDisplay::Button, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()).enabled(item.enabled), item))),
+        (_, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST).enabled(item.enabled), item))),
     };
     let Some(label) = &item.label else { return face };
     match face {
@@ -456,8 +486,15 @@ impl Component for BarItems {
         });
         for &(index, cell) in &shown {
             // An edit command's item keeps the focus where it is, so the edit reaches the focused component.
+            let enabled = present[index].item.enabled && present[index].resolved.enabled;
             let sense = Sense::CLICK | Sense::FOCUS | Sense::CONTEXT_CLICK;
-            let sense = if present[index].resolved.edit { sense | Sense::KEEP_FOCUS } else { sense };
+            let sense = if !enabled {
+                Sense::HOVER
+            } else if present[index].resolved.edit {
+                sense | Sense::KEEP_FOCUS
+            } else {
+                sense
+            };
             let tooltip = if display_of(&present[index]) == ItemDisplay::Icon || present[index].item.painted.is_some() {
                 let resolved = &present[index].resolved;
                 let label = cx.env.resolve(&item_label(&present[index]));
@@ -468,7 +505,10 @@ impl Component for BarItems {
             } else {
                 None
             };
-            let mut part = cx.part(ITEM.at(index as u64), cell).sense(sense).focusable();
+            let mut part = cx.part(ITEM.at(index as u64), cell).sense(sense).inactive(!enabled);
+            if enabled {
+                part = part.focusable();
+            }
             // A toggle item's face paints on, and its node reads on, from the part's state.
             if present[index].resolved.checked == Some(true) {
                 part = part.flags(Flags::CHECKED);
@@ -489,7 +529,9 @@ impl Component for BarItems {
         cx.join_roving();
         let Some(laid) = &self.laid else { return };
         for &(index, _) in &laid.shown {
-            if let Some(source) = cx.part_activated(ITEM.at(index as u64)) {
+            if laid.present[index].item.enabled
+                && let Some(source) = cx.part_activated(ITEM.at(index as u64))
+            {
                 cx.fire(laid.present[index].item.command.clone(), source);
             }
         }
@@ -509,7 +551,12 @@ impl Component for BarItems {
                     if previous.is_some_and(|section| section != item.section) {
                         Divider::horizontal().show(ui);
                     }
-                    let mut row = MenuItem::command(item.command.clone());
+                    let mut row = MenuItem::command(item.command.clone()).enabled(item.enabled);
+                    if !laid.shown.iter().any(|(shown, _)| *shown == index)
+                        && let Some(key) = &item.automation_key
+                    {
+                        row = row.automation_key(key.clone());
+                    }
                     if let Some(label) = &item.label {
                         row = row.label(label.clone());
                     }
@@ -527,6 +574,16 @@ impl Component for BarItems {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if cx.resolved.label.is_empty() {
             access.name(Name::Text(cx.words::<BarWords>().items_actions.as_str().to_owned()));
+        }
+        if self.laid.as_ref().is_some_and(|laid| laid.more.is_some()) {
+            access.node(MORE, Role::BUTTON).name = Name::Text(cx.words::<BarWords>().items_more.as_str().to_owned());
+        }
+        if let Some(laid) = &self.laid {
+            for &(index, _) in &laid.shown {
+                if let Some(key) = &laid.present[index].item.automation_key {
+                    access.node(ITEM.at(index as u64), Role::BUTTON).full_key(key.clone());
+                }
+            }
         }
     }
 

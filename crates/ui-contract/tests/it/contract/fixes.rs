@@ -666,3 +666,18 @@ fn inspector_places_synthetic_focus_parts_after_each_owner() {
     stops.sort_unstable();
     assert_eq!(stops, [1, 2, 3, 4]);
 }
+
+/// The optional setter accepts both a value and its removal without wrapping either one.
+#[derive(craft_ui::contract::Props)]
+struct OptionalSetter {
+    /// The optional value.
+    #[prop(optional)]
+    value: Option<String>,
+}
+
+#[craft_ui::testing::trial]
+fn an_optional_prop_setter_can_set_and_clear_its_value() {
+    let value = OptionalSetter { value: None }.value(Some("set".to_owned()));
+    assert!(value.value.is_some());
+    assert!(value.value(None).value.is_none());
+}

@@ -56,6 +56,12 @@ fn preview_pane_failed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 #[story(PreviewPane<'static>, covers = [], drive = Drive::Never)]
+fn preview_pane_empty(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let view = data.value("view", PreviewView::default());
+    PreviewPane::state("Preview", PreviewState::Empty("No file selected".into()), view).show(ui).into()
+}
+
+#[story(PreviewPane<'static>, covers = [], drive = Drive::Never)]
 fn preview_pane_tint(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let view = data.value("view", PreviewView::fitting());
     let tint = DataColor::new(Color32::from_rgb(0xff, 0xc0, 0x80));

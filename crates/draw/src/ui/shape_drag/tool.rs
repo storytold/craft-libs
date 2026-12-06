@@ -365,14 +365,14 @@ impl CanvasTool for ShapeDragTool {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs:148-166 `draw_shape_preview` (the path over
-        // a halo, :164 `contrast_path`).
+        // a halo, :164 `contrast_path`), in the ghost ink of a draft not yet committed.
         if !self.preview {
             return;
         }
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
         let Some(shape) = self.drag.as_ref().filter(|d| d.began).and_then(|d| d.shape.as_ref()) else { return };
         let overlay = &style.tokens.color.overlay;
-        let (halo, line) = (style.color(overlay.halo), style.color(overlay.line));
+        let (halo, line) = (style.color(overlay.halo), style.color(overlay.ghost));
         let tolerance = space.view.doc_len(OUTLINE_TOLERANCE);
         let runs: Vec<_> = path_runs(&space.view, &shape.to_path(tolerance)).into_iter().map(|(points, closed)| line_run(points, closed)).collect();
         for (width, color) in [(StrokeWidth::Thick, halo), (StrokeWidth::Medium, line)] {

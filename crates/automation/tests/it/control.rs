@@ -316,6 +316,13 @@ fn silent_refused_peers_do_not_delay_the_next_refusal() {
     let open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
     // More silent peers than drains may run at once; drained one after another they would take seconds.
     let silent: Vec<TcpStream> = (0..2 * MAX_CONNECTIONS).map(|_| connect()).collect();
+    // Each reads its refusal, sending nothing, so it stays silent and its drain (if it got one) runs on. Once the last
+    // has its refusal the server has accepted every connection before the next, and the wait below is that one
+    // refusal's alone, however long a loaded machine takes to accept and spawn for the backlog.
+    for (at, peer) in silent.iter().enumerate() {
+        let refused = read_json(&mut BufReader::new(peer)).expect("a silent peer's refusal");
+        assert_eq!(refused["error"], "connection limit reached", "silent peer {at}: {refused}");
+    }
     let started = motion::now();
     let mut reader = BufReader::new(connect());
     let refused = read_json(&mut reader).expect("a refusal");
@@ -646,6 +653,24 @@ fn authenticated(addr: SocketAddr) -> (TcpStream, BufReader<TcpStream>) {
     writeln!(stream, "{}", json!({"id": "auth", "method": "auth", "params": {"token": TOKEN}})).expect("written");
     assert_eq!(read_json(&mut reader).expect("a reply")["ok"], true);
     (stream, reader)
+}
+
+/// A complete request at the byte limit reaches the app and receives its reply.
+#[trial]
+fn a_request_at_the_limit_is_served() {
+    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let handler = answer_one_ping(rx);
+    let (mut stream, mut reader) = authenticated(server.addr);
+    let prefix = r#"{"id":2,"method":"test.ping","params":{"padding":""#;
+    let suffix = "\"}}\n";
+    let padding = "x".repeat(MAX_REQUEST_BYTES - prefix.len() - suffix.len());
+    let line = format!("{prefix}{padding}{suffix}");
+    assert_eq!(line.len(), MAX_REQUEST_BYTES);
+    stream.write_all(line.as_bytes()).expect("written");
+    let reply = read_json(&mut reader).expect("reply");
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["result"], "pong");
+    handler.join().expect("handler");
 }
 
 /// A reply over `MAX_RESPONSE_BYTES` becomes an error reply with the request's id on its own line, and the next

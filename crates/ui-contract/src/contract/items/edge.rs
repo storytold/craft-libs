@@ -30,7 +30,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if !view.contains(at) {
             return;
         }
-        let offset = ScrollPos { x: self.offset_x, y: self.offset.clamp(0.0, self.max_offset(view.height())) };
+        let offset = ScrollPos { x: self.offset_x, y: self.in_range(self.offset, view.height()) };
         let local = Self::logical(&layout, view, rtl, at);
         let Some(row) = layout.hit(local, offset) else { return };
         if self.toggle_cell(comp.items(), &layout, row, offset, local).is_some() {

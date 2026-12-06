@@ -30,15 +30,14 @@ pub(crate) use open::unshown;
 pub(crate) use pane::holds_pane_grip;
 pub(crate) use placement::shown_placement;
 #[doc(hidden)]
-pub(crate) use regions::HeaderSlots;
+pub(crate) use regions::PartSlots;
 pub use regions::pad_of;
 #[doc(hidden)]
 pub use reorder::REORDER_BAND;
 pub use scroll::{STRIP_BACK, STRIP_FORWARD};
 pub(crate) use window::MOVE_BAND;
 use window::WindowMode;
-pub use window::grip_band;
-pub use window::keep_inside;
+pub use window::{WindowKeys, grip_band, keep_inside};
 
 /// The scroll region's view in the last pass that showed it.
 #[derive(Clone, Default)]
@@ -55,6 +54,9 @@ pub(super) struct BodyHooks<'b> {
     /// The header's size from this pass's measuring run; `None` without a header or inside the measuring run.
     measured_header: Option<Vec2>,
     measured_footer: Vec2,
+    /// The height of the band under the body that the container's own parts take this run
+    /// (`Container::footer_parts`); zero without one.
+    footer_band: f32,
     /// The end region's size from this pass's measuring run; `None` without one or inside the measuring run.
     measured_end: Option<Vec2>,
     /// The trailing controls box as the measuring run found it; `None` in the measuring run and without a record this pass.
@@ -181,9 +183,15 @@ pub(super) struct BodyHooks<'b> {
     /// The height the container is given is a fixed extent (`fixed_height`): a rect it is shown at, a pane's, or the
     /// row line it fills.
     fixed_height: bool,
+    /// The container's regions see their room height as a y-scrolling view's share (`passes_scroll_room`,
+    /// `Scoped::room_from_scroll_y`).
+    scroll_room: bool,
     /// A content-sized container that passes the width its column gives it on to its own body (`passes`): it is not
     /// given the width, but its body is laid out as if it were.
     passes: bool,
+    /// A content-sized container shown inline at a rect its parent laid out (`framed`): its body spans that rect, as
+    /// a frame over a split does, instead of its content's width.
+    framed: bool,
     /// A fill-width container held in the content-sized column it sits in (`held`): it shows across the width the
     /// column settles on, so its body is offered the room.
     held: bool,
@@ -218,6 +226,7 @@ impl<'b> BodyHooks<'b> {
             measured_body: None,
             measured_header: None,
             measured_footer: Vec2::ZERO,
+            footer_band: 0.0,
             measured_end: None,
             measured_controls: None,
             shown_closed: false,
@@ -283,7 +292,9 @@ impl<'b> BodyHooks<'b> {
             content_capped: false,
             fills_share: false,
             fixed_height: false,
+            scroll_room: false,
             passes: false,
+            framed: false,
             held: false,
             across: false,
             in_column: true,

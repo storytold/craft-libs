@@ -73,6 +73,12 @@ impl FontRef {
     }
 }
 
+/// Whether the installed stack can draw `language`'s scripts (`Stack::covers_language`); `with_system` also asks the
+/// system font provider. `false` before any install.
+pub fn covers_language(ctx: &Context, language: &str, with_system: bool) -> bool {
+    stack::installed_covers(ctx, language, with_system)
+}
+
 /// Gives the UI `definitions`, as when on-demand script coverage loads the glyphs of another script. Text
 /// measured in this pass used the old metrics, so the pass asks for one discard pass: layout memory and the
 /// new metrics agree when the frame is shown. Between frames nothing was measured with the old metrics, and
@@ -142,3 +148,5 @@ pub(crate) mod facts_tests {
         assert_eq!(font(&ctx).family, FontFamily::Proportional, "without either family a tab title draws in the proportional one");
     }
 }
+
+pub(crate) use stack::descent;

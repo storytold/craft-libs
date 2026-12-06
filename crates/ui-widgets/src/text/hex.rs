@@ -6,15 +6,29 @@ pub(crate) mod stories;
 
 use super::TextField;
 use crate::contract::{Bind, GlyphLabel, LabelKind, SideLabel};
-use crate::runtime::env::Label;
+use crate::runtime::env::{Env, EnvView, Label};
 use craft_behavior::{Caret, Codec, NotAValue};
 use craft_i18n::Word;
 use craft_theme::Rgba;
+use egui::Ui;
 use std::borrow::Cow;
 
-/// A colour's hexadecimal digits, uppercase and without the `#`, which the field's row shows before them: `RRGGBB`, or
-/// `RGB` with one digit per channel, each channel on its nearest doubled digit (a web colour). With `alpha` the
-/// alpha digits follow (`RRGGBBAA`, `RGBA`).
+/// Where a hex field's `#` stands. An app sets it once at its root (`RootEnv::values`); every hex field in the scope
+/// reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum HexPrefix {
+    /// The digits alone ("2F6BDF"), the `#` before the field as its row's side label ([`HexField::hash_label`]).
+    #[default]
+    None,
+    /// The `#` written in the field's text ("#2F6BDF"), and no side label before the field.
+    Hash,
+}
+
+/// A colour's hexadecimal digits, uppercase: `RRGGBB`, or `RGB` with one digit per channel, each channel on its
+/// nearest doubled digit (a web colour). With `alpha` the alpha digits follow (`RRGGBBAA`, `RGBA`). Under
+/// [`HexPrefix::Hash`] a `#` comes first; under [`HexPrefix::None`] the field's row shows it before the field.
 ///
 /// Typed text reads with or without a leading `#`, in either case: three digits per channel count (`F80` is #FF8800
 /// with one digit), and with `alpha` four. A colour typed without alpha digits keeps the alpha it had when editing
@@ -26,15 +40,31 @@ pub struct HexCodec {
     digits: usize,
     /// Whether the alpha digits are shown and read.
     alpha: bool,
+    /// Whether the text starts with the `#`.
+    prefix: HexPrefix,
 }
 
 impl Default for HexCodec {
     fn default() -> Self {
-        HexCodec { digits: 2, alpha: false }
+        HexCodec { digits: 2, alpha: false, prefix: HexPrefix::None }
     }
 }
 
 impl HexCodec {
+    /// Where the `#` stands: [`HexPrefix::None`] (the default) or in the text.
+    pub fn prefix(mut self, prefix: HexPrefix) -> Self {
+        self.prefix = prefix;
+        self
+    }
+
+    /// The text before the digits: the `#` under [`HexPrefix::Hash`].
+    fn lead(&self) -> &'static str {
+        match self.prefix {
+            HexPrefix::None => "",
+            HexPrefix::Hash => HexField::HASH,
+        }
+    }
+
     /// Digits per channel: 2 (`RRGGBB`, the default) or 1 (`RGB`); other counts take the nearer of those.
     pub fn digits(mut self, per_channel: usize) -> Self {
         self.digits = per_channel.clamp(1, 2);
@@ -69,10 +99,11 @@ impl Codec for HexCodec {
 
     fn format(&self, v: &Rgba) -> String {
         let channels = &v.0[..self.channels()];
-        match self.digits {
+        let digits: String = match self.digits {
             1 => channels.iter().map(|value| format!("{:X}", (u16::from(*value) + 8) / 17)).collect(),
             _ => channels.iter().map(|value| format!("{value:02X}")).collect(),
-        }
+        };
+        format!("{}{digits}", self.lead())
     }
 
     fn parse(&self, text: &str, start: &Rgba) -> Result<Rgba, NotAValue> {
@@ -118,7 +149,7 @@ impl Codec for HexCodec {
     }
 
     fn sample(&self, _current: &Rgba) -> Cow<'_, str> {
-        Cow::Owned("0".repeat(self.digits * self.channels()))
+        Cow::Owned(format!("{}{}", self.lead(), "0".repeat(self.digits * self.channels())))
     }
 
     fn whole_paste(&self, pasted: &str) -> bool {
@@ -133,21 +164,28 @@ pub type HexField<'a> = TextField<'a, HexCodec>;
 const NOT_HEX: Word = Word::keyed("hexField.unparsed", "Not a hex color");
 
 impl<'a> TextField<'a, HexCodec> {
-    /// A hex field named `label` that shows and edits `value` as monospace digits; sized `Sizing::Content`, it is as wide
-    /// as its digits in that face. A draft that is no colour says so ("Not a hex color", `TextField::unparsed`). Its row
-    /// names the digits with [`hash_label`](Self::hash_label).
+    /// A hex field named `label` that shows and edits `value` as monospace digits, with the `#` where the scope's
+    /// [`HexPrefix`] puts it; sized `Sizing::Content`, it is as wide as its text in that face. A draft that is no
+    /// colour says so ("Not a hex color", `TextField::unparsed`). Its row names the digits with
+    /// [`hash_label`](Self::hash_label).
     pub fn hex(label: impl Into<Label>, value: Bind<'a, Rgba>) -> Self {
         let mut field = TextField::with_codec(label, value, HexCodec::default()).mono().unparsed(NOT_HEX);
         field.empty = Some(Rgba::rgb(0, 0, 0));
+        field.settle = Some(|codec: &mut HexCodec, env: &EnvView<'_>| *codec = codec.prefix(env.get()));
         field
     }
 
-    /// The text before a hex field.
+    /// The text before a hex field's digits.
     pub const HASH: &'static str = "#";
 
-    /// The `#` before a hex field: the glyph side label of the `Field` that holds it, in every place a hex field shows.
-    pub fn hash_label() -> SideLabel {
-        SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(Self::HASH)))
+    /// The `#` before a hex field: the glyph side label of the `Field` that holds it, in every place a hex field shows,
+    /// while the scope's [`HexPrefix`] leaves it out of the text; under [`HexPrefix::Hash`] the field writes it, and
+    /// the row shows no label before the field.
+    pub fn hash_label(ui: &Ui) -> SideLabel {
+        match Env::of(ui).get::<HexPrefix>() {
+            HexPrefix::None => SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(Self::HASH))),
+            HexPrefix::Hash => SideLabel::new().kind(LabelKind::Hidden),
+        }
     }
 
     /// Digits per channel: 2 (`RRGGBB`, the default) or 1 (`RGB`, a web colour).

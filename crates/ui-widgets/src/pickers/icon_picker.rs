@@ -14,7 +14,7 @@ use crate::contract::{
 use crate::layout_components::Stack;
 use crate::primitives::IconSpec;
 use crate::runtime::env::{Env, Label};
-use crate::tabs::{Tab, TabKind, TabStrip};
+use crate::tabs::{DialogTabLook, Tab, TabStrip};
 use crate::text::TextField;
 use crate::tile_grid::{CaptionPlace, GlyphLayout, GridEvent, PictureEdge, Tile, TileGrid, TileGroup};
 use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection, SelectionChange, keyed};
@@ -284,10 +284,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
                 .chain(groups.iter().enumerate().map(|(at, group)| (at + 1, group.name.clone())))
                 .collect();
             let source = keyed(&tabs, |tab: &(usize, String)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
-            let strip = TabStrip::new(label.clone())
-                .kind(TabKind::Text)
-                .shown(category)
-                .show_items(ui, &source, &mut |key, _| Tab::new(tabs[*key].1.clone()));
+            let strip = TabStrip::new(label.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(category).show_items(
+                ui,
+                &source,
+                &mut |key, _| Tab::new(tabs[*key].1.clone()),
+            );
             for event in &strip.response.events {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(key) = keys.last()

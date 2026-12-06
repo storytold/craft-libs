@@ -25,6 +25,7 @@ use craft_theme::{
 };
 use egui::{Context, Id, Pos2, Rect, Response, Ui, Vec2};
 use std::any::Any;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
@@ -52,9 +53,13 @@ pub struct FooterBar {
     #[container]
     props: ContainerProps,
     content: Content,
-    /// A bar of panel actions: it draws the rule that separates a panel's footer from its body.
+    /// The bar draws the rule that separates a panel's footer from its body: a bar of panel actions, or a body bar
+    /// whose edge is [`FooterEdge::Ruled`].
     #[style_key]
-    actions: bool,
+    ruled: bool,
+    /// The bar stands a section gap below the body, with no rule: a body bar whose edge is [`FooterEdge::Spaced`].
+    #[style_key]
+    spaced: bool,
     /// Whether an Enter that the focused part left untaken, pressed with the focus inside the open layer, activates the
     /// default button (the first enabled `Accept` one) like a click on it.
     #[prop(name = "enter_activates")]
@@ -69,6 +74,9 @@ pub struct FooterBar {
     arms: Vec<f64>,
     /// The seconds the footer has been shown, as this pass counted them.
     armed_for: f64,
+    /// The key of the dialog the bar is the footer of: its buttons are `<owner key>.<part>`.
+    #[prop(vis = "pub(crate)")]
+    owner_key: Option<Arc<str>>,
 }
 
 /// The payload a dropped-on action reports, type-erased so actions of different payload types share one footer.
@@ -82,9 +90,9 @@ struct DropShown {
     over: bool,
 }
 
-/// Shows an action's drop slot around its button: the slot under the first id, the button under the second id
-/// (`member_id`) when given or an id from the flow.
-type DropShow = dyn Fn(&mut Ui, &FooterAction, Id, Option<Id>) -> DropShown + Send + Sync;
+/// Shows an action's drop slot around its button, keyed under the bar's key: the slot under the first id, the button
+/// under the second id (`member_id`) when given or an id from the flow.
+type DropShow = dyn Fn(&mut Ui, &FooterAction, Option<&str>, Id, Option<Id>) -> DropShown + Send + Sync;
 
 /// One payload type accepted by an action, and the drop slot that can report it.
 struct ActionDrop {
@@ -105,6 +113,8 @@ pub struct FooterAction {
     takes_drops_disabled: bool,
     drop_hint: Option<Label>,
     drops: Vec<Arc<ActionDrop>>,
+    /// The action's part under its bar's key.
+    key: Option<&'static str>,
 }
 
 impl fmt::Debug for FooterAction {
@@ -120,6 +130,7 @@ impl fmt::Debug for FooterAction {
             .field("takes_drops_disabled", &self.takes_drops_disabled)
             .field("drop_hint", &self.drop_hint)
             .field("accepts_drops", &!self.drops.is_empty())
+            .field("key", &self.key)
             .finish()
     }
 }
@@ -138,7 +149,16 @@ impl FooterAction {
             takes_drops_disabled: false,
             drop_hint: None,
             drops: Vec::new(),
+            key: None,
         }
+    }
+
+    /// The action's key under its bar: the bar passes `<bar key>.<part>` to the action's button as its automation key;
+    /// without a bar key or a part the button has none.
+    #[must_use]
+    pub fn key(mut self, part: &'static str) -> Self {
+        self.key = Some(part);
+        self
     }
 
     /// Whether a click or the keyboard can activate the action. A disabled action takes no drop unless
@@ -209,10 +229,10 @@ impl FooterAction {
         let accepts: Arc<dyn Fn(&P) -> bool + Send + Sync> = Arc::new(accepts);
         let matches = Arc::clone(&accepts);
         let matches = Box::new(move |ctx: &Context| crate::runtime::drag::active::<P>(ctx).is_some_and(|payload| matches(&payload)));
-        let show = Box::new(move |ui: &mut Ui, action: &FooterAction, id: Id, button_id: Option<Id>| {
+        let show = Box::new(move |ui: &mut Ui, action: &FooterAction, key: Option<&str>, id: Id, button_id: Option<Id>| {
             let accepts = Arc::clone(&accepts);
             let slot = DropAction::new(move |payload: &P| accepts(payload)).enabled(action.enabled || action.takes_drops_disabled).id(id);
-            let shown = slot.show(ui, |ui, _| action.icon_button(DropAction::<P>::accepting(ui), button_id).show(ui).response);
+            let shown = slot.show(ui, |ui, _| action.icon_button(DropAction::<P>::accepting(ui), key, button_id).show(ui).response);
             let response = shown.inner.unwrap_or_else(|| shown.output.response.clone());
             DropShown { response, dropped: shown.output.dropped.map(|payload| Arc::new(payload) as Dropped), over: shown.output.over }
         });
@@ -226,12 +246,15 @@ impl FooterAction {
         Some(slot)
     }
 
-    /// The button, enabled when the action is or when `accepting` lifts it for an accepted drag over it, with the id
-    /// `id` when given.
-    fn icon_button(&self, accepting: bool, id: Option<Id>) -> IconButton<'static> {
+    /// The button, enabled when the action is or when `accepting` lifts it for an accepted drag over it, keyed
+    /// `<key>.<part>` under the bar's `key`, with the id `id` when given.
+    fn icon_button(&self, accepting: bool, key: Option<&str>, id: Option<Id>) -> IconButton<'static> {
         let mut button = IconButton::new(self.icon.clone()).label(self.label.clone()).enabled(self.enabled || accepting);
         if let Some(on) = self.pressed {
             button = button.selected(on);
+        }
+        if let Some(key) = child_key(key, self.key) {
+            button = button.automation_key(key);
         }
         if let Some(id) = id {
             button = button.id(id);
@@ -487,6 +510,8 @@ pub struct FooterButton {
     stays_open: bool,
     last: bool,
     armed_after: Option<f64>,
+    /// The button's part under its owner's key.
+    key: Option<Cow<'static, str>>,
     /// Its place in a row from the start edge, the same on every OS (`fixed_place`).
     fixed_place: Option<u8>,
     /// Initial focus lands on it and Enter activates no button of its footer (`focus_without_enter`).
@@ -501,6 +526,11 @@ impl FooterButton {
     pub fn armed_after(mut self, seconds: f64) -> Self {
         self.armed_after = Some(seconds);
         self
+    }
+
+    /// The key part set with `key`, the button's identity for `Dialog::on_pick`; `None` for an unkeyed button.
+    pub fn part(&self) -> Option<&str> {
+        self.key.as_deref()
     }
 
     /// The meaning of the button.
@@ -527,6 +557,7 @@ impl FooterButton {
             stays_open: false,
             last: false,
             armed_after: None,
+            key: None,
             fixed_place: None,
             focus_without_enter: false,
         }
@@ -547,6 +578,14 @@ impl FooterButton {
     #[must_use]
     pub(crate) const fn focus_without_enter(mut self) -> Self {
         self.focus_without_enter = true;
+        self
+    }
+
+    /// The button's key is its `part` under its owner's key (`<owner>.<part>`); the caller names the part, never a full
+    /// key. A literal part stays borrowed, a runtime id is owned.
+    #[must_use]
+    pub fn key(mut self, part: impl Into<Cow<'static, str>>) -> Self {
+        self.key = Some(part.into());
         self
     }
 
@@ -629,6 +668,12 @@ impl FooterButton {
         self.enabled = on;
     }
 
+    /// Sets the label, for a rule that runs while the footer is shown (`Dialog::settle_buttons`): a button that runs
+    /// one of two actions by what is selected names the one it runs.
+    pub fn set_label(&mut self, label: impl Into<Label>) {
+        self.label = label.into();
+    }
+
     /// Whether the button can be activated.
     pub const fn is_enabled(&self) -> bool {
         self.enabled
@@ -677,6 +722,23 @@ struct Arming {
     dialog: Option<Id>,
 }
 
+/// What stands between a body footer and the panel body above it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FooterEdge {
+    /// Nothing: the footer's content follows the body.
+    #[default]
+    Open,
+    /// A divider rule along the footer's top edge, with the control padding above and under the content, as a bar of
+    /// panel actions has: a panel whose footer holds settings that apply to the whole panel (a clip's volume under
+    /// its sections).
+    Ruled,
+    /// A section gap above the content, with no rule: a panel whose footer holds its actions under a body that
+    /// scrolls (Text to Speech's Preview and Add to timeline), so what the body's view cuts at its edge stands clear
+    /// of them.
+    Spaced,
+}
+
 #[derive(Default)]
 enum Content {
     #[default]
@@ -690,7 +752,7 @@ enum Content {
 fn button_order(buttons: &[FooterButton], roles: &[DialogRole], windows: bool, column: bool) -> Vec<usize> {
     let mut order = display_order(roles, windows, column);
     if !column && buttons.iter().all(|button| button.fixed_place.is_some()) {
-        order.sort_by_key(|&at| buttons[at].fixed_place);
+        order.sort_by_key(|&at| buttons.get(at).and_then(|button| button.fixed_place));
     }
     order
 }
@@ -744,13 +806,15 @@ impl FooterBar {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::FillWidth).layout(BodyLayout::row().align(RowAlign::End)),
             content: Content::Body,
-            actions: false,
+            ruled: false,
+            spaced: false,
             enter: false,
             column: false,
             one_line: false,
             start: 0,
             arms: Vec::new(),
             armed_for: 0.0,
+            owner_key: None,
         }
     }
 
@@ -760,6 +824,14 @@ impl FooterBar {
     #[must_use]
     pub(crate) fn one_line(mut self) -> Self {
         self.one_line = true;
+        self
+    }
+
+    /// What separates the bar from the body above it. A bar of panel actions is always ruled.
+    #[must_use]
+    pub fn edge(mut self, edge: FooterEdge) -> Self {
+        self.ruled = self.ruled || edge == FooterEdge::Ruled;
+        self.spaced = edge == FooterEdge::Spaced;
         self
     }
 
@@ -780,7 +852,7 @@ impl FooterBar {
     pub fn actions(actions: impl IntoIterator<Item = FooterAction>) -> Self {
         let body = FooterBar::body();
         let props = body.props.child_glyphs(GlyphRole::Tool);
-        FooterBar { content: Content::Actions(actions.into_iter().collect()), actions: true, props, ..body }
+        FooterBar { content: Content::Actions(actions.into_iter().collect()), ruled: true, props, ..body }
     }
 
     /// The first `count` actions sit at the start edge in the given order and the rest from the end edge as
@@ -810,13 +882,16 @@ impl FooterBar {
     /// Shows a bar of actions or buttons with the host's `leading` controls at its start edge, before the actions
     /// placed there by [`at_start`](FooterBar::at_start), under the same rule: a preset panel's size slider, a filter
     /// dialog's Preview box. `leading` gets the bar's body context. Returns what `leading` returned on its last run.
-    /// The end group moves below the leading controls when they cannot fit beside its wrapped members.
+    /// The end group moves below the leading controls when they cannot fit beside its wrapped members, or when its
+    /// wrapped members would take three lines or more beside them.
     pub fn show_footer_leading<R>(self, ui: &mut Ui, leading: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> (FooterOutput, Option<R>) {
         self.show_footer_with(ui, Some(leading))
     }
 
     fn show_footer_with<R>(mut self, ui: &mut Ui, mut leading: Option<impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R>) -> (FooterOutput, Option<R>) {
         let content = std::mem::take(&mut self.content);
+        let action_key = self.automation_key_ref().map(str::to_owned);
+        let owner_key = self.owner_key.clone();
         let (enter, column, start) = (self.enter, self.column, self.start);
         let all_start = matches!(&content, Content::Actions(actions) if start >= actions.len());
         if !self.one_line && !matches!(content, Content::Body) && ((leading.is_none() && start == 0) || all_start) {
@@ -846,6 +921,7 @@ impl FooterBar {
                 let mut shown = Shown::default();
                 let start = start.min(actions.len());
                 let from_end = || (start..actions.len()).rev();
+                let key = action_key.as_deref();
                 if leading.is_some() || start > 0 {
                     // The leading controls and the start group are units of the bar's row, so they narrow to leave the
                     // end group its width; the end group fills the rest, and moves below them when it does not fit
@@ -857,12 +933,12 @@ impl FooterBar {
                             led = Some(ran);
                         }
                     }
-                    show_actions(ui, actions, 0..start, &mut shown, base);
+                    show_actions(ui, actions, 0..start, &mut shown, base, key);
                     if start < actions.len() {
-                        show_end_group(ui, bar, end, |ui| show_actions(ui, actions, from_end(), &mut shown, base));
+                        show_end_group(ui, bar, end, |ui| show_actions(ui, actions, from_end(), &mut shown, base, key));
                     }
                 } else {
-                    show_actions(ui, actions, from_end(), &mut shown, None);
+                    show_actions(ui, actions, from_end(), &mut shown, None, key);
                 }
                 shown.responses.sort_by_key(|(at, _)| *at);
                 shown
@@ -902,8 +978,15 @@ impl FooterBar {
                             },
                         };
                         let live = button.live(armed_for);
-                        let mut widget =
-                            Button::new(button.label.clone()).id(buttons_id.with(("button", at))).variant(variant).enabled(live).least_width(least);
+                        // A keyed button keeps its id when the buttons beside it change.
+                        let id = match button.key.as_deref() {
+                            Some(key) => buttons_id.with(("button", key)),
+                            None => buttons_id.with(("button", at)),
+                        };
+                        let mut widget = Button::new(button.label.clone()).id(id).variant(variant).enabled(live).least_width(least);
+                        if let Some(key) = child_key(owner_key.as_deref(), button.key.as_deref()) {
+                            widget = widget.automation_key(key);
+                        }
                         if column {
                             widget = widget.sizing(Sizing::FillWidth);
                         }
@@ -1017,13 +1100,15 @@ impl FooterBar {
             common: self.common.clone(),
             props: self.props.clone(),
             content: Content::Body,
-            actions: self.actions,
+            ruled: self.ruled,
+            spaced: self.spaced,
             enter: false,
             column: self.column,
             one_line: self.one_line,
             start: self.start,
             arms: Vec::new(),
             armed_for: self.armed_for,
+            owner_key: self.owner_key.clone(),
         }
         .id(id);
         // Each probe hands its answer forward inside its own measure, so a measure that serves again without running
@@ -1090,9 +1175,12 @@ struct EndPlacement {
 
 /// Hands one probe's answer, whether the end group ran past the bar's line, forward through layout memory under `id`.
 /// Called inside the probe's measure, it is recorded with that measure and comes back when the measure serves again.
+/// A run that found no answer hands nothing forward: the group's row reused the record a measuring run of this pass
+/// made in the same room, and the answer that run handed forward stands.
 fn hand_forward(ctx: &Context, id: Id, ran_past: Option<bool>) {
-    let text = ran_past.map(|ran_past| if ran_past { "past" } else { "within" });
-    crate::runtime::layout_memory::emit_text(ctx, id, text);
+    if let Some(ran_past) = ran_past {
+        crate::runtime::layout_memory::emit_text(ctx, id, Some(if ran_past { "past" } else { "within" }));
+    }
 }
 
 /// The answer a probe of this pass handed forward under `id`.
@@ -1152,10 +1240,15 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: im
         }
         EndGroup::WrappedProbe(ran_past, _) => {
             let room = ui.max_rect();
+            // A group wrapped beside the leading controls onto three lines or more stands narrower than its members in a
+            // row, a column down the bar's end; below the leading controls it takes fewer lines.
+            let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
+            let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
             Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
                 body(ui);
                 let rect = ui.min_rect();
-                ran_past.set(Some(rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5));
+                let past = rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
+                ran_past.set(Some(past || (line.y > 0.0 && rect.height() >= 3.0 * line.y)));
             });
         }
         EndGroup::Show { wraps } => {
@@ -1164,9 +1257,15 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: im
     }
 }
 
-/// Shows the bar's `actions` at the indexes `order`, in display order, and collects what happened to them. With `base`,
-/// each action takes its id from it (`member_id`); without, from the flow.
-fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item = usize>, shown: &mut Shown, base: Option<Id>) {
+/// Composes a child's key only when both its owner and part are named.
+fn child_key(owner: Option<&str>, part: Option<&str>) -> Option<Arc<str>> {
+    owner.zip(part).map(|(owner, part)| crate::runtime::access::part_key(owner, part))
+}
+
+/// Shows the bar's `actions` at the indexes `order`, in display order, each keyed `<key>.<part>` under the bar's `key`,
+/// and collects what happened to them. With `base`, each action takes its id from it (`member_id`); without, from the
+/// flow.
+fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item = usize>, shown: &mut Shown, base: Option<Id>, key: Option<&str>) {
     for at in order {
         let action = &actions[at];
         let id = base.map(|base| member_id(base, at));
@@ -1174,7 +1273,7 @@ fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item
             Some(drops) => {
                 // All payload types share this slot and its child button. A different type can be over it next pass.
                 let slot_id = id.map_or_else(|| ui.scope_id().with(("footer-action-drop", at)), |id| id.with("drop"));
-                let slot = (drops.show)(ui, action, slot_id, id);
+                let slot = (drops.show)(ui, action, key, slot_id, id);
                 if let Some(payload) = slot.dropped {
                     shown.dropped = Some(FooterDrop { index: at, payload });
                 }
@@ -1183,7 +1282,7 @@ fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item
                 }
                 slot.response
             }
-            None => action.icon_button(false, id).show(ui).response,
+            None => action.icon_button(false, key, id).show(ui).response,
         };
         if crate::contract::clicked(&response) {
             shown.picked = Some(at);
@@ -1210,8 +1309,10 @@ impl Component for FooterBar {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: FooterBarStyleKey) -> FooterBarStyle {
-        if key.actions {
+        if key.ruled {
             FooterBarStyle { metrics: Metrics::new().padding(Insets::vertical(cx.tokens.space.pad.control)), rule: true }
+        } else if key.spaced {
+            FooterBarStyle { metrics: Metrics::new().padding(Insets::new(0.0, 0.0, cx.tokens.space.gap.section, 0.0)), rule: false }
         } else {
             FooterBarStyle::default()
         }

@@ -21,15 +21,19 @@ pub enum PresetCommands {
     /// Make a group and open its rename.
     #[command(label = "New Group…")]
     NewGroup,
+    // The file entries also run inside a modal dialog: a preset row on a settings page loads and saves there.
     /// Add the presets of a file.
-    #[command(label = "Load…")]
+    #[command(modal = "in_dialogs", label = "Load…")]
     Load,
     /// Replace the presets with those of a file.
-    #[command(label = "Replace…")]
+    #[command(modal = "in_dialogs", label = "Replace…")]
     Replace,
     /// Save the presets, or the selected one, to a file.
-    #[command(label = "Save…")]
+    #[command(modal = "in_dialogs", label = "Save…")]
     Save,
+    /// Open the folder that holds the preset files in the system's file manager.
+    #[command(modal = "in_dialogs", label = "Show Folder")]
+    RevealFolder,
 }
 
 /// What [`PresetPanelMenu::run_command`] decided.

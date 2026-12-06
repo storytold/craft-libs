@@ -3,7 +3,7 @@
 use super::frame::DialogOutput;
 use super::modal::Dialog;
 use crate::choice::Checkbox;
-use crate::contract::{Bind, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Gap, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
 use crate::display::{Icon, Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
@@ -16,6 +16,7 @@ use craft_behavior::{IconId, Mixed};
 use craft_keymap::{Chord, mnemonic};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
+use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -127,7 +128,7 @@ impl Outcome for PromptOutput {
 }
 
 /// The index Escape and the close action answer with: the answer of `chosen` when there is one, else Cancel, else
-/// the first Alternate answer, else the first Other answer, else the default answer.
+/// the first Alternate answer, else the first Other answer, else the default answer. Dismissable prompts use no escape answer.
 fn escape_answer(answers: &[FooterButton], chosen: Option<DialogRole>) -> Option<usize> {
     let find = |wanted: DialogRole| answers.iter().position(|answer| answer.role() == wanted);
     chosen
@@ -185,8 +186,13 @@ impl Extras<'_> {
         if let Some(note) = note {
             Text::new(note.clone()).shade(Shade::Muted).show(ui);
         }
-        for line in lines.iter() {
-            Text::new(line.clone()).show(ui);
+        // A list's lines stand a row apart, closer than the paragraphs around them.
+        if !lines.is_empty() {
+            Stack::new().id_salt("lines").show(ui, |ui, _| {
+                for line in lines.iter() {
+                    Text::new(line.clone()).show(ui);
+                }
+            });
         }
         if let Some((label, text)) = details {
             Section::new(label.clone()).initially_open(false).show(ui, |ui, _| {
@@ -199,15 +205,31 @@ impl Extras<'_> {
     }
 }
 
+/// How every prompt is laid out. An app sets it once at its root (`RootEnv::values`); the default is the app's dialog
+/// look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum PromptLook {
+    /// As the app's other dialogs: its title alignment, frame margin and line spacing.
+    #[default]
+    Dialog,
+    /// A message box apart from the app's form dialogs: the title at the start edge whatever `DialogTitleAlign` the
+    /// app sets, the larger frame margin, the message and paragraphs a section gap apart, and content at least a
+    /// paragraph's line wide (`size.dialog.wrap`) with its sentences breaking at the message line (`size.dialog.message`).
+    /// FilmCraft's.
+    Message,
+}
+
 /// A question with answers: a dialog on the modal preset, centred and not movable, with a message, optional extras
-/// and one footer button per answer.
+/// and one footer button per answer. [`PromptLook`] sets its layout.
 ///
 /// - Answers: `FooterButton`s with a `DialogRole` each, placed in the platform's order. A bare letter given with
 ///   `FooterButton::letter` answers while the focus is inside the prompt and no text part owns keys; on Windows and
 ///   Linux, Alt with the letter answers while the prompt is the top modal. A button's `FooterButton::chord` (Cmd+D
 ///   for Don't Save on macOS) answers while the prompt is the top modal.
-/// - Escape and the close action give the escape answer (Cancel, else the first Other answer, else the default
-///   answer); Enter, when no part takes it, gives the Accept answer while that button is enabled. Both come back as
+/// - Escape and the close action give the escape answer (Cancel, else Alternate, Other, or the default answer), or
+///   no answer when dismissable; Enter gives the enabled Accept answer. Answers come back as
 ///   `PromptOutput::picked`.
 /// - The open state is the `opened` binding, else the prompt's own, which starts open.
 #[derive(crate::contract::Pattern, crate::contract::Props)]
@@ -227,6 +249,10 @@ pub struct Prompt<'a> {
     escape: Option<DialogRole>,
     /// Whether the dialog reports the alert-dialog role, described by the message and any tone.
     alert: bool,
+    dismiss: bool,
+    /// Sets the dialog's automation key.
+    #[prop(into)]
+    automation_key: Option<Arc<str>>,
     /// What the dialog's layer is for: `LayerRole::Progress` for a job's progress window.
     #[prop(vis = "pub(super)")]
     layer_role: LayerRole,
@@ -235,6 +261,14 @@ pub struct Prompt<'a> {
 }
 
 impl<'a> Prompt<'a> {
+    /// Escape, the close action and a press outside close the prompt with no answer: `PromptOutput::picked` is `None`
+    /// and `closed` is set.
+    #[must_use]
+    pub fn dismissable(mut self) -> Self {
+        self.dismiss = true;
+        self
+    }
+
     /// A prompt titled `title` asking `message`; add its answers with `answers`.
     pub fn new(title: impl Into<Label>, message: impl Into<Label>) -> Self {
         Prompt {
@@ -246,6 +280,8 @@ impl<'a> Prompt<'a> {
             open: None,
             escape: None,
             alert: false,
+            dismiss: false,
+            automation_key: None,
             layer_role: LayerRole::Plain,
             no_default: false,
         }
@@ -319,7 +355,7 @@ impl<'a> Prompt<'a> {
 
     /// Shows the prompt.
     pub fn show(self, ui: &mut Ui) -> PromptOutput {
-        let Prompt { title, message, answers, extras, icon, open, escape, alert, layer_role, no_default } = self;
+        let Prompt { title, message, answers, extras, icon, open, escape, alert, dismiss, automation_key, layer_role, no_default } = self;
         let escape_at = escape_answer(&answers, escape);
         let enter_at = if no_default { None } else { default_answer(&answers) };
         // A prompt with no default by design focuses Cancel, and its footer keeps Enter from every button.
@@ -334,6 +370,9 @@ impl<'a> Prompt<'a> {
             .initial_focus(initial)
             .close_on_enter(enter_at.is_some())
             .overlay(|overlay| overlay.role(layer_role));
+        if let Some(key) = automation_key {
+            dialog = dialog.automation_key(key);
+        }
         if alert {
             let env = Env::of(ui);
             let view = env.view();
@@ -360,28 +399,51 @@ impl<'a> Prompt<'a> {
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
+        let message_look = Env::of(ui).get::<PromptLook>() == PromptLook::Message;
+        let gap = if message_look {
+            // A message box: its sentences keep to the message line, not the form dialogs' paragraph line.
+            dialog = dialog.roomy(true).message_line();
+            Gap::Section
+        } else {
+            Gap::Stack
+        };
         let mut extras = extras;
-        let shown = dialog.show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
-                match &icon {
-                    Some(icon) => {
-                        Row::new().show(ui, |ui, _| {
-                            Icon::new(IconSpec::svg(icon.clone())).tone(Tone::Accent).show(ui);
+        let show = |ui: &mut Ui| {
+            dialog.show(ui, |ui, _| {
+                // The message and each paragraph stand a paragraph apart.
+                Stack::new().gap(gap).show(ui, |ui, _| {
+                    match &icon {
+                        Some(icon) => {
+                            Row::new().show(ui, |ui, _| {
+                                Icon::new(IconSpec::svg(icon.clone())).tone(Tone::Accent).show(ui);
+                                Text::new(message.clone()).show(ui);
+                            });
+                        }
+                        None => {
                             Text::new(message.clone()).show(ui);
-                        });
+                        }
                     }
-                    None => {
-                        Text::new(message.clone()).show(ui);
+                    if !extras.is_empty() {
+                        extras.show(ui);
                     }
-                }
-                if !extras.is_empty() {
-                    extras.show(ui);
-                }
-            });
-        });
+                });
+            })
+        };
+        let shown = if message_look {
+            crate::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(super::DialogTitleAlign::Start);
+                },
+                show,
+            )
+        } else {
+            show(ui)
+        };
         let DialogOutput { response, closed, picked } = shown.output;
         let picked = picked.or(match closed {
             Some(CloseReason::Enter) => enter_at,
+            Some(_) if dismiss => None,
             Some(_) => escape_at,
             None => None,
         });

@@ -175,3 +175,24 @@ fn radio_group_strong(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     );
     output
 }
+
+/// The radio buttons of an app that sets `ChoiceLook::Well` at its root: every circle is the edged sunken well and
+/// the selected one shows a dot in the normal ink. Beside it a mixed group, which selects none, and a disabled group.
+#[story(RadioGroup<'static, u8>, covers = [], drive = Drive::Never, group = "Looks", title = "Well")]
+fn radio_group_well(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut output = StoryOutput::default();
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ChoiceLook::Well);
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                output = column(ui, RadioGroup::new("Size", data.bind("size", 2u8)));
+                column(ui, RadioGroup::new("Mixed", data.bind_mixed("mixed", Mixed::Mixed)));
+                column(ui, RadioGroup::new("Disabled", data.bind("disabled", 2u8)).enabled(false));
+            })
+        },
+    );
+    output
+}

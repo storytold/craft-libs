@@ -174,7 +174,7 @@ impl Component for TimelineOverview<'_> {
         OverviewStyle {
             metrics: Metrics::new(),
             window: cx.color(tokens.color.overlay.line),
-            playhead: cx.color(tokens.color.accent.solid),
+            playhead: cx.color(tokens.color.line.focus),
             radius: cx.field().radius,
             overhang: tokens.space.gap.tight,
             height: cx.control().height * HEIGHT_IN_CONTROLS,

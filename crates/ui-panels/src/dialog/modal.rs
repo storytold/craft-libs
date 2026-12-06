@@ -259,6 +259,17 @@ impl<'a> Dialog<'a> {
         })
     }
 
+    /// The dialog holds its rows' values until OK (a form's draft): one Escape cancels the typing with the dialog, also
+    /// when it is modeless, as in a modal one (`FocusPolicy::holds_edits`). Off (the default), a modeless dialog's field
+    /// takes the first Escape back, since a tool window's edits are the app's.
+    #[must_use]
+    pub fn holds_edits(self, on: bool) -> Self {
+        self.overlay(|overlay| {
+            let focus = overlay.focus.holds_edits(on);
+            overlay.focus(focus)
+        })
+    }
+
     /// Where the dialog first opens, as a screen position of its `corner`; the middle of the window without it. A saved
     /// placement comes first.
     #[must_use]
@@ -306,6 +317,16 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn roomy(mut self, on: bool) -> Self {
         self.props = self.props.pad(if on { crate::contract::Pad::Roomy } else { crate::contract::Pad::Dialog });
+        self
+    }
+
+    /// A message prompt's width: at least a paragraph's line wide (`size.dialog.wrap`), its sentences breaking at
+    /// the message line (`size.dialog.message`), so a short message keeps a narrow prompt and a longer sentence stays
+    /// on one line up to the message line. `Prompt` takes it under `PromptLook::Message`; a prompt of its own build
+    /// (`Dialog::prompt`) takes it there too.
+    #[must_use]
+    pub fn message_line(mut self) -> Self {
+        self.props = self.props.least_width(crate::contract::LeastWidth::Line).wrap_width(crate::contract::WrapWidth::Message);
         self
     }
 
@@ -590,10 +611,21 @@ impl Container for Dialog<'_> {
         let has_accept = self.buttons.iter().any(|button| button.role() == DialogRole::Accept);
         let close = cancel_at.filter(|_| self.close_unchanged && has_accept && cx.memory::<Reported>().unchanged);
         let closing;
+        let held;
+        // An Accept waits while a text draft in the dialog does not parse, replayed fields included, as a form dialog's
+        // OK does, so a half-typed value is never answered.
+        let parses = crate::runtime::focus::open_scope(ui.ctx()).is_none_or(|scope| crate::contract::drafts_parse(ui.ctx(), scope));
         let buttons = if close.is_some() {
             let label = Env::of(ui).words::<CommonWords>().close.clone();
             closing = [FooterButton::new(label, DialogRole::Cancel)];
             &closing[..]
+        } else if !parses {
+            held = self
+                .buttons
+                .iter()
+                .map(|button| if button.role() == DialogRole::Accept { button.clone().enabled(false) } else { button.clone() })
+                .collect::<Vec<_>>();
+            &held[..]
         } else {
             &self.buttons[..]
         };

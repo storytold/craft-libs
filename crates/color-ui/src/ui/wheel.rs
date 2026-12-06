@@ -37,7 +37,7 @@ const RING_STEPS: u32 = 96;
 /// Cells along each side of the triangle's mesh (PhotoCraft's 16).
 const TRIANGLE_CELLS: usize = 16;
 /// The ring's width as a proportion of the outer radius.
-const RING_RATIO: f32 = 0.09;
+pub(crate) const RING_RATIO: f32 = 0.09;
 /// Degrees a Page key moves the hue.
 const HUE_PAGE: f32 = 36.0;
 /// Percents a Page key moves the brightness.
@@ -615,7 +615,7 @@ pub(super) fn vertex(h: f32, s: f32, b: f32) -> egui::Color32 {
     HsbModel.to_srgb(&ModelValues::new("hsb", &[h, s, b]).values).into()
 }
 
-fn ring_mesh(geometry: &WheelGeometry) -> Mesh {
+pub(crate) fn ring_mesh(geometry: &WheelGeometry) -> Mesh {
     let mut mesh = Mesh::default();
     for k in 0..=RING_STEPS {
         let hue = k as f32 / RING_STEPS as f32 * 360.0;

@@ -42,6 +42,12 @@ fn metadata_table_chooser(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     MetadataTable::new("Metadata", &groups()).filter(at.bind(filter)).choose(at.bind(chosen)).show(ui).into()
 }
 
+/// A table whose host keys one field row with its own whole key, as an app keys the fields its automation reads.
+#[story(MetadataTable<'static>, covers = [], drive = Drive::Never)]
+fn metadata_table_keyed_field(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    MetadataTable::new("Metadata", &groups()).field_key(super::FieldKey::Field(0, 0), "metadata.camera.make").show(ui).into()
+}
+
 #[story(MetadataTable<'static>, covers = [Empty], drive = Drive::Never)]
 fn metadata_table_no_match(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (filter, filter_at) = data.value_at("filter", "zzz".to_owned());

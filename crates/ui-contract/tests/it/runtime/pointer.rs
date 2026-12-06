@@ -119,7 +119,7 @@ fn a_press_state_reader_runs_on_a_press_or_release_and_replays_on_a_move() {
 fn active_part_survives_a_drag_outside_its_shape() {
     let area = rect(100.0, 100.0, 80.0, 80.0);
     let root = ProbeRoot::new("active-part", area, Sense::empty()).part(ProbePart::new(BACKGROUND, area, Sense::DRAG));
-    let (mut show_frame, _) = scene(vec![root]);
+    let (mut show_frame, log) = scene(vec![root]);
     let mut frames = Frames::new();
     frames.idle(2, &mut show_frame);
     let point = area.center();
@@ -128,7 +128,17 @@ fn active_part_survives_a_drag_outside_its_shape() {
     frames.frame(vec![pointer::press(point)], &mut show_frame);
     frames.frame(vec![pointer::moved(point + Vec2::new(150.0, 0.0))], &mut show_frame);
     assert_eq!(craft_ui::runtime::pointer::active_part(&frames.ctx, ProbeRoot::id("active-part")), Some(BACKGROUND.into()));
-    frames.frame(vec![pointer::release(point + Vec2::new(150.0, 0.0))], &mut show_frame);
+    let further = point + Vec2::new(180.0, 0.0);
+    frames.frame(vec![pointer::moved(further)], &mut show_frame);
+    assert!(
+        matches!(log.borrow().last().root.phase(BACKGROUND), PressPhase::Drag { pos, .. } if pos == further),
+        "the captured part receives movement beyond its rect"
+    );
+    frames.frame(vec![pointer::release(further)], &mut show_frame);
+    assert!(
+        matches!(log.borrow().last().root.phase(BACKGROUND), PressPhase::Release { pos, .. } if pos == further),
+        "the captured part receives release beyond its rect"
+    );
     frames.idle(1, &mut show_frame);
     assert_eq!(craft_ui::runtime::pointer::active_part(&frames.ctx, ProbeRoot::id("active-part")), None);
 }
@@ -571,6 +581,37 @@ fn an_injected_step_held_behind_a_press_arrives_in_an_injected_pass() {
     let log = log.borrow();
     let carrying: Vec<bool> = log.iter().filter(|(typed, _)| *typed).map(|(_, injected)| *injected).collect();
     assert_eq!(carrying, [true], "one pass carries the text, and it is the client's: {log:?}");
+}
+
+/// A step an app injects while a frame's first pass runs (eframe runs `App::logic`, where an app drains its control
+/// channel, inside the pass) waits for the next frame's first pass, though that frame reruns. Guards the step entering
+/// the rerun: that pass is the frame's last, so nothing the step changes could show in the frame, as for an automation
+/// click that acted a pass late.
+#[trial]
+fn a_step_injected_during_a_rerun_frame_enters_the_next_frames_first_pass() {
+    use craft_ui::runtime::windows::WindowHost;
+    let log: Rc<RefCell<Vec<(usize, bool)>>> = Rc::default();
+    let sink = log.clone();
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        sink.borrow_mut().push((ctx.current_pass_index(), WindowHost::of(&ctx).injected_pass()));
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    log.borrow_mut().clear();
+    let mut first = true;
+    let passes = frames.frame(Vec::new(), |ui| {
+        if std::mem::take(&mut first) {
+            WindowHost::of(ui.ctx()).inject_text(egui::ViewportId::ROOT, "x");
+            craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
+        }
+        show(ui);
+    });
+    assert_eq!(passes, 2, "the frame reruns");
+    frames.idle(2, &mut show);
+    let log = log.borrow();
+    let carrying: Vec<usize> = log.iter().filter(|(_, injected)| *injected).map(|(pass, _)| *pass).collect();
+    assert_eq!(carrying, [0], "one pass carries the step, a frame's first: {log:?}");
 }
 
 fn downs(phases: &[PressPhase]) -> usize {

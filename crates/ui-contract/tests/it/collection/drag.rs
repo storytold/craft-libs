@@ -10,9 +10,9 @@ use craft_ui::contract::{
     ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::testing::layout::{Block, in_region};
-use craft_ui::testing::{Frames, pointer, trial};
+use craft_ui::testing::{Frames, input, pointer, trial};
 use craft_ui_test_kit::body::Slab;
-use egui::{Event, Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Event, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 
 const ORIGIN: Pos2 = Pos2::new(10.0, 10.0);
@@ -122,6 +122,127 @@ fn a_marquee_from_empty_space_selects_the_rows_it_touches() {
     frames.hold(Modifiers::SHIFT);
     sweep_up(&mut frames, &scene, &mut show);
     assert_eq!(scene.selected(), vec![0, 2, 3, 4]);
+}
+
+/// Escape cancels a marquee and restores the selection held at its start.
+#[trial]
+fn escape_during_a_marquee_restores_the_selection() {
+    let (scene, source) = (Scene::default(), Count(5));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| show_table(ui, CollectionProps::new().select(SelectMode::Multi).marquee(true), &source, &scene);
+    frames.idle(3, &mut show);
+    pointer::click(&mut frames, scene.row(0).center(), &mut show);
+    let from = Pos2::new(ORIGIN.x + COL / 2.0, scene.row(4).max.y + 40.0);
+    let to = scene.row(2).center();
+    pull(&mut frames, from, to, &mut show);
+    frames.frame(vec![input::key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    let_go(&mut frames, to, &mut show);
+    assert_eq!(scene.selected(), vec![0]);
+}
+
+/// Non-primary drags from empty space do not draw a selection marquee.
+#[trial]
+fn only_the_primary_button_draws_a_marquee() {
+    let (scene, source) = (Scene::default(), Count(5));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| show_table(ui, CollectionProps::new().select(SelectMode::Multi).marquee(true), &source, &scene);
+    frames.idle(3, &mut show);
+    pointer::click(&mut frames, scene.row(0).center(), &mut show);
+    let from = Pos2::new(ORIGIN.x + COL / 2.0, scene.row(4).max.y + 40.0);
+    let to = scene.row(2).center();
+    for button in [pointer::secondary as fn(Pos2, bool) -> Event, pointer::middle] {
+        frames.frame(vec![pointer::moved(from)], &mut show);
+        frames.frame(vec![button(from, true)], &mut show);
+        frames.frame(vec![pointer::moved(to)], &mut show);
+        frames.frame(vec![button(to, false)], &mut show);
+        assert_eq!(scene.selected(), vec![0]);
+    }
+    sweep_up(&mut frames, &scene, &mut show);
+    assert_eq!(scene.selected(), vec![2, 3, 4]);
+}
+
+/// A spatial collection for exercising free moves and their conversion to row drags.
+#[derive(craft_ui::contract::Component)]
+#[component(collection)]
+pub struct FreeTable {
+    #[common]
+    common: craft_ui::contract::Common,
+    #[container]
+    props: ContainerProps,
+    items: CollectionProps,
+}
+
+impl craft_ui::contract::Component for FreeTable {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::LIST;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = craft_ui::contract::CollectionResponse<usize, Dismissed>;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: FreeTableStyleKey) -> Self::Style {
+        Self::Style::default()
+    }
+
+    fn finish(self, mut cx: craft_ui::contract::Cx<'_, Self>) -> Self::Output {
+        cx.collection_response()
+    }
+}
+
+impl craft_ui::contract::Collection for FreeTable {
+    type Key = usize;
+    type ItemLayout = craft_behavior::FreeLayout;
+    type Selection = Selection<usize>;
+    type Item<'r> = Row;
+    type ItemEvent = Dismissed;
+
+    fn items(&self) -> &CollectionProps {
+        &self.items
+    }
+
+    fn item_layout(&self, _: &dyn ItemSource<usize>, _: f32, _: &craft_ui::style::StyleCx<'_>) -> Self::ItemLayout {
+        craft_behavior::FreeLayout::new(vec![Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(80.0, 40.0))])
+    }
+}
+
+/// Leaving a spatial collection cancels the free move and starts a drag carrying the selected keys.
+#[trial]
+fn a_free_move_leaving_the_collection_becomes_a_payload_drag() {
+    use craft_behavior::{CancelReason, EditEvent, Mixed};
+    use craft_ui::contract::ListDrag;
+    use craft_ui::runtime::drag;
+    for carry in [Some(true), Some(false), None] {
+        let scene = Scene::default();
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let mut items = CollectionProps::new().select(SelectMode::Multi);
+            if let Some(accept) = carry {
+                items = items.drag_payload(move |drag: &ListDrag<usize>| accept.then(|| drag.keys.clone()));
+            }
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let table = FreeTable {
+                    common: craft_ui::contract::Common::new(),
+                    props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
+                    items,
+                };
+                let out = table.id_salt("free").show_items(ui, &Count(1), &mut |key, cx| {
+                    scene.rows.borrow_mut().push((*key, cx.rect));
+                    Row::new()
+                });
+                scene.events.borrow_mut().extend(out.events);
+            });
+        };
+        frames.idle(3, &mut show);
+        let from = scene.row(0).center();
+        let inside = from + Vec2::new(20.0, 0.0);
+        frames.frame(vec![pointer::moved(from)], &mut show);
+        frames.frame(vec![pointer::press(from)], &mut show);
+        frames.frame(vec![pointer::moved(inside)], &mut show);
+        assert!(scene.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Move(EditEvent::Update { .. }))));
+        let outside = Pos2::new(ORIGIN.x + VIEW.x + 20.0, inside.y);
+        frames.frame(vec![pointer::moved(outside)], &mut show);
+        let cancelled = scene.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Move(EditEvent::Cancel { reason: CancelReason::Blur, before: Some(Mixed::Same(value)), .. }) if *value == Vec2::ZERO));
+        assert_eq!(cancelled, carry == Some(true));
+        assert_eq!(drag::active::<Vec<usize>>(&frames.ctx).as_deref(), (carry == Some(true)).then_some(&vec![0]));
+        frames.frame(vec![pointer::release(outside)], &mut show);
+    }
 }
 
 /// A drag held past the end of a scroll body scrolls it by the frame's time, however many passes the frame runs; a

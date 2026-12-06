@@ -1,6 +1,6 @@
 //! Stories of the render queue list.
 
-use super::{RenderItemId, RenderQueueItem, RenderQueueList, RenderStatus};
+use super::{RenderItemId, RenderQueueItem, RenderQueueList, RenderQueueStyle, RenderStatus};
 use craft_behavior::Selection;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
@@ -21,8 +21,8 @@ fn render_queue(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         item(1, RenderStatus::Ready),
         item(2, RenderStatus::encoding(0.42, Some(Duration::from_secs(75)))),
         item(3, RenderStatus::Done),
-        item(4, RenderStatus::Failed("Disk full".to_owned())),
-        item(5, RenderStatus::Cancelled),
+        item(4, RenderStatus::failed("Disk full", Some(0.2))),
+        item(5, RenderStatus::cancelled(Some(0.35))),
     ];
     queue(ui, data, &items, true)
 }
@@ -30,4 +30,39 @@ fn render_queue(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(RenderQueueList<'static>, covers = [Empty], drive = Drive::Never)]
 fn render_queue_empty(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     queue(ui, data, &[], false)
+}
+
+fn jobs(ui: &mut Ui, data: &mut StoryData, items: &[RenderQueueItem]) -> StoryOutput {
+    let ((selection, selection_at), (finished, finished_at)) = data.pair_at(("selection", Selection::<RenderItemId>::default()), ("finished", false));
+    RenderQueueList::new("Jobs", items, selection_at.bind(selection))
+        .style(RenderQueueStyle::Jobs)
+        .show_finished(finished_at.bind(finished))
+        .show(ui)
+        .into()
+}
+
+#[story(RenderQueueList<'static>, drive = Drive::Never)]
+fn render_queue_jobs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    jobs(ui, data, &[item(1, RenderStatus::working(None, "Working"))])
+}
+
+#[story(RenderQueueList<'static>, drive = Drive::Never)]
+fn render_queue_jobs_many(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    jobs(
+        ui,
+        data,
+        &[
+            item(1, RenderStatus::Ready),
+            item(2, RenderStatus::working(Some(0.4), "Processing")),
+            item(3, RenderStatus::encoding(0.6, None)),
+            item(4, RenderStatus::Done),
+            item(5, RenderStatus::failed("Disk full", Some(0.2))),
+            item(6, RenderStatus::cancelled(Some(0.35))),
+        ],
+    )
+}
+
+#[story(RenderQueueList<'static>, drive = Drive::Never)]
+fn render_queue_jobs_empty(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    jobs(ui, data, &[])
 }

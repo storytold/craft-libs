@@ -15,6 +15,8 @@ use crate::shortcuts::words::{Say, around_chord};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum AreaId {
     All,
+    /// The application scope's commands ([`Options::scope_areas`]).
+    Application,
     /// A top menu, `paths[0][0]`.
     Menu(String),
     Tools,
@@ -26,6 +28,23 @@ pub(crate) enum AreaId {
     App(&'static str),
     /// [`Options::fixed`].
     Fixed,
+}
+
+impl AreaId {
+    /// The area's tail under the Show select's key: a panel scope by its name, the other kinds under their own word,
+    /// so no two areas share one.
+    pub(crate) fn key_tail(&self) -> String {
+        match self {
+            AreaId::All => "all".into(),
+            AreaId::Application => "Application".into(),
+            AreaId::Menu(menu) => format!("menu.{menu}"),
+            AreaId::Tools => "tools".into(),
+            AreaId::Panel(panel) => panel.clone(),
+            AreaId::Other => "other".into(),
+            AreaId::App(id) => format!("app.{id}"),
+            AreaId::Fixed => "fixed".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -216,9 +235,16 @@ fn listed<'k>(keymap: &'k Keymap, options: &Options) -> impl Iterator<Item = &'k
 }
 
 /// The Show entries, in catalog order, leaving out areas with no rows; with [`Options::own_areas`], only the app's own
-/// entries and Fixed Keys.
+/// entries and Fixed Keys; with [`Options::scope_areas`], Application and each declared panel scope in place of the
+/// built-in areas.
 pub(crate) fn areas(keymap: &Keymap, options: &Options, text: &Say) -> Vec<AreaEntry> {
-    let mut out = if options.own_areas { Vec::new() } else { built_in_areas(keymap, options, text) };
+    let mut out = if options.own_areas {
+        Vec::new()
+    } else if options.scope_areas {
+        scope_areas(keymap, text)
+    } else {
+        built_in_areas(keymap, options, text)
+    };
     let catalog = listed(keymap, options);
     for a in options.areas.iter().filter(|a| catalog.clone().any(a.rows)) {
         out.push(AreaEntry { id: AreaId::App(a.id), label: text.segment(a.label).into_owned() });
@@ -261,7 +287,7 @@ fn built_in_areas(keymap: &Keymap, options: &Options, text: &Say) -> Vec<AreaEnt
         }
     }
     for p in panels.into_iter().filter(|p| catalog.clone().any(|b| b.scope.as_str() == *p)) {
-        out.push(AreaEntry { id: AreaId::Panel(p.to_string()), label: panel_label(text, p) });
+        out.push(AreaEntry { id: AreaId::Panel(p.to_string()), label: panel_label(text, keymap.scopes(), p) });
     }
     if catalog.clone().any(|b| top_menu(b).is_none() && !is_tool(b)) {
         out.push(AreaEntry { id: AreaId::Other, label: text.words().other.as_str().to_owned() });
@@ -269,13 +295,30 @@ fn built_in_areas(keymap: &Keymap, options: &Options, text: &Say) -> Vec<AreaEnt
     out
 }
 
-fn panel_label(text: &Say, panel: &str) -> String {
-    text.words().panel_panel.fill(&[("panel", &text.segment(panel))])
+/// Application, then each panel scope the keymap declares, in its order, whether it has rows yet or not.
+fn scope_areas(keymap: &Keymap, text: &Say) -> Vec<AreaEntry> {
+    let mut out = vec![AreaEntry { id: AreaId::Application, label: text.words().application.as_str().to_owned() }];
+    out.extend(
+        keymap
+            .scopes()
+            .panels()
+            .iter()
+            .map(|panel| AreaEntry { id: AreaId::Panel(panel.to_string()), label: panel_label(text, keymap.scopes(), panel) }),
+    );
+    out
+}
+
+fn panel_label(text: &Say, scopes: &craft_keymap::Scopes, panel: &str) -> String {
+    text.words().panel_panel.fill(&[("panel", &text.panel_name(scopes, panel))])
 }
 
 fn in_area(area: &AreaId, b: &CommandDef, options: &Options) -> bool {
     match area {
         AreaId::All => true,
+        // Scope areas pick the context, as production's Commands list did: each lists every command, whose shortcut
+        // cells name the scope of each binding outside the command's own.
+        AreaId::Application | AreaId::Panel(_) if options.scope_areas => true,
+        AreaId::Application => b.scope.is_app(),
         AreaId::Menu(m) => top_menu(b) == Some(m.as_str()),
         AreaId::Tools => is_tool(b),
         AreaId::Panel(p) => b.scope.as_str() == p,
@@ -294,7 +337,7 @@ fn id_group(id: &str) -> String {
 
 /// A row's group header (`None`: no header) with its rank among groups, and how many path parts
 /// the header stands for.
-pub(crate) fn group(area: &AreaId, b: &CommandDef, submenus: bool, text: &Say) -> (u8, Option<String>, usize) {
+pub(crate) fn group(area: &AreaId, b: &CommandDef, submenus: bool, text: &Say, scopes: &craft_keymap::Scopes) -> (u8, Option<String>, usize) {
     let path = b.paths.first().map(Vec::as_slice).unwrap_or_default();
     let menu = |depth| path.first().map(|m| (0, Some(text.segment(m).into_owned()), depth));
     match area {
@@ -302,7 +345,7 @@ pub(crate) fn group(area: &AreaId, b: &CommandDef, submenus: bool, text: &Say) -
             if let CommandKind::Tool { .. } = b.kind {
                 (1, Some(text.words().tools.as_str().to_owned()), 0)
             } else if !b.scope.is_app() {
-                (2, Some(panel_label(text, b.scope.as_str())), 0)
+                (2, Some(panel_label(text, scopes, b.scope.as_str())), 0)
             } else {
                 (3, Some(text.words().other.as_str().to_owned()), 0)
             }
@@ -314,7 +357,7 @@ pub(crate) fn group(area: &AreaId, b: &CommandDef, submenus: bool, text: &Say) -
             _ => (0, None, usize::MAX),
         },
         AreaId::Other => (0, Some(id_group(&b.command.id)), usize::MAX),
-        AreaId::Panel(_) | AreaId::App(_) | AreaId::Fixed => menu(1).unwrap_or((0, None, usize::MAX)),
+        AreaId::Application | AreaId::Panel(_) | AreaId::App(_) | AreaId::Fixed => menu(1).unwrap_or((0, None, usize::MAX)),
     }
 }
 
@@ -348,10 +391,11 @@ impl Query {
         self.exact.as_deref().map(|q| names.iter().any(|name| name.contains(q)))
     }
 
-    /// Label, aliases, path parts and id, as written and translated; then the bindings: the same
+    /// Label, aliases, path parts and id, as written and translated, and a panel command's scope as the editor shows it
+    /// (its label, not its id); then the bindings: the same
     /// effective trigger when the query spells one, else their canonical or display text. A query
     /// that spells a chord (`cmd+s`, `⌘S`) does not also match longer chords containing its text.
-    fn matches(&self, b: &CommandDef, bindings: &[Binding], text: &Say, platform: Platform) -> bool {
+    fn matches(&self, b: &CommandDef, bindings: &[Binding], text: &Say, scopes: &craft_keymap::Scopes, platform: Platform) -> bool {
         if self.is_empty() {
             return true;
         }
@@ -362,7 +406,8 @@ impl Query {
             || self.hit(&text.command(b))
             || b.aliases.iter().any(|a| self.hit(a))
             || b.paths.iter().flatten().any(|s| self.hit(s) || self.hit(&text.segment(s)))
-            || self.hit(&b.command.id);
+            || self.hit(&b.command.id)
+            || (!b.scope.is_app() && self.hit(&text.panel_name(scopes, b.scope.as_str())));
         named
             || match self.trigger {
                 Some(t) => bindings.iter().any(|x| x.trigger.effective(platform) == t),
@@ -415,7 +460,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
     let mut groups: Vec<(u8, Option<String>, Vec<Row>)> = Vec::new();
     for (index, (b, list)) in catalog.iter().zip(&bindings).enumerate() {
         let hidden = options.visible.is_some_and(|f| !f(b));
-        if hidden || !in_area(view.area, b, options) || !query.matches(b, list, text, platform) {
+        if hidden || !in_area(view.area, b, options) || !query.matches(b, list, text, keymap.scopes(), platform) {
             continue;
         }
         let key = b.command.key();
@@ -430,14 +475,14 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
         if !keep {
             continue;
         }
-        let (rank, header, depth) = group(view.area, b, submenus, text);
+        let (rank, header, depth) = group(view.area, b, submenus, text, keymap.scopes());
         let path = b.paths.first().map(Vec::as_slice).unwrap_or_default();
         let prefix = path.get(depth..path.len().saturating_sub(1)).unwrap_or_default().iter().map(|s| text.segment(s).into_owned()).collect();
         let defaults = &b.defaults;
         let chip = |x: &Binding| {
             let mut t = text.trigger(&x.trigger, platform);
             if x.scope_or(&b.scope) != &b.scope {
-                let scope = text.segment(x.scope_or(&b.scope).as_str());
+                let scope = text.panel_name(keymap.scopes(), x.scope_or(&b.scope).as_str());
                 let s = text.words().chord_scope.fill(&[("chord", &t), ("scope", &scope)]);
                 t = around_chord(text.rtl(), &s, &t);
             }

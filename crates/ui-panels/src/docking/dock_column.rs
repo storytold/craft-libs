@@ -38,6 +38,9 @@ pub(super) use bar::{BarRecord, CHEVRON, ColumnGrip, bar_band, bar_name, bar_slo
 use sizing::group_sizes;
 pub use sizing::{GroupSize, column_cells, fit_widths, group_heights, scale_widths, stacked, width_bounds};
 
+/// The host's script name for a source's access node.
+type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>>;
+
 const DIVIDER: PartKey = PartKey::new("divider");
 const EDGE: PartKey = PartKey::new("edge");
 
@@ -214,6 +217,9 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// sit inside the card, inset by that on its outer side and by [`DockSizes::card`] on its top and bottom.
     #[prop]
     card: Option<CardInset>,
+    /// The script name the host gives each source's access node; none from the host, no key.
+    #[prop]
+    source_key: Option<SourceKeyFn<'a, P>>,
     /// The look of the dock's panel tabs ([`DockConfig::tab_look`](super::DockConfig::tab_look)): the column's bar
     /// lies on the surface the groups' tab strips do.
     #[prop]
@@ -242,6 +248,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             arrow: ColumnArrow::Collapse,
             within: Rect::NOTHING,
             card: None,
+            source_key: None,
             tab_look: PanelTabLook::Plain,
             laid: None,
             resized: Vec::new(),
@@ -601,12 +608,21 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         let words = cx.words::<DockWords>();
         let sizes = cx.style.sizes;
         let Some(plan) = self.laid.as_ref() else { return };
+        // The nodes the column's divider sources name (`DockColumnOutput::dividers`) carry the host's whole keys.
+        let host_key = |kind: DividerKind<P>| self.source_key.and_then(|source_key| source_key(&super::sources::SourceKind::Divider(kind)));
         for (key, _, divider) in plan.dividers(plan.divider_room(cx.rect, cx.flow.is_rtl()), sizes.reach) {
-            divider::describe(access, DIVIDER, key, &divider, words.resize.as_str(), sizes.step);
+            let node = divider::describe(access, DIVIDER, key, &divider, words.resize.as_str(), sizes.step);
+            let index = usize::try_from(key).unwrap_or(usize::MAX);
+            if let Some(name) = self.anchor(index).and_then(|anchor| host_key(DividerKind::Groups(anchor.clone()))) {
+                node.full_key(name);
+            }
         }
         if self.bar == ColumnBar::Own {
             let edge = self.edge_divider(cx.rect, &sizes);
-            divider::describe(access, EDGE, 0, &edge, words.resize.as_str(), sizes.step);
+            let node = divider::describe(access, EDGE, 0, &edge, words.resize.as_str(), sizes.step);
+            if let Some(name) = self.anchor(0).and_then(|first| host_key(DividerKind::ColumnEdge(first.clone()))) {
+                node.full_key(name);
+            }
             if self.arrow.shown() {
                 describe_chevron(access, &self.arrow.name(&words, true));
             }

@@ -143,6 +143,8 @@ pub struct Layout {
     pub bar: MenuBar,
     /// App shortcuts that collide with system ones.
     pub clashes: Vec<Clash>,
+    /// Platform text-editing items used while a system panel has the keys.
+    pub text_items: Vec<Node>,
 }
 
 /// Lay an app's menus out for `target`: [`mac_layout`], [`desktop_layout`] or [`web_layout`].
@@ -222,16 +224,16 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
         }
         None => hide.shortcut = Some(CMD_H),
     }
-    menu.push(Node::Item(hide));
+    menu.push(Node::Item(Box::new(hide)));
     let mut hide_others = Item::new(Builtin::HideOthers.command(), options.text("Hide Others"));
     hide_others.layout_shortcut = true;
     match taken(ALT_CMD_H, &[]) {
         Some(command) => clashes.push(Clash { shortcut: ALT_CMD_H, system: "Hide Others", command, resolution: "Hide Others has no shortcut" }),
         None => hide_others.shortcut = Some(ALT_CMD_H),
     }
-    menu.extend([Node::Item(hide_others), options.standard(Standard::ShowAll), Node::Separator]);
+    menu.extend([Node::Item(Box::new(hide_others)), options.standard(Standard::ShowAll), Node::Separator]);
     let mut quit = match quit {
-        Some(Node::Item(it)) => it,
+        Some(Node::Item(it)) => *it,
         _ => Item::new(Builtin::Quit.command(), "").role(ItemRole::Quit),
     };
     quit.label = options.text("Quit {app}");
@@ -246,7 +248,7 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
             quit.shortcut = Some(CMD_Q);
         }
     }
-    menu.push(Node::Item(quit));
+    menu.push(Node::Item(Box::new(quit)));
     bar.menus.insert(0, Menu::new(options.app_name, menu).role(MenuRole::App));
 
     match taken(CMD_W, &[]) {
@@ -268,7 +270,7 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
             }
             let resolution = if free { "Minimize moves to ⌃⌘M" } else { "Minimize has no shortcut" };
             clashes.push(Clash { shortcut: CMD_M, system: "Minimize", command, resolution });
-            Node::Item(it)
+            Node::Item(Box::new(it))
         }
         None => options.standard(Standard::Minimize),
     };
@@ -282,7 +284,11 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
 
     // The Help menu stays even when empty: it has the search field.
     finish(&mut bar, |m| m.role == MenuRole::Help);
-    Layout { bar, clashes }
+    let text_items = [Standard::Undo, Standard::Redo, Standard::Cut, Standard::Copy, Standard::Paste, Standard::Delete, Standard::SelectAll]
+        .into_iter()
+        .map(|kind| options.standard(kind))
+        .collect();
+    Layout { bar, clashes, text_items }
 }
 
 /// Lay an app's menus out the Windows or Linux way:
@@ -297,7 +303,7 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
 /// the app's shortcuts. AppKit's items ([`Node::Standard`]) are dropped.
 pub fn desktop_layout(bar: &MenuBar, target: Target, options: &LayoutOptions) -> Layout {
     let quit = if target == Target::Windows { "Exit" } else { "Quit" };
-    Layout { bar: desktop_bar(bar, target, Some(quit), options), clashes: Vec::new() }
+    Layout { bar: desktop_bar(bar, target, Some(quit), options), clashes: Vec::new(), text_items: Vec::new() }
 }
 
 /// Lay an app's menus out for a browser: [`desktop_layout`] without a Quit item. Shortcuts the
@@ -314,7 +320,7 @@ pub fn web_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
             it.shortcut = None;
         }
     });
-    Layout { bar, clashes }
+    Layout { bar, clashes, text_items: Vec::new() }
 }
 
 // Browsers run these themselves and never pass them to the page. craft_keymap::reserved lists
@@ -353,12 +359,12 @@ fn desktop_bar(bar: &MenuBar, target: Target, quit: Option<&'static str>, option
 
     if let Some(label) = quit {
         let mut it = match own_quit {
-            Some(Node::Item(it)) => it,
+            Some(Node::Item(it)) => *it,
             _ => Item::new(Builtin::Quit.command(), "").role(ItemRole::Quit),
         };
         it.label = options.text(label);
         it.english = Some(options.english_text(label));
-        ensure_menu(&mut bar, MenuRole::File, "File", options).children.extend([Node::Separator, Node::Item(it)]);
+        ensure_menu(&mut bar, MenuRole::File, "File", options).children.extend([Node::Separator, Node::Item(Box::new(it))]);
     }
     if let Some(s) = settings {
         let s = match s {
@@ -367,8 +373,8 @@ fn desktop_bar(bar: &MenuBar, target: Target, quit: Option<&'static str>, option
                 it.english = Some("Preferences…".to_owned());
                 Node::Item(it)
             }
-            Node::Submenu { children, role, platforms, enabled, .. } => {
-                Node::Submenu { label: options.text("Preferences"), english: Some("Preferences".to_owned()), children, role, platforms, enabled }
+            Node::Submenu { children, role, platforms, enabled, key, .. } => {
+                Node::Submenu { label: options.text("Preferences"), english: Some("Preferences".to_owned()), children, role, platforms, enabled, key }
             }
             other => other,
         };
@@ -396,7 +402,8 @@ fn shown_on(bar: &MenuBar, target: Target) -> MenuBar {
         let shown = nodes.iter().filter_map(|n| match n {
             Node::Item(it) if !it.platforms.contains(on) => None,
             Node::Submenu { platforms, .. } if !platforms.contains(on) => None,
-            Node::Submenu { label, english, children, role, platforms, enabled } => Some(Node::Submenu {
+            Node::Submenu { label, english, children, role, platforms, enabled, key } => Some(Node::Submenu {
+                key: key.clone(),
                 label: label.clone(),
                 english: english.clone(),
                 children: keep(children, on, appkit),
@@ -472,11 +479,11 @@ fn settings_node(node: Node, comma_taken: Option<CommandRef>, options: &LayoutOp
             give(&mut it);
             Node::Item(it)
         }
-        Node::Submenu { mut children, role, platforms, enabled, .. } => {
+        Node::Submenu { mut children, role, platforms, enabled, key, .. } => {
             if let Some(Node::Item(first)) = children.iter_mut().find(|n| matches!(n, Node::Item(i) if i.enabled)) {
                 give(first);
             }
-            Node::Submenu { label: options.text("Settings"), english: Some("Settings".to_owned()), children, role, platforms, enabled }
+            Node::Submenu { label: options.text("Settings"), english: Some("Settings".to_owned()), children, role, platforms, enabled, key }
         }
         other => other,
     }
@@ -492,12 +499,12 @@ fn appearance_node(bar: &mut MenuBar, options: &LayoutOptions) -> Vec<Node> {
         items.push(it);
     }
     match submenu {
-        Some(Node::Submenu { mut children, role, platforms, enabled, .. }) => {
+        Some(Node::Submenu { mut children, role, platforms, enabled, key, .. }) => {
             if !items.is_empty() {
                 children.push(Node::Separator);
                 children.extend(items);
             }
-            vec![Node::Submenu { label: options.text("Appearance"), english: Some("Appearance".to_owned()), children, role, platforms, enabled }]
+            vec![Node::Submenu { label: options.text("Appearance"), english: Some("Appearance".to_owned()), children, role, platforms, enabled, key }]
         }
         _ => items,
     }

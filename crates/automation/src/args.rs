@@ -19,6 +19,10 @@ use std::path::PathBuf;
 
 use crate::security::AutomationError;
 
+#[cfg(test)]
+#[path = "args_tests.rs"]
+pub(crate) mod args_tests;
+
 /// The exit status of a bad control configuration (usage errors, clap's convention).
 pub const USAGE_EXIT_CODE: i32 = 2;
 
@@ -236,6 +240,12 @@ impl ControlOptions {
     /// `Err` is "cannot configure control authentication", exit 2.
     pub fn server_token(&self) -> Result<String, AutomationError> {
         crate::security::server_token(self.token.as_deref(), self.token_file.as_deref())
+    }
+
+    /// The token the options name: the supplied one (validated) or an existing token file's content; neither given, or a
+    /// missing file, is an error. Never generates or writes a token.
+    pub fn given_server_token(&self) -> Result<String, AutomationError> {
+        crate::security::given_server_token(self.token.as_deref(), self.token_file.as_deref())
     }
 
     /// The line the app prints to stderr about the token, without the app's name prefix or a

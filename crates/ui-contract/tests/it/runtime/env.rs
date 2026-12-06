@@ -69,6 +69,30 @@ fn the_hit_reach_is_one_read_in_a_scope_and_from_the_context() {
     });
 }
 
+#[craft_ui::testing::trial]
+fn a_media_unit_reads_only_its_own_spelling() {
+    use craft_behavior::quantity::is_unit_spelling;
+    use craft_i18n::{WordSet as _, Words};
+    use craft_ui::runtime::env::{PointSize, UnitKind, UnitWords, Units};
+    use std::sync::Arc;
+
+    let format = craft_i18n::Format::new(&craft_i18n::Region::default(), craft_i18n::Digits::default());
+    let units = Units::new(Arc::new(format), Arc::new(UnitWords::english()), Arc::new(Words::english()), PointSize::default());
+    let kinds = [(UnitKind::Seconds, "s"), (UnitKind::Frames, "fr"), (UnitKind::FramesPerSecond, "fps"), (UnitKind::Decibels, "dB")];
+    for (kind, spelling) in kinds {
+        let reader = units.reader(Some(kind));
+        assert!(is_unit_spelling(spelling));
+        assert_eq!(reader.read(&format!("12 {spelling}"), None), Ok(12.0));
+        assert_eq!(reader.read("12", None), Ok(12.0));
+        for other in ["s", "fr", "fps", "dB", "px", "in"] {
+            if other != spelling {
+                assert!(reader.read(&format!("12 {other}"), None).is_err());
+            }
+        }
+        assert!(kind.to_pixels(12.0, 100.0, 72.0, 72.0).is_none());
+    }
+}
+
 /// A read-only zoom text follows the env's zoom precision: whole under `Whole`, with its fraction by default.
 #[trial]
 fn zoom_percent_follows_the_zoom_precision() {
@@ -111,5 +135,33 @@ fn a_scopes_units_build_each_reader_once() {
         );
         assert_ne!(root, traditional, "a scope that sets the point size reads its own units, not its parent's");
         assert_eq!(Env::of(ui).units().points_per_inch(), root);
+    });
+}
+
+/// A sign unit follows the env's sign spacing: against its number by default, after a space under `Spaced`, where a
+/// worded unit stands after its space either way.
+#[trial]
+fn a_sign_unit_follows_the_sign_spacing() {
+    use craft_ui::runtime::env::{SignSpacing, UnitKind};
+    let mut frames = Frames::new();
+    frames.frame(vec![], |ui| {
+        let shown = |ui: &mut egui::Ui, spacing: SignSpacing| {
+            with_env(
+                ui,
+                |o| {
+                    o.values.set(spacing);
+                },
+                |ui| {
+                    let units = Env::of(ui).units();
+                    (units.percent(20.0), units.degrees(45.0), units.pixels(12.0), units.affixes(UnitKind::Percent).1)
+                },
+            )
+        };
+        let (attached, spaced) = (shown(ui, SignSpacing::Attached), shown(ui, SignSpacing::Spaced));
+        assert!(!attached.0.contains(' ') && !attached.1.contains(' '), "attached signs stand against the number: {attached:?}");
+        assert!(spaced.0.contains(' ') && spaced.1.contains(' '), "spaced signs stand after a space: {spaced:?}");
+        assert_eq!(attached.2, spaced.2, "a worded unit is the same either way");
+        assert!(spaced.3.starts_with(' ') && spaced.3.trim() == attached.3, "a field's suffix takes the space too: {spaced:?}");
+        assert_eq!(SignSpacing::Spaced.suffix("×"), SignSpacing::Attached.suffix("×"), "a factor's sign stands against its number either way");
     });
 }

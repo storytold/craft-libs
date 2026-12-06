@@ -175,9 +175,24 @@ impl AccessTree {
         self.node(id)?.description()
     }
 
+    /// The state a node reports in words (AccessKit's state description), by key.
+    pub fn state_description_of(&self, key: NodeKey) -> Option<&str> {
+        self.lookup(NodeId(key.0))?.state_description()
+    }
+
     /// The description of a node by key.
     pub fn description_of(&self, key: NodeKey) -> Option<&str> {
         self.lookup(NodeId(key.0))?.description()
+    }
+
+    /// The author id (automation key) of a node by key.
+    pub fn key_of(&self, node: NodeKey) -> Option<&str> {
+        self.lookup(NodeId(node.0))?.author_id()
+    }
+
+    /// The nodes whose author id is `key` that assistive technology reports: not hidden, and not below a hidden node.
+    pub fn find_key(&self, key: &str) -> Vec<NodeKey> {
+        self.reported().filter(|(_, node)| node.author_id() == Some(key)).map(|(id, _)| id).collect()
     }
 
     // fwk-subnode
@@ -441,13 +456,13 @@ impl AccessTree {
         false
     }
 
-    fn reported(&self) -> impl Iterator<Item = NodeKey> + '_ {
-        self.update.nodes.iter().filter(|(key, node)| !node.is_hidden() && !self.below_hidden.contains(key)).map(|(key, _)| NodeKey(key.0))
+    fn reported(&self) -> impl Iterator<Item = (NodeKey, &Node)> + '_ {
+        self.update.nodes.iter().filter(|(key, node)| !node.is_hidden() && !self.below_hidden.contains(key)).map(|(key, node)| (NodeKey(key.0), node))
     }
 
     /// Every node that assistive technology reports.
     pub fn keys(&self) -> Vec<NodeKey> {
-        self.reported().collect()
+        self.reported().map(|(key, _)| key).collect()
     }
 
     /// The number of nodes that assistive technology reports.

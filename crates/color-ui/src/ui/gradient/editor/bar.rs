@@ -762,6 +762,7 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
                 .priority(priority)
                 .cursor(CursorIcon::ResizeHorizontal)
                 .focusable()
+                .deletes()
                 .nudges()
                 .focus_shape(FocusShape::Rect);
             if self.selected_marker == Some(*marker) {

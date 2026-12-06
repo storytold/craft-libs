@@ -1,9 +1,13 @@
-//! Integration trials for the device-pixel canvas grid.
-#![allow(clippy::expect_used, reason = "trials assert by panicking")]
+//! The grid's device-pixel meshes: dash tiles, clipped dashes keeping their phase, one-pixel crossings and the
+//! page-edge ink.
 
-use super::*;
-use crate::testing::trial;
+use craft_behavior::CanvasView;
+use craft_behavior::kurbo::{Point, Rect, Vec2};
+use craft_ui::canvas_controls::grid_mesh::{dash_texture, device_aligned, pixel_crossings, pixel_lines};
+use craft_ui::canvas_controls::{GridCrowding, GridLines};
+use craft_ui::testing::trial;
 use egui::epaint::Vertex;
+use egui::{Color32, Rect as ScreenRect, TextureFilter, TextureId, TextureWrapMode, pos2};
 
 #[trial]
 fn pixel_dash_tile_uploads_nearest_repeat_and_reuses_its_texture() {

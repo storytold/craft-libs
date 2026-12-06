@@ -19,10 +19,42 @@ use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, P
 use craft_host::target::{Caps, WindowChrome, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
+use std::sync::Arc;
 
 pub(crate) use crate::runtime::pointer::MOVE_BAND;
 
 const GRIP: PartKey = PartKey::new("resize_grip");
+
+/// The automation keys a host gives the access nodes of a window or layer mount's move band and resize grips
+/// (`ContainerProps::window_keys`): a floating dock window's sources, which scripts find by the host's names. Each key
+/// goes whole on the node of its part; a part with no key, or with no node (no name), carries none.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct WindowKeys {
+    /// The key of the move band.
+    pub band: Option<Arc<str>>,
+    /// The key of each resize grip, by the edge or corner it moves.
+    pub grips: Vec<(ResizeEdge, Arc<str>)>,
+}
+
+impl WindowKeys {
+    /// Keys from `band` for the move band and from `grip` for the grip of each edge and corner the body step stands.
+    pub fn new(band: Option<Arc<str>>, mut grip: impl FnMut(ResizeEdge) -> Option<Arc<str>>) -> Self {
+        let grips = GRIPS
+            .iter()
+            .filter_map(|&(dx, dy, _)| {
+                let edge = edge_of(dx, dy);
+                Some((edge, grip(edge)?))
+            })
+            .collect();
+        WindowKeys { band, grips }
+    }
+
+    /// The key of the grip that moves `edge`.
+    fn grip(&self, edge: ResizeEdge) -> Option<&Arc<str>> {
+        self.grips.iter().find(|(at, _)| *at == edge).map(|(_, key)| key)
+    }
+}
 
 /// Which move and resize parts of the body step stand for the OS window of `viewport` (16.3, 21.2): the one rule
 /// every move band and grip of an OS window reads. Both need a frame the app draws (the chrome is not `Native`). The
@@ -823,10 +855,17 @@ impl BodyHooks<'_> {
             // areas cover its ends and top edge, and a cursor set over them fights the OS's.
             let moved = os.or(moves_window.then(|| pass::current_viewport(&ctx)));
             let os_bar = moved.is_some_and(|viewport| windows::shell_of(&ctx, viewport).window.chrome == WindowChrome::Inset);
+            let band_name = props.move_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
             let hand = at.env.get::<crate::contract::MoveBandCursor>() == crate::contract::MoveBandCursor::Hand;
             let mut part = pcx.part(MOVE_BAND, band).sense(craft_behavior::Sense::DRAG).pointer_only(reason);
             if !os_bar && hand {
                 part = part.cursor(CursorIcon::Grab).drag_cursor(CursorIcon::Grabbing);
+            }
+            if let Some(name) = band_name {
+                part = part.node(crate::runtime::access::Role::BUTTON, name);
+            }
+            if let Some(key) = &props.window_keys.band {
+                part = part.full_key(key.clone());
             }
             if let Some(hit) = exclusive(WindowHit::Move).or(moves_window.then_some(WindowHit::Move)) {
                 part.exclusive(hit);
@@ -883,6 +922,10 @@ impl BodyHooks<'_> {
                 .over();
             let part = match &grip_name {
                 Some(name) => part.node(crate::runtime::access::Role::SPLITTER, name.as_str()),
+                None => part,
+            };
+            let part = match props.window_keys.grip(edge_of(dx, dy)) {
+                Some(key) => part.full_key(key.clone()),
                 None => part,
             };
             // The grips of a window its caller sizes are the app's (`window_resize`), never the platform's.

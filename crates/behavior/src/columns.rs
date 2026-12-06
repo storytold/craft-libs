@@ -48,6 +48,12 @@ impl ColumnKey {
         ColumnKey(KeyRepr::Name(Cow::Borrowed(key)))
     }
 
+    /// A key named `name`, borrowed or owned: a column whose name is known only at run time (a metadata field). It
+    /// equals the [`ColumnKey::new`] key of the same name.
+    pub fn named(name: impl Into<Cow<'static, str>>) -> Self {
+        ColumnKey(KeyRepr::Name(name.into()))
+    }
+
     /// The key of the column at `column` in a sheet whose columns are numbered rather than named
     /// (`SheetLayout::lines`). Keys of equal positions are equal; no allocation.
     pub const fn index(column: u32) -> Self {
@@ -59,6 +65,14 @@ impl ColumnKey {
         match &self.0 {
             KeyRepr::Name(name) => Some(name),
             KeyRepr::Position(_) => None,
+        }
+    }
+
+    /// The column's name or position as an automation key part.
+    pub fn part(&self) -> Cow<'_, str> {
+        match &self.0 {
+            KeyRepr::Name(name) => Cow::Borrowed(name.as_ref()),
+            KeyRepr::Position(column) => Cow::Owned(column.to_string()),
         }
     }
 
@@ -90,6 +104,9 @@ pub enum ColumnWidth {
     Fill {
         /// The column's weight among the `Fill` columns.
         weight: f32,
+        /// The least the column's share goes down to, whatever its cells take at their least: a sidebar that keeps
+        /// its buttons whole. The other `Fill` columns give up the difference.
+        least: f32,
     },
 }
 
@@ -104,7 +121,20 @@ impl ColumnWidth {
 
     /// A share of the remaining width with `weight` among the `Fill` columns.
     pub const fn fill(weight: f32) -> Self {
-        Self::Fill { weight }
+        Self::Fill { weight, least: 0.0 }
+    }
+
+    /// A share of the remaining width with `weight` among the `Fill` columns, never narrower than `least`.
+    pub const fn fill_at_least(weight: f32, least: f32) -> Self {
+        Self::Fill { weight, least }
+    }
+
+    /// The least width the app gave the column: a `Fill` column's `least`, else none.
+    pub const fn least(self) -> f32 {
+        match self {
+            Self::Fill { least, .. } => least,
+            _ => 0.0,
+        }
     }
 }
 

@@ -37,7 +37,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                     if rows[*at].is_separator() {
                         ListRow::separator()
                     } else if rows[*at].is_heading() {
-                        ListRow::new(labels[*at].clone()).heading()
+                        ListRow::new(labels[*at].clone()).caption_head()
                     } else {
                         ListRow::new(labels[*at].clone()).enabled(rows[*at].is_enabled()).option().check(marked == Some(*at))
                     }

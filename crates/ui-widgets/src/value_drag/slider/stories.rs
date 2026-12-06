@@ -9,12 +9,30 @@ use crate::runtime::env::{Message, with_env};
 use crate::style::TrackFill;
 use crate::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use crate::value_drag::TrackFace;
-use craft_behavior::Mixed;
+use craft_behavior::{Axis, Mixed};
 use craft_theme::ControlSize;
 use egui::Ui;
 
 const RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 const CAP: f64 = 80.0;
+
+#[story(Slider<'static>, covers = [], drive = Drive::Drag(Grip::new(Slider::THUMB)), group = "Values", title = "Vertical table")]
+fn slider_vertical_table(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    const TABLE: &[(f64, f64)] = &[(0.0, 0.0), (25.0, 0.5), (100.0, 1.0)];
+    Slider::new(data.bind("vertical", 25.0), RANGE)
+        .axis(Axis::Y)
+        .scale(SliderScale::Table(TABLE))
+        .thumb(SliderThumb::Cap)
+        .marks_labelled([(0.0, "Low"), (100.0, "High")])
+        .label("Level")
+        .show(ui)
+        .into()
+}
+
+#[story(Slider<'static>, covers = [], drive = Drive::Drag(Grip::new(Slider::THUMB)), group = "Values", title = "Vertical tab")]
+fn slider_vertical_tab(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Slider::new(data.bind("band", 0.0), -24.0..=24.0).axis(Axis::Y).thumb(SliderThumb::Tab).step(0.5).label("Band").show(ui).into()
+}
 
 /// A slider of the "Values" group: `label` at `start` over 0 to 100.
 fn value_row(ui: &mut Ui, data: &mut StoryData, label: &str, start: f64) -> StoryOutput {
@@ -111,6 +129,18 @@ fn slider_accent_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     )
 }
 
+/// A slider of an app that sets `TrackFill::Plain` at its root: the groove alone, the thumb the one mark of the value.
+#[story(Slider<'static>, covers = [], drive = Drive::Drag(Grip::new(Slider::THUMB)), group = "Values", title = "Plain track")]
+fn slider_plain_track(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(TrackFill::Plain);
+        },
+        |ui| value_row(ui, data, "Sensitivity", 60.0),
+    )
+}
+
 /// With the direction set to right to left the label moves to the right; the slider keeps its geometry.
 #[story(Slider<'static>, covers = [], drive = Drive::Step, group = "Right to left", title = "Opacity")]
 fn slider_right_to_left(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -162,4 +192,14 @@ fn slider_track_face(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn slider_in_a_field(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = Field::new("Opacity").show(ui, |ui, _| Slider::new(data.bind("value", 40.0), 0.0..=100.0).label("Opacity").show(ui));
     shown.inner.map(StoryOutput::from).unwrap_or_default()
+}
+
+#[story(Slider<'static>, covers = [], drive = Drive::Never, group = "Marks", title = "Fallback marks")]
+fn slider_fallback_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Slider::new(data.bind("fallback_marks", 50.0), RANGE)
+        .marks_labelled([(0.0, "Low"), (25.0, "Quarter"), (50.0, "Middle"), (75.0, "Three quarters"), (100.0, "High")])
+        .fallback_marks_labelled([(0.0, "Low"), (50.0, "Middle"), (100.0, "High")])
+        .label("Level")
+        .show(ui)
+        .into()
 }

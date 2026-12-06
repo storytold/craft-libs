@@ -5,9 +5,10 @@
 
 use craft_behavior::{ColumnKey, ColumnWidth, keyed};
 use craft_host::target::Os;
-use craft_ui::contract::{Bind, CollectionEvent, ColumnEvent, ColumnSort, ColumnSpec, Role, ShowCollection as _};
+use craft_ui::contract::{Bind, CollectionEvent, ColumnEvent, ColumnLayout, ColumnSort, ColumnSpec, Role, ShowCollection as _};
 use craft_ui::list::ListRow;
-use craft_ui::table::{MetadataGroup, MetadataRow, MetadataTable, Table};
+use craft_ui::runtime::env::with_env;
+use craft_ui::table::{LabelChips, MetadataGroup, MetadataRow, MetadataTable, Table};
 use craft_ui::testing::{Fixture, Room, pointer, trial};
 use craft_ui::text::TextField;
 use egui::{Key, Modifiers, Pos2, Rect};
@@ -47,6 +48,24 @@ fn a_table_cell_text_field_reports_edits() {
     let field = fixture.by_label("Page range").expect("the cell field");
     fixture.click(&field).type_text("1").settle();
     assert_eq!(edited.borrow().as_deref(), Some("1"), "typing reports an edit before Enter");
+}
+
+/// A numeric column that takes its widest cell's width shows that cell whole: the cell paints tabular figures, which
+/// the width counts. Measured with proportional figures, the widest number of a column came out short and elided.
+#[trial]
+fn a_numeric_content_column_shows_its_widest_number_whole() {
+    const NUMBERS: [&str; 4] = ["313,219", "10,421", "1,111", "4"];
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "+", ColumnWidth::Content).numeric()];
+        let keys = [0_usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = Table::new("Counts", columns)
+            .show_items(ui, &source, &mut |key, icx| ListRow::new("Someone").cells(icx.cells()).cell(SIZE, NUMBERS[*key]));
+    });
+    fixture.in_room(Room::Dialog).settle();
+    for number in NUMBERS {
+        assert!(fixture.texts().iter().any(|painted| painted.text == number), "{number} shows whole");
+    }
 }
 
 #[trial]
@@ -136,7 +155,7 @@ fn files(names: &'static [&'static str], controls: f32) -> (Fixture, Rc<RefCell<
         let out = Table::new("Files", columns).show_items(ui, &source, &mut |key, icx| ListRow::new(names[*key]).cells(icx.cells()));
         for event in out.events {
             if let CollectionEvent::Column(column) = event {
-                if let ColumnEvent::Resized { key, width: wide } = &column
+                if let ColumnEvent::Resized { key, width: wide, .. } = &column
                     && *key == NAME
                 {
                     width.set(Some(*wide));
@@ -163,7 +182,7 @@ fn fit(fixture: &mut Fixture, label: &str) -> f32 {
 
 fn resized(events: &RefCell<Vec<ColumnEvent>>) -> Option<f32> {
     events.borrow().iter().rev().find_map(|event| match event {
-        ColumnEvent::Resized { key, width } if *key == NAME => Some(*width),
+        ColumnEvent::Resized { key, width, .. } if *key == NAME => Some(*width),
         _ => None,
     })
 }
@@ -430,6 +449,40 @@ fn a_header_field_edits_and_a_header_remove_reports_its_column() {
     assert_eq!(removed, [ColumnEvent::Removed { key: NAME }], "one press reports its column once");
 }
 
+/// The heights of a tree's row, a plain list's row and a table's row shown together under the app sizes `sizes`.
+fn tree_list_and_table_rows(sizes: &[u8]) -> (f32, f32, f32) {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::list::List;
+    use craft_ui::runtime::env::RootEnv;
+    let mut fixture = Fixture::new(|ui| {
+        Stack::new().show(ui, |ui, _| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            List::new("Effects").tree(true).show_items(ui, &source, &mut |_, _| ListRow::new("Tree row").depth(0));
+            List::new("Recent").show_items(ui, &source, &mut |_, _| ListRow::new("List row"));
+            let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0))];
+            Table::<usize>::new("Files", columns).show_items(ui, &source, &mut |_, icx| ListRow::new("Table row").cells(icx.cells()));
+        });
+    });
+    let mut root = RootEnv::new();
+    root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("valid app sizes"));
+    fixture.root(root).room(egui::Vec2::new(300.0, 400.0)).settle();
+    let height = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} shows")).rect.height();
+    (height("Tree row"), height("List row"), height("Table row"))
+}
+
+/// A tree's rows take `size.row.tree`; a plain list's (recent files, a pick list) and a table's take `size.row.item`:
+/// an app that sets both gets each, and one that sets the item rows alone keeps its tree rows as high.
+#[trial]
+fn a_tree_row_takes_the_tree_row_height_and_a_plain_list_or_table_row_the_item_row_height() {
+    let (tree, list, table) = tree_list_and_table_rows(br#"{ "all": { "size.row.item": 36, "size.row.tree": 22 } }"#);
+    assert!(tree < table, "the tree row takes the shorter tree height: {tree} against the table's {table}");
+    assert!((list - table).abs() < 0.5, "a plain list's row is as high as a table's: {list} against {table}");
+    let (tree, _, table) = tree_list_and_table_rows(br#"{ "all": { "size.row.item": 36 } }"#);
+    assert!((tree - table).abs() < 0.5, "an app that sets only the item rows keeps its tree rows as high: {tree} against {table}");
+}
+
 /// A table wider than its room: a fill name column and four numeric columns.
 fn wide_table() -> Fixture {
     let mut fixture = Fixture::new(|ui| {
@@ -504,6 +557,197 @@ fn a_plain_header_menu_lists_no_column_commands() {
     assert!(menu_row(&fixture, Role::MENU_ITEM, "Reset Columns").is_some(), "the menu opens with Reset Columns");
     assert!(menu_row(&fixture, Role::MENU_ITEM, "Move Column Right").is_none(), "no column commands");
     assert!(menu_row(&fixture, Role::MENU_ITEM, "Resize Column…").is_none(), "no Resize Column");
+}
+
+/// Host commands precede the built-in rows in either header menu and run when chosen.
+#[trial]
+fn host_command_rows_lead_the_header_menu_and_run_their_command() {
+    use craft_ui::runtime::commands::{AppCatalog, CommandDef, CommandInput, CommandRef, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const EDIT: &str = "trial.edit_columns";
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::Controls(6.0)).hideable()];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        Table::new("Files", columns)
+            .header_commands(vec![CommandRef::new(EDIT)])
+            .show_items(ui, &source, &mut |_, icx| ListRow::new("File").cells(icx.cells()));
+    });
+    let catalog = AppCatalog::new(vec![CommandDef::new(EDIT, "Edit Columns…", Scope::app())], 1).expect("catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).in_room(Room::Dialog).settle();
+    for empty in [false, true] {
+        let header = fixture.by_label("Name").expect("header").rect;
+        let point = if empty { Pos2::new((header.right() + fixture.shown().right()) / 2.0, header.center().y) } else { header.center() };
+        secondary_click(&mut fixture, point);
+        let command = menu_row(&fixture, Role::MENU_ITEM, "Edit Columns…").expect("host command");
+        let reset = menu_row(&fixture, Role::MENU_ITEM, "Reset Columns").expect("reset");
+        let column = menu_row(&fixture, Role::MENU_ITEM_CHECK_BOX, "Name").expect("column choice");
+        assert!(command.rect.bottom() <= column.rect.top() && command.rect.bottom() <= reset.rect.top());
+        take_output(fixture.ctx());
+        fixture.click(&command).settle();
+        assert!(take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id == EDIT));
+    }
+}
+
+/// A story sees an app command once without taking the host's frame output.
+#[trial]
+fn story_commands_are_delivered_without_consuming_the_host_output() {
+    use craft_ui::runtime::commands::{AppCatalog, CommandDef, CommandInput, FireSource, Scope, fire};
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::{Story, StoryData, StoryOutput};
+    const EDIT: &str = "trial.story_edit_columns";
+    fn story(ui: &mut egui::Ui, data: &mut StoryData) -> StoryOutput {
+        let count = data.take_commands(ui).into_iter().filter(|fired| fired.command.id == EDIT).count();
+        *data.value("received", 0_usize) += count;
+        StoryOutput::default()
+    }
+    let mut fixture = Fixture::story(&Story::new("host command", story));
+    let catalog = AppCatalog::new(vec![CommandDef::new(EDIT, "Edit Columns", Scope::app())], 1).expect("catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    take_output(fixture.ctx());
+    assert!(fire(fixture.ctx(), EDIT, FireSource::Menu));
+    fixture.frame(vec![]).settle();
+    assert_eq!(*fixture.data().present::<usize>("received").expect("story ran"), 1);
+    assert_eq!(take_output(fixture.ctx()).fired.iter().filter(|fired| fired.command.id == EDIT).count(), 1);
+    fixture.frame(vec![]).settle();
+    assert_eq!(*fixture.data().present::<usize>("received").expect("story ran"), 1);
+}
+
+/// A narrow sorted header elides its label while keeping room for its sort mark.
+#[trial]
+fn a_sorted_headers_label_ends_before_its_sort_mark() {
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, LONG, ColumnWidth::Controls(4.0)).sortable()];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        Table::new("Files", columns)
+            .sort(Some(ColumnSort::ascending(NAME)))
+            .show_items(ui, &source, &mut |_, icx| ListRow::new("File").cells(icx.cells()));
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let header = fixture.by_label(LONG).expect("header").rect;
+    let shapes = fixture.frame_clipped_shapes();
+    let label = fixture.texts().iter().find(|text| text.text == LONG && header.intersects(text.rect)).expect("header label");
+    assert!(label.elided, "the long header is elided");
+    let label_end = label.rect.right().min(label.clip.right());
+    let shown_label = egui::Rect::from_min_max(label.rect.min, egui::pos2(label_end, label.rect.bottom()));
+    for (_, shape) in &shapes {
+        if matches!(shape, egui::Shape::Mesh(_)) {
+            let rect = shape.visual_bounding_rect();
+            assert!(!header.contains_rect(rect) || !rect.intersects(shown_label), "mesh {rect:?} overlaps label {shown_label:?}");
+        }
+    }
+}
+
+/// A field the host keys carries that whole key on its own row: the keyed node holds the field's name and value and
+/// lies below the other field's row.
+#[trial]
+fn a_keyed_metadata_field_names_its_own_row() {
+    let mut fixture = Fixture::new(|ui| {
+        let groups = vec![MetadataGroup::new("Camera", vec![MetadataRow::new("Make", "FUJIFILM"), MetadataRow::new("Model", "X100")])];
+        let _ = MetadataTable::new("Metadata", &groups).field_key(craft_ui::table::FieldKey::Field(0, 1), "metadata.camera.model").show(ui);
+    });
+    fixture.room(egui::Vec2::new(400.0, 300.0)).settle();
+    let found = fixture.tree().find_key("metadata.camera.model");
+    assert_eq!(found.len(), 1, "the key names one node");
+    let row = fixture.tree().bounds_of(found[0]).expect("the keyed row is laid out");
+    let model = fixture.by_label("X100").expect("the Model value");
+    let make = fixture.by_label("FUJIFILM").expect("the Make value");
+    assert!(row.contains(model.rect.center()), "the keyed row holds the Model field");
+    assert!(!row.contains(make.rect.center()), "the keyed row is not the Make field");
+}
+
+/// In a field picker a plain click on a field's row flips its check, as a check box's label does, again on the row
+/// already picked; a click on the check box itself flips it once.
+#[trial]
+fn a_click_on_a_picker_fields_row_flips_its_check_once() {
+    let chosen = Rc::new(RefCell::new(vec!["Make".to_owned(), "Model".to_owned()]));
+    let held = chosen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = ["Make", "Model", "Lens"].map(|name| MetadataRow::new(name, "")).to_vec();
+        let groups = vec![MetadataGroup::new("", rows)];
+        let mut keys = held.borrow_mut();
+        let _ = MetadataTable::new("Columns", &groups).choose(Bind::bound(&mut *keys)).show(ui);
+    });
+    fixture.room(egui::Vec2::new(400.0, 300.0)).settle();
+    let model = fixture.by_label("Model").expect("the Model row");
+    fixture.click(&model).settle();
+    assert!(!chosen.borrow().iter().any(|key| key == "Model"), "a click on the row unchecks it: {:?}", chosen.borrow());
+    let model = fixture.by_label("Model").expect("the Model row");
+    fixture.click(&model).settle();
+    assert!(chosen.borrow().iter().any(|key| key == "Model"), "a second click on the picked row checks it again: {:?}", chosen.borrow());
+    let lens = *fixture.by_role(Role::CHECK_BOX).get(2).expect("the Lens check box");
+    fixture.click(&lens).settle();
+    assert!(chosen.borrow().iter().any(|key| key == "Lens"), "a click on the check box checks it, once: {:?}", chosen.borrow());
+}
+
+/// A `Content` column of a table with no rows is as wide as its header label: the label shows whole, not elided.
+#[trial]
+fn an_empty_tables_content_column_shows_its_whole_header() {
+    const HEADER: &str = "Keyboard Shortcut";
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, HEADER, ColumnWidth::Content)];
+        let source = keyed(&[] as &[usize], |key: &usize| *key);
+        Table::new("Files", columns).empty("No files").show_items(ui, &source, &mut |_, icx| ListRow::new("A").cells(icx.cells()));
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let header = column_rect(&fixture, HEADER);
+    let painted = fixture.texts().iter().find(|text| text.text == HEADER).expect("the header label is painted whole");
+    assert!(header.width() >= painted.rect.width(), "the column {header:?} holds its label {:?}", painted.rect);
+}
+
+/// A table of `Fill` columns in a body sized from its content (a dialog sized from its content) takes its columns at
+/// their content's width: the body is as wide as the widest row, so no path is elided, and the columns still fill.
+#[trial]
+fn a_content_sized_body_holding_a_fill_column_table_is_as_wide_as_its_widest_row() {
+    use craft_ui::contract::{Props as _, ShowContainer as _, Sizing};
+    use craft_ui::layout_components::Stack;
+    const PATH: &str = "/media/projects/wedding/footage/day two/ceremony/camera b/clip_0042.mov";
+    let mut fixture = Fixture::new(|ui| {
+        Stack::new().sizing(Sizing::Content).show(ui, |ui, _| {
+            let columns = vec![ColumnSpec::new(NAME, "File Path", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "Status", ColumnWidth::fill(1.0))];
+            let source = keyed(&[0_usize, 1], |key: &usize| *key);
+            Table::new("Files", columns).show_items(ui, &source, &mut |key, icx| {
+                ListRow::new(if *key == 0 { PATH } else { "a.mov" }).cells(icx.cells()).cell(SIZE, "Missing")
+            });
+        });
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let painted = fixture.texts().iter().find(|text| text.text == PATH).map(|text| text.rect);
+    let painted = painted.expect("the long path is painted whole, not elided");
+    let path = column_rect(&fixture, "File Path");
+    assert!(path.width() >= painted.width(), "the path column {path:?} holds the widest path {painted:?}");
+    assert!(table_rect(&fixture).right() >= column_rect(&fixture, "Status").right() - 0.5, "the columns stay inside the table");
+}
+
+/// Guards a `Fill`-column table's width in a dialog sized from its content (Link Media's): the dialog's other row is
+/// narrow and the table's widest row is wider than the dialog's least width, so the dialog takes the table at its rows'
+/// width and the widest path shows whole. A table that counted its `Fill` columns at their least width would hold the
+/// dialog at its least width and cut the path.
+#[trial]
+fn a_content_sized_dialog_widens_to_its_fill_column_tables_widest_row() {
+    use craft_ui::contract::{LeastWidth, Show as _, ShowContainer as _};
+    use craft_ui::display::Text;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::env::Env;
+    const PATH: &str = "/media/projects/wedding/footage/day two/ceremony/camera b/clip_0042.mov";
+    let least = Rc::new(Cell::new(0.0_f32));
+    let seen = Rc::clone(&least);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Env::of(ui).tokens.size.dialog.least);
+        Stack::new().least_width(LeastWidth::Dialog).show(ui, |ui, _| {
+            Text::new("Search in").show(ui);
+            let columns = vec![ColumnSpec::new(NAME, "File Path", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "Status", ColumnWidth::fill(1.0))];
+            let source = keyed(&[0_usize, 1], |key: &usize| *key);
+            Table::new("Files", columns).show_items(ui, &source, &mut |key, icx| {
+                ListRow::new(if *key == 0 { PATH } else { "a.mov" }).cells(icx.cells()).cell(SIZE, "Missing")
+            });
+        });
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let painted = fixture.texts().iter().find(|text| text.text == PATH).expect("the long path is painted");
+    assert!(!painted.elided, "the widest path shows whole: {:?}", painted.rect);
+    assert!(table_rect(&fixture).width() > least.get(), "the table widened the dialog past its least width {}", least.get());
 }
 
 fn column_rect(fixture: &Fixture, label: &str) -> Rect {
@@ -624,4 +868,111 @@ fn a_dragged_column_width_stays_through_sideways_scrolling() {
     let returned = column_rect(&fixture, "Name");
     assert!((returned.left() - start).abs() < 0.5, "scrolling back reaches the start");
     assert!((returned.width() - dragged.width()).abs() < 0.5, "returning preserves the dragged width");
+}
+
+/// A table's leading label column: every row's label chip stands at the row's start before the tree indent, a row
+/// without a chip keeps the chip's room, the label column's header indents past the chips, and each chip keeps its
+/// accessible name.
+#[trial]
+fn a_leading_label_column_keeps_the_chips_at_the_row_start_and_indents_the_header_past_them() {
+    const ROWS: [(&str, usize, Option<&str>); 3] = [("Footage", 0, Some("Violet")), ("Desert.mp4", 1, Some("Iris")), ("Audio", 0, None)];
+    let violet = craft_theme::Srgba::rgb(0.5, 0.3, 0.8);
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(4.0))];
+        let keys: Vec<usize> = (0..ROWS.len()).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = Table::new("Files", columns).label_chip_column(NAME).show_items(ui, &source, &mut |key, icx| {
+            let (name, depth, label) = ROWS[*key];
+            let row = ListRow::new(name).cells(icx.cells()).depth(depth);
+            match label {
+                Some(label) => row.label_chip(violet, label),
+                None => row,
+            }
+        });
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let chip = |name: &str| fixture.by_label(name).expect("the chip keeps its accessible name").rect;
+    let (top, child) = (chip("Violet"), chip("Iris"));
+    assert!((top.left() - child.left()).abs() < 0.5, "the chips stand in one column whatever the depth: {top:?} {child:?}");
+    let (footage, desert, audio) = (painted(&fixture, "Footage"), painted(&fixture, "Desert.mp4"), painted(&fixture, "Audio"));
+    assert!(desert.left() > footage.left(), "the child's name is indented");
+    assert!(top.right() <= footage.left(), "the chip leads the name");
+    assert!((audio.left() - footage.left()).abs() < 0.5, "a row without a chip keeps its room: {audio:?} {footage:?}");
+    assert!(painted(&fixture, "Name").left() >= top.right(), "the header indents past the chips");
+}
+
+/// A table of a long-named row with a label chip over a row without one, settled in a wide room: its label chips stand
+/// as `chips` says and `layout` holds its column arrangement.
+fn chip_table(chips: LabelChips, layout: Rc<RefCell<ColumnLayout>>) -> Fixture {
+    const ROWS: [(&str, Option<&str>); 2] = [("Footage of the desert at dawn.mp4", Some("Violet")), ("Audio", None)];
+    let violet = craft_theme::Srgba::rgb(0.5, 0.3, 0.8);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = layout.borrow().clone();
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(chips);
+            },
+            |ui| {
+                let columns = vec![
+                    ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)).resizable(),
+                    ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(4.0)),
+                ];
+                let keys: Vec<usize> = (0..ROWS.len()).collect();
+                let source = keyed(&keys, |key: &usize| *key);
+                let table = Table::new("Files", columns).label_chip_column(NAME).column_layout(Bind::bound(&mut held));
+                let _ = table.show_items(ui, &source, &mut |key, icx| {
+                    let (name, label) = ROWS[*key];
+                    let row = ListRow::new(name).cells(icx.cells());
+                    match label {
+                        Some(label) => row.label_chip(violet, label),
+                        None => row,
+                    }
+                });
+            },
+        );
+        *layout.borrow_mut() = held;
+    });
+    fixture.room(egui::Vec2::new(800.0, 240.0)).settle();
+    fixture
+}
+
+/// A chip strip (`LabelChips::Strip`): the label chips stand before the Name column, outside it, so a long name keeps
+/// the column's whole width; in the leading label column (the default) the chips take that room from the name.
+#[trial]
+fn a_chip_strip_leaves_the_label_column_its_whole_width_for_the_name() {
+    let saved = || Rc::new(RefCell::new(ColumnLayout { widths: vec![(NAME, 240.0)], ..ColumnLayout::default() }));
+    let strip = chip_table(LabelChips::Strip, saved());
+    let (column, chip) = (column_rect(&strip, "Name"), strip.by_label("Violet").expect("the chip keeps its accessible name").rect);
+    let (name, plain) = (painted(&strip, "Footage of the desert at dawn.mp4"), painted(&strip, "Audio"));
+    assert!(chip.right() <= column.left() + 0.5, "the chip stands before the Name column: {chip:?} {column:?}");
+    assert!((name.left() - plain.left()).abs() < 0.5, "a row without a chip keeps the strip's room: {name:?} {plain:?}");
+    let in_column = chip_table(LabelChips::InColumn, saved());
+    let (inside, inside_name) = (column_rect(&in_column, "Name"), painted(&in_column, "Footage of the desert at dawn.mp4"));
+    assert!((column.width() - inside.width()).abs() < 0.5, "the saved width is the Name column's either way");
+    let room = |column: Rect, name: Rect| column.right() - name.left();
+    assert!(
+        room(column, name) > room(inside, inside_name),
+        "with the strip the name has more of its column: {column:?} {name:?} {inside:?} {inside_name:?}"
+    );
+}
+
+/// With a chip strip a saved column width keeps meaning the column's own width: the Name column shows at the width
+/// the layout holds, an edge drag saves the width the column then shows, and a table opened with that layout shows it
+/// again.
+#[trial]
+fn a_saved_column_width_round_trips_with_a_chip_strip() {
+    let saved = Rc::new(RefCell::new(ColumnLayout { widths: vec![(NAME, 240.0)], ..ColumnLayout::default() }));
+    let held = |saved: &Rc<RefCell<ColumnLayout>>| saved.borrow().widths.iter().find(|(key, _)| *key == NAME).map(|(_, width)| *width);
+    let mut fixture = chip_table(LabelChips::Strip, saved.clone());
+    let opened = column_rect(&fixture, "Name");
+    assert!((opened.width() - 240.0).abs() < 0.5, "the column shows the saved width, the strip outside it: {opened:?}");
+    let edge = Pos2::new(opened.right() - 1.0, opened.center().y);
+    fixture.drag_at(edge, egui::Vec2::new(40.0, 0.0)).settle();
+    let dragged = column_rect(&fixture, "Name");
+    assert!(dragged.width() > opened.width(), "the edge drag widens the column");
+    let width = held(&saved).expect("the drag saves a width");
+    assert!((width - dragged.width()).abs() < 0.5, "the saved width is the width the column shows: {width} {dragged:?}");
+    let reopened = chip_table(LabelChips::Strip, saved.clone());
+    assert!((column_rect(&reopened, "Name").width() - width).abs() < 0.5, "a table opened with the saved layout shows the same width");
 }

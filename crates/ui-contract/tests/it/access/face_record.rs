@@ -102,3 +102,78 @@ fn a_faded_face_reports_no_sub_node() {
     assert!(fixture.part(root.get(), SWATCH).is_none(), "a faded face gives its part no sub-node");
     assert!(fixture.by_label("Swatch").is_none(), "no node carries the faded face's name");
 }
+
+/// A display child shown at an absolute rect from its parent's paint step.
+#[derive(craft_ui::contract::Component)]
+struct PaintedImage {
+    #[common]
+    common: Common,
+}
+
+impl Component for PaintedImage {
+    const ROLE: Role = Role::IMAGE;
+    const INPUT: craft_ui::contract::Input = craft_ui::contract::Input::Display;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: PaintedImageStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::empty()
+    }
+    fn fills(&self) -> Option<craft_behavior::Axis> {
+        Some(craft_behavior::Axis::Y)
+    }
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(cx.room.unwrap_or(0.0), 0.0)
+    }
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+#[derive(craft_ui::contract::Component)]
+struct PaintedImageOwner {
+    #[common]
+    common: Common,
+}
+
+impl Component for PaintedImageOwner {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: PaintedImageOwnerStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(120.0, 80.0)
+    }
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let mut image = PaintedImage { common: Common::new() }.label("Picture");
+        if let Some(key) = cx.resolved.automation_key {
+            image = image.automation_key(craft_ui::runtime::access::part_key(key, "picture"));
+        }
+        ui.child("image", cx.rect, image);
+    }
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn a_keyed_child_painted_by_a_component_is_in_its_access_tree() {
+    let mut fixture = Fixture::new(|ui| {
+        PaintedImageOwner { common: Common::new() }.label("Owner").automation_key("owner").show(ui);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let owner = tree.find_key("owner").into_iter().next().expect("owner node");
+    let image = tree.find_key("owner.picture").into_iter().next().expect("painted child node");
+    let mut parent = tree.parent_of_key(image);
+    while parent.is_some() && parent != Some(owner) {
+        parent = parent.and_then(|node| tree.parent_of_key(node));
+    }
+    assert_eq!(parent, Some(owner), "the image belongs to its painted owner");
+}

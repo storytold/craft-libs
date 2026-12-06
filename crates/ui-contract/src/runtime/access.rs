@@ -84,6 +84,15 @@ pub enum Role {
 }
 
 impl Role {
+    /// The role a component of this role reports when it is `keyed` (has an automation key): a component with no node
+    /// gets a plain group node to carry the key, so no key is silently dropped.
+    pub(crate) const fn keyed(self, keyed: bool) -> Role {
+        match self {
+            Role::None if keyed => Role::GROUP,
+            role => role,
+        }
+    }
+
     /// The role of a message of `tone`: status for the neutral tones, alert for a warning or a failure.
     pub const fn of_tone(tone: Tone) -> Role {
         match tone {
@@ -326,9 +335,27 @@ pub struct Access {
     pub(crate) pans: (bool, bool),
     pub(crate) nodes: Vec<SubNode>,
     pub(crate) text_selection: Option<(TextEnd, TextEnd)>,
+    /// The own node's rectangle, when the drawn content is smaller than the component's rect.
+    pub(crate) bounds: Option<egui::Rect>,
+    /// The own node reports no automation key: a part or a child the component shows carries it.
+    pub(crate) key_moved: bool,
 }
 
 impl Access {
+    /// The component's own node reports no automation key, because the component gave its key to one of its parts
+    /// or to a child it shows (a section's key names its header's disclosure), so the key names that one node alone.
+    pub fn key_moved(&mut self) -> &mut Self {
+        self.key_moved = true;
+        self
+    }
+
+    /// The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect
+    /// (a canvas control showing a picture inside its canvas); without it the node takes the component's rect.
+    pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self {
+        self.bounds = Some(rect);
+        self
+    }
+
     /// The axis along which the value increases.
     pub fn orientation(&mut self, axis: craft_behavior::Axis) -> &mut Self {
         self.orientation = Some(axis);
@@ -583,9 +610,18 @@ pub struct SubNode {
     pub(crate) steps: bool,
     pub(crate) bounds: Option<egui::Rect>,
     pub(crate) run: Option<RunFacts>,
+    /// The part name `automation_key` recorded, composed with the owner's key at report time.
+    pub(crate) key_part: Option<std::sync::Arc<str>>,
+    /// The whole key the node reports as its author id.
+    pub(crate) key: Option<std::sync::Arc<str>>,
     /// The node keeps its left-to-right place under a right-to-left interface: a body part of a collection whose
     /// body is document content (`Collection::body_is_document`).
     pub(crate) ltr_axis: bool,
+}
+
+/// The key of the part `part` of the component keyed `owner`: `<owner>.<part>`, the one composition every part key uses.
+pub fn part_key(owner: &str, part: &str) -> std::sync::Arc<str> {
+    std::sync::Arc::from(format!("{owner}.{part}"))
 }
 
 impl SubNode {
@@ -619,8 +655,23 @@ impl SubNode {
             steps: false,
             bounds: None,
             run: None,
+            key_part: None,
+            key: None,
             ltr_axis: false,
         }
+    }
+
+    /// Keys the node `<owner key>.<part>` once the owner's key is known: the one derivation of every part key.
+    pub fn automation_key(&mut self, part: &str) -> &mut Self {
+        self.key_part = Some(std::sync::Arc::from(part));
+        self
+    }
+
+    /// Keys the node with `key` as a whole, for a key a host supplies or one composed with `part_key` on another
+    /// owner's key; the owner's key is not added.
+    pub fn full_key(&mut self, key: impl Into<std::sync::Arc<str>>) -> &mut Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// The node's rectangle on screen, for a node that has no part of its own to take it from (a block of text a

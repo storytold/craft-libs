@@ -52,6 +52,8 @@ fn crates() -> Vec<(&'static str, Registered)> {
     crates.push(("craft-theme-store", craft_theme_store::ui::register));
     #[cfg(feature = "timeline")]
     crates.push(("craft-timeline", craft_timeline::testing::register));
+    #[cfg(feature = "audio")]
+    crates.push(("craft-audio", craft_audio::testing::register));
     // These do not build for the web, so their stories are in the native gallery only.
     #[cfg(all(feature = "dialogs", not(target_arch = "wasm32")))]
     crates.push(("craft-dialogs", craft_dialogs::testing::register));

@@ -79,7 +79,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 // read, as the anchor rule takes the reveal's own move off it.
                 let read = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset_at_read });
                 let child = super::members::item_id(&ctx, id, &self.source.key(at));
-                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y) });
+                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y), edge: false });
                 return measured;
             }
             let mut memory = MemoryStage::open_peek(&ctx, id);
@@ -111,8 +111,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 measured.push(row);
             }
-            let content = layout.content_size();
-            self.content = Vec2::new(content.x as f32, content.y as f32);
+            self.take_extent(&**layout, comp.items().lead_room);
         }
     }
 
@@ -122,9 +121,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let rect = layout.rect(at, ScrollPos { x: 0.0, y: self.offset });
         if rect.min.y < 0.0 {
             self.offset += f64::from(rect.min.y);
+            self.follows_end = false;
         } else if rect.max.y > view {
             self.offset += f64::from(rect.max.y - view);
         }
-        self.offset = self.offset.clamp(0.0, self.max_offset(view));
+        self.offset = self.in_range(self.offset, view);
     }
 }

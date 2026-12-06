@@ -11,6 +11,7 @@ use craft_ui::contract::{
     CollectionEvent, ColumnSort, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, OpenChange, Props as _, Rename, ReorderMove, ReorderRule,
     SelectMode, ShowCollection as _, request_rename,
 };
+use craft_ui::display::Badge;
 use craft_ui::list::{ListRow, ThumbAspect, ThumbSize};
 use craft_ui::primitives::IconSpec;
 use craft_ui::primitives::textures::TextureKey;
@@ -95,7 +96,27 @@ where
     K: TextureKey,
     M: BinModel<K> + ?Sized,
 {
-    let ViewIn { id, model, state, selection, held, thumbnails, columns, words, collator, rename, stack, .. } = input;
+    let ViewIn {
+        id,
+        model,
+        state,
+        selection,
+        held,
+        thumbnails,
+        columns,
+        words,
+        collator,
+        rename,
+        stack,
+        open_how,
+        payload,
+        header_commands,
+        list_thumb_zoom,
+        prefix,
+        item_key,
+        reveal,
+        ..
+    } = input;
     let searching = !state.search.trim().is_empty();
     let sort = state.settings.sort.clone();
     let user_order = sort.is_none() && !searching;
@@ -130,12 +151,18 @@ where
         .rename(true)
         .deletable(true)
         .striped(true)
+        .label_chip_column(NAME)
         .rows_stamp(stamp)
         .empty(empty)
         .reorder(ReorderRule::new().into_groups())
         .accepts(accepts)
         .takes_drop(DropKind::new(DropPlace::Onto, into_bin))
         .takes_drop(DropKind::new(DropPlace::Between, into_bin));
+    let table = if let Some(payload) = payload { table.carry(payload.clone()) } else { table };
+    let table = table.header_commands(header_commands.to_vec());
+    let table = if list_thumb_zoom { table.thumb_zoom(state.settings.zoom as f32) } else { table };
+    let table = if let Some(key) = reveal { table.reveal(key) } else { table };
+    let table = if let Some(key) = super::key(prefix, "list") { table.automation_key(key) } else { table };
     let out = table.show_items(ui, &rows, &mut |key, icx| {
         let row = &rows.0[icx.at];
         let item = item_of(model, key);
@@ -145,14 +172,26 @@ where
         }
         for column in &value_columns {
             line = line.cell(column.clone(), model.cell(key, column)).cell_muted(column.clone());
+            if let Some(color) = model.cell_swatch(key, column) {
+                line = line.cell_swatch(column.clone(), color);
+            }
         }
+        if let Some(color) = item.label_color {
+            line = line.label_chip(color, item.label_name.clone().unwrap_or_default());
+        }
+        let row_key = prefix.zip(item_key).and_then(|(prefix, item_key)| super::key(Some(prefix), &item_key(key)));
+        if let Some(row_key) = &row_key {
+            line = line.automation_key(row_key.clone());
+        }
+        // The row's marks are keyed under the row's key, as the tile's are under the tile's.
+        let part_key = |part: &str| row_key.as_ref().map(|row| format!("{row}.{part}"));
         match thumbnails {
-            Some((thumbs, source)) if !row.group && thumb != ThumbSize::None => {
-                let key = key.clone();
-                line = line.thumb_aspect(thumb, ThumbAspect::new(16, 9), move |cx, rect| paint_thumb(cx, rect, thumbs, source, &key));
+            Some(pair) if !row.group && thumb != ThumbSize::None => {
+                let (key, glyph) = (key.clone(), item.icon.clone());
+                line = line.thumb_aspect(thumb, ThumbAspect::new(16, 9), move |cx, rect| paint_thumb(cx, rect, pair, &key, glyph.as_ref()));
             }
             _ => {
-                let glyph = if row.group { Some(IconId::new("folder")) } else { item.icon.clone() };
+                let glyph = item.icon.clone().or_else(|| row.group.then(|| IconId::new("folder")));
                 if let Some(glyph) = glyph {
                     line = line.icon(IconSpec::from(glyph));
                 }
@@ -161,12 +200,30 @@ where
         // The first trailing item added is the outermost: the status ends the name cell, the badges read in order
         // after the name.
         if let Some((glyph, text)) = status_mark(&item.status, &tile_words) {
-            line = line.tone(Tone::Bad).trailing_tone(Tone::Bad).optional(text.clone()).trailing_icon(IconSpec::from(IconId::new(glyph)), text);
+            let text = item.status_tip.clone().unwrap_or(text);
+            line = line.tone(Tone::Bad).trailing_tone(Tone::Bad).trailing_icon(IconSpec::from(IconId::new(glyph)), text);
+            if let Some(key) = part_key("offline") {
+                line = line.trailing_key(key);
+            }
         }
         for badge in item.badges.iter().rev() {
             line = match &badge.kind {
-                BadgeKind::Text(text) => line.trailing(text.clone()),
-                BadgeKind::Glyph(icon) => line.trailing_icon(IconSpec::from(icon.clone()), badge.tip.clone().unwrap_or(Label::Empty)),
+                // A text badge is the chip the tile shows, in the same variant and outline.
+                BadgeKind::Text(text) => {
+                    let chip = Badge::new(text.clone()).shape(badge.shape).variant(badge.variant());
+                    let chip = match &badge.tip {
+                        Some(tip) => chip.tooltip(tip.clone()),
+                        None => chip,
+                    };
+                    line.optional_field(chip, |_| {})
+                }
+                BadgeKind::Glyph(icon) => {
+                    let line = line.trailing_icon(IconSpec::from(icon.clone()), badge.tip.clone().unwrap_or(Label::Empty));
+                    match badge.part.as_deref().and_then(part_key) {
+                        Some(key) => line.trailing_key(key),
+                        None => line,
+                    }
+                }
                 _ => line,
             };
         }
@@ -180,7 +237,11 @@ where
     for event in out.events {
         match event {
             CollectionEvent::Selection { change, .. } => events.push(BinEvent::Selection(change)),
-            CollectionEvent::Activate(key) => events.push(open_event(model, key, mods.cmd, mods.shift || mods.alt)),
+            CollectionEvent::Activate(key) => {
+                events.push(open_event(model, key, open_how.map_or_else(|| open_how_of(mods.cmd, mods.shift || mods.alt), |rule| rule(mods))))
+            }
+            CollectionEvent::EmptyContextMenu { at, .. } => events.push(BinEvent::BackgroundMenu(at)),
+            CollectionEvent::EmptyActivated { .. } => events.push(BinEvent::BackgroundActivate),
             CollectionEvent::ContextMenu(request) => events.push(BinEvent::ContextMenu(request)),
             CollectionEvent::Delete(keys) => events.push(BinEvent::Remove(keys)),
             CollectionEvent::Open(change) if change.all => {
@@ -209,7 +270,7 @@ where
         let parent = first.and_then(|key| model.parent(key)).filter(|parent| Some(parent) != state.shown.as_ref());
         events.extend(stack_event(&order, &held.items, forward, parent));
     }
-    ViewOut { response: out.response, events, moving: None }
+    ViewOut { response: out.response, events, moving: None, menu: out.menu }
 }
 
 /// The bin event a reorder of the table or the grid means. A move into another bin, or out to the shown bin, is
@@ -288,25 +349,26 @@ pub(super) fn within<K: Clone + PartialEq, M: BinModel<K> + ?Sized>(model: &M, k
     false
 }
 
-/// What an Enter or a double click on `key` opens, and how: plain in place, Shift or Alt in a new tab,
+/// The way the modifiers of an Enter or a double click open a bin: plain in place, Shift or Alt in a new tab,
 /// Cmd/Ctrl in a new window.
-pub(super) fn open_event<K, M: BinModel<K> + ?Sized>(model: &M, key: K, command: bool, tab: bool) -> BinEvent<K> {
-    if model.is_bin(&key) {
-        let how = if command {
-            OpenHow::NewWindow
-        } else if tab {
-            OpenHow::NewTab
-        } else {
-            OpenHow::InPlace
-        };
-        BinEvent::OpenBin { key, how }
+pub(super) fn open_how_of(command: bool, tab: bool) -> OpenHow {
+    if command {
+        OpenHow::NewWindow
+    } else if tab {
+        OpenHow::NewTab
     } else {
-        BinEvent::Activate(key)
+        OpenHow::InPlace
     }
 }
 
+/// What an Enter or a double click on `key` opens, and how.
+pub(super) fn open_event<K, M: BinModel<K> + ?Sized>(model: &M, key: K, how: OpenHow) -> BinEvent<K> {
+    if model.is_bin(&key) { BinEvent::OpenBin { key, how } } else { BinEvent::Activate(key) }
+}
+
 /// The glyph and the words of a status that is not Normal, never shown as colour alone: unlink for media that is
-/// offline or unreadable, the warning for a failed picture; the words are the Icon view's.
+/// offline or unreadable, the warning for a failed picture. The row shows the glyph after the name, which keeps its
+/// room; the words, the Icon view's, are the glyph's tooltip and its name.
 fn status_mark(status: &TileStatus, words: &TileWords) -> Option<(&'static str, Label)> {
     match status {
         TileStatus::Normal => None,
@@ -327,63 +389,58 @@ pub(super) fn item_of<K, M: BinModel<K> + ?Sized>(model: &M, key: &K) -> BinItem
 }
 
 /// The rows in display order: the shown bin's children, bins before items, each open bin's children under it;
-/// or, while searching, the matching items of every sub-bin.
+/// while searching, every bin open with only its matching items.
 fn build_rows<K, M>(model: &M, state: &BinState<K>, sort: Option<&ColumnSort>, collator: &Collator) -> Vec<Row<K>>
 where
     K: Clone + Eq + Hash,
     M: BinModel<K> + ?Sized,
 {
     let mut rows = Vec::new();
-    if state.search.trim().is_empty() {
-        push_children(model, state, state.shown.as_ref(), sort, collator, 0, &mut rows);
-    } else {
-        let mut found = Vec::new();
-        super::search::collect_matches(model, state.shown.as_ref(), &state.search, 0, &mut found);
-        let entries = sort_entries(model, sort, collator, found.into_iter().map(BinEntry::Item).collect());
-        for entry in entries {
-            let (BinEntry::Item(key) | BinEntry::Bin(key)) = entry;
-            let name = item_of(model, &key).name;
-            rows.push(Row { key, depth: 0, group: false, open: false, name });
-        }
-    }
+    let search = state.search.trim();
+    let walk = Walk { state, sort, collator, filter: (!search.is_empty()).then_some(search) };
+    walk.push_children(model, state.shown.as_ref(), 0, &mut rows);
     rows
 }
 
-fn push_children<K, M>(
-    model: &M,
-    state: &BinState<K>,
-    parent: Option<&K>,
-    sort: Option<&ColumnSort>,
-    collator: &Collator,
-    depth: usize,
-    rows: &mut Vec<Row<K>>,
-) where
-    K: Clone + Eq + Hash,
-    M: BinModel<K> + ?Sized,
-{
-    let mut children = Vec::new();
-    model.children(parent, &mut children);
-    for entry in sort_entries(model, sort, collator, children) {
-        match entry {
-            BinEntry::Bin(key) => {
-                let open = state.expanded.is_open(&key);
-                let name = item_of(model, &key).name;
-                // Every bin is a group, so an empty one has its triangle and takes drops into it.
-                rows.push(Row { key: key.clone(), depth, group: true, open, name });
-                if open && depth < MAX_DEPTH {
-                    push_children(model, state, Some(&key), sort, collator, depth + 1, rows);
+/// What every level of the List view's rows is built from.
+struct Walk<'a, K: Clone + Eq + Hash> {
+    state: &'a BinState<K>,
+    sort: Option<&'a ColumnSort>,
+    collator: &'a Collator,
+    /// The search typed: the tree stays, every bin shows, open, and only the items whose names match, each under its
+    /// bin, so a match is seen where it lives.
+    filter: Option<&'a str>,
+}
+
+impl<K: Clone + Eq + Hash> Walk<'_, K> {
+    fn push_children<M: BinModel<K> + ?Sized>(&self, model: &M, parent: Option<&K>, depth: usize, rows: &mut Vec<Row<K>>) {
+        let mut children = Vec::new();
+        model.children(parent, &mut children);
+        for entry in sort_entries(model, self.sort, self.collator, children) {
+            match entry {
+                BinEntry::Bin(key) => {
+                    let open = self.filter.is_some() || self.state.expanded.is_open(&key);
+                    let name = item_of(model, &key).name;
+                    // Every bin is a group, so an empty one has its triangle and takes drops into it.
+                    rows.push(Row { key: key.clone(), depth, group: true, open, name });
+                    if open && depth < MAX_DEPTH {
+                        self.push_children(model, Some(&key), depth + 1, rows);
+                    }
                 }
-            }
-            BinEntry::Item(key) => {
-                let name = item_of(model, &key).name;
-                rows.push(Row { key, depth, group: false, open: false, name });
+                BinEntry::Item(key) => {
+                    let name = item_of(model, &key).name;
+                    if self.filter.is_none_or(|filter| super::search::name_matches(&name, filter)) {
+                        rows.push(Row { key, depth, group: false, open: false, name });
+                    }
+                }
             }
         }
     }
 }
 
 /// `entries` with bins before items, each kind in the model's order or sorted by `sort` in the interface
-/// language's order.
+/// language's order. Items sort by the column, items with the same value by name. A bin has no value in an item's
+/// column, so sorted bins stand in name order, and take the sort's direction only under the Name column.
 pub(super) fn sort_entries<K: Clone, M: BinModel<K> + ?Sized>(
     model: &M,
     sort: Option<&ColumnSort>,
@@ -392,15 +449,21 @@ pub(super) fn sort_entries<K: Clone, M: BinModel<K> + ?Sized>(
 ) -> Vec<BinEntry<K>> {
     let (mut bins, mut items): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| matches!(entry, BinEntry::Bin(_)));
     if let Some(sort) = sort {
-        let text = |entry: &BinEntry<K>| {
+        let by_name = sort.key == NAME;
+        let keys = |entry: &BinEntry<K>| {
             let (BinEntry::Bin(key) | BinEntry::Item(key)) = entry;
-            if sort.key == NAME { item_of(model, key).name } else { model.cell(key, &sort.key) }
+            let name = item_of(model, key).name;
+            let value = match entry {
+                BinEntry::Item(key) if !by_name => model.cell(key, &sort.key),
+                _ => String::new(),
+            };
+            (value, name)
         };
-        for group in [&mut bins, &mut items] {
-            let mut keyed: Vec<(String, BinEntry<K>)> = group.drain(..).map(|entry| (text(&entry), entry)).collect();
+        for (group, follows) in [(&mut bins, by_name), (&mut items, true)] {
+            let mut keyed: Vec<((String, String), BinEntry<K>)> = group.drain(..).map(|entry| (keys(&entry), entry)).collect();
             keyed.sort_by(|a, b| {
-                let order = collator.compare(&a.0, &b.0);
-                if sort.descending { order.reverse() } else { order }
+                let order = collator.compare(&a.0.0, &b.0.0).then_with(|| collator.compare(&a.0.1, &b.0.1));
+                if sort.descending && follows { order.reverse() } else { order }
             });
             group.extend(keyed.into_iter().map(|(_, entry)| entry));
         }

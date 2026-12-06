@@ -33,8 +33,14 @@ impl Default for WorkspaceChrome {
 pub struct NamedWorkspace<P> {
     /// Stable id (`"essentials"`, or a slug of a saved name).
     pub id: String,
-    /// What the menus and the switcher show.
+    /// The workspace's name: a saved one's as the user typed it, a built-in's in the app's source language. Saved
+    /// files and name lookups use it, whatever the interface language.
     pub name: String,
+    /// What the menus, the switcher and every list show, where it differs from [`name`](Self::name): a built-in's name
+    /// in the interface language, which the app supplies again whenever the language changes, so it is not stored.
+    /// See [`title`](Self::title).
+    #[serde(skip)]
+    pub shown: Option<String>,
     /// The panel layout.
     pub layout: Workspace<P>,
     /// Which bars show.
@@ -72,6 +78,29 @@ impl WorkspaceKeeps {
     }
 }
 
+/// How long a workspace keeps the edits made to its layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WorkspaceEdits {
+    /// A workspace keeps its edits when it is left, until Reset or Delete.
+    #[default]
+    Kept,
+    /// Only the current workspace's edits are kept; leaving a workspace drops them unless they were saved.
+    UntilSaved,
+}
+
+/// The order a set lists its workspaces in, wherever they are listed together (the Edit Workspaces list, a
+/// Workspaces menu).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WorkspaceOrder {
+    /// The built-in workspaces in the app's order, then the saved ones in the order they were saved.
+    #[default]
+    Defined,
+    /// Built-in and saved workspaces together, by name, ignoring case.
+    ByName,
+}
+
 /// The app's workspaces: built-ins first, saved ones after, one current. It is a settings
 /// section (serialized as [`Workspace`] is); the layouts of built-ins are
 /// code, and only their user edits ([`edited`](Self::edited)) are stored. Files of an older
@@ -92,21 +121,71 @@ pub struct WorkspaceSet<P> {
     /// floating and closes are refused; activating, opening, minimizing, resizing and
     /// recording native windows still work.
     pub locked: bool,
-    /// The live layout each workspace was left with, by id, until Reset or Delete. Photoshop
-    /// remembers the state of each workspace this way.
+    /// The live layout each workspace was left with, by id, until Reset, Save Changes or Delete. Photoshop
+    /// remembers the state of each workspace this way; under [`WorkspaceEdits::UntilSaved`] only the current
+    /// workspace's entry is kept.
     pub edited: BTreeMap<String, Workspace<P>>,
+    /// Whether leaving a workspace keeps its edits.
+    #[serde(skip)]
+    pub edits: WorkspaceEdits,
+    /// The order [`listed`](Self::listed) gives.
+    #[serde(skip)]
+    pub order: WorkspaceOrder,
+    /// The layouts the user saved over built-in workspaces, by id; Reset falls back to them before the code layout.
+    pub overrides: BTreeMap<String, Workspace<P>>,
 }
 
 impl<P> Default for WorkspaceSet<P> {
     fn default() -> Self {
-        Self { builtin: Vec::new(), saved: Vec::new(), current: String::new(), locked: false, edited: BTreeMap::new() }
+        Self {
+            builtin: Vec::new(),
+            saved: Vec::new(),
+            current: String::new(),
+            locked: false,
+            edited: BTreeMap::new(),
+            edits: WorkspaceEdits::default(),
+            order: WorkspaceOrder::default(),
+            overrides: BTreeMap::new(),
+        }
+    }
+}
+
+impl<P> WorkspaceSet<P> {
+    /// Every workspace, built-in and saved, in the set's [`order`](Self::order).
+    pub fn listed(&self) -> Vec<&NamedWorkspace<P>> {
+        let mut all: Vec<&NamedWorkspace<P>> = self.builtin.iter().chain(&self.saved).collect();
+        if self.order == WorkspaceOrder::ByName {
+            all.sort_by_cached_key(|w| w.title().to_lowercase());
+        }
+        all
     }
 }
 
 impl<P> NamedWorkspace<P> {
     /// A workspace named `name` with the stable id `id`, showing every bar and capturing nothing beside the layout.
     pub fn new(id: impl Into<String>, name: impl Into<String>, layout: Workspace<P>) -> Self {
-        Self { id: id.into(), name: name.into(), layout, chrome: WorkspaceChrome::default(), keeps: WorkspaceKeeps::NONE }
+        Self { id: id.into(), name: name.into(), shown: None, layout, chrome: WorkspaceChrome::default(), keeps: WorkspaceKeeps::NONE }
+    }
+
+    /// The workspace shown as `title` (a built-in's translated name); `name` and `id` stay as they are.
+    #[must_use]
+    pub fn titled(mut self, title: impl Into<String>) -> Self {
+        self.set_title(title);
+        self
+    }
+
+    /// Shows the workspace as `title`; a title equal to [`name`](Self::name) clears it. Reports whether it changed.
+    pub fn set_title(&mut self, title: impl Into<String>) -> bool {
+        let title = title.into();
+        let shown = (title != self.name).then_some(title);
+        let changed = shown != self.shown;
+        self.shown = shown;
+        changed
+    }
+
+    /// What the menus, the switcher and every list show: its title, else its name. A user's workspace shows its name.
+    pub fn title(&self) -> &str {
+        self.shown.as_deref().unwrap_or(&self.name)
     }
 }
 
@@ -115,6 +194,68 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     pub fn new(builtin: Vec<NamedWorkspace<P>>) -> Self {
         let current = builtin.first().map(|w| w.id.clone()).unwrap_or_default();
         Self { builtin, current, ..Self::default() }
+    }
+
+    /// The set with `edits` as its edit policy.
+    pub fn edits(mut self, edits: WorkspaceEdits) -> Self {
+        self.edits = edits;
+        self
+    }
+
+    /// The set listing its workspaces in `order`.
+    pub fn order(mut self, order: WorkspaceOrder) -> Self {
+        self.order = order;
+        self
+    }
+
+    /// Save `live` as the current workspace's layout: a saved workspace takes it, a built-in gets an override
+    /// (its code layout stays, for [`restore_original`](Self::restore_original)). The edit it saves is dropped,
+    /// since the workspace now shows it as its own layout.
+    pub fn save_changes(&mut self, live: &Workspace<P>) -> Result<(), WorkspaceError> {
+        let id = self.current.clone();
+        if self.builtin.iter().any(|w| w.id == id) {
+            self.overrides.insert(id.clone(), live.clone());
+        } else if let Some(named) = self.saved.iter_mut().find(|w| w.id == id) {
+            named.layout = live.clone();
+        } else {
+            return Err(WorkspaceError::UnknownId);
+        }
+        self.edited.remove(&id);
+        Ok(())
+    }
+
+    /// Drop the built-in workspace `id`'s override and its edit. When `id` is the current workspace, `live`
+    /// shows its code layout; another workspace's restore leaves `live` alone, since `live` shows the current one.
+    /// [`WorkspaceError::UnknownId`] when `id` has no override.
+    pub fn restore_original(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
+        if self.overrides.remove(id).is_none() {
+            return Err(WorkspaceError::UnknownId);
+        }
+        self.edited.remove(id);
+        if id == self.current
+            && let Some(layout) = self.saved_layout(id)
+        {
+            live.replace(layout.clone());
+        }
+        Ok(())
+    }
+
+    /// Rename the saved workspace `id` to `name`, keeping its id and whether it is current. A built-in keeps its
+    /// name; [`check_name`](Self::check_name) refuses the name, and a name another saved workspace has is taken.
+    pub fn rename(&mut self, id: &str, name: &str) -> Result<(), WorkspaceError> {
+        if self.builtin.iter().any(|w| w.id == id) {
+            return Err(WorkspaceError::BuiltinKeepsName);
+        }
+        let Some(i) = self.saved.iter().position(|w| w.id == id) else {
+            return Err(WorkspaceError::UnknownId);
+        };
+        let (name, existing) = self.check_name(name)?;
+        if existing.is_some_and(|other| other != id) {
+            return Err(WorkspaceError::NameTaken);
+        }
+        let name = name.to_string();
+        self.saved[i].name = name;
+        Ok(())
     }
 
     /// The current workspace, or `None` when `current` names none.
@@ -136,14 +277,29 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         (2..).map(|n| format!("{base}-{n}")).find(|id| !taken(id)).unwrap_or_default()
     }
 
-    /// The layout the current workspace shows: what it was left with, else its stored one.
+    /// The layout the current workspace shows: what it was left with, else a built-in's override, else its
+    /// stored one.
     pub fn layout(&self) -> Option<&Workspace<P>> {
-        self.edited.get(&self.current).or_else(|| self.current().map(|w| &w.layout))
+        self.shown(&self.current)
     }
 
-    /// Switch to `id` and replace `live` with the layout it shows; the current workspace's live
-    /// layout is kept under its id first (Photoshop remembers the state of each workspace until
-    /// Reset). Selecting the current workspace changes nothing.
+    /// The layout workspace `id` shows: its edit, else its override, else its stored layout. The one lookup
+    /// behind [`layout`](Self::layout), [`select`](Self::select) and [`delete`](Self::delete).
+    fn shown(&self, id: &str) -> Option<&Workspace<P>> {
+        self.edited.get(id).or_else(|| self.saved_layout(id))
+    }
+
+    /// The layout workspace `id` returns to without its edit: a built-in's override, else its stored layout. The
+    /// one lookup behind [`shown`](Self::shown), [`reset`](Self::reset) and
+    /// [`restore_original`](Self::restore_original).
+    fn saved_layout(&self, id: &str) -> Option<&Workspace<P>> {
+        self.overrides.get(id).or_else(|| self.find(id).map(|w| &w.layout))
+    }
+
+    /// Switch to `id` and replace `live` with the layout it shows. Under [`WorkspaceEdits::Kept`] the current
+    /// workspace's live layout is kept under its id first (Photoshop remembers the state of each workspace until
+    /// Reset); under [`WorkspaceEdits::UntilSaved`] its edit is dropped. Selecting the current workspace changes
+    /// nothing.
     pub fn select(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
         if self.find(id).is_none() {
             return Err(WorkspaceError::UnknownId);
@@ -151,8 +307,15 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         if id == self.current {
             return Ok(());
         }
-        if self.find(&self.current).is_some() {
-            self.edited.insert(self.current.clone(), live.clone());
+        match self.edits {
+            WorkspaceEdits::Kept => {
+                if self.find(&self.current).is_some() {
+                    self.edited.insert(self.current.clone(), live.clone());
+                }
+            }
+            WorkspaceEdits::UntilSaved => {
+                self.edited.remove(&self.current);
+            }
         }
         self.current = id.to_string();
         live.replace(self.layout().cloned().unwrap_or_default());
@@ -160,14 +323,14 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     }
 
     /// Whether `name` can be saved: the trimmed name, and the id of the saved workspace it would replace (any case),
-    /// if any. An empty name and a built-in's name or id are refused.
+    /// if any. An empty name and a built-in's name, title or id are refused.
     pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(WorkspaceError::EmptyName);
         }
         let same = |other: &str| other.to_lowercase() == name.to_lowercase();
-        if self.builtin.iter().any(|w| same(&w.name) || same(&w.id)) {
+        if self.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id)) {
             return Err(WorkspaceError::NameTaken);
         }
         Ok((name, self.saved.iter().find(|w| same(&w.name)).map(|w| w.id.as_str())))
@@ -179,7 +342,7 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         let (name, existing) = self.check_name(name)?;
         let existing = existing.map(str::to_owned);
         let id = existing.clone().unwrap_or_else(|| self.free_id(&slug(name)));
-        let workspace = NamedWorkspace { id: id.clone(), name: name.to_string(), layout: live, chrome, keeps };
+        let workspace = NamedWorkspace { id: id.clone(), name: name.to_string(), shown: None, layout: live, chrome, keeps };
         match self.saved.iter().position(|w| Some(&w.id) == existing.as_ref()) {
             Some(i) => self.saved[i] = workspace,
             None => self.saved.push(workspace),
@@ -189,25 +352,29 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         Ok(id)
     }
 
-    /// Delete a saved workspace; the current one can't be deleted (Photoshop greys it).
-    pub fn delete(&mut self, id: &str) -> Result<(), WorkspaceError> {
+    /// Delete a saved workspace. Deleting the current one first makes the first built-in current and shows its
+    /// layout in `live`; with no built-in, `current` is left empty and `live` alone.
+    pub fn delete(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
         let Some(i) = self.saved.iter().position(|w| w.id == id) else {
             return Err(WorkspaceError::UnknownId);
         };
         if self.current == id {
-            return Err(WorkspaceError::CurrentCannotBeDeleted);
+            self.current = self.builtin.first().map(|w| w.id.clone()).unwrap_or_default();
+            if let Some(layout) = self.layout().cloned() {
+                live.replace(layout);
+            }
         }
         self.saved.remove(i);
         self.edited.remove(id);
         Ok(())
     }
 
-    /// Reset the current workspace: drop what it was left with and replace `live` with its stored
-    /// layout (a built-in's code layout, or the layout it was saved with).
+    /// Reset the current workspace: drop what it was left with and replace `live` with the layout saved over it
+    /// (a built-in's override), else its stored layout (a built-in's code layout, or the layout it was saved with).
     pub fn reset(&mut self, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
-        let stored = self.current().map(|w| w.layout.clone()).ok_or(WorkspaceError::UnknownId)?;
+        let saved = self.saved_layout(&self.current).cloned().ok_or(WorkspaceError::UnknownId)?;
         self.edited.remove(&self.current);
-        live.replace(stored);
+        live.replace(saved);
         Ok(())
     }
 }
@@ -228,8 +395,8 @@ pub enum WorkspaceError {
     NameTaken,
     /// The name is empty after trimming.
     EmptyName,
-    /// The current workspace cannot be deleted.
-    CurrentCannotBeDeleted,
+    /// A built-in workspace keeps its name.
+    BuiltinKeepsName,
 }
 
 /// The file shape of a [`WorkspaceSet`], which also reads the files of format versions 1 and 2.
@@ -245,6 +412,8 @@ struct StoredSet<P> {
     locked: bool,
     #[serde(default = "BTreeMap::new")]
     edited: BTreeMap<String, StoredWorkspace<P>>,
+    #[serde(default = "BTreeMap::new")]
+    overrides: BTreeMap<String, Workspace<P>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -288,7 +457,7 @@ impl<P> From<StoredSet<P>> for WorkspaceSet<P> {
                 if let Some(layout) = saved {
                     workspace = workspace.with_layout(layout);
                 }
-                NamedWorkspace { id: named.id, name: named.name, layout: workspace, chrome: named.chrome, keeps: named.keeps }
+                NamedWorkspace { id: named.id, name: named.name, shown: None, layout: workspace, chrome: named.chrome, keeps: named.keeps }
             })
             .collect();
         let mut edited = BTreeMap::new();
@@ -301,6 +470,15 @@ impl<P> From<StoredSet<P>> for WorkspaceSet<P> {
             }
             edited.insert(id, stored.workspace);
         }
-        Self { builtin: Vec::new(), saved, current: stored.current, locked, edited }
+        Self {
+            builtin: Vec::new(),
+            saved,
+            current: stored.current,
+            locked,
+            edited,
+            edits: WorkspaceEdits::default(),
+            order: WorkspaceOrder::default(),
+            overrides: stored.overrides,
+        }
     }
 }

@@ -42,19 +42,39 @@ fn icon_links_leave_room_for_their_visible_labels() {
     assert!(long.width() > short.width(), "the icon link must show its label");
 }
 
+/// Each built-in tab is keyed `about.tab.<name>` by its name in the hosted dialog's `tab` field, so a script opens a
+/// tab by its key; the key names the tab with that title.
+#[trial]
+fn each_built_in_tab_is_keyed_by_its_name_and_opens_by_its_key() {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &CREDITS).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    for (key, title) in [("about.tab.about", "About"), ("about.tab.contributors", "Contributors"), ("about.tab.models", "Models")] {
+        let found = fixture.tree().find_key(key);
+        assert_eq!(found.len(), 1, "{key} names one node");
+        let tab = fixture.by_label(title).unwrap_or_else(|| panic!("the {title} tab"));
+        assert_eq!(found[0], tab.node, "{key} names the {title} tab");
+    }
+    assert!(fixture.by_label("@bob").is_none(), "the dialog opens on About");
+    let contributors = fixture.by_label("Contributors").expect("the Contributors tab");
+    fixture.click(&contributors).idle(6);
+    assert!(fixture.by_label("@bob").is_some(), "the Contributors tab shows its grab bag");
+}
+
 #[trial]
 fn a_click_on_a_name_in_the_grab_bag_reports_its_profile() {
-    let links = Rc::new(RefCell::new(Vec::new()));
-    let seen = Rc::clone(&links);
     let mut fixture = Fixture::new(move |ui| {
-        let shown = AboutDialog::new(&INFO, &CREDITS).tab(Bind::given(AboutTab::Contributors)).show(ui);
-        seen.borrow_mut().extend(shown.link);
+        let _ = AboutDialog::new(&INFO, &CREDITS).tab(Bind::given(AboutTab::Contributors)).show(ui);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     assert!(fixture.by_role(Role::TABLE).is_empty(), "the tab opens on the grab bag");
     let bob = fixture.by_label("@bob").expect("the grab bag lists bob");
     fixture.click(&bob).idle(4);
-    assert_eq!(links.borrow().as_slice(), ["https://github.com/bob".to_owned()], "one click reports bob's profile");
+    assert!(
+        matches!(fixture.opened(), [craft_ui::runtime::open::OpenRequest::Url { url, .. }] if url == "https://github.com/bob"),
+        "one click opens bob's profile"
+    );
     let table = fixture.by_label("Table").expect("the View control offers Table");
     fixture.click(&table).idle(10);
     assert!(!fixture.by_role(Role::TABLE).is_empty(), "Table shows the contributors as a table");
@@ -68,11 +88,8 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
         .community(AboutLink::new("Chat", "https://chat.example"))
         .links([AboutLink::new("Website", "https://example.org"), AboutLink::new("Source", "https://example.org/source")])
         .built_with("MIT");
-    let links = Rc::new(RefCell::new(Vec::new()));
-    let seen = Rc::clone(&links);
     let mut fixture = Fixture::new(move |ui| {
-        let shown = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Listed).show(ui);
-        seen.borrow_mut().extend(shown.link);
+        let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Listed).show(ui);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     assert!(fixture.by_label("OK").is_none(), "no OK button");
@@ -86,7 +103,7 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
     assert!(source.bottom() <= painted("MIT").top(), "the built-with line comes last");
     let website = fixture.by_label("Website").expect("the website link");
     fixture.click(&website).idle(4);
-    assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()]);
+    assert!(matches!(fixture.opened(), [craft_ui::runtime::open::OpenRequest::Url { url, .. }] if url == "https://example.org"));
 }
 
 // In every layout the tab strip stands apart from the first line of the About tab by more than the gap between two
@@ -228,6 +245,35 @@ fn the_column_abouts_credit_tabs_are_wider_than_its_about_tab() {
         let credits = width(tab);
         assert!(credits > about + 200.0, "{tab:?} is a wide dialog: {credits} against About's {about}");
     }
+}
+
+/// The column layout's Contributors tab lays its toolbar and its grab bag across the wide tab from the first frame:
+/// the toolbar stands on one line and the names run over most of the tab, not at a paragraph's line length, and the
+/// first frame's lines are the settled ones. A width learnt a pass late wraps them at the narrow About tab's width.
+#[trial]
+fn the_column_abouts_grab_bag_spans_its_wide_tab_on_the_first_frame() {
+    static MANY: LazyLock<Credits> = LazyLock::new(|| {
+        let people: Vec<Contributor> = (0..60).map(|at| Contributor::new(format!("contributor-{at:02}")).counts(1, 2)).collect();
+        Credits::new(people, Vec::new(), 120)
+    });
+    let mut fixture = Fixture::new(|ui| {
+        let _ = AboutDialog::new(&INFO, &MANY).layout(AboutLayout::Column).tab(Bind::given(AboutTab::Contributors)).show(ui);
+    });
+    let lines = |fixture: &Fixture| {
+        let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+        let names = fixture.by_role(Role::LINK);
+        let right = names.iter().map(|name| name.rect.right()).fold(f32::MIN, f32::max);
+        let tops: Vec<i32> = names.iter().map(|name| name.rect.top().round() as i32).collect();
+        let (show, view) = (fixture.by_label("Username").expect("the Show control").rect, fixture.by_label("Table").expect("the View control").rect);
+        (dialog, right, tops, show, view)
+    };
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(1);
+    let (dialog, right, first, show, view) = lines(&fixture);
+    assert!(view.top() < show.bottom() && show.top() < view.bottom(), "the toolbar stands on one line: {show:?} and {view:?}");
+    assert!(right - dialog.left() > dialog.width() * 0.75, "the names run across the tab: to {right} in {dialog:?}");
+    fixture.idle(30);
+    let (_, _, settled, _, _) = lines(&fixture);
+    assert_eq!(first, settled, "the first frame's lines are the settled ones");
 }
 
 /// The listed layout's tabs are tab faces, as WordCraft's About's strip: each title is set in from its tab's start edge.

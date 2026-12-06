@@ -37,12 +37,15 @@ fn repeat_running_pass(ctx: &Context, viewport: ViewportId, reason: &'static str
     }
 }
 
-/// The input hook's filter step: drops a hosted window's input under [`WindowInput::Dropped`], then adds the queued
-/// key equivalents of `input.viewport_id` to `input.events`.
+/// The input hook's filter step: drops every viewport's input under [`WindowInput::Dropped`], then adds the queued
+/// key equivalents of `input.viewport_id` to `input.events` when window input is live.
 pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) {
     drop_window_input(ctx, input);
     dismiss_input(ctx, input);
     let queued = Service::<Pending>::run(ctx, |pending| pending.by_viewport.remove(&input.viewport_id));
+    if crate::runtime::frame::window_input(ctx) == WindowInput::Dropped {
+        return;
+    }
     let Some(queued) = queued else { return };
     let platform = craft_keymap::egui::platform(ctx);
     for equivalent in queued {
@@ -55,11 +58,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) {
     }
 }
 
-/// The policy step: under [`WindowInput::Dropped`] a hosted window's input keeps none of the window system's events or
-/// files. It runs before the injected step joins the input, so injected input still reaches the window. The root's
-/// input is the host's own, in eframe's `raw_input_hook`, where the host may already have added its own events.
+/// Under [`WindowInput::Dropped`] every viewport drops window-system events and files. Injected input joins later.
 fn drop_window_input(ctx: &Context, input: &mut egui::RawInput) {
-    if input.viewport_id == ViewportId::ROOT || crate::runtime::frame::window_input(ctx) != WindowInput::Dropped {
+    if crate::runtime::frame::window_input(ctx) != WindowInput::Dropped {
         return;
     }
     input.events.clear();

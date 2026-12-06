@@ -20,6 +20,19 @@ pub struct SplitterStyle {
     width: Stateful<f32>,
 }
 
+/// What a splitter between panes paints at rest. An app sets it once at its root (`RootEnv::values`); the default is
+/// `Line`. Under the pointer and while dragged every splitter shows its accent line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SplitterRest {
+    /// A thin line in `line.border`.
+    #[default]
+    Line,
+    /// Nothing: the gap between the panes shows its own fill. FilmCraft's.
+    Clear,
+}
+
 /// A line between two panes, as thick across as the pointer's grab distance.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Splitter {
@@ -54,7 +67,12 @@ impl Component for Splitter {
             _ => Vec2::new(along, across),
         };
         let look = resize_line_look(cx.tokens);
-        SplitterStyle { metrics: Metrics::new().min_size(least), line: look.line, edge_line: look.edge, width: look.width }
+        // At rest a clear splitter paints what a column's edge does: nothing, then the accent under the pointer.
+        let line = match cx.env::<SplitterRest>() {
+            SplitterRest::Clear => look.edge.clone(),
+            _ => look.line,
+        };
+        SplitterStyle { metrics: Metrics::new().min_size(least), line, edge_line: look.edge, width: look.width }
     }
 
     fn sense(&self) -> Sense {

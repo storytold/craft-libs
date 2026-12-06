@@ -2,16 +2,72 @@
 
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Politeness, Props as _, Show as _};
+use craft_ui::contract::{CommandSet, Politeness, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Stack;
 use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeLayout, PostedNotice, ToastStack};
+use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::memory::set_saved_value;
+use craft_ui::style::TypeRole;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Rect, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "noticeTrial")]
+#[non_exhaustive]
+enum NoticeCommand {
+    #[command(label = "Generate")]
+    Generate,
+}
+
+#[trial]
+fn a_disabled_command_action_takes_no_press() {
+    const HINT: &str = "Open a document first";
+    let actions = Rc::new(Cell::new((0_usize, 0_usize)));
+    let fired = Rc::new(Cell::new(0_usize));
+    let (seen, commands) = (actions.clone(), fired.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().show(ui, |ui, cx| {
+            let out = Notice::new(Tone::Neutral, "Generate content")
+                .layout(NoticeLayout::Centred)
+                .automation_key("notice")
+                .action(NoticeAction::command(NoticeCommand::Generate).part("generate"))
+                .action(NoticeAction::new("Browse"))
+                .show(ui);
+            let (disabled, enabled) = seen.get();
+            seen.set((disabled + usize::from(out.action == Some(0)), enabled + usize::from(out.action == Some(1))));
+            while cx.take_command::<NoticeCommand>().is_some() {
+                commands.set(commands.get() + 1);
+            }
+        });
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs the frame twice");
+        }
+    });
+    fixture.command_state(NoticeCommand::Generate, CommandState::new().enabled(false).hint(HINT));
+    fixture.settle();
+    let disabled = fixture.by_label("Generate").expect("the command action");
+    assert_eq!(fixture.tree().find_key("notice.generate"), vec![disabled.node]);
+    assert!(fixture.tree().is_disabled_key(disabled.node));
+    assert!(!fixture.tree().declares_key(disabled.node, Declared::Click));
+    fixture.frame(vec![pointer::moved(disabled.center())]);
+    fixture.advance(craft_ui::contract::tooltip::DELAY).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == HINT), "the disabled reason is shown");
+    fixture.click(&disabled).settle();
+    fixture.key(egui::Key::Space, egui::Modifiers::NONE);
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(actions.get().0, 0, "the disabled action reports no press");
+    assert_eq!(fired.get(), 0, "the disabled command does not fire");
+    let enabled = fixture.by_label("Browse").expect("the enabled action");
+    assert_eq!(fixture.tree().find_key("notice.action.1"), vec![enabled.node]);
+    fixture.click(&enabled).settle();
+    assert_eq!(actions.get().1, 1, "the enabled neighbour reports its press once");
+}
 
 /// An announced notice is a live region whose name follows its message, so a message that changes while it shows is
 /// announced again.
@@ -392,4 +448,99 @@ fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
     fixture.settle();
     assert!(!fixture.texts().iter().any(|text| text.text == delivered || text.text == suppressed));
     assert_eq!(actions.get(), 1);
+}
+
+/// The size of a status card saying `text` in `role`, keeping room for a recording's countdown digit (Display) and its
+/// phase words (Heading) when `reserve` is set.
+fn status_card_size(text: &'static str, role: TypeRole, reserve: bool) -> Vec2 {
+    let shown = Rc::new(Cell::new(Vec2::ZERO));
+    let seen = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        let card = craft_ui::display::StatusCard::new(text).role(role);
+        let card = if reserve { card.reserve(TypeRole::Display, ["3"]).reserve(TypeRole::Heading, ["● Recording", "Post-roll"]) } else { card };
+        seen.set(card.show(ui).rect.size());
+    });
+    fixture.settle();
+    shown.get()
+}
+
+/// A status card that keeps room for the texts it says in turn, each in its own role, holds one size as its text
+/// changes (a countdown's large digit, then its smaller post-roll words): as wide as its widest phase and as tall as its
+/// tallest; with no reserve it hugs its text.
+#[trial]
+fn a_status_card_with_reserved_texts_holds_one_size() {
+    let digit = status_card_size("3", TypeRole::Display, true);
+    assert_eq!(digit, status_card_size("Post-roll", TypeRole::Heading, true), "the card keeps one size from the countdown to the post-roll");
+    assert!(digit.x >= status_card_size("● Recording", TypeRole::Heading, false).x, "it is as wide as its widest phase alone: {digit:?}");
+    assert!(digit.y >= status_card_size("3", TypeRole::Display, false).y, "it is as tall as its tallest phase alone: {digit:?}");
+    assert!(status_card_size("Post-roll", TypeRole::Heading, false).y < digit.y, "the words alone make a shorter card than the reserved digit");
+    assert!(status_card_size("3", TypeRole::Display, false).x < digit.x, "a card with no reserve hugs its digit");
+}
+
+/// A feature empty state (`EmptyStateLook::Feature`, FilmCraft's) sets its title larger and its buttons wider than the
+/// standard one, and in a room narrower than those buttons keeps them inside it.
+#[trial]
+fn a_feature_empty_state_is_larger_than_a_standard_one_and_stays_in_its_room() {
+    use craft_ui::notices::{CentredActions, EmptyStateLook};
+    use craft_ui::runtime::env::with_env;
+    let shown = |look: EmptyStateLook, room: Vec2| {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    Notice::new(Tone::Neutral, "Create a caption track or import a caption file.")
+                        .layout(NoticeLayout::Centred)
+                        .centred_actions(CentredActions::Column)
+                        .title("Add captions")
+                        .action(NoticeAction::new("Create"))
+                        .action(NoticeAction::new("Import"))
+                        .show(ui);
+                },
+            );
+        });
+        fixture.room(room).settle();
+        let title = fixture.by_label("Add captions").expect("the title").rect;
+        let create = fixture.by_label("Create").expect("the first action").rect;
+        let import = fixture.by_label("Import").expect("the second action").rect;
+        (title, create, import)
+    };
+    let wide = Vec2::new(800.0, 600.0);
+    let (standard_title, standard_button, _) = shown(EmptyStateLook::Standard, wide);
+    let (feature_title, feature_button, feature_import) = shown(EmptyStateLook::Feature, wide);
+    assert!(feature_title.height() > standard_title.height(), "a larger title: {feature_title:?} against {standard_title:?}");
+    assert!(feature_button.width() > standard_button.width(), "wider buttons: {feature_button:?} against {standard_button:?}");
+    assert!((feature_import.width() - feature_button.width()).abs() < 0.5, "as wide as each other");
+    let narrow = Vec2::new(150.0, 400.0);
+    let (_, create, import) = shown(EmptyStateLook::Feature, narrow);
+    assert!(create.width() <= narrow.x && import.width() <= narrow.x, "no wider than the room {narrow:?}: {create:?} {import:?}");
+    assert!(create.width() < feature_button.width(), "narrower than with room to spare: {create:?}");
+}
+
+/// An empty state with room for its two actions side by side stands them side by side by default, and one under the
+/// other, as wide as each other, under `CentredActions::Column` (FilmCraft's).
+#[trial]
+fn a_column_empty_state_stacks_its_actions_where_a_row_one_sets_them_side_by_side() {
+    use craft_ui::notices::CentredActions;
+    for actions in [CentredActions::Row, CentredActions::Column] {
+        let mut fixture = Fixture::new(move |ui| {
+            Notice::new(Tone::Neutral, "Create a caption track or import a caption file.")
+                .layout(NoticeLayout::Centred)
+                .centred_actions(actions)
+                .action(NoticeAction::new("Create"))
+                .action(NoticeAction::new("Import captions file"))
+                .show(ui);
+        });
+        fixture.room(Vec2::new(800.0, 600.0)).settle();
+        let create = fixture.by_label("Create").expect("the first action").rect;
+        let import = fixture.by_label("Import captions file").expect("the second action").rect;
+        if actions == CentredActions::Column {
+            assert!(import.top() >= create.bottom(), "stacked: {create:?} over {import:?}");
+            assert!((import.width() - create.width()).abs() < 0.5, "as wide as each other: {create:?} {import:?}");
+        } else {
+            assert!(import.left() >= create.right() && (import.center().y - create.center().y).abs() < 0.5, "side by side");
+        }
+    }
 }

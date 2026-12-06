@@ -29,6 +29,9 @@ pub(crate) struct LabelIn<'a> {
     /// The width the mount offers the row. A content-sized row is as wide as its content took, so the choice between
     /// beside and above reads the room, not the row.
     pub room: f32,
+    /// The row is as wide as its content (a content-sized container): a beside label's column is part of its width, so
+    /// its measure holds only at the column it read.
+    pub content_width: bool,
     /// The row sits in a column that takes its width from its content: a beside label never stacks for want of room,
     /// since the column is as wide as the label, the gap and the control need.
     pub content_row: bool,
@@ -158,6 +161,7 @@ fn leaf_input<'a>(env: &Env, at: &LeafLabel<'a>, row: Rect, facts: LeafFacts, tr
         parent: at.parent,
         row,
         room: row.width(),
+        content_width: false,
         content_row: env.content.0,
         egui_cell: at.egui_cell,
         text: at.text,
@@ -238,7 +242,7 @@ fn decide_step(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Decided {
     let content = input.trailing.x > 0.0;
     let facts = LeafFacts { control_min: input.control_min, in_column: input.in_column, claims: input.claims };
     if input.side.shows_no_leaf(content) {
-        let control = hidden_control(&ctx, input, flow, gap);
+        let control = hidden_control(&ctx, env, input, flow, gap);
         return Decided { placed: Placed { label: Rect::NOTHING, control, trailing: Rect::NOTHING, caption: 0.0 }, leaf: None, facts };
     }
     let slot = if reset.is_some() && input.side.reset_dot { slot_side } else { 0.0 };

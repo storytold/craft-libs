@@ -16,7 +16,7 @@ use crate::runtime::overlay::CloseReason;
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
-use crate::tabs::{Tab, TabKind, TabStrip};
+use crate::tabs::{DialogTabLook, Tab, TabStrip};
 use craft_behavior::{DisplayOrder, ItemSource, SelectionChange};
 use craft_theme::variant::Tone;
 use egui::{Context, Response, Ui};
@@ -429,10 +429,11 @@ impl<'a> PropertiesDialog<'a> {
                     current = picked.map_or(current, |key| key.min(last));
                 }
                 (true, TabLayout::Strip) => {
-                    let strip = TabStrip::new(title.clone())
-                        .kind(TabKind::Text)
-                        .shown(current)
-                        .show_items(ui, &titles, &mut |key, _| Tab::new(title_of(key)));
+                    let strip = TabStrip::new(title.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(current).show_items(
+                        ui,
+                        &titles,
+                        &mut |key, _| Tab::new(title_of(key)),
+                    );
                     for event in strip.response.events {
                         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                             && let Some(key) = keys.into_iter().last()

@@ -16,7 +16,10 @@ pub struct RailTool<T> {
     /// The host's identifier for the tool, reported when the tool is selected.
     pub id: T,
     /// The command the tool runs.
+    #[plain_data(assume = "a command reference owns its id and JSON parameters and has no interior mutability")]
     pub command: CommandRef,
+    /// The tool's script name, the per-entry key of its slot button and flyout row under the rail's key.
+    pub key: Option<std::sync::Arc<str>>,
     /// The icon the tool shows in place of its command's: the app's own artwork, a value glyph, where the icon sets
     /// have none.
     #[plain_data(assume = "an icon is a value: an SVG name, a colour or a 'static glyph compared by address, never written through")]
@@ -26,7 +29,15 @@ pub struct RailTool<T> {
 impl<T> RailTool<T> {
     /// A tool reported as `id` that runs `command`, showing its command's icon.
     pub fn new(id: T, command: impl Into<CommandRef>) -> Self {
-        RailTool { id, command: command.into(), icon: None }
+        RailTool { id, command: command.into(), key: None, icon: None }
+    }
+
+    /// The tool's script name: the slot button that shows it is `<rail key>.<key>` and its flyout row
+    /// `<rail key>.select.<key>`.
+    #[must_use]
+    pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// Shows `icon` for the tool, on its rail button, its flyout row and its drawer row, in place of its command's

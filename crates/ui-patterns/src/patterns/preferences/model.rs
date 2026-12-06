@@ -45,6 +45,22 @@ pub struct PageSpec<'a> {
     pub custom: bool,
     /// Whether the page offers Reset Section.
     pub resettable: bool,
+    /// How the page lays out its groups.
+    pub arrangement: PageArrangement,
+}
+
+/// How a page lays out its groups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PageArrangement {
+    /// One under another, in order.
+    #[default]
+    Stacked,
+    /// In two columns of equal width, the columns' tops level: each group in order goes to the column that is shorter
+    /// so far (the first on a tie), so the page reads down the first column, then the second. A room narrower than `size.dialog.columns` stacks the groups
+    /// in order, and two columns wider at their least than the room stand one under the other: a page of several framed groups that a wide preferences
+    /// window shows side by side (FilmCraft's Labels page).
+    Two,
 }
 
 impl<'a> PageSpec<'a> {
@@ -55,15 +71,31 @@ impl<'a> PageSpec<'a> {
         self
     }
 
+    /// Lays the page's groups out as `arrangement` says.
+    #[must_use]
+    pub fn arrangement(mut self, arrangement: PageArrangement) -> Self {
+        self.arrangement = arrangement;
+        self
+    }
+
     /// A plain page of one untitled group.
     pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
-        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false, resettable: true }
+        Self {
+            id,
+            title,
+            groups: vec![GroupSpec::new(None, rows)],
+            footnote: None,
+            keywords: "",
+            custom: false,
+            resettable: true,
+            arrangement: PageArrangement::Stacked,
+        }
     }
 
     /// A page the host draws ([`PreferencesModel::custom_page`]). Its [`group`](PageSpec::group)s follow the host's
     /// part, drawn and searched as a plain page's groups are.
     pub fn custom(id: &'a str, title: &'a str) -> Self {
-        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true }
+        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true, arrangement: PageArrangement::Stacked }
     }
 
     /// Adds `group` under a custom page's own part, where the search sees its rows.
@@ -197,6 +229,26 @@ impl<'a> RowSpec<'a> {
     }
 }
 
+/// The units a number row's value is in, chosen from a drop-down after its field ([`RowKind::unit_choice`]): a
+/// setting of its own, edited under `key` as a [`PrefValue::Choice`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct UnitChoice<'a> {
+    /// The setting's key.
+    pub key: &'a str,
+    /// The id of the chosen unit.
+    pub value: &'a str,
+    /// The units, labelled in the host's language; each entry's value is the unit's id.
+    pub options: Vec<Entry<&'a str>>,
+}
+
+impl<'a> UnitChoice<'a> {
+    /// The units `options` of the setting `key`, with `value` chosen.
+    pub fn new(key: &'a str, value: &'a str, options: Vec<Entry<&'a str>>) -> Self {
+        UnitChoice { key, value, options }
+    }
+}
+
 /// What a row edits, with its value.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -213,6 +265,9 @@ pub enum RowKind<'a> {
         /// What each option's id counts. The row then labels the options itself, spelling each id as a number of
         /// this unit in the user's language.
         unit: Option<UnitKind>,
+        /// The colour of each option, by id, for a choice among colours ([`RowKind::colors`]); empty for a plain
+        /// choice.
+        colors: Vec<(&'a str, Rgba)>,
     },
     /// A swatch and a hex field. A press on the swatch reports [`PreferencesOutput::pick_color`]; the host opens its
     /// colour picker.
@@ -242,6 +297,9 @@ pub enum RowKind<'a> {
         unit: Option<UnitKind>,
         /// A translated unit after the number, for quantities with no `UnitKind`; `counting` wins when both are set.
         unit_text: Option<&'a str>,
+        /// A drop-down of the units the number is in, after the field on its line; it wins over `unit` and
+        /// `unit_text`.
+        unit_choice: Option<UnitChoice<'a>>,
     },
     /// A length: stored in `lengths.stored` and shown in `lengths.shown`; typed text accepts any length spelling.
     #[non_exhaustive]
@@ -266,7 +324,19 @@ pub enum RowKind<'a> {
 impl<'a> RowKind<'a> {
     /// A choice of `options`, with `value` chosen.
     pub fn choice(value: &'a str, options: Vec<Entry<&'a str>>) -> Self {
-        RowKind::Choice { value, options, unit: None }
+        RowKind::Choice { value, options, unit: None, colors: Vec::new() }
+    }
+
+    /// Makes a choice a choice among colours (a label colour): `colors` gives each option's colour by its id. The
+    /// drop-down shows the option's colour as a swatch before its name, on the closed box and in each row of the list,
+    /// and is as wide as its widest option, not the field length, so the colour and the name read as one pair. An
+    /// option with no colour shows no swatch. Other kinds ignore it.
+    #[must_use]
+    pub fn colors(mut self, list: Vec<(&'a str, Rgba)>) -> Self {
+        if let RowKind::Choice { colors, .. } = &mut self {
+            *colors = list;
+        }
+        self
     }
 
     /// An integer field limited to `range`.
@@ -276,7 +346,7 @@ impl<'a> RowKind<'a> {
 
     /// A number field limited to `range`, showing `decimals` decimal places.
     pub fn float(value: f64, range: RangeInclusive<f64>, decimals: u8) -> Self {
-        RowKind::Float { value, range, decimals, unit: None, unit_text: None }
+        RowKind::Float { value, range, decimals, unit: None, unit_text: None, unit_choice: None }
     }
 
     /// A length field limited to `range` in the stored unit, shown in the shown unit of `lengths`.
@@ -290,6 +360,16 @@ impl<'a> RowKind<'a> {
     pub fn unit_text(mut self, text: &'a str) -> Self {
         if let RowKind::Int { unit_text, .. } | RowKind::Float { unit_text, .. } = &mut self {
             *unit_text = Some(text);
+        }
+        self
+    }
+
+    /// A drop-down of units after a number field, on the field's line: the unit the number is in, kept as a setting of
+    /// its own; other kinds ignore it.
+    #[must_use]
+    pub fn unit_choice(mut self, choice: UnitChoice<'a>) -> Self {
+        if let RowKind::Float { unit_choice, .. } = &mut self {
+            *unit_choice = Some(choice);
         }
         self
     }

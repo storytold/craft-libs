@@ -13,7 +13,7 @@ use crate::display::{Elide, Shade, TargetMark, Text};
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
-use crate::runtime::access::Name;
+use crate::runtime::access::{Name, part_key};
 use crate::runtime::commands::{ResolvedCommand, resolver_in};
 use crate::runtime::env::{AppValues, EnvValue, Label};
 use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
@@ -166,6 +166,10 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, RailFooter) + 'a>;
 /// the group in the caption type, cut at the rail's width; without it a caption takes no room. The grid's width
 /// ([`DockGrid::rail`]) does not change for captions, which only add height. With `tear_off` a group
 /// torn off its flyout comes out in `torn_off`.
+///
+/// With an automation key (`Props::automation_key`), a slot's button is `<key>.<tool key>` of the tool it shows and
+/// each flyout row `<key>.select.<tool key>` ([`RailTool::key`]); a tool without a key, or a group's tool the button
+/// does not show, has no key on the rail.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container, probe(ToolRail<'static, u8>))]
 pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
@@ -339,6 +343,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             tips: self.tips,
             mark: self.mark,
             reveal: self.reveal,
+            key: self.automation_key_ref().map(Arc::from),
             footer: scrolled,
         }
     }
@@ -369,6 +374,8 @@ struct GridProps<'a, T: PlainData> {
     tips: Option<&'a HostTips<'a, T>>,
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
+    /// The rail's automation key, which its slots and flyout rows are keyed under: a new key reruns the grid.
+    key: Option<Arc<str>>,
     sent: Outbox<'a, RailEvent<T>>,
 }
 
@@ -415,6 +422,7 @@ struct Draw<'a, T: PlainData> {
     tips: Option<&'a dyn ToolTips<T>>,
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
+    key: Option<Arc<str>>,
     /// The host's footer when it scrolls with the slots ([`ToolRail::footer_scrolls`]).
     footer: Option<FooterFn<'a>>,
 }
@@ -457,6 +465,7 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             tips: tips.as_ref(),
             mark: self.mark,
             reveal: self.reveal,
+            key: self.key.clone(),
             sent: Outbox::new(events),
         };
         MemoView::new("slots", props, grid::<T>).show(ui).unwrap_or_default()
@@ -481,6 +490,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
         visible.get(first..end.min(visible.len()))?.iter().find_map(|(index, _)| slots[*index].caption.clone())
     };
     let (mut edit_toolbar, mut shown_at) = (None, Vec::with_capacity(visible.len()));
+    let rail_key = props.key.clone();
+    let row_keys = rail_key.as_deref().map(|rail| part_key(rail, "select"));
     let sent = &mut props.sent;
     // The grid of buttons sits at the centre of the rail's width.
     Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
@@ -516,6 +527,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             tips: tips.as_ref(),
                                             marked: row_of(mark),
                                             reveal: row_of(reveal),
+                                            key: rail_key.clone(),
+                                            row_keys: row_keys.clone(),
                                             sent: Outbox::new(&mut events),
                                         };
                                         // Each slot is a view of its own: a press held on one button, or its open
@@ -613,9 +626,10 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
         let ExtraSlot { slot, current, last_used, opens, label, icon, tips, marked } = self;
         let resolve = resolver_in(ui);
         let states: Vec<Option<Arc<ResolvedCommand>>> = slot.tools.iter().map(|tool| resolve(tool.command.clone())).collect();
+        let backdrop = crate::runtime::env::Env::of(ui).get::<crate::style::ModalBackdrop>();
         let enabled = |tool: &RailTool<T>| {
             let at = slot.tools.iter().position(|own| std::ptr::eq(own, tool));
-            at.and_then(|at| states.get(at)).and_then(Option::as_ref).is_some_and(|resolved| resolved.enabled)
+            at.and_then(|at| states.get(at)).and_then(Option::as_ref).is_some_and(|resolved| resolved.shows_enabled(backdrop))
         };
         let tools: Vec<&RailTool<T>> = slot.tools.iter().collect();
         let Some(shown) = shown_tool(current, slot.id, &tools, last_used, enabled) else { return Vec::new() };
@@ -676,6 +690,10 @@ struct SlotProps<'a, T: PlainData> {
     tips: Option<&'a HostTips<'a, T>>,
     marked: Option<usize>,
     reveal: Option<usize>,
+    /// The rail's automation key, which the slot is keyed under by the tool it shows.
+    key: Option<Arc<str>>,
+    /// The key the slot's flyout rows are keyed under.
+    row_keys: Option<Arc<str>>,
     sent: Outbox<'a, RailEvent<T>>,
 }
 
@@ -690,7 +708,9 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     // The slot's tool commands, resolved once for the run: the button shows these and reads none again.
     let resolve = resolver_in(ui);
     let states: Vec<Option<Arc<ResolvedCommand>>> = tools.iter().map(|tool| resolve(tool.command.clone())).collect();
-    let on = |at: usize| states.get(at).and_then(Option::as_ref).is_some_and(|resolved| resolved.enabled);
+    // The look: behind a modal under a clear backdrop the tools stay as they are (`ResolvedCommand::shows_enabled`).
+    let backdrop = crate::runtime::env::Env::of(ui).get::<crate::style::ModalBackdrop>();
+    let on = |at: usize| states.get(at).and_then(Option::as_ref).is_some_and(|resolved| resolved.shows_enabled(backdrop));
     let enabled = |tool: &RailTool<T>| tools.iter().position(|own| std::ptr::eq(*own, tool)).is_some_and(on);
     // The slot's own tools, unless the host hides some of them.
     let owned: Cow<'_, [RailTool<T>]> = if tools.len() == slot.tools.len() {
@@ -720,6 +740,15 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     }
     if let Some(at) = reveal {
         button = button.reveal_row(at);
+    }
+    // The slot is keyed by the tool it shows; the group's other tools are reached through their flyout rows.
+    if let Some(rail) = props.key.as_deref()
+        && let Some(tool) = shown.key.as_deref()
+    {
+        button = button.automation_key(part_key(rail, tool));
+    }
+    if let Some(rows) = &props.row_keys {
+        button = button.row_keys(rows.clone());
     }
     let out = match tips.filter(|tips| tips.has(&shown.id)) {
         Some(tips) => button.show_with_tip(ui, |ui| tips.show(&shown.id, ui)),

@@ -5,8 +5,8 @@
 use super::radio::RadioKind;
 use super::words::ChoiceWords;
 use crate::contract::{
-    Access, Activation, Common, Component, Cx, DisabledLook, DragPreview, GroupHandle, MeasureCx, Meta as _, Outcome, PaintUi, Pointer as _,
-    Props as _, Role, Sizing, Styled as _, WordSetCx as _,
+    Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, DragPreview, Edit as _, GroupHandle, MeasureCx, Meta as _, Outcome,
+    PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::textures::UNTINTED;
 use crate::primitives::{
@@ -15,7 +15,7 @@ use crate::primitives::{
 use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
 use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
-use craft_behavior::{IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
+use craft_behavior::{EditEvents, IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
 use craft_theme::{Hsb, Rgba, Srgba, Stateful, States, over};
 use egui::{Color32, ColorImage, CornerRadius, Mesh, Pos2, Rect, Response, Shape, Vec2, pos2};
 use std::any::Any;
@@ -46,12 +46,31 @@ pub enum SwatchCorners {
     Square,
 }
 
+/// How wide a lone square colour well stands beside its height. Cells of a table, palette wells and round or hexagon
+/// wells keep their own shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SwatchWidth {
+    /// As wide as it is high: a square a control high.
+    #[default]
+    Square,
+    /// Wider than it is high, [`WIDE_WELL`] times its height: a desktop colour button, whose colour reads as a bar beside
+    /// a row's fields rather than a dot.
+    Wide,
+}
+
+/// The width of a [`SwatchWidth::Wide`] well over its height.
+pub const WIDE_WELL: f32 = 5.0 / 3.0;
+
 /// The sizes of a swatch at a control size: what a composition that lays out wells reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SwatchMetrics {
     /// The side of a square well: the control height.
     pub side: f32,
+    /// The width of a lone square well: `side`, or wider under [`SwatchWidth::Wide`].
+    pub width: f32,
     /// The side of a cell of a table of touching swatches.
     pub cell: f32,
     /// The corners of a well: `shape.radius.sm`.
@@ -66,7 +85,12 @@ impl SwatchMetrics {
             SwatchCorners::Themed => UiTokens::corner(tokens.shape.radius.sm),
             SwatchCorners::Square => CornerRadius::ZERO,
         };
-        SwatchMetrics { side: cx.control().height, cell: tokens.size.icon.md, radius }
+        let side = cx.control().height;
+        let width = match cx.env::<SwatchWidth>() {
+            SwatchWidth::Square => side,
+            SwatchWidth::Wide => (side * WIDE_WELL).round(),
+        };
+        SwatchMetrics { side, width, cell: tokens.size.icon.md, radius }
     }
 }
 
@@ -80,6 +104,8 @@ pub struct SwatchStyle {
     focus: FocusLook,
     /// The side of the square well, or of the cell.
     side: f32,
+    /// The width of a lone square well (`SwatchWidth`); a cell's is its side.
+    width: f32,
     /// The well's corners; square in a cell.
     radius: CornerRadius,
     /// The ring on the well's outline, which separates the well from the panel.
@@ -99,6 +125,8 @@ pub struct SwatchStyle {
     mixed_rgba: Rgba,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
     bar: Vec2,
+    /// The side of a dot's round well (`size.icon.sm`), centred in its cell; zero for every other swatch.
+    dot: f32,
 }
 
 impl SwatchStyle {
@@ -228,6 +256,11 @@ pub struct SwatchOutput {
     pub activation: Option<Activation>,
     /// The request for the host's colour picker, set on a click of a `picker` swatch; it has no colour while the swatch is `Mixed`.
     pub pick_color: Option<ColorRequest>,
+    /// The state a toggle chip asks for on a click, Space or Enter: `Some(!on)`; `None` for a swatch that is not a
+    /// toggle chip, was not activated, or is read-only or disabled.
+    pub toggled: Option<bool>,
+    /// The toggle chip's edit of its shown `bool` this pass: one `Set` to the state in `toggled`; empty otherwise.
+    pub events: EditEvents<bool>,
     /// The enabled swatch was asked for its context menu this pass: a secondary click on it, Shift+F10 (or the Menu key off
     /// macOS) while it has focus, or an AccessKit `ShowContextMenu`. The swatch's access node offers `ShowContextMenu`
     /// only when a `Trigger::Context` opener is registered on it or the host calls `offer_context_menu` for its id in
@@ -237,10 +270,15 @@ pub struct SwatchOutput {
 }
 
 impl Outcome for SwatchOutput {
-    type Value = crate::contract::NoValue;
+    type Value = bool;
 
     fn response(&self) -> &Response {
         &self.response
+    }
+
+    #[cfg(feature = "testing")]
+    fn story_facts(&self) -> crate::testing::StoryOutput {
+        crate::testing::StoryOutput::of_edit(&self.response, &self.events)
     }
 }
 
@@ -272,13 +310,18 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// "Empty"; the hue wheel and a picture have no value, their label names them.
 /// `member` makes the swatch a member of the enclosing `RadioGroup`: a radio button, checked when the group holds its
 /// value, whose keys and focus are the group's. `cell` makes it a cell of a table of touching swatches, a list box
-/// option. The selected ring is `selected` or a checked radio. `marks` draws the cell marks (`CellMarks`): a thin edge
-/// in the text colour just inside the outline for a cell that stands out from its row, such as the harmony colour among
-/// its variations, and the locked, web-safe, transparent and source marks. `stroke` shows the colour as a ring and
+/// option. `toggled` makes it a toggle chip, a toggle button: the filled well with the accent ring when on, the
+/// colour as a ring when off. The accent ring is `selected`, a checked radio or an on chip. `marks` draws the cell
+/// marks (`CellMarks`): a thin edge in the text colour just inside the outline for a cell that stands out from its row,
+/// such as the harmony colour among its variations, and the locked, web-safe, transparent and source marks. `stroke` shows the colour as a ring and
 /// `face` replaces the fill with a host painter; both are drawn on a square or round well. `shape` makes the well
 /// round, or a hexagon, a cell of a honeycomb.
 #[derive(crate::contract::Component, crate::contract::Props)]
-#[component(content_painter, probe(Swatch<u8>))]
+#[component(
+    content_painter,
+    probe(Swatch<u8>),
+    exempt(case = "state:Invalid", reason = "A host refuses a chip by not applying `toggled`; production's filter chip has no refused look.")
+)]
 pub struct Swatch<T: Value + 'static = ()> {
     #[common]
     common: Common,
@@ -293,6 +336,11 @@ pub struct Swatch<T: Value + 'static = ()> {
     #[style_key]
     #[prop(flag)]
     well: bool,
+    /// A radio dot: a round `size.icon.sm` well centred in a `size.control.sm` square cell, the selection ring round
+    /// the cell's edge, clear of the dot: a row of channel dots.
+    #[style_key]
+    #[prop(flag)]
+    dot: bool,
     /// Paints these marks on the well: the edge mark, a locked corner square, a web-safe centre diamond, the
     /// transparent checker half and the source-colour corner triangle, each from tokens.
     #[prop]
@@ -315,6 +363,9 @@ pub struct Swatch<T: Value + 'static = ()> {
     picker: Option<String>,
     /// The glyph an icon cell paints over its empty well, in place of a colour.
     icon: Option<IconId>,
+    /// A toggle chip's shown state, a given `bool` as a `ToggleButton`'s is: on is the filled well with the checked
+    /// look, off the stroke ring.
+    toggle: Option<Bind<'static, bool>>,
     /// The payload a drag from the well carries, set by [`drag`](Swatch::drag).
     drag: Option<Arc<dyn Any + Send + Sync>>,
     checked: bool,
@@ -335,6 +386,7 @@ impl Swatch<()> {
             member: None,
             cell: false,
             well: false,
+            dot: false,
             marks: CellMarks::default(),
             stroke: false,
             face: None,
@@ -342,6 +394,7 @@ impl Swatch<()> {
             mixed_mark: MixedMark::default(),
             picker: None,
             icon: None,
+            toggle: None,
             drag: None,
             checked: false,
             activation: None,
@@ -361,14 +414,25 @@ impl Swatch<()> {
 }
 
 impl<T: Value + 'static> Swatch<T> {
+    /// A toggle chip: `Some(on)` shows the filled well with the accent ring when on and the stroke ring when off, is
+    /// a toggle button whose shown `bool` is `on`, and a click, Space or Enter sets it to `!on`, reported in
+    /// `SwatchOutput::toggled` and as a `Set` in `SwatchOutput::events`. Not combined with `member`.
+    #[must_use]
+    pub fn toggled(self, on: Option<bool>) -> Self {
+        debug_assert!(on.is_none() || self.member.is_none(), "a toggle chip is not a radio member");
+        Swatch { toggle: on.map(Bind::given), ..self }
+    }
+
     /// Makes the swatch the member standing for `value` of the enclosing `RadioGroup<U>`.
     pub fn member<U: Value + 'static>(self, value: U) -> Swatch<U> {
+        debug_assert!(self.toggle.is_none(), "a radio member is not a toggle chip");
         Swatch {
             common: self.common,
             fill: self.fill,
             member: Some(value),
             cell: self.cell,
             well: self.well,
+            dot: self.dot,
             marks: self.marks,
             stroke: self.stroke,
             face: self.face,
@@ -376,6 +440,7 @@ impl<T: Value + 'static> Swatch<T> {
             mixed_mark: self.mixed_mark,
             picker: self.picker,
             icon: self.icon,
+            toggle: self.toggle,
             drag: self.drag,
             checked: false,
             activation: None,
@@ -472,8 +537,10 @@ impl<T: Value + 'static> Component for Swatch<T> {
     const ROLE: Role = Role::COLOR_WELL;
     const PARTS: bool = false;
     const OVERLAYS: bool = false;
-    const ALT_ROLES: &'static [Role] = &[Role::RADIO_BUTTON, Role::LIST_BOX_OPTION];
+    const ALT_ROLES: &'static [Role] = &[Role::RADIO_BUTTON, Role::BUTTON, Role::LIST_BOX_OPTION];
     const DISABLED: DisabledLook = DisabledLook::Faded;
+    /// A toggle chip's state is one given `bool`, which has no mixed state.
+    const SINGLE_VALUE: bool = true;
     type Style = SwatchStyle;
     type Output = SwatchOutput;
 
@@ -486,7 +553,20 @@ impl<T: Value + 'static> Component for Swatch<T> {
         SwatchStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
-            side: if key.cell && !key.well { metrics.cell } else { metrics.side },
+            side: if key.dot {
+                cx.tokens.size.control.sm
+            } else if key.cell && !key.well {
+                metrics.cell
+            } else {
+                metrics.side
+            },
+            width: if key.dot {
+                cx.tokens.size.control.sm
+            } else if key.cell {
+                if key.well { metrics.side } else { metrics.cell }
+            } else {
+                metrics.width
+            },
             radius: if key.cell && !key.well { CornerRadius::ZERO } else { metrics.radius },
             edge: Stateful::new(rest),
             ring: Stateful::new(clear).on(States::new(accent, accent, accent, accent)).when(Flags::LEAD, cx.color(colors.line.focus)),
@@ -496,6 +576,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             checker: [colors.overlay.checker_light, colors.overlay.checker_dark],
             mixed_rgba: colors.surface.sunken,
             bar: Vec2::new(cx.tokens.stroke.heavy, cx.tokens.size.icon.md),
+            dot: if key.dot { cx.tokens.size.icon.sm } else { 0.0 },
         }
     }
 
@@ -504,10 +585,12 @@ impl<T: Value + 'static> Component for Swatch<T> {
             return cx.style.bar;
         }
         let side = cx.style.side;
+        // Only a lone square well widens; a round or hexagon well and a dot's cell keep their shape.
+        let least = if self.shape == SwatchShape::Square && !self.dot { cx.style.width } else { side };
         let width = if cx.resolved.sizing() == Some(Sizing::FillWidth) {
-            cx.room.filter(|room| room.is_finite()).map_or(side, |room| room.max(side))
+            cx.room.filter(|room| room.is_finite()).map_or(least, |room| room.max(least))
         } else {
-            side
+            least
         };
         Vec2::new(width, side)
     }
@@ -531,11 +614,21 @@ impl<T: Value + 'static> Component for Swatch<T> {
             self.checked = group.is(value);
         }
         match self.shape {
+            _ if self.dot => cx.focus_shape(FocusShape::Circle),
             SwatchShape::Square | SwatchShape::Bar => {}
             SwatchShape::Round => cx.focus_shape(FocusShape::Circle),
             SwatchShape::Hexagon => cx.focus_shape(FocusShape::Polygon(hexagon(cx.rect))),
         }
         self.activation = cx.activation().filter(|_| cx.resolved.enabled);
+        // A toggle chip's activation flips its shown bool, as a `ToggleButton`'s does; a read-only chip refuses it.
+        if self.activation.is_some() && self.toggle.is_some() {
+            let on = cx.value().copied().unwrap_or(false);
+            cx.set(!on);
+        }
+    }
+
+    fn bind(&mut self) -> Option<BindMut<'_, bool>> {
+        self.toggle.as_mut().map(Bind::reborrow)
     }
 
     fn flags(&self) -> Flags {
@@ -547,6 +640,9 @@ impl<T: Value + 'static> Component for Swatch<T> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if self.member.is_some() {
             access.role(Role::RADIO_BUTTON);
+        } else if self.toggle.is_some() {
+            // A toggle button: AccessKit has no role of its own for one, so it is a button with a pressed state.
+            access.role(Role::BUTTON);
         } else if self.cell || self.icon.is_some() {
             access.role(Role::LIST_BOX_OPTION);
         }
@@ -582,10 +678,11 @@ impl<T: Value + 'static> Component for Swatch<T> {
             state: cx.state(),
             fill: &self.fill,
             face: self.face.as_ref(),
-            stroke: self.stroke,
+            // An off toggle chip shows its colour as the ring.
+            stroke: self.stroke || cx.value() == Some(&false),
             marks: self.marks,
             glyph: self.icon.as_ref(),
-            shape: self.shape,
+            shape: if self.dot { SwatchShape::Round } else { self.shape },
             mixed_mark: self.mixed_mark,
             rtl: cx.flow.is_rtl(),
         };
@@ -597,12 +694,16 @@ impl<T: Value + 'static> Component for Swatch<T> {
             SwatchFill::Color(color) => color.same().copied(),
             _ => None,
         };
+        let events = cx.edit_response().events;
+        let toggled = events.value().copied();
         let pick_color = self.picker.filter(|_| self.activation.is_some()).map(|key| ColorRequest::new(key, color).title(cx.label()));
         SwatchOutput {
             response: cx.response.clone(),
             clicked: self.activation.is_some(),
             activation: self.activation,
             pick_color,
+            toggled,
+            events,
             context: cx.resolved.enabled && cx.context_requested(),
         }
     }
@@ -626,8 +727,10 @@ struct Face<'a> {
 }
 
 impl Face<'_> {
-    fn paint(&self, painter: &ContentPainterCx<'_>, well: Rect) {
+    fn paint(&self, painter: &ContentPainterCx<'_>, cell: Rect) {
         let style = self.style;
+        // A dot's well is its small round centre; its selection ring goes round the cell, clear of the dot.
+        let well = if style.dot > 0.0 { Rect::from_center_size(cell.center(), Vec2::splat(style.dot)) } else { cell };
         let edge = self.outline(well);
         let ring = match self.fill {
             SwatchFill::Color(Mixed::Same(color)) if self.stroke && self.face.is_none() && self.glyph.is_none() => Some(*color),
@@ -667,7 +770,8 @@ impl Face<'_> {
                 None => draw.stroke(&edge, StrokeWidth::Thin, self.state.resolve(&style.edge)),
             }
             self.paint_marks(draw, well);
-            draw.stroke(&edge, StrokeWidth::Thick, self.state.resolve(&style.ring));
+            let ring = if style.dot > 0.0 { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
+            draw.stroke(&ring, StrokeWidth::Thick, self.state.resolve(&style.ring));
         });
     }
 

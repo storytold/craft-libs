@@ -15,10 +15,10 @@ use std::hash::Hash;
 #[non_exhaustive]
 pub enum DockCommands {
     /// Float the panel into its own frame.
-    #[command(label = "Float")]
+    #[command(label = "Undock Panel")]
     FloatPanel,
     /// Float the panel's tab group into its own frame.
-    #[command(label = "Float Tab Group")]
+    #[command(label = "Undock Panel Group")]
     FloatGroup,
     /// Dock the floating panel: back where it was docked, else as a tab of the first docked group that takes it.
     #[command(label = "Dock Panel")]
@@ -30,13 +30,13 @@ pub enum DockCommands {
     #[command(label = "Move Group To…")]
     MoveGroupTo,
     /// Close the panel.
-    #[command(label = "Close")]
+    #[command(label = "Close Panel")]
     ClosePanel,
     /// Close the other panels of the panel's group.
     #[command(label = "Close Other Panels in Group")]
     CloseOthers,
     /// Close the panel's tab group.
-    #[command(label = "Close Tab Group")]
+    #[command(label = "Close Panel Group")]
     CloseGroup,
     /// Move the panel's group up its column.
     #[command(label = "Move Group Up")]
@@ -230,6 +230,15 @@ pub fn move_actions<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, unit: &DragU
     let moved = moving_panels(layout, unit);
     let one = |action: Action<P>| Ok(vec![action]);
     match to {
+        // A panel docked as a tab of the group it is already in, at no tab in particular, keeps its place there.
+        DockTo::Tabs { ref anchor, before: None }
+            if matches!(unit, DragUnit::Panel(_))
+                && anchor != panel
+                && layout.place(panel).is_some()
+                && layout.place(panel) == layout.place(anchor) =>
+        {
+            Ok(Vec::new())
+        }
         DockTo::Tabs { anchor, before } => one(beside(unit, anchor, DockPlacement::tab(before))),
         DockTo::Beside { anchor, side } => {
             let placement = DockPlacement::for_zone(layout, &anchor, side)?;

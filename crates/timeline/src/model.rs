@@ -2,6 +2,9 @@
 //! sequence. The app implements it on its document view; the panel never owns document state and
 //! reports every change as an edit.
 
+use std::ops::RangeInclusive;
+
+use crate::clips::{ClipEdge, ClipEdit, TrimKind};
 use crate::markers::{Marker, MarkerColor};
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
@@ -46,8 +49,7 @@ pub struct TrackInfo<'a> {
     /// Points, clamped to `style.track_height_min`…`style.track_height_max`; the user resizes it
     /// at the row's edge. `None` is the style's default for the kind.
     pub height: Option<f32>,
-    /// Nesting under the track before it (EffectCraft property rows, SoundCraft folders): the
-    /// header's name is indented by it.
+    /// Nesting under the track before it (SoundCraft folders): the header's name is indented by it.
     pub depth: u8,
     /// The track's colour label, if it has one.
     pub label: Option<MarkerColor>,
@@ -63,10 +65,194 @@ pub struct TrackInfo<'a> {
     pub muted: Option<bool>,
     /// Whether the track is soloed (audio).
     pub solo: Option<bool>,
+    /// The source track this track receives.
+    pub source_patch: Option<SourcePatch<'a>>,
+    /// Host buttons in the header after the switches.
+    pub actions: &'a [TrackAction<'a>],
+    /// A second line under the name, when the row holds two lines.
+    pub detail: Option<&'a str>,
+}
+
+/// The three panes the tracks stand in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TrackPane {
+    /// The caption tracks.
+    Caption,
+    /// The video tracks.
+    Video,
+    /// The audio tracks.
+    Audio,
+}
+
+/// The master volume the Mix row shows.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct MasterVolume {
+    /// The volume in dB.
+    pub db: f32,
+    /// The range the field takes.
+    pub range: RangeInclusive<f32>,
+    /// The step of a key or a scrub.
+    pub step: f32,
+}
+
+impl MasterVolume {
+    /// A master volume of `db` over `range`, stepping by `step`. A `const fn` so an app can keep
+    /// its fixed range in a `const` item.
+    pub const fn new(db: f32, range: RangeInclusive<f32>, step: f32) -> Self {
+        MasterVolume { db, range, step }
+    }
+}
+
+/// The source track a track receives, and whether it is patched on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SourcePatch<'a> {
+    /// The source track's name.
+    pub source: &'a str,
+    /// Whether the patch is on.
+    pub on: bool,
+}
+
+impl<'a> SourcePatch<'a> {
+    /// A patch from the source track `source`, on or off.
+    pub const fn new(source: &'a str, on: bool) -> Self {
+        SourcePatch { source, on }
+    }
+}
+
+/// The id of a host header button or of an entry of its menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ActionId(pub &'static str);
+
+impl ActionId {
+    /// The id `id`.
+    pub const fn new(id: &'static str) -> Self {
+        ActionId(id)
+    }
+}
+
+/// A host button in a track's header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TrackAction<'a> {
+    /// The button's id.
+    pub id: ActionId,
+    /// The catalogue name of the button's icon.
+    pub icon: &'static str,
+    /// The button's accessible name.
+    pub label: &'a str,
+    /// Whether the button is a toggle, and on.
+    pub on: Option<bool>,
+    /// The entries a secondary click opens: id and label. Empty: a secondary click reports the button's own id.
+    pub menu: &'a [(ActionId, &'a str)],
+    /// What the button does, where that sets how it lights.
+    pub kind: ActionKind,
+}
+
+/// What a host button in a track's header does, where that sets how it lights while on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActionKind {
+    /// A plain button: on, it takes the header's on look.
+    #[default]
+    Plain,
+    /// Arms the track for recording: on, it lights as a record switch does where the app asks for status tones.
+    Record,
+}
+
+impl<'a> TrackAction<'a> {
+    /// A plain button `id` with the icon `icon`, named `label`.
+    pub const fn new(id: ActionId, icon: &'static str, label: &'a str) -> Self {
+        TrackAction { id, icon, label, on: None, menu: &[], kind: ActionKind::Plain }
+    }
+
+    /// The button as a toggle, `on` or off.
+    pub const fn on(mut self, on: bool) -> Self {
+        self.on = Some(on);
+        self
+    }
+
+    /// The entries a secondary click opens.
+    pub const fn menu(mut self, menu: &'a [(ActionId, &'a str)]) -> Self {
+        self.menu = menu;
+        self
+    }
+
+    /// What the button does.
+    pub const fn kind(mut self, kind: ActionKind) -> Self {
+        self.kind = kind;
+        self
+    }
+}
+
+/// A selected edit point, drawn as brackets.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct EditPointInfo {
+    /// The clip whose edge is selected.
+    pub clip: ClipId,
+    /// Which edge.
+    pub edge: ClipEdge,
+    /// The trim the edge takes.
+    pub kind: TrimKind,
+}
+
+impl EditPointInfo {
+    /// The edit point at `edge` of `clip`, trimmed as `kind`.
+    pub const fn new(clip: ClipId, edge: ClipEdge, kind: TrimKind) -> Self {
+        EditPointInfo { clip, edge, kind }
+    }
+}
+
+/// A position line over a clip or a track: points of a 0 to 1 position over time, and its keys.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ValueLineInfo<'a> {
+    /// The line's points: time and position.
+    pub points: &'a [(Tick, f32)],
+    /// The line's keys.
+    pub keys: &'a [ValueKey],
+    /// The line's accessible name.
+    pub name: Option<&'a str>,
+    /// The line's automation key.
+    pub key: &'a str,
+}
+
+impl<'a> ValueLineInfo<'a> {
+    /// A line through `points` with `keys`, automation key `key`.
+    pub const fn new(points: &'a [(Tick, f32)], keys: &'a [ValueKey], key: &'a str) -> Self {
+        ValueLineInfo { points, keys, name: None, key }
+    }
+
+    /// The line's accessible name.
+    pub const fn name(mut self, name: &'a str) -> Self {
+        self.name = Some(name);
+        self
+    }
+}
+
+/// A key on a [`ValueLineInfo`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ValueKey {
+    /// The key's time.
+    pub at: Tick,
+    /// The key's position, 0 to 1.
+    pub position: f32,
+}
+
+impl ValueKey {
+    /// A key at `at` with `position`.
+    pub const fn new(at: Tick, position: f32) -> Self {
+        ValueKey { at, position }
+    }
 }
 
 /// One clip on a track, within the visible time.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClipInfo<'a> {
     /// The clip's identity.
     pub id: ClipId,
@@ -83,6 +269,9 @@ pub struct ClipInfo<'a> {
     /// The whole media under the clip, on the timeline: a slip shows it as a ghost, and a trim
     /// stops at it.
     pub source: Option<TimeRange>,
+    /// The ghost of the copy a copying drag will make of this clip: drawn outlined where the copy lands, over the
+    /// clips there, keyed `<timeline key>.clip.<id>.copy`, and taking no input; the clip itself stays at home.
+    pub copy: bool,
 }
 
 /// The sequence the timeline panel shows.
@@ -107,6 +296,13 @@ pub trait TimelineModel {
     /// The playhead position.
     fn playhead(&self) -> Tick;
 
+    /// Which playhead [`playhead`](Self::playhead) is: a host that shows several sequences, each with its own playhead,
+    /// returns the shown sequence's key. A change of key is a different playhead, not a jump of one, so it does not
+    /// scroll the view to reveal it. Hosts with one playhead keep the default.
+    fn playhead_scope(&self) -> u64 {
+        0
+    }
+
     /// The view (zoom and scroll) the panel shows and changes directly: view changes are not
     /// document edits and never undo steps.
     fn view(&mut self) -> &mut TimeView;
@@ -114,7 +310,8 @@ pub trait TimelineModel {
     /// Top to bottom.
     fn tracks(&self) -> Vec<TrackInfo<'_>>;
 
-    /// The clips of `track` that overlap `visible`.
+    /// The clips of `track` that overlap `visible`, in paint order: a later clip covers an earlier one where they meet,
+    /// so a host lists the clips a running gesture carries last.
     fn clips(&self, track: TrackId, visible: TimeRange) -> Vec<ClipInfo<'_>>;
 
     /// The selected clips; the panel draws them selected and reports changes as
@@ -142,9 +339,59 @@ pub trait TimelineModel {
         None
     }
 
-    /// The master volume in dB. With `Some`, the panel draws the Mix row at the bottom of the
-    /// rows, naming it and showing the value (FilmCraft `timeline.rs:387-396`).
-    fn master_volume_db(&self) -> Option<f32> {
+    /// The vertical scroll of `pane`, in points: with `Some`, the panel binds the pane's scroll to
+    /// it instead of keeping it in its own memory. The video pane's scroll is its distance from its
+    /// end (0 shows V1 against the divider); the other panes' is their offset from the start.
+    fn pane_scroll(&mut self, pane: TrackPane) -> Option<&mut f32> {
+        let _ = pane;
         None
+    }
+
+    /// The master volume: with `Some`, the panel draws the Mix row at the bottom of the rows,
+    /// naming it and showing the value in `range` (FilmCraft `timeline.rs:387-396`).
+    fn master_volume(&self) -> Option<MasterVolume> {
+        None
+    }
+
+    /// The selected edit points, drawn as brackets.
+    fn edit_point_selection(&self) -> Vec<EditPointInfo> {
+        Vec::new()
+    }
+
+    /// The selected gap, drawn filled.
+    fn selected_gap(&self) -> Option<(TrackId, TimeRange)> {
+        None
+    }
+
+    /// The position line of `clip`.
+    fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
+        let _ = clip;
+        None
+    }
+
+    /// The position line of `track`; a `Some` hides that track's clip lines.
+    fn track_line(&self, track: TrackId) -> Option<ValueLineInfo<'_>> {
+        let _ = track;
+        None
+    }
+
+    /// The transitions over the cuts of `track` in `visible`.
+    #[cfg(feature = "ui")]
+    fn transitions(&self, track: TrackId, visible: TimeRange) -> Vec<crate::ui::TransitionInfo> {
+        let _ = (track, visible);
+        Vec::new()
+    }
+
+    /// The clips of `track` in `visible` whose start is a through edit, a cut between continuous pieces of one clip: the
+    /// lane marks each at that clip's start. Hosts that do not show through edits keep the default, none.
+    fn through_edits(&self, track: TrackId, visible: TimeRange) -> Vec<ClipId> {
+        let _ = (track, visible);
+        Vec::new()
+    }
+
+    /// Whether the edit is allowed: with `false` the panel shows not-allowed and reports no `Update`.
+    fn allows(&self, edit: &ClipEdit) -> bool {
+        let _ = edit;
+        true
     }
 }

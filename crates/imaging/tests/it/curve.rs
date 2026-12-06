@@ -3,9 +3,9 @@
 
 use craft_behavior::EditEvent;
 use craft_imaging::ui::ChannelColor;
-use craft_imaging::ui::curve::{Curve, CurveChannel, CurveEditor};
+use craft_imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveEditor, CurveGraph};
 use craft_theme::{Contrast, Mode};
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Room, style, trial};
 use egui::{Pos2, Vec2, pos2, vec2};
@@ -270,6 +270,49 @@ fn an_accent_curve_draws_in_the_accent_apart_from_the_other_channels() {
     }
 }
 
+/// A grading panel's master curve (a bare plot's neutral channel) draws in the luminance ink its scopes draw luma in;
+/// an image editor's framed plot keeps the neutral curve in the text ink.
+#[trial]
+fn a_bare_plots_master_curve_takes_the_luma_ink_where_a_framed_plot_keeps_the_text_ink() {
+    use craft_imaging::ui::curve::CurvePlot;
+    use egui::epaint::ColorMode;
+
+    fn curve_inks(shape: egui::Shape, out: &mut Vec<egui::Color32>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| curve_inks(shape, out)),
+            egui::Shape::Path(path) if !path.closed && path.points.len() > 16 => {
+                if let ColorMode::Solid(color) = path.stroke.color {
+                    out.push(color);
+                }
+            }
+            _ => {}
+        }
+    }
+    let theme = craft_theme::ThemeId::parse("craft.studio").expect("a built-in theme");
+    let tokens = style::themes_at(Contrast::Standard)
+        .into_iter()
+        .find_map(|(name, tokens)| (name == "studio.dark").then_some(tokens))
+        .expect("Studio's dark tokens");
+    let (luma, text) = (craft_ui::style::rgba_color(tokens.color.data.luma), craft_ui::style::rgba_color(tokens.color.text.normal));
+    assert_ne!(luma, text, "the theme's luma and text inks differ, so the trial tells them apart");
+    let paint = |plot: CurvePlot| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = Curve::smooth(vec![[0.0, 0.0], [128.0, 160.0], [255.0, 255.0]]);
+            CurveGraph::new("Curve", Bind::bound(&mut value)).plot(plot).show(ui);
+        });
+        fixture.theme_id(theme.clone()).theme(Mode::Dark, Contrast::Standard).room(room());
+        fixture.settle().record_paint();
+        fixture.frame(Vec::new());
+        let mut inks = Vec::new();
+        for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+            curve_inks(clipped.shape, &mut inks);
+        }
+        inks
+    };
+    assert_eq!(paint(CurvePlot::Bare), vec![luma], "the bare plot's master curve is in the luma ink");
+    assert_eq!(paint(CurvePlot::Framed), vec![text], "the framed plot's neutral curve is in the text ink");
+}
+
 /// Shown in a panel, the editor's rect holds the whole editor: the Input and Output fields and the hint lie under the
 /// graph and inside the area the editor took, not clipped below it.
 #[trial]
@@ -292,4 +335,83 @@ fn the_fields_and_the_hint_show_under_the_graph_inside_the_editor() {
     for (part, rect) in [("Input", input), ("hint", hint)] {
         assert!(shown.contains_rect(rect), "{part} {rect:?} lies inside the editor's area {shown:?}");
     }
+}
+
+/// Hue points can all be removed and the sampled curve joins at the periodic seam.
+#[trial]
+fn a_hue_curve_lets_any_point_go_and_wraps_its_ends() {
+    fn graph(domain: CurveDomain) -> (Fixture, Rc<RefCell<Curve>>) {
+        let curve = Rc::new(RefCell::new(Curve::smooth(vec![[100.0, 200.0], [900.0, 800.0]])));
+        let shared = curve.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = shared.borrow().clone();
+            CurveGraph::new("Curve", Bind::bound(&mut value)).levels(1000).domain(domain).show(ui);
+            *shared.borrow_mut() = value;
+        });
+        fixture.room(room());
+        fixture.settle();
+        (fixture, curve)
+    }
+
+    let (mut fixture, curve) = graph(CurveDomain::Hue);
+    let levels = 1000.0;
+    let sampled = Curve::sampled(curve.borrow().points().expect("points"), levels, CurveDomain::Hue);
+    assert!((sampled[0] - sampled[sampled.len() - 1]).abs() < 0.01, "the two sides of the seam meet");
+    let first = fixture.by_label("Point 1 of 2").expect("first point").center();
+    let last = fixture.by_label("Point 2 of 2").expect("last point").center();
+    for (pos, remaining) in [(first, 1), (last, 0)] {
+        fixture.frame(vec![moved(pos)]);
+        fixture.frame(vec![secondary(pos, true)]);
+        fixture.frame(vec![secondary(pos, false)]);
+        assert_eq!(curve.borrow().points().expect("points").len(), remaining);
+    }
+    let empty = Curve::sampled(curve.borrow().points().expect("points"), levels, CurveDomain::Hue);
+    assert!(empty.iter().all(|value| (*value - levels / 2.0).abs() < 0.01), "an empty hue curve is at the middle level");
+
+    let (mut tone, value) = graph(CurveDomain::Tone);
+    let end = tone.by_label("Point 1 of 2").expect("first point").center();
+    tone.frame(vec![moved(end)]);
+    tone.frame(vec![secondary(end, true)]);
+    tone.frame(vec![secondary(end, false)]);
+    assert_eq!(value.borrow().points().expect("points").len(), 2, "tone endpoints stay");
+}
+
+/// A graph that fills its width takes a wide room past the default graph's greatest side, and stops growing in height
+/// at `size.plot.grown`, so a wide panel's curve is neither a small square nor taller than the panel needs.
+#[trial]
+fn a_graph_that_fills_its_width_takes_a_wide_room_and_caps_its_height() {
+    fn graph(fill: bool, room: Vec2) -> egui::Rect {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = Curve::smooth(vec![[0.0, 0.0], [255.0, 255.0]]);
+            let graph = CurveGraph::new("Curve", Bind::bound(&mut value));
+            let graph = if fill { graph.fill_width() } else { graph };
+            graph.show(ui);
+        });
+        fixture.room(room);
+        fixture.settle();
+        fixture.by_label("Curve").expect("the graph").rect
+    }
+
+    let grown = style::tokens(Mode::Light, Contrast::Standard).size.plot.grown;
+    let wide = Vec2::new(grown * 2.0, grown * 3.0);
+    let (plain, filled) = (graph(false, wide), graph(true, wide));
+    assert!(filled.width() > plain.width(), "the graph that fills its width is wider than the default one: {filled:?}, {plain:?}");
+    assert!(filled.width() <= wide.x, "it stays inside its room: {filled:?} in {wide:?}");
+    assert!(filled.height() < filled.width(), "past its greatest height it is wider than tall: {filled:?}");
+    assert!(filled.height() <= grown, "no taller than its greatest height: {filled:?}");
+
+    let narrow = Vec2::new(plain.width(), grown * 3.0);
+    let small = graph(true, narrow);
+    assert!(small.height() >= small.width() * 0.99, "below its greatest height it is as tall as it is wide: {small:?}");
+}
+
+/// Both hue tracks cover the same closed spectrum at their respective resolutions.
+#[trial]
+fn hue_tracks_share_the_same_closed_spectrum() {
+    let coarse = crate::ui::adjust::hue_saturation::hue_stops(13);
+    let fine = crate::ui::adjust::hue_saturation::hue_stops(37);
+    assert!(coarse.len() < fine.len());
+    assert_eq!(coarse.first(), coarse.last());
+    assert_eq!(fine.first(), fine.last());
+    assert!(coarse.iter().zip(fine.iter().step_by(3)).all(|(a, b)| a == b));
 }

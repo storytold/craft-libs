@@ -2,6 +2,7 @@
 
 pub(crate) mod crop;
 
+pub(crate) mod display_part;
 pub(crate) mod editor;
 
 pub(crate) mod focus_on_show;

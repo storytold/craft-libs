@@ -115,6 +115,18 @@ pub enum HistogramScale {
     Sqrt,
 }
 
+/// Which way a [`Histogram`](super::Histogram)'s levels run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HistogramAxis {
+    /// Levels run across, counts up: the plot as it is by default.
+    #[default]
+    LevelsAcross,
+    /// Levels run bottom to top and counts to the right, lined up with waveform and parade cells. Selection and
+    /// captions are not shown in this orientation.
+    LevelsUp,
+}
+
 /// How a [`HistogramData`] is drawn by [`paint_bins`](super::paint_bins).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]

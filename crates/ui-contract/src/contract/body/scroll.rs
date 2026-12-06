@@ -13,7 +13,7 @@ use crate::runtime::egui::{repaint, sizing};
 use crate::runtime::env::Env;
 use crate::runtime::lazy;
 use crate::runtime::pass_state;
-use crate::style::{SurfaceKind, UiTokens, scroll_bar_look, surface_style};
+use crate::style::{ScrollBarRest, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_thickness, surface_style};
 use craft_behavior::{Axis, PartKey, ScrollPos, ScrollSpan};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 
@@ -193,7 +193,7 @@ impl BodyHooks<'_> {
     /// The edge fades and the scroll bars over the body. The fades blend the content into the surface it sits on.
     pub(super) fn paint_scroll_bars(&self, ui: &mut Ui, pass: &dyn ContainerPass<'_>, props: &ContainerProps, rtl: bool, env: &Env) {
         let tokens = &*env.tokens;
-        let look = scroll_bar_look(tokens);
+        let look = scroll_bar_look(tokens, env.get::<ScrollBarRest>());
         if let Some(at) = self.view
             && let Some(scroll) = scroll_of(props)
             && let Some(strips) = self.strips(scroll, at)
@@ -337,7 +337,7 @@ impl<'b> BodyHooks<'b> {
 
     pub(super) fn scroll_geometry(&self, props: &ContainerProps, view: Rect, rtl: bool, tokens: &UiTokens) -> Vec<(Bar, ScrollSpan)> {
         let Some(scroll) = scroll_of(props) else { return Vec::new() };
-        let thickness = scroll_bar_look(tokens).thickness;
+        let thickness = scroll_bar_thickness(tokens);
         let (v_on, h_on) = (scroll.vertical_on(), scroll.horizontal_on());
         let (ex, ey) = self.last_extent;
         // An overlay bar's outer edge is the container's: the padding past the view's end edge holds it.

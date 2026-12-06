@@ -274,12 +274,57 @@ pub struct CurveRules {
     pub levels: f32,
     /// Most control points the curve may hold.
     pub max_points: usize,
+    /// What the curve's axes mean, which decides the points that may go.
+    pub domain: CurveDomain,
+}
+
+/// What a curve's axes mean.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CurveDomain {
+    /// A tone curve: the end points stay and two points remain.
+    #[default]
+    Tone,
+    /// A free curve: any point can go, down to none.
+    Free,
+    /// A curve over a periodic hue axis: as `Free`, around the period.
+    Hue,
+}
+
+impl Curve {
+    /// The output level of every input level `0..=levels` through `points`, as `domain` samples them: the monotone
+    /// cubic for `Tone`; for `Hue` one period is padded each side first; `Free` and `Hue` with no points sample the
+    /// middle level.
+    pub fn sampled(points: &[[f32; 2]], levels: f32, domain: CurveDomain) -> Vec<f32> {
+        if domain == CurveDomain::Tone {
+            return Curve::monotone(points, levels);
+        }
+        let count = levels.max(1.0).round() as usize + 1;
+        let mut points: Vec<[f64; 2]> =
+            points.iter().filter(|p| p.iter().all(|v| v.is_finite())).map(|p| [f64::from(p[0]), f64::from(p[1])]).collect();
+        if points.is_empty() {
+            return vec![levels / 2.0; count];
+        }
+        if domain == CurveDomain::Free {
+            return Curve::monotone(&points.iter().map(|p| [p[0] as f32, p[1] as f32]).collect::<Vec<_>>(), levels);
+        }
+        points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let period = f64::from(levels);
+        let padded: Vec<_> = [-period, 0.0, period].into_iter().flat_map(|shift| points.iter().map(move |p| [p[0] + shift, p[1]])).collect();
+        (0..count).map(|k| monotone_at(&padded, k as f64).clamp(0.0, period) as f32).collect()
+    }
 }
 
 impl CurveRules {
     /// The rules of a curve with `levels` levels and at most `max_points` points.
     pub const fn new(levels: f32, max_points: usize) -> CurveRules {
-        CurveRules { levels, max_points }
+        CurveRules { levels, max_points, domain: CurveDomain::Tone }
+    }
+
+    /// The same rules for a curve over `domain`.
+    pub const fn domain(mut self, domain: CurveDomain) -> CurveRules {
+        self.domain = domain;
+        self
     }
 
     /// Adds a point at `v`, kept sorted, and returns its index. A point within
@@ -300,14 +345,17 @@ impl CurveRules {
         Some(i)
     }
 
-    /// Whether point `i` may go: the end points stay, and a curve keeps two points.
-    pub fn can_delete(points: &[[f32; 2]], i: usize) -> bool {
-        points.len() > 2 && i > 0 && i < points.len() - 1
+    /// Whether point `i` may go under this domain's rules.
+    pub fn can_delete(&self, points: &[[f32; 2]], i: usize) -> bool {
+        match self.domain {
+            CurveDomain::Tone => points.len() > 2 && i > 0 && i < points.len() - 1,
+            CurveDomain::Free | CurveDomain::Hue => i < points.len(),
+        }
     }
 
     /// Removes point `i`; false when it may not go.
-    pub fn delete(points: &mut Vec<[f32; 2]>, i: usize) -> bool {
-        if !CurveRules::can_delete(points, i) {
+    pub fn delete(&self, points: &mut Vec<[f32; 2]>, i: usize) -> bool {
+        if !self.can_delete(points, i) {
             return false;
         }
         points.remove(i);
@@ -386,11 +434,11 @@ impl CurveRules {
     }
 
     /// `curve` without point `i`.
-    pub(crate) fn deleted(curve: &Curve, i: usize) -> Option<Curve> {
+    pub(crate) fn deleted(&self, curve: &Curve, i: usize) -> Option<Curve> {
         let mut points = curve.points()?.to_vec();
         let before = points.clone();
         let mut corners = curve.corner_flags();
-        if !CurveRules::delete(&mut points, i) {
+        if !self.delete(&mut points, i) {
             return None;
         }
         follow_corners(&before, &points, &mut corners);

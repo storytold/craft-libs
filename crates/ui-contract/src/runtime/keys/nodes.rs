@@ -14,6 +14,7 @@ pub(crate) fn redirect_node(ctx: &Context, node: Id, owner: Id, part: PartRef) {
     crate::runtime::replay::note_node_owner(ctx, owner);
     current(ctx, |stage| {
         if let Some(entry) = stage.nodes.get_mut(&node_key(node)) {
+            entry.item = Some(node);
             entry.owner = owner;
             entry.part = Some(part);
         }
@@ -57,6 +58,6 @@ pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<Par
     );
     crate::runtime::replay::note_node_owner(ctx, owner);
     current(ctx, |stage| {
-        stage.nodes.insert(node_key(node), Node { owner, part, focusable, numeric, enabled: true, expanded: None, toggle: None });
+        stage.nodes.insert(node_key(node), Node { owner, part, focusable, numeric, enabled: true, expanded: None, toggle: None, item: None });
     });
 }

@@ -8,6 +8,8 @@ craft_ui::words! {
         sort: "table.headerSort" = "Click to sort.";
         move_column: "table.headerMove" = "Drag to move the column.";
         resize: "table.headerResize" = "Drag its edge to resize it.";
+        /// The name of a column's resize grip when the column has no header text: a list/lane divider.
+        divider: "table.columnDivider" = "Column divider";
     }
 }
 

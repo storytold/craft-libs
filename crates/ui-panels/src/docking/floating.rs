@@ -16,7 +16,7 @@ use crate::contract::overlay::{PlacementChange, PlacementKind, Popup, ResizeEdge
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderEdge, HeaderParts, HeaderRegion, Inner, MeasureCx,
     Mount, NoValue, OsFiles, Outcome, Overlay, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, Sizing,
-    WordSetCx as _,
+    WindowKeys, WordSetCx as _,
 };
 use crate::display::Icon;
 use crate::primitives::IconSpec;
@@ -421,6 +421,21 @@ impl<'a> FloatingGroup<'a> {
             files_at: None,
         }
         .label(title)
+    }
+
+    /// The script names of the window's move band and resize grips, which a dock area resolves from its host
+    /// (`DockPanels::source_key`): the body step keys the nodes of the parts it stands; without them they carry none.
+    /// The move band reports its named node only with a key to carry: a window without keys (a `PaneArea` pane) keeps
+    /// its band a bare drag part, so its title row's only buttons are its actions.
+    #[must_use]
+    pub fn keys(mut self, keys: WindowKeys) -> Self {
+        if keys.band.is_some()
+            && let Some(word) = <DockWords as craft_i18n::WordSet>::word("floatingGroup.move")
+        {
+            self.props = self.props.move_name(Label::from(word));
+        }
+        self.props = self.props.window_keys(keys);
+        self
     }
 
     /// The group is the floating window of the dock model that holds `anchor`: a move by its title starts a

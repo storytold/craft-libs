@@ -66,7 +66,7 @@ pub struct ControlRequest {
     /// The request parameters as JSON.
     pub params: Value,
     /// Where the answer goes; the transport reads the other end.
-    pub reply: Sender<ControlResponse>,
+    pub reply: ReplySender,
     /// Requests still queued at this instant are rejected; dispatched work continues.
     pub deadline: Option<Instant>,
     /// Shared with the transport, so when it stops waiting it knows whether the command ran.
@@ -77,13 +77,67 @@ impl ControlRequest {
     /// A request with no deadline and a fresh reply channel (tests, in-process clients).
     pub fn new(method: impl Into<String>, params: Value) -> (Self, Receiver<ControlResponse>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        (Self { method: method.into(), params, reply: tx, deadline: None, dispatch: Dispatch::default() }, rx)
+        (Self { method: method.into(), params, reply: ReplySender::new(tx), deadline: None, dispatch: Dispatch::default() }, rx)
     }
 
     /// `self` with its deadline [`REPLY_DEADLINE`] from now.
     pub fn with_deadline(mut self) -> Self {
         self.deadline = Some(motion::now() + REPLY_DEADLINE);
         self
+    }
+}
+
+/// A sender of the reply with an optional wake function: `send` sends and then calls the wake function, and dropping
+/// the last clone unsent calls it too, so a waiter sees the closed channel at once.
+#[derive(Clone)]
+pub struct ReplySender(std::sync::Arc<ReplyShared>);
+
+struct ReplyShared {
+    sender: std::sync::Mutex<Option<Sender<ControlResponse>>>,
+    wake: std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+    sent: std::sync::atomic::AtomicBool,
+}
+
+impl ReplySender {
+    /// A reply sender over `sender`, with no wake function.
+    pub fn new(sender: Sender<ControlResponse>) -> Self {
+        Self(std::sync::Arc::new(ReplyShared {
+            sender: std::sync::Mutex::new(Some(sender)),
+            wake: std::sync::Mutex::new(None),
+            sent: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+
+    /// Sends `response`, then calls the wake function when one is set.
+    pub fn send(&self, response: ControlResponse) -> Result<(), std::sync::mpsc::SendError<ControlResponse>> {
+        let sender = self.0.sender.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = match sender.as_ref() {
+            Some(sender) => sender.send(response),
+            None => Err(std::sync::mpsc::SendError(response)),
+        };
+        drop(sender);
+        self.0.sent.store(true, std::sync::atomic::Ordering::Release);
+        let wake = self.0.wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+        sent
+    }
+
+    /// Sets the function called after a send and when the last clone is dropped unsent.
+    pub fn on_send(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        *self.0.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
+    }
+}
+
+impl Drop for ReplyShared {
+    fn drop(&mut self) {
+        self.sender.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+        if !self.sent.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(wake) = self.wake.get_mut().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            wake();
+        }
     }
 }
 
@@ -200,10 +254,10 @@ pub struct ControlChannel {
     rx: Receiver<ControlRequest>,
     /// The request [`poll_input`](Self::poll_input) took from `rx` to see that one waits; it runs first.
     held: Option<ControlRequest>,
-    input_waiters: Vec<Sender<ControlResponse>>,
-    job_waiters: Vec<(JobId, Sender<ControlResponse>)>,
-    tree_waiters: Vec<Sender<ControlResponse>>,
-    held_waiters: Vec<(DialogId, u64, Sender<ControlResponse>)>,
+    input_waiters: Vec<ReplySender>,
+    job_waiters: Vec<(JobId, ReplySender)>,
+    tree_waiters: Vec<ReplySender>,
+    held_waiters: Vec<(DialogId, u64, ReplySender)>,
     /// The screenshot queue; the app calls its `issue` and `drain` from its UI and logic phases.
     pub captures: Captures,
 }

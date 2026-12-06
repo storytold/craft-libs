@@ -8,7 +8,7 @@ name = "NewGuideDialog"
 old = "craft_ui::dialog::guides::NewGuideDialog"
 new = "craft_ui::patterns::form_dialogs::NewGuideDialog"
 status = "moved"
-note = "A pattern on `Dialog`: `NewGuideDialog::new(units, Bind<NewGuideValues>)` or `NewGuideDialog::edit(units, guide, preference, values)` (Edit Selected Guides), `.key(GuideKey)`, `.error(Label)`; `.answers(Vec<HostAnswer>)`; `show(ui) -> NewGuideOutput { response, closed, result: Option<Guide>, requests: HostRequests }`. It is a `FormDialog<NewGuideValues>`; a `DialogHost` owns it as `HostedNewGuideDialog`."
+note = "A pattern on `Dialog`: `NewGuideDialog::new(units, Bind<NewGuideValues>)` or `NewGuideDialog::edit(units, guide, preference, values)` (Edit Selected Guides), `.key(GuideKey)`, `.coloring(GuideColoring)`, `.error(Label)`; `.answers(Vec<HostAnswer>)`; `show(ui) -> NewGuideOutput { response, closed, result: Option<Guide>, requests: HostRequests }`. It is a `FormDialog<NewGuideValues>`; a `DialogHost` owns it as `HostedNewGuideDialog`."
 
 [[type]]
 name = "HostedNewGuideDialog"

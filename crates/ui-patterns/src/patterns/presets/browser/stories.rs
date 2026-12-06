@@ -5,7 +5,8 @@ use crate::choice::SwatchFace;
 use crate::contract::{Bind, DropAt, DropPlace, Entry, ListDrag, SelectMode};
 use crate::list::ThumbAspect;
 use crate::patterns::presets::{
-    CellShape, GroupHeads, PresetEvent, PresetFns, PresetFooterOptions, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetTiles, PresetView,
+    CellShape, GroupHeads, PresetEvent, PresetFns, PresetFooterOptions, PresetListStyle, PresetMark, PresetRow, PresetRowMenu, PresetSource,
+    PresetState, PresetTiles, PresetView,
 };
 use crate::primitives::{FacePaint, IconSpec};
 use crate::runtime::env::{Env, Label};
@@ -119,6 +120,45 @@ fn preset_browser_rule_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
         .into()
 }
 
+/// The list of names alone, each group always open under a muted caption title: an export preset menu.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_browser_list_names(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(library_rows));
+    PresetBrowser::new("Export presets", data.bind("state", PresetState::<u32>::new()), &rows)
+        .view_lock(PresetView::List)
+        .list_style(PresetListStyle::Names)
+        .show(ui)
+        .into()
+}
+
+/// Framed cards at the card thumbnail, the name and caption under each picture: a library of templates.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_browser_cards(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(library_rows));
+    PresetBrowser::new("Templates", data.bind("state", PresetState::<u32>::new()), &rows)
+        .view_lock(PresetView::Grid)
+        .tiles(PresetTiles::Cards)
+        .cell_shape(CellShape::ratio(16, 9))
+        .toolbar(true)
+        .show(ui)
+        .into()
+}
+
+/// Framed cards marked as a whole when chosen (`CardMark::Card`): the chosen card is outlined round its picture and
+/// caption, with no ring round the picture, as a template library shows its choice.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never, title = "Cards marked whole")]
+fn preset_browser_cards_marked_whole(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(library_rows));
+    PresetBrowser::new("Templates", data.bind("state", PresetState::<u32>::new()), &rows)
+        .view_lock(PresetView::Grid)
+        .tiles(PresetTiles::Cards)
+        .card_mark(crate::tile_grid::CardMark::Card)
+        .cell_shape(CellShape::ratio(16, 9))
+        .selection(Bind::given(Selection::single(1)))
+        .show(ui)
+        .into()
+}
+
 /// A drop target on the presets (a preset dragged onto another), and a row menu of the host's own rows.
 // PLAN: the sheet's `DropAction` around the browser and `FooterBar` in a `Panel` footer are not shown: their builders are not in this set's bundle.
 #[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
@@ -192,4 +232,66 @@ fn preset_browser_chips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         None => String::from("Nothing selected."),
     };
     StoryOutput::from(out).readout(readout)
+}
+
+/// A list of favourites and a user preset.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_browser_list_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    marks_list(ui, data, craft_theme::variant::Tone::Neutral)
+}
+
+/// Favourites marked in the attention tone (`PresetMark::on_tone`): FilmCraft's Preset Manager stars.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never, title = "List marks in a tone")]
+fn preset_browser_list_marks_toned(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    marks_list(ui, data, craft_theme::variant::Tone::Warn)
+}
+
+fn marks_list(ui: &mut Ui, data: &mut StoryData, tone: craft_theme::variant::Tone) -> StoryOutput {
+    let marks = data.value("marks", vec![true, false, false]).clone();
+    let rows = PresetSource::new(
+        marks,
+        PresetFns::new(|marks: &Vec<bool>, _| {
+            vec![
+                PresetRow::group(10, "Built in", 0),
+                PresetRow::item(1, "Amber", 1).mark(marks[0]).automation_key("amber"),
+                PresetRow::item(2, "Coral", 1).mark(marks[1]).automation_key("coral"),
+                PresetRow::group(20, "Custom", 0),
+                PresetRow::item(3, "Teal", 1).mark(marks[2]).tag("User").automation_key("teal"),
+            ]
+        }),
+    );
+    let out = PresetBrowser::new("Presets", data.bind("marks_state", PresetState::<u32>::new()), &rows)
+        .view_lock(PresetView::List)
+        .toolbar(true)
+        .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), "Favourite {row}").on_tone(tone))
+        .show(ui);
+    let marks = data.value("marks", vec![true, false, false]);
+    for event in &out.events {
+        if let PresetEvent::Mark { target, on, .. } = event
+            && let Some(mark) = marks.get_mut((*target as usize).saturating_sub(1))
+        {
+            *mark = *on;
+        }
+    }
+    out.into()
+}
+
+/// Search matches hidden keywords as well as visible names.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_browser_keywords(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| {
+            vec![
+                PresetRow::item(1, "Amber", 0).caption("Golden").keywords(["warm"]),
+                PresetRow::item(2, "Coral", 0).caption("Pink").keywords(["warm"]),
+                PresetRow::item(3, "Teal", 0).caption("Blue green").keywords(["cool"]),
+            ]
+        }),
+    );
+    PresetBrowser::new("Swatches", data.bind("keywords_state", PresetState::<u32>::new()), &rows)
+        .view_lock(PresetView::Grid)
+        .toolbar(true)
+        .show(ui)
+        .into()
 }

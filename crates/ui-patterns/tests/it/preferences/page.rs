@@ -7,8 +7,8 @@ use craft_ui::contract::{Bind, Entry, Role, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::patterns::preferences::{
-    GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState, PreferencesWindow,
-    PreferencesWords, RowKind, RowSpec,
+    GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState,
+    PreferencesWindow, PreferencesWords, RowKind, RowSpec,
 };
 use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::runtime::words::CommonWords;
@@ -311,6 +311,113 @@ fn a_short_choice_is_a_row_of_segments() {
     assert!(fixture.texts().iter().any(|t| t.text == "Left"), "the other option stays shown beside it");
 }
 
+/// A field label longer than its column has room for on one line.
+const LONG_FIELD: &str = "Name shown above every exported clip when the project is opened on another computer";
+
+/// Two pages; the first holds a text field, a check box and a dropdown, each with a label longer than its room, as a
+/// long translation makes them, and a dropdown whose choices are long too.
+struct LongLabels {
+    choice: String,
+}
+
+impl PreferencesModel for LongLabels {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let choices = vec![
+            Entry::new("first", "Keep the original frame rate of every clip in the sequence"),
+            Entry::new("second", "Conform every clip to the frame rate of the sequence"),
+            Entry::new("third", "Ask each time a clip with another frame rate is added"),
+            Entry::new("fourth", "Use the frame rate of the first clip added to the sequence"),
+        ];
+        vec![
+            PageSpec::new(
+                "general",
+                "General",
+                vec![
+                    RowSpec::new("general.name", LONG_FIELD, RowKind::Text("Clip")),
+                    RowSpec::new(
+                        "general.check",
+                        "Show the full description of a clip in the tooltip that appears when the pointer rests over it on the timeline",
+                        RowKind::Bool(true),
+                    ),
+                    RowSpec::new(
+                        "general.rate",
+                        "What happens to the frame rate of a clip that differs from its sequence's frame rate",
+                        RowKind::choice(&self.choice, choices),
+                    ),
+                ],
+            ),
+            PageSpec::new("advanced", "Advanced", vec![RowSpec::new("advanced.snap", "Snap", RowKind::Bool(false))]),
+        ]
+    }
+    fn set(&mut self, _: &str, value: PrefValue) {
+        if let PrefValue::Choice(choice) = value {
+            self.choice = choice;
+        }
+    }
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, _: &str) {}
+}
+
+impl PreferencesDraft for LongLabels {
+    fn differs(&self) -> bool {
+        false
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&mut self) {}
+}
+
+/// Long labels wrap in the label column, and every control and label of the page stays right of the page list and
+/// inside the window. Guards against long translations running left over the page list or past the window's edge
+/// (#1517), a layout the shared component cases never reach because the window is a pattern.
+#[trial]
+fn long_labels_wrap_in_their_column_and_stay_on_the_page() {
+    let mut model = LongLabels { choice: "first".into() };
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PreferencesWindow::new(Bind::bound(&mut state)).embedded().show(ui, &mut model);
+    });
+    fixture.room(egui::vec2(1100.0, 900.0)).settle();
+    let list = fixture.by_label("Pages").expect("the page list").rect;
+    let window = fixture.by_role(Role::DIALOG).into_iter().next().expect("the window").rect;
+    let inside = |rect: egui::Rect| rect.left() >= list.right() - 0.5 && rect.right() <= window.right() + 0.5;
+
+    let tree = fixture.tree();
+    for role in [Role::TEXT_INPUT, Role::CHECK_BOX, Role::COMBO_BOX] {
+        // The search field sits over the page list, not on the page.
+        let controls: Vec<_> = fixture.by_role(role).into_iter().filter(|control| tree.name_of(control.node) != Some("Search settings")).collect();
+        assert!(!controls.is_empty(), "the page shows a {role:?}");
+        for control in controls {
+            assert!(inside(control.rect), "the {role:?} at {:?} stays between the page list {list:?} and the window's edge {window:?}", control.rect);
+        }
+    }
+
+    let label: Vec<egui::Rect> = fixture
+        .texts()
+        .iter()
+        .filter(|run| {
+            let text = run.text.trim().trim_end_matches(':');
+            !text.is_empty() && LONG_FIELD.contains(text)
+        })
+        .map(|run| run.rect)
+        .collect();
+    assert!(!label.is_empty(), "the long label is painted");
+    let label = label.iter().fold(egui::Rect::NOTHING, |all, rect| all.union(*rect));
+    let one_line = fixture.texts().iter().find(|run| run.text == "Advanced").map(|run| run.rect.height()).expect("a one-line page name");
+    assert!(label.height() > 1.5 * one_line, "the long label wraps onto more lines: {label:?}");
+    assert!(inside(label), "the long label {label:?} stays in its column, right of the page list {list:?}");
+    let pages = fixture.texts().iter().filter(|run| run.text == "General" || run.text == "Advanced").map(|run| run.rect);
+    for name in pages.filter(|rect| list.contains_rect(*rect)) {
+        assert!(!name.intersects(label), "the page name {name:?} and the long label {label:?} do not meet");
+    }
+}
+
 #[trial]
 fn the_search_shows_how_many_settings_match() {
     let mut fixture = fixture();
@@ -319,6 +426,56 @@ fn the_search_shows_how_many_settings_match() {
     let search = fixture.by_label("Search settings").expect("the search field");
     fixture.click(&search).type_text("snap").settle();
     assert!(fixture.texts().iter().any(|t| t.text == "1 match"), "{:?}", fixture.texts().iter().map(|t| &t.text).collect::<Vec<_>>());
+}
+
+/// One page whose Reset Section presses are recorded.
+#[derive(Default)]
+struct Resets {
+    reset: Vec<String>,
+}
+
+impl PreferencesModel for Resets {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        vec![PageSpec::new("general", "General", vec![RowSpec::new("general.snap", "Snap to grid", RowKind::Bool(true))])]
+    }
+    fn set(&mut self, _: &str, _: PrefValue) {}
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, page: &str) {
+        self.reset.push(page.to_owned());
+    }
+}
+
+impl PreferencesDraft for Resets {
+    fn differs(&self) -> bool {
+        false
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&mut self) {}
+}
+
+/// A keyed window keys its page's Reset Section under its own key (`<window key>.reset`), and a press on that node
+/// resets the shown page.
+#[trial]
+fn a_keyed_windows_reset_section_is_keyed_under_the_window() {
+    let model = Rc::new(RefCell::new(Resets::default()));
+    let host = Rc::clone(&model);
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PreferencesWindow::new(Bind::bound(&mut state)).embedded().automation_key("settings").show(ui, &mut *host.borrow_mut());
+    });
+    fixture.room(egui::vec2(1000.0, 700.0)).settle();
+    let keyed = fixture.tree().find_key("settings.reset");
+    let [node] = keyed.as_slice() else { panic!("settings.reset names one node, not {}", keyed.len()) };
+    let target = fixture.target(*node).expect("the Reset Section button is on screen");
+    fixture.click(&target).settle();
+    assert_eq!(model.borrow().reset, vec!["general".to_owned()], "the keyed button resets the shown page");
 }
 
 /// A text row with a placeholder shows it while the field is empty; one without shows none.
@@ -349,4 +506,117 @@ fn a_text_rows_placeholder_shows_while_empty() {
     };
     assert!(shown(true), "the placeholder is painted");
     assert!(!shown(false), "no placeholder, none painted");
+}
+
+/// A page of a tall group and two short ones, its groups in two columns.
+struct Columned;
+
+impl PreferencesModel for Columned {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let check = |key, label| RowSpec::new(key, label, RowKind::Bool(true));
+        let tall = ["One", "Two", "Three", "Four", "Five", "Six"].iter().map(|label| check(*label, *label)).collect();
+        let mut page = PageSpec::new("general", "General", Vec::new()).arrangement(PageArrangement::Two);
+        page.groups = vec![
+            GroupSpec::new(Some("Tall group"), tall),
+            GroupSpec::new(Some("Short group"), vec![check("short.row", "Seven")]),
+            GroupSpec::new(Some("Last group"), vec![check("last.row", "Eight")]),
+        ];
+        vec![page]
+    }
+
+    fn set(&mut self, _: &str, _: PrefValue) {}
+
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn reset_page(&mut self, _: &str) {}
+}
+
+/// The top-left corners of the three group titles of [`Columned`] in a room `width` wide.
+fn columned_titles(width: f32) -> [egui::Pos2; 3] {
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).layout(PreferencesLayout::Classic).show(ui, &mut Columned);
+    });
+    fixture.room(Vec2::new(width, 900.0)).settle();
+    let at = |title: &str| fixture.texts().iter().find(|run| run.text == title).unwrap_or_else(|| panic!("no title {title}")).rect.min;
+    [at("Tall group"), at("Short group"), at("Last group")]
+}
+
+/// Guards `PageArrangement::Two`: each group in order goes to the column shorter so far, so the tall first group
+/// stands alone in the first column and both short groups stack in the second, the columns' tops level.
+#[trial]
+fn a_two_column_page_puts_each_group_in_the_shorter_column() {
+    let [tall, short, last] = columned_titles(1400.0);
+    assert!(short.x > tall.x, "the second group starts the second column: {tall:?} {short:?}");
+    assert!((short.y - tall.y).abs() < 1.0, "the columns' tops are level: {tall:?} {short:?}");
+    assert!((last.x - short.x).abs() < 1.0 && last.y > short.y, "the third group goes under the second, in the shorter column: {short:?} {last:?}");
+}
+
+/// Guards the fallback of `PageArrangement::Two`: a room narrower than `size.dialog.columns` stacks the groups in their
+/// order, in one column.
+#[trial]
+fn a_two_column_page_stacks_its_groups_in_order_in_a_narrow_room() {
+    let [tall, short, last] = columned_titles(420.0);
+    assert!((short.x - tall.x).abs() < 1.0 && (last.x - tall.x).abs() < 1.0, "one column: {tall:?} {short:?} {last:?}");
+    assert!(tall.y < short.y && short.y < last.y, "the groups keep their order: {tall:?} {short:?} {last:?}");
+}
+
+/// A two-column page whose first group holds a line of buttons that does not wrap, so the group is wider than half the
+/// room but fits the whole of it.
+struct WideGroup;
+
+/// The buttons of [`WideGroup`]'s line, the last named so the trial can find it.
+const BUTTONS: [&str; 6] = ["First button", "Second button", "Third button", "Fourth button", "Fifth button", "Last button"];
+
+impl PreferencesModel for WideGroup {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let wide = RowSpec::new("wide.buttons", "Buttons", RowKind::CustomRows);
+        let mut page = PageSpec::new("general", "General", Vec::new()).arrangement(PageArrangement::Two);
+        page.groups = vec![
+            GroupSpec::new(Some("Wide group"), vec![wide]),
+            GroupSpec::new(Some("Next group"), vec![RowSpec::new("next.row", "Seven", RowKind::Bool(true))]),
+        ];
+        vec![page]
+    }
+
+    fn set(&mut self, _: &str, _: PrefValue) {}
+
+    fn custom_row(&mut self, ui: &mut Ui, _: &str) -> bool {
+        craft_ui::layout_components::Row::new().show(ui, |ui, _| {
+            for label in BUTTONS {
+                let _ = Button::new(label).show(ui);
+            }
+        });
+        false
+    }
+
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn reset_page(&mut self, _: &str) {}
+}
+
+/// Guards `PageArrangement::Two` with a group wider than half the room: its line neither runs into the second column
+/// nor past the room's end edge.
+#[trial]
+fn a_two_column_page_keeps_both_columns_in_the_room_when_a_group_is_wider_than_half() {
+    let width = 1100.0;
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).layout(PreferencesLayout::Classic).show(ui, &mut WideGroup);
+    });
+    fixture.room(Vec2::new(width, 900.0)).settle();
+    let texts = fixture.texts();
+    let at = |text: &str| texts.iter().find(|run| run.text == text).unwrap_or_else(|| panic!("no text {text}")).rect;
+    let (wide, next, last) = (at("Wide group"), at("Next group"), at("Last button"));
+    let stacked = (next.min.x - wide.min.x).abs() < 1.0 && next.min.y > last.max.y;
+    assert!(stacked || last.max.x <= next.min.x, "the line runs into the next column: {wide:?} {last:?} {next:?}");
+    assert!(last.max.x <= width, "the line's last button stays inside the room: {last:?}");
 }

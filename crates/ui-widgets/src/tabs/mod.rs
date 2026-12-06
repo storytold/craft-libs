@@ -6,7 +6,10 @@ mod words;
 mod rules;
 pub(crate) mod tab;
 
-pub use rules::{CloseSide, DocumentTabLook, FitMode, OverflowMenu, OverflowPlace, PanelTabLook, TabCloseLook, TabKind, TextTabLook, close_side};
+pub use rules::{
+    CloseSide, DialogTabLook, DocumentTabLook, FitMode, OverflowMenu, OverflowPlace, PanelTabLook, TabAlign, TabCloseLook, TabKind, TabSpacing,
+    TabWidth, TextTabLook, close_side,
+};
 pub use tab::{Tab, TabOutput, TabPartEvent, TabRole, TabStyle};
 pub use words::TabWords;
 
@@ -14,8 +17,8 @@ pub use words::TabWords;
 pub(crate) mod document;
 pub(crate) mod strip;
 
-pub use document::{DocumentTab, DocumentTabs, DocumentTabsEvent, DocumentTabsOutput};
-pub use strip::{StripEnd, StripLayout, TabRoles, TabStrip, TabStripOutput, TabStripStyle, TornOff};
+pub use document::{DocumentTab, DocumentTabs, DocumentTabsEvent, DocumentTabsOutput, TabCloses};
+pub use strip::{StripEnd, StripLayout, TabEntryKeys, TabRoles, TabStrip, TabStripOutput, TabStripStyle, TornOff};
 pub use words::StripWords;
 
 mod content_entry;

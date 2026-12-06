@@ -23,6 +23,68 @@ use egui::{Color32, ColorImage, Key, Modifiers, Pos2, TouchPhase, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+#[trial]
+fn a_fitted_view_refits_on_resize_and_a_kept_zoom_does_not() {
+    use craft_behavior::PixelSize;
+    use craft_ui::canvas::Rulers;
+
+    let view = Rc::new(Cell::new(FullWindowView::new()));
+    let output = Rc::new(Cell::new(None));
+    let rerun = Rc::new(Cell::new(false));
+    let passes = Rc::new(Cell::new(0));
+    let room = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let (held, observed, again, counted, outer) = (view.clone(), output.clone(), rerun.clone(), passes.clone(), room.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut options = NavigationOptions::default();
+        options.wheel = WheelScheme::Zoom;
+        options.animated_zoom = false;
+        let rect = ui.available_rect_before_wrap();
+        outer.set(rect);
+        if again.get() {
+            counted.set(counted.get() + 1);
+        }
+        let shown = held.get().settled(rect, PixelSize::new(2000, 1500), ui.pixels_per_point(), &ZoomScheme::PHOTOSHOP);
+        let mut zero = Point::ZERO;
+        let result = Canvas::new("Document")
+            .view(shown.view())
+            .fitted(shown.is_fit())
+            .document(shown.target())
+            .navigation(options)
+            .with_rulers(Some(Rulers::new("Rulers", Bind::bound(&mut zero))))
+            .show(ui, |_, _| {});
+        if let Some(next) = result.output.view {
+            observed.set(Some(next));
+            held.set(shown.took(next));
+        } else {
+            held.set(shown);
+        }
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("exercise a second pass without the wheel input");
+        }
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    let first = view.get();
+    assert!(first.is_fit());
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let fitted = view.get();
+    assert!(fitted.is_fit() && fitted.device_zoom() > first.device_zoom());
+    let rect = fitted.view().rect;
+    assert!(rect.min.x > room.get().min.x && rect.min.y > room.get().min.y, "rulers inset the fitted view");
+    let corners = fitted.view().quad(craft_behavior::kurbo::Rect::new(0.0, 0.0, 2000.0, 1500.0));
+    assert!(corners.into_iter().all(|p| rect.expand(0.1).contains(p)));
+    fixture.frame(vec![pointer::moved(rect.center())]);
+    output.set(None);
+    rerun.set(true);
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    rerun.set(false);
+    assert!(passes.get() >= 2, "the wheel frame ran a second pass");
+    let zoomed = view.get();
+    assert!(output.get().is_some_and(|next| next.zoom != fitted.view().zoom));
+    assert!(!zoomed.is_fit() && zoomed.device_zoom() > fitted.device_zoom());
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    assert!((view.get().device_zoom() - zoomed.device_zoom()).abs() < 1e-6);
+}
+
 /// A canvas over a large document with Touchpad Glide set to `touchpad_glide`, whose view starts 210 points short of
 /// the document's right edge with the pointer over it, so a fast [`swipe`] (150 points) lifts 60 points short of it:
 /// the fixture and the view it shows.

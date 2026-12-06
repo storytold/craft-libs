@@ -1,6 +1,6 @@
 //! `runtime::install`: adds the runtime plugin once and sets the egui options the runtime owns.
 
-use crate::runtime::egui::{clipboard, input, output, plugin};
+use crate::runtime::egui::{clipboard, files, input, output, plugin};
 use crate::runtime::env::{self, SystemReader, system};
 use crate::runtime::pen::PenSource;
 use crate::runtime::{commands, frame, pen, windows};
@@ -52,12 +52,16 @@ pub struct InstallSpec {
     /// Where the context's background work (document faces, texture loads) runs while no host is installed; none
     /// runs it on `craft_host::default_jobs()`. A host's jobs come first.
     pub jobs: Option<Arc<dyn Jobs>>,
+    /// On wasm32, carry a dropped file the page can read only asynchronously by reference (`OsFile::handle`) instead of
+    /// reading its whole content. Without it every app keeps the byte read.
+    pub drops_by_reference: bool,
     /// Whether the app runs eframe's windowless root (`RootViewportMode::Windowless`): the root has no OS window, and
     /// every window the app shows, its documents included, is a child. See `docs/craft-framework.md` 2.2.
     pub windowless_root: bool,
-    /// Where a native build opens the URLs a pass asks for (`Cx::open_url`, egui's `OpenUrl`); none leaves them in the
-    /// output for the integration, which opens nothing when eframe is built without its `links` feature. The browser
-    /// build leaves them to the integration either way.
+    /// Where a native build opens the URLs a pass asks egui for (its `OpenUrl` commands; `Cx::open_url` goes through
+    /// `OpenRequest` and the host's `open::run` instead); none leaves them in the output for the integration, which
+    /// opens nothing when eframe is built without its `links` feature. The browser build leaves them to the
+    /// integration either way.
     pub links: Option<LinkOpener>,
 }
 
@@ -101,6 +105,7 @@ impl InstallSpec {
             stories: false,
             clipboard: None,
             jobs: None,
+            drops_by_reference: false,
             windowless_root: false,
             links: None,
         }
@@ -116,6 +121,12 @@ impl InstallSpec {
     /// Runs the context's background work on `jobs` while no host is installed.
     pub fn jobs(mut self, jobs: Arc<dyn Jobs>) -> Self {
         self.jobs = Some(jobs);
+        self
+    }
+
+    /// Carries browser drops by reference instead of reading their contents immediately.
+    pub fn drops_by_reference(mut self) -> Self {
+        self.drops_by_reference = true;
         self
     }
 
@@ -252,6 +263,7 @@ pub fn install(ctx: &Context, spec: InstallSpec) -> Result<(), InstallError> {
     pen::install(ctx, spec.pen);
     env::install_jobs(ctx, spec.jobs);
     clipboard::install(ctx, spec.clipboard);
+    files::install(ctx, spec.drops_by_reference);
     output::install_links(ctx, spec.links);
     if spec.windowless_root {
         crate::runtime::egui::root::declare(ctx);

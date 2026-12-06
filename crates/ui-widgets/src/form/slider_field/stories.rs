@@ -12,6 +12,11 @@ use egui::Ui;
 const PERCENT: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 const CAP: f64 = 80.0;
 
+#[story(SliderField<'static>, covers = [], drive = Drive::Type("150"))]
+fn slider_field_soft_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    SliderField::new("Gain", data.bind("gain", 75.0), PERCENT).numeric_range(0.0..=200.0).show(ui).into()
+}
+
 /// The caption and number field over the slider.
 #[story(SliderField<'static>, covers = [Default], drive = Drive::Type("25"))]
 fn slider_field(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

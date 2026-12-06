@@ -11,8 +11,8 @@ mod words;
 
 pub use editor::{CurveEditor, CurveEditorOutput, CurveRows};
 pub(crate) use graph::PlotLook;
-pub use graph::{CurveChannel, CurveSampler, PointHandles};
-pub use model::{Curve, CurveRules};
+pub use graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurvePlot, CurveSampler, PointHandles};
+pub use model::{Curve, CurveDomain, CurveRules};
 pub use preview::CurvePreview;
 pub(crate) use preview::paint_preview;
 pub use ramp::ToneRamp;

@@ -924,6 +924,31 @@ fn encloses(points: &[Pos2], at: Pos2) -> bool {
     edges.filter(|(a, b)| (a.y > at.y) != (b.y > at.y) && at.x < a.x + (at.y - a.y) / (b.y - a.y) * (b.x - a.x)).count() % 2 == 1
 }
 
+/// A provided picture's host is asked with the size the picture is laid out at in the pass: a closer view asks a larger
+/// frame, so a monitor decodes at the size shown.
+#[trial]
+fn a_provided_picture_asks_its_frame_at_the_size_it_is_laid_out() {
+    let zoom = Rc::new(Cell::new(1.0));
+    let sizes = Rc::new(RefCell::new(Vec::new()));
+    let (current, seen) = (zoom.clone(), sizes.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(50.0, 50.0), current.get());
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::provided("Picture", PixelSize::new(100, 100), |size| {
+                seen.borrow_mut().push(size);
+                None
+            })
+            .show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS).settle();
+    let before = sizes.borrow().last().copied().expect("the provider is asked");
+    zoom.set(2.0);
+    fixture.frame(Vec::new());
+    let after = sizes.borrow().last().copied().expect("the provider is asked after the zoom");
+    assert!(after.x > before.x && after.y > before.y, "the closer view asks a larger frame: {before:?} then {after:?}");
+}
+
 /// A canvas at `pixels_per_point` showing a display of `document`, with no checkerboard, through whatever view `view`
 /// holds at each frame.
 fn sampling_canvas(document: Rc<Document>, view: Rc<Cell<CanvasView>>, pixels_per_point: f32) -> Fixture {
