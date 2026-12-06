@@ -10,6 +10,8 @@
 //! of 1/[`TINT_SCALE`] of Duv. A positive tint is a white above the locus (towards green), so the
 //! correction that removes it adds magenta; a negative tint is a white below the locus.
 
+use std::sync::OnceLock;
+
 use crate::{Mat3, RgbSpace, Xy, bradford};
 
 /// Tint units per unit of Duv.
@@ -98,33 +100,35 @@ pub fn temp_tint_to_xy(t: f64, tint: f64) -> Xy {
 /// chromaticity with no (u, v) coordinates (NaN, or on the line where their denominator is 0)
 /// reads as 6500 K with no tint.
 pub fn xy_to_temp_tint(p: Xy) -> (f64, f64) {
+    const LO: f64 = 1e6 / MAX_TEMPERATURE;
+    const HI: f64 = 1e6 / MIN_TEMPERATURE;
+    const STEP: f64 = 5.0;
+    const POINTS: usize = ((HI - LO) / STEP) as usize + 1;
+    static LOCUS: OnceLock<[(f64, f64); POINTS]> = OnceLock::new();
+
     let (u, v) = xy_to_uv(p);
     if !(u.is_finite() && v.is_finite()) {
         return (6500.0, 0.0);
     }
-    let dist = |m: f64| {
-        let (lu, lv) = locus_uv(1e6 / m);
-        (u - lu).powi(2) + (v - lv).powi(2)
-    };
-    let (lo, hi) = (1e6 / MAX_TEMPERATURE, 1e6 / MIN_TEMPERATURE);
-    // A scan every 5 mired, then a golden-section search around the best step.
-    let mut best = lo;
+    let dist = |(lu, lv): (f64, f64)| (u - lu).powi(2) + (v - lv).powi(2);
+    // The coarse grid is shared. Refine the closest point with the full locus formula.
+    let grid = LOCUS.get_or_init(|| std::array::from_fn(|i| locus_uv(1e6 / (LO + i as f64 * STEP))));
+    let mut best = 0;
     let mut best_d = f64::MAX;
-    let mut m = lo;
-    while m <= hi {
-        let d = dist(m);
+    for (i, &point) in grid.iter().enumerate() {
+        let d = dist(point);
         if d < best_d {
             best_d = d;
-            best = m;
+            best = i;
         }
-        m += 5.0;
     }
-    let (mut a, mut b) = ((best - 5.0).max(lo), (best + 5.0).min(hi));
+    let best = LO + best as f64 * STEP;
+    let (mut a, mut b) = ((best - STEP).max(LO), (best + STEP).min(HI));
     let g = 0.618_033_988_75;
     for _ in 0..60 {
         let c = b - g * (b - a);
         let d = a + g * (b - a);
-        if dist(c) < dist(d) { b = d } else { a = c }
+        if dist(locus_uv(1e6 / c)) < dist(locus_uv(1e6 / d)) { b = d } else { a = c }
     }
     let t = 1e6 / ((a + b) / 2.0);
     let (lu, lv) = locus_uv(t);
@@ -191,6 +195,15 @@ mod tests {
                 assert!((t2 - t).abs() / t < 0.01, "{t} {tint} -> {t2}");
                 assert!((tint2 - tint).abs() < 1.0, "{t} {tint} -> {tint2}");
             }
+        }
+    }
+
+    #[test]
+    fn both_ends_of_the_white_balance_search_are_reachable() {
+        for t in [MIN_TEMPERATURE, MAX_TEMPERATURE] {
+            let (found_t, found_tint) = xy_to_temp_tint(temp_tint_to_xy(t, 0.0));
+            assert!((found_t - t).abs() < 0.001, "{t} K returned {found_t} K");
+            assert!(found_tint.abs() < 0.001, "{t} K returned tint {found_tint}");
         }
     }
 
