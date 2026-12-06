@@ -6,7 +6,8 @@ use craft_behavior::EditEvent;
 use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::FakeLayers;
-use craft_layers::ui::panel::{LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove};
+use craft_layers::ui::options::LayersSettings;
+use craft_layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove};
 use craft_layers::ui::tree::{LayerPart, LayerRowKey, LayerTree as _};
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, ListDrag, Tracked};
@@ -135,6 +136,52 @@ fn a_mask_thumbnail_dropped_on_another_layer_moves_the_mask_there() {
     assert_eq!(mask_drops(&seen), [MaskMove::new(MASKED, LayerPart::LayerMask, 4, true)], "Alt copies");
     drag_onto(&mut fixture, from, "Levels 1");
     assert_eq!(mask_drops(&seen), [], "Levels 1 has a layer mask already");
+}
+
+/// The same named slot is legal with the group's children open or closed.
+#[trial]
+fn a_host_rule_applies_to_the_resolved_layer_move() {
+    for expanded in [false, true] {
+        let mut tree = FakeLayers::sample();
+        tree.layers[0].open = expanded;
+        tree.keep_background_at_bottom = true;
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let preview = Rc::new(RefCell::new(None));
+        let pending = Rc::clone(&preview);
+        let mut settings = LayersSettings::default();
+        settings.options.preview_on_canvas_when_reordering = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let out = LayersPanel::new(&tree).settings(&settings).show(ui);
+            *pending.borrow_mut() = out.drop_preview;
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL).settle();
+        let from = node(&fixture, "Title").center();
+        let background = node(&fixture, "Background").rect;
+        let x = background.center().x;
+        let above = Pos2::new(x, background.top() + 1.0);
+        let below = Pos2::new(x, background.bottom() - 1.0);
+        let expected = LayerMove::new(vec![4], 9, LayerPosition::Before, false);
+        let drops = || {
+            seen.borrow_mut()
+                .drain(..)
+                .filter_map(|event| match event {
+                    LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(movement), .. }) => Some(movement),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        fixture.drag_hold_at(from, below - from).idle(2);
+        assert!(preview.borrow().is_none(), "the refused destination has no preview");
+        fixture.release_at(below).idle(2);
+        assert!(drops().is_empty(), "the refused destination emits no move");
+        fixture.drag_hold_at(from, above - from).idle(2);
+        assert_eq!(preview.borrow().as_ref(), Some(&expected));
+        fixture.release_at(above).idle(2);
+        assert_eq!(drops(), [expected]);
+    }
 }
 
 /// A drag from another panel's row, whose `ListDrag` the target panel takes as the host's payload, is reported with the
