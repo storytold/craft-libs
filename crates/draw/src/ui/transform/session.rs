@@ -176,9 +176,9 @@ struct TransformDraft<W> {
 /// The draft of one Free Transform: the source frame, the box and its V skew, the app's warp in
 /// the Warp phase, the mode and interpolation, and the session's undo steps.
 ///
-/// - Changes only through [`apply`](Self::apply). [`settle`](Self::settle), once per pass, records
-///   an undo step whenever the draft has come to rest changed: once per drag, typing run or run
-///   of arrow nudges within the [nudge pause](Self::nudge_pause).
+/// - Changes through [`apply`](Self::apply) and [`apply_grouped_preset`](Self::apply_grouped_preset).
+///   [`settle`](Self::settle), once per pass, records a step when a drag, typing run or run of
+///   arrow nudges within the [nudge pause](Self::nudge_pause) comes to rest.
 /// - [`undo`](Self::undo) and [`redo`](Self::redo) are the app's Edit commands while the session is
 ///   open; both are refused while a drag runs, so the app cancels the drag first (`UndoDuringGesture`).
 ///   The session binds no key.
@@ -205,6 +205,8 @@ pub struct TransformSession<W = ()> {
     nudge_pause: Option<f64>,
     /// When the latest arrow nudge was applied (the `now` of [`apply`](Self::apply)).
     last_nudge: Option<f64>,
+    /// The pending rest is a run of opt-in presets, which can span quiet passes.
+    grouped_presets: bool,
     /// See [`revision`](Self::revision).
     revision: u64,
 }
@@ -232,6 +234,7 @@ impl<W: TransformWarp> TransformSession<W> {
             reference_point: false,
             nudge_pause: None,
             last_nudge: None,
+            grouped_presets: false,
             revision: 0,
         }
     }
@@ -396,6 +399,9 @@ impl<W: TransformWarp> TransformSession<W> {
     pub fn apply(&mut self, edit: TransformEdit<W>, now: f64) -> Option<TransformRequest<W>> {
         // pc: crates/ui-egui/src/tools/transform_tool/commit.rs:352 (`intercept`: presets, warp
         // refusal), :13 (`commit`); begin.rs:736 (`leave_warp`).
+        if std::mem::take(&mut self.grouped_presets) {
+            self.record_rest();
+        }
         let nudge = matches!(&edit, TransformEdit::Box(EditEvent::Set { .. }));
         self.changed |= !matches!(
             edit,
@@ -413,9 +419,8 @@ impl<W: TransformWarp> TransformSession<W> {
             }),
             TransformEdit::Mode(mode) => self.mode = mode,
             TransformEdit::Preset(preset) => {
-                if self.draft.warp.is_none() {
-                    let (kx, ky, angle) = preset.scale_and_turn();
-                    self.draft.state = self.draft.state.scaled_about_pivot(kx, ky).turned_about_pivot(angle);
+                if let Some(state) = self.preset_state(preset) {
+                    self.draft.state = state;
                 }
             }
             TransformEdit::Interpolation(interpolation) => self.interpolation = interpolation,
@@ -449,6 +454,33 @@ impl<W: TransformWarp> TransformSession<W> {
         None
     }
 
+    /// Applies a rotate or flip preset as part of one undo step for consecutive calls, even across
+    /// idle passes. An ordinary [`apply`](Self::apply), Undo or Redo ends the run. The pending
+    /// change is immediately available to Undo. Use ordinary `TransformEdit::Preset` for presets
+    /// that should settle into their own steps. Ignored during a gesture or in the Warp phase.
+    pub fn apply_grouped_preset(&mut self, preset: TransformPreset) {
+        if self.dragging() {
+            return;
+        }
+        let Some(state) = self.preset_state(preset).filter(|state| *state != self.draft.state) else { return };
+        if !self.grouped_presets {
+            self.last_nudge = None;
+            self.record_rest();
+            self.grouped_presets = true;
+        }
+        self.draft.state = state;
+        self.changed = self.draft != self.rested;
+        self.revision += 1;
+    }
+
+    fn preset_state(&self, preset: TransformPreset) -> Option<BoxState> {
+        if self.draft.warp.is_some() {
+            return None;
+        }
+        let (kx, ky, angle) = preset.scale_and_turn();
+        Some(self.draft.state.scaled_about_pivot(kx, ky).turned_about_pivot(angle))
+    }
+
     /// Enter, a click outside, a double click inside or the bar's ✓: ends any running gesture and
     /// answers [`TransformRequest::Apply`] with [`result`](Self::result), or
     /// [`TransformRequest::CloseUntouched`] when the session is [untouched](Self::is_untouched).
@@ -472,7 +504,8 @@ impl<W: TransformWarp> TransformSession<W> {
     /// edits, with `busy` true while the app has a pointer button down, a text field focused or a
     /// warp drag running (PhotoCraft `commit.rs:258`). The session adds its own gesture and the
     /// nudge pause: within [`nudge_pause`](Self::nudge_pause) seconds of the latest nudge it is
-    /// still busy, so a run of nudges is one step.
+    /// still busy, so a run of nudges is one step. A grouped preset run stays open during quiet
+    /// passes until an ordinary edit, Undo or Redo ends it.
     pub fn settle(&mut self, now: f64, busy: bool) {
         // pc: crates/ui-egui/src/tools/transform_tool/commit.rs:258 (`track_steps`), :270
         // (`nudge`).
@@ -483,7 +516,7 @@ impl<W: TransformWarp> TransformSession<W> {
         if !nudging {
             self.last_nudge = None;
         }
-        if !(busy || self.dragging() || nudging) {
+        if !(busy || self.dragging() || nudging || self.grouped_presets) {
             self.record_rest();
         }
     }
@@ -504,21 +537,21 @@ impl<W: TransformWarp> TransformSession<W> {
     }
 
     /// Moves whenever what [`can_undo`](Self::can_undo), [`can_redo`](Self::can_redo) or whether a
-    /// [`warp`](Self::warp) is open report may change: an undo step recorded or taken, the Warp phase opened
-    /// or closed. A new session starts at 0, where nothing can be undone or redone and no warp is open, so
-    /// an app keys what it shows of those on this number.
+    /// [`warp`](Self::warp) is open report may change: an undo step recorded or taken, a grouped
+    /// preset applied, the Warp phase opened or closed. A new session starts at 0, where nothing can
+    /// be undone or redone and no warp is open, so an app keys what it shows of those on this number.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
     /// Whether [`undo`](Self::undo) has a step to take back.
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        (self.grouped_presets && self.changed) || self.history.can_undo()
     }
 
     /// Whether [`redo`](Self::redo) has a step to replay.
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        !(self.grouped_presets && self.changed) && self.history.can_redo()
     }
 
     /// The box's right-click menu: Free Transform, Scale, Rotate, Skew, Distort, Perspective, Warp,
@@ -609,6 +642,7 @@ impl<W: TransformWarp> TransformSession<W> {
         if self.dragging() {
             return false;
         }
+        self.grouped_presets = false;
         self.last_nudge = None;
         self.record_rest();
         let moved = self.history.step(&mut self.draft, step);
