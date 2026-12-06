@@ -879,12 +879,15 @@ impl BodyHooks<'_> {
         if opening && bound_scroll.is_none() {
             *stage.session::<ScrollState>(sub(id, "scroll")) = ScrollState::default();
         }
-        self.last_extent = stage.session::<ScrollState>(sub(id, "scroll")).extent;
+        // The read step peeks the state and leaves it in context data: the body's own measuring runs (`past_end_start`)
+        // and the reads of its regions (`BodyCx::child_at_view_start`) read it there during the run. The update and
+        // record steps write it through the stage.
+        let state = MemoryStage::peek_session::<ScrollState>(&ctx, sub(id, "scroll"));
+        self.last_extent = state.extent;
         self.scroll_bound = bound_scroll.is_some();
         let held = match bound_scroll {
             Some(pos) => pos,
             None => {
-                let state = stage.session::<ScrollState>(sub(id, "scroll"));
                 self.anchor = state.anchor;
                 ScrollPos { x: state.offset.0, y: state.offset.1 }
             }
@@ -930,7 +933,7 @@ impl BodyHooks<'_> {
         }
         // A move of the area's own ends a glide; a child reveal starts one. A running glide moves the offset toward
         // its aim.
-        self.glide = if self.moved { None } else { stage.session::<ScrollState>(sub(id, "scroll")).glide };
+        self.glide = if self.moved { None } else { state.glide };
         if let Some(child) = crate::contract::child_reveal(&ctx, id, quiet) {
             self.glide = Some(Glide { child, to: None, running: false });
         }
@@ -951,7 +954,7 @@ impl BodyHooks<'_> {
                 self.glide = None;
             }
         }
-        let follows = stage.session::<ScrollState>(sub(id, "scroll")).follow_end.unwrap_or(true);
+        let follows = state.follow_end.unwrap_or(true);
         self.follows_end = scroll.anchor == crate::contract::ScrollAnchor::End && follows;
         if self.follows_end && !self.moved {
             self.offset.y = f64::from((self.last_extent.1 - view.y).max(0.0));

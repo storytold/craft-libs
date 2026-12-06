@@ -37,16 +37,6 @@ impl crate::contract::cx::BodyCx<'_> {
         let at_end = most > lazy::ANCHOR_SLACK && offset >= most - lazy::ANCHOR_SLACK;
         let wanted: egui::IdMap<usize> =
             keys.iter().enumerate().map(|(index, key)| (lazy::lazy_child(self.container, lazy::lazy_key(key)), index)).collect();
-        eprintln!(
-            "DIAG a_jump_tab_reveals_its_section_and_stays_lit_until_the_view_moves: child_at_view_start container {:?} measuring {} extent {:?} view {:?} offset {offset} most {most} at_end {at_end} noted {} matched {:?} wanted {:?}",
-            self.container,
-            crate::runtime::measure::active(ctx),
-            state.extent,
-            starts.view,
-            starts.at.len(),
-            starts.from_content().map(|(id, at)| (id, wanted.get(&id).copied(), along(at))).take(8).collect::<Vec<_>>(),
-            wanted.keys().collect::<Vec<_>>()
-        );
         starts
             .from_content()
             .filter_map(|(id, at)| wanted.get(&id).map(|&index| (index, along(at))))
@@ -117,12 +107,6 @@ pub(super) fn past_end_start(ctx: &Context, id: Id, props: &ContainerProps) -> O
 /// along each axis the area scrolls, never below zero. `WhenScrolling` adds it only where the content alone overflows
 /// the view, as `overflow_inset` reads it; with no child noted there is no room.
 pub(super) fn past_end_room(scroll: Scroll, extent: Vec2, view: Vec2, last_start: Option<Vec2>) -> Vec2 {
-    if scroll.past_end != PastEnd::None {
-        eprintln!(
-            "DIAG room_past_the_end_lets_the_last_child_reach_the_view_start_and_none_past_a_tall_one: past_end_room {:?} content {extent:?} view {view:?} last start {last_start:?}",
-            scroll.past_end
-        );
-    }
     let Some(last) = last_start else { return Vec2::ZERO };
     let room = |on: bool, extent: f32, view: f32, last: f32| {
         let adds = match scroll.past_end {
