@@ -55,8 +55,9 @@ impl Shows {
     }
 
     /// The panels hidden in the dock at `side` (`None`: panels outside every dock). A dock that shows keeps the host's
-    /// `hide`; a hidden one keeps the host's `Except` while the shell hides only the panels (Shift+Tab), and nothing
-    /// under Tab.
+    /// `hide`, except that while the shell hides only the panels (Shift+Tab) a dock shows only because its edge
+    /// reveals it, and then shows every panel; a hidden one keeps the host's `Except` while the shell hides only the
+    /// panels, and nothing under Tab.
     fn resolved(self, hide: HidePanels<'_>, side: Option<DockEdge>) -> HidePanels<'_> {
         let shows = match side {
             Some(DockEdge::Start) => self.start,
@@ -64,6 +65,7 @@ impl Shows {
             _ => self.other,
         };
         match hide {
+            HidePanels::Except(_) if shows && self.panels_hidden => HidePanels::None,
             _ if shows => hide,
             HidePanels::Except(_) if self.panels_hidden => hide,
             _ => HidePanels::All,
