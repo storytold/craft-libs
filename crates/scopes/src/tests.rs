@@ -668,3 +668,91 @@ fn perf_scopes_at_1080p() {
         println!("{k:?} {wt:?}/{pt:?}: {:.3} ms", t.elapsed().as_secs_f64() * 1000.0 / reps as f64);
     }
 }
+
+fn edges(w: usize, h: usize, data: &[u8], sensitivity: u8) -> Vec<bool> {
+    let mut p = peaking::Peaking::default();
+    p.fill(&Frame::Rgba8 { width: w, height: h, stride: w * 4, data }, sensitivity).unwrap();
+    (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| p.is_edge(x, y)).collect()
+}
+
+#[test]
+fn peaking_marks_checker_edges_and_leaves_flat_areas() {
+    let (w, h, cell) = (64, 48, 8);
+    let data = rgba8(w, h, |x, y| {
+        let v = if x < 32 { if (x / cell + y / cell) % 2 == 0 { 40 } else { 200 } } else { 120 };
+        [v, v, v]
+    });
+    let m = edges(w, h, &data, 50);
+    for y in 0..h {
+        for x in 0..30 {
+            let (cx, cy) = (x % cell, y % cell);
+            let inside = (1..cell - 1).contains(&cx) && (1..cell - 1).contains(&cy);
+            let on_inner_edge = (cx == 0 && x > 0) || (cx == cell - 1 && x < 31) || (cy == 0 && y > 0) || (cy == cell - 1 && y < h - 1);
+            if on_inner_edge {
+                assert!(m[y * w + x], "checker edge at {x},{y}");
+            }
+            if inside {
+                assert!(!m[y * w + x], "inside a cell at {x},{y}");
+            }
+        }
+        for x in 34..w {
+            assert!(!m[y * w + x], "flat grey at {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn peaking_threshold_follows_sensitivity() {
+    assert!(peaking::threshold(0) > peaking::threshold(50) && peaking::threshold(50) > peaking::threshold(100));
+    assert_eq!(peaking::threshold(200), peaking::threshold(100));
+    // a soft ramp of one level per pixel (gradient 8/255), then a steep one of four (32/255)
+    let w = 64;
+    let data = rgba8(w, 3, |x, _| {
+        let v = if x < 32 { 60 + x as u8 } else { 92 + 4 * (x as u8 - 32) };
+        [v, v, v]
+    });
+    let count = |m: &[bool], xs: std::ops::Range<usize>| xs.filter(|x| m[w + x]).count();
+    assert_eq!(count(&edges(w, 3, &data, 0), 0..w), 0, "insensitive: neither ramp");
+    let high = edges(w, 3, &data, 100);
+    assert_eq!(count(&high, 2..30), 0, "the soft ramp stays even at 100");
+    assert_eq!(count(&high, 34..62), 28, "the steep ramp is marked at 100");
+}
+
+#[test]
+fn peaking_in_a_crop_matches_the_whole_frame_inside_it() {
+    let (w, h) = (40, 30);
+    let data = rgba8(w, h, |x, y| {
+        let v = ((x * 37 + y * 101) % 7 * 30) as u8;
+        [v, v / 2, 255 - v]
+    });
+    let whole = edges(w, h, &data, 60);
+    let (x0, y0, cw, ch) = (10, 8, 16, 12);
+    let mut p = peaking::Peaking::default();
+    p.fill(&Frame::Rgba8 { width: cw, height: ch, stride: w * 4, data: &data[(y0 * w + x0) * 4..] }, 60).unwrap();
+    for y in 1..ch - 1 {
+        for x in 1..cw - 1 {
+            assert_eq!(p.is_edge(x, y), whole[(y0 + y) * w + x0 + x], "{x},{y} inside the crop");
+        }
+    }
+}
+
+#[test]
+fn peaking_reads_nv12_luma_and_refuses_bad_frames() {
+    let (w, h) = (16, 4);
+    let y: Vec<u8> = (0..w * h).map(|i| if i % w < 8 { 16 } else { 235 }).collect();
+    let uv = vec![128u8; w * h / 2];
+    let mut p = peaking::Peaking::default();
+    let frame = Frame::Nv12 { width: w, height: h, y: &y, y_stride: w, uv: &uv, uv_stride: w, matrix: Matrix::Bt709, range: Range::Limited };
+    p.fill(&frame, 50).unwrap();
+    assert!(p.is_edge(7, 1) && p.is_edge(8, 1), "black to white in limited range");
+    assert!(!p.is_edge(2, 1) && !p.is_edge(13, 1), "flat on either side");
+    assert!(!p.is_edge(w, 0) && !p.is_edge(0, h), "outside the frame");
+    let short = [0u8; 8];
+    assert!(p.fill(&Frame::Rgba8 { width: 4, height: 4, stride: 16, data: &short }, 50).is_err());
+    assert_eq!((p.width(), p.height()), (0, 0), "a refused frame leaves no samples");
+    assert!(!p.is_edge(0, 0));
+    for (w, h) in [(0, 0), (1, 1), (1, 5), (5, 1)] {
+        let flat = rgba8(w, h, |_, _| [255, 0, 0]);
+        assert!(edges(w, h, &flat, 100).iter().all(|e| !e), "{w}x{h} flat");
+    }
+}
