@@ -2,7 +2,9 @@
 
 use craft_ui::contract::Level;
 use craft_ui::testing::trial;
-use craft_ui_gallery::viewer::{Catalog, ComponentInfo, GallerySettings, PanelId, TabName, Viewer, Workspace, default_for, load_layout, open_tabs, save_layout};
+use craft_ui_gallery::viewer::{
+    Catalog, ComponentInfo, GallerySettings, PanelId, TabName, Viewer, Workspace, default_for, load_layout, open_tabs, save_layout,
+};
 
 const COMPONENTS: [PanelId; 6] = [PanelId::Components, PanelId::Stories, PanelId::Properties, PanelId::Inspect, PanelId::Overview, PanelId::Tokens];
 const THEME: [PanelId; 5] = [PanelId::Preview, PanelId::Detail, PanelId::Problems, PanelId::AppSizes, PanelId::Tokens];

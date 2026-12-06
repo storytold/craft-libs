@@ -87,9 +87,7 @@ fn values(axis: VariantAxis, themes: &ThemeList) -> Vec<Value> {
             .into_iter()
             .map(|(contrast, label)| value(label, Look { contrast: Some(contrast), ..Look::default() }))
             .collect(),
-        VariantAxis::Size => {
-            DENSITIES.0.iter().map(|choice| value(choice.label, Look { density: Some(choice.value), ..Look::default() })).collect()
-        }
+        VariantAxis::Size => DENSITIES.0.iter().map(|choice| value(choice.label, Look { density: Some(choice.value), ..Look::default() })).collect(),
         VariantAxis::Direction => {
             DIRECTIONS.0.iter().map(|choice| value(choice.label, Look { direction: Some(choice.value), ..Look::default() })).collect()
         }

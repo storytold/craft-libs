@@ -13,7 +13,8 @@ use craft_theme_editor::ThemeList;
 use craft_ui::buttons::Button;
 use craft_ui::contract::Show as _;
 use craft_ui::contract::{
-    CommandSet, Commands as _, Gap, MemoProps, MemoView, Outbox, Pad, Props as _, ShowContainer as _, Sizing, StoryLayout, Surface, ThemeScope, Tracked,
+    CommandSet, Commands as _, Gap, MemoProps, MemoView, Outbox, Pad, Props as _, ShowContainer as _, Sizing, StoryLayout, Surface, ThemeScope,
+    Tracked,
 };
 use craft_ui::display::{InspectLayers, InspectOverlay, Shade, Text};
 use craft_ui::layout_components::{Grid, Stack};
@@ -344,7 +345,18 @@ pub struct BodyShown {
 impl StoryBody<'_> {
     /// The body of `story` on `surface`, in the window's look, with ungated wheel takers.
     pub fn new(key: impl Into<String>, story: StoryRegistration, surface: Surface, room: f32, panel_pad: Pad) -> Self {
-        StoryBody { key: key.into(), story, surface, room, look: Look::default(), themes: None, gated: false, panel_pad, caption: None, inspect: None }
+        StoryBody {
+            key: key.into(),
+            story,
+            surface,
+            room,
+            look: Look::default(),
+            themes: None,
+            gated: false,
+            panel_pad,
+            caption: None,
+            inspect: None,
+        }
     }
 
     /// The story on its surface, in the shell around the body: its dialogs open over the shell's view.
