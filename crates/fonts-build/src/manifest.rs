@@ -69,6 +69,9 @@ impl ManifestEntry {
 /// The `role` of an interface face.
 pub const UI_ROLE: &str = "ui";
 
+/// Default manifest file relative to a `craft-fonts` checkout.
+pub const DEFAULT_MANIFEST: &str = "fonts/manifest.txt";
+
 /// The `role` of the monospace face (JetBrains Mono): the Monospace stack leads with the embedded face that has it.
 pub const MONO_ROLE: &str = "mono";
 

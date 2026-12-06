@@ -636,3 +636,66 @@ fn a_required_tab_hash_mismatch_names_the_latin_manifest() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn embeds_from_custom_opt_in_manifest() {
+    let scratch = Scratch::new("custom-manifest");
+    let dir = scratch.0.join("craft-fonts");
+    std::fs::create_dir_all(dir.join("fonts")).unwrap();
+    let ttf = tiny_font(&[(0x5D0, 0x5EA, None)], &[]);
+    std::fs::write(dir.join("fonts/heebo.ttf"), &ttf).unwrap();
+    std::fs::write(dir.join("fonts/david.ttf"), &ttf).unwrap();
+    std::fs::write(dir.join("fonts/OFL.txt"), b"licence").unwrap();
+    std::fs::write(
+        dir.join("fonts/opt-in-manifest.txt"),
+        "Heebo | Variable | fonts/heebo.ttf | Hebr,Latn | OFL-1.1 | fonts/OFL.txt | 00 | src\n\
+         David Libre | Regular | fonts/david.ttf | Hebr,Latn | OFL-1.1 | fonts/OFL.txt | 00 | src\n",
+    )
+    .unwrap();
+    let r = run(Embed::new().manifest("fonts/opt-in-manifest.txt"), Some(&dir), Some("1"));
+    assert_eq!(r.result.unwrap(), ["Heebo Variable", "David Libre Regular"]);
+    let r = run(Embed::documents(&["David Libre"]).manifest("fonts/opt-in-manifest.txt"), Some(&dir), Some("1"));
+    assert_eq!(r.result.unwrap(), ["David Libre Regular"]);
+}
+
+#[test]
+fn serve_outside_checkout_names_selected_manifest() {
+    use crate::embed::{Face, Serve};
+    use crate::parse_manifest;
+
+    let scratch = Scratch::new("serve-custom-manifest");
+    let dir = scratch.0.join("craft-fonts");
+    std::fs::create_dir_all(dir.join("fonts/a")).unwrap();
+    let font = dir.join("fonts/a/a.ttf");
+    std::fs::write(&font, b"a").unwrap();
+    let served = scratch.0.join("served");
+    let custom_manifest = dir.join("fonts/opt-in-manifest.txt");
+    std::fs::write(&custom_manifest, "Sans | Regular | ../secret.txt | Hebr,Latn | OFL-1.1 | fonts/OFL.txt | 00 | src\n").unwrap();
+
+    // `Embed::new().manifest(...).serve(...)` reports `fonts/opt-in-manifest.txt` when selection rejects an escaping path.
+    let r = run(Embed::new().manifest("fonts/opt-in-manifest.txt").serve(&served, "fonts/"), Some(&dir), Some("1"));
+    assert!(matches!(&r.result, Err(Error::OutsideCheckout { manifest, .. }) if manifest == &custom_manifest), "{:?}", r.result);
+
+    // `Serve::copy` preserves each face's manifest path in `Error::OutsideCheckout`.
+    let mut entry = parse_manifest("Sans | Regular | fonts/a/a.ttf | Hebr,Latn | OFL-1.1 | ../secret.txt | 00 | src\n").unwrap().pop().unwrap();
+    entry.licence_file = "../secret.txt".to_owned();
+    let face = Face { manifest: custom_manifest.clone(), entry, path: font, index: 0, cut: false, sha256: "00".to_owned() };
+    let serve = Serve { dir: served, url_prefix: "fonts/".to_owned() };
+    let mut cargo = Vec::new();
+    let err = serve.copy(&dir, &[face], &mut cargo).unwrap_err();
+    assert!(matches!(&err, Error::OutsideCheckout { manifest, .. } if manifest == &custom_manifest), "{err:?}");
+}
+
+#[test]
+fn manifest_path_outside_checkout_is_rejected() {
+    let scratch = Scratch::new("manifest-outside");
+    let dir = scratch.0.join("craft-fonts");
+    std::fs::create_dir_all(dir.join("fonts")).unwrap();
+    let secret = scratch.0.join("secret.txt");
+    std::fs::write(&secret, "Sans | Regular | fonts/a.ttf | Latn | OFL-1.1 | fonts/OFL.txt | 00 | src\n").unwrap();
+
+    for rel in [Path::new("../secret.txt"), secret.as_path()] {
+        let r = run(Embed::new().manifest(rel), Some(&dir), Some("1"));
+        assert!(matches!(&r.result, Err(Error::OutsideCheckout { .. })), "{rel:?}: {:?}", r.result);
+    }
+}
