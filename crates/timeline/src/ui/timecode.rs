@@ -42,7 +42,8 @@ pub enum TimecodeLook {
     #[default]
     Standard,
     /// FilmCraft's: Enter commits and gives up the focus, as Escape does; the large field is the large body type with
-    /// tabular figures; a panel row's caption names the monitor first ("Program \u{b7} Current Time").
+    /// tabular figures; a panel row's caption names the monitor first ("Program \u{b7} Current Time"); a panel too
+    /// short for its rows shows the rows that fit and hides the rest, with no scroll bar, as production's did.
     Video,
 }
 
@@ -655,6 +656,8 @@ impl<'a> TimecodePanel<'a> {
         let TimecodePanel { label, settings, text, key, scale } = self;
         let words = Env::of(ui).words::<TimecodeWords>();
         let source_first = Env::of(ui).get::<TimecodeLook>() == TimecodeLook::Video;
+        // Under the video look rows past the panel's height hide instead of scrolling into view.
+        let drop_past_room = source_first;
         let name = label.as_str().to_owned();
         let mut changed = false;
         let mut held = Held::new(settings);
@@ -700,7 +703,6 @@ impl<'a> TimecodePanel<'a> {
                 button.show(ui).response
             };
             let add_height = Row::new().fill_width().align(RowAlign::End).measure_in(ui, Proposal::Min, |ui, _| add_button(ui)).y;
-            let height = ui.available_height();
             // A filling first row leaves the room of the row under it, as production's short panel kept two rows.
             let second = texts.get(1).map_or(0.0, |shown| {
                 gap + TimecodeReadout::new(shown.spoken.clone(), &shown.value, &shown.caption)
@@ -714,20 +716,30 @@ impl<'a> TimecodePanel<'a> {
             let room = ui.max_rect();
             let split = (room.bottom() - add_height).max(room.top());
             let rows_room = Rect::from_min_max(room.min, egui::pos2(room.right(), split));
+            // A filling first row leaves the room of the row under it in the rows' view.
+            let first_most = (rows_room.height() - second).max(0.0);
             Stack::new().scroll(Scroll::vertical()).id_salt("timecodeRows").show_at(ui, rows_room, |ui, _| {
+                let mut bottom = rows_room.top();
                 for (at, (row, shown)) in before.rows.iter().zip(&texts).enumerate() {
                     let mut readout = TimecodeReadout::new(shown.spoken.clone(), &shown.value, &shown.caption)
                         .captions(before.captions)
                         .accent(at == 0)
                         .scale(scale);
                     if at == 0 && scale == TimecodeScale::FillWidth {
-                        readout = readout.max_height((height - add_height - second).max(0.0));
+                        readout = readout.max_height(first_most);
+                    }
+                    // Under the video look the rows show while they fit the view, as production's: each row after the
+                    // first shows only while its least height still fits under the rows before it (half a point of
+                    // slack, as a filling first row leaves exactly the second row's room).
+                    if drop_past_room && at > 0 && bottom + gap + readout.measure_in(ui, Proposal::Min).y > rows_room.bottom() + 0.5 {
+                        break;
                     }
                     let row_key = key.as_ref().map(|key| part_key(key, &format!("row.{at}")));
                     if let Some(key) = &row_key {
                         readout = readout.automation_key(key.clone());
                     }
                     let readout = readout.show(ui);
+                    bottom = readout.rect.bottom();
                     let ran = Menu::context(words.menu.clone(), &readout)
                         .show(ui, |ui, _| row_menu(ui, &words, row, removable, row_key.as_deref()))
                         .inner
