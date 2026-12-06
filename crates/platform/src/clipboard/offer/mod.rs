@@ -220,7 +220,8 @@ pub(super) fn read_text(offer: &mut Offer, limit: u64) -> Option<Result<Option<S
 }
 
 /// The copied files, read in one opening of the clipboard with the list counted in its block before any name is
-/// copied: `TooLarge` past `limit` files or a block of more than `MAX_FILE_LIST_BYTES` (64 MiB) (Windows). `None`
+/// copied: `TooManyFiles` past `limit` files and `TooLarge` for a block of more than `MAX_FILE_LIST_BYTES` (64 MiB)
+/// (Windows). `None`
 /// where arboard reads the list.
 #[cfg(not(all(unix, not(target_os = "macos"))))]
 pub(super) fn read_files(offer: &mut Offer, limit: usize) -> Option<Result<Option<Vec<std::path::PathBuf>>, ClipboardError>> {

@@ -169,7 +169,8 @@ pub(super) fn text(_state: &mut State, limit: u64) -> Result<Option<String>, Cli
 }
 
 /// The copied files (`CF_HDROP`), counted in the list's block before any name is copied ([`drop_files_within`]):
-/// `TooLarge` when the block is larger than [`MAX_FILE_LIST_BYTES`] or names more than `limit` files, and
+/// `TooLarge` when the block is larger than [`MAX_FILE_LIST_BYTES`], `TooManyFiles` when it names more than `limit`
+/// files, and
 /// `Ok(None)` when the block cannot be read, is not a whole list, or its paths cannot be read.
 pub(super) fn files(_state: &mut State, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
     let _open = open()?;
@@ -186,7 +187,7 @@ pub(super) fn files(_state: &mut State, limit: usize) -> Result<Option<Vec<PathB
     }
     match drop_files_within(&block, limit) {
         Some(true) => {}
-        Some(false) => return Err(ClipboardError::TooLarge { limit: limit as u64 }),
+        Some(false) => return Err(ClipboardError::TooManyFiles { limit }),
         None => return Ok(None),
     }
     let mut files = Vec::new();
