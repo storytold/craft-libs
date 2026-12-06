@@ -73,7 +73,7 @@ impl From<std::io::Error> for SpeechError {
 pub struct Options {
     /// ISO 639-1 language code; `None` = detect from the first 30 s.
     pub language: Option<String>,
-    /// Label speakers ([`diarize`]); otherwise every word gets speaker 0.
+    /// Label speakers ([`diarize`]); otherwise words carry no speaker (`None`).
     pub diarize: bool,
     /// Upper bound for the number of speakers found.
     pub max_speakers: usize,

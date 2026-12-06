@@ -69,6 +69,7 @@ impl Whisper {
         let cfg: Config = serde_json::from_slice(&read("config.json")?).map_err(|e| SpeechError::Model(format!("config.json: {e}")))?;
         let gen_cfg: serde_json::Value = serde_json::from_slice(&read("generation_config.json")?).unwrap_or_default();
         let tok = Tokenizer::from_json(&String::from_utf8_lossy(&read("tokenizer.json")?))?;
+        check_vocab(&tok, cfg.vocab_size)?;
         let weights = read("model.safetensors")?;
         let alignment_heads = alignment_heads(&cfg, &gen_cfg)?;
         let mut suppress: Vec<u32> =
@@ -217,7 +218,14 @@ fn alignment_heads(cfg: &Config, generation: &serde_json::Value) -> Result<Vec<(
                 }
                 Ok((layer, head))
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()
+            // Each head counts once: repeats would only multiply the alignment tensor (4,096 copies
+            // of one head is gigabytes), and unique heads are bounded by the decoder's size.
+            .map(|mut heads| {
+                let mut seen = std::collections::HashSet::new();
+                heads.retain(|head| seen.insert(*head));
+                heads
+            });
     }
     let first_layer = cfg.decoder_layers / 2;
     let count = cfg
@@ -229,6 +237,18 @@ fn alignment_heads(cfg: &Config, generation: &serde_json::Value) -> Result<Vec<(
         return Err(bad("alignment-head fallback is too large"));
     }
     Ok((first_layer..cfg.decoder_layers).flat_map(|layer| (0..cfg.decoder_attention_heads).map(move |head| (layer, head))).collect())
+}
+
+/// Every control and language token the decoder indexes logits with must be inside the model's
+/// vocabulary; a `tokenizer.json` from another model would otherwise panic on the first slice.
+fn check_vocab(tok: &Tokenizer, vocab_size: usize) -> Result<(), SpeechError> {
+    let controls =
+        [Some(tok.eot), Some(tok.sot), Some(tok.transcribe), tok.translate, Some(tok.no_timestamps), tok.no_speech, Some(tok.timestamp_begin)];
+    let languages = tok.languages.iter().map(|(_, id)| Some(*id));
+    match controls.into_iter().chain(languages).flatten().find(|&id| id as usize >= vocab_size) {
+        Some(id) => Err(SpeechError::Model(format!("tokenizer.json: token {id} is outside the model's vocabulary of {vocab_size}"))),
+        None => Ok(()),
+    }
 }
 
 fn softmax_at(x: &[f32], i: usize) -> f32 {
@@ -385,6 +405,32 @@ mod tests {
             max_target_positions: 448,
             vocab_size: 51_865,
         }
+    }
+
+    fn tokenizer(language: u32, timestamp_begin: u32) -> Tokenizer {
+        let json = format!(
+            r#"{{"model":{{"vocab":{{"a":0}}}},"added_tokens":[
+            {{"id":50257,"content":"<|endoftext|>"}},{{"id":50258,"content":"<|startoftranscript|>"}},
+            {{"id":{language},"content":"<|en|>"}},{{"id":50359,"content":"<|transcribe|>"}},
+            {{"id":50363,"content":"<|notimestamps|>"}},{{"id":{timestamp_begin},"content":"<|0.00|>"}}]}}"#
+        );
+        Tokenizer::from_json(&json).unwrap()
+    }
+
+    #[test]
+    fn tokens_outside_the_vocabulary_are_rejected_at_load() {
+        let vocab = config(4, 6).vocab_size;
+        assert!(check_vocab(&tokenizer(50259, 50364), vocab).is_ok());
+        assert!(check_vocab(&tokenizer(50259, 60_000), vocab).is_err(), "timestamp_begin past the vocabulary");
+        assert!(check_vocab(&tokenizer(60_000, 50364), vocab).is_err(), "a language past the vocabulary");
+    }
+
+    #[test]
+    fn repeated_alignment_heads_count_once() {
+        let repeated = serde_json::json!({ "alignment_heads": vec![[1, 2]; 4_096] });
+        assert_eq!(alignment_heads(&config(4, 6), &repeated).unwrap(), vec![(1, 2)]);
+        let distinct = serde_json::json!({ "alignment_heads": [[3, 0], [2, 5], [3, 0]] });
+        assert_eq!(alignment_heads(&config(4, 6), &distinct).unwrap(), vec![(3, 0), (2, 5)]);
     }
 
     #[test]

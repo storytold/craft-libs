@@ -3,7 +3,8 @@
 //! Never downloads. Looks for the model in `$CRAFT_ASR_MODELS_DIR/<id>/`, then
 //! `<repo>/target/models/<id>/` (put a model there by hand, or point `CRAFT_ASR_MODELS_DIR` at
 //! the models folder of an app that downloaded one). Speech samples are
-//! `<repo>/target/fixtures/speech/**/<name>.f32` (mono 16 kHz little-endian f32) with the
+//! `<repo>/target/fixtures/speech/<folder>/<name>.f32`, one folder deep (mono 16 kHz
+//! little-endian f32), with the
 //! reference text in `<name>.txt`; without either the test prints SKIPPED.
 #![cfg(feature = "candle")]
 

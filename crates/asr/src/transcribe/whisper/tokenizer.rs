@@ -75,7 +75,7 @@ impl Tokenizer {
         let translate = get("<|translate|>");
         let mut languages: Vec<(String, u32)> = special
             .iter()
-            .filter(|(k, id)| **id > sot && translate.is_none_or(|t| **id < t) && k.starts_with("<|") && k.ends_with("|>"))
+            .filter(|(k, id)| **id > sot && translate.is_none_or(|t| **id < t) && k.len() >= 4 && k.starts_with("<|") && k.ends_with("|>"))
             .map(|(k, id)| (k[2..k.len() - 2].to_string(), *id))
             .collect();
         languages.sort_by_key(|x| x.1);
@@ -186,6 +186,17 @@ mod tests {
         assert!(seen.iter().copied().eq(0..=255u8));
         assert_eq!(t.get(&'!'), Some(&b'!'));
         assert_eq!(t.get(&'\u{120}'), Some(&b' '));
+    }
+
+    #[test]
+    fn a_three_character_special_token_is_not_sliced_as_a_language() {
+        // `<|>` both starts with `<|` and ends with `|>`; slicing out its middle used to panic.
+        let json = r#"{"model":{"vocab":{"a":0}},"added_tokens":[
+            {"id":1,"content":"<|endoftext|>"},{"id":2,"content":"<|startoftranscript|>"},
+            {"id":3,"content":"<|>"},{"id":4,"content":"<|en|>"},{"id":5,"content":"<|transcribe|>"},
+            {"id":6,"content":"<|notimestamps|>"},{"id":7,"content":"<|0.00|>"}]}"#;
+        let tok = Tokenizer::from_json(json).map_err(|e| e.to_string());
+        assert!(tok.as_ref().is_ok_and(|t| t.language_token("en") == Some(4)), "{:?}", tok.err());
     }
 
     #[test]

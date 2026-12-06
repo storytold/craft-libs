@@ -128,8 +128,11 @@ too-high sample rate, a zero or too-many channel count, a partial frame, an over
 and so are damaged manifests, unsafe names, wrong sizes and digests, and hostile `config.json`
 dimensions. A non-finite *sample* is not an error: conversion sanitizes it (NaN becomes silence,
 an infinity the nearest bound), so one bad sample cannot discard a block.
-Model files are at most 1 GiB each and 64 per model; a transcript keeps at most the configured
-number of segments (100,000 by default). A whole-file transcript labels at most 1,024 speakers,
+Model files are at most 1 GiB each and 64 per model. A streaming transcript keeps at most the
+configured number of segments (`Limits::max_segments`, 100,000 by default). A whole-file
+`Transcript` has no word cap of its own: decoding stops at 224 tokens per 30-second window,
+so its size follows the length of the audio the caller passes in. It labels at most 1,024
+speakers,
 and speaker clustering keeps a single speaker when a recording splits into more than 256
 chunks (stretches of speech between pauses), because its work grows with the cube of that count.
 
