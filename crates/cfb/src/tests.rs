@@ -287,3 +287,24 @@ fn child_lookup_uses_a_sorted_index() {
     let cf = CompoundFile::open(&b).unwrap();
     assert_eq!(cf.read_path("cc").unwrap(), b"aa");
 }
+
+#[test]
+fn directory_chain_terminated_by_freesect_is_readable() {
+    let bytes = write_streams(Version::V3, &[("s", &[0u8; 100])]).unwrap();
+    let mut b = bytes.clone();
+    let fat_sector = u32::from_le_bytes(b[76..80].try_into().unwrap()) as usize;
+    let mut d = u32::from_le_bytes(b[48..52].try_into().unwrap());
+    loop {
+        let off = 512 + fat_sector * 512 + d as usize * 4;
+        let next = u32::from_le_bytes(b[off..off + 4].try_into().unwrap());
+        if next == ENDOFCHAIN {
+            break;
+        }
+        d = next;
+    }
+    let off = 512 + fat_sector * 512 + d as usize * 4;
+    b[off..off + 4].copy_from_slice(&FREESECT.to_le_bytes());
+    let cf = CompoundFile::open(&b).unwrap();
+    assert_eq!(cf.read_path("s").unwrap(), vec![0u8; 100]);
+    assert!(directory_names(&b, &Limits::default()).is_some());
+}

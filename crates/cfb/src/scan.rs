@@ -47,11 +47,10 @@ pub fn directory_names(bytes: &[u8], limits: &Limits) -> Option<Vec<String>> {
     let mut names = Vec::new();
     let mut id = u32_at(bytes, 48);
     for _ in 0..max_sectors {
-        if id == ENDOFCHAIN {
+        if id == ENDOFCHAIN || id > MAXREGSECT {
+            // `FREESECT` (and any other value above `MAXREGSECT`) ends the chain: some writers
+            // terminate a directory chain with `FREESECT` instead of `ENDOFCHAIN`.
             return Some(names);
-        }
-        if id > MAXREGSECT {
-            return None;
         }
         for e in sector(id)?.as_chunks::<128>().0 {
             // an allocated entry's name length counts its terminating NUL: 2 to 64 bytes
