@@ -125,6 +125,8 @@ impl Reveal {
                 }
             }
             ChromeToggle::PanelsKeepTools if !(self.hidden || self.chrome) => self.panels_hidden = !self.panels_hidden,
+            // Under the Tab reveal, Shift+Tab's hidden dock shows again and the bars stay.
+            ChromeToggle::ShowPanels if self.tab && self.dock => self.dock = false,
             ChromeToggle::ShowPanels => {
                 if self.hidden || self.chrome || self.panels_hidden {
                     self.hidden = false;

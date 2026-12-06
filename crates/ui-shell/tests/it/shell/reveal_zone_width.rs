@@ -160,6 +160,10 @@ fn shift_tab_in_full_screen_flips_the_end_dock_alone() {
     let without_dock = shift_tab(&mut windows, &mut mode);
     assert_eq!(docks(&without_dock), (true, false, false), "Shift+Tab under the Tab reveal hides the end dock alone");
     assert_eq!(slot_keys(&without_dock), ["title", "options"], "and the bars stay");
+    request_chrome_toggle(&windows.ctx, ViewportId::ROOT, ChromeToggle::ShowPanels);
+    let shown = settled(&mut windows, &mut mode);
+    assert_eq!(docks(&shown), (true, true, true), "ShowPanels brings the dock Shift+Tab hid back");
+    assert_eq!(slot_keys(&shown), ["title", "options"], "and keeps the bars the Tab reveal shows");
 
     mode = ScreenMode::Standard;
     settled(&mut windows, &mut mode);

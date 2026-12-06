@@ -1181,6 +1181,8 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         let Some(Node::Dock { columns, .. }) = layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
         let (natural, cards) = docks.dock(edge);
         let flow = Flow::new(body.rect, rtl);
+        // The dock holds its rect against the canvas beneath: a press on its empty body is the dock's.
+        crate::runtime::pointer::hold_ground(ui, id.with(("over dock", edge)), rect);
         pass.dock(ui, body, DockPlan { edge, columns, rect, flow, open: open.clone(), natural, cards });
     }
     // A group of those docks whose host view shows apart from the tree shows after its dock, over the canvas too.
