@@ -69,7 +69,7 @@ pub(crate) fn build_type(data: &[u8]) -> Option<u8> {
 }
 
 /// The animation an atom's body gives shape `shape`, with its place in the slide's order and the
-/// paragraph levels built one by one; `None` when the shape isn't built. `master` is the build
+/// paragraph levels built one by one (0: no paragraph build); `None` when the shape isn't built. `master` is the build
 /// type of the master placeholder a placeholder follows (`None` for other shapes).
 pub(crate) fn read(data: &[u8], shape: ShapeId, scheme: &crate::convert::Scheme, master: Option<Option<u8>>) -> Option<(i16, Animation, u8)> {
     let flags = u16::from_le_bytes([*data.get(4)?, *data.get(5)?]);
@@ -118,24 +118,27 @@ pub(crate) fn read(data: &[u8], shape: ShapeId, scheme: &crate::convert::Scheme,
         },
         ..Default::default()
     };
-    let depth = if BY_LEVEL.contains(&build) && text_build == TextBuild::ByParagraph { build - 1 } else { 1 };
+    let depth = if BY_LEVEL.contains(&build) { build - 1 } else { 0 };
     Some((order, anim, depth))
 }
 
-/// A by-paragraph build over `depth` levels (more than one) as one animation per paragraph:
-/// each filled paragraph above that depth on its own step, deeper ones with the paragraph
-/// before. `None` when that is what a plain by-paragraph build does anyway.
+/// A by-paragraph build over `depth` levels as one animation per paragraph: each filled
+/// paragraph above that depth on its own step, deeper ones with the paragraph before, each step
+/// by word or letter when the build is. `None` when a plain by-paragraph build does that anyway.
 pub(crate) fn split_levels(a: &Animation, depth: u8, text: &craft_pptx::text::TextBody) -> Option<Vec<Animation>> {
     use craft_pptx::anim::build_filled;
     let filled: Vec<(usize, u8)> = text.paragraphs.iter().enumerate().filter(|(_, p)| build_filled(p)).map(|(i, p)| (i, p.level)).collect();
     let top = filled.iter().map(|(_, l)| *l).min()?;
-    if depth <= 1 || !filled.iter().any(|(_, l)| *l > top && *l < depth) || text.paragraphs.len() > craft_pptx::anim::MAX_BUILD_PARAGRAPHS {
+    let sub = matches!(a.text_build, TextBuild::ByWord | TextBuild::ByLetter);
+    let differs = sub || depth > 1 && filled.iter().any(|(_, l)| *l > top && *l < depth);
+    if depth == 0 || !differs || text.paragraphs.len() > craft_pptx::anim::MAX_BUILD_PARAGRAPHS {
         return None;
     }
     let mut out: Vec<Animation> = vec![];
     for (i, level) in filled {
         let own = level < depth || out.is_empty();
-        let mut step = Animation { paragraph: Some(i as u32), text_build: TextBuild::AsOne, ..a.clone() };
+        let text_build = if sub { a.text_build } else { TextBuild::AsOne };
+        let mut step = Animation { paragraph: Some(i as u32), text_build, ..a.clone() };
         if !own {
             // With the paragraph it belongs to, after the same delay.
             step.start = AnimStart::WithPrevious;
