@@ -65,7 +65,7 @@ pub fn to_file(theme: &ThemeDef) -> Result<ThemeFile, FormatErrors> {
 }
 
 /// What is wrong at one place in a file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub enum ErrorKind {
     /// The file is over [`MAX_THEME_BYTES`].
     TooLarge {
@@ -145,7 +145,7 @@ pub enum ErrorKind {
 }
 
 /// One problem in a file, with its JSON path.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct FormatError {
     /// The JSON path: object keys from the top. Empty for the whole file.
     pub path: Vec<String>,
@@ -201,7 +201,7 @@ impl std::error::Error for FormatError {}
 
 /// Every problem found in a file. File-level errors (too large, not JSON, wrong schema) come
 /// alone; field errors are all reported together.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct FormatErrors(pub Vec<FormatError>);
 
 impl FormatErrors {

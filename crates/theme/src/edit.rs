@@ -10,10 +10,11 @@ use crate::format::FormatErrors;
 use crate::id::{AppId, IconPackId};
 use crate::ramp::Mode;
 use crate::theme::{AppOverrides, ContrastIntent, EdgeSeed, ModePins, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants};
-use crate::tokens::{ColorToken, KnobShape, RadiusSet, WellShape};
+use crate::tokens::{ColorToken, KnobShape, RadiusSet, StatusKind, WellShape};
+use crate::values::ColorSource;
 
 /// One of the six seed colours.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub enum Seed {
     /// The grey family and its tint.
     Neutral,
@@ -69,7 +70,7 @@ impl Seed {
 
 /// Which pin map of a theme an edit writes: the theme's own or an app's, Standard contrast or
 /// High.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub struct PinSlot {
     /// The app whose section is written; `None` for the theme's own pins.
     pub app: Option<AppId>,
@@ -139,7 +140,7 @@ pub enum ShapeValue {
 }
 
 /// Which field of the shape a [`ShapeValue`] holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub enum ShapeField {
     /// [`ShapeSeed::radius`].
     Radius,
@@ -221,7 +222,7 @@ pub struct PinEntry {
 }
 
 /// One editable value of a theme.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub enum Key {
     /// [`ThemeDef::name`].
     Name,
@@ -317,6 +318,11 @@ pub enum Edit {
 }
 
 impl Edit {
+    /// The value the edit writes: the key [`diff`] reports for it.
+    pub fn key(&self) -> Key {
+        self.target().0
+    }
+
     fn target(&self) -> (Key, Option<Value>) {
         match self {
             Edit::SetSeed { seed, color } => (Key::Seed(*seed), Some(Value::Color(*color))),
@@ -338,13 +344,67 @@ impl Edit {
 }
 
 /// `theme` with `edit` applied, or the errors [`ThemeDef::validate`] reports for the result: a
-/// mode the theme's variants leave out, a translucent surface pin, a reference cycle, a bad
-/// length. `theme` is not changed.
+/// pin for a mode the theme's variants leave out, a translucent surface pin, a reference cycle, a
+/// bad length. Setting the variants also drops the pins (the theme's and each app's, Standard and
+/// High contrast) and mode seeds of a mode the new variants leave out, so turning a mode off is
+/// accepted and [`diff`] lists what it dropped as removed. `theme` is not changed.
 pub fn apply(theme: &ThemeDef, edit: &Edit) -> Result<ThemeDef, FormatErrors> {
     let (key, value) = edit.target();
     let mut out = theme.clone();
     write(&mut out, &key, value);
+    if let Edit::SetMeta(Meta::Variants(variants)) = edit {
+        drop_absent_modes(&mut out, *variants);
+    }
     checked(out)
+}
+
+/// Drops what `theme` holds for a mode `variants` leaves out: its pins in every slot and its mode
+/// seeds. An app section left with nothing in it goes too, as clearing its last pin does.
+fn drop_absent_modes(theme: &mut ThemeDef, variants: Variants) {
+    for mode in [Mode::Light, Mode::Dark] {
+        if variants.mode_for(mode) == mode {
+            continue;
+        }
+        match mode {
+            Mode::Light => theme.mode_seeds.light = SeedOverrides::default(),
+            Mode::Dark => theme.mode_seeds.dark = SeedOverrides::default(),
+        }
+        for maps in [&mut theme.pins, &mut theme.high_contrast] {
+            *mode_pins_mut(maps, mode) = Pins::default();
+        }
+        for app in theme.apps.values_mut() {
+            for maps in [&mut app.pins, &mut app.high_contrast] {
+                *mode_pins_mut(maps, mode) = Pins::default();
+            }
+        }
+    }
+    theme.apps.retain(|_, app| *app != AppOverrides::default());
+}
+
+/// The seed whose ramp `source` steps through: the neutral ramp's sources give
+/// [`Seed::Neutral`], the accent ramp's [`Seed::Accent`], a status ramp's that status. `None` for
+/// a source defined by other tokens or by a fixed colour.
+pub fn seed_of(source: ColorSource) -> Option<Seed> {
+    match source {
+        ColorSource::Neutral(_) | ColorSource::Anchored(_) | ColorSource::StateVariant { .. } | ColorSource::NeutralAlpha(..) => {
+            Some(Seed::Neutral)
+        }
+        ColorSource::Accent(_) | ColorSource::AccentMix { .. } => Some(Seed::Accent),
+        ColorSource::Status(kind, _) | ColorSource::StatusMix { kind, .. } => Some(match kind {
+            StatusKind::Good => Seed::Good,
+            StatusKind::Warn => Seed::Warn,
+            StatusKind::Bad => Seed::Bad,
+            StatusKind::Info => Seed::Info,
+        }),
+        ColorSource::Lighting(_)
+        | ColorSource::Faded(..)
+        | ColorSource::Same(_)
+        | ColorSource::SolidFrom(_)
+        | ColorSource::ShiftedFrom { .. }
+        | ColorSource::OnSolid(_)
+        | ColorSource::Fixed(_)
+        | ColorSource::Oklch(..) => None,
+    }
 }
 
 fn checked(theme: ThemeDef) -> Result<ThemeDef, FormatErrors> {
