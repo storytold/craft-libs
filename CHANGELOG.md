@@ -48,6 +48,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `WindowSpec::popup` sets it, so a popup's rounded corners show the windows behind it. On X11 without a compositing
   window manager the corners stay opaque.
 
+### egui window surfaces
+
+- Repinned egui at `6efc317490d9aaac118cd7a2bc9471b0a2eca96d`, the head of egui's `next` branch and the current
+  `craft::egui_fork::REV`, which brings storytold/egui#76, #99 and #100. `ViewportCommand::Transparent` now changes
+  the transparency of the window's surface, closing a window after the GPU device was lost no longer panics, and a
+  document window that is recreated gets a surface at its restored size. Apps that patch egui set `rev` to that full
+  revision.
+
 ### craft-platform file watching
 
 - `watch::FileWatch` hears of changes from the system instead of polling: with the new
