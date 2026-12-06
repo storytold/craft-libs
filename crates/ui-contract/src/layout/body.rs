@@ -5,7 +5,7 @@ use super::column_group::{ColumnGroup, Columns};
 use crate::contract::InBar;
 use crate::runtime::access::scope;
 use crate::runtime::egui::{alloc, child};
-use crate::runtime::env::{ColumnSweep, Env, RowLine, Shrink};
+use crate::runtime::env::{ColumnSweep, Env, RowLine, Shrink, ViewCell, ViewLine};
 use crate::runtime::layout_memory;
 use crate::runtime::measure;
 use crate::runtime::memory::sub;
@@ -141,14 +141,40 @@ impl BodyLayout {
 #[derive(Default)]
 pub(crate) struct Cursors(IdMap<Cursor>);
 
-/// The number of children that fill the main axis of each `Stack` or `Row` body measured this pass, by body id.
+/// The sum of the weights of the children that fill the main axis of each `Stack` or `Row` body measured this pass, by
+/// body id.
 #[derive(Default)]
-pub(crate) struct FillCounts(IdMap<u32>);
+pub(crate) struct FillCounts(IdMap<f32>);
+
+/// The axis and the number of children that fill it of each `Stack` or `Row` body in the first sweep of its measuring
+/// run, counted at any room, by body id (`content_fills`).
+#[derive(Default)]
+pub(crate) struct ContentFills(IdMap<(Axis, u32)>);
 
 /// The memoized views running this pass whose content holds a direct child that fills the axis the body around the
-/// view shares (`Scoped::fill_view`), by view id, with that axis.
+/// view shares (`Scoped::fill_view`), by view id, with that axis and the weight of each such child, by child id.
 #[derive(Default)]
-pub(crate) struct ViewFills(IdMap<Axis>);
+pub(crate) struct ViewFills(IdMap<(Axis, IdMap<f32>)>);
+
+/// Memoized views whose direct content fills their surrounding body's measuring axis.
+#[derive(Default)]
+pub(crate) struct ViewContentFills(IdMap<Axis>);
+
+/// What the direct children of each memoized view's content run under way did so far (`count_view_child`).
+#[derive(Default)]
+pub(crate) struct ViewChildren(IdMap<ViewChildCount>);
+
+/// What the direct children of one memoized view's content did so far.
+#[derive(Clone, Copy, Default)]
+struct ViewChildCount {
+    facts: crate::runtime::lazy::ContentFacts,
+    /// The tallest slot a child took.
+    height: f32,
+    /// The tallest child at its own height, without the height of the line it took.
+    own: f32,
+    /// Whether a child was counted.
+    counted: bool,
+}
 
 /// What makes a child of a content-sized `Stack` column a held child: it measures at its own width while the column
 /// settles its width from the others, and the column's second sweep gives it the settled width.
@@ -303,15 +329,16 @@ fn wraps(ui: &Ui, width: f32) -> bool {
 /// in this pass's measuring run while each child so far went on the line it went on there; `None` outside a wrapping
 /// row, in a measuring run, and once the lines differ.
 fn wrap_line(ui: &Ui, env: &Env, size: Vec2, first: Option<f32>) -> Option<f32> {
+    wrap_line_on(ui, env, size, first, wraps(ui, size.x))
+}
+
+/// `wrap_line` for a child that `starts` a new line when egui put it on one.
+fn wrap_line_on(ui: &Ui, env: &Env, size: Vec2, first: Option<f32>, starts: bool) -> Option<f32> {
     let body = env.flow_body.filter(|_| ui.layout().main_wrap)?;
-    let (starts, top) = (wraps(ui, size.x), ui.cursor().top());
+    let top = ui.cursor().top();
     pass_state::with::<WrapRows, _>(ui.ctx(), |rows| {
         let took = rows.0.get_mut(&body)?;
-        let line = match (took.children.last(), took.top) {
-            (Some(&(last, _)), Some(was)) if starts || top > was + ONE_LINE_SLACK => last + 1,
-            (Some(&(last, _)), _) => last,
-            (None, _) => 0,
-        };
+        let line = took.next_line(top, starts);
         let i = took.children.len();
         took.children.push((line, size.y));
         took.line.add(first, size.y);
@@ -321,6 +348,49 @@ fn wrap_line(ui: &Ui, env: &Env, size: Vec2, first: Option<f32>) -> Option<f32> 
         }
         planned
     })
+}
+
+impl WrapTook {
+    /// The line the next child goes on, whose slot's top is `top`: the line after the last child's when the child
+    /// `starts` a new line or sits below the last child's slot, else the last child's.
+    fn next_line(&self, top: f32, starts: bool) -> usize {
+        match (self.children.last(), self.top) {
+            (Some(&(last, _)), Some(was)) if starts || top > was + ONE_LINE_SLACK => last + 1,
+            (Some(&(last, _)), _) => last,
+            (None, _) => 0,
+        }
+    }
+}
+
+/// The height, in this pass's measuring run, of the line of `ui`, the block of the wrapping `Row` body that places the
+/// children under `env`, that a memoized view goes on when its extent is `width` wide: the next line when it does not
+/// fit the rest of the line (`wrapped_region`). The view's direct children take that height, at its middle when they
+/// are one line, as they do shown without the view (`place_in_cell`). `None` where `wrap_line` would give none: outside
+/// a wrapping row, in a measuring run, and once a child went on another line than there. The row counts nothing.
+fn view_wrap_line(ui: &Ui, env: &Env, width: f32) -> Option<f32> {
+    if env.grid.is_some() {
+        return None;
+    }
+    let body = env.flow_body.filter(|_| ui.layout().main_wrap)?;
+    let (top, starts) = (ui.cursor().top(), wraps(ui, width));
+    pass_state::with::<WrapRows, _>(ui.ctx(), |rows| {
+        let took = rows.0.get(&body)?;
+        let line = took.next_line(top, starts);
+        took.planned.as_ref()?.get(took.children.len()).filter(|(at, _)| *at == line).map(|(_, height)| *height)
+    })
+}
+
+/// The region of the next line of `ui`, the block of the wrapping `Row` body that places the children under `env`, when
+/// the next child, `width` wide, does not fit the rest of its line: from the line's start edge, the item spacing below
+/// what the block holds, as egui sets a child it allocates there (`Layout::next_frame`). A memoized view, whose content
+/// runs in a room of its own, takes that region, and the flow goes on past it on that line (`take_view_in_flow`).
+/// `None` when the child fits the line, and outside a wrapping row.
+pub(crate) fn wrapped_region(ui: &Ui, env: &Env, width: f32) -> Option<Rect> {
+    if env.grid.is_some() || env.flow_body.is_none() || !ui.layout().main_wrap || !wraps(ui, width) {
+        return None;
+    }
+    let (max, top) = (ui.max_rect(), ui.min_rect().bottom() + ui.spacing().item_spacing.y);
+    Some(Rect::from_min_max(egui::pos2(max.left(), top), egui::pos2(max.right(), max.bottom().max(top))))
 }
 
 /// Notes the top and the width of the `slot` a child took in `ui`, the block of the wrapping `Row` body that places the
@@ -462,7 +532,10 @@ enum MainFill {
 /// `given` is the caller's own fact: whether the child is given `axis` (a leaf where its body does not size from its
 /// content, a container given the axis or held across its column, a collection where it fills). `offered` is the room
 /// the flow offers it along `axis`, `measured` what it measured. `env` is the env `ui`'s children are placed under.
-pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, offered: f32, given: bool) -> f32 {
+/// `weight` is the child's `weight_of`: a share `s` is the share of one weight, which the child takes `weight` times.
+#[allow(clippy::too_many_arguments, reason = "the child's place and the facts of its one axis, each from a different caller-side source")]
+pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, offered: f32, given: bool, weight: f32) -> f32 {
+    count_content_fill(ui.ctx(), env, Some(axis));
     // Across an unwrapped row's content-height line a child that fills is shown across the line the row settled on in
     // its measuring run, where the child measured at its own size.
     if axis == Axis::Y
@@ -474,70 +547,132 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
     if !given {
         return measured;
     }
-    if let Some((view, along)) = env.fill_view.filter(|(_, along)| *along == axis) {
-        pass_state::with::<ViewFills, _>(ui.ctx(), |fills| fills.0.insert(view, along));
-    }
+    note_view_fill(ui.ctx(), env, id, axis, weight);
     // In a body that shares the axis and scrolls along it, a share never cuts the child's content: what is past the
     // view scrolls.
     if env.fill_body.is_some_and(|(_, along)| along == axis) && view_room(ui, env, axis).is_some() {
-        return match main_fill(ui, env, id, axis) {
+        return match main_fill(ui, env, id, axis, weight) {
             MainFill::Measuring => 0.0,
-            MainFill::Share(share, _) => measured.max(share),
+            MainFill::Share(share, _) => measured.max(share * weight),
             MainFill::Room(_) => measured,
         };
     }
-    if !offered.is_finite() {
+    // A direct child of a memoized view's content in a body that shares the axis is one of that body's children that
+    // fill it, though the view's own room is unbounded: it is counted, then takes its share, as shown without the view.
+    // A least-width probe counts it no more than one shown directly.
+    let in_view = env.fill_view.is_some_and(|(_, along)| along == axis) && env.fill_body.is_some_and(|(_, along)| along == axis);
+    if !offered.is_finite() && (!in_view || env.least) {
         return measured;
     }
-    match main_fill(ui, env, id, axis) {
+    match main_fill(ui, env, id, axis, weight) {
         MainFill::Measuring => 0.0,
-        MainFill::Share(share, least) => least.max(share),
+        MainFill::Share(share, least) => least.max(share * weight),
+        MainFill::Room(_) if !offered.is_finite() => measured,
         MainFill::Room(least) => least.max(offered),
     }
 }
 
+/// The weight a component that fills the main axis of its body takes shares of the room by (`Props::fill_weight`):
+/// 1 when unset, and a non-finite or non-positive weight counts as 1, so a share is never negative or empty.
+pub(crate) fn weight_of(common: &crate::contract::Common) -> f32 {
+    common.fill_weight.filter(|weight| weight.is_finite() && *weight > 0.0).unwrap_or(1.0)
+}
+
 /// What the child `id` of `ui`'s body that fills along `axis` takes there, with its least along it
 /// (`layout_memory::fill_least`). Called once per such child and run.
-fn main_fill(ui: &Ui, env: &Env, id: Id, axis: Axis) -> MainFill {
+fn main_fill(ui: &Ui, env: &Env, id: Id, axis: Axis, weight: f32) -> MainFill {
     let Some((body, _)) = env.fill_body.filter(|(_, along)| *along == axis) else { return MainFill::Room(0.0) };
     layout_memory::leaf_fill(ui.ctx(), id, body, axis);
     if let Some(share) = env.fill_share {
         return MainFill::Share(share, layout_memory::fill_least(ui.ctx(), id, axis));
     }
     if measure::active(ui.ctx()) {
-        count_fill(ui.ctx(), body);
+        count_fill(ui.ctx(), body, weight);
         return MainFill::Measuring;
     }
     MainFill::Room(layout_memory::fill_least(ui.ctx(), id, axis))
 }
 
-/// Counts one child that fills the main axis of the sharing body `body`, in the first sweep of its measuring run.
-fn count_fill(ctx: &egui::Context, body: Id) {
-    pass_state::with::<FillCounts, _>(ctx, |counts| *counts.0.entry(body).or_insert(0) += 1);
+/// Notes a direct child or memoized view placed under `env` that fills `axis`, for the first measuring sweep of its
+/// body and for the memoized view whose content it belongs to; `None` notes nothing. A replay reports the same fact as
+/// a run.
+pub(crate) fn count_content_fill(ctx: &egui::Context, env: &Env, axis: Option<Axis>) {
+    let Some(axis) = axis else { return };
+    if let Some(body) = env.flow_body.filter(|_| measure::active(ctx)) {
+        pass_state::with::<ContentFills, _>(ctx, |counts| {
+            if let Some((along, count)) = counts.0.get_mut(&body)
+                && *along == axis
+            {
+                *count += 1;
+            }
+        });
+    }
+    if let Some((view, along)) = env.content_fill_view.filter(|(_, along)| *along == axis) {
+        pass_state::with::<ViewContentFills, _>(ctx, |fills| fills.0.insert(view, along));
+    }
+}
+
+/// The axis a memoized view's direct content reports filling while its body measures from content. A nested view
+/// keeps the axis the outer view reports.
+pub(crate) fn view_fill_axis(ctx: &egui::Context, env: &Env) -> Option<Axis> {
+    env.flow_body
+        .and_then(|body| pass_state::with::<ContentFills, _>(ctx, |counts| counts.0.get(&body).map(|(axis, _)| *axis)))
+        .or_else(|| env.content_fill_view.map(|(_, axis)| axis))
+}
+
+/// Counts one child that fills the main axis of the sharing body `body` with its weight, in the first sweep of its
+/// measuring run.
+fn count_fill(ctx: &egui::Context, body: Id, weight: f32) {
+    pass_state::with::<FillCounts, _>(ctx, |counts| *counts.0.entry(body).or_insert(0.0) += weight);
 }
 
 /// Counts the memoized view whose content fills the main axis of the sharing body that places children under `env` as
-/// one child that fills it, in the first sweep of the body's measuring run (`counting_fills`), as a child shown there
-/// directly is counted.
-pub(crate) fn count_fill_view(ctx: &egui::Context, env: &Env) {
+/// one child that fills it with `weight`, the weight its filling content recorded (`take_view_fill`), in the first
+/// sweep of the body's measuring run (`counting_fills`), as a child shown there directly is counted.
+pub(crate) fn count_fill_view(ctx: &egui::Context, env: &Env, weight: f32) {
     if let Some((body, _)) = env.fill_body {
-        count_fill(ctx, body);
+        count_fill(ctx, body, weight);
+    }
+}
+
+/// How many fill counts the measuring sweeps of this pass left open (`FillCounts`).
+#[cfg(feature = "testing")]
+pub(crate) fn open_fill_counts(ctx: &egui::Context) -> usize {
+    pass_state::with::<FillCounts, _>(ctx, |counts| counts.0.len())
+}
+
+/// Notes the child `id` placed under `env` that fills `axis` with `weight` for the memoized view whose content it is a
+/// direct child of (`Scoped::fill_view`), when that view's body shares `axis`. A memoized view in that content notes the
+/// sum of its own filling children, so the outer view counts them when it replays.
+pub(crate) fn note_view_fill(ctx: &egui::Context, env: &Env, id: Id, axis: Axis, weight: f32) {
+    if let Some((view, along)) = env.fill_view.filter(|(_, along)| *along == axis) {
+        pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.entry(view).or_insert_with(|| (along, IdMap::default())).1.insert(id, weight));
     }
 }
 
 /// Opens the record of whether the content of the memoized view `view` fills the axis its body shares, before its run.
 pub(crate) fn open_view_fill(ctx: &egui::Context, view: Id) {
     pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view));
+    pass_state::with::<ViewContentFills, _>(ctx, |fills| fills.0.remove(&view));
 }
 
-/// The axis the content of the memoized view `view` filled in the run that just ended, as `fill_size` noted it; closes
-/// the record.
-pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id) -> Option<Axis> {
-    pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view))
+/// The axis the content of the memoized view `view` filled in the run that just ended, with the sum of the weights of
+/// the children that filled it, as `fill_size` noted them; closes the record. The view is counted with that sum, as
+/// its filling children shown without the view would be.
+pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id) -> Option<(Axis, f32)> {
+    pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view)).map(|(axis, weights)| (axis, weights.values().sum()))
 }
 
-/// The share a child placed under `env` that fills its body along `axis` takes there, once its body knows it: the room
-/// the child is measured and shown in along that axis, in the measuring run's second sweep and in the real run alike.
+/// Closes a memoized view's content-fill record and reports it to the surrounding body or view.
+pub(crate) fn take_view_content_fill(ctx: &egui::Context, env: &Env, view: Id, memo: bool) -> Option<Axis> {
+    let axis = memo.then(|| pass_state::with::<ViewContentFills, _>(ctx, |fills| fills.0.remove(&view))).flatten();
+    count_content_fill(ctx, env, axis);
+    axis
+}
+
+/// The share of one weight a child placed under `env` that fills its body along `axis` takes there, once its body knows
+/// it: a child of weight `w` is measured and shown in `w` times it along that axis, in the measuring run's second sweep
+/// and in the real run alike.
 pub(crate) fn fill_share(env: &Env, axis: Axis) -> Option<f32> {
     env.fill_body.filter(|(_, along)| *along == axis).and(env.fill_share)
 }
@@ -1146,7 +1281,7 @@ fn run_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::Layo
     child::block(ui, None, layout, |ui| {
         let room = share_room(ui, env, axis);
         let share = layout_memory::measured(&ctx, key)
-            .filter(|found| found.took.y >= 1.0 && room.is_finite())
+            .filter(|found| found.took.y > 0.0 && room.is_finite())
             .map(|found| ((room - found.took.x) / found.took.y).max(0.0));
         share_sweep(ui, &mut env.clone(), id, axis, share, &mut body)
     })
@@ -1189,8 +1324,9 @@ fn share_sweep<R>(ui: &mut Ui, env: &mut Env, id: Id, axis: Axis, share: Option<
 /// gives the children. Returns the last sweep's result and the rect it took, which the caller places.
 ///
 /// The first sweep counts the children that fill at no extent and records what the others and the gaps took with the
-/// number that fill. With a child that fills, a second sweep replaces it under the same ids: the others reuse what the
-/// first recorded, and each child that fills is measured once, at its equal share of the rest.
+/// sum of the weights of those that fill. With a child that fills, a second sweep replaces it under the same ids: the
+/// others reuse what the first recorded, and each child that fills is measured once, at the rest divided by that sum
+/// times its own weight.
 fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::Layout, body: &mut dyn FnMut(&mut Ui, &Env) -> R) -> (R, Rect) {
     let ctx = ui.ctx().clone();
     let in_child = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui, &Env) -> R| {
@@ -1199,29 +1335,49 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
         (inner, child.min_rect())
     };
     if !shares_along(env, axis) {
-        return in_child(ui, body);
+        return counting_content_fills(&ctx, id, axis, || in_child(ui, body));
     }
     let key = sub(id, "share");
     let along = |size: Vec2| if axis == Axis::Y { size.y } else { size.x };
     let mut sweep_env = env.clone();
     let first = crate::contract::keeping_ids(&ctx, || {
-        let (inner, rect, room) = {
+        let (inner, rect, room) = counting_content_fills(&ctx, id, axis, || {
             let mut first = laid_out_child(ui, layout);
             let room = share_room(&first, env, axis);
-            pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(id, 0));
+            pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(id, 0.0));
             let inner = share_sweep(&mut first, &mut sweep_env, id, axis, None, body);
             (inner, first.min_rect(), room)
-        };
-        let fills = pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.remove(&id)).unwrap_or(0);
+        });
+        let fills = pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.remove(&id)).unwrap_or(0.0);
         let fixed = along(rect.size());
-        layout_memory::emit_record(&ctx, key, layout_memory::Measured::new(Vec2::ZERO, Vec2::new(fixed, fills as f32)));
-        let share = (fills > 0 && room.is_finite()).then(|| ((room - fixed) / fills as f32).max(0.0));
+        layout_memory::emit_record(&ctx, key, layout_memory::Measured::new(Vec2::ZERO, Vec2::new(fixed, fills)));
+        let share = (fills > 0.0 && room.is_finite()).then(|| ((room - fixed) / fills).max(0.0));
         ((inner, rect, share), share.is_some())
     });
     match first {
         (_, _, Some(share)) => in_child(ui, &mut |ui, _| share_sweep(ui, &mut sweep_env, id, axis, Some(share), body)),
         (inner, rect, None) => (inner, rect),
     }
+}
+
+/// Runs `sweep`, the first sweep of a measuring run of the body `id`, counting the children that fill `axis` there
+/// (`fill_size`), and records the count for `content_fills`.
+fn counting_content_fills<T>(ctx: &egui::Context, id: Id, axis: Axis, sweep: impl FnOnce() -> T) -> T {
+    let outer = pass_state::with::<ContentFills, _>(ctx, |counts| counts.0.insert(id, (axis, 0)));
+    let swept = sweep();
+    let counted = pass_state::with::<ContentFills, _>(ctx, |counts| match outer {
+        Some(outer) => counts.0.insert(id, outer),
+        None => counts.0.remove(&id),
+    });
+    let fills = counted.map_or(0, |(_, count)| count);
+    layout_memory::emit_record(ctx, sub(id, "content fills"), layout_memory::Measured::new(Vec2::ZERO, Vec2::splat(fills as f32)));
+    swept
+}
+
+/// How many children fill the main axis of the `Stack` or `Row` body `id`, as its last measuring run of this pass
+/// counted them; `None` when it ran none.
+pub(crate) fn content_fills(ctx: &egui::Context, id: Id) -> Option<u32> {
+    layout_memory::measured(ctx, sub(id, "content fills")).map(|found| found.took.x as u32)
 }
 
 /// Runs `body` as the content of the content-sized `Stack` column `id` in `ui`, the block it is placed in, whose width
@@ -1237,6 +1393,10 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
 /// column's width and the others reuse their records; else the first sweep stands, and each held child keeps the record
 /// it made at its own width, which is the column's. It records which (`sub(id, "column")`): the real run gives the held
 /// children the width the column shows at only after a second sweep, so each shows as its records were made.
+///
+/// A kept transcript that gave this pass the column's record with a second sweep gave it the held children's records
+/// from that sweep, at the column's width, and a held child that reuses one in the first sweep reports no width
+/// narrower than the column. The column then sweeps again as the transcript did.
 // PLAN: the second sweep's need is decided once for the column, not per held container at body/hooks.rs's reuse
 // rule: a container that reused its content-sized record there would be laid out across in the real run under records
 // not made across.
@@ -1256,6 +1416,7 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         let column = across.then(|| ColumnSweep::Column(id, flow_room(ui, env).x));
         return sweep(ui, column, &mut body);
     }
+    let kept_again = layout_memory::kept_measured(&ctx, key).is_some_and(|kept| kept.took.x > 0.0);
     let (inner, rect, again) = crate::contract::keeping_ids(&ctx, || {
         pass_state::with::<HeldWidths, _>(&ctx, |held| held.0.insert(id, IdMap::default()));
         let env = column_env(Some(ColumnSweep::Count(id)));
@@ -1271,7 +1432,7 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         });
         // Half a point: less than a pixel shows at any scale the box runs. A held child that lays its content out as a
         // column is swept again whatever it measured at: across the column's width its fill children take it.
-        let again = narrowest < rect.width() - 0.5 || laid_out;
+        let again = narrowest < rect.width() - 0.5 || laid_out || kept_again;
         ((inner, rect, again), again)
     });
     let column = rect.width();
@@ -1558,11 +1719,17 @@ pub(crate) fn place_in_cell(ui: &mut Ui, env: &Env, size: Vec2, child: InFlow) -
     });
     let centre = bracket.and_then(|(_, centre)| centre).or_else(|| line.and_then(|line| line.centre));
     let above = centre.zip(child.first).map_or(0.0, |(centre, first)| (centre - first).max(0.0));
-    // A child of a wrapping row takes the height of its line; a one-line child sits at its middle.
-    let wrapped = if line.is_none() { wrap_line(ui, env, size, child.first) } else { None };
+    // A child of a wrapping row takes the height of its line; a one-line child sits at its middle. A direct child of a
+    // memoized view's content takes the height of the line the view goes on (`Scoped::view_line`).
+    let wrapped = if line.is_none() {
+        wrap_line(ui, env, size, child.first).or(env.view_line.filter(|_| env.flow_body.is_none()).and_then(|line| line.height))
+    } else {
+        None
+    };
     let height = line.and_then(|line| line.height).or(wrapped);
     let slot = Vec2::new(size.x, height.map_or(above + size.y, |height| height.max(above + size.y)));
     let (rect, in_cell) = take_in_flow(ui, env, slot);
+    count_view_child(ui, env, rect, above + size.y);
     wrap_took(ui, env, rect);
     let placed = if child.fill && in_cell {
         rect
@@ -1602,8 +1769,120 @@ pub(crate) fn take_in_flow(ui: &mut Ui, env: &Env, size: Vec2) -> (Rect, bool) {
     close_flow_start(ui.ctx(), env);
     match cell_in(ui, env.grid, size) {
         Some(cell) => (cell, true),
-        None => (alloc::space(ui, size), false),
+        None => {
+            let rect = alloc::space(ui, size);
+            (across_view_cell(ui, env, rect), false)
+        }
     }
+}
+
+/// Moves the flow of `ui` past `rect`, the extent of a memoized view placed in flow under `env` outside a cell of a `Grid`
+/// or spread `Row` body; the body's flow start closes. In a wrapping `Row` the view counts on its line as a child `rect`
+/// tall with no line of its own, so the line is as tall as the view, as it is as tall as the same content shown without
+/// the view (`place_in_cell`). It counts on the line it was placed on (`wrapped_region`): a new one when `rect` lies
+/// below the line the flow is on. A memoized view whose content holds this one counts it `own` tall, the height it
+/// reports to the layout memory (`lazy::ContentFacts::line_extent`).
+pub(crate) fn take_view_in_flow(ui: &mut Ui, env: &Env, rect: Rect, own: f32) {
+    let starts = rect.top() > ui.cursor().top() + ONE_LINE_SLACK;
+    wrap_line_on(ui, env, rect.size(), None, starts);
+    close_flow_start(ui.ctx(), env);
+    alloc::advance_past(ui, rect);
+    count_view_child(ui, env, rect, own);
+    wrap_took(ui, env, rect);
+}
+
+/// `rect`, which a child placed under `env` took in flow in `ui`, across the width of the `Grid` cell a memoized view
+/// takes when the child is a direct child of that view's content (`Scoped::view_cell`), from `ui`'s start edge: the
+/// rect the same child takes shown in the cell, while the view's extent stays what the child took. Any other rect stays
+/// as it is. A content column keeps at least the child's width; fixed and fill columns keep their resolved width.
+fn across_view_cell(ui: &Ui, env: &Env, rect: Rect) -> Rect {
+    let Some(cell) = env.view_cell.filter(|_| env.flow_body.is_none()) else {
+        return rect;
+    };
+    let width = if cell.content { cell.width.max(rect.width()) } else { cell.width };
+    let region = ui.max_rect();
+    let x = if ui.layout().prefer_right_to_left() {
+        egui::Rangef::new(region.max.x - width, region.max.x)
+    } else {
+        egui::Rangef::new(region.min.x, region.min.x + width)
+    };
+    Rect::from_x_y_ranges(x, rect.y_range())
+}
+
+/// The cell the next child of measured `size` placed under `env` takes, when the body that places it is a `Grid`;
+/// `None` elsewhere. The grid's cursor does not move.
+pub(crate) fn next_grid_cell(ctx: &egui::Context, env: &Env, size: Vec2) -> Option<Rect> {
+    let grid = env.grid?;
+    pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get(&grid)? {
+        Cursor::Grid(cursor) => Some(cursor.next_cell(size)),
+        Cursor::Spread(_) => None,
+    })
+}
+
+/// The vertical span of the row of the cell the next child placed under `env` takes, when the body that places it is a
+/// `Grid` and a pass measured that row; `None` elsewhere. The grid's cursor does not move.
+pub(crate) fn next_grid_row(ctx: &egui::Context, env: &Env) -> Option<egui::Rangef> {
+    next_grid_cell(ctx, env, Vec2::ZERO).filter(|cell| cell.height() > 0.0).map(|cell| cell.y_range())
+}
+
+/// The width and content sizing of the `Grid` cell the memoized view `id` takes at the extent its last run
+/// took (`lazy::last_extent`), at no extent before a run measured it; a view that is a direct child of the content of a
+/// view in a cell takes that view's (`Scoped::view_cell`). `None` outside a grid.
+pub(crate) fn view_cell_width(ctx: &egui::Context, env: &Env, id: Id) -> Option<ViewCell> {
+    let size = crate::runtime::lazy::last_extent(ctx, id).unwrap_or(Vec2::ZERO);
+    next_grid_cell(ctx, env, size)
+        .map(|cell| ViewCell { width: cell.width(), content: in_grid_content_column(ctx, env) })
+        .or(env.view_cell.filter(|_| env.flow_body.is_none()))
+}
+
+/// The line of the wrapping `Row` body placing the children under `env` that the memoized view `id` goes on, at the
+/// extent its last run took (`view_wrap_line`); a view that is a direct child of the content of a view on such a line
+/// takes that view's line (`Scoped::view_line`). The line's height is set while every direct child of the view's
+/// content stayed on the content's first line according to `lazy::content_facts`, which prefers this pass's selected
+/// sizing result in a real run. `None` outside a wrapping row.
+pub(crate) fn view_line(ui: &Ui, env: &Env, id: Id) -> Option<ViewLine> {
+    let inherited = env.view_line.filter(|_| env.flow_body.is_none());
+    if inherited.is_none() && (env.flow_body.is_none() || !ui.layout().main_wrap || env.grid.is_some()) {
+        return None;
+    }
+    let width = crate::runtime::lazy::last_extent(ui.ctx(), id).map_or(0.0, |size| size.x);
+    let height = if inherited.is_some() { inherited.and_then(|line| line.height) } else { view_wrap_line(ui, env, width) };
+    let one_line = crate::runtime::lazy::content_facts(ui.ctx(), id, ui.is_sizing_pass()).one_line;
+    Some(ViewLine { view: id, height: height.filter(|_| one_line) })
+}
+
+/// Opens the count of the direct children of the memoized view `view`'s content, before the content runs.
+pub(crate) fn open_view_children(ctx: &egui::Context, view: Id) {
+    pass_state::with::<ViewChildren, _>(ctx, |children| children.0.insert(view, Default::default()));
+}
+
+/// Closes the count of the direct children of the memoized view `view`'s content, after the content ran, and returns
+/// what they did, which the run's measure keeps (`lazy::Measured::content_facts`). `content` is the content's extent on
+/// a wrapping row's line, and `stretched` whether its direct children took that line's height.
+pub(crate) fn close_view_children(ctx: &egui::Context, view: Id, content: Option<Vec2>, stretched: bool) -> crate::runtime::lazy::ContentFacts {
+    let ViewChildCount { mut facts, height, own, counted } =
+        pass_state::with::<ViewChildren, _>(ctx, |children| children.0.remove(&view)).unwrap_or_default();
+    // A direct egui allocation can wrap without placing a tracked child on another line.
+    if counted && let Some(content) = content {
+        facts.one_line &= content.y <= height + ONE_LINE_SLACK;
+    }
+    facts.own_height = (counted && stretched && facts.one_line).then_some(own);
+    facts
+}
+
+/// Counts a child placed under `env` whose slot is `rect` in `ui`, `own` tall at its own height, when it is a direct
+/// child of the content of a memoized view on a wrapping row's line (`Scoped::view_line`): a child whose slot starts
+/// below the content's first line takes the line's height from the view no longer.
+fn count_view_child(ui: &Ui, env: &Env, rect: Rect, own: f32) {
+    let Some(line) = env.view_line.filter(|_| env.flow_body.is_none()) else { return };
+    pass_state::with::<ViewChildren, _>(ui.ctx(), |children| {
+        if let Some(count) = children.0.get_mut(&line.view) {
+            count.counted = true;
+            count.facts.one_line &= rect.top() <= ui.max_rect().top() + ONE_LINE_SLACK;
+            count.height = count.height.max(rect.height());
+            count.own = count.own.max(own.min(rect.height()));
+        }
+    });
 }
 
 /// Leaves the next cell of the `Grid` body that encloses `ui` directly empty: the next child takes the cell after it.

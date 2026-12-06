@@ -307,7 +307,17 @@ impl StudioDirector {
     // - Autonomous Image Generation from Scratch (CADCraft -> VectorCraft -> PhotoCraft).
     // - Generates a realistic or stylized human character subject conforming to anatomical canon.
 
-    /// Plans a composite dual-style character (e.g. half photoreal, half Pixar 3D).
+    fn style_shader(style: AestheticStyle) -> &'static str {
+        match style {
+            AestheticStyle::Photorealistic => "photoreal_sss",
+            AestheticStyle::AnimatedVector => "vector_cel_line",
+            AestheticStyle::Cinematic3D => "stylized_3d_pbr",
+            AestheticStyle::PainterlyOil => "painterly_oil_impasto",
+            AestheticStyle::GraphicNovelNoir => "noir_ink_halftone",
+        }
+    }
+
+    /// Plans a composite dual-style character (e.g. half photoreal, half stylized 3D).
     pub fn plan_dual_style_split_character(
         &mut self,
         prompt: &str,
@@ -337,8 +347,8 @@ impl StudioDirector {
                     "right_style": format!("{style_right:?}"),
                     "split_line_x": split_axis_ratio,
                     "split_transition": "energy_seam_glow",
-                    "left_shader": "photoreal_sss",
-                    "right_shader": "pixar_3d_pbr"
+                    "left_shader": Self::style_shader(style_left),
+                    "right_shader": Self::style_shader(style_right)
                 }),
                 order: 2,
             },
@@ -507,6 +517,9 @@ impl StudioDirector {
     /// Autonomous Video Editing & Post-Production:
     /// Edits raw video clips, applies pacing cuts, transitions, sound effects, and color grading.
     pub fn edit_video_sequence(&mut self, clip_ids: Vec<String>, target_duration_secs: f32, music_bpm: f32, style: &str) -> Vec<AppCommandDispatch> {
+        if !music_bpm.is_finite() || music_bpm <= 0.0 || !target_duration_secs.is_finite() || target_duration_secs <= 0.0 {
+            return Vec::new();
+        }
         let cut_frequency = 60.0 / music_bpm; // Beat-synchronized cutting
         vec![
             AppCommandDispatch {
@@ -554,13 +567,14 @@ impl StudioDirector {
     }
 
     pub fn plan_financial_and_asset_budgeting(&mut self, project_title: &str, asset_count: usize) -> AppCommandDispatch {
+        let end_row = asset_count.saturating_add(1).max(2);
         AppCommandDispatch {
             target_app: "gridcraft".into(),
             tool_name: "generate_production_budget".into(),
             parameters: serde_json::json!({
                 "sheet_name": format!("{project_title} - Budget"),
                 "asset_rows": asset_count,
-                "auto_sum_formula": "=SUM(C2:C100)",
+                "auto_sum_formula": format!("=SUM(C2:C{end_row})"),
                 "currency": "USD"
             }),
             order: 10,
@@ -772,5 +786,20 @@ mod tests {
         assert!(director.plan_shot_across_apps("zoom in", f32::NAN).is_none());
         assert!(director.plan_shot_across_apps("zoom in", f32::INFINITY).is_none());
         assert!(director.active_project.as_ref().expect("active project").timeline.is_empty());
+    }
+
+    #[test]
+    fn studio_director_validates_bpm_scales_budget_sum_and_matches_dual_shaders() {
+        let mut director = StudioDirector::new();
+        assert!(director.edit_video_sequence(vec!["a.mp4".into()], 10.0, 0.0, "cut").is_empty());
+        assert!(director.edit_video_sequence(vec!["a.mp4".into()], 10.0, -90.0, "cut").is_empty());
+        assert!(director.edit_video_sequence(vec!["a.mp4".into()], 10.0, f32::NAN, "cut").is_empty());
+
+        let budget = director.plan_financial_and_asset_budgeting("Big Film", 250);
+        assert_eq!(budget.parameters["auto_sum_formula"], "=SUM(C2:C251)");
+
+        let dual = director.plan_dual_style_split_character("Hero", AestheticStyle::AnimatedVector, AestheticStyle::PainterlyOil, 0.5);
+        assert_eq!(dual[1].parameters["left_shader"], "vector_cel_line");
+        assert_eq!(dual[1].parameters["right_shader"], "painterly_oil_impasto");
     }
 }

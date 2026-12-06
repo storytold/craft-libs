@@ -162,6 +162,10 @@ pub(super) fn least_of(tokens: &UiTokens, least: Option<LeastWidth>) -> f32 {
     least.map_or(0.0, |least| least.points(tokens.tokens()))
 }
 
+pub(super) fn most_of(tokens: &UiTokens, most: Option<LeastWidth>) -> f32 {
+    most.map_or(f32::INFINITY, |most| most.points(tokens.tokens()))
+}
+
 pub(super) fn rect_of(parts: [f32; 4]) -> Rect {
     Rect::from_min_max(Pos2::new(parts[0], parts[1]), Pos2::new(parts[2], parts[3]))
 }

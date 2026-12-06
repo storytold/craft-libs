@@ -132,6 +132,13 @@ impl AgentBridgeServer {
     }
 
     fn schema_expects_object(schema: &serde_json::Value) -> bool {
+        Self::schema_expects_object_inner(schema, schema, 0)
+    }
+
+    fn schema_expects_object_inner(root: &serde_json::Value, schema: &serde_json::Value, depth: usize) -> bool {
+        if depth >= 8 {
+            return false;
+        }
         let Some(obj) = schema.as_object() else {
             return false;
         };
@@ -144,7 +151,25 @@ impl AgentBridgeServer {
             }
             return true;
         }
-        obj.contains_key("properties") || obj.contains_key("required")
+        if obj.contains_key("properties") || obj.contains_key("required") {
+            return true;
+        }
+        if let Some(ptr) = obj.get("$ref").and_then(|v| v.as_str()).and_then(|r| r.strip_prefix('#')) {
+            let resolved = if ptr.is_empty() { Some(root) } else { root.pointer(ptr) };
+            if let Some(target) = resolved
+                && Self::schema_expects_object_inner(root, target, depth + 1)
+            {
+                return true;
+            }
+        }
+        for key in ["allOf", "anyOf", "oneOf"] {
+            if let Some(items) = obj.get(key).and_then(|v| v.as_array())
+                && items.iter().any(|sub| Self::schema_expects_object_inner(root, sub, depth + 1))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn validate_tool_call(&self, tool_name: &str, arguments: &serde_json::Value) -> Option<JsonRpcError> {
@@ -685,5 +710,56 @@ mod protocol_tests {
         .expect("json");
         assert!(ok_pattern.get("error").is_none());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn tools_call_omitted_arguments_defaults_for_ref_and_allof_object_schemas() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ComposedHandler(Arc<AtomicUsize>);
+        impl AppActionHandler for ComposedHandler {
+            fn app_id(&self) -> &str {
+                "testcraft"
+            }
+
+            fn list_tools(&self) -> Vec<McpTool> {
+                vec![
+                    McpTool {
+                        name: "ref_tool".into(),
+                        description: "Object schema via $ref".into(),
+                        input_schema: serde_json::json!({
+                            "$defs": { "opts": { "type": "object", "properties": { "flag": { "type": "boolean" } } } },
+                            "$ref": "#/$defs/opts"
+                        }),
+                    },
+                    McpTool {
+                        name: "allof_tool".into(),
+                        description: "Object schema via allOf".into(),
+                        input_schema: serde_json::json!({
+                            "allOf": [{ "type": "object", "properties": { "flag": { "type": "boolean" } } }]
+                        }),
+                    },
+                ]
+            }
+
+            fn execute_action(&self, tool_name: &str, arguments: serde_json::Value) -> Result<serde_json::Value, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(serde_json::json!({ "tool": tool_name, "arguments": arguments }))
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let server = AgentBridgeServer::new(Box::new(ComposedHandler(Arc::clone(&calls))));
+        for (id, name) in [(1, "ref_tool"), (2, "allof_tool")] {
+            let resp: serde_json::Value = serde_json::from_str(
+                &server
+                    .handle_rpc_message(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{name}"}}}}"#))
+                    .expect("json-rpc response"),
+            )
+            .expect("json");
+            assert!(resp.get("error").is_none(), "unexpected error for {name}: {resp}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

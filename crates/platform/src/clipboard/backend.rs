@@ -1,16 +1,22 @@
 //! Clipboard backends: the trait every clipboard implements and the OS clipboard.
 
 use std::path::PathBuf;
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+use std::sync::atomic::AtomicBool;
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+use std::time::Instant;
 
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::convert::{trim_cr, uri_list};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::offer;
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+use super::reopen::{Asker, Reopen};
 #[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
-use super::types::{BITMAP, RGBA8};
+use super::types::{BITMAP, EPS, PDF, PNG, RGBA8, RTF, SVG};
 use super::types::{ClipboardError, ClipboardImage, Flavor};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-use super::types::{HTML, RTF, TEXT, URI_LIST};
+use super::types::{HTML, TEXT, URI_LIST};
 
 /// The slow part of a read, run off the UI thread ([`ClipboardBackend::read_later`]); `None` when it reads nothing.
 pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
@@ -19,36 +25,49 @@ pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
 /// nothing, and the read's error (an image over the limit, a busy clipboard) when it fails.
 pub type TryLaterRead = Box<dyn FnOnce() -> Result<Option<Flavor>, ClipboardError> + Send>;
 
-/// [`ClipboardBackend::try_read_later`] for a backend whose bitmap read is slow (a full decode and an RGBA copy).
+/// [`ClipboardBackend::try_read_later`] for a backend whose bitmap read is slow (a full decode and an RGBA copy), and
+/// whose RTF, SVG, PDF, EPS and PNG reads wait for the source to send every byte.
 ///
-/// The formats before the first bitmap in `mimes` are read now. When `holds_bitmap` says the clipboard has that
-/// bitmap, the returned closure opens a backend with `fresh` and reads `mimes` from that bitmap on, so the decode
-/// runs on the thread that calls the closure, and returns that read's error. Otherwise `mimes` from the bitmap on
-/// are read now, the bitmap included, as [`ClipboardBackend::read`] does. An error from `holds_bitmap` (no clipboard
-/// backend opens) is the read's error.
+/// The formats before the first bitmap or encoded type (RTF, SVG, PDF, PNG, or EPS on macOS) in `mimes` are read now. When `holds` says the clipboard has
+/// that type, the returned closure opens a backend with `fresh` and reads `mimes` from that type on, so the transfer
+/// runs on the thread that calls the closure, and returns that read's error. An encoded type the clipboard does not
+/// have is skipped. A bitmap it does not have is still read now, as [`ClipboardBackend::read`] does, and the formats
+/// after it are read the same way. An error from `holds` (no clipboard backend opens) is the read's error.
 #[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
 pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     backend: &mut B,
     mimes: &[&str],
     limit: u64,
-    holds_bitmap: impl FnOnce(&mut B, &str) -> Result<bool, ClipboardError>,
+    mut holds: impl FnMut(&mut B, &str) -> Result<bool, ClipboardError>,
     fresh: impl FnOnce() -> B + Send + 'static,
 ) -> Result<Option<TryLaterRead>, ClipboardError> {
     let read_now = |flavor: Option<Flavor>| flavor.map(|flavor| Box::new(move || Ok(Some(flavor))) as TryLaterRead);
-    let Some(at) = mimes.iter().position(|&mime| matches!(mime, BITMAP | RGBA8)) else {
-        return Ok(read_now(backend.read(mimes, limit)?));
-    };
-    if let Some(flavor) = backend.read(&mimes[..at], limit)? {
-        return Ok(read_now(Some(flavor)));
+    let mut start = 0;
+    loop {
+        let rest = &mimes[start..];
+        let Some(at) = rest.iter().position(|&mime| {
+            // EPS is read only on macOS; elsewhere it is passed to the read now, which finds nothing for it.
+            matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG) || (cfg!(target_os = "macos") && mime == EPS)
+        }) else {
+            return Ok(read_now(backend.read(rest, limit)?));
+        };
+        if let Some(flavor) = backend.read(&rest[..at], limit)? {
+            return Ok(read_now(Some(flavor)));
+        }
+        if holds(backend, rest[at])? {
+            let rest: Vec<String> = rest[at..].iter().map(|&mime| mime.to_owned()).collect();
+            return Ok(Some(Box::new(move || {
+                let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+                fresh().read(&rest, limit)
+            })));
+        }
+        if matches!(rest[at], BITMAP | RGBA8)
+            && let Some(flavor) = backend.read(&rest[at..=at], limit)?
+        {
+            return Ok(read_now(Some(flavor)));
+        }
+        start += at + 1;
     }
-    if !holds_bitmap(backend, mimes[at])? {
-        return Ok(read_now(backend.read(&mimes[at..], limit)?));
-    }
-    let rest: Vec<String> = mimes[at..].iter().map(|&mime| mime.to_owned()).collect();
-    Ok(Some(Box::new(move || {
-        let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
-        fresh().read(&rest, limit)
-    })))
 }
 
 /// What a write did.
@@ -82,6 +101,10 @@ pub trait ClipboardBackend: Send {
     fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError>;
     /// Does the clipboard hold one of `mimes`? Cheap enough to ask a few times a second.
     fn has(&mut self, mimes: &[&str]) -> bool;
+    /// As [`has`](Self::has), called only on the probe's worker thread.
+    fn has_in_background(&mut self, mimes: &[&str]) -> bool {
+        self.has(mimes)
+    }
     /// As [`read`](Self::read), but the slow part (the Wayland pipe, a DIB conversion) is left in the returned
     /// closure, which runs off the UI thread. Reads now and wraps the result by default.
     fn read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<LaterRead>, ClipboardError> {
@@ -132,6 +155,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     fn has(&mut self, mimes: &[&str]) -> bool {
         (**self).has(mimes)
     }
+    fn has_in_background(&mut self, mimes: &[&str]) -> bool {
+        (**self).has_in_background(mimes)
+    }
     fn read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<LaterRead>, ClipboardError> {
         (**self).read_later(mimes, limit)
     }
@@ -160,7 +186,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 ///
 /// The handle opens on first use and stays open (on X11 the last handle alive hands what the app
 /// copied to the clipboard manager at exit). When no backend opens, every call answers
-/// [`ClipboardError::Unavailable`] and [`unreadable`](Self::unreadable) turns true. On Wayland a
+/// [`ClipboardError::Unavailable`] and [`unreadable`](Self::unreadable) turns true. After a failure
+/// the handle is opened again at most once a second ([`Reopen`], asked as [`Asker::User`]), and
+/// the outage is logged once for every `SystemClipboard` in the process. On Wayland a
 /// bitmap arboard can't read (it asks for `image/png` only; a screenshot tool may offer only
 /// `image/jpeg` or `image/bmp`, storytold/photocraft#2546) reads as `None`.
 ///
@@ -169,8 +197,7 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 /// another app's.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 pub struct SystemClipboard {
-    handle: Option<arboard::Clipboard>,
-    unreadable: bool,
+    handle: Reopen<arboard::Clipboard>,
     decode: Option<Decode>,
     offer: offer::Offer,
     owner: [u8; 16],
@@ -201,11 +228,12 @@ fn owner_token() -> [u8; 16] {
 impl SystemClipboard {
     /// A clipboard that connects to the system clipboard on first use.
     pub fn new() -> Self {
-        Self { handle: None, unreadable: false, decode: None, offer: offer::Offer::new(), owner: owner_token() }
+        Self { handle: Reopen::new(&UNAVAILABLE_LOGGED), decode: None, offer: offer::Offer::new(), owner: owner_token() }
     }
 
     /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which hands the
-    /// platform pixels only. Without one, a write offers no PNG.
+    /// platform pixels only. Without one, a PNG flavor gives a write no bitmap: that comes from an `RGBA8` flavor, if
+    /// there is one. A write of pixels may still offer them as PNG (on Wayland this crate encodes it).
     pub fn decoder(mut self, decode: impl Fn(&[u8]) -> Option<ClipboardImage> + Send + 'static) -> Self {
         self.decode = Some(Box::new(decode));
         self
@@ -213,25 +241,19 @@ impl SystemClipboard {
 
     /// True when the last attempt to open the clipboard found no backend at all.
     pub fn unreadable(&self) -> bool {
-        self.unreadable
+        self.handle.failed()
     }
 
     fn open(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
-        if self.handle.is_none() {
-            match arboard::Clipboard::new() {
-                Ok(handle) => {
-                    self.unreadable = false;
-                    self.handle = Some(handle);
-                }
-                Err(error) => {
-                    log::debug!("no system clipboard: {error}");
-                    self.unreadable = true;
-                }
-            }
-        }
-        self.handle.as_mut().ok_or(ClipboardError::Unavailable)
+        let open = || arboard::Clipboard::new().map_err(|error| error.to_string());
+        self.handle.get(Asker::User, Instant::now, open, |_| "arboard").ok_or(ClipboardError::Unavailable)
     }
 }
+
+/// Whether an outage of the system clipboard has been logged and not yet followed by "available
+/// again": every `SystemClipboard` in the process shares it.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+static UNAVAILABLE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 pub(super) fn system_error(error: arboard::Error) -> ClipboardError {
@@ -266,8 +288,8 @@ impl ClipboardBackend for SystemClipboard {
     // pc: apps/photocraft/src/services.rs:702 clipboard_set_image (open on first use, "clipboard is busy")
     fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
         self.open()?;
-        let Self { handle, offer, decode, owner, .. } = self;
-        let handle = handle.as_mut().ok_or(ClipboardError::Unavailable)?;
+        let Self { handle, offer, decode, owner } = self;
+        let handle = handle.opened().ok_or(ClipboardError::Unavailable)?;
         offer::write(handle, offer, flavors, decode.as_ref(), owner)
     }
 
@@ -278,6 +300,13 @@ impl ClipboardBackend for SystemClipboard {
                 TEXT => present(self.open()?.get().text(), true)?.map(|text| Flavor::text(&text)),
                 HTML => present(self.open()?.get().html(), true)?.map(|html| Flavor::new(HTML, html.into_bytes())),
                 RTF => offer::read_rtf(&mut self.offer, limit)?.map(|text| Flavor::new(RTF, text.into_bytes())),
+                // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
+                // write gave, or one made from its pixels when it was written (by this crate on Wayland, by arboard
+                // on Windows and X11; none on macOS).
+                SVG => offer::read_encoded(&mut self.offer, SVG, limit)?.map(|data| Flavor::new(SVG, data)),
+                PDF => offer::read_encoded(&mut self.offer, PDF, limit)?.map(|data| Flavor::new(PDF, data)),
+                EPS => offer::read_encoded(&mut self.offer, EPS, limit)?.map(|data| Flavor::new(EPS, data)),
+                PNG => offer::read_encoded(&mut self.offer, PNG, limit)?.map(|data| Flavor::new(PNG, data)),
                 BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
                 URI_LIST => {
                     let files = present(self.open()?.get().file_list(), false)?.filter(|files| !files.is_empty());
@@ -317,21 +346,28 @@ impl ClipboardBackend for SystemClipboard {
 
     // vectorcraft: crates/ui-egui/src/sysclip.rs:29 SystemClipboard::has
     fn has(&mut self, mimes: &[&str]) -> bool {
+        let mut offered = None;
+        mimes.iter().any(|&mime| offer::holds(&mut self.offer, mime, &mut offered))
+    }
+
+    fn has_in_background(&mut self, mimes: &[&str]) -> bool {
         offer::has(&mut self.offer, mimes)
     }
 
-    // arboard's get_image decodes the whole bitmap and copies it, so a bitmap is read in the closure. The bitmap
-    // check opens the handle first, as `read_image` does, so a missing backend answers Unavailable and sets
+    // arboard's get_image decodes the whole bitmap and copies it, and an RTF, SVG, PDF or PNG read waits for the source
+    // to send all of its bytes, so these are read in the closure. The check opens the handle first, as `read_image` does, so a missing backend answers Unavailable and sets
     // `unreadable`. When the offer lists no bitmap, the bitmap is still tried now, as `read` does, so a bitmap that
     // arboard decodes but the offer misses still pastes, and an empty clipboard gives no closure.
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
+        // The list of formats on offer, asked for once per call: an X11 owner that doesn't answer costs one wait.
+        let mut offered = None;
         read_later_deferring_bitmaps(
             self,
             mimes,
             limit,
-            |clipboard, mime| {
+            move |clipboard, mime| {
                 clipboard.open()?;
-                Ok(offer::has(&mut clipboard.offer, &[mime]))
+                Ok(offer::holds(&mut clipboard.offer, mime, &mut offered))
             },
             SystemClipboard::new,
         )

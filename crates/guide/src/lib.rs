@@ -140,62 +140,78 @@ impl GuideController {
 
         // Guard against zero-area or off-screen bounding boxes before cutting a spotlight hole.
         let valid_target = self.registered_targets.get(&step.target_id).copied().filter(|r| r.is_positive() && screen_rect.intersects(*r));
-        let Some(target_rect) = valid_target else {
+
+        let anchor_rect = if let Some(target_rect) = valid_target {
+            let clamped = target_rect.intersect(screen_rect);
+            let padded = clamped.expand(6.0);
+            let hole = padded.intersect(screen_rect);
+
+            // Dim the four non-overlapping strips around the spotlight cutout so the target stays bright.
+            for strip in [
+                Rect::from_min_max(screen_rect.min, Pos2::new(screen_rect.right(), hole.top())),
+                Rect::from_min_max(Pos2::new(screen_rect.left(), hole.bottom()), screen_rect.max),
+                Rect::from_min_max(Pos2::new(screen_rect.left(), hole.top()), Pos2::new(hole.left(), hole.bottom())),
+                Rect::from_min_max(Pos2::new(hole.right(), hole.top()), Pos2::new(screen_rect.right(), hole.bottom())),
+            ] {
+                if strip.is_positive() {
+                    painter.rect_filled(strip, 0.0, dim_color);
+                }
+            }
+            painter.rect_stroke(padded, 4.0, egui::Stroke::new(2.5, Color32::from_rgb(0, 120, 212)), egui::StrokeKind::Outside);
+            padded
+        } else {
+            // Even when the target is in an inactive tab or off-screen, still display the step card.
             painter.rect_filled(screen_rect, 0.0, dim_color);
-            return;
+            Rect::from_center_size(screen_rect.center(), Vec2::ZERO)
         };
 
-        let clamped = target_rect.intersect(screen_rect);
-        let padded = clamped.expand(6.0);
-        let hole = padded.intersect(screen_rect);
+        let wrap_width = (CARD_W - 24.0).max(40.0);
+        let title_galley = painter.layout(step.title.clone(), egui::FontId::proportional(15.0), Color32::from_rgb(24, 24, 27), wrap_width);
+        let desc_galley = painter.layout(step.description.clone(), egui::FontId::proportional(13.0), Color32::from_gray(64), wrap_width);
+        let tip_galley =
+            step.tip.as_ref().map(|tip| painter.layout(tip.clone(), egui::FontId::proportional(12.0), Color32::from_rgb(0, 120, 212), wrap_width));
 
-        // Dim the four non-overlapping strips around the spotlight cutout so the target stays bright.
-        for strip in [
-            Rect::from_min_max(screen_rect.min, Pos2::new(screen_rect.right(), hole.top())),
-            Rect::from_min_max(Pos2::new(screen_rect.left(), hole.bottom()), screen_rect.max),
-            Rect::from_min_max(Pos2::new(screen_rect.left(), hole.top()), Pos2::new(hole.left(), hole.bottom())),
-            Rect::from_min_max(Pos2::new(hole.right(), hole.top()), Pos2::new(screen_rect.right(), hole.bottom())),
-        ] {
-            if strip.is_positive() {
-                painter.rect_filled(strip, 0.0, dim_color);
-            }
+        let mut content_h = title_galley.size().y + 6.0 + desc_galley.size().y;
+        if let Some(ref tg) = tip_galley {
+            content_h += 8.0 + tg.size().y;
         }
-        painter.rect_stroke(padded, 4.0, egui::Stroke::new(2.5, Color32::from_rgb(0, 120, 212)), egui::StrokeKind::Outside);
+        let card_h = (content_h + 24.0).max(CARD_H);
 
         // Popover callout card, kept inside the screen on both axes (see
         // `callout_card_rect`): not `f32::clamp`, whose bounds cross on a viewport
         // narrower than the card, and `clamp` panics on that.
-        let card_rect = callout_card_rect(screen_rect, padded);
+        let card_rect = if valid_target.is_some() {
+            callout_card_rect_with_height(screen_rect, anchor_rect, card_h)
+        } else {
+            centered_card_rect(screen_rect, card_h)
+        };
 
         painter.rect_filled(card_rect, 8.0, Color32::from_rgb(255, 255, 255));
         painter.rect_stroke(card_rect, 8.0, egui::Stroke::new(1.0, Color32::from_gray(210)), egui::StrokeKind::Outside);
 
         let card_painter = painter.with_clip_rect(card_rect);
         let text_x = card_rect.left() + 12.0;
-        card_painter.text(
-            Pos2::new(text_x, card_rect.top() + 12.0),
-            egui::Align2::LEFT_TOP,
-            &step.title,
-            egui::FontId::proportional(15.0),
-            Color32::from_rgb(24, 24, 27),
-        );
-        card_painter.text(
-            Pos2::new(text_x, card_rect.top() + 34.0),
-            egui::Align2::LEFT_TOP,
-            &step.description,
-            egui::FontId::proportional(13.0),
-            Color32::from_gray(64),
-        );
-        if let Some(tip) = &step.tip {
-            card_painter.text(
-                Pos2::new(text_x, card_rect.top() + 58.0),
-                egui::Align2::LEFT_TOP,
-                tip,
-                egui::FontId::proportional(12.0),
-                Color32::from_rgb(0, 120, 212),
-            );
+        let mut y = card_rect.top() + 12.0;
+        let title_h = title_galley.size().y;
+        card_painter.galley(Pos2::new(text_x, y), title_galley, Color32::from_rgb(24, 24, 27));
+        y += title_h + 6.0;
+        let desc_h = desc_galley.size().y;
+        card_painter.galley(Pos2::new(text_x, y), desc_galley, Color32::from_gray(64));
+        if let Some(tg) = tip_galley {
+            y += desc_h + 8.0;
+            card_painter.galley(Pos2::new(text_x, y), tg, Color32::from_rgb(0, 120, 212));
         }
     }
+}
+
+const CARD_W: f32 = 280.0;
+const CARD_H: f32 = 110.0;
+
+fn centered_card_rect(screen: Rect, card_h: f32) -> Rect {
+    const MARGIN: f32 = 16.0;
+    let x = (screen.center().x - CARD_W / 2.0).min(screen.right() - CARD_W - MARGIN).max(screen.left() + MARGIN);
+    let y = (screen.center().y - card_h / 2.0).min(screen.bottom() - card_h - MARGIN).max(screen.top() + MARGIN);
+    Rect::from_min_size(Pos2::new(x, y), Vec2::new(CARD_W, card_h))
 }
 
 /// Where a step's callout card goes: under the spotlight, or above it when the screen has no
@@ -205,9 +221,12 @@ impl GuideController {
 /// its lower bound is above its upper one — what a viewport narrower than the card plus its
 /// margins (`right - 296 < left + 16`, i.e. under 312 px) makes of the horizontal pair. A
 /// small window is not a broken one, and must not crash.
+#[cfg_attr(not(test), allow(dead_code))]
 fn callout_card_rect(screen: Rect, padded: Rect) -> Rect {
-    const CARD_W: f32 = 280.0;
-    const CARD_H: f32 = 110.0;
+    callout_card_rect_with_height(screen, padded, CARD_H)
+}
+
+fn callout_card_rect_with_height(screen: Rect, padded: Rect, card_h: f32) -> Rect {
     const GAP: f32 = 12.0;
     const MARGIN: f32 = 16.0;
     const SLACK: f32 = 8.0;
@@ -227,10 +246,10 @@ fn callout_card_rect(screen: Rect, padded: Rect) -> Rect {
     // Below the spotlight when the card and a little slack fit, above it otherwise, and
     // never past the top or bottom edge.
     let mut y = padded.bottom() + GAP;
-    if y + CARD_H + SLACK > screen.bottom() {
-        y = padded.top() - GAP - CARD_H;
+    if y + card_h + SLACK > screen.bottom() {
+        y = padded.top() - GAP - card_h;
     }
-    let max_y = screen.bottom() - CARD_H - SLACK;
+    let max_y = screen.bottom() - card_h - SLACK;
     if y > max_y {
         y = max_y;
     }
@@ -238,7 +257,7 @@ fn callout_card_rect(screen: Rect, padded: Rect) -> Rect {
         y = screen.top() + MARGIN;
     }
 
-    Rect::from_min_size(Pos2::new(x, y), Vec2::new(CARD_W, CARD_H))
+    Rect::from_min_size(Pos2::new(x, y), Vec2::new(CARD_W, card_h))
 }
 
 #[cfg(test)]
@@ -381,5 +400,33 @@ mod tests {
 
         controller.begin_frame();
         assert!(controller.registered_targets.is_empty());
+    }
+
+    #[test]
+    fn missing_target_still_renders_wrapped_callout_card() {
+        let mut controller = GuideController::new();
+        let long_desc = "Open the Format ribbon tab and choose Columns to split the body across two balanced text frames with custom gutter spacing.";
+        controller.start_tour(Tour {
+            id: "wordcraft.columns".into(),
+            title: "Columns".into(),
+            summary: String::new(),
+            steps: vec![Step {
+                target_id: "inactive.tab.columns".into(),
+                title: "Two-column layout".into(),
+                description: long_desc.into(),
+                tip: Some("Tip: Alt+O".into()),
+            }],
+        });
+
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let mut output =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| controller.render_spotlight_overlay(ui.ctx()));
+        let desc_rows = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == long_desc => Some(t.galley.rows.len()),
+            _ => None,
+        });
+        output.textures_delta.clear();
+        assert!(desc_rows.is_some_and(|rows| rows >= 2), "expected wrapped description on missing-target fallback card: {desc_rows:?}");
     }
 }
