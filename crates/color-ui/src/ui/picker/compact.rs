@@ -37,6 +37,7 @@ pub(super) struct Body<'a> {
     pub eyedropper: bool,
     pub eyedropper_busy: bool,
     pub keeps_incomplete_hex: bool,
+    pub incomplete_hex_note: Option<Label>,
     pub key: Option<String>,
     pub panel_error: Option<Label>,
     pub retry_panel: bool,
@@ -66,6 +67,7 @@ impl<'a> Body<'a> {
             Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label_in(ui)).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
             self.choose_button(ui, &words, got);
         });
+        self.hex_note(ui, got);
     }
 
     fn choose_button(&self, ui: &mut Ui, words: &ColorPickerWords, got: &mut Collected) {
@@ -122,6 +124,7 @@ impl<'a> Body<'a> {
             Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label_in(ui)).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
             Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| self.sample_button(ui, &words, got));
         });
+        self.hex_note(ui, got);
     }
 
     /// The area in `shape` and the strip beside it, as tall as the area, for the mode of the pass.
@@ -183,7 +186,16 @@ impl<'a> Body<'a> {
         if pass.focus_hex {
             focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
         }
+        got.hex_unparsed |= edit.unparsed;
         got.adopt(edit, pass.shown, |v, mine| *mine = mine.with_hex(*v, &pass.rules));
+    }
+
+    /// The host's note under the hex row while the field's text is no colour (`ColorPicker::incomplete_hex_note`).
+    fn hex_note(&self, ui: &mut Ui, got: &Collected) {
+        let Some(note) = self.incomplete_hex_note.clone().filter(|_| got.hex_unparsed) else { return };
+        let note = Text::new(note).tone(Tone::Bad);
+        let note = if let Some(key) = &self.key { note.automation_key(format!("{key}.hexNote")) } else { note };
+        note.show(ui);
     }
 
     /// The screen-pick button; its press is the output's `screen_pick`.
