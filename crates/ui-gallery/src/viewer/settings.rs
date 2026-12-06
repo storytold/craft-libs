@@ -141,7 +141,7 @@ impl GallerySettings {
 
     /// The preview these settings show; the app when the name is unknown.
     pub fn preview(&self) -> Preview {
-        if self.preview == preview_name(Preview::Components) { Preview::Components } else { Preview::CanvasApp }
+        [Preview::Components, Preview::Icons].into_iter().find(|preview| self.preview == preview_name(*preview)).unwrap_or_default()
     }
 
     /// The scene mode these settings show; Standard when the name is unknown.
@@ -184,5 +184,6 @@ fn preview_name(preview: Preview) -> &'static str {
     match preview {
         Preview::CanvasApp => "app",
         Preview::Components => "components",
+        Preview::Icons => "icons",
     }
 }

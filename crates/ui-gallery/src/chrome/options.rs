@@ -90,7 +90,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
     let (modes, themes) = (MODES.entries(), viewer.theme_list.select_entries(&viewer.themes.sessions));
     let document = viewer.shown().clone();
     let (previews, workspaces) = (
-        [Entry::new(Preview::CanvasApp, "Canvas app"), Entry::new(Preview::Components, "Components")],
+        [Entry::new(Preview::CanvasApp, "Canvas app"), Entry::new(Preview::Components, "Components"), Entry::new(Preview::Icons, "Icons")],
         [Entry::new(Workspace::Components, "Components"), Entry::new(Workspace::Theme, "Theme")],
     );
     let apps: Vec<Entry<Option<craft_theme::AppId>>> = std::iter::once(Entry::new(None, "All apps"))
@@ -141,7 +141,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
                     pick(ui, "Preview", preview, &previews);
                     pick(ui, "App", app, &apps);
                     pick(ui, "Accent", accent, &accents);
-                    if *preview != Preview::Components {
+                    if *preview == Preview::CanvasApp {
                         Select::new("Shell mode", Bind::bound(&mut *scene_mode), &scene_modes).sizing(Sizing::Content).show(ui);
                     }
                     ToggleButton::new("Show edits in the editor too", Bind::bound(show_edits)).show(ui);

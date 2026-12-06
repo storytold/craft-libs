@@ -83,6 +83,8 @@ pub enum PanelId {
     Apps,
     /// The suite library's themes, icon packs and app-icon sets.
     Library,
+    /// The pack the theme draws its icons from.
+    Icons,
 }
 
 impl PanelId {
@@ -109,6 +111,7 @@ impl PanelId {
             PanelId::Changes => "Changes".to_owned(),
             PanelId::Apps => "Apps".to_owned(),
             PanelId::Library => "Library".to_owned(),
+            PanelId::Icons => "Icons".to_owned(),
         }
     }
 
@@ -126,7 +129,8 @@ impl PanelId {
             | PanelId::Basics
             | PanelId::Changes
             | PanelId::Apps
-            | PanelId::Library => workspace == Workspace::Theme,
+            | PanelId::Library
+            | PanelId::Icons => workspace == Workspace::Theme,
         }
     }
 
@@ -157,12 +161,12 @@ pub fn default_components() -> Dock<PanelId> {
     Dock::new(Layout::new(Some(root), Vec::new()))
 }
 
-/// The theme workspace: the preview in the centre; the editing panels (basics, detail, apps) and the review panels
+/// The theme workspace: the preview in the centre; the editing panels (basics, icons, detail, apps) and the review panels
 /// (problems, changes, app sizes, library) above the token browser
 /// at the end edge, the basics in front. The problems come before the tokens in the tree, so they are shown before the
 /// tokens in a pass: the token browser reveals the row a problem picks in the same pass.
 pub fn default_theme() -> Dock<PanelId> {
-    let edit = Group::new(vec![PanelId::Basics, PanelId::Detail, PanelId::Apps], 0);
+    let edit = Group::new(vec![PanelId::Basics, PanelId::Icons, PanelId::Detail, PanelId::Apps], 0);
     let review = Group::new(vec![PanelId::Problems, PanelId::Changes, PanelId::AppSizes, PanelId::Library], 0);
     let side = Column::new(vec![edit, review, Group::new(vec![PanelId::Tokens], 0)]);
     let root = Node::split(Axis::X, BESIDE_DOCK, Node::tabs(vec![PanelId::Preview], 0), Node::dock(DockEdge::End, vec![side]));

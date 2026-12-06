@@ -13,5 +13,6 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui, scene: Preview) {
             EditorMock::new("Preview", &mut *dock.app).screen_mode(Bind::bound(&mut *dock.scene_mode)).show(ui);
         }
         Preview::Components => dock.centre_body(ui, &PanelId::Preview),
+        Preview::Icons => dock.theme.icon_sheet(ui),
     }
 }

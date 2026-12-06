@@ -15,7 +15,7 @@ use craft_ui::shell::app::ShellApp;
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::internals::footer_order;
-use craft_ui::testing::{Fixture, Frames, app_fixture, last_frame_derived_builds, pointer, trial};
+use craft_ui::testing::{Fixture, Frames, MemoRun, app_fixture, last_frame_derived_builds, last_frame_memo_runs, pointer, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings};
 use std::cell::RefCell;
@@ -387,6 +387,7 @@ fn a_saved_theme_layout_without_the_newer_panels_loads_with_them() {
         PanelId::AppSizes,
         PanelId::Tokens,
         PanelId::Library,
+        PanelId::Icons,
     ] {
         assert!(panels.contains(&panel), "{panel:?} is present");
     }
@@ -595,8 +596,8 @@ fn a_damaged_library_file_shows_its_path_under_file_problems() {
 const ROUNDED_PACK: &str = r#"{"schema":"craft-icon-pack","schema_version":1,"id":"rounded","name":"Rounded","icons":{"close":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\"/></svg>"}}"#;
 
 /// Basics' Icons select offers the library's packs by name; picking one names it in the draft, and the session takes
-/// the pack as its pack draft. Then idle frames do no pack work: the draft's packs and the shown packs are not derived
-/// again, and the root keeps its packs.
+/// the pack as its pack draft. Then, once the pick's animations end, idle frames run no view and do no pack work: the
+/// draft's packs and the shown packs are not derived again, and the root keeps its packs.
 #[trial]
 fn the_basics_icons_select_lists_a_library_pack_and_idle_frames_do_no_pack_work() {
     let tmp = tempfile::tempdir().unwrap();
@@ -604,10 +605,18 @@ fn the_basics_icons_select_lists_a_library_pack_and_idle_frames_do_no_pack_work(
     library_store(tmp.path()).import(LIBRARY_THEME.as_bytes(), false).unwrap();
     let (gallery, mut fixture) = theme_workspace(tmp.path(), "mine");
     let id = ThemeId::parse_user("mine").unwrap();
-    let select = fixture.by_label("Icons").expect("Basics has the Icons select");
+    // The Icons panel's tab has the select's name too.
+    let icons_select = |fixture: &Fixture| {
+        fixture
+            .by_role(Role::COMBO_BOX)
+            .into_iter()
+            .find(|select| fixture.tree().name_of(select.node) == Some("Icons"))
+            .expect("Basics has the Icons select")
+    };
     // The select is below the fold of the Basics panel's scroll.
+    let select = icons_select(&fixture);
     fixture.access(AccessActionKind::ScrollIntoView, &select).settle();
-    let select = fixture.by_label("Icons").expect("Basics has the Icons select");
+    let select = icons_select(&fixture);
     fixture.click(&select).settle();
     let option = fixture.by_label("Rounded").expect("the select offers the library pack");
     fixture.click(&option).settle();
@@ -620,10 +629,19 @@ fn the_basics_icons_select_lists_a_library_pack_and_idle_frames_do_no_pack_work(
         assert!(!session.is_pack_dirty(), "the pack draft is the library's pack");
     }
 
+    // The popup's exit fade and the field's press tween end before the frames are idle.
+    for _ in 0..30 {
+        if !fixture.repaint_requested() {
+            break;
+        }
+        fixture.idle(1);
+    }
     let held = Arc::clone(gallery.borrow().viewer().env.loaded_icon_packs());
     let derived = [egui::Id::NULL.with("craft-theme-editor.draft-packs"), egui::Id::NULL.with("craft-ui-gallery.shown-packs")];
     for _ in 0..2 {
         fixture.idle(1);
+        let ran: Vec<_> = last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(name, ..)| name).collect();
+        assert!(ran.is_empty(), "an idle frame runs no view: {ran:?}");
         assert!(!last_frame_derived_builds(fixture.ctx()).iter().any(|(built, _)| derived.contains(built)), "no pack value is derived again");
         assert!(Arc::ptr_eq(gallery.borrow().viewer().env.loaded_icon_packs(), &held), "the root keeps its packs");
     }

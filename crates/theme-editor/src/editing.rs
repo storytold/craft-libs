@@ -159,14 +159,19 @@ impl<'a> LayerHeader<'a> {
     pub(crate) fn show(self, ui: &mut Ui) {
         let LayerHeader { layer, read_only } = self;
         Text::new(format!("Edits apply to {}", layer.words())).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-        match read_only {
-            Some(ReadOnly::Builtin) => {
-                Notice::new(Tone::Info, ReadOnly::Builtin.notice()).action(NoticeAction::command(ThemeCommands::Duplicate)).show(ui);
-            }
-            Some(read_only) => {
-                Notice::new(Tone::Info, read_only.notice()).show(ui);
-            }
-            None => {}
+        read_only_notice(ui, read_only);
+    }
+}
+
+/// Why a session takes no edits, as a notice; a built-in theme's offers Duplicate. Nothing for an editable session.
+pub(crate) fn read_only_notice(ui: &mut Ui, read_only: Option<ReadOnly>) {
+    match read_only {
+        Some(ReadOnly::Builtin) => {
+            Notice::new(Tone::Info, ReadOnly::Builtin.notice()).action(NoticeAction::command(ThemeCommands::Duplicate)).show(ui);
         }
+        Some(read_only) => {
+            Notice::new(Tone::Info, read_only.notice()).show(ui);
+        }
+        None => {}
     }
 }

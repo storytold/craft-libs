@@ -8,12 +8,17 @@ use crate::basics::Basics;
 use crate::changes::{Changes, ChangesSubject, PackChangesSubject, changed_tokens, changes, pack_changes};
 use crate::detail::Editing;
 use crate::editing::{EditLayer, ReadOnly, Refusal};
+use crate::icon_sheet::IconSheet;
+use crate::icons::{IconRefusal, IconsAction, IconsPanel};
 use crate::library::{self, LibraryAction};
 use crate::session::{SessionEdit, SessionKey};
-use crate::subject::{Pick, ThemeSubject, ThemeWorkspace, explained};
+use crate::subject::{Pick, ThemeSubject, ThemeWorkspace, explained, packs_with_draft};
 use crate::{AppLayerEditor, Problems, ShownAppearance, TokenBrowser, TokenDetail};
-use craft_theme::{AppId, AppSizes, Appearance, ThemeDef};
+use craft_theme::icon_pack::IconPackDef;
+use craft_theme::{AppId, AppSizes, Appearance, ThemeDef, ThemeId};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Tracked, bind_tracked};
+use craft_ui::primitives::{AppIconNames, app_icon_names};
+use craft_ui::style::IconPacks;
 use egui::Ui;
 use std::sync::Arc;
 
@@ -37,6 +42,8 @@ pub enum ThemePanel {
     Apps,
     /// The suite library's themes, icon packs and app-icon sets.
     Library,
+    /// The pack the theme draws its icons from: coverage, stroke width, and replacing icons.
+    Icons,
 }
 
 /// What the panels of one pass sent out: the host applies the edits to the open session
@@ -52,6 +59,8 @@ pub struct PanelsOutput {
     pub appearance: Option<ShownAppearance>,
     /// What the Library panel asked for, in order.
     pub library: Vec<LibraryAction>,
+    /// What the Icons panel asked for, in order.
+    pub icons: Vec<IconsAction>,
 }
 
 /// The theme panels of one pass: the workspace they read and edit, the document whose session they show, the
@@ -69,6 +78,8 @@ pub struct ThemePanels<'a> {
     shown: Vec<ShownAppearance>,
     /// The actions the Library panel sent in this pass.
     library: Vec<LibraryAction>,
+    /// The actions the Icons panel sent in this pass.
+    icons: Vec<IconsAction>,
 }
 
 impl<'a> ThemePanels<'a> {
@@ -84,6 +95,7 @@ impl<'a> ThemePanels<'a> {
             edits: Vec::new(),
             shown: Vec::new(),
             library: Vec::new(),
+            icons: Vec::new(),
         }
     }
 
@@ -96,7 +108,7 @@ impl<'a> ThemePanels<'a> {
 
     /// Shows the body of `panel`. A body may show more than once in a pass.
     pub fn show(&mut self, ui: &mut Ui, panel: ThemePanel) {
-        let ThemeWorkspace { sessions, pick, reveal, sizes, library, .. } = &mut *self.workspace;
+        let ThemeWorkspace { sessions, pick, reveal, sizes, library, icon_packs, icon, icon_refusal, .. } = &mut *self.workspace;
         if panel == ThemePanel::Library {
             let props = LibraryProps { state: library, actions: Outbox::new(&mut self.library) };
             let _ = MemoView::new(("craft-theme-editor.panel", panel), props, library_view).show(ui);
@@ -150,6 +162,23 @@ impl<'a> ThemePanels<'a> {
                 let _ = MemoView::new(id, props, basics_view).show(ui);
             }
             ThemePanel::Library => {}
+            ThemePanel::Icons => {
+                let props = IconsProps {
+                    theme: session.draft(),
+                    pack: session.pack(),
+                    saved: session.pack_saved(),
+                    id: session.id(),
+                    read_only: ReadOnly::of(session.source()),
+                    library,
+                    icon_packs,
+                    app_names: app_icon_names(),
+                    icon,
+                    refusal: icon_refusal,
+                    edits: Outbox::new(&mut self.edits),
+                    actions: Outbox::new(&mut self.icons),
+                };
+                let _ = MemoView::new(id, props, icons_view).show(ui);
+            }
             ThemePanel::Apps => {
                 let props = BasicsProps {
                     subject,
@@ -164,9 +193,24 @@ impl<'a> ThemePanels<'a> {
         }
     }
 
+    /// Shows the icon sheet of the document's session: the theme workspace's Icons preview, which the host shows
+    /// inside the draft's scope so the samples draw what the draft draws.
+    pub fn icon_sheet(&mut self, ui: &mut Ui) {
+        let ThemeWorkspace { sessions, icon_packs, .. } = &*self.workspace;
+        let Some(session) = sessions.get(&self.document) else { return };
+        let props = SheetProps { theme: session.draft(), pack: session.pack(), icon_packs, app_names: app_icon_names() };
+        let _ = MemoView::new("craft-theme-editor.icon-sheet", props, sheet_view).show(ui);
+    }
+
     /// What the panels sent in this pass.
     pub fn into_output(self) -> PanelsOutput {
-        PanelsOutput { sizes: self.sizes.into_iter().last(), edits: self.edits, appearance: self.shown.into_iter().last(), library: self.library }
+        PanelsOutput {
+            sizes: self.sizes.into_iter().last(),
+            edits: self.edits,
+            appearance: self.shown.into_iter().last(),
+            library: self.library,
+            icons: self.icons,
+        }
     }
 }
 
@@ -364,4 +408,64 @@ struct LibraryProps<'a> {
 fn library_view(props: &mut LibraryProps<'_>, ui: &mut Ui) {
     let LibraryProps { state, actions } = props;
     library::show(ui, state, actions);
+}
+
+/// What the Icons panel reads: the drafts and the saved pack, the library listing and packs, the registered app icon
+/// names, the grid's pick and the last refusal; where it sends its edits and file actions.
+#[derive(MemoProps)]
+struct IconsProps<'a> {
+    theme: &'a Tracked<Arc<ThemeDef>>,
+    pack: &'a Tracked<Option<Arc<IconPackDef>>>,
+    saved: &'a Tracked<Option<Arc<IconPackDef>>>,
+    #[memo_props(hash = "a theme id: a string")]
+    id: &'a ThemeId,
+    #[memo_props(hash = "a plain enum")]
+    read_only: Option<ReadOnly>,
+    library: &'a Tracked<crate::library::LibraryState>,
+    icon_packs: &'a Tracked<Arc<IconPacks>>,
+    app_names: AppIconNames,
+    icon: &'a mut Tracked<Option<String>>,
+    refusal: &'a Tracked<Option<IconRefusal>>,
+    edits: Outbox<'a, SessionEdit>,
+    actions: Outbox<'a, IconsAction>,
+}
+
+fn icons_view(props: &mut IconsProps<'_>, ui: &mut Ui) {
+    let IconsProps { theme, pack, saved, id, read_only, library, icon_packs, app_names, icon, refusal, edits, actions } = props;
+    let packs = packs_with_draft(ui.ctx(), pack, icon_packs);
+    let named = (***pack).as_ref().map(|pack| pack.id.clone());
+    let panel = IconsPanel {
+        theme: &***theme,
+        pack: (***pack).as_deref(),
+        saved: (***saved).as_deref(),
+        packs,
+        listed_name: named.as_ref().and_then(|named| library.pack_name(named)),
+        used_by: named.as_ref().map_or(0, |named| library.naming(named, id)),
+        app_names: &**app_names,
+        read_only: *read_only,
+        refusal: (***refusal).as_ref(),
+    };
+    let out = panel.show(ui, bind_tracked!(icon));
+    for edit in out.edits {
+        edits.send(edit);
+    }
+    for action in out.actions {
+        actions.send(action);
+    }
+}
+
+/// What the icon sheet reads: the theme draft, the pack draft and the library packs it draws from, and the registered
+/// app icon names.
+#[derive(MemoProps)]
+struct SheetProps<'a> {
+    theme: &'a Tracked<Arc<ThemeDef>>,
+    pack: &'a Tracked<Option<Arc<IconPackDef>>>,
+    icon_packs: &'a Tracked<Arc<IconPacks>>,
+    app_names: AppIconNames,
+}
+
+fn sheet_view(props: &mut SheetProps<'_>, ui: &mut Ui) {
+    let SheetProps { theme, pack, icon_packs, app_names } = props;
+    let packs = packs_with_draft(ui.ctx(), pack, icon_packs);
+    IconSheet { theme: &****theme, packs: &packs, app_names: &**app_names }.show(ui);
 }

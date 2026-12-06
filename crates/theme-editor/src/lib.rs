@@ -16,6 +16,8 @@ mod document;
 pub mod drafts;
 pub(crate) mod editing;
 pub(crate) mod editor;
+mod icon_sheet;
+mod icons;
 pub(crate) mod layer;
 mod library;
 mod listing;
@@ -40,6 +42,7 @@ pub use document::{
 pub use drafts::Drafts;
 pub use editing::{EditLayer, ReadOnly, Refusal};
 pub use editor::TokenEditor;
+pub use icons::{IconRefusal, IconsAction, IconsHost};
 pub use layer::{AppLayerEditor, parse_sizes};
 pub use library::{DeleteDialog, LibraryAction, LibraryHost, LibraryState};
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};

@@ -6,6 +6,7 @@ pub(crate) mod documents;
 pub(crate) mod drafts;
 pub(crate) mod editor;
 pub(crate) mod fixtures;
+pub(crate) mod icons;
 pub(crate) mod listing;
 pub(crate) mod panels;
 pub(crate) mod session;

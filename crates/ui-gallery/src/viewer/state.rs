@@ -73,6 +73,8 @@ pub enum Preview {
     CanvasApp,
     /// The Controls level's overview.
     Components,
+    /// The icon sheet: every catalog and app icon at the sizes apps draw them, in each ink, as the draft draws them.
+    Icons,
 }
 
 /// Which accent the theme workspace's preview resolves its tokens under.

@@ -5,6 +5,7 @@ use egui::{Color32, ColorImage};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use super::svg_tree;
+use crate::contract::{Revision, Tracked};
 use crate::style::{IconPack, IconPacks, Icons, PackIcon};
 use craft_theme::icon_pack::IconPackDef;
 
@@ -92,12 +93,61 @@ pub fn register_app_icons(set: &'static AppIcons) {
             Err(at) => registry.index.insert(at, Named { name, candidates: vec![(set_at, icon)], chosen: OnceLock::new() }),
         }
     }
+    let names: Arc<[&'static str]> = registry.index.iter().map(|named| named.name).collect();
+    match &mut registry.listed {
+        Some(listed) if **listed == names => {}
+        Some(listed) => **listed = names,
+        None => registry.listed = Some(Tracked::new(names)),
+    }
+}
+
+/// The names the registered app icon sets draw, sorted, with the revision of the registry's list: as props of a
+/// memoized view or the key of a derived value, it keys by that revision, so a set registered with new names (an app
+/// or a story may register one after the first pass) runs exactly the views that listed them.
+#[derive(Clone, Debug, crate::contract::MemoProps)]
+pub struct AppIconNames {
+    revision: Revision,
+    #[memo_props(covered_by = "revision", reason = "the registry writes its list's tracked value at every change")]
+    names: Arc<[&'static str]>,
+}
+
+impl std::ops::Deref for AppIconNames {
+    type Target = [&'static str];
+
+    fn deref(&self) -> &[&'static str] {
+        &self.names
+    }
+}
+
+/// The names the registered app icon sets draw, sorted; app sets registered later move its revision.
+pub fn app_icon_names() -> AppIconNames {
+    let read = |registry: &Registry| registry.listed.as_ref().map(|listed| AppIconNames { revision: listed.revision(), names: Arc::clone(listed) });
+    if let Some(names) = read(&APPS.read().unwrap_or_else(PoisonError::into_inner)) {
+        return names;
+    }
+    let mut registry = APPS.write().unwrap_or_else(PoisonError::into_inner);
+    let listed = registry.listed.get_or_insert_with(|| Tracked::new(Arc::from([])));
+    AppIconNames { revision: listed.revision(), names: Arc::clone(listed) }
+}
+
+/// Whether `svg` is a drawing an icon pack can hold: the parse [`IconPack::new`] gives each drawing. The error is the
+/// parser's reason.
+pub fn check_icon_svg(svg: &str) -> Result<(), String> {
+    svg_tree::parse(svg.as_bytes()).map(|_| ())
+}
+
+/// Whether the catalog marks the icon called `name` as directional (it flips under right-to-left, and so does a
+/// pack's drawing of it); false for names the catalog lacks.
+pub(crate) fn is_directional(name: &str) -> bool {
+    find(name).is_some_and(|index| DIRECTIONAL[index])
 }
 
 /// The registered sets, the sorted index of their icon names, and each icon's runs.
 struct Registry {
     sets: Vec<&'static AppIcons>,
     index: Vec<Named>,
+    /// The names of `index` as one tracked list, made at the first registration or read.
+    listed: Option<Tracked<Arc<[&'static str]>>>,
     /// Each set's icons' runs in set order, split the first time a lookup reaches the icon; `None` for a refused document.
     runs: Vec<Vec<OnceLock<Option<IconRuns>>>>,
 }
@@ -174,7 +224,7 @@ fn icon_runs(svg: &[u8]) -> Result<IconRuns, String> {
 }
 
 /// Process-wide like the generated catalog: it is the icon catalog, not pass state.
-static APPS: RwLock<Registry> = RwLock::new(Registry { sets: Vec::new(), index: Vec::new(), runs: Vec::new() });
+static APPS: RwLock<Registry> = RwLock::new(Registry { sets: Vec::new(), index: Vec::new(), listed: None, runs: Vec::new() });
 
 impl IconPack {
     /// The pack `def` defines. A drawing that fails to parse is left out with a log line, so that id draws what it

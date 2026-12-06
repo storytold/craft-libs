@@ -1,8 +1,9 @@
 //! The theme under inspection, what the user picked in the panels, and the explanation the panels share.
 
 use crate::editing::Refusal;
+use crate::icons::{IconRefusal, IconsAction};
 use crate::session::{EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession};
-use craft_theme::icon_pack::IconPackDef;
+use craft_theme::icon_pack::{IconPackDef, PackEdit};
 use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Explained, ThemeDef, explain_sized};
 use craft_ui::contract::{MemoProps, PlainData, Tracked};
 use craft_ui::style::{IconPack, IconPacks};
@@ -65,8 +66,14 @@ struct DraftPacks<'a> {
 /// without a pack draft. Built again only when the library packs or the pack draft change; one build is shared by
 /// every caller in a frame.
 pub fn draft_icon_packs(ctx: &Context, session: &ThemeSession, library: &Tracked<Arc<IconPacks>>) -> Arc<IconPacks> {
-    let key = DraftPacks { library, pack: session.pack() };
-    let built = craft_ui::runtime::derived::derived(ctx, Id::NULL.with("craft-theme-editor.draft-packs"), &key, || match &**session.pack() {
+    packs_with_draft(ctx, session.pack(), library)
+}
+
+/// The `library` packs with the pack draft `pack` in place: [`draft_icon_packs`] for a caller that holds the session's
+/// tracked values, with the same shared build.
+pub(crate) fn packs_with_draft(ctx: &Context, pack: &Tracked<Option<Arc<IconPackDef>>>, library: &Tracked<Arc<IconPacks>>) -> Arc<IconPacks> {
+    let key = DraftPacks { library, pack };
+    let built = craft_ui::runtime::derived::derived(ctx, Id::NULL.with("craft-theme-editor.draft-packs"), &key, || match &**pack {
         Some(pack) if library.get(&pack.id).is_none_or(|held| held.key() != IconPack::key_of(pack)) => Some(library.with_pack(pack)),
         _ => None,
     });
@@ -107,6 +114,12 @@ pub struct ThemeWorkspace {
     pub library_actions: Vec<crate::library::LibraryAction>,
     /// The library icon packs the host loaded, as the root draws from them; the host sets it when they change.
     pub icon_packs: Tracked<Arc<IconPacks>>,
+    /// The icon picked in the Icons panel's grid.
+    pub icon: Tracked<Option<String>>,
+    /// Why the last pack edit or icon file was refused, until a pack edit is taken.
+    pub icon_refusal: Tracked<Option<IconRefusal>>,
+    /// What the Icons panel asked for since the host last took it ([`IconsHost::run`](crate::IconsHost::run)).
+    pub icon_actions: Vec<IconsAction>,
 }
 
 impl ThemeWorkspace {
@@ -121,6 +134,12 @@ impl ThemeWorkspace {
     pub fn apply(&mut self, document: impl Into<SessionKey>, edits: Vec<SessionEdit>) {
         let Some(session) = self.sessions.get_mut(document) else { return };
         for edit in edits {
+            // A pack edit's refusal names the icon it is about (none for the stroke width); it shows in the Icons panel.
+            let pack = match &edit {
+                SessionEdit::Pack { edit: PackEdit::SetIcon { name, .. } | PackEdit::RemoveIcon { name }, .. } => Some(Some(name.clone())),
+                SessionEdit::Pack { .. } => Some(None),
+                _ => None,
+            };
             let key = match &edit {
                 SessionEdit::Update { edit, .. } | SessionEdit::Set { edit, .. } => Some(edit.key()),
                 SessionEdit::Revert { change, .. } => Some(change.key.clone()),
@@ -135,14 +154,21 @@ impl ThemeWorkspace {
                 SessionEdit::Commit { .. } => session.live().is_some(),
                 _ => false,
             };
-            match session.edit(edit) {
-                Ok(()) => {
+            match (session.edit(edit), pack) {
+                (Ok(()), pack) => {
                     if clears {
                         session.set_refused(None);
                     }
+                    if pack.is_some() && self.icon_refusal.is_some() {
+                        *self.icon_refusal = None;
+                    }
                 }
-                Err(EditRefused::Invalid(errors)) => session.set_refused(key.map(|key| Refusal { key, errors })),
-                Err(_) => return,
+                (Err(EditRefused::Invalid(errors)), Some(icon)) => {
+                    let reason = errors.0.first().map_or_else(|| errors.to_string(), craft_theme::format::FormatError::message);
+                    *self.icon_refusal = Some(IconRefusal { icon, reason });
+                }
+                (Err(EditRefused::Invalid(errors)), None) => session.set_refused(key.map(|key| Refusal { key, errors })),
+                (Err(_), _) => return,
             }
         }
     }
