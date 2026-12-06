@@ -200,6 +200,19 @@ impl GroupSpec {
     }
 }
 
+/// Whether `dpi` is a resolution the 16.16 fixed-point fields store as more than zero.
+fn storable_resolution(dpi: f64) -> bool {
+    let fixed = (dpi * 65536.0).round();
+    fixed.is_finite() && fixed >= 1.0 && fixed <= f64::from(u32::MAX)
+}
+
+/// The flags of a group's divider records: their channels hold no pixels that affect the document.
+fn divider_flags() -> LayerFlags {
+    let mut flags = LayerFlags(0);
+    flags.set_pixel_data_irrelevant(true);
+    flags
+}
+
 #[derive(Debug, Clone)]
 enum Entry {
     Layer(LayerSpec),
@@ -220,6 +233,8 @@ pub struct PsdBuilder {
     open_groups: Vec<GroupSpec>,
     composite: Option<PixelData>,
     resources: Vec<ImageResource>,
+    /// The first resolution [`Self::resolution`] was given that a file can't hold.
+    bad_resolution: Option<f64>,
 }
 
 impl PsdBuilder {
@@ -236,6 +251,7 @@ impl PsdBuilder {
             open_groups: Vec::new(),
             composite: None,
             resources: Vec::new(),
+            bad_resolution: None,
         }
     }
     /// Sets the color mode (RGB, Grayscale or CMYK).
@@ -258,8 +274,13 @@ impl PsdBuilder {
         self.compression = c;
         self
     }
-    /// Adds a resolution resource.
+    /// Adds a resolution resource. [`Self::build`] returns an error when `dpi` is not finite, or
+    /// is outside what the format's 16.16 fixed-point fields store as more than zero.
     pub fn resolution(mut self, dpi: f64) -> Self {
+        if !storable_resolution(dpi) {
+            self.bad_resolution.get_or_insert(dpi);
+            return self;
+        }
         self.resources.push(ImageResource::new(ids::RESOLUTION_INFO, ResolutionInfo::from_dpi(dpi).to_bytes()));
         self
     }
@@ -375,6 +396,9 @@ impl PsdBuilder {
 
     /// Builds the file model.
     pub fn build(&self) -> Result<PsdFile> {
+        if let Some(dpi) = self.bad_resolution {
+            return Err(PsdError::invalid(format!("a resolution of {dpi} pixels per inch can't be stored")));
+        }
         if !self.open_groups.is_empty() {
             return Err(PsdError::invalid("unclosed group"));
         }
@@ -389,6 +413,7 @@ impl PsdBuilder {
                 Entry::GroupStart => layers.push(LayerRecord {
                     channels: self.empty_channels(cc)?,
                     blending_ranges: BlendingRanges::full(cc),
+                    flags: divider_flags(),
                     name: b"</Layer group>".to_vec(),
                     blocks: vec![
                         TaggedBlock::unicode_name("</Layer group>"),
@@ -399,7 +424,7 @@ impl PsdBuilder {
                 }),
                 Entry::GroupEnd(g) => {
                     let kind = if g.open { SectionType::OpenFolder } else { SectionType::ClosedFolder };
-                    let mut flags = LayerFlags(0);
+                    let mut flags = divider_flags();
                     flags.set_hidden(!g.visible);
                     layers.push(LayerRecord {
                         channels: self.empty_channels(cc)?,
