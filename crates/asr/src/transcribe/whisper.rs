@@ -245,6 +245,24 @@ fn alignment_heads(cfg: &Config, generation: &serde_json::Value) -> Result<Vec<(
     Ok((first_layer..cfg.decoder_layers).flat_map(|layer| (0..cfg.decoder_attention_heads).map(move |head| (layer, head))).collect())
 }
 
+/// Where the next window starts, as `(advance, upto)`: the frames to move `seek` by, and how many
+/// of the window's tokens hold the text that `advance` covers. An accepted window resumes after its
+/// last complete segment (a pair of timestamps), so a segment cut off by the window's end is
+/// decoded again from its start; one that ends on a single timestamp has no cut-off segment and is
+/// consumed whole. A window rejected as no speech (`rejected`) is consumed whole too: decoding
+/// part of it again could emit text from audio the rule just rejected.
+fn next_window(tok: &Tokenizer, toks: &[u32], seg_frames: usize, rejected: bool) -> (usize, usize) {
+    if rejected {
+        return (seg_frames, toks.len());
+    }
+    let is_ts: Vec<bool> = toks.iter().map(|&t| tok.is_timestamp(t)).collect();
+    let single_ending = is_ts.len() >= 2 && !is_ts[is_ts.len() - 2] && is_ts[is_ts.len() - 1];
+    match (1..is_ts.len()).rev().find(|&i| is_ts[i] && is_ts[i - 1]) {
+        Some(i) if !single_ending => (((toks[i - 1] - tok.timestamp_begin) as usize * FRAMES_PER_TS).clamp(1, seg_frames), i),
+        _ => (seg_frames, toks.len()),
+    }
+}
+
 /// Every control and language token the decoder indexes logits with must be inside the model's
 /// vocabulary; a `tokenizer.json` from another model would otherwise panic on the first slice.
 fn check_vocab(tok: &Tokenizer, vocab_size: usize) -> Result<(), SpeechError> {
@@ -347,21 +365,9 @@ impl Transcriber for Whisper {
                 eprintln!("decode {} tokens {:.3}s", toks.len(), clock.elapsed().as_secs_f64());
             }
             let skip = no_speech > 0.6 && avg_lp < -1.0;
-            // where the next window starts
-            let is_ts: Vec<bool> = toks.iter().map(|&t| self.tok.is_timestamp(t)).collect();
-            let single_ending = is_ts.len() >= 2 && !is_ts[is_ts.len() - 2] && is_ts[is_ts.len() - 1];
-            let last_pair = (1..is_ts.len()).rev().find(|&i| is_ts[i] && is_ts[i - 1]);
-            let advance = match last_pair {
-                Some(i) if !single_ending => ((toks[i - 1] - self.tok.timestamp_begin) as usize * FRAMES_PER_TS).clamp(1, seg_frames),
-                _ => seg_frames,
-            };
+            let (advance, upto) = next_window(&self.tok, &toks, seg_frames, skip);
             let text: Vec<u32> = toks.iter().copied().filter(|&t| t < self.tok.eot).collect();
             if !skip && !text.is_empty() {
-                // the text up to the last complete segment (what `advance` covers)
-                let upto = match last_pair {
-                    Some(i) if !single_ending => i,
-                    _ => toks.len(),
-                };
                 let text: Vec<u32> = toks[..upto].iter().copied().filter(|&t| t < self.tok.eot).collect();
                 let mut aprompt = prompt.clone();
                 aprompt.push(self.tok.no_timestamps);
@@ -439,6 +445,19 @@ mod tests {
         }
         assert!(matches!(Whisper::load(dir.path(), "whisper-tiny"), Err(SpeechError::NotInstalled(_))));
         assert!(matches!(Whisper::load(dir.path(), "no-such-model"), Err(SpeechError::UnknownModel(_))));
+    }
+
+    #[test]
+    fn a_window_rejected_as_no_speech_is_consumed_whole() {
+        // text, then a segment closed at 1 s (a pair of timestamps), then text cut off by the end
+        let tok = tokenizer(50259, 50364);
+        let ts = |frames: u32| tok.timestamp_begin + frames / FRAMES_PER_TS as u32;
+        let toks = [ts(0), 0, ts(100), ts(100), 0];
+        let seg_frames = N_FRAMES;
+        let (accepted, upto) = next_window(&tok, &toks, seg_frames, false);
+        assert!(accepted < seg_frames, "an accepted window resumes after its last complete segment");
+        assert!(upto < toks.len(), "and keeps only the text before it");
+        assert_eq!(next_window(&tok, &toks, seg_frames, true).0, seg_frames, "a rejected window is skipped whole");
     }
 
     #[test]
