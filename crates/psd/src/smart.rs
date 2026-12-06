@@ -1217,6 +1217,56 @@ mod tests {
         assert_eq!(linked_records(&short)[0].library_link().unwrap(), None);
     }
 
+    /// The link is read from an external record's linked-file descriptor, which follows the
+    /// optional open descriptor (as `linked_file` and the transcoder read the record), so an open
+    /// descriptor before it is walked past and a plain file link is no link, not an error. The
+    /// unique id is unpadded, so an even-length id, which a padded reading would misplace, reads
+    /// back too.
+    #[test]
+    fn library_links_are_read_past_an_open_descriptor() {
+        let record = |uuid: &str, open: Option<Descriptor>, link: Descriptor| {
+            let mut item = b"liFE".to_vec();
+            item.put_u32(7);
+            write_pascal(&mut item, uuid.as_bytes(), 1);
+            UnicodeString::new_nul("Badge.png").write(&mut item);
+            item.put(b"png ");
+            item.put(b"    ");
+            item.put_u64(0);
+            item.put_u8(u8::from(open.is_some()));
+            if let Some(open) = open {
+                item.put_u32(16);
+                open.write(&mut item);
+            }
+            item.put_u32(16);
+            link.write(&mut item);
+            item.put(&[0; 4 + 4 + 8]);
+            item.put_u64(0);
+            UnicodeString::new_nul("").write(&mut item);
+            item.put_f64(0.0);
+            item.put_u8(0);
+            let mut out = (item.len() as u64).to_be_bytes().to_vec();
+            out.extend(item);
+            out.resize(out.len().next_multiple_of(4), 0);
+            out
+        };
+        let open = || Descriptor::new("null").with("name", Value::Text(UnicodeString::new("open")));
+        let file = Descriptor::new("ExternalFileLink").with("fullPath", Value::Text(UnicodeString::new_nul("/art/logo.psd")));
+        let link = sample_library_link();
+        let mut data = record("library", Some(open()), link.to_descriptor());
+        data.extend(record("file", Some(open()), file.clone()));
+        data.extend(record("file-2", None, file));
+        let records = linked_records(&data);
+        let links: Vec<_> = records.iter().map(|r| (r.uuid_str(), r.library_link().unwrap())).collect();
+        assert_eq!(links, [(Some("library"), Some(link.clone())), (Some("file"), None), (Some("file-2"), None)]);
+        // The encoder's record has the same shape, whatever the id's length.
+        for uuid in ["ab", "abcd", "library-1"] {
+            let raw = encode_library_linked_file(uuid, "Badge.png", &link);
+            let records = linked_records(&raw);
+            assert_eq!((records[0].uuid_str(), records[0].library_link().unwrap()), (Some(uuid), Some(link.clone())));
+            assert_eq!(linked_files(&raw)[0].name, "Badge.png");
+        }
+    }
+
     #[test]
     fn selected_external_and_alias_records_keep_unknown_payloads_verbatim() {
         for kind in [*b"liFE", *b"liFA", *b"next"] {
