@@ -152,3 +152,18 @@ fn a_delayed_first_effect_leaves_the_next_where_its_node_places_it() {
     assert!(starts[1] < starts[0] + anims[0].duration_ms, "the second starts before the first ends: {anims:?}");
     assert_eq!(starts[1] - starts[0], 400 - 100, "as far apart as their nodes' delays: {anims:?}");
 }
+
+#[test]
+fn an_after_previous_appear_keeps_its_delay() {
+    // Appear plays for a millisecond whatever its duration says, so the next step waits that long.
+    let mut p = deck();
+    let shape = p.slides[0].shapes[0].id;
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.animations.clear();
+    for (start, delay_ms) in [(AnimStart::OnClick, 0), (AnimStart::WithPrevious, 100), (AnimStart::AfterPrevious, 200)] {
+        s.animations.push(Animation { shape, effect: "appear".into(), start, delay_ms, ..Default::default() });
+    }
+    let q = craft_pptx::import(&craft_pptx::export(&p, &Plain).unwrap(), &Plain).unwrap();
+    let starts: Vec<_> = q.slides[0].animations.iter().map(|a| (a.start, a.delay_ms)).collect();
+    assert_eq!(starts, [(AnimStart::OnClick, 0), (AnimStart::WithPrevious, 100), (AnimStart::AfterPrevious, 200)]);
+}
