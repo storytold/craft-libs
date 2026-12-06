@@ -42,6 +42,7 @@ craft-gpu-device = { path = "crates/gpu-device" }
 craft-wasm = { path = "crates/wasm" }
 craft-gpu-yuv = { path = "crates/gpu-yuv" }
 craft-platform = { path = "crates/platform" }
+craft-plugin = { path = "crates/plugin" }
 craft-png = { path = "crates/png" }
 craft-aep = { path = "crates/aep" }
 craft-affinity = { path = "crates/affinity" }
