@@ -338,7 +338,8 @@ impl<'a, K> BrowserBand<'a, K> {
 /// - **Selection.** The host's `selection`, in the collection's modes (`select`): `Single` by default, `Multi` for
 ///   Shift ranges and Cmd/Ctrl toggles. `PresetEvent::Select` reports a plain pick only.
 /// - **Row menu.** Rename, Move to, Delete and the host's `row_items` (`row_menu`) act on the row the menu was asked
-///   for, which the browser keeps until the menu closes, else on the selection's lead.
+///   for, which the browser keeps until the menu closes, else on the selection's lead (none with
+///   `row_menu_needs_row`).
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
 ///   click or Enter reports `PresetEvent::Action`. They are never selected, dragged or renamed.
 ///
@@ -406,6 +407,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// nothing.
     #[prop]
     row_menu: PresetRowMenu,
+    /// A secondary click that lands on no row opens no row menu, even while a preset is selected. Off by default: the
+    /// menu then acts on the selection's lead.
+    #[prop]
+    row_menu_needs_row: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
     #[prop(func = "Fn(&K) -> Vec<Entry<String>>")]
     row_items: Option<RowItems<'a, K>>,
@@ -487,6 +492,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             tools_at_start: false,
             band: None,
             row_menu: PresetRowMenu::Standard,
+            row_menu_needs_row: false,
             row_items: None,
             drags: false,
             group_heads: GroupHeads::Titled,
@@ -838,6 +844,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             tools_at_start,
             mut band,
             row_menu,
+            row_menu_needs_row,
             row_items,
             drags,
             group_heads,
@@ -950,6 +957,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 drop_zone,
                 actions: &actions,
                 row_menu,
+                row_menu_needs_row,
                 drags,
                 group_heads,
                 host: (tip_painter.is_some() || row_items.is_some() || !drops.is_empty() || !payloads.is_empty()).then(|| {
@@ -1075,6 +1083,7 @@ struct ListProps<'p, 'a, K: 'static> {
     drop_zone: Option<DropZone>,
     actions: &'p [Label],
     row_menu: PresetRowMenu,
+    row_menu_needs_row: bool,
     drags: bool,
     group_heads: GroupHeads,
     /// The host's closures; `None` without any, so the view keys on its plain props alone.
@@ -1128,6 +1137,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let reveal = props.reveal.clone();
     let mut held = props.selection.clone();
     let mut menu_target = props.menu_target.clone();
+    let row_menu_needs_row = props.row_menu_needs_row;
     let mut open_flags = props.open.clone();
     open_flags.resize(rows.len(), false);
     let mut events: Vec<PresetEvent<K>> = Vec::new();
@@ -1488,7 +1498,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     }
 
     if row_menu != PresetRowMenu::Off
-        && let Some(target) = menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())
+        && let Some(target) = menu_target.clone().or_else(|| held.lead.clone().filter(|_| !row_menu_needs_row)).filter(|key| row_of(key).is_some())
     {
         let at = row_of(&target).unwrap_or_default();
         let group = rows[at].is_group();
