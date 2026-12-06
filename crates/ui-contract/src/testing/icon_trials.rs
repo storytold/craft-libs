@@ -89,7 +89,7 @@ fn theme_naming(pack: Option<&str>) -> ThemeDef {
 fn mask_in(pack: Option<&str>, packs: &IconPacks, direction: Direction, name: &'static str) -> Option<ColorImage> {
     let appearance =
         Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
-    let tokens = UiTokens::of_theme(&theme_naming(pack), appearance, None, &AppSizes::default(), packs);
+    let tokens = UiTokens::of_theme(&theme_naming(pack), appearance, None, &AppSizes::default(), packs, &Default::default());
     SvgIcon::of(&tokens, direction, 24.0, &IconId::from(std::borrow::Cow::Borrowed(name)), Mirror::Auto).map(|icon| icon.mask(24.0, 1.0))
 }
 

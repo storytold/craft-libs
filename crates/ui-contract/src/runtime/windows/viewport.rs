@@ -3,7 +3,7 @@
 use super::host::monitors;
 use super::native::{WindowAction, act, keep_borderless, route_hit_test};
 use super::placement::{record_placement, saved_placement};
-use super::shell::{app_id, base_shell, os_of, refresh};
+use super::shell::{app_id, base_shell, os_of, refresh, window_icon};
 use super::spec::{WindowLevel, WindowSpec, frame_of_spec};
 use super::{Record, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
@@ -120,6 +120,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         active: spec.takes_focus,
         passes_pointer: spec.passes_pointer,
         app_id: &app,
+        icon: window_icon(ctx),
         x11_type: x11_window_type(spec.kind),
     };
     let ran = viewports::show_immediate(ctx, viewport, &opens, |ui| {

@@ -1,16 +1,21 @@
 //! An app that follows the suite shows the suite's selection and library themes, its own choice over them, and keeps
 //! its accent; a frame with nothing new resolves no tokens.
 
+use craft_host::{AppIconSource, AppInfo, Host};
 use craft_theme::{AccentSeeds, AppChoice, AppDefaults, ColorToken, ComponentSet, Mode, ModeChoice, Rgba, Size, ThemeId, ThemePair};
 use craft_theme_store::testing::{SAMPLE_THEME_JSON, sample_colors};
 use craft_theme_store::{Op, SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft_ui::contract::Show as _;
+use craft_ui::display::{AppIcon, AppIconSize};
 use craft_ui::runtime::env::{Env, RootEnv};
 use craft_ui::runtime::frame::FrameInput;
 use craft_ui::shell::SuiteFollow;
 use craft_ui::shell::embed;
+use craft_ui::style::AppIconArt;
 use craft_ui::testing::style::root_token_resolves;
 use craft_ui::testing::{Frames, trial};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -172,4 +177,86 @@ fn the_apps_accent_survives_the_follow() {
     };
     assert_ne!(accented.colors, plain.colors, "the app's accent shows");
     assert_eq!(accented.colors, vec![direct], "as on a root the app set up itself");
+}
+
+const ICON_APP: &str = "zz-shell-icon-app";
+
+/// An app-icon set file `zz-shell-icons` whose apps each get a square of one colour.
+fn app_icons_json(apps: &[&str]) -> String {
+    let entries: Vec<String> = apps
+        .iter()
+        .map(|app| {
+            format!(
+                r#""{app}":{{"master":{{"svg":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8' fill='#f0f'/></svg>"}}}}"#
+            )
+        })
+        .collect();
+    format!(r#"{{"schema":"craft-app-icons","schema_version":1,"id":"zz-shell-icons","version":1,"apps":{{{}}}}}"#, entries.join(","))
+}
+
+/// One frame of an app with the root `app` whose host ships `host`'s icon: the icon the root shows, the root's loaded sets, and how many
+/// textures the frame uploaded (it shows the app's icon at 32 points).
+fn icon_frame(frames: &mut Frames, follow: &mut SuiteFollow, app: &RootEnv, host: &Arc<Host>) -> (Option<Arc<AppIconArt>>, RootEnv, usize) {
+    let ctx = frames.ctx.clone();
+    let mut root = None;
+    embed::before_input(&frames.ctx, |_| {
+        let mut input = FrameInput::new(app.clone()).host(Arc::clone(host));
+        follow.sync();
+        follow.apply(&ctx, &mut input.root);
+        root = Some(input.root.clone());
+        input
+    });
+    let mut shown = None;
+    frames.frame_without_input(Vec::new(), |ui| {
+        shown = Env::of(ui).view().app_icon();
+        AppIcon::app("Icon app").extent(AppIconSize::Real(32)).show(ui);
+    });
+    let uploads = frames.take_paint().map_or(0, |mut paint| {
+        let uploads = paint.textures_delta.set.len();
+        paint.textures_delta.clear();
+        uploads
+    });
+    (shown, root.expect("the input ran"), uploads)
+}
+
+/// The suite picks a theme naming an app-icon set with this app's id: the set's icon replaces the shipped one; the set
+/// saved over without the app's id brings the shipped icon back; idle frames do no icon work.
+#[trial]
+fn a_followed_theme_naming_an_app_icon_set_wins_over_the_shipped_icon() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let mut other = store(dir.path(), "another app");
+    let set = other.import_app_icons(app_icons_json(&[ICON_APP, "zz-other-app"]).as_bytes(), false).expect("the set imported");
+    let set_id = set.record.set.id.clone();
+    let theme = SAMPLE_THEME_JSON.replacen("\"version\": 3,", "\"version\": 3,\n  \"app_icons\": \"zz-shell-icons\",", 1);
+    let imported = other.import(theme.as_bytes(), false).expect("the theme imported");
+    other.update(&imported.accepted, SelectionChange::pick_theme(&imported.record.theme)).expect("the theme picked");
+
+    let watch = SuiteWatch::inline(Store::open(&SuiteDir::at(dir.path()), StoreOptions::new("this app")), || {});
+    let mut follow = SuiteFollow::new(SuiteClient::new(watch), defaults());
+    const MASTER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="blue"/></svg>"#;
+    let host = Arc::new(Host::builder(AppInfo { id: ICON_APP, name: "Icon app", version: "1.0" }).app_icon(AppIconSource::new(MASTER)).build());
+    let shipped = AppIconArt::of_source(&AppIconSource::new(MASTER)).map(|art| art.key());
+    let mut frames = Frames::new();
+    frames.record_paint();
+    let app = RootEnv::new();
+
+    let (shown, root, uploads) = icon_frame(&mut frames, &mut follow, &app, &host);
+    let entry = root.loaded_app_icon_sets().get(&set_id).and_then(|set| set.get(ICON_APP)).map(|art| art.key());
+    assert!(entry.is_some() && entry != shipped, "the set is loaded with an entry for the app");
+    assert_eq!(shown.as_ref().map(|art| art.key()), entry, "the set's icon wins over the shipped one");
+    assert!(uploads > 0, "the icon is rasterised once");
+
+    let resolves = root_token_resolves(&frames.ctx);
+    for _ in 0..3 {
+        let (idle, _, uploads) = icon_frame(&mut frames, &mut follow, &app, &host);
+        assert!(matches!((&idle, &shown), (Some(a), Some(b)) if Arc::ptr_eq(a, b)), "an idle frame builds no icon");
+        assert_eq!(uploads, 0, "an idle frame rasterises nothing");
+    }
+    assert_eq!(root_token_resolves(&frames.ctx), resolves, "and resolves no tokens");
+
+    let stamp = other.app_icons_stamp(&set_id).expect("a readable file").expect("the set's file");
+    other.save_app_icons(&set_id, app_icons_json(&["zz-other-app"]).as_bytes(), stamp).expect("the set saved over");
+    follow.client().watch().request(Op::Rescan);
+    let (shown, _, _) = icon_frame(&mut frames, &mut follow, &app, &host);
+    assert_eq!(shown.map(|art| art.key()), shipped, "a set without the app's id leaves the shipped icon");
 }

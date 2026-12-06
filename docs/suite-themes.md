@@ -183,8 +183,14 @@ never reaches the others.
   (notice `OnlyVariant`).
 - A UI app follows the suite through `craft::ui::shell::SuiteFollow` (craft-framework.md 2.2): it holds the app's
   `SuiteClient`, its `AppDefaults` and its `AppChoice`, and puts the result into the app's `RootEnv` each frame, a
-  library theme as its definition (`RootEnv::set_library_theme`), and the library icon packs its themes name
-  (`RootEnv::set_icon_packs`). A theme editor's preview drops the user's accent with `ThemeScope::without_accent`.
+  library theme as its definition (`RootEnv::set_library_theme`), and the library icon packs and app-icon sets its
+  themes name (`RootEnv::set_icon_packs`, `RootEnv::set_app_icon_sets`). A theme editor's preview drops the user's
+  accent with `ThemeScope::without_accent`.
+- An app ships its icon on its host (`HostBuilder::app_icon(AppIconSource)`: the SVG master and optional 16, 24 and
+  32 point drawings, each `include_bytes!` of an `assets/app-icon/` file). The app's icon is the entry for its
+  `AppInfo::id` in the app-icon set the shown theme names, else the shipped one (`EnvView::app_icon`). The window
+  icon on Windows and Linux and `AppIcon::app` show it and follow a theme change at once; macOS keeps the bundle's
+  icon.
 
 ## Suite folder and store
 
@@ -314,8 +320,10 @@ A drawing is an object with one of `svg` (full-colour SVG text) or `png` (base64
 | `16`, `24`, `32` | at most 64 KiB | square, 1 to 4 times the size, at most 64 KiB |
 
 A set file is at most 32 MiB; unknown keys at the top level and in each app's entry are kept. Only a PNG's
-header is read when the file is parsed; images and SVG text are checked where the icon is drawn, and a drawing
-that fails shows the app's shipped icon. Errors name the entry (`apps.pdfcraft.master.png`).
+header is read when the file is parsed; images and SVG text are checked once, when an app builds the run-time set
+(`AppIconSets::follow` over `Snapshot::active_app_icons`): an SVG must parse and have a square view box. A master
+that fails shows the app's shipped icon, and a small drawing that fails shows the master. Errors name the entry
+(`apps.pdfcraft.master.png`).
 
 App-icon sets have the same store operations as packs: `import_app_icons`, `save_app_icons`, `export_app_icons`,
 `load_app_icons`, `app_icon_sets`, and `delete_app_icons`, which refuses a set that a theme in either suite slot names.
