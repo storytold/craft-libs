@@ -3,9 +3,11 @@
 use std::fmt::Debug;
 use std::hash::Hash;
 
-use craft_behavior::ColumnKey;
+use craft_behavior::geometry::selection_op::SelectionOperation;
+use craft_behavior::{ColumnKey, Cursor, CursorIcon, PaintedCursor};
+use craft_keymap::Mods;
 use craft_ui::contract::Props as _;
-use craft_ui::list::{ListRow, ThumbSize, ToggleCell};
+use craft_ui::list::{ListRow, ThumbSize, ThumbTarget, ToggleCell};
 use craft_ui::primitives::textures::{Priority, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails, fit_rect};
 use craft_ui::runtime::env::Label;
 use egui::{Color32, Rect, vec2};
@@ -42,6 +44,19 @@ pub(super) struct RowContext<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     pub(super) thumbs: Option<ThumbHost<'a, K>>,
     pub(super) size: ThumbSize,
     pub(super) words: &'a ChannelsWords,
+    /// The modifiers held this pass: with Cmd/Ctrl a click on a row loads it as a selection, and the thumbnail's
+    /// cursor shows which way.
+    pub(super) held: Mods,
+}
+
+/// The cursor over a channel's thumbnail while Cmd/Ctrl is held: the pointing hand, with the mark of the operation
+/// the click makes ([`SelectionOperation::from_mods`]): none for a new selection, a plus with Shift, a minus with
+/// Alt, a cross with both.
+fn load_cursor(held: Mods) -> Cursor {
+    match SelectionOperation::from_mods(held).badge() {
+        Some(badge) => Cursor::Painted(PaintedCursor::badged(CursorIcon::PointingHand, badge)),
+        None => Cursor::System(CursorIcon::PointingHand),
+    }
 }
 
 fn named(pattern: &Label, row: &str) -> Label {
@@ -85,6 +100,9 @@ pub(super) fn channel_row<'r, K: Clone + Eq + Hash + Debug + Send + Sync + 'stat
                 paint_spot_swatch(painter, fitted, Color32::from(ink));
             }
         });
+        if cx.held.cmd {
+            list_row = list_row.thumb_cursor(ThumbTarget::First, load_cursor(cx.held));
+        }
     }
     match cx.numbers[at].and_then(super::labels::chord_text) {
         Some(chord) => list_row.trailing(chord),
