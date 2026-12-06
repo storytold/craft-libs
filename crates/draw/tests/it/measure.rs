@@ -49,6 +49,35 @@ fn apart_overlapping_diagonal_and_inside() {
     assert!(run(Rect::new(f64::NAN, 0.0, 1.0, 1.0), canvas).0.is_empty());
 }
 
+/// A box that overlaps the first one without enclosing it (photocraft#19834): the like-edge distances run through
+/// the first box's centre, not the middle of the overlap, and no dotted extension joins them to the second box,
+/// though the centre lies outside its span on both axes.
+#[trial]
+fn overlapping_boxes_measure_through_the_first_boxs_centre() {
+    let (a, b) = (Rect::new(600.0, 400.0, 750.0, 520.0), Rect::new(700.0, 480.0, 900.0, 680.0));
+    let centre = a.center();
+    assert!(a.intersect(b).area() > 0.0 && centre.x < b.x0 && centre.y < b.y0);
+    let (lines, measures) = box_distances(a, b, |len, _| format!("{len}"));
+    assert!(lines.is_empty(), "no extension lines: {lines:?}");
+    // Ends along the measured axis, low first, for the lines through the centre on that axis.
+    let spans = |horizontal: bool| {
+        let mut s: Vec<_> = measures
+            .iter()
+            .filter(|m| if horizontal { m.a.y == centre.y && m.b.y == centre.y } else { m.a.x == centre.x && m.b.x == centre.x })
+            .map(|m| if horizontal { (m.a.x.min(m.b.x), m.a.x.max(m.b.x)) } else { (m.a.y.min(m.b.y), m.a.y.max(m.b.y)) })
+            .collect();
+        s.sort_by(|p, q| p.0.total_cmp(&q.0));
+        s
+    };
+    // Every distance runs through the centre, between like edges of the two boxes.
+    assert_eq!(spans(true), vec![(a.x0, b.x0), (a.x1, b.x1)]);
+    assert_eq!(spans(false), vec![(a.y0, b.y0), (a.y1, b.y1)]);
+    assert_eq!(measures.len(), 4);
+    for m in &measures {
+        assert_eq!(m.label.as_deref(), Some(format!("{}", m.a.distance(m.b)).as_str()));
+    }
+}
+
 /// The tool for the fixture: it builds a pass over the shared line for every call and applies the events the pass
 /// reported, as the app would.
 struct Driven {
