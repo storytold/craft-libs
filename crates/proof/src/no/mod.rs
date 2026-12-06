@@ -3,7 +3,8 @@
 //! A Norwegian locale stays a [`ProofLang::Pack`] language: dictionary selection, installation,
 //! reloads, compounding and hyphenation use the same paths as every other pack (the `nb` and
 //! `nn` packs). This module adds Norwegian grammar and orthography checks ([`grammar`]), with
-//! messages in the variety of the text. No dictionary or hyphenation data is bundled here.
+//! messages in the variety of the text, and tunes the shared suggestion engine for Norwegian
+//! spelling slips ([`suggest`]). No dictionary or hyphenation data is bundled here.
 //!
 //! The older tags `no`, `nor` and `nob` are Bokmål and `nno` is Nynorsk
 //! ([`ProofLang::from_tag`]), so documents tagged that way reach the `nb` and `nn` packs.
@@ -15,6 +16,9 @@
 //! refinement availability by language"); no wording or examples come from it.
 
 pub mod grammar;
+mod suggest;
+
+pub use suggest::suggest_in;
 
 use crate::ProofLang;
 

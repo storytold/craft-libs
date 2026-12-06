@@ -389,7 +389,13 @@ pub(crate) fn suggest(word: &str, max: usize, locale: PackLocale) -> Vec<String>
     if d.is_empty() {
         return Vec::new();
     }
-    if locale.primary() == "fr" { crate::fr::suggest_in(&d, word, max) } else { crate::affix_suggest::suggest_in(&d, word, max, &Tuning::DEFAULT) }
+    if locale.primary() == "fr" {
+        crate::fr::suggest_in(&d, word, max)
+    } else if matches!(locale.primary(), "nb" | "nn") {
+        crate::no::suggest_in(&d, word, max)
+    } else {
+        crate::affix_suggest::suggest_in(&d, word, max, &Tuning::DEFAULT)
+    }
 }
 
 /// The pack locales whose hyphenation patterns serve a [`crate::ProofLang::Pack`] language: the locale,

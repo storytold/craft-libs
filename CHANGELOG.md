@@ -37,6 +37,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   before an indefinite noun agrees with it (`sin romaner` → `sine romaner`), read the same way as the gender check but
   from the noun's own indefinite plural (`-er`, either gender) instead of a definite form. An adjective between a
   possessive and its noun isn't judged.
+- Norwegian spelling suggestions tuned for the language (`no::suggest`, both varieties): `æ`/`ø`/`å` typed as the
+  ASCII digraphs `ae`/`oe`/`aa` or (without the digraph) a single plain vowel, a doubled consonant left single or a
+  single one doubled (`kommer`/`komer`; Norwegian doubles a consonant after a short stressed vowel), and the silent
+  first letter of `hv`-/`gj`- words written as spoken (`hvem`/`vem`, `gjest`/`jest`), each both ways. A missing space
+  after a short word. Not yet tried against a real `nb`/`nn` pack (GPL-blocked, same as the grammar rules).
 - `AffixDict::is_listed`: is a word a stem or an affixed form the dictionary lists, without compounding?
 - `ProofLang::from_tag` reads `no`, `nor` and `nob` as Bokmål and `nno` as Nynorsk, keeping the region (`no-NO` →
   `nb-no`), so older documents reach the `nb` and `nn` packs instead of looking for a `no` one. Bokmål still finds a
