@@ -980,7 +980,8 @@ pub(crate) mod star_dialog_tests {
         let shown = Rc::clone(&host);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
         fixture.room(egui::vec2(1200.0, 900.0));
-        host.borrow_mut().open(CreateShapeDialog::new(options(Point::ZERO, 100.0, 38.0, 5)));
+        let initial = options(Point::ZERO, 100.0, 38.0, 5);
+        host.borrow_mut().open(CreateShapeDialog::new(initial));
         fixture.settle();
         let names: Vec<_> =
             fixture.by_role(Role::SPIN_BUTTON).into_iter().filter_map(|field| fixture.tree().name_of(field.node).map(str::to_owned)).collect();
@@ -999,7 +1000,7 @@ pub(crate) mod star_dialog_tests {
         }
         let host = host.borrow();
         let values = host.get::<CreateShapeDialog>().unwrap().options();
-        assert_eq!(values.star_radii, Some((1.0, 38.0)));
+        assert_eq!(values.star_radii, initial.star_radii.map(|(_, inner)| (*STAR_OUTER_RADIUS.start(), inner)));
         assert_eq!(values.sides, 20);
     }
 
