@@ -123,15 +123,16 @@ impl Transcriber for FixedTranscriber {
 /// Load the transcriber for catalogue model `id` from `models_dir` (feature `candle`).
 pub fn load(models_dir: &std::path::Path, id: &str) -> Result<std::sync::Arc<dyn Transcriber>, SpeechError> {
     let m = models::find(id).ok_or_else(|| SpeechError::UnknownModel(id.into()))?;
-    if !models::installed(models_dir, m) {
-        return Err(SpeechError::NotInstalled(id.into()));
-    }
+    // `Whisper::load` checks each file as it reads it, so the files are read once.
     #[cfg(feature = "candle")]
     {
         Ok(std::sync::Arc::new(whisper::Whisper::load(&models::model_dir(models_dir, m), m.id)?))
     }
     #[cfg(not(feature = "candle"))]
     {
+        if !models::installed(models_dir, m) {
+            return Err(SpeechError::NotInstalled(id.into()));
+        }
         Err(SpeechError::Unavailable("built without the `candle` feature".into()))
     }
 }

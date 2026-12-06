@@ -62,10 +62,16 @@ pub struct Whisper {
 }
 
 impl Whisper {
-    /// Load a model directory (`config.json`, `generation_config.json`, `tokenizer.json`,
-    /// `model.safetensors`).
+    /// Load catalogue model `id` from its directory (`config.json`, `generation_config.json`,
+    /// `tokenizer.json`, `model.safetensors`).
+    ///
+    /// Each file is read once, its size and SHA-256 are checked against the catalogue entry, and
+    /// those same bytes are parsed, so a file replaced after the check cannot be loaded unchecked.
+    /// A missing or mismatched file is [`SpeechError::NotInstalled`].
     pub fn load(dir: &Path, id: &str) -> Result<Self, SpeechError> {
-        let read = |n: &str| std::fs::read(dir.join(n)).map_err(|e| SpeechError::Model(format!("{}: {e}", dir.join(n).display())));
+        let info = super::models::find(id).ok_or_else(|| SpeechError::UnknownModel(id.into()))?;
+        let mut files = crate::candle_backend::verified_assets(dir, &info.manifest()).map_err(|_| SpeechError::NotInstalled(id.into()))?;
+        let mut read = |n: &str| crate::candle_backend::asset(&mut files, n).map_err(|e| SpeechError::Model(e.to_string()));
         let cfg: Config = serde_json::from_slice(&read("config.json")?).map_err(|e| SpeechError::Model(format!("config.json: {e}")))?;
         let gen_cfg: serde_json::Value = serde_json::from_slice(&read("generation_config.json")?).unwrap_or_default();
         let tok = Tokenizer::from_json(&String::from_utf8_lossy(&read("tokenizer.json")?))?;
@@ -423,6 +429,16 @@ mod tests {
         assert!(check_vocab(&tokenizer(50259, 50364), vocab).is_ok());
         assert!(check_vocab(&tokenizer(50259, 60_000), vocab).is_err(), "timestamp_begin past the vocabulary");
         assert!(check_vocab(&tokenizer(60_000, 50364), vocab).is_err(), "a language past the vocabulary");
+    }
+
+    #[test]
+    fn files_that_differ_from_the_catalogue_are_refused_before_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["config.json", "generation_config.json", "tokenizer.json", "model.safetensors"] {
+            std::fs::write(dir.path().join(name), b"{}").unwrap();
+        }
+        assert!(matches!(Whisper::load(dir.path(), "whisper-tiny"), Err(SpeechError::NotInstalled(_))));
+        assert!(matches!(Whisper::load(dir.path(), "no-such-model"), Err(SpeechError::UnknownModel(_))));
     }
 
     #[test]
