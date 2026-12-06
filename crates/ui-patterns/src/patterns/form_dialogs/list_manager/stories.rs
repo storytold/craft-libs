@@ -144,3 +144,19 @@ fn hosted_list_manager(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             .entries(entries())
     })
 }
+
+/// A button opens a hosted list manager with a second labelled field.
+#[story(ListManager<'static>, covers = [], drive = Drive::Never)]
+fn hosted_list_manager_field(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let open = data.value("open", false);
+    if clicked(&Button::new("Manage lists…").show(ui)) {
+        *open = true;
+    }
+    hosted(ui, data, (), || {
+        HostedListManager::new("lists", "Lists", "Name:", vec![ListManagerAction::new("create", "Create", ActionEnabled::OnValidName)])
+            .name("Custom list 1")
+            .field("Items:", "1,3,5")
+            .empty("There are no saved lists.")
+            .note("Enter the item numbers separated by commas.")
+    })
+}

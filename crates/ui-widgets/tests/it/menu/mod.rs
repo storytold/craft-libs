@@ -2,7 +2,10 @@
 
 pub(crate) mod bar;
 
+pub(crate) mod anchor_gap;
+
 pub(crate) mod closed;
+pub(crate) mod memo_kept;
 
 pub(crate) mod context_capture;
 pub(crate) mod context_capture_guards;
@@ -20,6 +23,9 @@ pub(crate) mod openers;
 pub(crate) mod overflow;
 
 pub(crate) mod pick_focus;
+
+pub(crate) mod radial;
+pub(crate) mod radial_geometry;
 
 pub(crate) mod rows;
 

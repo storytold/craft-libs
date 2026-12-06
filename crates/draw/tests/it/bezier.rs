@@ -183,6 +183,7 @@ struct State {
     handles: HandlesShown,
     anchors: AnchorsShown,
     segment_mark: SegmentMark,
+    constrain: bool,
     rotation: f64,
     flip: bool,
     /// The canvas shows a document and keeps the view it reports, so page keys move it.
@@ -206,6 +207,12 @@ struct State {
     momentary: Option<Momentary>,
     /// Passes in which that tool ran a gesture.
     tool_gestures: usize,
+    /// The revision of the paths the overlay is given, if any.
+    revision: Option<u64>,
+    /// The overlay only displays the paths ([`BezierOverlay::display`]).
+    display: bool,
+    /// The paths the binding's reset restores, if any.
+    reset: Option<Vec<EditPath>>,
 }
 
 struct Harness {
@@ -256,6 +263,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         handles: HandlesShown::Selected,
         anchors: AnchorsShown::All,
         segment_mark: SegmentMark::HandlesOnly,
+        constrain: false,
         rotation: 0.0,
         flip: false,
         pans,
@@ -272,6 +280,9 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         canvas_tool: None,
         momentary: None,
         tool_gestures: 0,
+        revision: None,
+        display: false,
+        reset: None,
     }));
     let shown = Rc::clone(&state);
     let mut fixture = Fixture::new(move |ui| {
@@ -302,11 +313,26 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
             if !st.guides.is_empty() {
                 Guides::new("Guides", canvas_id, Bind::bound(&mut st.guides)).interactive(true).show_at(ui, body.rect);
             }
-            let output = BezierOverlay::new("Paths", Bind::bound(&mut st.paths), &selection)
+            let overlay = if st.display {
+                BezierOverlay::display("Paths", &st.paths, &selection)
+            } else {
+                let bind = Bind::bound(&mut st.paths);
+                let bind = match st.reset.clone() {
+                    Some(reset) => bind.reset(reset),
+                    None => bind,
+                };
+                BezierOverlay::new("Paths", bind, &selection)
+            };
+            let overlay = match st.revision {
+                Some(revision) => overlay.revision(revision),
+                None => overlay,
+            };
+            let output = overlay
                 .tool(st.tool)
                 .handles(st.handles)
                 .anchors(st.anchors)
                 .segment_mark(st.segment_mark)
+                .constrain_path_dragging(st.constrain)
                 .show_at(ui, body.rect);
             if let (Some(tool), Some(pass)) = (st.canvas_tool, tool_pass(&body.env)) {
                 let mut host = ToolHost::new();
@@ -331,6 +357,10 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         }
         let Some(output) = canvas.inner else { return };
         st.id = output.edit.response.id;
+        // An edit changes the paths, so the host gives them a new revision.
+        if !output.edit.events.is_empty() {
+            st.revision = st.revision.map(|revision| revision + 1);
+        }
         st.seen.extend(output.edit.events.iter().map(kind));
         st.hover = output.hover;
         st.changes.extend(output.change);
@@ -465,6 +495,71 @@ fn anchors_of_other_paths_draw_selected_and_stay_out_of_the_edit() {
     assert_ne!(listed, painted(sel(1, &[])), "and differs from an unselected one");
 }
 
+// The handles of an anchor listed in `others` draw only where they reach the overlay: on it, or with a line across it
+// from an anchor off it, they add vertices to the marks; wholly off it, they add none.
+#[trial]
+fn handles_of_other_paths_off_the_overlay_add_nothing_to_the_marks() {
+    let vertices = |anchor: Point, out: Point, listed: bool| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(anchor, out);
+        let mut h = harness(vec![path_a(), other]);
+        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
+        h.update(|st| st.selection = selection);
+        let shapes = h.fixture.frame_shapes();
+        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+    };
+    let on = (p(60.0, 200.0), p(90.0, 170.0));
+    assert!(vertices(on.0, on.1, true) > vertices(on.0, on.1, false), "on the overlay, the listed anchor's handles draw");
+    let across = (p(-20_000.0, 200.0), p(20_000.0, 200.0));
+    assert!(vertices(across.0, across.1, true) > vertices(across.0, across.1, false), "a line across the overlay draws");
+    let off = (p(-20_000.0, 200.0), p(-19_970.0, 170.0));
+    assert_eq!(vertices(off.0, off.1, true), vertices(off.0, off.1, false), "wholly off it, they add nothing");
+}
+
+// With sizes whose handle ends are wider than the reach of a press, the end of another path's handle that lies off the
+// overlay, but within its own half side and stroke of it, still draws: its square paints into the overlay. With a
+// fixed revision, handles widened after a pass draw too, as the shapes kept for the narrower ones are not reused.
+#[trial]
+fn a_wide_handle_end_of_another_path_just_off_the_overlay_draws() {
+    let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
+    let vertices = |listed: bool, revision: Option<u64>| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-10.0, 200.0));
+        let mut h = harness(vec![path_a(), other]);
+        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
+        h.update(|st| (st.selection, st.revision) = (selection, revision));
+        h.fixture.frame_shapes();
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        h.fixture.root(root);
+        let shapes = h.fixture.frame_shapes();
+        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+    };
+    for revision in [None, Some(1)] {
+        assert!(vertices(true, revision) > vertices(false, revision), "{revision:?}: the wide handle end 10 points off the overlay draws");
+    }
+}
+
+// The feathered edge of a wide handle end paints half a pixel past its stroke, so another path's handle end whose
+// stroke stops a quarter point short of the overlay still draws.
+#[trial]
+fn the_feathered_edge_of_another_paths_handle_end_just_off_the_overlay_draws() {
+    let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
+    let vertices = |listed: bool| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-17.25, 200.0));
+        let mut h = harness(vec![path_a(), other]);
+        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
+        h.update(|st| st.selection = selection);
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        h.fixture.root(root);
+        let shapes = h.fixture.frame_shapes();
+        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+    };
+    assert!(vertices(true) > vertices(false), "the handle end 17.25 points off the overlay paints its feathered edge into it");
+}
+
 // One anchor selected over all paths shows its handles; one in each path is two, so none.
 #[trial]
 fn one_anchor_shows_handles_only_while_one_anchor_is_selected_over_all_paths() {
@@ -546,18 +641,207 @@ fn a_pass_lays_out_the_overlays_scene_once() {
     }
 }
 
+// With a revision of the paths, a frame at rest under the same view and selection lays out no scene and flattens no
+// subpath: the overlay draws what it kept. Without one, every frame flattens the outlines again.
+#[trial]
+fn a_revision_keeps_the_scene_and_the_outlines_from_frame_to_frame() {
+    for tool in [BezierTool::Direct, BezierTool::Anchors] {
+        let rest = |revision: Option<u64>| {
+            let mut h = two_paths();
+            h.update(|st| (st.tool, st.selection, st.revision) = (tool, sel(1, &[(0, 1)]), revision));
+            craft_draw::ui::pen::bezier::laid::take();
+            craft_draw::ui::pen::bezier::laid::take_flattened();
+            h.fixture.frame(Vec::new());
+            assert!(h.fixture.passes() > 0, "{tool:?}: the frame ran");
+            (craft_draw::ui::pen::bezier::laid::take(), craft_draw::ui::pen::bezier::laid::take_flattened())
+        };
+        assert_eq!(rest(Some(1)), (0, 0), "{tool:?}: scenes laid out and subpaths flattened at rest with a revision");
+        let (_, flattened) = rest(None);
+        assert!(flattened > 0, "{tool:?}: without a revision the frame flattens the outlines");
+    }
+}
+
+/// `n` closed squares of four smooth anchors in a grid.
+fn squares(n: u64) -> Vec<EditPath> {
+    (0..n)
+        .map(|i| {
+            let (x, y) = (20.0 + (i % 20) as f64 * 20.0, 20.0 + (i / 20) as f64 * 20.0);
+            let knots =
+                [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)].map(|(dx, dy)| Knot::smooth(p(x + dx, y + dy), p(x + dx + 3.0, y + dy + 1.0)));
+            EditPath::new(i + 1, vec![EditSubpath::new(knots.to_vec(), true)])
+        })
+        .collect()
+}
+
+// The anchors and handles paint as one shape however many there are: a frame paints one shape more than the outlines
+// alone, for 2 paths and for 60 with every anchor selected and its handles shown.
+#[trial]
+fn the_anchors_and_handles_paint_as_one_shape_however_many_there_are() {
+    for n in [2, 60] {
+        let shapes = |anchors: AnchorsShown| {
+            let mut selection = PathSelection::new(Some(1), (0..4).map(kr).collect(), None);
+            for key in 2..=n {
+                selection = selection.also(key, (0..4).map(kr).collect());
+            }
+            let mut h = harness(squares(n));
+            h.update(|st| (st.anchors, st.selection) = (anchors, selection));
+            h.fixture.frame_shapes()
+        };
+        let (all, outlines) = (shapes(AnchorsShown::All), shapes(AnchorsShown::Hidden));
+        assert_eq!(all.len(), outlines.len() + 1, "{n} paths: the anchors and handles are one more shape");
+        assert!(all.iter().any(|shape| matches!(shape, egui::Shape::Mesh(mesh) if !mesh.is_empty())), "{n} paths: they paint as a mesh");
+    }
+}
+
+// A frame at rest paints the anchors and handles the context kept and tessellates none again; a hovered anchor, a new
+// selection and a moved anchor each tessellate them again and paint what a new overlay paints.
+#[trial]
+fn the_anchors_and_handles_are_tessellated_again_only_when_they_change() {
+    use craft_ui::primitives::take_kept_mesh_builds;
+    let mut h = two_paths();
+    h.update(|st| (st.selection, st.revision) = (sel(1, &[(0, 2)]), Some(1)));
+    let rest = format!("{:?}", h.fixture.frame_shapes());
+    take_kept_mesh_builds(h.fixture.ctx());
+    h.fixture.idle(3);
+    assert_eq!(take_kept_mesh_builds(h.fixture.ctx()), 0, "frames at rest tessellate nothing");
+
+    let anchor = h.screen(p(160.0, 60.0));
+    h.move_to(anchor);
+    let hovered = format!("{:?}", h.fixture.frame_shapes());
+    assert!(take_kept_mesh_builds(h.fixture.ctx()) > 0, "the hovered anchor's look is tessellated");
+    assert_ne!(hovered, rest, "the hovered anchor shows its hover look");
+    h.move_to(h.screen(p(400.0, 300.0)));
+    assert_eq!(format!("{:?}", h.fixture.frame_shapes()), rest, "the pointer away, the anchors paint as at rest");
+
+    type Change = fn(&mut State);
+    let changes: [(&str, Change); 2] = [
+        ("another selected anchor", |st| st.selection = sel(1, &[(0, 1)])),
+        ("a moved anchor", |st| {
+            st.paths[0].subpaths[0].knots[2].anchor = p(250.0, 70.0);
+            st.revision = st.revision.map(|revision| revision + 1);
+        }),
+    ];
+    for (what, change) in changes {
+        take_kept_mesh_builds(h.fixture.ctx());
+        h.update(change);
+        assert!(take_kept_mesh_builds(h.fixture.ctx()) > 0, "{what}: tessellated again");
+        let fresh = {
+            let mut fresh = harness(h.state.borrow().paths.clone());
+            let selection = h.state.borrow().selection.clone();
+            fresh.update(|st| st.selection = selection);
+            format!("{:?}", fresh.fixture.frame_shapes())
+        };
+        assert_eq!(format!("{:?}", h.fixture.frame_shapes()), fresh, "{what}: paints what a new overlay paints");
+    }
+}
+
+// A kept drawing follows what it was kept for: after the host changes a path and its revision, the selection, or the
+// view, the overlay with a revision paints what the overlay without one paints.
+#[trial]
+fn a_kept_drawing_follows_the_revision_the_selection_and_the_view() {
+    type Change = fn(&mut State);
+    let changes: [(&str, Change); 3] = [
+        ("a moved anchor under a new revision", |st| {
+            st.paths[0].subpaths[0].knots[1] = Knot::corner(p(170.0, 90.0));
+            st.revision = st.revision.map(|revision| revision + 1);
+        }),
+        ("another selected anchor", |st| st.selection = sel(1, &[(0, 2)])),
+        ("a rotated view", |st| st.rotation = 30.0),
+    ];
+    for (what, change) in changes {
+        let painted = |revision: Option<u64>| {
+            let mut h = two_paths();
+            h.update(|st| (st.selection, st.revision) = (sel(1, &[(0, 1)]), revision));
+            h.update(change);
+            format!("{:?}", h.fixture.frame_shapes())
+        };
+        assert_eq!(painted(Some(1)), painted(None), "after {what}");
+    }
+}
+
+// A reset the binding makes before the overlay's own step changes the paths without an edit of the overlay's: with a
+// revision too, that pass draws the outlines and anchors of the restored paths where the next frame draws them (the
+// focused anchor's fill may differ between the two).
+#[trial]
+fn the_pass_of_a_reset_paints_the_restored_paths() {
+    let geometry = |shapes: Vec<egui::Shape>| {
+        let placed = shapes.into_iter().filter_map(|shape| match shape {
+            egui::Shape::Path(path) => Some(format!("{:?}", path.points)),
+            egui::Shape::Rect(rect) => Some(format!("{:?}", rect.rect)),
+            egui::Shape::Mesh(mesh) => Some(format!("{:?}", mesh.vertices.iter().map(|vertex| vertex.pos).collect::<Vec<_>>())),
+            _ => None,
+        });
+        placed.collect::<Vec<_>>()
+    };
+    for revision in [None, Some(1)] {
+        let mut h = harness(vec![path_a(), path_b()]);
+        h.update(|st| (st.reset, st.revision) = (Some(vec![path_b()]), revision));
+        h.fixture.key(egui::Key::Tab, egui::Modifiers::NONE).key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+        let delete = egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let reset = geometry(h.fixture.frame_shapes_with(vec![delete]));
+        assert_eq!(h.state.borrow().paths, vec![path_b()], "revision {revision:?}: Delete with nothing selected resets the paths");
+        let rest = geometry(h.fixture.frame_shapes());
+        assert_eq!(reset, rest, "revision {revision:?}: the reset's pass paints the restored paths");
+    }
+}
+
+// A press draws from the paths it began on and its drag from the paths it proposes, not from the shapes kept for the
+// revision: with a revision a drag paints, frame by frame, what it paints without one, still frames included.
+#[trial]
+fn a_drag_with_a_revision_paints_what_it_paints_without_one() {
+    let frames = |revision: Option<u64>| {
+        let mut h = two_paths();
+        h.update(|st| (st.selection, st.revision) = (sel(1, &[(0, 1)]), revision));
+        let from = h.screen(p(160.0, 60.0));
+        h.press_at(from);
+        let pressed = format!("{:?}", h.fixture.frame_shapes());
+        h.move_to(from + vec2(FAR, FAR));
+        let still = format!("{:?}", h.fixture.frame_shapes());
+        h.release_at(from + vec2(FAR, FAR));
+        let rest = format!("{:?}", h.fixture.frame_shapes());
+        (pressed, still, rest)
+    };
+    let (with, without) = (frames(Some(1)), frames(None));
+    assert_eq!(with.0, without.0, "the frame after the press");
+    assert_eq!(with.1, without.1, "a still frame of the drag");
+    assert_eq!(with.2, without.2, "the frame after the release");
+}
+
+// An overlay that only displays its paths borrows them: it paints what a bound overlay paints under Anchors, declares
+// no part even when given another tool, and its frames at rest with a revision flatten nothing.
+#[trial]
+fn display_paints_the_paths_it_borrows_as_anchors_does() {
+    let shown = |display: bool, tool: BezierTool| {
+        let mut h = two_paths();
+        h.update(|st| (st.display, st.tool, st.selection, st.revision) = (display, tool, sel(1, &[(0, 1)]), Some(4)));
+        h
+    };
+    let painted = |mut h: Harness| format!("{:?}", h.fixture.frame_shapes());
+    assert_eq!(painted(shown(true, BezierTool::Anchors)), painted(shown(false, BezierTool::Anchors)));
+    let mut h = shown(true, BezierTool::Direct);
+    let id = h.state.borrow().id;
+    assert!(h.fixture.part_rect(id, PartKey::new("anchor").at(0)).is_none(), "the first anchor declares no part");
+    craft_draw::ui::pen::bezier::laid::take_flattened();
+    h.fixture.frame(Vec::new());
+    assert_eq!(craft_draw::ui::pen::bezier::laid::take_flattened(), 0, "subpaths flattened at rest");
+}
+
 // A step that sees other paths than the one before it lays out its own scene: the pass of an arrow nudge paints the
 // moved anchor where the next frame, at rest, paints it.
 #[trial]
 fn the_pass_of_an_edit_paints_the_edited_anchors() {
-    let mut h = two_paths();
-    h.update(|st| st.selection = sel(1, &[(0, 1)]));
-    h.fixture.key(egui::Key::Tab, egui::Modifiers::NONE).key(egui::Key::Tab, egui::Modifiers::NONE).settle();
-    let arrow = egui::Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-    let nudged = format!("{:?}", h.fixture.frame_shapes_with(vec![arrow]));
-    assert!(matches!(h.last_change(), Some(PathEdit::MoveAnchors { path: 1, .. })), "{:?}", h.last_change());
-    let rest = format!("{:?}", h.fixture.frame_shapes());
-    assert_eq!(nudged, rest, "the nudge's pass paints the anchors of the nudged paths");
+    // With a revision too: the pass's edit leaves the shapes kept for the revision before it.
+    for revision in [None, Some(1)] {
+        let mut h = two_paths();
+        h.update(|st| (st.selection, st.revision) = (sel(1, &[(0, 1)]), revision));
+        h.fixture.key(egui::Key::Tab, egui::Modifiers::NONE).key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+        let arrow =
+            egui::Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let nudged = format!("{:?}", h.fixture.frame_shapes_with(vec![arrow]));
+        assert!(matches!(h.last_change(), Some(PathEdit::MoveAnchors { path: 1, .. })), "{:?}", h.last_change());
+        let rest = format!("{:?}", h.fixture.frame_shapes());
+        assert_eq!(nudged, rest, "revision {revision:?}: the nudge's pass paints the anchors of the nudged paths");
+    }
 }
 
 // Under Anchors the overlay draws the anchors without declaring them: no part of an anchor and no AccessKit object,
@@ -1484,6 +1768,350 @@ fn a_cancelled_press_reports_nothing_on_release() {
     assert_eq!(st.paths, before);
 }
 
+// ---- opt-in Direct Selection subpath and constrained-segment gestures ----
+
+fn constraint_curve() -> EditPath {
+    // The measured S curve, translated into the fixture's canvas.
+    ops_path(EditSubpath::new(
+        vec![Knot::new(p(50.0, 150.0), p(-50.0, 250.0), p(150.0, 50.0), true), Knot::new(p(350.0, 150.0), p(250.0, 250.0), p(450.0, 50.0), true)],
+        false,
+    ))
+}
+
+fn constraint_circle() -> EditPath {
+    ops_path(EditSubpath::new(
+        vec![
+            Knot::new(p(130.0, 70.0), p(85.82, 70.0), p(174.18, 70.0), true),
+            Knot::new(p(210.0, 150.0), p(210.0, 105.82), p(210.0, 194.18), true),
+            Knot::new(p(130.0, 230.0), p(174.18, 230.0), p(85.82, 230.0), true),
+            Knot::new(p(50.0, 150.0), p(50.0, 194.18), p(50.0, 105.82), true),
+        ],
+        true,
+    ))
+}
+
+fn assert_facing_handles_only(before: &EditPath, after: &EditPath, segment: usize) {
+    let sp = &before.subpaths[0];
+    let (a, b) = sp.segment_ends(segment).unwrap();
+    for (i, (old, new)) in sp.knots.iter().zip(&after.subpaths[0].knots).enumerate() {
+        assert_eq!(old.anchor, new.anchor);
+        assert_eq!(old.smooth, new.smooth);
+        if i != a {
+            assert_eq!(old.out_ctrl, new.out_ctrl);
+        }
+        if i != b {
+            assert_eq!(old.in_ctrl, new.in_ctrl);
+        }
+    }
+    assert_eq!(before.subpaths[0].closed, after.subpaths[0].closed);
+}
+
+#[trial]
+fn move_subpath_moves_every_handle_and_only_the_requested_subpath() {
+    let mut before = path_b();
+    before.subpaths[0].knots[0] = Knot::smooth(p(60.0, 200.0), p(75.0, 180.0));
+    let by = Vec2::new(25.0, -30.0);
+    for subpath in [0, 1] {
+        let mut after = before.clone();
+        assert!(PathEdit::move_subpath(2, subpath, by).apply(&mut after));
+        for (s, (old, new)) in before.subpaths.iter().zip(&after.subpaths).enumerate() {
+            assert_eq!(old.closed, new.closed);
+            for (a, b) in old.knots.iter().zip(&new.knots) {
+                let delta = if s == subpath { by } else { Vec2::ZERO };
+                assert_eq!(b.anchor, a.anchor + delta);
+                assert_eq!(b.in_ctrl, a.in_ctrl + delta);
+                assert_eq!(b.out_ctrl, a.out_ctrl + delta);
+                assert_eq!(b.smooth, a.smooth);
+            }
+        }
+    }
+    for edit in [
+        PathEdit::move_subpath(3, 0, by),
+        PathEdit::move_subpath(2, 2, by),
+        PathEdit::move_subpath(2, 0, Vec2::ZERO),
+        PathEdit::move_subpath(2, 0, Vec2::new(f64::INFINITY, 0.0)),
+    ] {
+        let mut after = before.clone();
+        assert!(!edit.apply(&mut after));
+        assert_eq!(after, before);
+    }
+}
+
+#[trial]
+fn constrained_bend_matches_the_measured_curve_and_circle_handle_lengths() {
+    for (before, segment, by, out, into) in [
+        (constraint_curve(), 0, Vec2::new(0.0, -50.0), p(177.5, 22.5), p(270.9, 229.1)),
+        (constraint_circle(), 0, Vec2::new(20.0, -20.0), p(227.5, 70.0), p(210.0, 52.5)),
+    ] {
+        let mut after = before.clone();
+        assert!(PathEdit::bend_segment_constrained(7, kr(segment), 0.5, by).apply(&mut after));
+        assert!(after.subpaths[0].knots[0].out_ctrl.distance(out) <= 1.0);
+        assert!(after.subpaths[0].knots[1].in_ctrl.distance(into) <= 1.0);
+        assert_facing_handles_only(&before, &after, segment);
+    }
+    // The closing segment wraps to knot zero and still leaves the opposite handles alone.
+    let before = constraint_circle();
+    let mut after = before.clone();
+    assert!(PathEdit::bend_segment_constrained(7, kr(3), 0.5, Vec2::new(-20.0, -20.0)).apply(&mut after));
+    assert_facing_handles_only(&before, &after, 3);
+}
+
+#[trial]
+fn constrained_bend_fallbacks_are_exactly_the_existing_operation() {
+    let line = ops_path(EditSubpath::new(vec![Knot::corner(p(20.0, 20.0)), Knot::corner(p(120.0, 20.0))], false));
+    let mut one_retracted = constraint_curve();
+    one_retracted.subpaths[0].knots[0].out_ctrl = one_retracted.subpaths[0].knots[0].anchor;
+    let mut other_retracted = constraint_curve();
+    other_retracted.subpaths[0].knots[1].in_ctrl = other_retracted.subpaths[0].knots[1].anchor;
+    for (before, t) in [
+        (line, 0.5),
+        (one_retracted, 0.5),
+        (other_retracted, 0.5),
+        (constraint_curve(), 0.01),
+        (constraint_curve(), 0.99),
+        (constraint_curve(), f64::NAN),
+    ] {
+        let mut free = before.clone();
+        let mut constrained = before;
+        let by = Vec2::new(20.0, -50.0);
+        assert_eq!(
+            PathEdit::bend_segment(7, kr(0), t, by).apply(&mut free),
+            PathEdit::bend_segment_constrained(7, kr(0), t, by).apply(&mut constrained)
+        );
+        assert_eq!(constrained, free, "t={t}");
+    }
+    assert!(matches!(PathEdit::bend_segment(7, kr(0), 0.5, Vec2::ZERO), PathEdit::BendSegment { constrain: false, .. }));
+}
+
+#[trial]
+fn constrained_bend_invalid_or_zero_edits_leave_the_path_unchanged() {
+    let before = constraint_curve();
+    for edit in [
+        PathEdit::bend_segment_constrained(8, kr(0), 0.5, Vec2::new(0.0, -50.0)),
+        PathEdit::bend_segment_constrained(7, kr(2), 0.5, Vec2::new(0.0, -50.0)),
+        PathEdit::bend_segment_constrained(7, KnotRef::new(2, 0), 0.5, Vec2::new(0.0, -50.0)),
+        PathEdit::bend_segment_constrained(7, kr(0), 0.5, Vec2::ZERO),
+        PathEdit::bend_segment_constrained(7, kr(0), 0.5, Vec2::new(f64::NAN, 0.0)),
+        PathEdit::bend_segment_constrained(7, kr(0), 0.5, Vec2::new(f64::MAX, f64::MAX)),
+    ] {
+        let mut after = before.clone();
+        assert!(!edit.apply(&mut after), "{edit:?}");
+        assert_eq!(after, before);
+    }
+    // Nonparallel rays: negative overflow must not become two valid zero-length handles.
+    let before = constraint_circle();
+    let mut after = before.clone();
+    assert!(!PathEdit::bend_segment_constrained(7, kr(0), 0.5, Vec2::new(-f64::MAX, f64::MAX)).apply(&mut after));
+    assert_eq!(after, before);
+}
+
+fn assert_one_commit(st: &State) {
+    assert_eq!(st.seen.iter().filter(|e| **e == Seen::Begin).count(), 1, "{:?}", st.seen);
+    assert_eq!(st.seen.iter().filter(|e| **e == Seen::Commit).count(), 1, "{:?}", st.seen);
+    assert!(!st.seen.contains(&Seen::Set) && !st.seen.contains(&Seen::Cancel), "{:?}", st.seen);
+}
+
+#[trial]
+fn command_only_selects_and_drags_the_pressed_subpath_when_opted_in() {
+    for (point, subpath) in [(p(60.0, 200.0), 0), (p(100.0, 200.0), 0), (p(200.0, 220.0), 1), (p(230.0, 240.0), 1)] {
+        let before = vec![path_a(), path_b().command_selects_subpath(true)];
+        let mut h = harness(before.clone());
+        h.update(|st| st.selection = sel(1, &[(0, 1)]));
+        h.fixture.hold(egui::Modifiers::COMMAND);
+        let at = h.screen(point);
+        h.press_at(at);
+        let want: Vec<_> = (0..before[1].subpaths[subpath].knots.len()).map(|k| (subpath, k)).collect();
+        assert_eq!(h.state.borrow().selection, sel(2, &want));
+        assert_eq!(h.state.borrow().paths, before, "a press only selects");
+        assert!(h.state.borrow().seen.is_empty(), "selection must not create history");
+        h.move_to(at + vec2(20.0, -10.0));
+        // The press owns this target even after the temporary command key is released.
+        h.fixture.hold(egui::Modifiers::NONE);
+        h.move_to(at + vec2(40.0, -20.0));
+        let preview = h.state.borrow().paths.clone();
+        let receipt = h.last_change().expect("a preview receipt");
+        assert!(matches!(&receipt, PathEdit::MoveSubpath { path: 2, subpath: s, .. } if *s == subpath));
+        let mut applied = before.clone();
+        assert!(receipt.apply_all(&mut applied));
+        assert_eq!(preview, applied);
+        h.release_at(at + vec2(40.0, -20.0));
+        let st = h.state.borrow();
+        assert_eq!(st.paths, preview, "release commits the actual preview");
+        assert_eq!(st.paths[0], before[0]);
+        assert_eq!(st.paths[1].subpaths[1 - subpath], before[1].subpaths[1 - subpath]);
+        assert_one_commit(&st);
+    }
+}
+
+#[trial]
+fn command_subpath_click_is_temporary_and_does_not_edit() {
+    let before = path_b().command_selects_subpath(true);
+    let mut h = harness(vec![before.clone()]);
+    h.fixture.hold(egui::Modifiers::COMMAND);
+    let at = h.screen(p(100.0, 200.0));
+    h.press_at(at);
+    h.release_at(at);
+    assert_eq!(h.state.borrow().selection, sel(2, &[(0, 0), (0, 1), (0, 2), (0, 3)]));
+    assert_eq!(h.state.borrow().paths, vec![before]);
+    assert!(h.state.borrow().seen.is_empty());
+    h.fixture.hold(egui::Modifiers::NONE);
+    let on_line = h.screen(p(230.0, 240.0));
+    h.drag(on_line, vec2(20.0, -20.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::BendSegment { .. })), "the next unmodified press uses ordinary Direct Selection");
+}
+
+#[trial]
+fn command_subpath_policy_preserves_modified_handle_and_empty_canvas_routes() {
+    let run = |on: bool, mods, point, selection: PathSelection| {
+        let mut h = harness(vec![path_a().command_selects_subpath(on), path_b().command_selects_subpath(on)]);
+        h.update(|st| st.selection = selection);
+        h.fixture.hold(mods);
+        let at = h.screen(point);
+        h.drag(at, vec2(25.0, -20.0));
+        let st = h.state.borrow();
+        (st.paths.iter().map(|p| p.subpaths.clone()).collect::<Vec<_>>(), st.selection.clone(), h.last_change())
+    };
+    for mods in [egui::Modifiers::COMMAND | egui::Modifiers::ALT, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT] {
+        for point in [p(60.0, 200.0), p(100.0, 200.0)] {
+            assert_eq!(run(false, mods, point, PathSelection::default()), run(true, mods, point, PathSelection::default()));
+        }
+    }
+    for point in [p(290.0, 100.0), p(380.0, 300.0)] {
+        assert_eq!(run(false, egui::Modifiers::COMMAND, point, sel(1, &[(0, 2)])), run(true, egui::Modifiers::COMMAND, point, sel(1, &[(0, 2)])));
+    }
+    // Constructor defaults retain the existing command-only anchor move.
+    let mut h = harness(vec![path_b()]);
+    h.fixture.hold(egui::Modifiers::COMMAND);
+    let at = h.screen(p(60.0, 200.0));
+    h.drag(at, vec2(25.0, -20.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveAnchors { anchors, .. }) if anchors == vec![kr(0)]));
+}
+
+#[trial]
+fn constrained_overlay_preview_and_commit_match_the_measured_geometry() {
+    for (before, by, out, into) in [
+        (constraint_curve(), vec2(0.0, -50.0), p(177.5, 22.5), p(270.9, 229.1)),
+        (constraint_circle(), vec2(20.0, -20.0), p(227.5, 70.0), p(210.0, 52.5)),
+    ] {
+        let on = before.subpaths[0].segment(0).unwrap().eval(0.5);
+        let mut h = harness(vec![before.clone()]);
+        h.update(|st| st.constrain = true);
+        let at = h.screen(on);
+        h.press_at(at);
+        h.move_to(at + by * 0.5);
+        h.move_to(at + by);
+        let preview = h.state.borrow().paths.clone();
+        let receipt = h.last_change().expect("the actual shown preview");
+        assert!(matches!(&receipt, PathEdit::BendSegment { constrain: true, .. }));
+        let mut applied = vec![before.clone()];
+        assert!(receipt.apply_all(&mut applied));
+        assert_eq!(preview, applied);
+        assert!(preview[0].subpaths[0].knots[0].out_ctrl.distance(out) <= 1.0);
+        assert!(preview[0].subpaths[0].knots[1].in_ctrl.distance(into) <= 1.0);
+        assert_facing_handles_only(&before, &preview[0], 0);
+        h.release_at(at + by);
+        let st = h.state.borrow();
+        assert_eq!(st.paths, preview);
+        assert_one_commit(&st);
+    }
+}
+
+#[trial]
+fn constrained_overlay_latches_the_option_at_press_and_preserves_modifier_fallbacks() {
+    for initial in [false, true] {
+        let before = constraint_curve();
+        let on = before.subpaths[0].segment(0).unwrap().eval(0.5);
+        let mut h = harness(vec![before]);
+        h.update(|st| st.constrain = initial);
+        let at = h.screen(on);
+        h.press_at(at);
+        h.move_to(at + vec2(0.0, -25.0));
+        h.update(|st| st.constrain = !initial);
+        h.move_to(at + vec2(0.0, -50.0));
+        assert!(matches!(h.last_change(), Some(PathEdit::BendSegment { constrain, .. }) if constrain == initial));
+        let preview = h.state.borrow().paths.clone();
+        h.release_at(at + vec2(0.0, -50.0));
+        assert_eq!(h.state.borrow().paths, preview);
+    }
+    let run = |enabled, mods| {
+        let before = constraint_curve();
+        let on = before.subpaths[0].segment(0).unwrap().eval(0.5);
+        let mut h = harness(vec![before]);
+        h.update(|st| st.constrain = enabled);
+        h.fixture.hold(mods);
+        let at = h.screen(on);
+        h.drag(at, vec2(20.0, -50.0));
+        let paths = h.state.borrow().paths.clone();
+        (paths, h.last_change())
+    };
+    for mods in [egui::Modifiers::SHIFT, egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+        assert_eq!(run(true, mods), run(false, mods));
+    }
+    // A modifier added during an eligible press falls back without retargeting the press.
+    let before = constraint_curve();
+    let on = before.subpaths[0].segment(0).unwrap().eval(0.5);
+    let mut h = harness(vec![before.clone()]);
+    h.update(|st| st.constrain = true);
+    let at = h.screen(on);
+    h.press_at(at);
+    h.move_to(at + vec2(0.0, -25.0));
+    h.fixture.hold(egui::Modifiers::SHIFT);
+    h.move_to(at + vec2(0.0, -50.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::BendSegment { constrain: false, .. })));
+    let preview = h.state.borrow().paths.clone();
+    h.release_at(at + vec2(0.0, -50.0));
+    assert_eq!(h.state.borrow().paths, preview);
+    let mut free = before;
+    assert!(PathEdit::bend_segment(7, kr(0), 0.5, Vec2::new(0.0, -50.0)).apply(&mut free));
+    assert!(free.subpaths[0].knots[0].out_ctrl.distance(preview[0].subpaths[0].knots[0].out_ctrl) < 1.0);
+}
+
+#[trial]
+fn opt_in_path_gestures_cancel_back_to_their_original_geometry() {
+    for constrained in [false, true] {
+        let before = if constrained { constraint_curve() } else { path_b().command_selects_subpath(true) };
+        let on = if constrained { before.subpaths[0].segment(0).unwrap().eval(0.5) } else { p(100.0, 200.0) };
+        let mut h = harness(vec![before.clone()]);
+        h.update(|st| st.constrain = constrained);
+        if !constrained {
+            h.fixture.hold(egui::Modifiers::COMMAND);
+        }
+        let at = h.screen(on);
+        h.press_at(at);
+        h.move_to(at + vec2(20.0, -30.0));
+        assert_ne!(h.state.borrow().paths, vec![before.clone()]);
+        h.fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+        h.release_at(at + vec2(20.0, -30.0));
+        let st = h.state.borrow();
+        assert_eq!(st.paths, vec![before]);
+        assert!(st.seen.contains(&Seen::Cancel), "{:?}", st.seen);
+        assert!(!st.seen.contains(&Seen::Commit), "{:?}", st.seen);
+    }
+}
+
+#[trial]
+fn constrained_option_does_not_change_other_tools_or_direct_handle_drags() {
+    let run = |enabled, tool, point, selection: PathSelection| {
+        let mut h = harness(vec![path_a().command_selects_subpath(true)]);
+        h.update(|st| {
+            st.constrain = enabled;
+            st.tool = tool;
+            st.selection = selection;
+        });
+        let at = h.screen(point);
+        h.drag(at, vec2(20.0, -30.0));
+        let paths = h.state.borrow().paths.clone();
+        (paths, h.last_change())
+    };
+    for (tool, point, selection) in [
+        (BezierTool::Convert, p(110.0, 60.0), PathSelection::default()),
+        (BezierTool::AddAnchor, p(110.0, 60.0), PathSelection::default()),
+        (BezierTool::Direct, p(290.0, 100.0), sel(1, &[(0, 2)])),
+    ] {
+        assert_eq!(run(true, tool, point, selection.clone()), run(false, tool, point, selection));
+    }
+}
+
 // Add Anchor owns one drag while Space temporarily translates the new anchor and its handles. Letting Space go
 // resumes pulling the handles from that translated anchor; the canvas never takes this owned drag to pan.
 #[trial]
@@ -1654,6 +2282,43 @@ fn space_release_preserves_raw_geometry_until_constraints_change(space_key: fn(b
     assert!(!st.seen.contains(&Seen::Cancel) && !st.seen.contains(&Seen::Set));
 }
 
+/// A canvas snap to one vertical line of `kind` at x = `x`.
+fn snap_to_x(x: f64, kind: SnapKind) -> Snap {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(craft_behavior::Axis::Y, x, kind));
+    Snap::new(std::sync::Arc::new(targets), SnapOptions::default())
+}
+
+/// Where Direct Selection leaves path 1's second anchor (160, 60) after a drag 20 to the right, with a vertical
+/// line of `kind` 3 past where the pointer lets go.
+fn direct_anchor_drag_beside(kind: SnapKind) -> Point {
+    let mut h = two_paths();
+    h.update(|st| st.snap = Some(snap_to_x(183.0, kind)));
+    h.drag(h.screen(p(160.0, 60.0)), vec2(FAR, 0.0));
+    h.state.borrow().paths[0].subpaths[0].knots[1].anchor
+}
+
+// photocraft#19821: a Direct Selection anchor drag snaps to guides only. Near a layer's edge it ends where the pointer
+// let go; near a guide at the same place it ends on the guide.
+#[trial]
+fn direct_anchor_drag_snaps_to_a_guide_but_not_a_layer_edge() {
+    let raw = p(160.0 + f64::from(FAR), 60.0);
+    let by_edge = direct_anchor_drag_beside(SnapKind::LayerEdge);
+    assert!(near(by_edge, raw), "a layer edge does not pull the anchor: {by_edge:?}");
+    let by_guide = direct_anchor_drag_beside(SnapKind::Guide);
+    assert!((by_guide.x - 183.0).abs() < 1e-9 && by_guide.x > raw.x, "the guide pulls the anchor onto it: {by_guide:?}");
+}
+
+// photocraft#19821 left handles as they were: a Direct Selection handle drag still snaps to a layer's edge.
+#[trial]
+fn direct_handle_drag_still_snaps_to_a_layer_edge() {
+    let mut h = two_paths();
+    h.update(|st| (st.selection, st.snap) = (sel(1, &[(0, 2)]), Some(snap_to_x(313.0, SnapKind::LayerEdge))));
+    h.drag(h.screen(p(290.0, 100.0)), vec2(FAR, 0.0));
+    let out = h.state.borrow().paths[0].subpaths[0].knots[2].out_ctrl;
+    assert!((out.x - 313.0).abs() < 1e-9, "the handle lands on the layer edge, past where the pointer let go: {out:?}");
+}
+
 fn space_release_applies_only_an_alt_modifier_still_held(space_key: fn(bool) -> egui::Event) {
     // Alt held at Space-up breaks the pair, but an Alt tap released entirely during Space must not latch.
     for keep_alt in [true, false] {
@@ -1761,4 +2426,46 @@ fn a_translated_pull_mirrors_around_its_anchor_and_refuses_nonfinite_geometry() 
         assert!(!PathEdit::pull_anchor_moved(7, kr(0), 0.5, by, out, None).apply(&mut path), "{why}");
         assert_eq!(path, before, "{why}: a refused edit changes nothing");
     }
+}
+
+/// The number of stroked lines among `shapes` that `keep` picks, and the farthest any of them reaches past the box of
+/// its own points once tessellated, in line widths. SVG's default miter limit of 4 widths keeps it at 2 or less.
+pub(crate) fn line_reach(shapes: Vec<egui::Shape>, keep: impl Fn(&egui::epaint::PathShape) -> bool) -> (usize, f32) {
+    let options = egui::epaint::TessellationOptions { feathering: false, coarse_tessellation_culling: false, ..Default::default() };
+    let mut tessellator = egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new());
+    let (mut lines, mut farthest) = (0, 0.0_f32);
+    for shape in shapes {
+        let egui::Shape::Path(path) = &shape else { continue };
+        if path.stroke.is_empty() || !keep(path) {
+            continue;
+        }
+        let (bounds, width) = (egui::Rect::from_points(&path.points), path.stroke.width);
+        let mut mesh = egui::Mesh::default();
+        tessellator.tessellate_shape(shape.clone(), &mut mesh);
+        let reach = mesh.vertices.iter().map(|vertex| (bounds.min - vertex.pos).max(vertex.pos - bounds.max).max(ScreenVec::ZERO).length());
+        lines += 1;
+        farthest = farthest.max(reach.fold(0.0, f32::max) / width);
+    }
+    (lines, farthest)
+}
+
+// A closed path whose corner at (300, 151) turns back nearly on itself: its outline stays near the path instead of
+// running a miter spike off the corner.
+#[trial]
+fn the_outline_of_a_corner_that_turns_back_on_itself_stays_near_the_path() {
+    let corners = vec![Knot::corner(p(100.0, 150.0)), Knot::corner(p(300.0, 151.0)), Knot::corner(p(100.0, 152.0))];
+    let red = craft_theme::Srgba::rgb(1.0, 0.0, 0.0);
+    let mut paths = vec![EditPath::new(1, vec![EditSubpath::new(corners, true)]).colored(Some(red))];
+    let selection = PathSelection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), p(200.0, 150.0), 1.0);
+        let _ = Canvas::new("Document")
+            .view(view)
+            .show(ui, |ui, body| BezierOverlay::new("Paths", Bind::bound(&mut paths), &selection).show_at(ui, body.rect));
+    });
+    fixture.settle();
+    let red_line = |path: &egui::epaint::PathShape| path.stroke.color == egui::epaint::ColorMode::Solid(egui::Color32::RED);
+    let (lines, farthest) = line_reach(fixture.frame_shapes(), red_line);
+    assert!(lines > 0, "the overlay strokes the path");
+    assert!(farthest <= 2.0 + 1e-3, "the outline reaches {farthest} line widths past the path");
 }

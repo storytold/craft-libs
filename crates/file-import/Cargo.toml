@@ -21,7 +21,7 @@ craft-pdf = { workspace = true, features = ["paths", "write", "raster"] }
 craft-eps = { workspace = true, features = ["paths"] }
 kurbo = { workspace = true }
 thiserror = { workspace = true }
-vectorcraft-geom = { workspace = true }
+craft-geom = { workspace = true }
 
 [dev-dependencies]
 craft-heif = { workspace = true, features = ["test-support"] }

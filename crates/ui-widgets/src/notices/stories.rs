@@ -108,17 +108,18 @@ fn settings_notices(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn notice_center(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let ctx = ui.ctx().clone();
     let window = WindowKey::new("notice-center-story");
+    let center = NoticeCenter::new().window(window.clone());
     if toast::cards(&ctx, &window).is_empty() {
-        let center = NoticeCenter::new().window(window.clone());
-        let _ = center.post(&ctx, &PostedNotice::new("Pasted from the clipboard").sticky(), &[]);
+        center.enqueue(PostedNotice::new("Pasted from the clipboard").sticky());
         let warning = PostedNotice::new("Profile mismatch").lines(vec!["The document uses its own profile.".to_owned()]).tone(Tone::Warn);
-        let _ = center.post(&ctx, &warning.dismiss_key("profile-mismatch".to_owned()).sticky(), &[]);
+        center.enqueue(warning.dismiss_key("profile-mismatch".to_owned()).sticky());
         let error = PostedNotice::new("Couldn't save the document").lines(vec!["The disk is full.".to_owned()]).tone(Tone::Bad);
-        let _ = center.post(&ctx, &error.sticky(), &[]);
+        center.enqueue(error.sticky());
     }
+    let output = center.show(ui);
     let area = stage(ui);
     ToastStack::show(ui, &window, area);
-    NoticeCenter::new().window(window).show(ui).into()
+    output.into()
 }
 
 /// A notice with a title, a message, its own action and Don't Show Again in the bottom corner of the story's stage. It
@@ -127,19 +128,20 @@ fn notice_center(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn notice_center_with_message(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let ctx = ui.ctx().clone();
     let window = WindowKey::new("notice-center-message-story");
+    let center = NoticeCenter::new().window(window.clone());
     if toast::cards(&ctx, &window).is_empty() {
-        let center = NoticeCenter::new().window(window.clone());
         let notice = PostedNotice::new("Form submitted")
             .message("The server accepted all 12 fields.")
             .action("Show Response")
             .tone(Tone::Good)
             .dismiss_key("form-submitted".to_owned())
             .sticky();
-        let _ = center.post(&ctx, &notice, &[]);
+        center.enqueue(notice);
     }
+    let output = center.show(ui);
     let area = stage(ui);
     ToastStack::show(ui, &window, area);
-    NoticeCenter::new().window(window).show(ui).into()
+    output.into()
 }
 
 /// A neutral toast, a warning with ten lines and an error in the bottom corner of the story's stage.

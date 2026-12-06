@@ -2,12 +2,8 @@
 //!
 //! It writes a page and shapes made of one or more contours of straight and Bézier segments,
 //! with line colour, line width and fill.
-//! Every byte is generated from the field layout learned by saving documents in Silhouette
-//! Studio 5.0.556 that differ in one thing and comparing them; nothing is copied from
-//! Silhouette's files, and every record was checked by opening written files in Silhouette.
 //!
-//! Only section 0 (the objects) is written: Silhouette Studio opens a document whose other
-//! twelve sections are absent.
+//! Only section 0 (the objects) is written; the other twelve sections are left out.
 
 use crate::{Error, MAX_FILE_BYTES};
 
@@ -70,10 +66,19 @@ impl WriteContour {
             }
             c.nodes.push(WriteNode { x: to.x, y: to.y, incoming: Some((c2.x - to.x, c2.y - to.y)), outgoing: None });
         };
+        // Set by a close: a segment that follows without a move starts a new contour at the
+        // closed contour's first node.
+        let mut closed_at: Option<kurbo::Point> = None;
         for el in path.elements() {
+            if !matches!(el, PathEl::MoveTo(_) | PathEl::ClosePath)
+                && let Some(start) = closed_at.take()
+            {
+                current = Some(WriteContour { nodes: vec![WriteNode::corner(start.x, start.y)], closed: false });
+            }
             match *el {
                 PathEl::MoveTo(p) => {
                     out.extend(current.take());
+                    closed_at = None;
                     current = Some(WriteContour { nodes: vec![WriteNode::corner(p.x, p.y)], closed: false });
                     last = p;
                 }
@@ -112,6 +117,7 @@ impl WriteContour {
                         }
                         if let Some(first) = c.nodes.first() {
                             last = kurbo::Point::new(first.x, first.y);
+                            closed_at = Some(last);
                         }
                         out.push(c);
                     }
@@ -1100,6 +1106,33 @@ mod tests {
         assert!((b.y0 - 27.5).abs() < 0.01 && (b.x0 - 10.0).abs() < 1e-4, "{b:?}");
         let curves = back.shapes[0].path.elements().iter().filter(|e| matches!(e, kurbo::PathEl::CurveTo(..))).count();
         assert_eq!(curves, 2);
+    }
+
+    #[test]
+    fn segments_after_a_close_start_a_contour_at_the_closed_contours_first_node() {
+        use kurbo::PathEl;
+        let mut path = kurbo::BezPath::new();
+        for el in [
+            PathEl::MoveTo((10.0, 10.0).into()),
+            PathEl::LineTo((20.0, 10.0).into()),
+            PathEl::LineTo((20.0, 20.0).into()),
+            PathEl::ClosePath,
+            PathEl::LineTo((30.0, 30.0).into()),
+            PathEl::QuadTo((40.0, 30.0).into(), (40.0, 40.0).into()),
+            PathEl::ClosePath,
+            PathEl::CurveTo((0.0, 20.0).into(), (0.0, 30.0).into(), (5.0, 40.0).into()),
+        ] {
+            path.push(el);
+        }
+        let contours = WriteContour::from_path(&path);
+        assert_eq!(contours.len(), 3, "{contours:?}");
+        let starts: Vec<(f64, f64)> = contours.iter().map(|c| (c.nodes[0].x, c.nodes[0].y)).collect();
+        assert_eq!(starts, vec![(10.0, 10.0), (10.0, 10.0), (10.0, 10.0)]);
+        assert_eq!(contours[1].nodes.len(), 3);
+        assert!(contours[1].closed);
+        assert_eq!(contours[2].nodes.len(), 2);
+        assert!(!contours[2].closed);
+        assert!(contours[2].nodes[0].outgoing.is_some() && contours[2].nodes[1].incoming.is_some());
     }
 
     #[test]

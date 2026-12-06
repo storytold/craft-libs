@@ -190,6 +190,24 @@ impl<'a> Dialog<'a> {
         Dialog { props: self.props.mount(mount), ..self }
     }
 
+    /// [`viewport`](Self::viewport), with the OS window opening as `spec` says.
+    #[must_use]
+    pub fn viewport_with(self, spec: windows::WindowSpec) -> Self {
+        let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
+        let mount = Mount::viewport_with(overlay, spec);
+        Dialog { props: self.props.mount(mount), ..self }
+    }
+
+    /// A window of the app rather than a dialog: the body fills the window edge to edge, unpadded, and where the dialog
+    /// stands in an OS window of its own with the OS's frame, the OS title bar stands for its title row
+    /// (`HeaderRegion::os_title`). As a layer it keeps the title row.
+    #[must_use]
+    pub fn fills_os_window(mut self) -> Self {
+        self.props.pad = Pad::None;
+        self.props.header = self.props.header.map(|header| header.os_title(true));
+        self
+    }
+
     /// A tool window: no modal layer and no backdrop; its edits are the app's normal edits.
     #[must_use]
     pub fn modeless(self) -> Self {
@@ -288,6 +306,14 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn roomy(mut self, on: bool) -> Self {
         self.props = self.props.pad(if on { crate::contract::Pad::Roomy } else { crate::contract::Pad::Dialog });
+        self
+    }
+
+    /// Resolves the dialog's frame, body, footer and every layer opened from it through `scope`: a prompt in an app's
+    /// brand accent.
+    #[must_use]
+    pub fn theme(mut self, scope: crate::runtime::env::ThemeScope) -> Self {
+        self.props = self.props.theme(scope);
         self
     }
 
@@ -527,6 +553,11 @@ impl Component for Dialog<'_> {
 }
 
 impl Container for Dialog<'_> {
+    /// Only side buttons can move from their column into a row.
+    fn footer_reflow_labels(&self) -> Option<Vec<Label>> {
+        (self.place == ButtonPlace::Side && !self.buttons.is_empty()).then(|| self.buttons.iter().map(|button| button.label().clone()).collect())
+    }
+
     fn open(&mut self) -> Option<BindMut<'_, bool>> {
         self.open.as_mut().map(Bind::reborrow)
     }
@@ -566,15 +597,25 @@ impl Container for Dialog<'_> {
         } else {
             &self.buttons[..]
         };
-        frame::footer_in(
+        // Side buttons in a window too short for their column stand in a row.
+        let column = match self.place {
+            ButtonPlace::Foot => false,
+            ButtonPlace::Side => !cx.footer_across(),
+            ButtonPlace::Body => true,
+        };
+        let shown = frame::footer_in(
             ui,
             cx,
             &mut self.footer,
             buttons,
             self.enter,
             frame::FooterHost { picked: &mut self.picked, guard: &mut self.guard, on_pick: &mut self.on_pick, settle: &mut self.settle },
-            self.place != ButtonPlace::Foot,
+            frame::FooterLayout { column, record_labels: self.place == ButtonPlace::Side },
         );
+        // Side buttons move between a column and a row, so their fit keys on the labels they showed.
+        if self.place == ButtonPlace::Side {
+            cx.shown_footer_labels(shown);
+        }
         if let (Some(at), Some(0)) = (close, self.picked) {
             self.picked = Some(at);
         }

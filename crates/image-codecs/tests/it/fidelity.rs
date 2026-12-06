@@ -144,7 +144,8 @@ fn hdr_float_to_fits_clips() {
 #[cfg(all(feature = "exr", feature = "pnm"))]
 #[test]
 fn float_to_exr_and_tiff_is_clean() {
-    for f in [Format::OpenExr, Format::Tiff, Format::Pnm] {
+    let formats = [Format::OpenExr, Format::Tiff, Format::Pnm];
+    for f in formats.into_iter().filter(|f| !matches!(f, Format::Tiff) || cfg!(feature = "tiff")) {
         assert!(warns(&test_image(ChannelLayout::Rgb, SampleType::F32), f).is_empty(), "{f:?}");
     }
 }
