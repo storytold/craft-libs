@@ -30,6 +30,9 @@ pub struct LineGuideStyle {
 /// The shortest line, in points on screen, that is drawn: a lag shorter than this shows nothing.
 const MIN_LENGTH: f32 = 2.0;
 
+/// The straight sides a ring is drawn with: smooth at the few hundred points across a pulled string reaches.
+const RING_SEGMENTS: u16 = 128;
+
 /// The Shift-click line from `from` (the end of the last stroke) to `to` (the pointer), both in document units. A
 /// non-finite end draws nothing. It draws nothing shorter than `MIN_LENGTH`, for the Smoothing string and the
 /// Shift-click line alike. The brush tip at the pointer is the cursor's, not this line's.
@@ -49,8 +52,8 @@ pub struct StraightLinePreview {
     color: Option<DataColor>,
     /// A circle of this radius, in document units, around `from`: the reach of a pulled string, which the brush end
     /// leaves only once the pointer pulls it taut. It is drawn in the line's look, also while the line is too short
-    /// to draw.
-    #[prop]
+    /// to draw. It is the document circle as the view shows it: an ellipse under a pixel aspect.
+    #[prop(quantity = "document units")]
     ring: Option<f64>,
 }
 
@@ -85,9 +88,18 @@ impl Component for StraightLinePreview {
         let Some(space) = canvas_space(&cx.env).filter(|_| finite) else { return };
         let (start, end) = (space.view.to_screen(self.from), space.view.to_screen(self.to));
         let draw = ui.draw();
-        if let Some(radius) = self.ring.filter(|radius| radius.is_finite() && *radius > 0.0) {
-            let radius = start.distance(space.view.to_screen(Point::new(self.from.x + radius, self.from.y)));
-            let ring = PaintShape::Circle(start, radius);
+        // The document circle's contour through the view, so a pixel aspect or a rotation shapes it as it shapes the
+        // document.
+        let contour = self.ring.filter(|radius| radius.is_finite() && *radius > 0.0).map(|radius| {
+            (0..RING_SEGMENTS)
+                .map(|i| {
+                    let angle = std::f64::consts::TAU * f64::from(i) / f64::from(RING_SEGMENTS);
+                    space.view.to_screen(Point::new(self.from.x + radius * angle.cos(), self.from.y + radius * angle.sin()))
+                })
+                .collect::<Vec<_>>()
+        });
+        if let Some(contour) = contour.filter(|contour| contour.iter().all(|at| at.x.is_finite() && at.y.is_finite())) {
+            let ring = PaintShape::Polygon(contour);
             match self.color {
                 Some(color) => draw.stroke(&ring, StrokeWidth::Thin, color),
                 None => {
