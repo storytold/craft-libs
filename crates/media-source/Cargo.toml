@@ -12,6 +12,9 @@ workspace = true
 
 [features]
 y4m = ["dep:craft-y4m"]
+# Standalone audio files read and decoded block by block (`audio_file`), through craft-audio's
+# native decoders. craft-audio's `decode` feature adds the formats it reads through symphonia.
+audio-file = ["craft-audio/decode-native"]
 
 [dependencies]
 craft-audio = { workspace = true }
@@ -25,6 +28,10 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The audio-file source's fixtures are made with craft-audio's own encoders; `decode` also reads
+# FLAC and Vorbis.
+craft-audio = { workspace = true, features = ["decode", "pcm-encode", "flac-encode", "mp3-encode", "ac3-encode", "aac-encode", "mpa-encode", "vorbis-encode"] }
+craft-media-testkit = { workspace = true }
 # FFV1 round trips for the decoded-picture conversion's tests.
 craft-video = { workspace = true, features = ["ffv1"] }
 serde_json = { workspace = true }
