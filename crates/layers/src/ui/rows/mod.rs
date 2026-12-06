@@ -195,23 +195,20 @@ impl<'a> BlendRows<'a> {
 fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason: &Label) -> EditEvents<f64> {
     let mut edit = EditEvents::new();
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
-        edit = percent_input(ui, caption, value, enabled, reason, None);
+        edit = percent_input(ui, caption, value, enabled, reason);
     });
     edit
 }
 
-/// The 0 to 100 % number field with its tooltip and pop-up slider, at `sizing` when given; returns its edits.
-pub(crate) fn percent_input(ui: &mut Ui, name: &Label, value: f64, enabled: bool, reason: &Label, sizing: Option<Sizing>) -> EditEvents<f64> {
-    let mut field = NumberField::new(name.clone(), Bind::given(Some(value)))
+/// The 0 to 100 % number field with its tooltip and pop-up slider; returns its edits.
+pub(crate) fn percent_input(ui: &mut Ui, name: &Label, value: f64, enabled: bool, reason: &Label) -> EditEvents<f64> {
+    let field = NumberField::new(name.clone(), Bind::given(Some(value)))
         .range(0.0..=100.0)
         .unit_kind(UnitKind::Percent)
         .popup_slider(0.0..=100.0)
         .scrub_by_label()
         .enabled(enabled)
-        .tooltip(TooltipSpec::new(name.clone()).disabled_text(reason.clone()));
-    if let Some(sizing) = sizing {
-        field = field.sizing(sizing);
-    }
-    let field = field.show(ui);
+        .tooltip(TooltipSpec::new(name.clone()).disabled_text(reason.clone()))
+        .show(ui);
     field.edit.events.map(|typed| typed.unwrap_or(value))
 }
