@@ -1,6 +1,6 @@
 [package]
 name = "craft-nest"
-description = "Nesting: bottom-left skyline packing of boxes onto a sheet or roll. No I/O"
+description = "Nesting: bottom-left skyline packing of boxes, and voxel packing of concave shapes, onto a sheet or roll. No I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,3 +11,5 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+kurbo = { workspace = true }
+tiny-skia = { version = "0.12", default-features = false, features = ["std"] }

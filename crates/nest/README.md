@@ -8,9 +8,11 @@ and what happens to a shape that does not fit stay with the app.
 | Packer | Module | What it does |
 |---|---|---|
 | Box skyline | `skyline` | Bottom-left packing of axis-aligned boxes on a strip `width` wide and `height` deep (infinite for a roll). `find` gives the place where a box's bottom edge ends highest, then furthest left; `place` fills it. One `find` is linear in the number of spans. |
+| Voxel skyline | `voxel` | Each part rasterised (at each angle tried) to a mask of `cell`-sized cells, grown by half the spacing, and packed by column heights, so a concave part settles into another's gap. Largest part first, lowest top then furthest left. Bounded: at most 8 million cells in the area or in one mask, and a 64 million cell preparation budget split evenly between parts; `None` when the grid is too large, so the caller can fall back to the box skyline. |
 
-From VectorCraft's Nest Shapes (`addon.cutting.nest`). StencilCraft's mat and page nesting use
-the same rule.
+The box skyline is from VectorCraft's Nest Shapes (`addon.cutting.nest`); StencilCraft's mat and
+page nesting use the same rule. The voxel skyline is by Jorge Robles, from StencilCraft's Nesting
+panel ([stencilcraft#199](https://github.com/storytold/stencilcraft/pull/199)).
 
 ## Use
 

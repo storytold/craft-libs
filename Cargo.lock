@@ -3548,6 +3548,10 @@ dependencies = [
 [[package]]
 name = "craft-nest"
 version = "0.1.0"
+dependencies = [
+ "kurbo",
+ "tiny-skia",
+]
 
 [[package]]
 name = "craft-nightly"
