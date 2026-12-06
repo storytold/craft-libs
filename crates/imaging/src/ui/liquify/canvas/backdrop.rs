@@ -1,5 +1,7 @@
 //! The backdrop layering, the layered image and the freeze mask source.
 
+use std::collections::VecDeque;
+
 use craft_behavior::PixelSize;
 use craft_ui::canvas::{PixelRect, RasterSource};
 use craft_ui::primitives::Revision;
@@ -53,18 +55,94 @@ impl BackdropLayering {
     }
 }
 
+/// How many distinct composite revisions the workspace remembers.
+const LAYERED_HISTORY_LIMIT: usize = 64;
+
+#[derive(Clone, Copy)]
+struct LayeredRevision {
+    combined: Revision,
+    picture: Revision,
+    backdrop: Revision,
+    picture_size: PixelSize,
+    backdrop_size: PixelSize,
+    layering: BackdropLayering,
+    selection: Option<u64>,
+}
+
+impl LayeredRevision {
+    fn same_compositing(&self, other: &Self) -> bool {
+        self.backdrop == other.backdrop
+            && self.picture_size == other.picture_size
+            && self.backdrop_size == other.backdrop_size
+            && self.layering == other.layering
+            && self.selection == other.selection
+    }
+}
+
+/// A bounded history of revisions that a workspace's textures may still show.
+#[derive(Clone, Default)]
+pub(in crate::ui::liquify) struct LayeredImageHistory {
+    revisions: VecDeque<LayeredRevision>,
+}
+
+impl LayeredImageHistory {
+    fn record(&mut self, current: LayeredRevision) {
+        if self.revisions.back().is_some_and(|last| last.combined == current.combined) {
+            return;
+        }
+
+        self.revisions.retain(|entry| entry.combined != current.combined);
+        if self.revisions.len() >= LAYERED_HISTORY_LIMIT {
+            self.revisions.pop_front();
+        }
+        self.revisions.push_back(current);
+    }
+
+    fn find(&self, revision: Revision) -> Option<&LayeredRevision> {
+        self.revisions.iter().find(|entry| entry.combined == revision)
+    }
+}
+
 /// The image with the backdrop laid behind and in front of it as a [`BackdropLayering`] says,
 /// composited into one picture so the canvas draws it through its one image.
 pub struct LayeredImage<'a> {
     image: &'a dyn RasterSource,
     backdrop: &'a dyn RasterSource,
     layering: BackdropLayering,
+    history: Option<(&'a LayeredImageHistory, Option<u64>)>,
 }
 
 impl<'a> LayeredImage<'a> {
     /// `image` laid out as `layering` says over and under `backdrop`.
     pub fn new(image: &'a dyn RasterSource, backdrop: &'a dyn RasterSource, layering: BackdropLayering) -> Self {
-        Self { image, backdrop, layering }
+        Self { image, backdrop, layering, history: None }
+    }
+
+    /// Retains the revisions a workspace's raster textures may still show.
+    pub(in crate::ui::liquify) fn with_history(mut self, history: &'a mut LayeredImageHistory, selection: Option<u64>) -> Self {
+        history.record(self.snapshot(selection));
+        self.history = Some((history, selection));
+        self
+    }
+
+    fn snapshot(&self, selection: Option<u64>) -> LayeredRevision {
+        let picture = self.image.revision();
+        let backdrop = self.backdrop.revision();
+        let picture_size = self.image.size();
+        let backdrop_size = self.backdrop.size();
+        let layering = self.layering;
+
+        let combined = Revision::of(&(
+            "liquify-layered",
+            picture,
+            backdrop,
+            (picture_size.width, picture_size.height),
+            (backdrop_size.width, backdrop_size.height),
+            (layering.image, layering.behind, layering.front),
+            selection,
+        ));
+
+        LayeredRevision { combined, picture, backdrop, picture_size, backdrop_size, layering, selection }
     }
 }
 
@@ -90,12 +168,26 @@ impl RasterSource for LayeredImage<'_> {
     }
 
     fn revision(&self) -> Revision {
+        if let Some((_, selection)) = self.history {
+            return self.snapshot(selection).combined;
+        }
         let layering = (self.layering.image, self.layering.behind, self.layering.front);
         Revision::of(&(self.image.revision(), self.backdrop.revision(), layering))
     }
 
-    fn damage(&self, _: Revision) -> Option<PixelRect> {
-        None
+    fn damage(&self, since: Revision) -> Option<PixelRect> {
+        let (history, selection) = self.history?;
+        let previous = history.find(since)?;
+        let current = self.snapshot(selection);
+
+        if !current.same_compositing(previous) {
+            return None;
+        }
+        if current.picture == previous.picture {
+            return Some(PixelRect::default());
+        }
+
+        self.image.damage(previous.picture)
     }
 
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
@@ -165,5 +257,100 @@ impl RasterSource for MaskAtTexel<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_ui::testing::trial;
+
+    struct DamageProbe {
+        version: u64,
+        size: PixelSize,
+    }
+
+    impl RasterSource for DamageProbe {
+        fn size(&self) -> PixelSize {
+            self.size
+        }
+
+        fn revision(&self) -> Revision {
+            Revision::new(self.version)
+        }
+
+        fn damage(&self, since: Revision) -> Option<PixelRect> {
+            if since.get() < self.version {
+                Some(PixelRect::new(10, 10, 20, 20))
+            } else if since.get() == self.version {
+                Some(PixelRect::default())
+            } else {
+                None
+            }
+        }
+
+        fn read(&self, _: PixelRect, _: u32, out: &mut ColorImage) {
+            out.pixels.fill(Color32::TRANSPARENT);
+        }
+    }
+
+    #[trial]
+    fn liquify_backdrop_history_evicts_old_revisions() {
+        let size = PixelSize::new(100, 100);
+        let mut picture = DamageProbe { version: 1, size };
+        let backdrop = DamageProbe { version: 1, size };
+        let layering = BackdropLayering::of(true, BackdropMode::InFront, 50.0);
+        let mut history = LayeredImageHistory::default();
+
+        let oldest = LayeredImage::new(&picture, &backdrop, layering).with_history(&mut history, None).revision();
+
+        picture.version = 2;
+
+        let retained = LayeredImage::new(&picture, &backdrop, layering).with_history(&mut history, None).revision();
+
+        for version in 3..=LAYERED_HISTORY_LIMIT as u64 + 1 {
+            picture.version = version;
+            LayeredImage::new(&picture, &backdrop, layering).with_history(&mut history, None);
+        }
+
+        assert_eq!(history.revisions.len(), LAYERED_HISTORY_LIMIT);
+
+        for _ in 0..LAYERED_HISTORY_LIMIT {
+            LayeredImage::new(&picture, &backdrop, layering).with_history(&mut history, None);
+        }
+
+        assert_eq!(history.revisions.len(), LAYERED_HISTORY_LIMIT);
+
+        let current = LayeredImage::new(&picture, &backdrop, layering).with_history(&mut history, None);
+
+        assert_eq!(current.damage(oldest), None);
+        assert_eq!(current.damage(retained), Some(PixelRect::new(10, 10, 20, 20)));
+        assert_eq!(current.damage(current.revision()), Some(PixelRect::default()));
+    }
+
+    #[trial]
+    fn liquify_backdrop_history_invalidates_changed_dimensions() {
+        let size = PixelSize::new(100, 100);
+        let mut picture = DamageProbe { version: 1, size };
+        let mut backdrop = DamageProbe { version: 1, size };
+        let layering = BackdropLayering::of(true, BackdropMode::InFront, 50.0);
+        let mut history = LayeredImageHistory::default();
+
+        let initial = LayeredImage::new(&picture, &backdrop, layering).with_history(&mut history, None).revision();
+
+        picture.size = PixelSize::new(120, 100);
+
+        let resized = LayeredImage::new(&picture, &backdrop, layering).with_history(&mut history, None);
+
+        assert_ne!(resized.revision(), initial);
+        assert_eq!(resized.damage(initial), None);
+
+        let previous = resized.revision();
+        backdrop.size = picture.size;
+
+        let matching = LayeredImage::new(&picture, &backdrop, layering).with_history(&mut history, None);
+
+        assert_ne!(matching.revision(), previous);
+        assert_eq!(matching.damage(previous), None);
     }
 }
