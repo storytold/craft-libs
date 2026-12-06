@@ -1423,6 +1423,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        Some(crate::text::rename_field(draft, name).show_at(ui, label))
+        let field = crate::text::rename_field(draft, name);
+        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        Some(field.show_at(ui, label))
     }
 }

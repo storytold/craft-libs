@@ -203,6 +203,15 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// Only the name is selected whenever the field takes focus, the text before its last dot, so typing replaces the
+    /// name and keeps a file name's extension. A text with no dot, or with only a leading one, is selected whole.
+    #[must_use]
+    pub fn select_name_on_focus(mut self) -> Self {
+        self.options.select_on_focus = true;
+        self.options.select_name_on_focus = true;
+        self
+    }
+
     /// A layer that opens on this field leaves its caret where the codec puts it (after the text) instead of selecting
     /// the whole text, so typing adds to it: a card that opens to edit text already written. Off by default.
     #[must_use]
