@@ -10,6 +10,7 @@
 //! - `ogg` (feature `ogg`): a clean-room Ogg demuxer with Ogg Opus and Ogg Vorbis stream mapping.
 //! - `avi` (feature `avi`): a clean-room AVI (RIFF) and OpenDML demuxer.
 //! - `bink` (feature `bink`): a clean-room Bink 1 (BIK) demuxer.
+//! - `flv` (feature `flv`): a classic FLV demuxer for H.264 video and AAC audio.
 //! - `mxf` (feature `mxf`, enables `chrono`): a clean-room MXF demuxer and writer (OP1a, OP-Atom).
 //! - `mpegts` (feature `mpegts`): a clean-room MPEG-2 Systems demuxer (transport streams and
 //!   program streams) and transport stream writer.
@@ -21,7 +22,7 @@
 //! - `FileReader` (native): a pooled file `ByteSource` so many clips can be open without holding a
 //!   descriptor each.
 //!
-//! `bitstream` and `isobmff` are on by default; `matroska`, `ogg`, `avi`, `bink`, `mxf`, `mpegts` and `vmd` are opt-in. A crate that needs
+//! `bitstream` and `isobmff` are on by default; `matroska`, `ogg`, `avi`, `bink`, `flv`, `mxf`, `mpegts` and `vmd` are opt-in. A crate that needs
 //! only bit I/O uses `default-features = false, features = ["bitstream"]`.
 
 #[cfg(feature = "avi")]
@@ -32,6 +33,8 @@ pub mod bink;
 pub mod bitstream;
 #[cfg(not(target_arch = "wasm32"))]
 mod file;
+#[cfg(feature = "flv")]
+pub mod flv;
 mod id;
 pub mod interleave;
 #[cfg(feature = "isobmff")]

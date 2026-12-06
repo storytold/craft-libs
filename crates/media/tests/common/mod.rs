@@ -26,6 +26,7 @@ pub fn fixture_specs() -> Vec<(&'static str, Vec<&'static str>)> {
     let cat = |parts: &[&[&'static str]]| parts.concat();
     vec![
         ("h264_bframes.mp4", cat(&[V, A, &["-t", "2", "-c:v", "libx264", "-bf", "2", "-g", "12", "-pix_fmt", "yuv420p", "-c:a", "aac"]])),
+        ("avc_aac.f4v", vec!["-i", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/flv/avc_aac.flv"), "-c", "copy", "-f", "f4v"]),
         (
             "frag.mp4",
             cat(&[
