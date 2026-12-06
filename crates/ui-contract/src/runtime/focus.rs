@@ -29,7 +29,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use crate::runtime::keys::Intents;
 pub use craft_behavior::{Letters, Roving};
 pub use policy::{
-    ActivateKeys, DialogFocus, EditSet, EndKey, EnterRule, FocusPolicy, FocusRequest, FocusTarget, Initial, KeepKeys, KeyUse, NudgeMods, TabReach,
+    ActivateKeys, DeleteRouting, DialogFocus, EditSet, EndKey, EnterRule, FocusPolicy, FocusRequest, FocusTarget, Initial, KeepKeys, KeyUse,
+    NudgeMods, TabReach,
 };
 
 /// Consumes one keyboard, request or opening arrival at the focused own stop.

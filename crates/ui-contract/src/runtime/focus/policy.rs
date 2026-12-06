@@ -632,3 +632,19 @@ impl NudgeMods {
         1 << at
     }
 }
+
+/// Which focused parts of a component that acts on Delete and Backspace (`KeyUse::deletes`) receive them. An app sets it
+/// once at its root (`RootEnv::values`); the default keeps the routing apps were written against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DeleteRouting {
+    /// Every focused part of the component takes Delete, as the component does, and so does the component's own stop:
+    /// a component that reads `Intent::Delete` for its active part (a gradient line's selected stop) receives it
+    /// whichever part has the focus.
+    #[default]
+    Component,
+    /// Only a part that declares it (`PartBuilder::deletes`) takes Delete; another part, and the own stop of a component
+    /// whose focusable parts take it, leave Delete to the commands around the focus (Delete after a click on a
+    /// timeline clip stays the app's command).
+    Declared,
+}

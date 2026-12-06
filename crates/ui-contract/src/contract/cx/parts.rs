@@ -169,7 +169,8 @@ impl PartBuilder<'_> {
         self
     }
 
-    /// The focused part takes Delete and Backspace as deletion intents.
+    /// The focused part takes Delete and Backspace as deletion intents. Under `DeleteRouting::Declared` only a part
+    /// that declares it does; by default every focused part of a component that acts on Delete (`KeyUse::deletes`) does.
     pub fn deletes(self) -> Self {
         self.declared.deletes = true;
         self
