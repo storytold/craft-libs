@@ -80,10 +80,16 @@ impl SettingsFiles for DiskFiles {
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
         use std::io::Write as _;
-        craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private).atomic_write_with(path, |file| {
+        let options = craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private);
+        let written = options.atomic_write_with(path, |file| {
             restrict_permissions(file)?;
             file.write_all(text.as_bytes())
-        })
+        });
+        // The new settings are in place, so the store's baseline follows them.
+        match written {
+            Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
+            written => written,
+        }
     }
 
     fn create_dir(&self, dir: &Path) -> io::Result<()> {
