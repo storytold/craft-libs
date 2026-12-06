@@ -5,8 +5,9 @@
 //!
 //! A pointer device with an "Abs Pressure" valuator is a pen (xf86-input-wacom,
 //! xf86-input-libinput and Xwayland all label their axes with the standard atom names), unless its
-//! XInput type is a touchpad's or a touchscreen's, or its type or name contains "cursor", "puck"
-//! or "mouse". Its valuators map to a [`Sample`]:
+//! XInput type is a touchpad's or a touchscreen's, or its type or name has "cursor", "puck" or
+//! "mouse" as a whole word (so a pen named "MousePen" stays a pen). Its valuators map to a
+//! [`Sample`]:
 //!
 //! - "Abs Pressure", scaled from the valuator's range to 0..1;
 //! - "Abs Tilt X" and "Abs Tilt Y" (a pen that has both), in degrees as they are when the range
@@ -20,15 +21,22 @@
 //! Limits of what XInput tells apart:
 //!
 //! - Xwayland lists "Abs Wheel" for every pen and sends the sum of the barrel rotation and the
-//!   finger wheel on it, and lists no rotation valuator, so a pen Xwayland lists reads neither a
-//!   wheel nor a rotation (`wheel` is `None` and `rotation` 0).
+//!   finger wheel on it, lists no rotation valuator, and shares one device among a seat's pens
+//!   and airbrushes without telling clients which tool is in use, so a pen Xwayland lists reads
+//!   neither a wheel nor a rotation (`wheel` is `None` and `rotation` 0).
 //! - xf86-input-wacom sends both an Art Pen's barrel rotation and an airbrush's wheel on "Abs
-//!   Wheel". Only a device whose type or name contains "airbrush" reads that axis as a wheel.
-//!   "Abs Throttle" remains available as an airbrush slider.
+//!   Wheel". A device whose type or name contains "airbrush" reads that axis as a wheel. On a
+//!   shared stylus device it reads as a wheel only while the tool the driver reports in the
+//!   "Wacom Serial IDs" property is an airbrush ([`State::set_tool`]). "Abs Throttle" remains
+//!   available as an airbrush slider.
 //! - xf86-input-libinput 1.5.0 multiplies rotation in degrees by the advertised axis maximum,
-//!   and the X server clips it. Devices whose names end in " (0x...)" with a nonempty hex tool
-//!   serial keep no "Abs Rotary Z" axis and read rotation 0. This name suffix identifies libinput
-//!   tools even when their XInput type is "ERASER" or unavailable; "TABLET" alone does not.
+//!   and the X server clips the value to the range. Devices whose names end in " (0x...)" with a
+//!   nonempty hex tool serial read rotation from the unclipped raw value divided by that maximum
+//!   instead. The driver's maximum is 0xffffff, and an event's raw value has a signed 32-bit
+//!   integer part, so only angles up to about 128° arrive intact; a raw value outside 0..=360
+//!   degrees reads rotation 0 until a value that decodes arrives. This name suffix identifies
+//!   libinput tools even when their XInput type is "ERASER" or unavailable; "TABLET" alone does
+//!   not.
 //! - Tilt is read from the unclipped raw value ([`State::handle_raw`]), since the X server clips
 //!   values to the advertised range, which Xwayland sets narrower than a pen can tilt.
 //!
@@ -56,9 +64,18 @@ const FINGER_TYPES: &[&str] = &["TOUCHPAD", "TOUCHSCREEN"];
 /// Parts of XInput type names (lowercase) that name a pen's tip, not its eraser end.
 const TIP_TYPES: &[&str] = &["stylus", "airbrush"];
 
-/// Parts of XInput type names or device names (lowercase) that name a tablet's puck or lens cursor:
+/// Words of XInput type names or device names (lowercase) that name a tablet's puck or lens cursor:
 /// xf86-input-libinput gives them a pressure axis that reads nothing, and they are not pens.
 const PUCK_TYPES: &[&str] = &["cursor", "puck", "mouse"];
+
+/// The tool ids xf86-input-wacom gives an airbrush (its `IsAirBrush`), as the last value of the
+/// "Wacom Serial IDs" property reports the tool in use.
+const AIRBRUSH_TOOL_IDS: &[u32] = &[0x902, 0x10_0902];
+
+/// Whether `tool` (the current tool id of xf86-input-wacom's "Wacom Serial IDs") is an airbrush.
+pub fn is_airbrush_tool(tool: u32) -> bool {
+    AIRBRUSH_TOOL_IDS.contains(&tool)
+}
 
 /// Which pen axis a valuator carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +158,12 @@ pub struct Device {
     pub axes: Vec<Axis>,
     /// The eraser end of a pen: its name or its XInput type contains "eraser", in any case.
     pub eraser: bool,
+    /// xf86-input-wacom's "Abs Wheel" on a stylus device that pens and airbrushes share: an
+    /// airbrush's wheel while the current tool is an airbrush ([`State::set_tool`]), otherwise an
+    /// Art Pen's barrel rotation, which is not read.
+    pub shared_wheel: Option<Axis>,
+    /// xf86-input-libinput's rotation, in degrees times the axis maximum: read from the raw value.
+    pub rotation_times_max: bool,
 }
 
 impl Device {
@@ -149,7 +172,7 @@ impl Device {
     pub fn new(id: u16, name: &str, kind: Option<&str>, valuators: impl IntoIterator<Item = (u16, String, f64, f64)>) -> Self {
         let finger = kind.is_some_and(|k| FINGER_TYPES.contains(&k));
         let names = || [Some(name), kind].into_iter().flatten().map(str::to_ascii_lowercase);
-        let puck = names().any(|s| PUCK_TYPES.iter().any(|t| s.contains(t)));
+        let puck = names().any(|s| s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| PUCK_TYPES.contains(&w)));
         let airbrush = names().any(|s| s.contains("airbrush"));
         let libinput = name
             .strip_suffix(')')
@@ -158,21 +181,32 @@ impl Device {
         // Xwayland's "Abs Wheel" mixes the barrel rotation into the wheel.
         let xwayland = names().any(|s| s.starts_with("xwayland-"));
         let mut axes: Vec<Axis> = Vec::new();
+        let mut shared_wheel = None;
         for (number, label, min, max) in valuators.into_iter().take(MAX_AXES) {
+            let Some(kind) = AxisKind::from_label(&label) else { continue };
+            if usize::from(number) >= MAX_AXES || (xwayland && kind == AxisKind::Wheel) {
+                continue;
+            }
+            if label == "Abs Wheel" && !airbrush {
+                // xf86-input-wacom's stylus device; libinput tools have no tool id to tell by.
+                if !libinput && shared_wheel.is_none() && !axes.iter().any(|a| a.kind == kind) {
+                    shared_wheel = Some(Axis { kind, number, min, max });
+                }
+                continue;
+            }
             // The first valuator of each kind.
-            if let Some(kind) = AxisKind::from_label(&label)
-                && usize::from(number) < MAX_AXES
-                && !(xwayland && kind == AxisKind::Wheel)
-                && !(libinput && kind == AxisKind::Rotation)
-                && (label != "Abs Wheel" || airbrush)
-                && !axes.iter().any(|a| a.kind == kind)
-            {
+            if !axes.iter().any(|a| a.kind == kind) {
                 axes.push(Axis { kind, number, min, max });
             }
         }
         if finger || puck || !axes.iter().any(|a| a.kind == AxisKind::Pressure) {
             axes.clear();
         }
+        // A device with a wheel valuator of its own reads that one.
+        if axes.is_empty() || axes.iter().any(|a| a.kind == AxisKind::Wheel) {
+            shared_wheel = None;
+        }
+        let rotation_times_max = libinput && axes.iter().any(|a| a.kind == AxisKind::Rotation);
         // A type that names the end decides; the name decides only for a type that doesn't.
         let kind_lower = kind.map(str::to_ascii_lowercase);
         let eraser = match kind_lower.as_deref() {
@@ -180,7 +214,7 @@ impl Device {
             Some(k) if TIP_TYPES.iter().any(|t| k.contains(t)) => false,
             _ => name.to_ascii_lowercase().contains("eraser"),
         };
-        Self { id, name: name.to_string(), axes, eraser }
+        Self { id, name: name.to_string(), axes, eraser, shared_wheel, rotation_times_max }
     }
 
     /// The valuator of `kind`, if the device is a pen that has one.
@@ -225,6 +259,8 @@ pub struct State {
     last: HashMap<u16, [Option<f32>; 5]>,
     /// The pens an event has come from since they were listed.
     heard: HashSet<u16>,
+    /// The current tool id of each pen with a shared wheel, as xf86-input-wacom reports it.
+    tools: HashMap<u16, u32>,
 }
 
 impl State {
@@ -236,7 +272,29 @@ impl State {
         let unchanged = |id: &u16| devices.get(id).is_some_and(|d| self.devices.get(id) == Some(d));
         self.last.retain(|id, _| unchanged(id));
         self.heard.retain(|id| unchanged(id));
+        self.tools.retain(|id, _| unchanged(id));
         self.devices = devices;
+    }
+
+    /// The pens whose "Abs Wheel" is shared between tools, whose current tool the reader looks up.
+    pub fn shared_wheel_pens(&self) -> Vec<u16> {
+        let mut ids: Vec<u16> = self.devices.values().filter(|d| d.shared_wheel.is_some()).map(|d| d.id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Records the tool now in use on pen `id`: the last value of xf86-input-wacom's "Wacom Serial
+    /// IDs" property (0 when no tool is near). A change of tool forgets the shared wheel's last
+    /// value, which belonged to the other tool.
+    pub fn set_tool(&mut self, id: u16, tool: u32) {
+        if !self.devices.get(&id).is_some_and(|d| d.shared_wheel.is_some()) {
+            return;
+        }
+        if self.tools.insert(id, tool) != Some(tool)
+            && let Some(slot) = self.last.get_mut(&id).and_then(|l| l.get_mut(AxisKind::Wheel.slot()))
+        {
+            *slot = None;
+        }
     }
 
     /// The names of the pens listed, by device id, for an app's log.
@@ -268,13 +326,19 @@ impl State {
         }
         let last = self.last.entry(id).or_default();
         for (number, v, raw) in valuators {
-            for axis in device.axes.iter().filter(|a| a.number == number) {
-                let v = if matches!(axis.kind, AxisKind::TiltX | AxisKind::TiltY) && raw.is_finite() { raw } else { v };
+            for axis in device.axes.iter().chain(&device.shared_wheel).filter(|a| a.number == number) {
+                let value = match axis.kind {
+                    AxisKind::TiltX | AxisKind::TiltY if raw.is_finite() => Some(axis.map(raw)),
+                    // An angle that does not decode reads 0, not the last angle.
+                    AxisKind::Rotation if device.rotation_times_max => Some(libinput_rotation(raw, axis.max).unwrap_or(0.0)),
+                    _ => Some(axis.map(v)),
+                };
                 if let Some(slot) = last.get_mut(axis.kind.slot()) {
-                    *slot = Some(axis.map(v));
+                    *slot = value;
                 }
             }
         }
+        let airbrush = self.tools.get(&id).is_some_and(|&t| is_airbrush_tool(t));
         // An axis the pen has reads 0 until an event carries it; one it lacks reads nothing. The
         // wheel reads nothing until an event carries it.
         let value = |kind: AxisKind| device.axis(kind).map(|_| last.get(kind.slot()).copied().flatten().unwrap_or(0.0));
@@ -285,9 +349,21 @@ impl State {
             tilt,
             rotation: value(AxisKind::Rotation).map_or(0.0, f32::to_radians),
             eraser: device.eraser,
-            wheel: device.axis(AxisKind::Wheel).and_then(|_| last.get(AxisKind::Wheel.slot()).copied().flatten()),
+            wheel: (device.axis(AxisKind::Wheel).is_some() || (device.shared_wheel.is_some() && airbrush))
+                .then(|| last.get(AxisKind::Wheel.slot()).copied().flatten())
+                .flatten(),
         }))
     }
+}
+
+/// xf86-input-libinput's rotation `raw` (degrees times the axis maximum `max`) in degrees,
+/// −180..180; `None` when it is not 0..=360 degrees.
+fn libinput_rotation(raw: f64, max: f64) -> Option<f32> {
+    if !(raw.is_finite() && max.is_finite() && max > 0.0) {
+        return None;
+    }
+    let degrees = raw / max;
+    (0.0..=360.0).contains(&degrees).then_some((if degrees > 180.0 { degrees - 360.0 } else { degrees }) as f32)
 }
 
 #[cfg(test)]
@@ -449,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn libinput_tool_serials_disable_the_clipped_rotation_axis() {
+    fn libinput_tool_serials_read_rotation_from_the_raw_value() {
         for (name, kind) in [
             ("Wacom Art Pen (0x1)", Some("TABLET")),
             ("Wacom Art Pen Eraser (0xAb12)", Some("ERASER")),
@@ -458,18 +534,36 @@ mod tests {
         ] {
             let d = Device::new(9, name, kind, pen_valuators());
             assert!(d.is_pen(), "{name}");
-            assert!(d.axis(AxisKind::Rotation).is_none(), "{name}");
+            assert!(d.rotation_times_max, "{name}");
             let mut st = State::default();
             st.set_devices([d]);
-            for angle in [15.0, 45.0, 90.0] {
+            // The X server clips the value to the range; the raw value is degrees times 899.
+            for (angle, turned) in [(0.0, 0.0f32), (15.0, 15.0), (90.0, 90.0), (180.0, 180.0), (270.0, -90.0), (360.0, 0.0)] {
                 let s = sample(st.handle_raw(9, [(2, 32767.5, 32767.5), (5, 899.0, angle * 899.0)]));
-                assert_eq!(s.rotation, 0.0, "{name}: {angle}");
+                assert!((s.rotation - turned.to_radians()).abs() < 1e-5, "{name}: {angle} gave {s:?}");
                 assert_eq!(s.pressure, 0.5);
             }
+            // A raw value no angle gives reads 0, not the last rotation.
+            for raw in [-1.0, 361.0 * 899.0, f64::NAN, f64::from(i32::MIN)] {
+                let _ = st.handle_raw(9, [(5, 899.0, 45.0 * 899.0)]);
+                let s = sample(st.handle_raw(9, [(5, 899.0, raw)]));
+                assert_eq!(s.rotation, 0.0, "{name}: {raw} gave {s:?}");
+            }
         }
+        // The driver's own range: 0..0xffffff. A raw value has a signed 32-bit integer part, so an
+        // angle above about 128° arrives with the integer part at i32::MIN and reads 0.
+        let max = f64::from(0xff_ffff);
+        let d = Device::new(9, "Wacom Art Pen (0x1)", Some("TABLET"), [(2, "Abs Pressure".into(), 0.0, 1.0), (5, "Abs Rotary Z".into(), 0.0, max)]);
+        let mut st = State::default();
+        st.set_devices([d]);
+        let s = sample(st.handle_raw(9, [(5, max, 90.0 * max)]));
+        assert!((s.rotation - 90.0f32.to_radians()).abs() < 1e-5, "{s:?}");
+        let s = sample(st.handle_raw(9, [(5, max, crate::xi::fp3232(i32::MIN, 0))]));
+        assert_eq!(s.rotation, 0.0, "{s:?}");
         for name in ["Tablet Pen", "Tablet Pen (0x)", "Tablet Pen (0xxyz)", "Tablet Pen (0x1) stylus"] {
             let d = Device::new(9, name, Some("TABLET"), pen_valuators());
             assert!(d.axis(AxisKind::Rotation).is_some(), "{name}");
+            assert!(!d.rotation_times_max, "{name}");
         }
     }
 
@@ -492,6 +586,69 @@ mod tests {
             st.set_devices([pen(10), d]);
             assert!(matches!(st.handle(10, [(2, 32767.5)]), Update::Set(Some(_))));
             assert_eq!(st.handle(9, [(2, 32767.5)]), Update::Set(None), "{name} ({kind:?})");
+        }
+    }
+
+    #[test]
+    fn pens_whose_names_contain_mouse_or_cursor_in_a_word_are_pens() {
+        for (name, kind) in [
+            ("Genius MousePen i608X Pen", Some("TABLET")),
+            ("Genius MousePen i608X Pen", None),
+            ("UC-Logic Tablet WP5540U MousePen Pen (0x1)", Some("STYLUS")),
+            ("Cursorless Pen", None),
+            ("Tablet Pen", Some("MOUSEPEN")),
+        ] {
+            let d = Device::new(9, name, kind, pen_valuators());
+            assert!(d.is_pen(), "{name} ({kind:?})");
+            let mut st = State::default();
+            st.set_devices([d]);
+            assert_eq!(sample(st.handle(9, [(2, 32767.5)])).pressure, 0.5, "{name} ({kind:?})");
+        }
+    }
+
+    #[test]
+    fn a_wacom_stylus_device_reads_its_wheel_while_an_airbrush_is_in_use() {
+        // xf86-input-wacom's stylus device: "Abs Wheel" at 5 in -900..899 carries an airbrush's
+        // wheel or an Art Pen's rotation, by the tool in use.
+        let mut v = pen_valuators();
+        v.truncate(5);
+        v.push((5, "Abs Wheel".to_string(), -900.0, 899.0));
+        let stylus = Device::new(11, "Wacom Intuos Pro M Pen stylus", Some("STYLUS"), v);
+        assert!(stylus.axis(AxisKind::Wheel).is_none());
+        assert!(stylus.shared_wheel.is_some());
+        let mut st = State::default();
+        st.set_devices([stylus, pen(10)]);
+        assert_eq!(st.shared_wheel_pens(), [11]);
+        // No tool known yet, or an Art Pen: the axis is not a wheel.
+        assert_eq!(sample(st.handle(11, [(5, 0.0)])).wheel, None);
+        st.set_tool(11, 0x80_0802);
+        assert_eq!(sample(st.handle(11, [(5, 0.0)])).wheel, None, "an Art Pen's rotation");
+        st.set_tool(11, 0x10_0902);
+        assert_eq!(sample(st.handle(11, [(2, 100.0)])).wheel, None, "the Art Pen's rotation is not kept");
+        assert_eq!(sample(st.handle(11, [(5, -900.0)])).wheel, Some(0.0));
+        assert_eq!(sample(st.handle(11, [(5, 899.0)])).wheel, Some(1.0));
+        st.set_tool(11, 0x10_0902);
+        assert_eq!(sample(st.handle(11, [(2, 100.0)])).wheel, Some(1.0), "the same tool keeps its wheel");
+        st.set_tool(11, 0x902);
+        assert_eq!(sample(st.handle(11, [(2, 100.0)])).wheel, None, "another tool starts without it");
+        assert_eq!(sample(st.handle(11, [(5, -900.0)])).wheel, Some(0.0));
+        st.set_tool(11, 0);
+        assert_eq!(sample(st.handle(11, [(5, 0.0)])).wheel, None, "out of proximity");
+        // Only a shared stylus device takes a tool; a listing anew forgets it.
+        st.set_tool(10, 0x902);
+        assert_eq!(sample(st.handle(10, [(2, 0.0)])).wheel, None);
+        st.set_tool(11, 0x902);
+        st.set_devices([Device::new(
+            11,
+            "Other",
+            Some("STYLUS"),
+            [(2, "Abs Pressure".to_string(), 0.0, 1.0), (5, "Abs Wheel".to_string(), -900.0, 899.0)],
+        )]);
+        assert_eq!(sample(st.handle(11, [(5, 0.0)])).wheel, None);
+        // libinput and Xwayland devices have no tool id to tell by.
+        for name in ["Wacom Pen (0x1)", "xwayland-tablet stylus:16"] {
+            let d = Device::new(9, name, Some("STYLUS"), [(2, "Abs Pressure".to_string(), 0.0, 1.0), (5, "Abs Wheel".to_string(), -900.0, 899.0)]);
+            assert!(d.shared_wheel.is_none(), "{name}");
         }
     }
 

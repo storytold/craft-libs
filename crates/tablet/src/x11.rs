@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xinput::{self, ConnectionExt as _, DeviceClassData, DeviceType, XIEventMask};
-use x11rb::protocol::xproto::ConnectionExt as _;
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 
 use crate::Error;
@@ -38,17 +38,22 @@ pub(crate) fn spawn(
         | XIEventMask::RAW_BUTTON_PRESS
         | XIEventMask::RAW_BUTTON_RELEASE
         | XIEventMask::HIERARCHY
-        | XIEventMask::DEVICE_CHANGED;
+        | XIEventMask::DEVICE_CHANGED
+        | XIEventMask::PROPERTY;
     conn.xinput_xi_select_events(root, &[xinput::EventMask { deviceid: ALL_DEVICES, mask: vec![mask] }])
         .map_err(|e| unavailable(e.to_string()))?
         .check()
         .map_err(|e| unavailable(format!("XISelectEvents: {e}")))?;
+    // Interned even before a driver makes the property, so a tablet plugged in later is read too;
+    // 0 only when the request fails.
+    let serial_ids = conn.intern_atom(false, SERIAL_IDS.as_bytes()).ok().and_then(|c| c.reply().ok()).map_or(0, |r| r.atom);
     let mut state = State::default();
     state.set_devices(query_devices(&conn).map_err(|e| unavailable(format!("XIQueryDevice: {e}")))?);
+    read_tools(&conn, &mut state, serial_ids);
     std::thread::Builder::new()
         .name(thread_name.into())
         .spawn(move || {
-            run(&conn, &mut state, &mut on_update);
+            run(&conn, &mut state, serial_ids, &mut on_update);
             on_closed();
         })
         .map(drop)
@@ -56,7 +61,7 @@ pub(crate) fn spawn(
 }
 
 /// Ends when the X connection closes.
-fn run(conn: &RustConnection, state: &mut State, on_update: &mut dyn FnMut(Option<Sample>)) {
+fn run(conn: &RustConnection, state: &mut State, serial_ids: u32, on_update: &mut dyn FnMut(Option<Sample>)) {
     let mut rediscovery = Rediscovery::default();
     while let Ok(event) = conn.wait_for_event() {
         if matches!(event, Event::XinputHierarchy(_) | Event::XinputDeviceChanged(_)) {
@@ -65,7 +70,21 @@ fn run(conn: &RustConnection, state: &mut State, on_update: &mut dyn FnMut(Optio
         // A failed query keeps the devices known so far; the next events retry it
         let now = std::time::Instant::now();
         if rediscovery.due(now) {
-            rediscovery.apply_with(now, query_devices(conn), |devices| state.set_devices(devices));
+            let mut listed = false;
+            rediscovery.apply_with(now, query_devices(conn), |devices| {
+                state.set_devices(devices);
+                listed = true;
+            });
+            if listed {
+                read_tools(conn, state, serial_ids);
+            }
+        }
+        if let Event::XinputProperty(e) = &event
+            && serial_ids != 0
+            && e.property == serial_ids
+            && let Some(tool) = current_tool(conn, e.deviceid, serial_ids)
+        {
+            state.set_tool(e.deviceid, tool);
         }
         let update = match event {
             Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e) => {
@@ -79,6 +98,30 @@ fn run(conn: &RustConnection, state: &mut State, on_update: &mut dyn FnMut(Optio
         if let Update::Set(sample) = update {
             on_update(sample);
         }
+    }
+}
+
+/// xf86-input-wacom's property whose fifth value is the id of the tool in use.
+const SERIAL_IDS: &str = "Wacom Serial IDs";
+
+/// Looks up the tool in use on each pen whose wheel valuator is shared between tools.
+fn read_tools(conn: &RustConnection, state: &mut State, serial_ids: u32) {
+    if serial_ids == 0 {
+        return;
+    }
+    for id in state.shared_wheel_pens() {
+        if let Some(tool) = current_tool(conn, id, serial_ids) {
+            state.set_tool(id, tool);
+        }
+    }
+}
+
+/// The fifth 32-bit value of "Wacom Serial IDs" on device `id`, if it has one.
+fn current_tool(conn: &RustConnection, id: u16, serial_ids: u32) -> Option<u32> {
+    let reply = conn.xinput_xi_get_property(id, false, serial_ids, u32::from(AtomEnum::ANY), 4, 1).ok()?.reply().ok()?;
+    match reply.items {
+        xinput::XIGetPropertyItems::Data32(values) => values.first().copied(),
+        _ => None,
     }
 }
 
