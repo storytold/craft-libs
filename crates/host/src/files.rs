@@ -70,11 +70,12 @@ pub struct PickRequest {
     pub fallback: bool,
     /// The save makes the document a new file on the host page; other services ignore it.
     pub save_as: bool,
-    /// The browser answers with [`Picked::Handles`], files it holds and has not read; native services ignore it.
+    /// The browser answers in [`Files::take_handles`] with files it holds and has not read; native services ignore it.
     pub by_reference: bool,
 }
 
-/// A file the browser holds: its name and size, with no bytes read. `key` indexes the page table of craft-platform.
+/// A file the browser holds (picked by reference or dropped): its name and size, with no bytes read. `key` indexes the
+/// page table of craft-platform.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileHandle {
     /// The file's name.
@@ -173,7 +174,7 @@ impl PickRequest {
         self
     }
 
-    /// Asks the browser for handles ([`Picked::Handles`]) instead of file contents; native services ignore it.
+    /// Asks the browser for handles ([`Files::take_handles`]) instead of file contents; native services ignore it.
     pub fn by_reference(mut self) -> Self {
         self.by_reference = true;
         self
@@ -212,8 +213,6 @@ pub enum Picked {
     /// A save the browser handed to the user as a download, under this file name. The page holds no
     /// file of the document, so it names nothing the app could reopen.
     Downloaded(String),
-    /// Files the browser holds and has not read, answering a request made [`by_reference`](PickRequest::by_reference).
-    Handles(Vec<FileHandle>),
 }
 
 impl Picked {
@@ -223,7 +222,6 @@ impl Picked {
             Picked::Paths(paths) => paths.first().cloned(),
             Picked::Saved { path, .. } => Some(path.clone()),
             Picked::Contents(files) => files.first().map(|(name, _)| PathBuf::from(name)),
-            Picked::Handles(handles) => handles.first().map(|handle| PathBuf::from(&handle.name)),
             Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => None,
         }
     }
@@ -243,7 +241,6 @@ impl Picked {
             Picked::Paths(paths) => paths.clone(),
             Picked::Saved { path, .. } => vec![path.clone()],
             Picked::Contents(files) => files.iter().map(|(name, _)| PathBuf::from(name)).collect(),
-            Picked::Handles(handles) => handles.iter().map(|handle| PathBuf::from(&handle.name)).collect(),
             Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => Vec::new(),
         }
     }
@@ -327,6 +324,14 @@ pub trait Files: Send + Sync {
     /// The answer of ticket `id`, once it has come; it is removed. Other tickets' answers stay
     /// where they are, so a feature that never asks for its answer blocks no other feature.
     fn take_answer(&self, id: PickId) -> Option<Picked>;
+    /// The files a [`by_reference`](PickRequest::by_reference) pick of ticket `id` chose, held by the browser and not
+    /// read, once they have come; they are removed. Such a pick that chose files answers here and never in
+    /// [`take_answer`](Files::take_answer); one that chose nothing, or failed, answers there as any pick does. A
+    /// service that never answers by reference keeps the default, `None`.
+    fn take_handles(&self, id: PickId) -> Option<Vec<FileHandle>> {
+        let _ = id;
+        None
+    }
     /// Drops ticket `id`: its answer, if it has come, and the answer that has yet to come. An
     /// owner that closes with a pick outstanding calls it.
     fn forget(&self, id: PickId);

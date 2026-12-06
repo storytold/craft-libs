@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use craft_host::{FileError, Files, PendingPick, PickId, PickKind, PickRequest, Picked, Wake, WriteIntent};
+use craft_host::{FileError, FileHandle, Files, PendingPick, PickId, PickKind, PickRequest, Picked, Wake, WriteIntent};
 use js_sys::{Array, Function, Object, Promise, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -78,6 +78,8 @@ struct State {
     forgotten: Vec<PickId>,
     /// Answers not yet taken.
     answered: Vec<(PickId, Picked)>,
+    /// The files of by-reference picks not yet taken ([`Files::take_handles`]).
+    handed: Vec<(PickId, Vec<FileHandle>)>,
 }
 
 impl State {
@@ -94,6 +96,16 @@ impl State {
             return;
         }
         self.answered.push((id, picked));
+    }
+
+    /// Records the files a by-reference pick of `id` chose, unless its owner forgot it.
+    fn hand(&mut self, id: PickId, files: Vec<FileHandle>) {
+        self.running.retain(|(r, _)| *r != id);
+        if let Some(at) = self.forgotten.iter().position(|f| *f == id) {
+            self.forgotten.swap_remove(at);
+            return;
+        }
+        self.handed.push((id, files));
     }
 
     /// Bytes of picked files answered and not yet taken.
@@ -334,8 +346,12 @@ impl Files for BrowserFiles {
             let handles = if many { dialog.pick_files().await.unwrap_or_default() } else { dialog.pick_file().await.into_iter().collect() };
             if by_reference {
                 let files: Vec<_> = handles.into_iter().take(limits.files).map(|handle| keep_file(handle.inner().clone())).collect();
-                let picked = if files.is_empty() { Picked::Cancelled } else { Picked::Handles(files) };
-                finish(&state, &wake, id, picked);
+                if files.is_empty() {
+                    finish(&state, &wake, id, Picked::Cancelled);
+                } else {
+                    lock(&state).hand(id, files);
+                    wake.wake();
+                }
                 return;
             }
             let mut files = Vec::new();
@@ -365,9 +381,16 @@ impl Files for BrowserFiles {
         Some(state.answered.remove(at).1)
     }
 
+    fn take_handles(&self, id: PickId) -> Option<Vec<FileHandle>> {
+        let mut state = lock(&self.state);
+        let at = state.handed.iter().position(|(a, _)| *a == id)?;
+        Some(state.handed.remove(at).1)
+    }
+
     fn forget(&self, id: PickId) {
         let mut state = lock(&self.state);
         state.answered.retain(|(a, _)| *a != id);
+        state.handed.retain(|(a, _)| *a != id);
         if state.running.iter().any(|(r, _)| *r == id) && !state.forgotten.contains(&id) {
             state.forgotten.push(id);
         }
