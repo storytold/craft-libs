@@ -240,6 +240,11 @@ fn star_gear_popover_with_path_options(ui: &mut Ui, data: &mut StoryData) -> Sto
     )
 }
 
+#[story(StarGearPopover<'static>, covers = [Open], drive = Drive::Never)]
+fn star_gear_popover_fixed_size(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    star_gear(ui, data, StarGearOptions { fixed_size: true, ..StarGearOptions::default() })
+}
+
 #[story(VectorModeSelect<'static>, covers = [Default], drive = Drive::Never)]
 fn vector_mode_select_greyed_pixels(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mode = *data.value("mode", VectorMode::Shape);

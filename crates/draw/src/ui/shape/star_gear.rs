@@ -35,6 +35,9 @@ pub struct StarGearOptions {
     pub path_options: Option<PathOptionsSettings>,
 }
 
+/// The key of the Star preview colour request. Hosts return accepted colours to `PathOptionsSettings::color`.
+pub const STAR_PATH_OPTIONS_COLOR_KEY: &str = "starPathOptions.color";
+
 /// The Star gear's button and popup, with opt-in preview styling for hosts that render it.
 #[must_use = "show the popover with show"]
 #[derive(craft_ui::contract::Pattern)]
@@ -42,6 +45,7 @@ pub struct StarGearPopover<'a> {
     value: Bind<'a, StarGearOptions>,
     open: Bind<'a, bool>,
     pixels_per_inch: f64,
+    default_color: Option<Srgba>,
 }
 
 /// Edits of the independent Star gear, with any clamped length reported to the host.
@@ -52,21 +56,27 @@ pub struct StarGearOutput {
     pub response: Response,
     /// One whole-value preference edit when a preview, radio or radius control changed.
     pub edit: Option<EditEvent<StarGearOptions>>,
-    /// The range alert of a radius typed outside the shared length range.
+    /// The range alert of a radius or preview thickness typed outside its range.
     pub out_of_range: Option<RangeAlert>,
-    /// Opens the host's color picker; its accepted color belongs to the preview, not the shape.
+    /// Opens the host's color picker keyed by [`STAR_PATH_OPTIONS_COLOR_KEY`]; the accepted color is a preview preference.
     pub pick_color: Option<ColorRequest>,
 }
 
 impl<'a> StarGearPopover<'a> {
     /// The Star's choices and open flag in a document of `pixels_per_inch`.
     pub fn new(value: Bind<'a, StarGearOptions>, open: Bind<'a, bool>, pixels_per_inch: f64) -> Self {
-        Self { value, open, pixels_per_inch }
+        Self { value, open, pixels_per_inch, default_color: None }
+    }
+
+    /// The live outline's themed colour while the preference is Default. Without a host colour the well is empty.
+    pub fn default_color(mut self, color: Srgba) -> Self {
+        self.default_color = Some(color);
+        self
     }
 
     /// Shows Path Options defaults and only Unconstrained / Fixed Size with its two radii.
     pub fn show(self, ui: &mut Ui) -> StarGearOutput {
-        let Self { mut value, mut open, pixels_per_inch } = self;
+        let Self { mut value, mut open, pixels_per_inch, default_color } = self;
         let env = Env::of(ui);
         let words = env.words::<ShapeWords>();
         let paths = env.words::<PathOptionsWords>();
@@ -91,7 +101,7 @@ impl<'a> StarGearPopover<'a> {
         let (mut now, mut alert, mut pick_color, mut changed) = (before, None, None, false);
         let _ = Popover::new(words.shape_options.clone(), open.reborrowed()).opened_by(&gear).show(ui, |ui, _| {
             Text::new(paths.title.clone()).show(ui);
-            (pick_color, changed) = preview_fields(ui, &paths, &words, &mut now.path_options);
+            (pick_color, changed, alert) = preview_fields(ui, &paths, &words, &mut now.path_options, default_color);
             FieldGroup::new(words.shape_options.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 let group = RadioGroup::new(words.shape_options.clone(), Bind::given(before.fixed_size)).show(ui, |ui, _| {
                     Stack::new().show(ui, |ui, _| {
@@ -136,13 +146,14 @@ fn preview_fields(
     paths: &PathOptionsWords,
     words: &ShapeWords,
     value: &mut Option<PathOptionsSettings>,
-) -> (Option<ColorRequest>, bool) {
-    let (mut pick_color, mut changed) = (None, false);
+    default_color: Option<Srgba>,
+) -> (Option<ColorRequest>, bool, Option<RangeAlert>) {
+    let (mut pick_color, mut changed, mut alert) = (None, false, None);
     FieldGroup::new(paths.title.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
         let enabled = value.is_some();
         let mut options = value.unwrap_or_default();
         Field::new(paths.thickness.clone()).enabled(enabled).show(ui, |ui, _| {
-            let width = if enabled { options.thickness } else { Some(1.0) };
+            let width = if enabled { options.thickness } else { None };
             let range = f64::from(*PathOptionsSettings::THICKNESS_RANGE.start())..=f64::from(*PathOptionsSettings::THICKNESS_RANGE.end());
             let field = NumberField::new(paths.thickness.clone(), Bind::given(width.map(f64::from)))
                 .range(range)
@@ -150,6 +161,7 @@ fn preview_fields(
                 .automatic(true)
                 .unit_kind(UnitKind::Pixels)
                 .show(ui);
+            alert = field.out_of_range.clone();
             if let Some(width) = field.value().copied() {
                 options.thickness = width.map(|value| value as f32);
                 changed = true;
@@ -157,9 +169,8 @@ fn preview_fields(
         });
         Field::new(paths.color.clone()).enabled(enabled).show(ui, |ui, _| {
             if enabled {
-                let color = options.color.map(|[r, g, b]| Srgba::from(craft_theme::Rgba::rgb(r, g, b)));
-                pick_color =
-                    Swatch::new(paths.color.clone(), color.map_or(Mixed::Mixed, Mixed::Same)).picker("starPathOptions.color").show(ui).pick_color;
+                let color = options.color.map(|[r, g, b]| Srgba::from(craft_theme::Rgba::rgb(r, g, b))).or(default_color);
+                pick_color = Swatch::optional(paths.color.clone(), Mixed::Same(color)).picker(STAR_PATH_OPTIONS_COLOR_KEY).show(ui).pick_color;
                 let clear = IconButton::new(IconId::new("undo")).label(paths.default_color.clone()).enabled(options.color.is_some()).show(ui);
                 if clicked(&clear) {
                     options.color = None;
@@ -175,5 +186,5 @@ fn preview_fields(
             Text::new(words.star_path_options_unavailable.clone()).show(ui);
         }
     });
-    (pick_color, changed)
+    (pick_color, changed, alert)
 }

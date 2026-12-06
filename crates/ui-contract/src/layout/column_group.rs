@@ -362,6 +362,14 @@ impl ColumnGroup {
         Self::framed(ui, Frame::Barrier, rows)
     }
 
+    /// Measures a field's own content without reading or reporting shared column widths.
+    pub(crate) fn own_content<R>(ctx: &Context, measure: impl FnOnce() -> R) -> R {
+        pass_state::with::<Open, _>(ctx, |open| open.0.push(Frame::Barrier));
+        let result = measure();
+        pass_state::with::<Open, _>(ctx, |open| open.0.pop());
+        result
+    }
+
     /// Runs the `rows` of a labelled container's body, or a component's own label step for one of its children: they
     /// read no label column, and share every other column with the group around, so the values of content-sized
     /// fields line up across the group's fields.

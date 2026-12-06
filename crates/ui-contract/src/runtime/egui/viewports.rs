@@ -120,6 +120,8 @@ pub struct Facts {
     pub outer: Option<Rect>,
     /// Physical pixels per point of the monitor, without interface zoom.
     pub native_scale: Option<f32>,
+    /// The interface zoom `inner` and `outer` were recorded at; `None` where the current zoom applies.
+    pub zoom: Option<f32>,
     /// The window is drawn: false while minimized or fully covered, when only the app's logic runs.
     pub visible: bool,
     /// The OS asked the window to close.
@@ -137,6 +139,7 @@ pub(crate) fn facts_of(info: &ViewportInfo) -> Facts {
         inner: info.inner_rect,
         outer: info.outer_rect,
         native_scale: info.native_pixels_per_point,
+        zoom: None,
         visible: info.visible() != Some(false),
         close_requested: info.close_requested(),
     }

@@ -85,21 +85,29 @@ fn a_request_pushed_while_its_source_is_borrowed_is_taken_on_the_next_take() {
     assert!(intake.take().is_empty(), "the source was emptied");
 }
 
-// The target is one argument after `--` (or the Windows handler), so no shell reads a `&` and no
-// tool reads a leading `-` as an option.
+// The target is one argument, so no shell reads a `&`. `open` takes it after `--`; `xdg-open`
+// rejects `--`, so there the target goes alone and one starting with `-` is refused.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn open_command_keeps_the_target_one_inert_argument() {
+    use crate::open::open_command;
     let target = "https://x.test/?a=1&calc";
-    let command = crate::open::open_command(target);
-    let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-    assert_ne!(command.get_program(), "cmd");
-    assert_eq!(args.last().map(String::as_str), Some(target));
-    if !cfg!(windows) {
-        assert_eq!(args, ["--", target]);
+    let args = |platform: &str, target: &str| -> Vec<String> {
+        let command = open_command(platform, target).unwrap_or_else(|e| panic!("{platform}: {e}"));
+        assert_ne!(command.get_program(), "cmd", "{platform}");
+        command.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    };
+    assert_eq!(args("macos", target), ["--", target]);
+    assert_eq!(args("windows", target).last().map(String::as_str), Some(target));
+    assert_eq!(args("linux", target), [target]);
+    assert_eq!(args("freebsd", target), [target]);
+
+    assert_eq!(args("macos", "-x"), ["--", "-x"]);
+    for platform in ["linux", "freebsd"] {
+        let refused = open_command(platform, "--version").err();
+        assert!(refused.is_some_and(|e| e.contains("--version")), "{platform} must refuse a target xdg-open reads as an option");
     }
 }
-
 /// Only an application counts, never a document, a folder or a missing path.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

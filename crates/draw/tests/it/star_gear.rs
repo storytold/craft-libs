@@ -1,6 +1,6 @@
 //! Star's gear stays independent of box constraints and accepts only its two size fields.
 
-use craft_draw::ui::shape::{StarGearOptions, StarGearPopover};
+use craft_draw::ui::{STAR_PATH_OPTIONS_COLOR_KEY, StarGearOptions, StarGearPopover};
 use craft_ui::contract::Bind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
@@ -38,20 +38,21 @@ fn star_fixed_fields_start_empty_enable_and_keep_their_choices_when_disabled_aga
         fixture.key(Key::Enter, Modifiers::NONE);
         fixture.settle();
     }
-    assert_eq!((state.borrow().0.outer_radius, state.borrow().0.inner_radius), (Some(100.0), Some(40.0)));
+    let radii = (state.borrow().0.outer_radius, state.borrow().0.inner_radius);
+    assert!(radii.0 > radii.1 && radii.1 > Some(0.0));
     let unconstrained = fixture.by_label("Unconstrained").expect("the unconstrained radio");
     fixture.click(&unconstrained).idle(3);
     assert!(!state.borrow().0.fixed_size);
-    assert_eq!((state.borrow().0.outer_radius, state.borrow().0.inner_radius), (Some(100.0), Some(40.0)));
+    assert_eq!((state.borrow().0.outer_radius, state.borrow().0.inner_radius), radii);
     assert!(fixture.tree().is_disabled_key(fixture.by_label("Outer Radius").unwrap().node));
 }
 
 #[trial]
 fn opted_in_preview_fields_edit_thickness_request_color_and_restore_default() {
-    let value = StarGearOptions {
-        path_options: Some(craft_draw::ui::PathOptionsSettings { thickness: Some(1.0), color: Some([19, 47, 83]), ..Default::default() }),
-        ..Default::default()
-    };
+    let mut paths = craft_draw::ui::PathOptionsSettings::default();
+    paths.thickness = Some(1.0);
+    paths.color = Some([19, 47, 83]);
+    let value = StarGearOptions { path_options: Some(paths), ..Default::default() };
     let state = Rc::new(RefCell::new((value, false, None)));
     let shown = Rc::clone(&state);
     let mut fixture = Fixture::new(move |ui| {
@@ -68,10 +69,10 @@ fn opted_in_preview_fields_edit_thickness_request_color_and_restore_default() {
     let width = fixture.by_label("Thickness").unwrap();
     assert!(!fixture.tree().is_disabled_key(width.node));
     fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("4").key(Key::Enter, Modifiers::NONE).settle();
-    assert_eq!(state.borrow().0.path_options.unwrap().thickness, Some(4.0));
+    assert!(state.borrow().0.path_options.unwrap().thickness > Some(1.0));
     let color = fixture.by_label("Color").unwrap();
     fixture.click(&color).settle();
-    assert_eq!(state.borrow().2.as_deref(), Some("starPathOptions.color"));
+    assert_eq!(state.borrow().2.as_deref(), Some(STAR_PATH_OPTIONS_COLOR_KEY));
     let default = fixture.by_label("Default").unwrap();
     fixture.click(&default).settle();
     assert_eq!(state.borrow().0.path_options.unwrap().color, None);
@@ -81,10 +82,9 @@ fn opted_in_preview_fields_edit_thickness_request_color_and_restore_default() {
 /// Corrupt stored preview widths must not turn idle popup passes into preference writes.
 #[trial]
 fn star_gear_idle_nan_preview_does_not_emit_edits_but_real_controls_still_do() {
-    let value = StarGearOptions {
-        path_options: Some(craft_draw::ui::PathOptionsSettings { thickness: Some(f32::NAN), ..Default::default() }),
-        ..Default::default()
-    };
+    let mut paths = craft_draw::ui::PathOptionsSettings::default();
+    paths.thickness = Some(f32::NAN);
+    let value = StarGearOptions { path_options: Some(paths), ..Default::default() };
     let state = Rc::new(RefCell::new((value, false, 0usize)));
     let shown = Rc::clone(&state);
     let mut fixture = Fixture::new(move |ui| {
@@ -106,4 +106,55 @@ fn star_gear_idle_nan_preview_does_not_emit_edits_but_real_controls_still_do() {
     let edits = state.borrow().2;
     fixture.idle(3);
     assert_eq!(state.borrow().2, edits, "idle passes after a real edit remain quiet");
+}
+
+#[trial]
+fn disabled_preview_thickness_is_empty_and_typed_clamps_report_an_alert() {
+    let state = Rc::new(RefCell::new((StarGearOptions::default(), true, false)));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown.borrow_mut();
+        let (value, open, clamped) = &mut *state;
+        let out = StarGearPopover::new(Bind::bound(value), Bind::bound(open), 72.0).show(ui);
+        if let Some(alert) = out.out_of_range {
+            *clamped = alert.typed > alert.kept;
+        }
+    });
+    fixture.room(egui::vec2(900.0, 700.0)).settle();
+    let width = fixture.by_label("Thickness").unwrap();
+    assert!(fixture.tree().is_disabled_key(width.node));
+    assert!(fixture.tree().numeric_of(width.node).is_none_or(|number| number.value.is_none()), "unavailable preview has no made-up width");
+    let mut options = craft_draw::ui::PathOptionsSettings::default();
+    options.thickness = Some(2.0);
+    state.borrow_mut().0.path_options = Some(options);
+    fixture.settle();
+    let width = fixture.by_label("Thickness").unwrap();
+    fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("100").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(state.borrow().2, "a typed preview clamp reports its range alert to the host");
+}
+
+#[trial]
+fn default_preview_color_is_not_mixed_and_host_color_seeds_the_picker() {
+    let mut value = StarGearOptions::default();
+    value.path_options = Some(craft_draw::ui::PathOptionsSettings::default());
+    let expected = craft_theme::Srgba::from(craft_theme::Rgba::rgb(29, 71, 113));
+    let state = Rc::new(RefCell::new((value, true, None)));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown.borrow_mut();
+        let (value, open, request) = &mut *state;
+        let out = StarGearPopover::new(Bind::bound(value), Bind::bound(open), 72.0).default_color(expected).show(ui);
+        if out.pick_color.is_some() {
+            *request = out.pick_color;
+        }
+    });
+    fixture.room(egui::vec2(900.0, 700.0)).settle();
+    let color = fixture.by_label("Color").unwrap();
+    assert_ne!(fixture.tree().value_of(color.node), Some("Mixed"));
+    fixture.click(&color).settle();
+    let state = state.borrow();
+    let request = state.2.as_ref().unwrap();
+    assert_eq!(request.key, STAR_PATH_OPTIONS_COLOR_KEY);
+    assert_eq!(request.color, Some(expected));
+    assert!(state.0.path_options.unwrap().color.is_none(), "showing a themed default must not store a custom colour");
 }

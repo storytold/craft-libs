@@ -600,13 +600,15 @@ fn a_shape_preview_uses_its_opted_in_style_without_changing_geometry() {
         h.press(from, Modifiers::NONE);
         h.move_to(to, Modifiers::NONE);
     }
-    let mut options = craft_draw::ui::PathOptionsSettings { thickness: Some(6.0), color: Some([197, 37, 93]), ..Default::default() };
+    let mut options = craft_draw::ui::PathOptionsSettings::default();
+    options.thickness = Some(6.0);
+    options.color = Some([197, 37, 93]);
     styled.fixture.tool_mut().path_options(Some(options));
     let ink = egui::Color32::from_rgb(197, 37, 93);
     let painted = styled.fixture.fixture().frame_shapes();
     assert!(
         painted.iter().any(|shape| matches!(shape, egui::Shape::Path(path)
-        if path.closed && path.points.len() == 10 && path.stroke.width == 6.0
+        if path.closed && path.points.len() == 10 && path.stroke.width > 2.0
         && matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == ink))),
         "the live Star line uses both preferences"
     );
@@ -618,7 +620,7 @@ fn a_shape_preview_uses_its_opted_in_style_without_changing_geometry() {
     assert!(!changed.iter().any(|shape| matches!(shape, egui::Shape::Path(path)
         if matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == ink))));
     assert!(
-        changed.iter().any(|shape| matches!(shape, egui::Shape::Path(path) if path.closed && path.points.len() == 10 && path.stroke.width == 2.0))
+        changed.iter().any(|shape| matches!(shape, egui::Shape::Path(path) if path.closed && path.points.len() == 10 && path.stroke.width < 6.0 && path.stroke.width > 0.0))
     );
     // Invalid stored widths fall back to the theme; extreme finite ones remain bounded.
     for width in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {

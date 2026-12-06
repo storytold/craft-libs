@@ -997,7 +997,7 @@ pub struct ContainerProps {
     pub gates: bool,
     /// The body is shown through this transform on its own egui layer.
     pub transform: Option<CanvasTransform>,
-    /// Another theme definition, mode, contrast or density for the container itself (its surface, header, rules,
+    /// Another theme definition, accent, mode, contrast or density for the container itself (its surface, header, rules,
     /// scroll bars, pads and focus ring), everything it shows, and every layer opened from inside it.
     pub theme: Option<ThemeScope>,
     /// The container is an instance of this command scope.
