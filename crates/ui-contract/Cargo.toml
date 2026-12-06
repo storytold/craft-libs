@@ -21,7 +21,7 @@ workspace = true
 default = []
 # `craft_ui::testing`: the fixture and helpers used by application tests.
 # The suite runner, stories, registrations and snapshots are opt-in.
-testing = ["craft-platform/testing"]
+testing = ["craft-i18n/testing", "craft-platform/testing"]
 suite = ["testing", "dep:libtest-mimic", "dep:craft-testkit", "snapshot"]
 # `craft_ui::testing::snapshot`: stories rendered to images offscreen (desktop only).
 snapshot = ["dep:egui_kittest", "dep:image"]
