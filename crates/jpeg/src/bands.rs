@@ -1,9 +1,10 @@
 //! Band-at-a-time decoding of sequential Huffman-coded 8-bit JPEG: see [`Bands`].
 
-use crate::{
-    Bits, Error, Header, Huffman, HuffmanScan, Idct, Limits, ScanDecoder, Tables, be16, err, idct_basis, idct_block, is_ycc, parse_dac, parse_dht,
-    parse_dqt, parse_header, parse_scan, to_color, to_u8, unsupported, upsample_map, ycc_to_rgb,
-};
+use crate::huffman::{Bits, Huffman, HuffmanScan};
+use crate::idct::{Idct, idct_basis, idct_block, is_ycc, to_color, to_u8, upsample_map, ycc_to_rgb};
+use crate::parse::{Header, Tables, be16, parse_dac, parse_dht, parse_dqt, parse_header};
+use crate::scan::{ScanDecoder, parse_scan};
+use crate::{Error, Limits, err, unsupported};
 
 /// A component as the bands decode it.
 struct Comp {
@@ -266,6 +267,15 @@ impl<'a> Bands<'a> {
         planes.saturating_add(lines).saturating_add(self.band_bytes() as u64)
     }
 
+    /// Bytes of the sampling maps kept here, which every [`Reader`] shares: one entry per output
+    /// column (or row) of each component subsampled across (or down). [`Bands::new`] checks them
+    /// with [`Bands::reader_bytes`] against `limits.max_alloc`.
+    pub fn map_bytes(&self) -> u64 {
+        let entry = std::mem::size_of::<(usize, usize, f32)>() as u64;
+        let entries: usize = self.comps.iter().map(|c| c.xs.as_ref().map_or(0, Vec::len) + c.ys.as_ref().map_or(0, Vec::len)).sum();
+        (entries as u64).saturating_mul(entry)
+    }
+
     /// Finds the restart markers in the scan, so that every band a restart interval begins with
     /// becomes a seek point. One pass over the entropy-coded data. The k-th restart marker in the
     /// data begins interval k, whatever its number: as a reader that reads in order pairs them,
@@ -333,7 +343,9 @@ pub struct Band<'r> {
     pub index: usize,
     /// The image row of its first row.
     pub y: u32,
+    /// Rows in the band: [`Bands::band_rows`], or fewer in the last band.
     pub rows: u32,
+    /// `rows × width × components` samples.
     pub samples: &'r [u8],
 }
 
