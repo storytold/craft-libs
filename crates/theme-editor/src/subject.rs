@@ -76,6 +76,10 @@ pub struct ThemeWorkspace {
     pub reveal: Tracked<Option<Pick>>,
     /// The app's size overrides: the sizes the panels explain with.
     pub sizes: Tracked<AppSizes>,
+    /// What the Library panel shows; the host refreshes it ([`LibraryHost::refresh`](crate::LibraryHost::refresh)).
+    pub library: Tracked<crate::library::LibraryState>,
+    /// What the Library panel asked for since the host last took it ([`LibraryHost::run`](crate::LibraryHost::run)).
+    pub library_actions: Vec<crate::library::LibraryAction>,
 }
 
 impl ThemeWorkspace {

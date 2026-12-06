@@ -8,6 +8,7 @@ use crate::basics::Basics;
 use crate::changes::{Changes, ChangesSubject, changed_tokens, changes};
 use crate::detail::Editing;
 use crate::editing::{EditLayer, ReadOnly, Refusal};
+use crate::library::{self, LibraryAction};
 use crate::session::{SessionEdit, SessionKey};
 use crate::subject::{Pick, ThemeSubject, ThemeWorkspace, explained};
 use crate::{AppLayerEditor, Problems, ShownAppearance, TokenBrowser, TokenDetail};
@@ -34,6 +35,8 @@ pub enum ThemePanel {
     Basics,
     /// The apps the theme has a section for: control derivation and own shape.
     Apps,
+    /// The suite library's themes, icon packs and app-icon sets.
+    Library,
 }
 
 /// What the panels of one pass sent out: the host applies the edits to the open session
@@ -47,6 +50,8 @@ pub struct PanelsOutput {
     pub edits: Vec<SessionEdit>,
     /// The appearance the Problems table last asked for: the host shows it.
     pub appearance: Option<ShownAppearance>,
+    /// What the Library panel asked for, in order.
+    pub library: Vec<LibraryAction>,
 }
 
 /// The theme panels of one pass: the workspace they read and edit, the document whose session they show, the
@@ -62,13 +67,24 @@ pub struct ThemePanels<'a> {
     edits: Vec<SessionEdit>,
     /// The appearances the Problems table asked for in this pass.
     shown: Vec<ShownAppearance>,
+    /// The actions the Library panel sent in this pass.
+    library: Vec<LibraryAction>,
 }
 
 impl<'a> ThemePanels<'a> {
     /// The panels of `workspace` over the session of `document` in `appearance`. A document without a session shows
     /// nothing.
     pub fn new(workspace: &'a mut ThemeWorkspace, document: impl Into<SessionKey>, appearance: Appearance) -> Self {
-        ThemePanels { workspace, document: document.into(), appearance, app: None, sizes: Vec::new(), edits: Vec::new(), shown: Vec::new() }
+        ThemePanels {
+            workspace,
+            document: document.into(),
+            appearance,
+            app: None,
+            sizes: Vec::new(),
+            edits: Vec::new(),
+            shown: Vec::new(),
+            library: Vec::new(),
+        }
     }
 
     /// The pins of `app` apply.
@@ -80,7 +96,12 @@ impl<'a> ThemePanels<'a> {
 
     /// Shows the body of `panel`. A body may show more than once in a pass.
     pub fn show(&mut self, ui: &mut Ui, panel: ThemePanel) {
-        let ThemeWorkspace { sessions, pick, reveal, sizes, .. } = &mut *self.workspace;
+        let ThemeWorkspace { sessions, pick, reveal, sizes, library, .. } = &mut *self.workspace;
+        if panel == ThemePanel::Library {
+            let props = LibraryProps { state: library, actions: Outbox::new(&mut self.library) };
+            let _ = MemoView::new(("craft-theme-editor.panel", panel), props, library_view).show(ui);
+            return;
+        }
         let Some(session) = sessions.get(&self.document) else { return };
         let refused = session.refused();
         let mut subject = ThemeSubject::new(session.draft(), self.appearance, sizes);
@@ -126,6 +147,7 @@ impl<'a> ThemePanels<'a> {
                 };
                 let _ = MemoView::new(id, props, basics_view).show(ui);
             }
+            ThemePanel::Library => {}
             ThemePanel::Apps => {
                 let props = BasicsProps {
                     subject,
@@ -141,7 +163,7 @@ impl<'a> ThemePanels<'a> {
 
     /// What the panels sent in this pass.
     pub fn into_output(self) -> PanelsOutput {
-        PanelsOutput { sizes: self.sizes.into_iter().last(), edits: self.edits, appearance: self.shown.into_iter().last() }
+        PanelsOutput { sizes: self.sizes.into_iter().last(), edits: self.edits, appearance: self.shown.into_iter().last(), library: self.library }
     }
 }
 
@@ -320,4 +342,16 @@ fn changes_view(props: &mut ChangesProps<'_>, ui: &mut Ui) {
     for edit in panel.show(ui) {
         edits.send(edit);
     }
+}
+
+/// What the Library panel reads, and where it sends its actions.
+#[derive(MemoProps)]
+struct LibraryProps<'a> {
+    state: &'a Tracked<crate::library::LibraryState>,
+    actions: Outbox<'a, LibraryAction>,
+}
+
+fn library_view(props: &mut LibraryProps<'_>, ui: &mut Ui) {
+    let LibraryProps { state, actions } = props;
+    library::show(ui, state, actions);
 }
