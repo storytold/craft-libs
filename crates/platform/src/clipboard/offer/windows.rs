@@ -8,7 +8,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
 use super::{Plan, Primary, arboard_write, read_padded, read_stable, wrap_cf_html};
-use crate::clipboard::dib::{Copied, Decoded, opaque_bmp, png_image, read_dibs};
+use crate::clipboard::dib::{Copied, Decoded, opaque_bmp, png_image, read_dibs, read_result};
 use crate::clipboard::types::{ClipboardError, ClipboardImage, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// The registered format the owner marker goes under.
@@ -66,10 +66,13 @@ fn add(name: &str, bytes: &[u8]) -> bool {
 }
 
 pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
+    // The bitmap over white is made before arboard publishes, so the clipboard is reopened as soon
+    // as arboard closes it.
+    let opaque = plan.picture.as_ref().and_then(|picture| opaque_bmp(&picture.pixels));
     let (index, primary) = arboard_write(handle, plan)?;
     // Until the marker is on the clipboard, `owns` can't tell and the caller compares content.
     state.unmarked = true;
-    let opaque = if primary == Primary::Picture { plan.picture.as_ref().and_then(|picture| opaque_bmp(&picture.pixels)) } else { None };
+    let written = raw::seq_num();
     let _open = match open() {
         Ok(open) => open,
         Err(error) => {
@@ -77,6 +80,11 @@ pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &P
             return Ok(index);
         }
     };
+    // Another app wrote between arboard's write and this one: its contents get none of ours.
+    if raw::seq_num() != written {
+        log::warn!("clipboard: changed by another app before the other formats were added");
+        return Ok(index);
+    }
     match primary {
         Primary::Rich => {
             if let Some(rtf) = &plan.rtf {
@@ -189,13 +197,7 @@ fn read_image_once(limit: u64, sequence: Option<NonZeroU32>, changed: &mut bool)
         present |= !matches!(&dib, Copied::Missing);
         dib
     });
-    match read {
-        Decoded::Image(image) => Ok(Some(image)),
-        Decoded::TooLarge => Err(ClipboardError::TooLarge { limit }),
-        Decoded::Unreadable if too_large => Err(ClipboardError::TooLarge { limit }),
-        Decoded::Unreadable if present => Err(ClipboardError::Other("the clipboard bitmap could not be decoded".to_owned())),
-        Decoded::Unreadable => busy.map_or(Ok(None), Err),
-    }
+    read_result(read, too_large, present, busy, limit)
 }
 
 /// Copies a bitmap block while the clipboard is open, up to `limit` bytes.

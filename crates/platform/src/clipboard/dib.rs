@@ -5,7 +5,7 @@
 
 use std::io::Cursor;
 
-use super::types::ClipboardImage;
+use super::types::{ClipboardError, ClipboardImage};
 
 /// Most pixels a side of a bitmap another app put on the clipboard.
 pub(super) const MAX_SIDE: u32 = 32_768;
@@ -52,26 +52,39 @@ fn dib_file(dib: &[u8]) -> Option<Vec<u8>> {
     // BITMAPCOREHEADER has 16-bit fields and 3-byte colors; the others have 32-bit fields, 4-byte
     // colors and a count of them (0: every color the depth has), and the 40-byte one has its masks
     // after it.
-    let (bits, used, entry, masks) = match header {
-        12 => (u16_at(10)?, 0, 3, 0),
+    let (width, height, bits, compression, used, entry, masks) = match header {
+        12 => (u32::from(u16_at(4)?), u32::from(u16_at(6)?), u16_at(10)?, 0, 0, 3, 0),
         _ => {
-            let masks = match (header, u32_at(16)?) {
+            let compression = u32_at(16)?;
+            let masks = match (header, compression) {
                 (40, BI_BITFIELDS) => 12,
                 (40, BI_ALPHABITFIELDS) => 16,
                 _ => 0,
             };
-            (u16_at(14)?, u32_at(32)?, 4, masks)
+            let side = |at: usize| u32_at(at).map(|v| (v as i32).unsigned_abs());
+            (side(4)?, side(8)?, u16_at(14)?, compression, u32_at(32)?, 4, masks)
         }
     };
+    // An indexed bitmap's table has at most the colors its depth has. A deeper bitmap's optional
+    // table is as long as its count says, and has to fit in the block like everything else.
     let colors = match used {
         0 if bits <= 8 => 1 << bits,
-        n if n <= 256 => n,
+        n if bits > 8 || n <= 256 => n,
         _ => return None,
     };
-    let offset = [header, masks, colors * entry].into_iter().try_fold(14u32, u32::checked_add)?;
+    let table = colors.checked_mul(entry)?;
+    let offset = [header, masks, table].into_iter().try_fold(14u32, u32::checked_add)?;
     let size = u32::try_from(dib.len()).ok()?.checked_add(14)?;
     if offset > size {
         return None;
+    }
+    // Uncompressed rows, each padded to 4 bytes, have to be in the block before any pixel buffer
+    // is allocated for them.
+    if matches!(compression, 0 | BI_BITFIELDS | BI_ALPHABITFIELDS) {
+        let stride = (u64::from(width) * u64::from(bits)).div_ceil(32) * 4;
+        if stride.checked_mul(u64::from(height))?.checked_add(u64::from(offset))? > u64::from(size) {
+            return None;
+        }
     }
     let mut bmp = Vec::with_capacity(dib.len() + 14);
     bmp.extend_from_slice(b"BM");
@@ -133,17 +146,30 @@ fn decode(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Decoded {
     }
 }
 
-/// A device-independent bitmap as an image, at most `limit` bytes of RGBA8. It is opaque when its
-/// alpha is zero throughout: screenshots and most apps leave the fourth byte of a 32-bit pixel at
-/// zero, even under an alpha mask.
+/// Whether a DIB (after [`promote_alpha`]) is 32-bit `BI_BITFIELDS` with a V4 or V5 header whose
+/// alpha mask is set: its fourth byte is alpha.
+fn has_alpha_mask(dib: &[u8]) -> bool {
+    let u32_at = |at: usize| dib.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+    u32_at(0).is_some_and(|header| header >= 108)
+        && dib.get(14..16) == Some(&[32, 0])
+        && u32_at(16) == Some(3)
+        && u32_at(52).is_some_and(|mask| mask != 0)
+}
+
+/// A device-independent bitmap as an image, at most `limit` bytes of RGBA8. A 32-bit bitmap
+/// without an alpha mask is opaque when its fourth byte is zero throughout: screenshots and most
+/// apps leave that byte unused. A bitmap with an alpha mask keeps its alpha, zero included.
 pub(super) fn dib_image(dib: &[u8], limit: u64) -> Decoded {
     let Some(mut file) = dib_file(dib) else { return Decoded::Unreadable };
+    let mut masked = false;
     if let Some(header) = file.get_mut(14..) {
         promote_alpha(header);
+        masked = has_alpha_mask(header);
     }
     let mut decoded = decode(&file, image::ImageFormat::Bmp, limit);
     drop(file);
     if let Decoded::Image(img) = &mut decoded
+        && !masked
         && img.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0)
     {
         img.rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = u8::MAX);
@@ -173,6 +199,26 @@ pub(super) fn read_dibs(limit: u64, mut copy: impl FnMut(u32, u64) -> Copied) ->
         }
     }
     if too_large { Decoded::TooLarge } else { Decoded::Unreadable }
+}
+
+/// What a read of the clipboard's bitmaps returns: the image; `TooLarge` when a format was over
+/// the limit (`too_large` counts the PNG); `Undecodable` when a bitmap format was there but none
+/// decoded (`present`); otherwise `busy`, the error that kept the clipboard from being opened, or
+/// no image.
+pub(super) fn read_result(
+    read: Decoded,
+    too_large: bool,
+    present: bool,
+    busy: Option<ClipboardError>,
+    limit: u64,
+) -> Result<Option<ClipboardImage>, ClipboardError> {
+    match read {
+        Decoded::Image(image) => Ok(Some(image)),
+        Decoded::TooLarge => Err(ClipboardError::TooLarge { limit }),
+        Decoded::Unreadable if too_large => Err(ClipboardError::TooLarge { limit }),
+        Decoded::Unreadable if present => Err(ClipboardError::Undecodable),
+        Decoded::Unreadable => busy.map_or(Ok(None), Err),
+    }
 }
 
 /// `image` over white, as a BMP file, for apps that read a bitmap's alpha as black.
@@ -280,9 +326,53 @@ mod tests {
         let rows = bgra(&[[0, 0, 255, 0], [0, 0, 255, 0], [255, 0, 0, 0], [255, 0, 0, 0]]);
         let img = dib_image(&dib(40, 2, 2, 32, 0, &[], &rows)).unwrap();
         assert_eq!(pixels(&img), [RED, RED, BLUE, BLUE]);
-        // The same bitmap with an alpha mask (CF_DIBV5), alpha still zero throughout: opaque too.
-        let img = dib_image(&dib(124, 2, -2, 32, 3, &[], &bgra(&[[255, 0, 0, 0]; 4]))).unwrap();
-        assert_eq!(pixels(&img), [RED; 4]);
+        // The same bitmap with a V5 header and no alpha mask, as Windows offers it: opaque too.
+        let mut d = dib(124, 2, -2, 32, 3, &[], &bgra(&[[255, 0, 0, 0]; 4]));
+        d[52..56].fill(0);
+        assert_eq!(pixels(&dib_image(&d).unwrap()), [RED; 4]);
+    }
+
+    #[test]
+    fn a_transparent_dib_with_an_alpha_mask_stays_transparent() {
+        let clear = [[255, 0, 0, 0]; 2];
+        let img = dib_image(&dib(124, 2, -1, 32, 3, &[], &bgra(&clear))).unwrap();
+        assert_eq!(pixels(&img), clear);
+        // Marked BI_RGB with its alpha mask set, as some browsers copy one.
+        let img = dib_image(&dib(124, 2, -1, 32, 0, &[], &bgra(&clear))).unwrap();
+        assert_eq!(pixels(&img), clear);
+    }
+
+    #[test]
+    fn truncated_pixel_rows_are_refused_before_decoding() {
+        // Two rows of two 32-bit pixels need 16 bytes; 12 are there.
+        assert!(dib_file(&dib(40, 2, 2, 32, 0, &[], &bgra(&[RED; 3]))).is_none());
+        // 24-bit rows are padded to 4 bytes: one pixel a row needs 4 bytes each.
+        assert!(dib_file(&dib(40, 1, 2, 24, 0, &[], &[255, 0, 0, 0, 0, 0, 255])).is_none());
+        assert!(dib_file(&dib(40, 1, 2, 24, 0, &[], &[255, 0, 0, 0, 0, 0, 255, 0])).is_some());
+        // A side as large as the header allows with no pixels behind it.
+        assert!(dib_file(&dib(40, i32::MAX, i32::MIN, 32, 0, &[], &[])).is_none());
+    }
+
+    #[test]
+    fn a_deep_bitmap_reads_with_a_color_table_over_256_entries() {
+        // A 32-bit bitmap may carry an optimization table of any length before its pixels.
+        let table = vec![0; 300 * 4];
+        let mut d = dib(40, 1, 1, 32, 0, &table, &bgra(&[RED]));
+        d[32..36].copy_from_slice(&300u32.to_le_bytes());
+        assert_eq!(pixels(&dib_image(&d).unwrap()), [RED]);
+        // The table still has to fit in the block.
+        let mut d = dib(40, 1, 1, 32, 0, &[], &bgra(&[RED]));
+        d[32..36].copy_from_slice(&300u32.to_le_bytes());
+        assert!(dib_file(&d).is_none());
+    }
+
+    #[test]
+    fn a_bitmap_that_does_not_decode_reports_a_catalog_text() {
+        let error = read_result(Decoded::Unreadable, false, true, None, LIMIT).unwrap_err();
+        assert!(error.text().is_some(), "{error:?}");
+        assert!(matches!(read_result(Decoded::Unreadable, true, true, None, LIMIT), Err(ClipboardError::TooLarge { .. })));
+        assert!(matches!(read_result(Decoded::Unreadable, false, false, Some(ClipboardError::Busy), LIMIT), Err(ClipboardError::Busy)));
+        assert!(matches!(read_result(Decoded::Unreadable, false, false, None, LIMIT), Ok(None)));
     }
 
     #[test]
