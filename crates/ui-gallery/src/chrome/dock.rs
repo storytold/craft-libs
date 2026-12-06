@@ -2,7 +2,7 @@
 
 use super::inspect::{self, Inspect};
 use super::overview::{self, Centre};
-use super::panels::{self, ThemePanels};
+use super::panels;
 use super::variants::{VariantsEvent, VariantsIn};
 use crate::viewer::{Browser, GalleryCommands, PanelId, Preview};
 use craft_behavior::dock::Permissions;
@@ -13,6 +13,7 @@ use craft_ui::display::InspectLayers;
 use craft_ui::docking::{DockHeights, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::menu::PanelRow;
 use craft_ui::notices::Notice;
+use craft_theme_editor::ThemePanels;
 use craft_window::policy::WindowKind;
 use egui::Ui;
 
@@ -98,7 +99,11 @@ impl DockPanels<PanelId> for GalleryDock<'_> {
             (PanelId::Properties, _) => panels::properties(ui, self.browser),
             (PanelId::Inspect, _) => inspect::panel(ui, self.browser, &self.inspect, self.layers),
             (PanelId::Overview | PanelId::Component(_), _) => self.centre_body(ui, panel),
-            _ => self.theme.show(ui, panel),
+            _ => {
+                if let Some(panel) = panels::theme_panel(panel) {
+                    self.theme.show(ui, panel);
+                }
+            }
         }
     }
 

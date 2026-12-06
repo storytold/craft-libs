@@ -12,7 +12,8 @@ use crate::chrome::GallerySpecs;
 use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
-use craft_theme_editor::ThemeWorkspace;
+use craft_theme::{AppSizes, ThemeDef, ThemeId, builtins};
+use craft_theme_editor::{ThemeSession, ThemeWorkspace};
 use craft_ui::contract::{Level, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
@@ -88,8 +89,10 @@ pub struct Viewer {
     pub more_open: bool,
     /// What the panels browse.
     pub browser: Browser,
-    /// What the theme panels share.
+    /// What the theme panels share: the sessions of the themes shown, the pick and the app layer.
     pub themes: ThemeWorkspace,
+    /// The built-in themes, each made once.
+    pub builtins: Vec<Arc<ThemeDef>>,
     /// The components workspace's dock layout.
     pub dock: Arc<Dock<PanelId>>,
     /// The theme workspace's dock layout.
@@ -100,8 +103,6 @@ pub struct Viewer {
     pub mock: MockState,
     /// The drawings the inspector shows over the selected card's stories.
     pub inspect_layers: Tracked<InspectLayers>,
-    /// The revision of the theme workspace's app layer that `env.sizes` holds; none before the first sync.
-    sizes_synced: Option<u64>,
 }
 
 impl Viewer {
@@ -128,12 +129,12 @@ impl Viewer {
             more_open: false,
             browser,
             themes: ThemeWorkspace::new(),
+            builtins: builtins().iter().cloned().map(Arc::new).collect(),
             dock: Arc::new(layout::default_components()),
             theme_dock: Arc::new(layout::default_theme()),
             specs: Tracked::new(GallerySpecs),
             mock: MockState::default(),
             inspect_layers: Tracked::new(InspectLayers::default()),
-            sizes_synced: None,
         };
         viewer.restore(settings);
         viewer
@@ -162,13 +163,22 @@ impl Viewer {
         Arc::make_mut(&mut self.theme_dock).replace(layout::load(&settings.theme_dock, Workspace::Theme, &browser.catalog));
     }
 
-    /// Makes the root's app sizes the theme workspace's app layer, when the layer was edited since the last sync.
-    pub fn sync_sizes(&mut self) {
-        let revision = self.themes.sizes_revision();
-        if self.sizes_synced != Some(revision) {
-            self.env.sizes = Arc::new(self.themes.sizes().clone());
-            self.sizes_synced = Some(revision);
+    /// Makes `sizes` the theme workspace's app layer and the sizes the window resolves with, in one step.
+    pub fn set_sizes(&mut self, sizes: AppSizes) {
+        self.env.sizes = Arc::new(sizes.clone());
+        *self.themes.sizes = sizes;
+    }
+
+    /// The id of the shown theme, with its session opened: a built-in theme's on first show; another theme's session
+    /// is opened by whoever lists it.
+    pub fn open_session(&mut self) -> ThemeId {
+        let id = self.env.theme_id().clone();
+        if self.themes.sessions.get(&id).is_none()
+            && let Some(theme) = self.builtins.iter().find(|theme| theme.id == id)
+        {
+            self.themes.sessions.open(ThemeSession::builtin(Arc::clone(theme)));
         }
+        id
     }
 
     /// The registered name of the selected component.

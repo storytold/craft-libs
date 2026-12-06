@@ -33,6 +33,11 @@ mod store {
             self.store.get()
         }
 
+        /// The settings folder; none while the settings live in memory.
+        pub fn dir(&self) -> Option<&std::path::Path> {
+            self.store.dir()
+        }
+
         /// Records `settings`; whether they changed.
         pub fn set(&mut self, settings: GallerySettings) -> bool {
             self.store.set(settings)
