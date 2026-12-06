@@ -17,6 +17,7 @@ craft_ui::words! {
         apply: "preferences.apply" = "Apply";
         help: "preferences.help" = "Help";
         previous: "preferences.previous" = "Previous";
+        prev: "preferences.prev" = "Prev";
         next: "preferences.next" = "Next";
         reset_section: "preferences.resetSection" = "Reset Section";
         reset_page: "preferences.resetPage" = "Reset…";
