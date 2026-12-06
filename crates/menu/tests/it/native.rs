@@ -568,3 +568,32 @@ fn a_retry_waits_from_when_the_build_failed() {
     clock.set(start + slow + REBUILD_RETRY);
     assert_eq!(retry.attempt(&bar, || clock.get(), || true), Attempt::Built, "the retry runs when it is due");
 }
+
+/// Window › Minimize follows the window that has the keyboard. The click is taken in the root pass, which is where
+/// an app calls [`NativeMenu::take_clicks`].
+#[trial]
+fn minimize_goes_to_the_focused_window() {
+    let child = egui::ViewportId::from_hash_of("palette");
+    let mut input = egui::RawInput::default();
+    input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(false);
+    input.viewports.entry(child).or_default().focused = Some(true);
+
+    let events = Rc::new(RefCell::new(vec![Event::Click(Builtin::Minimize.command())]));
+    let mut menu = NativeMenu::new(Box::new(Fake { events, ..Default::default() }));
+    let ctx = egui::Context::default();
+    // A desktop app has native windows. Embedded viewports are not separate windows, and egui drops a deferred
+    // viewport this pass did not show, commands included.
+    ctx.set_embed_viewports(false);
+    let mut clicks = Vec::new();
+    let mut out = ctx.run_ui(input, |ui| {
+        assert_eq!(ui.ctx().viewport_id(), egui::ViewportId::ROOT, "menu clicks are taken in the root pass");
+        ui.ctx().show_viewport_deferred(child, egui::ViewportBuilder::default(), |_, _| {});
+        menu.poll(ui.ctx());
+        clicks = menu.take_clicks(ui.ctx());
+    });
+    out.textures_delta.clear(); // not painted
+    assert!(clicks.is_empty(), "Minimize runs in the crate");
+    let minimized = |id| out.viewport_output.get(&id).is_some_and(|viewport| viewport.commands.contains(&egui::ViewportCommand::Minimized(true)));
+    assert!(minimized(child), "the focused window minimizes");
+    assert!(!minimized(egui::ViewportId::ROOT), "the root window stays open");
+}
