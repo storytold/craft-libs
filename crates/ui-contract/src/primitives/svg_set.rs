@@ -531,7 +531,7 @@ pub(crate) mod trials {
                 let run_doc = match layer {
                     Layer::Run { run, .. } => {
                         let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
-                        registry.runs[s][icon].documents.get(usize::from(run)).cloned()
+                        registry.runs_at(s, icon).and_then(|runs| runs.documents.get(usize::from(run)).cloned())
                     }
                     Layer::Silhouette => None,
                 };
