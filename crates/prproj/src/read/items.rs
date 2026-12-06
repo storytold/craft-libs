@@ -5,9 +5,10 @@
 //! `StartBoundary`/`EndBoundary` in media ticks. Original work, MIT OR Apache-2.0.
 use super::markers::MasterMarkers;
 use super::xml::{child, child_text};
-use super::{ProjectEntry, SourceBin, SubclipRange, SyntheticMedia, error, generator, media_path, reference, referred, spend, synthetic_code, warning};
-use crate::{Report, Result};
-use filmcraft_time::Tick;
+use super::{ProjectEntry, SourceBin, SubclipRange, SyntheticMedia, error, media_path, reference, referred, spend, synthetic_code, warning};
+use crate::Result;
+use craft_timeline::report::Report;
+use craft_timeline::time::Tick;
 use roxmltree::{Node, NodeId};
 use std::collections::{BTreeMap, HashSet};
 
@@ -41,7 +42,9 @@ pub(super) fn read<'a, 'i>(
     report: &mut Report,
     markers: &mut MasterMarkers,
 ) -> Result<(Vec<SourceBin>, Vec<ProjectEntry>)> {
-    let Some(project) = root.children().find(|n| n.has_tag_name("Project") && n.attribute("ObjectID").is_some()) else { return Ok(Default::default()) };
+    let Some(project) = root.children().find(|n| n.has_tag_name("Project") && n.attribute("ObjectID").is_some()) else {
+        return Ok(Default::default());
+    };
     let Some(top) = reference(child(project, "RootProjectItem"), ids, uids) else { return Ok(Default::default()) };
     let mut walk = Walk { ids, uids, base_dir, work, report, markers, seen: HashSet::new(), bins: Vec::new(), out: Vec::new() };
     walk.seen.insert(top.id());
@@ -115,7 +118,10 @@ impl<'a, 'i> Walk<'a, 'i, '_> {
         for pointer in child(master, "Clips").into_iter().flat_map(|c| c.children()).filter(Node::is_element) {
             let Some(clip) = referred(Some(pointer), self.ids, "ObjectRef") else { continue };
             spend(self.work, clip)?;
-            let out = child(clip, "Clip").and_then(|c| child_text(c, "OutPoint")).and_then(|t| t.parse::<i64>().ok()).filter(|t| (0..=Tick::MAX.0).contains(t));
+            let out = child(clip, "Clip")
+                .and_then(|c| child_text(c, "OutPoint"))
+                .and_then(|t| t.parse::<i64>().ok())
+                .filter(|t| (0..=Tick::MAX.0).contains(t));
             if let Some(source) = reference(child(clip, "Clip").and_then(|c| child(c, "Source")), self.ids, self.uids) {
                 spend(self.work, source)?;
                 sources.push((source, out.map(Tick)));
@@ -174,10 +180,6 @@ impl<'a, 'i> Walk<'a, 'i, '_> {
         {
             // Graphic canvases and caption sources are not project panel media.
             if matches!(code.as_str(), "GRFV" | "SCPF") {
-                return Ok(None);
-            }
-            if generator(&code).is_none() {
-                warning(self.report, format!("{}: generated media {code} is not supported; not imported", entry.name));
                 return Ok(None);
             }
             let object = media.attribute("ObjectUID").or_else(|| media.attribute("ObjectID")).unwrap_or("").to_string();

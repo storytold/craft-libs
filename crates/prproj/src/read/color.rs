@@ -1,16 +1,17 @@
-//! Bounded scalar Lumetri mapping observed in contributor-owned project XML.
-//! Existing PR #1694 informed matching effects to FilmCraft's registry, but its
-//! optional-control-type/name matching cannot map these files. Stable IDs avoid
-//! duplicate labels and work when ParameterControlType is omitted. Original work.
+//! Bounded scalar Lumetri controls observed in contributor-owned project XML.
+//! storytold/filmcraft#1694 informed matching effects to controls, but its optional
+//! control-type/name matching cannot read these files. Stable IDs avoid duplicate labels and work
+//! when ParameterControlType is omitted. Original work.
 use super::xml::child_text;
-use super::{error, referred, spend, static_parameter_value, value, warning};
-use crate::{Report, Result};
-use filmcraft_project::{EffectInstance, Keyframe, Param, ParamKind, ParamValue, find_effect};
-use filmcraft_time::Tick;
+use super::{ColorComponent, Keyframe, Param, Value, error, referred, spend, static_parameter_value, value, warning};
+use crate::Result;
+use craft_timeline::report::Report;
+use craft_timeline::time::Tick;
 use roxmltree::Node;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// FilmCraft's Lumetri parameter for a Lumetri `ParameterID`, when it maps one.
+/// The control a Lumetri `ParameterID` stores, when the reader reads it. Names ending `_on` are
+/// section switches; the rest are numbers.
 fn mapped(id: &str) -> Option<&'static str> {
     Some(match id {
         "3" => "basic_on",
@@ -40,35 +41,31 @@ fn mapped(id: &str) -> Option<&'static str> {
     })
 }
 
-/// A stored Lumetri value as `kind`; a scalar outside its range is clamped, with a warning.
-fn convert(raw: &str, kind: &ParamKind, report: &mut Report) -> Result<ParamValue> {
-    match kind {
-        ParamKind::Bool => match raw.trim() {
-            "true" | "1" => Ok(ParamValue::Bool(true)),
-            "false" | "0" => Ok(ParamValue::Bool(false)),
+/// A stored value of control `key`: a switch for a section switch, else a finite number.
+fn convert(raw: &str, key: &str) -> Result<Value> {
+    if key.ends_with("_on") {
+        return match raw.trim() {
+            "true" | "1" => Ok(Value::Bool(true)),
+            "false" | "0" => Ok(Value::Bool(false)),
             _ => Err(error("invalid color switch")),
-        },
-        ParamKind::Float { min, max, .. } => {
-            let v: f64 = raw.trim().parse().map_err(|_| error("invalid color scalar"))?;
-            if !v.is_finite() {
-                return Err(error("non-finite color scalar"));
-            }
-            if v < *min || v > *max {
-                warning(report, "Lumetri scalar exceeds FilmCraft's supported range; clamped");
-            }
-            Ok(ParamValue::Float(v.clamp(*min, *max)))
-        }
-        _ => Err(error("unsupported color parameter kind")),
+        };
     }
+    let v: f64 = raw.trim().parse().map_err(|_| error("invalid color scalar"))?;
+    if !v.is_finite() {
+        return Err(error("non-finite color scalar"));
+    }
+    Ok(Value::Float(v))
 }
 
-/// A Lumetri component as FilmCraft's Lumetri effect: its mapped scalar controls and their
-/// keyframes, by stable `ParameterID`. Curves, wheels, LUTs and HSL data are reported, not
-/// imported.
-pub(super) fn read<'a, 'i>(component: Node<'a, 'i>, ids: &BTreeMap<&str, Node<'a, 'i>>, work: &mut usize, report: &mut Report) -> Result<EffectInstance> {
-    let def = find_effect("lumetri").ok_or_else(|| error("Lumetri effect unavailable"))?;
-    let mut effect = def.instance();
-    effect.enabled = !matches!(value(component, "Bypass"), Some("true" | "1"));
+/// A Lumetri component: its scalar controls and their keyframes, by stable `ParameterID`. Curves,
+/// wheels, LUTs and HSL data are reported, not read.
+pub(super) fn read<'a, 'i>(
+    component: Node<'a, 'i>,
+    ids: &BTreeMap<&str, Node<'a, 'i>>,
+    work: &mut usize,
+    report: &mut Report,
+) -> Result<ColorComponent> {
+    let mut effect = ColorComponent { enabled: !matches!(value(component, "Bypass"), Some("true" | "1")), params: BTreeMap::new() };
     let mut seen = BTreeSet::new();
     for pointer in component.descendants().filter(|n| n.has_tag_name("Param")) {
         let Some(p) = referred(Some(pointer), ids, "ObjectRef") else { continue };
@@ -77,11 +74,10 @@ pub(super) fn read<'a, 'i>(component: Node<'a, 'i>, ids: &BTreeMap<&str, Node<'a
         if !seen.insert(key) {
             return Err(error("duplicate mapped color parameter"));
         }
-        let Some(pd) = def.params.iter().find(|p| p.id == key) else { continue };
         let Some(raw) = static_parameter_value(p) else { continue };
-        let mut param = Param::new(convert(raw, &pd.kind, report)?);
+        let mut param = Param::new(convert(raw, key)?);
         if let Some(keys) = child_text(p, "Keyframes") {
-            if matches!(pd.kind, ParamKind::Bool) {
+            if key.ends_with("_on") {
                 warning(report, "animated Lumetri section switches unsupported; static value used");
             } else {
                 for entry in keys.split(';').filter(|e| !e.trim().is_empty()) {
@@ -89,13 +85,17 @@ pub(super) fn read<'a, 'i>(component: Node<'a, 'i>, ids: &BTreeMap<&str, Node<'a
                         return Err(error("too many color keyframes"));
                     }
                     let mut fields = entry.split(',');
-                    let tick: i64 =
-                        fields.next().ok_or_else(|| error("color keyframe missing time"))?.trim().parse().map_err(|_| error("invalid color keyframe time"))?;
+                    let tick: i64 = fields
+                        .next()
+                        .ok_or_else(|| error("color keyframe missing time"))?
+                        .trim()
+                        .parse()
+                        .map_err(|_| error("invalid color keyframe time"))?;
                     if !(0..=Tick::MAX.0).contains(&tick) {
                         return Err(error("color keyframe outside tick bounds"));
                     }
-                    let value = convert(fields.next().ok_or_else(|| error("color keyframe missing value"))?, &pd.kind, report)?;
-                    param.keyframes.push(Keyframe::new(Tick(tick), value));
+                    let value = convert(fields.next().ok_or_else(|| error("color keyframe missing value"))?, key)?;
+                    param.keyframes.push(Keyframe { time: Tick(tick), value, hold: false });
                 }
                 param.keyframes.sort_by_key(|k| k.time);
                 if param.keyframes.windows(2).any(|k| k[0].time == k[1].time) {

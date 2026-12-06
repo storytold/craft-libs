@@ -1,21 +1,27 @@
-//! Intrinsic audio parameter mapping from contributor-authored project XML.
-//! Raw normalized 0.17782794 reads as 0 dB in Premiere; zero represents silence.
+//! Intrinsic audio controls from contributor-authored project XML.
+//! Levels are stored normalised: 0.17782794 reads as 0 dB in Premiere and zero is silence.
 //! Original work, MIT OR Apache-2.0. Temporal handles are explicitly approximate.
 use super::xml::child;
-use super::{error, referred, spend, value, warning};
-use crate::{Report, Result};
-use filmcraft_project::{Keyframe, Param, ParamValue};
-use filmcraft_time::Tick;
+use super::{Keyframe, Param, Value, error, referred, spend, value, warning};
+use crate::Result;
+use craft_timeline::report::Report;
+use craft_timeline::time::Tick;
 use roxmltree::Node;
 use std::collections::BTreeMap;
 
-/// A normalised level in dB: 0.17782794 is 0 dB and zero is silence; outside 0..=1 is an error.
-fn level(raw: &str) -> Result<ParamValue> {
+/// A stored normalised level; outside 0..=1 is an error.
+fn level(raw: &str) -> Result<Value> {
     let n: f64 = raw.trim().parse().map_err(|_| error("invalid intrinsic audio level"))?;
     if !n.is_finite() || !(0.0..=1.0).contains(&n) {
         return Err(error("intrinsic audio level outside normalized bounds"));
     }
-    Ok(ParamValue::Float(if n == 0.0 { -287.5 } else { (20.0 * n.log10() + 15.0).max(-287.5) }))
+    Ok(Value::Float(n))
+}
+
+/// A stored normalised audio level in dB, as Premiere shows it: 0.17782794 is 0 dB, 1 is +15 dB,
+/// and zero (silence) is negative infinity.
+pub fn level_db(normalized: f64) -> f64 {
+    20.0 * normalized.log10() + 15.0
 }
 
 /// `match_name` is the caller's (`MatchName`, else `FilterMatchName`), so both agree on which
@@ -55,16 +61,20 @@ pub(super) fn read<'a, 'i>(
                     return Err(error("too many intrinsic audio keyframes"));
                 }
                 let mut fields = entry.split(',');
-                let time: i64 =
-                    fields.next().ok_or_else(|| error("audio keyframe without time"))?.trim().parse().map_err(|_| error("invalid audio keyframe tick"))?;
+                let time: i64 = fields
+                    .next()
+                    .ok_or_else(|| error("audio keyframe without time"))?
+                    .trim()
+                    .parse()
+                    .map_err(|_| error("invalid audio keyframe tick"))?;
                 if !(0..=Tick::MAX.0).contains(&time) {
                     return Err(error("audio keyframe outside tick bounds"));
                 }
                 let val = level(fields.next().ok_or_else(|| error("audio keyframe without value"))?)?;
-                param.keyframes.push(Keyframe::new(Tick(time), val));
+                param.keyframes.push(Keyframe { time: Tick(time), value: val, hold: false });
             }
-            // FilmCraft cannot express Premiere's native amplitude/ease handles exactly.
-            // Keep exact source-time control points and warn rather than imply sound parity.
+            // Premiere's amplitude and ease handles are not read: keep the exact source-time
+            // control points and warn rather than imply sound parity.
             if !param.keyframes.is_empty() {
                 warning(report, "intrinsic audio keyframe values/times imported; interpolation approximated with linear dB segments");
             }

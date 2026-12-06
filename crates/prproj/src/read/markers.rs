@@ -2,10 +2,10 @@
 //! to a markers object whose `Markers` list entries point (`Second@ObjectRef`) to `Marker`
 //! objects holding one `DVAMarker` JSON record. Original work, MIT OR Apache-2.0.
 use super::xml::{child, child_text};
-use super::{referred, spend, warning};
-use crate::{Report, Result};
-use filmcraft_project::{Label, Marker, MarkerId, MarkerKind};
-use filmcraft_time::Tick;
+use super::{Marker, MarkerKind, referred, spend, warning};
+use crate::Result;
+use craft_timeline::report::Report;
+use craft_timeline::time::Tick;
 use roxmltree::{Node, NodeId};
 use serde_json::Value;
 use std::collections::hash_map::Entry;
@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 
 const MAX_MARKERS: usize = 10_000;
 const MAX_RECORD_BYTES: usize = 64 * 1024;
-/// The longest URL a marker edit accepts (`marker.edit`, the Marker panel's URL field).
+/// The longest marker URL kept.
 const MAX_URL_BYTES: usize = 8192;
 
 /// Master clip markers, read once per master clip however many clips use it, and kept until the
@@ -70,7 +70,7 @@ impl MasterMarkers {
 }
 
 /// The markers of `owner` (a `Sequence`, or the `Clip` element of a master clip's clip), sorted
-/// by start. Ids are left at zero for the caller to allocate.
+/// by start.
 pub(super) fn read<'a, 'i>(
     owner: Node<'a, 'i>,
     ids: &BTreeMap<&str, Node<'a, 'i>>,
@@ -94,7 +94,10 @@ pub(super) fn read<'a, 'i>(
         };
         if url_dropped {
             let name = &marker.name;
-            warning(report, format!("{context}: marker {name} URL is over {MAX_URL_BYTES} bytes or has control characters; left in the original snapshot"));
+            warning(
+                report,
+                format!("{context}: marker {name} URL is over {MAX_URL_BYTES} bytes or has control characters; left in the original snapshot"),
+            );
         }
         out.push(marker);
     }
@@ -102,16 +105,14 @@ pub(super) fn read<'a, 'i>(
     Ok(out)
 }
 
-/// A cue-point colour is stored as `0xAABBGGRR`.
-fn color(value: u64) -> Label {
-    let rgb = [(value & 0xff) as i32, ((value >> 8) & 0xff) as i32, ((value >> 16) & 0xff) as i32];
-    let distance = |label: &Label| label.marker_rgb().iter().zip(rgb).map(|(c, v)| (i32::from(*c) - v).pow(2)).sum::<i32>();
-    Label::ALL.iter().copied().min_by_key(distance).unwrap_or(Label::Green)
+/// A cue-point colour stored as `0xAABBGGRR`, as red, green, blue.
+fn color(value: u64) -> [u8; 3] {
+    let [r, g, b, ..] = value.to_le_bytes();
+    [r, g, b]
 }
 
-/// The marker, and whether its stored URL (`mLocation`) was dropped for exceeding what a marker
-/// edit accepts. A kept URL is text, as an OTIO import keeps it: opening it must still pass
-/// `filmcraft_project::marker_web_url`.
+/// The marker, and whether its stored URL (`mLocation`) was dropped for its length or control
+/// characters. A kept URL is text: an app must still check it before opening it.
 fn record(json: &str) -> Option<(Marker, bool)> {
     let root: Value = serde_json::from_str(json).ok()?;
     let m = root.get("DVAMarker")?;
@@ -140,16 +141,13 @@ fn record(json: &str) -> Option<(Marker, bool)> {
     let location = m.get("mLocation").and_then(Value::as_str).map(str::trim).unwrap_or("");
     let keep = location.len() <= MAX_URL_BYTES && !location.chars().any(char::is_control);
     let marker = Marker {
-        id: MarkerId(0),
         start: Tick(start),
         duration: Tick(duration),
         name: text("mName"),
         comment: text("mComment"),
         kind,
-        color: cue.map(color).unwrap_or(Label::Green),
+        color: cue.map(color),
         url: if keep { location.to_string() } else { String::new() },
-        author: String::new(),
-        custom_color: None,
     };
     Some((marker, !keep))
 }
