@@ -1,7 +1,7 @@
 //! FBX: the same scene as ASCII and as every binary layout, textures, limits and hostile files.
 
 use super::hammer;
-use crate::fbx::{BINARY_MAGIC, Document, Prop, Record, is_binary, mesh_bytes, read, read_document, value_bytes};
+use crate::fbx::{BINARY_MAGIC, Document, Prop, Record, is_binary, mesh_bytes, read, read_document, read_document_impl, value_bytes};
 use crate::{AlphaMode, Corner, Error, Limits, NONE, Scene, mat_mul, no_external, transform_point};
 
 /// A Z-up scene: a Null parent with a mesh child (rotated, scaled, with a geometric offset)
@@ -503,6 +503,40 @@ fn a_failed_array_inflate_reports_only_its_status() {
     bin[at] = 0xff;
     let Err(Error::Malformed(e)) = read_document(&bin, &Limits::default()) else { panic!("read a broken array") };
     assert!(e.contains("array zlib") && e.len() < 80, "{e}");
+}
+
+/// `bin` read with its compressed arrays inflated on threads (`0`) or one after another.
+fn read_inflating(bin: &[u8], threads: bool) -> crate::Result<Document> {
+    read_document_impl(bin, &Limits::default(), false, if threads { 0 } else { usize::MAX })
+}
+
+#[test]
+fn arrays_inflated_on_threads_give_the_same_document() {
+    let bin = write_binary(&document(ASCII.as_bytes()).records, 7400, true);
+    let threaded = read_inflating(&bin, true).unwrap();
+    assert_eq!(threaded, read_inflating(&bin, false).unwrap());
+    assert_eq!(threaded.scene(&Limits::default(), &mut no_external).unwrap(), parse(ASCII.as_bytes()).unwrap());
+}
+
+#[test]
+fn arrays_inflated_on_threads_fail_at_the_first_broken_one() {
+    let mut bin = write_binary(&document(ASCII.as_bytes()).records, 7400, true);
+    // The byte after a record's name starts its array property: type, count, encoding, length,
+    // then the zlib stream.
+    let after = |bin: &[u8], name: &[u8]| bin.windows(name.len()).position(|w| w == name).unwrap() + name.len();
+    // `Vertices` (the first array) gets a broken zlib header, `UVIndex` a count past its stream.
+    let at = after(&bin, b"Vertices") + 13;
+    bin[at] = 0xff;
+    let at = after(&bin, b"UVIndex") + 1;
+    bin[at..at + 4].copy_from_slice(&8u32.to_le_bytes());
+    let first = read_inflating(&bin, true);
+    assert!(matches!(&first, Err(Error::Malformed(e)) if e.contains("array zlib")), "{first:?}");
+    assert_eq!(first, read_inflating(&bin, false));
+    // A fault found later while reading the records does not hide them.
+    let at = after(&bin, b"Materials") + 5;
+    bin[at..at + 4].copy_from_slice(&7u32.to_le_bytes());
+    assert_eq!(read_inflating(&bin, true), first);
+    assert_eq!(read_inflating(&bin, false), first);
 }
 
 #[test]

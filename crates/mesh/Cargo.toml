@@ -16,7 +16,7 @@ stl = []
 obj = []
 ply = []
 gltf = []
-fbx = ["dep:miniz_oxide", "dep:craft-zip"]
+fbx = ["dep:miniz_oxide", "dep:craft-zip", "dep:rayon"]
 threemf = ["dep:craft-opc", "dep:craft-xml"]
 dae = ["dep:craft-xml"]
 abc = []
@@ -30,6 +30,11 @@ craft-zip = { workspace = true, optional = true }
 # 3MF is an OPC package of XML parts.
 craft-opc = { workspace = true, optional = true }
 craft-xml = { workspace = true, optional = true }
+
+# Binary FBX: a record's compressed arrays inflate on several threads. Not on the web build,
+# which reads them one after another.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
 craft-testkit = { workspace = true }
