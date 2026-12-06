@@ -393,3 +393,69 @@ fn a_document_from_an_hwpx_is_written_as_a_new_hwp() {
     let back = crate::read(&bytes).unwrap();
     assert!(back.body.iter().filter_map(|b| b.as_para()).any(|p| p.text.contains("가나다")));
 }
+
+/// A paragraph's records: PARA_HEADER (its character count, the last of its list or not, char
+/// shape count 1), PARA_TEXT and PARA_CHAR_SHAPE.
+fn hwp_paragraph(text: &str, last: bool) -> Vec<u8> {
+    let mut chars: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    chars.extend_from_slice(&13u16.to_le_bytes());
+    let mut head = [0u8; 24];
+    let n = (chars.len() / 2) as u32 | if last { 0x8000_0000 } else { 0 };
+    head[0..4].copy_from_slice(&n.to_le_bytes());
+    head[12..14].copy_from_slice(&1u16.to_le_bytes());
+    let mut out = record(PARA_HEADER, 0, &head);
+    out.extend(record(PARA_TEXT, 1, &chars));
+    out.extend(record(PARA_TEXT + 1, 1, &[0u8; 8]));
+    out
+}
+
+/// The first section stream of an HWP file.
+fn hwp_section(bytes: &[u8]) -> Vec<u8> {
+    craft_cfb::CompoundFile::open(bytes).and_then(|c| c.read_path("BodyText/Section0")).unwrap()
+}
+
+/// `bytes` read, with `from` in a body paragraph replaced by `to`.
+fn edited(bytes: &[u8], from: &str, to: &str) -> craft_wordmodel::Document {
+    let mut doc = crate::read(bytes).unwrap();
+    let mut done = false;
+    for b in doc.body.iter_mut() {
+        if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b)
+            && let Some(at) = p.text.find(from)
+        {
+            let props = p.runs.first().map(|r| r.props.clone()).unwrap_or_default();
+            p.delete(at, at + from.len()).unwrap();
+            p.insert_text(at, to, &props).unwrap();
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "no {from:?} in the body");
+    doc
+}
+
+/// A document read from an HWP file goes back into that file: unedited, the very same bytes; with
+/// a paragraph's text edited, that paragraph's records are rebuilt (no layout cache, its count
+/// set), the other paragraph keeps its bytes, and the file reads with the edit.
+#[test]
+fn hwp5_write_back_rewrites_edited_paragraphs() {
+    let first = hwp_paragraph("첫째 문단", false);
+    let second = hwp_paragraph("둘째", true);
+    let original = hwp_with(&[first, second.clone()].concat());
+    let (same, report) = crate::write_reported(&crate::read(&original).unwrap(), &crate::WriteOptions::default()).unwrap();
+    assert_eq!(same, original);
+    assert_eq!(report.modified, 0);
+    let doc = edited(&original, "첫째 문단", "고친 첫 문단입니다");
+    let (out, report) = crate::write_reported(&doc, &crate::WriteOptions::default()).unwrap();
+    assert_eq!(report.modified, 1, "{report:?}");
+    assert!(report.skipped.is_empty(), "{report:?}");
+    let section = hwp_section(&out);
+    assert!(section.ends_with(&second), "the untouched paragraph keeps its records");
+    let text: Vec<u8> = "고친 첫 문단입니다\r".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let head = section.get(4..28).unwrap();
+    assert_eq!(u32::from_le_bytes(head[0..4].try_into().unwrap()), (text.len() / 2) as u32, "count, not the last of its list");
+    assert_eq!(&section[28..32], &(PARA_TEXT | (1 << 10) | ((text.len() as u32) << 20)).to_le_bytes());
+    assert_eq!(section.get(32..32 + text.len()), Some(text.as_slice()));
+    let again = crate::read(&out).unwrap();
+    let texts: Vec<&str> = again.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.as_str()).collect();
+    assert_eq!(texts, ["고친 첫 문단입니다", "둘째"]);
+}

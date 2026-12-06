@@ -12,6 +12,7 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
 
+mod back;
 mod docinfo;
 mod enc;
 mod error;
@@ -42,10 +43,13 @@ pub fn read(bytes: &[u8]) -> Result<craft_wordmodel::Document, HwpError> {
     Ok(doc)
 }
 
-/// Write `doc` as a new HWP 5.0 file. It is first written as a new HWPX (`craft_hwpx`) and
-/// that package becomes records, so both formats write the same way. A document read from an HWP
-/// is written anew too: edits aren't yet written into a copy of the file read. What the format or
-/// this writer can't hold is left out and logged (`log::warn!`).
+/// Write `doc` as HWP 5.0. A document [`read`] from an HWP file (the file kept in
+/// `Document::passthrough` under [`FILE_KEY`]) is written back into a copy of that file: the
+/// paragraphs, tables and pictures that changed are written, every other record and stream stays
+/// as it was. Any other document becomes a new file: it is first written as a new HWPX
+/// (`craft_hwpx`) and that package becomes records. Both go through `craft_hwpx`, so both formats
+/// write the same way. What the format or this writer can't hold is left out and logged
+/// (`log::warn!`).
 pub fn write(doc: &craft_wordmodel::Document) -> Result<Vec<u8>, HwpError> {
     write_with(doc, &WriteOptions::default())
 }
@@ -58,5 +62,12 @@ pub fn write_with(doc: &craft_wordmodel::Document, opts: &WriteOptions) -> Resul
 /// [`write_with`], also returning what the save wrote and what it left out, for an app to show
 /// (what is left out is logged as well).
 pub fn write_reported(doc: &craft_wordmodel::Document, opts: &WriteOptions) -> Result<(Vec<u8>, SaveReport), HwpError> {
-    new::write(doc, opts)
+    match doc.passthrough.get(FILE_KEY) {
+        Some(original) => {
+            let (bytes, report) = back::write_back(original, doc, opts)?;
+            report.log();
+            Ok((bytes, report))
+        }
+        None => new::write(doc, opts),
+    }
 }

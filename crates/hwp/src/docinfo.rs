@@ -2,19 +2,33 @@
 //!
 //! 본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
 //!
-//! The new-file writer ([`crate::new`]) makes DocInfo from the header of the HWPX it wrote: each
-//! shape becomes a record, an empty record of its kind with the fields set that the XML holds. A
-//! field is set only when its XML differs from what the record holds already, so a record copied
-//! from a file's own keeps what the XML does not hold (shadow colours, emphasis marks, border
-//! offsets ...).
+//! Two writers make these records from an HWPX header, the shapes as XML:
+//!
+//! - Saving edits into the file read ([`crate::back`]): the write-back adds shapes to the header
+//!   the reader rebuilt from DocInfo, each one a copy of an existing shape with the changed values,
+//!   or (for a generated table) made from scratch. Each added shape becomes a record: a copy of the
+//!   record it was copied from (else of the first of its kind) with only the fields set whose XML
+//!   differs, so everything the XML does not hold (shadow colours, emphasis marks, border offsets
+//!   ...) stays as it was. The records go after the last of their kind, and ID_MAPPINGS counts
+//!   them.
+//! - A new file ([`crate::new`]): each shape of the header of the new HWPX becomes a record, an
+//!   empty record of its kind with the fields set that the XML holds.
 //!
 //! Field positions are those the reader decodes ([`crate::read`](mod@crate::read)): from Hancom's document, with
 //! what the files showed (margins stored doubled, the underline shape table shifted by one).
 
-use crate::enc::{child, put, put_bits, u32_at};
+use std::collections::HashMap;
+
+use crate::enc::{Rec, child, put, put_bits, u32_at};
 use crate::read::LANGS;
-use crate::read::{ALIGNS, HEADINGS, LINE_SPACING, LINE_TYPES, LINE_WIDTHS};
+use crate::read::{ALIGNS, BORDER_FILL, CHAR_SHAPE, FACE_NAME, HEADINGS, ID_MAPPINGS, LINE_SPACING, LINE_TYPES, LINE_WIDTHS, PARA_SHAPE, Records};
 use craft_hwpx::owpml::Element;
+
+/// ID_MAPPINGS count index of each kind (Hancom's table 16).
+const FONT_COUNT: usize = 1;
+const BORDER_FILL_COUNT: usize = 8;
+const CHAR_SHAPE_COUNT: usize = 9;
+const PARA_SHAPE_COUNT: usize = 13;
 
 /// "#RRGGBB" (or "none") as a COLORREF.
 pub(crate) fn colorref(v: &str) -> Option<u32> {
@@ -223,4 +237,117 @@ pub(crate) fn face_name(name: &str) -> Vec<u8> {
     d.extend_from_slice(&(w.len() as u16).to_le_bytes());
     d.extend(w.iter().flat_map(|c| c.to_le_bytes()));
     d
+}
+
+/// The `tag` elements of the list `list` in `head`, by their id.
+fn by_id<'a>(head: &'a Element, list: &'a str, tag: &str) -> HashMap<i64, &'a Element> {
+    head.iter(list).flat_map(|l| l.children.iter()).filter(|e| e.tag == tag).map(|e| (num(attr(e, "id")), e)).collect()
+}
+
+/// Font names per language.
+fn fonts(head: &Element) -> [Vec<String>; 7] {
+    let mut out: [Vec<String>; 7] = Default::default();
+    for ff in head.iter("hh:fontface") {
+        let Some(k) = LANGS.iter().position(|l| l.eq_ignore_ascii_case(attr(ff, "lang"))) else { continue };
+        let mut list: Vec<(i64, String)> =
+            ff.children.iter().filter(|f| f.tag == "hh:font").map(|f| (num(attr(f, "id")), attr(f, "face").to_string())).collect();
+        list.sort();
+        if let Some(o) = out.get_mut(k) {
+            *o = list.into_iter().map(|(_, n)| n).collect();
+        }
+    }
+    out
+}
+
+/// The DocInfo records `data` with the shapes `after` (the header XML after write-back) adds to
+/// `before` (the reader's header); `sources` names the shape each added one copies.
+pub(crate) fn add_shapes(data: &[u8], before: &Element, after: &Element, sources: &[(&'static str, i64, Option<String>)]) -> Option<Vec<Rec>> {
+    let r = Records::parse(data);
+    let mut recs: Vec<Rec> = (0..r.recs.len()).map(|k| (r.tag(k), r.recs.get(k).map(|x| x.level).unwrap_or(0), r.data(k).to_vec())).collect();
+    let of = |tag: u32| -> Vec<usize> { (0..recs.len()).filter(|&k| recs.get(k).is_some_and(|x| x.0 == tag)).collect() };
+    let mapping = of(ID_MAPPINGS).first().copied()?;
+    let mut counts: Vec<i64> =
+        recs.get(mapping).map(|m| m.2.as_chunks::<4>().0.iter().map(|b| i64::from(i32::from_le_bytes(*b))).collect()).unwrap_or_default();
+    let source: HashMap<(&str, i64), Option<i64>> = sources.iter().map(|(el, id, src)| ((*el, *id), src.as_deref().map(num))).collect();
+    // new records to put after record index `k` (in order)
+    let mut after_rec: HashMap<usize, Vec<Rec>> = HashMap::new();
+    let mut before_rec: HashMap<usize, Vec<Rec>> = HashMap::new();
+
+    for (el, list, tag, count_at, first_id) in [
+        ("charPr", "hh:charProperties", CHAR_SHAPE, CHAR_SHAPE_COUNT, 0i64),
+        ("paraPr", "hh:paraProperties", PARA_SHAPE, PARA_SHAPE_COUNT, 0),
+        ("borderFill", "hh:borderFills", BORDER_FILL, BORDER_FILL_COUNT, 1),
+    ] {
+        let existing = of(tag);
+        let olds = by_id(before, list, &format!("hh:{el}"));
+        let news = by_id(after, list, &format!("hh:{el}"));
+        let mut added: Vec<(i64, &Element)> = news.iter().filter(|(id, _)| !olds.contains_key(id)).map(|(id, e)| (*id, *e)).collect();
+        if added.is_empty() {
+            continue;
+        }
+        added.sort_by_key(|(id, _)| *id);
+        let (&last, &first) = (existing.last()?, existing.first()?);
+        let level = recs.get(first).map(|x| x.1).unwrap_or(1);
+        let mut out = Vec::new();
+        for (id, new) in &added {
+            let src = source.get(&(el, *id)).copied().flatten();
+            let data = if el == "borderFill" && src.is_none() {
+                let templates: Vec<&[u8]> = existing.iter().filter_map(|&k| recs.get(k).map(|x| x.2.as_slice())).collect();
+                border_fill(&templates, new)
+            } else {
+                let src_id = src.unwrap_or(first_id);
+                let k = *existing.get(usize::try_from(src_id - first_id).ok()?)?;
+                let mut d = recs.get(k)?.2.clone();
+                let old = olds.get(&src_id)?;
+                match el {
+                    "charPr" => patch_char(&mut d, old, new),
+                    "paraPr" => patch_para(&mut d, old, new),
+                    _ => {}
+                }
+                d
+            };
+            out.push((tag, level, data));
+        }
+        if let Some(c) = counts.get_mut(count_at) {
+            *c += out.len() as i64;
+        }
+        after_rec.entry(last).or_default().extend(out);
+    }
+
+    // fonts: each language's go after the last font of that language
+    let (old_fonts, new_fonts) = (fonts(before), fonts(after));
+    let faces = of(FACE_NAME);
+    let mut pos = 0usize;
+    for k in 0..LANGS.len() {
+        let n = counts.get(FONT_COUNT + k).copied().unwrap_or(0).max(0) as usize;
+        let have = old_fonts.get(k).map(Vec::len).unwrap_or(0);
+        let names: Vec<String> = new_fonts.get(k).map(|l| l.iter().skip(have).cloned().collect()).unwrap_or_default();
+        pos += n;
+        if names.is_empty() {
+            continue;
+        }
+        let level = faces.first().and_then(|&f| recs.get(f)).map(|x| x.1).unwrap_or(1);
+        let new: Vec<Rec> = names.iter().map(|nm| (FACE_NAME, level, face_name(nm))).collect();
+        match (pos.checked_sub(1).and_then(|p| faces.get(p)), faces.first()) {
+            (Some(&prev), _) => after_rec.entry(prev).or_default().extend(new),
+            (None, Some(&first)) => before_rec.entry(first).or_default().extend(new),
+            (None, None) => return None,
+        }
+        if let Some(c) = counts.get_mut(FONT_COUNT + k) {
+            *c += names.len() as i64;
+        }
+    }
+    if after_rec.is_empty() && before_rec.is_empty() {
+        return None;
+    }
+    if let Some(m) = recs.get_mut(mapping) {
+        m.2 = counts.iter().flat_map(|c| (*c as i32).to_le_bytes()).collect();
+    }
+    let mut out = Vec::with_capacity(recs.len());
+    for (k, rec) in recs.into_iter().enumerate() {
+        out.extend(before_rec.remove(&k).unwrap_or_default());
+        out.push(rec);
+        out.extend(after_rec.remove(&k).unwrap_or_default());
+    }
+    Some(out)
 }

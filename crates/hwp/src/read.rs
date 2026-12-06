@@ -46,7 +46,7 @@ fn round_even(x: f64) -> i64 {
 
 pub(crate) const OLE_SIG: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 /// One stream, compressed or not.
-const MAX_STREAM: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_STREAM: u64 = 256 * 1024 * 1024;
 /// All streams read, as stored and once uncompressed (each counts against this).
 const MAX_TOTAL: usize = 1024 * 1024 * 1024;
 const MAX_STREAMS: usize = 65_536;
@@ -75,6 +75,7 @@ pub(crate) const PARA_HEADER: u32 = TAG_BEGIN + 50;
 pub(crate) const PARA_TEXT: u32 = TAG_BEGIN + 51;
 pub(crate) const PARA_CHAR_SHAPE: u32 = TAG_BEGIN + 52;
 pub(crate) const PARA_LINE_SEG: u32 = TAG_BEGIN + 53;
+pub(crate) const PARA_RANGE_TAG: u32 = TAG_BEGIN + 54;
 pub(crate) const CTRL_HEADER: u32 = TAG_BEGIN + 55;
 pub(crate) const LIST_HEADER: u32 = TAG_BEGIN + 56;
 const PAGE_DEF: u32 = TAG_BEGIN + 57;

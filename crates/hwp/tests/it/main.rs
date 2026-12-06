@@ -133,8 +133,13 @@ fn the_sweep_seed_reads_whole() {
         let objects: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter()).collect();
         assert!(objects.iter().any(|o| matches!(o, craft_wordmodel::InlineObject::Group { .. })), "no group");
         assert!(doc.passthrough.contains_key(craft_hwp::FILE_KEY), "the file is kept");
+        // written back unedited, it is the file read
+        let file = hwp(&doc_info(), &section(), compressed);
+        assert!(craft_hwp::write(&doc).unwrap() == file, "an unedited save changes nothing");
         // written as a new file, it reads back with its text and table
-        let again = craft_hwp::read(&craft_hwp::write(&doc).unwrap()).unwrap();
+        let mut fresh = doc.clone();
+        fresh.passthrough.remove(craft_hwp::FILE_KEY);
+        let again = craft_hwp::read(&craft_hwp::write(&fresh).unwrap()).unwrap();
         let back: Vec<&str> = again.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.as_str()).collect();
         assert!(back.contains(&"한글 문서"), "{back:?}");
         assert!(again.body.iter().any(|b| b.as_table().is_some()), "the table written");
@@ -160,16 +165,37 @@ fn damaged_files_never_panic() {
     });
 }
 
-/// What a damaged file reads as is written as a new file without a panic or a hang. Each case
+/// The first body paragraph with text, else the first one, to type into.
+fn first_para(doc: &mut craft_wordmodel::Document) -> Option<&mut craft_wordmodel::Paragraph> {
+    let k = doc
+        .body
+        .iter()
+        .position(|b| b.as_para().is_some_and(|p| !p.text.is_empty()))
+        .or_else(|| doc.body.iter().position(|b| b.as_para().is_some()))?;
+    match std::sync::Arc::make_mut(doc.body.get_mut(k)?) {
+        craft_wordmodel::Block::Para(p) => Some(p),
+        _ => None,
+    }
+}
+
+/// What a damaged file reads as is written back, edited and not, and as a new file, without a
+/// panic or a hang. Each case
 /// has longer than a read: a table declaring rows it doesn't hold is read as up to the reader's
 /// budget of made cells (200,000, from a few hundred bytes), and writing that many cells is
 /// bounded but takes seconds in a debug build.
 #[test]
 fn damaged_files_write_without_panicking() {
+    // written back unedited and with text typed into its first paragraph, and as a new file
     fn read_and_write(b: &[u8]) {
-        if let Ok(doc) = craft_hwp::read(b) {
-            let _ = craft_hwp::write(&doc);
+        let Ok(mut doc) = craft_hwp::read(b) else { return };
+        let _ = craft_hwp::write(&doc);
+        if let Some(p) = first_para(&mut doc) {
+            let props = p.runs.first().map(|r| r.props.clone()).unwrap_or_default();
+            let _ = p.insert_text(0, "새 ", &props);
         }
+        let _ = craft_hwp::write(&doc);
+        doc.passthrough.remove(craft_hwp::FILE_KEY);
+        let _ = craft_hwp::write(&doc);
     }
     let config = |label, rounds| HammerConfig::new(label, rounds).with_timeout(std::time::Duration::from_secs(120));
     let (info, sec) = (doc_info(), section());
@@ -207,11 +233,50 @@ fn local_samples_read() {
         assert!(craft_hwp::sniff(&bytes), "sample #{} is not recognised", k + 1);
         let doc = craft_hwp::read(&bytes).unwrap_or_else(|e| panic!("sample #{} did not read: {e}", k + 1));
         assert!(!doc.body.is_empty(), "sample #{} has an empty body", k + 1);
-        // written as a new file, it reads back with as much text
-        let written = craft_hwp::write(&doc).unwrap_or_else(|e| panic!("sample #{} did not write: {e}", k + 1));
-        let again = craft_hwp::read(&written).unwrap_or_else(|e| panic!("sample #{} written did not read: {e}", k + 1));
         let chars = |d: &craft_wordmodel::Document| d.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.chars().count()).sum::<usize>();
+        // written back unedited, it is the file read
+        let same = craft_hwp::write(&doc).unwrap_or_else(|e| panic!("sample #{} did not write back: {e}", k + 1));
+        assert!(same == bytes, "sample #{}: an unedited save changes the file", k + 1);
+        // with text typed into a paragraph, it reads back with that text and the rest as it was
+        let mut typed = doc.clone();
+        let p = first_para(&mut typed).unwrap_or_else(|| panic!("sample #{} has no paragraph", k + 1));
+        let props = p.runs.first().map(|r| r.props.clone()).unwrap_or_default();
+        p.insert_text(0, "새 ", &props).unwrap();
+        let out = craft_hwp::write(&typed).unwrap_or_else(|e| panic!("sample #{} edited did not write back: {e}", k + 1));
+        let again = craft_hwp::read(&out).unwrap_or_else(|e| panic!("sample #{} edited and written did not read: {e}", k + 1));
+        assert_eq!(chars(&again), chars(&doc) + 2, "sample #{}: the body's text, edited, written back and read again", k + 1);
+        assert!(again.body.iter().filter_map(|b| b.as_para()).any(|p| p.text.starts_with("새 ")), "sample #{}: the typed text", k + 1);
+        // written as a new file, it reads back with as much text
+        let mut fresh = doc.clone();
+        fresh.passthrough.remove(craft_hwp::FILE_KEY);
+        let written = craft_hwp::write(&fresh).unwrap_or_else(|e| panic!("sample #{} did not write: {e}", k + 1));
+        let again = craft_hwp::read(&written).unwrap_or_else(|e| panic!("sample #{} written did not read: {e}", k + 1));
         assert_eq!(chars(&again), chars(&doc), "sample #{}: the body's text, written and read again", k + 1);
     }
-    println!("{} samples read and written", files.len());
+    println!("{} samples read, written back and written", files.len());
+}
+
+/// Formatting goes back into the file read: a paragraph made bold reads back bold, its new
+/// character shape added to DocInfo as a copy of the one it had, and the other paragraphs keep
+/// theirs. The file is one this crate wrote, so its DocInfo has the shapes to copy.
+#[test]
+fn a_paragraph_made_bold_is_saved_back_bold() {
+    let mut seed = craft_hwp::read(&hwp(&doc_info(), &section(), false)).unwrap();
+    seed.passthrough.remove(craft_hwp::FILE_KEY);
+    let file = craft_hwp::write(&seed).unwrap();
+    let mut doc = craft_hwp::read(&file).unwrap();
+    let bold = |d: &craft_wordmodel::Document| -> Vec<bool> {
+        d.body.iter().filter_map(|b| b.as_para()).filter(|p| !p.text.is_empty()).map(|p| p.runs.iter().all(|r| r.props.bold == Some(true))).collect()
+    };
+    assert!(bold(&doc).iter().all(|b| !b), "nothing is bold yet");
+    let p = first_para(&mut doc).unwrap();
+    for r in &mut p.runs {
+        r.props.bold = Some(true);
+    }
+    let (out, report) = craft_hwp::write_reported(&doc, &craft_hwp::WriteOptions::default()).unwrap();
+    assert!(!report.skipped.iter().any(|s| s.contains("formatting")), "{report:?}");
+    let again = craft_hwp::read(&out).unwrap();
+    let after = bold(&again);
+    assert_eq!(after.first(), Some(&true), "the paragraph made bold");
+    assert!(after.iter().skip(1).all(|b| !b), "the others as they were: {after:?}");
 }

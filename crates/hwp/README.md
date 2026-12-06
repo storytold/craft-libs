@@ -46,9 +46,30 @@ Reading:
 - Compressed documents are inflated stream by stream. Password-protected and distribution-only
   documents (Hancom: 배포용) give `HwpError::Protected`.
 - The file read is kept in `Document::passthrough` under `FILE_KEY`, and each paragraph's source
-  paragraph in `Document::kept` (`craft_hwpx::KEPT_FORMAT`), for a writer to come.
+  paragraph in `Document::kept` (`craft_hwpx::KEPT_FORMAT`), for saving edits back into it.
 
-Writing:
+Writing a document read from an HWP file (its file kept under `FILE_KEY`) saves the edits into a
+copy of that file:
+
+- The reader's element trees and the edited document go to `craft-hwpx`'s write-back
+  (`craft_hwpx::owpml::plan`), which writes the edits into them as it writes them into an HWPX
+  file, so both formats save the same way. What changed becomes records.
+- A paragraph whose text changed gets new text and character shape records, without its layout
+  cache, so Hancom lays it out again; its controls keep their records. A new paragraph copies the
+  shape and style of the one it follows; a deleted one loses its records; list headers count
+  their paragraphs again. A table written again by the write-back replaces the table's records,
+  keeping its position settings; a new table is modelled on a table of the document. Pictures
+  removed, resized or added are written, new ones as BIN_DATA records and BinData streams.
+- New character shapes, paragraph shapes, border fills and fonts are added to DocInfo, each a
+  copy of the record it was made from with only the changed fields set. When DocInfo can't take
+  them, only the text edits are written, and the save says so.
+- Every other record keeps its bytes, and every other stream and storage of the compound file
+  too. Saved unedited, the file is the same, byte for byte.
+- As for HWPX, what the write-back can't write (text between controls, for one) is left out,
+  logged and listed in the `SaveReport`; a section that nests its records deeper than the
+  write-back follows is kept as it was.
+
+Writing any other document makes a new file:
 
 - The document is first written as a new HWPX by `craft-hwpx`, and that package's header and
   sections become records, so both formats write the same way: DocInfo (fonts, border fills,
@@ -60,8 +81,6 @@ Writing:
 - What the HWPX writer leaves out is left out here too. Objects this writer can't write yet
   (other shapes, equations, form objects) are left out of their paragraph, whose text is kept.
   Both are logged and listed in the `SaveReport`.
-- A document read from an HWP file is written as a new file too. Not yet: saving edits into a
-  copy of the file read, keeping what the model doesn't hold.
 
 ## Sources
 
@@ -87,9 +106,10 @@ document.
 
 ## Tests
 
-`cargo test -p craft-hwp`. A folder of real documents can be read, and each written as a new
-file and read again, too:
-`CRAFT_HWP_SAMPLES=/path/to/folder cargo test -p craft-hwp --test it local_samples`. Without the
+`cargo test -p craft-hwp`. A folder of real documents can be checked too (each read, saved back
+unedited and edited, and written as a new file):
+`CRAFT_HWP_SAMPLES=/path/to/folder cargo test -p craft-hwp -- local_samples records_round_trip` (the second
+checks that every section's records, kept as they are, are written back byte for byte). Without the
 variable the test says it was skipped and passes; `CRAFT_HWP_SAMPLES_REQUIRED=1` makes a missing
 folder fail.
 

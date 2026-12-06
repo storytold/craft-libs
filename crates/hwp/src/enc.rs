@@ -3,7 +3,7 @@
 //!
 //! 본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
 
-use crate::read::{CHAR_CONTROLS, CTRL_HEADER, LIST_HEADER, MEMO_LIST, PARA_CHAR_SHAPE, PARA_HEADER, PARA_TEXT, TABLE};
+use crate::read::{CHAR_CONTROLS, CTRL_HEADER, HWP_REC, INLINE_CONTROLS, LIST_HEADER, MEMO_LIST, PARA_CHAR_SHAPE, PARA_HEADER, PARA_TEXT, TABLE};
 use craft_hwpx::owpml::Element;
 
 /// High bit of PARA_HEADER's character count: the last paragraph of its list.
@@ -60,6 +60,10 @@ pub(crate) const MAX_DEPTH: usize = 256;
 
 /// One record: tag, level, data.
 pub(crate) type Rec = (u32, u32, Vec<u8>);
+
+pub(crate) fn u16_at(d: &[u8], o: usize) -> u16 {
+    d.get(o..o + 2).and_then(|b| b.try_into().ok()).map(u16::from_le_bytes).unwrap_or(0)
+}
 
 pub(crate) fn u32_at(d: &[u8], o: usize) -> u32 {
     d.get(o..o + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes).unwrap_or(0)
@@ -130,6 +134,91 @@ pub(crate) fn t_units(t: &Element, shape: u32, out: &mut Text) -> Option<()> {
 
 pub(crate) fn run_shape(run: &Element) -> u32 {
     num(run, "charPrIDRef").clamp(0, i64::from(u32::MAX)) as u32
+}
+
+/// The text of a paragraph's text runs (`None`: something in them the writer cannot place).
+pub(crate) fn element_text(p: &Element) -> Option<Text> {
+    let mut out = Vec::new();
+    for run in p.children.iter().filter(|c| c.tag == "hp:run") {
+        let shape = run_shape(run);
+        for t in run.children.iter().filter(|c| c.tag == "hp:t") {
+            t_units(t, shape, &mut out)?;
+        }
+    }
+    Some(out)
+}
+
+/// The tables a paragraph holds (in its runs), in order.
+pub(crate) fn tables_of(p: &Element) -> Vec<&Element> {
+    p.children.iter().filter(|c| c.tag == "hp:run").flat_map(|r| r.children.iter().filter(|c| c.tag == "hp:tbl")).collect()
+}
+
+pub(crate) fn rec_of(p: &Element) -> Option<usize> {
+    p.get(HWP_REC).and_then(|v| v.parse().ok())
+}
+
+/// The record of the first source paragraph inside `el` (none: a table the write-back made).
+pub(crate) fn first_rec(el: &Element) -> Option<usize> {
+    el.iter("hp:p").find_map(rec_of)
+}
+
+/// One piece of a paragraph's PARA_TEXT: its WCHARs, where it starts, and whether it is text
+/// (characters, tabs, line breaks, special spaces) or a control kept as it is.
+pub(crate) struct Tok {
+    pub(crate) w: Vec<u16>,
+    pub(crate) pos: usize,
+    pub(crate) unit: Option<Unit>,
+}
+
+impl Tok {
+    /// An extended control: one with a CTRL_HEADER (section settings, tables, objects ...).
+    pub(crate) fn extended(&self) -> bool {
+        self.unit.is_none() && self.w.len() == 8 && self.w.first().is_some_and(|c| *c < 32 && !INLINE_CONTROLS.contains(c))
+    }
+}
+
+/// PARA_TEXT as pieces, up to the paragraph end mark.
+pub(crate) fn tokens(data: &[u8]) -> Vec<Tok> {
+    let w: Vec<u16> = data.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(&c) = w.get(i) {
+        if c == 13 {
+            break;
+        }
+        let (len, unit) = if c >= 32 {
+            let lo = w.get(i + 1).copied().filter(|lo| (0xD800..=0xDBFF).contains(&c) && (0xDC00..=0xDFFF).contains(lo));
+            match lo {
+                Some(lo) => (2, char::from_u32(0x10000 + ((u32::from(c) - 0xD800) << 10) + u32::from(lo) - 0xDC00).map(Unit::Char)),
+                None => (1, char::from_u32(u32::from(c)).filter(|_| !(0xD800..=0xDFFF).contains(&c)).map(Unit::Char)),
+            }
+        } else if c == 9 {
+            (8, Some(Unit::Tab))
+        } else if CHAR_CONTROLS.contains(&c) {
+            (1, matches!(c, 10 | 30 | 31).then_some(Unit::Code(c)))
+        } else {
+            (8, None)
+        };
+        let end = (i + len).min(w.len());
+        out.push(Tok { w: w.get(i..end).unwrap_or(&[]).to_vec(), pos: i, unit });
+        i = end;
+    }
+    out
+}
+
+/// PARA_CHAR_SHAPE as (start, shape id), in order.
+pub(crate) fn shape_runs(data: &[u8]) -> Vec<(u32, u32)> {
+    let mut v: Vec<(u32, u32)> = data.as_chunks::<8>().0.iter().map(|b| (u32_at(b, 0), u32_at(b, 4))).collect();
+    v.sort_by_key(|s| s.0);
+    v
+}
+
+/// The shape of the last run starting at or before `pos` (the first run's before it), `runs`
+/// in order as [`shape_runs`] gives them: found by halving, as a paragraph can have a hundred
+/// thousand runs and a picture edit asks for every character's.
+pub(crate) fn shape_at(runs: &[(u32, u32)], pos: usize) -> u32 {
+    let k = runs.partition_point(|r| r.0 as usize <= pos);
+    k.checked_sub(1).and_then(|k| runs.get(k)).or(runs.first()).map(|r| r.1).unwrap_or(0)
 }
 
 /// A paragraph's records rebuilt: PARA_HEADER data (counts and mask set, the last-in-list bit
@@ -1386,6 +1475,25 @@ mod tests {
         let sec = crate::read::section(&encode(&recs));
         let h = sec.iter("hp:pageHiding").next().unwrap_or_else(|| panic!("{sec:?}"));
         assert_eq!((h.get("hideHeader"), h.get("hideFooter"), h.get("hidePageNum")), (Some("1"), Some("0"), Some("1")));
+    }
+    /// The shape at a position is the last run's starting at or before it, the first run's
+    /// before any: the same as going through the runs, for every position of a sorted list.
+    #[test]
+    fn shape_at_finds_the_run_by_halving() {
+        let runs = shape_runs(
+            &[(0u32, 7u32), (3, 8), (3, 9), (10, 4)]
+                .iter()
+                .flat_map(|(a, b)| a.to_le_bytes().into_iter().chain(b.to_le_bytes()))
+                .collect::<Vec<u8>>(),
+        );
+        let scan = |pos: usize| runs.iter().take_while(|r| r.0 as usize <= pos).last().or(runs.first()).map(|r| r.1).unwrap_or(0);
+        for pos in 0..14 {
+            assert_eq!(shape_at(&runs, pos), scan(pos), "at {pos}");
+        }
+        assert_eq!(shape_at(&[(5, 2)], 0), 2, "before the first run");
+        assert_eq!(shape_at(&[], 3), 0);
+        let many: Vec<(u32, u32)> = (0..100_000).map(|k| (k, k % 2)).collect();
+        assert!((0..100_000usize).all(|pos| shape_at(&many, pos) == (pos % 2) as u32));
     }
     /// A paragraph changing shape more often than the header can count keeps the count equal to
     /// the shapes written: past 65,535 the text keeps the last shape, every character written.
