@@ -960,7 +960,30 @@ impl Builder<'_> {
         let mut rp = self.doc.styles.resolve_para_in(&p.props, ts.map(|s| &s.para));
         let mark_rc = self.doc.styles.resolve_char_in(style, ts.map(|s| &s.chr), &p.mark);
         let heading = self.list_heading(p, &mut rp);
-        let para_pr = self.t.para_id_in(&rp, mark_rc.size, heading);
+        // A line height becomes a percentage of the size the reader measured it from: the size of
+        // most of the text, or the biggest when that is much bigger. The mark's size made
+        // percentages of other text (180% read back as 500%, 160% as 100%).
+        let mut weight: Vec<(f32, usize)> = Vec::new();
+        let mut at = 0usize;
+        for r in &p.runs {
+            let n = p.text.get(at..at + r.len).map_or(0, |t| t.chars().count());
+            at += r.len;
+            if n == 0 {
+                continue;
+            }
+            let size = self.doc.styles.resolve_char_in(style, ts.map(|s| &s.chr), &r.props).size;
+            match weight.iter_mut().find(|(s, _)| *s == size) {
+                Some((_, w)) => *w += n,
+                None => weight.push((size, n)),
+            }
+        }
+        let biggest = weight.iter().map(|(s, _)| *s).fold(0.0f32, f32::max);
+        let line_size = match weight.iter().max_by(|a, b| (a.1, a.0).partial_cmp(&(b.1, b.0)).unwrap_or(std::cmp::Ordering::Equal)) {
+            Some(&(main, _)) if biggest * 5.0 <= main * 6.0 => main,
+            Some(_) => biggest,
+            None => mark_rc.size,
+        };
+        let para_pr = self.t.para_id_in(&rp, line_size, heading);
         let mark = self.t.char_id(&mark_rc);
         let style_id = self.style_id(style);
         let size = p.runs.first().map(|r| self.doc.styles.resolve_char_in(style, ts.map(|s| &s.chr), &r.props).size).unwrap_or(mark_rc.size);
@@ -1020,7 +1043,7 @@ impl Builder<'_> {
                             cur.runs.push((id, format!("<hp:t>{}</hp:t>", std::mem::take(&mut inner))));
                         }
                         // the rest of the paragraph: same style, no second list number
-                        let rest = if heading == NO_HEADING { para_pr } else { self.t.para_id(&rp, mark_rc.size) };
+                        let rest = if heading == NO_HEADING { para_pr } else { self.t.para_id(&rp, line_size) };
                         let mut next = OutPara { style: style_id, ..OutPara::empty(rest, mark) };
                         next.page_break = ch == craft_wordmodel::para::PAGE_BREAK;
                         next.column_break = ch == craft_wordmodel::para::COLUMN_BREAK;

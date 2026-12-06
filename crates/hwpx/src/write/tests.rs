@@ -723,3 +723,25 @@ fn new_hwpx_least_line_heights_are_written_as_percentages() {
     };
     assert!((line - 16.56).abs() < 0.2, "{line}");
 }
+
+/// A line height is written as a percentage of the size of the paragraph's text, as the reader
+/// measures it, not of its mark's size: text bigger than its mark kept its line height.
+#[test]
+fn new_hwpx_line_heights_are_percentages_of_the_texts_size() {
+    let mut doc = craft_wordmodel::Document::from_text("큰 글자 문단");
+    if let Some(craft_wordmodel::Block::Para(p)) = doc.body.first_mut().map(std::sync::Arc::make_mut) {
+        for r in &mut p.runs {
+            r.props.size = Some(18.0);
+        }
+        p.mark.size = Some(10.0);
+        p.props.line_spacing = Some(craft_wordmodel::props::LineSpacing::Exactly(32.4));
+    }
+    let (bytes, _) = new_hwpx(&doc).unwrap();
+    let back = crate::read(&bytes).unwrap();
+    let p = back.body.iter().find_map(|b| b.as_para()).unwrap();
+    let line = match p.props.line_spacing {
+        Some(craft_wordmodel::props::LineSpacing::Exactly(v) | craft_wordmodel::props::LineSpacing::AtLeast(v)) => v,
+        other => panic!("{other:?}"),
+    };
+    assert!((line - 32.4).abs() < 0.5, "{line}");
+}
