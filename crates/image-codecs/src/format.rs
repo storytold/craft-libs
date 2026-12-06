@@ -300,12 +300,23 @@ pub(crate) fn missing_feature(format: Format) -> Option<&'static str> {
     (!enabled).then_some(feature)
 }
 
-/// Capability table. `read`/`write` reflect the current build's features.
+/// Capability table. `read`/`write` reflect the current build's features: a `web-lean` browser
+/// build reads and writes only PNG, JPEG, WebP, GIF and BMP ([`crate::WEB_LEAN`]).
 pub fn caps(format: Format) -> FormatCaps {
     let caps = format_caps(format);
-    if missing_feature(format).is_some() { FormatCaps { read: false, write: false, ..caps } } else { caps }
+    let caps = if missing_feature(format).is_some() { FormatCaps { read: false, write: false, ..caps } } else { caps };
+    web_lean_caps(caps, format, crate::WEB_LEAN)
 }
 
+/// `caps` as a `web-lean` build (`lean`) has it: only PNG, JPEG, WebP, GIF and BMP stay readable and writable.
+fn web_lean_caps(caps: FormatCaps, format: Format, lean: bool) -> FormatCaps {
+    if lean && !matches!(format, Format::Png | Format::Jpeg | Format::WebP | Format::Gif | Format::Bmp) {
+        return FormatCaps { read: false, write: false, ..caps };
+    }
+    caps
+}
+
+/// [`caps`] before `web-lean`.
 fn format_caps(format: Format) -> FormatCaps {
     let base = FormatCaps {
         read: true,
@@ -688,4 +699,27 @@ fn looks_like_tga(b: &[u8]) -> bool {
 pub fn from_extension(ext: &str) -> Option<Format> {
     let ext = ext.rsplit(['.', '/', '\\']).next().unwrap_or(ext).to_ascii_lowercase();
     Format::ALL.into_iter().find(|f| f.extensions().contains(&ext.as_str()))
+}
+
+#[cfg(test)]
+mod web_lean_tests {
+    use super::*;
+
+    /// A `web-lean` build reads and writes the common web formats and nothing else, and says so in
+    /// `caps` so a caller can tell before it decodes.
+    #[test]
+    fn web_lean_keeps_only_the_common_web_formats() {
+        let kept = [Format::Png, Format::Jpeg, Format::WebP, Format::Gif, Format::Bmp];
+        for format in [Format::Tiff, Format::OpenExr, Format::Jxl, Format::Jp2, Format::Dds, Format::Fits, Format::Pnm].into_iter().chain(kept) {
+            let full = format_caps(format);
+            let lean = web_lean_caps(full, format, true);
+            if kept.contains(&format) {
+                assert_eq!((lean.read, lean.write), (full.read, full.write), "{format:?} stays as it is");
+            } else {
+                assert!(!lean.read && !lean.write, "{format:?} is left out");
+            }
+            let normal = web_lean_caps(full, format, false);
+            assert_eq!((normal.read, normal.write), (full.read, full.write), "{format:?} without web-lean");
+        }
+    }
 }
