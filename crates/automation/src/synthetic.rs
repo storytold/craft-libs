@@ -116,9 +116,10 @@ const NODE_POINT: [&str; 4] = ["id", "label", "fx", "fy"];
 /// The point fields besides the node's.
 const PLACE: [&str; 5] = ["x", "y", "coordinates", "page", "control"];
 
-/// Whether `p` names a point, of any form.
+/// Whether `p` names a point, of any form, or gives a fraction (`fx`, `fy`) that only a node point takes, which
+/// [`At::from_params`] then refuses without a node.
 fn names_point(p: &Params<'_>) -> bool {
-    ["x", "y", "control", "id", "label"].iter().any(|field| p.0.get(*field).is_some())
+    ["x", "y", "control", "id", "label", "fx", "fy"].iter().any(|field| p.0.get(*field).is_some())
 }
 
 impl At {
