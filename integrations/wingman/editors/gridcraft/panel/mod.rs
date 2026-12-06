@@ -10,10 +10,17 @@ mod vision;
 mod workbook;
 
 use crate::SheetApp;
-pub use craft_wingman::set_config_dir;
 use craft_wingman::{Mode, pixels, snap};
 pub(crate) use panel::{ribbon_tile, show};
 use serde_json::{Value, json};
+
+/// A no-preferences run must not read or create the user's Wingman settings.
+pub fn set_config_dir(dir: std::path::PathBuf) {
+    if std::env::var_os("GRIDCRAFT_NO_PREFS").is_none() {
+        craft_wingman::set_config_dir(dir);
+    }
+}
+
 impl craft_wingman::Labels for crate::i18n::Language {
     fn tr(self, key: &str) -> &str {
         // Preserve the workbook vocabulary and the existing translations of the shared UI.

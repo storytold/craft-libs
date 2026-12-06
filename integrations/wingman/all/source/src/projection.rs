@@ -9,6 +9,8 @@ use std::{
 };
 
 const EDITORS: [&str; 8] = ["deckcraft", "designcraft", "filmcraft", "gridcraft", "pdfcraft", "photocraft", "soundcraft", "wordcraft"];
+#[cfg(test)]
+mod checkout_tests;
 type Prepared = (PathBuf, PathBuf, Vec<PathBuf>);
 
 enum Entry {
@@ -125,7 +127,17 @@ pub(super) fn prepare(workspace: &Path, file: &Path) -> Result<Prepared, String>
         .find(|name| workspace.join("apps").join(name).join("Cargo.toml").is_file())
         .ok_or_else(|| format!("unrecognized Craft workspace at {}", workspace.display()))?;
     let rel = file.strip_prefix(workspace).map_err(|e| e.to_string())?;
-    let mut changed = super::delta::apply(editor, workspace)?;
+    // Cargo compiles each package separately. Relative includes still see the
+    // native workspace layout; a neighboring package projects its own edits.
+    let package = file
+        .ancestors()
+        .skip(1)
+        .take_while(|p| *p != workspace)
+        .find(|p| p.join("Cargo.toml").is_file())
+        .ok_or_else(|| format!("no editor package contains {}", file.display()))?
+        .strip_prefix(workspace)
+        .map_err(|e| e.to_string())?;
+    let mut changed = super::delta::apply(editor, workspace, package, rel)?;
     let wrapped = fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let native = if let Some(bytes) = changed.get(rel) {
         std::str::from_utf8(bytes).map_err(|e| format!("{}: {e}", rel.display()))?.to_owned()

@@ -5044,6 +5044,7 @@ version = "0.1.0"
 name = "craft-wingman-source"
 version = "0.1.0"
 dependencies = [
+ "craft-wingman-hosts",
  "junction",
  "sha2 0.11.1",
 ]

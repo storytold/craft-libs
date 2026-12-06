@@ -30,7 +30,7 @@ pub(super) fn launcher(app: &DesignApp, ui: &mut egui::Ui) -> Option<(egui::Id, 
 }
 
 pub(super) fn close_if_unavailable(app: &mut DesignApp) {
-    if app.wingman_open && !available(app) {
+    if app.wingman_open && !app.ui.show_wingman_pane {
         app.wingman_open = false;
         app.wingman.close();
     }
@@ -38,7 +38,7 @@ pub(super) fn close_if_unavailable(app: &mut DesignApp) {
 
 pub(super) fn pane(app: &mut DesignApp, ui: &mut egui::Ui) {
     close_if_unavailable(app);
-    if !app.wingman_open {
+    if !app.wingman_open || !available(app) {
         return;
     }
     let fill = crate::theme::Tokens::get(ui.ctx()).app_bar;
@@ -47,6 +47,7 @@ pub(super) fn pane(app: &mut DesignApp, ui: &mut egui::Ui) {
     app.wingman = chat;
     if closed {
         app.wingman_open = false;
+        app.wingman.close();
     }
 }
 
@@ -81,7 +82,7 @@ fn actions() -> Vec<Action> {
             "type.char",
             "Text",
             "Format the native text range or selected text frames. Size is points; tracking is thousandths of an em.",
-            json!({"fontFamily":{"type":"string"},"fontStyle":{"type":"string"},"size":{"type":"number","minimum":designcraft_engine::cmd::text::MIN_TYPE_SIZE,"maximum":designcraft_engine::cmd::text::MAX_TYPE_SIZE},"tracking":{"type":"number","minimum":-1000,"maximum":10000},"underline":{"type":"boolean"}}),
+            json!({"fontFamily":{"type":"string"},"fontStyle":{"type":"string"},"size":{"type":"number","minimum":designcraft_doc::MIN_TYPE_SIZE,"maximum":designcraft_doc::MAX_TYPE_SIZE},"tracking":{"type":"number","minimum":-1000,"maximum":10000},"underline":{"type":"boolean"}}),
             &[],
         ),
         action(
@@ -310,6 +311,9 @@ impl Host for DesignApp {
         let d = self.session.active().ok_or("No layout document is open")?;
         if !spec.command().is_empty() && (self.ui.dialog.is_some() || d.interaction.is_some()) {
             return Err("Finish the current dialog or canvas gesture before editing".into());
+        }
+        if matches!(name, "fill_frames" | "stroke_frames") && d.selection.items.is_empty() {
+            return Err("Select a frame before changing its fill or stroke".into());
         }
         let offset = args["offset"].as_u64().unwrap_or(0) as usize;
         match name {

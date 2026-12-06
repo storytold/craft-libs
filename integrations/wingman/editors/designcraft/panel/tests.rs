@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn temporarily_hiding_panels_remembers_the_open_pane() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.show_wingman_pane = true;
+    app.wingman_open = true;
+    app.ui.hidden_panels = 1;
+    close_if_unavailable(&mut app);
+    assert!(!available(&app) && app.wingman_open);
+    app.ui.hidden_panels = 0;
+    app.ui.screen_mode = crate::ScreenMode::Presentation;
+    close_if_unavailable(&mut app);
+    assert!(!available(&app) && app.wingman_open);
+    app.ui.screen_mode = crate::ScreenMode::Normal;
+    assert!(available(&app) && app.wingman_open);
+    app.ui.show_wingman_pane = false;
+    close_if_unavailable(&mut app);
+    assert!(!app.wingman_open);
+}
+
+#[test]
+fn frame_styling_does_not_change_new_object_defaults() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let defaults = app.session.active().unwrap().doc.settings.new_object.clone();
+    assert!(app.call("fill_frames", &json!({"swatch":"[Black]"})).is_err());
+    assert!(app.call("stroke_frames", &json!({"weight":9})).is_err());
+    assert_eq!(app.session.active().unwrap().doc.settings.new_object, defaults);
+}
+
+#[test]
 fn document_tools_are_scoped_and_edits_use_native_undo() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     assert!(!app.ui.show_wingman_pane);

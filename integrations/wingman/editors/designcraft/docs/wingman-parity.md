@@ -7,7 +7,7 @@
 | Editor workflow | What Wingman can do | Relevant tools |
 | --- | --- | --- |
 | Frames and layers | Add a frame or layer; inspect the active selection before changing it. | `create_frame`, `create_layer`, `inspect_context` |
-| Typography and appearance | Style a text range, stroke selected frames and inspect page colors. | `format_text`, `stroke_frames` |
+| Typography and appearance | Style a text range, fill or stroke selected frames, list swatch names, or define a swatch. | `format_text`, `fill_frames`, `stroke_frames`, `inspect_context`, `define_swatch` |
 | Native design tools | Find document commands for tables, Pathfinder, styles or guides and apply their declared arguments. | `find_design_command`, `read_design_command`, `edit_design_command` |
 | Placed artwork | Use the normal picker to place external artwork; the agent can subsequently act on its frame. | Editor UI |
 

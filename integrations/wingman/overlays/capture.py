@@ -77,7 +77,7 @@ def verify(repo, base, feature, payload, paths):
             raise ValueError(f"{repo.name}: native patch added or omitted an input")
 
 
-def run(apps_dir, write):
+def run(apps_dir):
     metadata = json.loads(INDEX.read_text(encoding="utf-8"))
     for app, record in metadata["apps"].items():
         repo = apps_dir / app
@@ -87,32 +87,24 @@ def run(apps_dir, write):
         paths = [p for p in changed if native(app, p)]
         if not paths:
             raise ValueError(f"{app}: unexpectedly empty native patch")
-        dest = EDITORS / app / "native.patch"
-        if write:
-            payload = git(repo, "-c", "core.quotePath=true", "diff", "--no-ext-diff", "--no-textconv",
-                          "--diff-algorithm=myers", "--no-indent-heuristic", "--no-renames", "--binary",
-                          "--full-index", "--unified=3", "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
-                          base, feature, "--", *paths)
-        else:
-            payload = dest.read_bytes()
-        digest = hashlib.sha256(payload).hexdigest()
-        if not write and digest != record["sha256"]:
-            raise ValueError(f"{app}: digest mismatch: {dest}")
+        dest = EDITORS / app / f"{app}.patch"
+        payload = git(repo, "-c", "core.quotePath=true", "diff", "--no-ext-diff", "--no-textconv",
+                      "--diff-algorithm=myers", "--no-indent-heuristic", "--no-renames", "--binary",
+                      "--full-index", "--unified=3", "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
+                      base, feature, "--", *paths)
+        if hashlib.sha256(payload).hexdigest() != record["sha256"]:
+            raise ValueError(f"{app}: original capture changed")
+        if hashlib.sha256(dest.read_bytes()).hexdigest() != record.get("integration_sha256", record["sha256"]):
+            raise ValueError(f"{app}: current integration digest mismatch: {dest}")
         verify(repo, base, feature, payload, paths)
         for (owner, original), asset in ASSETS.items():
             if app == owner and git(repo, "cat-file", "blob", f"{feature}:{original}") != asset.read_bytes():
                 raise ValueError(f"{app}: shared asset differs from capture: {asset}")
-        if write:
-            dest.write_bytes(payload)
-            metadata["apps"][app] = {"base": base, "feature": feature, "sha256": digest}
         print(f"{app}: verified {len(paths)} native paths")
-    if write:
-        INDEX.write_bytes((json.dumps({"schema": 2, "apps": metadata["apps"]}, indent=2) + "\n").encode())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apps_dir", type=Path, help="directory containing the eight historical app repositories")
-    parser.add_argument("--write", action="store_true", help="regenerate patch files and their digests")
     args = parser.parse_args()
-    run(args.apps_dir.resolve(), args.write)
+    run(args.apps_dir.resolve())

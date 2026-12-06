@@ -14,34 +14,6 @@ index b71927e95f83976ffcdca8b1d9c45b14da8ebb58..2c3313944dbb6ee96392279f5b90d201
                  // The window's frame, which the framework's title bar follows: set once, before the runtime is installed.
                  app.integrated_titlebar = cfg!(target_os = "macos");
                  app.custom_titlebar = cfg!(target_os = "windows");
-diff --git a/crates/engine/src/cmd/text.rs b/crates/engine/src/cmd/text.rs
-index 8854a5ae89a74a57ca4c2b22b3effb1a789435a1..1b30537a08a4fc5f3b95c553eb88754372516c31 100644
---- a/crates/engine/src/cmd/text.rs
-+++ b/crates/engine/src/cmd/text.rs
-@@ -23,6 +23,7 @@ pub(crate) use caret::{story_of, validated_story_of};
- pub(crate) use edit::delete_selection;
- pub use edit::{PLACEHOLDER, quote_marks};
- use edit::{change_case, delete, delete_surrounding, fill_placeholder, insert};
-+pub use format::{MAX_TYPE_SIZE, MIN_TYPE_SIZE};
- pub(crate) use format::{
-     Target, TypingFormat, apply_char_attrs, effective_char_format, format_chars, format_paras, format_targets, format_targets_pub,
-     justification_order_error, justification_rows_changed, justification_rows_named, rename_typing_swatch, validate_char_fill,
-diff --git a/crates/engine/src/cmd/text/format.rs b/crates/engine/src/cmd/text/format.rs
-index d7e146c2d960610646a729f96a8d0217e41f666a..e658a51fff99ee2c5c6606c46acff09ddae0f26f 100644
---- a/crates/engine/src/cmd/text/format.rs
-+++ b/crates/engine/src/cmd/text/format.rs
-@@ -142,9 +142,9 @@ pub(crate) fn validate_char_size(attrs: &CharAttrs, command_id: &str) -> Result<
- }
- 
- /// Type size limits (InDesign's, and the ones `type.ruby` already uses).
--pub(crate) const MIN_TYPE_SIZE: f64 = 0.1;
-+pub const MIN_TYPE_SIZE: f64 = 0.1;
- 
--pub(crate) const MAX_TYPE_SIZE: f64 = 1296.0;
-+pub const MAX_TYPE_SIZE: f64 = 1296.0;
- 
- /// Left and right indents, Space Before, Space After and Space Between Paragraphs Using Same
- /// Style: 0 to 15552 pt, the limit `object.textFrameOptions` applies to its Paragraph Spacing
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
 index c2cea929f9924c9859e9a96946cef3a2346a662c..0df5a5b7d41ffbc2582aad41c08aa382151f9a59 100644
 --- a/crates/ui-egui/src/app.rs

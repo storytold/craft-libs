@@ -4,6 +4,9 @@ use deckcraft_engine::cmd::{CommandSpec, Param, parse_params};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
+// The native table command clamps both dimensions; reject requests it cannot fulfill.
+const TABLE_MAX: u64 = 75;
+
 const GROUPS: &[(&str, &str)] = &[
     ("animation", "add clear get list move options painter painterApply remove set timing"),
     (
@@ -247,6 +250,10 @@ fn catalog() -> &'static [Entry] {
                     }
                     let kind = Kind::of(spec.id, p.name, p.about);
                     let mut field = kind.schema();
+                    if spec.id == "insert.table" && matches!(p.name, "rows" | "cols") {
+                        field["minimum"] = json!(1);
+                        field["maximum"] = json!(TABLE_MAX);
+                    }
                     if !p.about.is_empty() {
                         field["description"] = json!(p.about);
                     }
@@ -304,14 +311,21 @@ pub(super) fn command(name: &str, args: &Value) -> Result<&'static str, String> 
     {
         return Err(format!("Supply explicit settings: {}", e.spec.params));
     }
-    if e.spec.id == "insert.table" && ["rows", "cols"].iter().any(|k| !matches!(args[*k].as_u64(), Some(1..=100))) {
-        return Err("Rows and columns must be in 1–100".into());
+    if e.spec.id == "insert.table" && ["rows", "cols"].iter().any(|k| !matches!(args[*k].as_u64(), Some(1..=TABLE_MAX))) {
+        return Err(format!("Rows and columns must be in 1–{TABLE_MAX}"));
     }
     Ok(e.spec.id)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn table_dimensions_must_fit_the_native_grid() {
+        assert_eq!(command("insert_table", &json!({"rows":75,"cols":75})), Ok("insert.table"));
+        for args in [json!({"rows":76,"cols":1}), json!({"rows":1,"cols":76})] {
+            assert!(command("insert_table", &args).is_err(), "{args}");
+        }
+    }
     #[test]
     fn size_position_requires_geometry_instead_of_opening_a_dialog() {
         for args in [json!({}), json!({"ids":[1]}), json!({"lockAspect":true}), json!({"ids":[1],"lockAspect":true})] {

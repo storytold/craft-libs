@@ -9,7 +9,8 @@
     "designcraft": {
       "base": "48f8430dcdd0738dc1355e66dfa9a7a8f7380830",
       "feature": "d22c5853a8fd3d7bad146857e67add0f93c83c93",
-      "sha256": "cefc4ef4e5f40da0962e51e53b43c66a2669733cfbce7505fa75b392ac6362e8"
+      "sha256": "cefc4ef4e5f40da0962e51e53b43c66a2669733cfbce7505fa75b392ac6362e8",
+      "integration_sha256": "9c399aa46c563d42b066629692711981549106887074f69ea7b77860c0a18328"
     },
     "filmcraft": {
       "base": "d69e50cb1d2922ed787e5daa0e26cc4c21cd503a",
@@ -29,7 +30,8 @@
     "photocraft": {
       "base": "eb20381039d5db9dd15b0c31481570b66be6eb69",
       "feature": "8fa86d055b9bd2fcd5e4bea8c9a7e5f9c2713239",
-      "sha256": "4507617c629d349fbf560be37f1188e48b4ee91ca585c8c31401902ac4a1c40e"
+      "sha256": "4507617c629d349fbf560be37f1188e48b4ee91ca585c8c31401902ac4a1c40e",
+      "integration_sha256": "936f3346377dee42f9e6826a1a497bcc69f1f048e44891dbf9274bf6ca03fed6"
     },
     "soundcraft": {
       "base": "bebeea7bf9a167f884734209b27eb93403320be3",

@@ -141,12 +141,12 @@ pub(super) fn run(app: &mut DesignApp, write: bool, args: &Value) -> Result<Valu
                 return Err("Placement coordinates must be finite numbers".into());
             }
             if let Some(v) = params.get("rect") {
-                let a = v
-                    .as_array()
-                    .filter(|a| a.len() == 4 && a.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)))
+                let [left, top, right, bottom] = <[f64; 4] as serde::Deserialize>::deserialize(v)
+                    .ok()
+                    .filter(|coords| coords.iter().all(|coord| coord.is_finite()))
                     .ok_or("Expected four finite rectangle coordinates")?;
                 let t = designcraft_tools::PLACE_DRAG_MIN;
-                if a[2].as_f64().unwrap() - a[0].as_f64().unwrap() <= t || a[3].as_f64().unwrap() - a[1].as_f64().unwrap() <= t {
+                if right - left <= t || bottom - top <= t {
                     return Err("Rectangle is below the placement drag threshold".into());
                 }
             } else if params.get("x").is_none() || params.get("y").is_none() {
@@ -165,6 +165,12 @@ fn wingman_index_matches_native_command_access() {
     use std::collections::BTreeSet;
     let expected: BTreeSet<_> =
         [("Read", READ), ("Edit", EDIT)].into_iter().flat_map(|(access, ids)| ids.split_whitespace().map(move |id| (access, id))).collect();
+    for &(access, id) in &expected {
+        let cmd = designcraft_engine::find_command(id).unwrap_or_else(|| panic!("{id} is not registered"));
+        if access == "Read" {
+            assert!(!cmd.journal && !cmd.undoable, "{id} is not a native query");
+        }
+    }
     let index = include_str!("../docs/wingman-commands.md");
     let documented: BTreeSet<_> = index
         .lines()

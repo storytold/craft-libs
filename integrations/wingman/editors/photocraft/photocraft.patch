@@ -503,13 +503,7 @@ diff --git a/crates/engine-core/src/cmd/table/core/select_menu.rs b/crates/engin
 index d83f42b72ed17e9bd00b3d7e2ed22971d92d8a76..cdf81d228eeb13a58b4fbdf8c3245c55b3872cbe 100644
 --- a/crates/engine-core/src/cmd/table/core/select_menu.rs
 +++ b/crates/engine-core/src/cmd/table/core/select_menu.rs
-@@ -1,4 +1,4 @@
--use crate::cmd::{CommandSpec, Rect, Surface, TILE_SIZE, Value, bad, has_doc, has_selection, int_i32, selection_cmds};
-+use crate::cmd::{CommandSpec, Rect, Surface, Value, bad, has_doc, has_selection, int_i32, selection_cmds};
- 
- /// Select menu: All, Deselect, Inverse and rectangular selections.
- pub fn specs() -> Vec<CommandSpec> {
-@@ -92,25 +92,7 @@ pub fn specs() -> Vec<CommandSpec> {
+@@ -92,24 +92,6 @@ pub fn specs() -> Vec<CommandSpec> {
                      };
                      // Sparse Add/Subtract keeps untouched pixels outside the canvas. Only pixels
                      // inside the document count when deciding whether a selection remains.
@@ -535,7 +529,6 @@ index d83f42b72ed17e9bd00b3d7e2ed22971d92d8a76..cdf81d228eeb13a58b4fbdf8c3245c55
 +                    doc.selection = selection_cmds::on_canvas(combined, area);
                      Ok(())
                  })?;
-                 Ok(Value::Null)
 diff --git a/crates/engine-core/src/cmd/table/model/layer_menu.rs b/crates/engine-core/src/cmd/table/model/layer_menu.rs
 index 97475f3c2b622032a77686d506dd1b3f51f1e6e9..4a8941b437c238aa0b65eef8d8f1561dd292774f 100644
 --- a/crates/engine-core/src/cmd/table/model/layer_menu.rs

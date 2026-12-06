@@ -1,6 +1,6 @@
 # Verifying the native editor integrations
 
-The only native source patch for an editor is [`editors/<app>/native.patch`](../editors/), next to its panel, command bindings and guides. The source projector embeds that patch at compile time and applies it in memory. It keeps local edits outside the changed hunks and fails with the path if the context is missing or ambiguous. Cargo uses the app's actual manifests and lockfile, not an overlay. Neither Git nor this directory's Python script is needed to compile an app.
+Each editor has [one patch bearing its name](../editors/), next to its panel, command bindings and guides. The host crate embeds it so vendored builds do not reach outside the package. The source projector applies only the changes for the package being compiled. Cargo uses the app's actual manifests and lockfile. Normal builds need neither Git nor Python for projection.
 
 [`apps.json`](apps.json) records the immutable upstream commit (`base`), original integrated commit in the corresponding CommanderTurtle app fork (`feature`), and SHA-256 of each editor's patch. From this directory, verify the captures with Git and Python 3:
 
@@ -8,7 +8,15 @@ The only native source patch for an editor is [`editors/<app>/native.patch`](../
 python -I capture.py /path/to/parent/of/the/eight/app/repos
 ```
 
-The check applies each patch to a temporary Git index and object store, then compares changed paths, blob IDs and file modes to the pinned feature commit. It also checks the original bytes of the three assets below. No host working tree, index, ref or configuration is changed. To regenerate patches from revised historical inputs, review the commits and path selection first; use `--write` and review the resulting patches and hashes. An unknown input is an error.
+The check reconstructs each original capture, verifies its digest and Git tree against the two pinned commits in a private index, and verifies the three assets below. When the maintained integration changes, record its new `integration_sha256` separately; do not change the historical digest. The verifier never overwrites a maintained patch.
+
+To check current editor sources after merging upstream, run from the craft-libs root:
+
+```sh
+WINGMAN_EDITORS_DIR=/path/to/editor/repos cargo test -p craft-wingman-source current_editor_bridges -- --ignored --nocapture
+```
+
+This applies the production matcher to every tracked host bridge and checks that its crate preamble survives. It does not launch or modify the editors.
 
 Three assets are stored once, outside the patches:
 

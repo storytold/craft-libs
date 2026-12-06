@@ -10,6 +10,7 @@ description = "Compile a pinned Wingman source integration in its editor's nativ
 proc-macro = true
 
 [dependencies]
+craft-wingman-hosts.workspace = true
 sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
