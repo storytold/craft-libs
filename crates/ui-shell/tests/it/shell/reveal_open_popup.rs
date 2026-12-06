@@ -38,8 +38,14 @@ impl Window {
         root.tab_toggles_chrome = true;
         frames.root(root);
         frames.still_clock();
-        let mut window =
-            Window { frames, mode: ScreenMode::FullScreen, delay, button: Rc::new(Cell::new(Rect::NOTHING)), value: Rc::new(Cell::new(0)), body: Rect::NOTHING };
+        let mut window = Window {
+            frames,
+            mode: ScreenMode::FullScreen,
+            delay,
+            button: Rc::new(Cell::new(Rect::NOTHING)),
+            value: Rc::new(Cell::new(0)),
+            body: Rect::NOTHING,
+        };
         assert!(window.after(0.0).is_empty(), "Full Screen shows the body only");
         window
     }
@@ -56,14 +62,14 @@ impl Window {
                 .delay_side_reveal(delay)
                 .end(
                     Slot::new("panels").reveal(),
-                    |_| Some(0),
+                    |_| None,
                     |ui, _, _: &mut ()| {
-                        let at = Rect::from_min_size(ui.max_rect().min + vec2(8.0, 40.0), vec2(120.0, 24.0));
                         let entries: Vec<Entry<u8>> = (0..4u8).map(|mode| Entry::new(mode, format!("Mode {mode}"))).collect();
                         let mut chosen = value.get();
-                        Select::new("Blend", Bind::bound(&mut chosen), &entries).show_at(ui, at);
+                        Select::new("Blend", Bind::bound(&mut chosen), &entries).show(ui);
                         value.set(chosen);
-                        button.set(at);
+                        // The list's button is the slot's only content.
+                        button.set(ui.min_rect());
                     },
                 )
                 .body(|ui, _, _| {
@@ -138,7 +144,7 @@ fn a_drag_that_started_in_the_dock_keeps_it_until_release() {
     let edge = window.end_strip();
     window.frame(vec![moved(edge)]);
     assert_eq!(window.after(0.0), ["panels"], "the end edge reveals the dock");
-    let inside = window.button.get().left_top() - vec2(4.0, 4.0);
+    let inside = window.button.get().left_bottom() + vec2(2.0, 12.0);
     window.frame(vec![moved(inside)]);
     window.frame(vec![press(inside)]);
     window.frame(vec![moved(CANVAS)]);

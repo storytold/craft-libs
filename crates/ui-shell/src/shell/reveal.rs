@@ -283,7 +283,9 @@ impl Reveal {
                     continue;
                 }
                 let from = popups[index].1.center();
-                let panel = EDGES.into_iter().find(|edge| self.edges[at(*edge)] && self.shown.iter().any(|(shown, rect)| shown == edge && rect.contains(from)));
+                let panel = EDGES
+                    .into_iter()
+                    .find(|edge| self.edges[at(*edge)] && self.shown.iter().any(|(shown, rect)| shown == edge && rect.contains(from)));
                 let owner = panel.or_else(|| popups.iter().zip(&owners).find_map(|((_, _, rect), owner)| owner.filter(|_| rect.contains(from))));
                 if owner.is_some() {
                     owners[index] = owner;
