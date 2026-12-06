@@ -208,11 +208,11 @@ fn alt_f7_now(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), log: &RefCell
     (fired, began)
 }
 
-/// A state an instance published holds while the instance stays live, though what published it no longer runs (a
-/// settled region's body does not run again): the disabled Move still passes Alt+F7 to the app. The state goes with
-/// the instance: the window, gone for a frame and shown again with nothing published, keeps Alt+F7 for its Move.
+/// A state an instance published holds while the instance publishes it: the disabled Move passes Alt+F7 to the app.
+/// The state goes when the instance runs without publishing it again, and with the instance when it leaves: the
+/// window, gone for a frame and shown again with nothing published, keeps Alt+F7 for its Move.
 #[trial]
-fn a_published_state_holds_while_its_instance_lives_and_goes_when_it_leaves() {
+fn a_published_state_holds_while_published_and_goes_when_its_instance_stops_or_leaves() {
     let binding = Binding::parse("Alt+F7").expect("the trial's chord parses");
     let catalog =
         AppCatalog::new(vec![CommandDef::new(SPELLING, "Spelling", Scope::app()).with_default(binding)], 1).expect("the trial's catalog is taken");
@@ -231,26 +231,34 @@ fn a_published_state_holds_while_its_instance_lives_and_goes_when_it_leaves() {
             Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
         });
     };
+    let move_takes_alt_f7 = |(fired, began): (Vec<String>, bool), why: &str| {
+        if cfg!(target_os = "macos") {
+            assert_eq!(fired, vec![SPELLING.to_owned()], "on macOS Alt+F7 is the app's");
+        } else {
+            assert!(!fired.contains(&SPELLING.to_owned()), "{why}: its Move takes Alt+F7: {fired:?}");
+            assert!(began, "{why}: its Move takes Alt+F7 and begins a keyboard move");
+        }
+    };
     let mut frames = Frames::new();
     frames.commands(CommandInput::new().catalog(catalog));
-    frames.idle(4, &mut show);
-    publish.set(false);
     frames.idle(4, &mut show);
     let inside = seen.borrow().id;
     assert_eq!(alt_f7_now(&mut frames, &mut show, &log, inside), (vec![SPELLING.to_owned()], false), "the Move published disabled stays disabled");
 
+    publish.set(false);
+    frames.idle(4, &mut show);
+    let inside = seen.borrow().id;
+    move_takes_alt_f7(alt_f7_now(&mut frames, &mut show, &log, inside), "the window that stopped publishing its state has none of it");
+
+    publish.set(true);
+    frames.idle(4, &mut show);
     shown.set(false);
     frames.idle(2, &mut show);
+    publish.set(false);
     shown.set(true);
     frames.idle(4, &mut show);
     let inside = seen.borrow().id;
-    let (fired, began) = alt_f7_now(&mut frames, &mut show, &log, inside);
-    if cfg!(target_os = "macos") {
-        assert_eq!(fired, vec![SPELLING.to_owned()], "on macOS Alt+F7 is the app's");
-    } else {
-        assert!(!fired.contains(&SPELLING.to_owned()), "the window shown again has none of the state it left with: its Move takes Alt+F7: {fired:?}");
-        assert!(began, "the window shown again has none of the state it left with: its Move takes Alt+F7 and begins a keyboard move");
-    }
+    move_takes_alt_f7(alt_f7_now(&mut frames, &mut show, &log, inside), "the window shown again has none of the state it left with");
 }
 
 /// An app that drops `window.move`'s default chords through its catalog gets Alt+F7 for its own command, even where

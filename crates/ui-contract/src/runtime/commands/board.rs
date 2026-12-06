@@ -154,8 +154,12 @@ pub(crate) struct Board {
     app_states: HashMap<AppStateKey, CommandState>,
     app_revision: Option<Revision>,
     /// The state each instance last published, kept while the instance is live: a settled or kept region does not run
-    /// to publish again, and its instance's state holds until it publishes another or leaves (`end`).
+    /// to publish again, and its instance's state holds until it publishes another or leaves (`end`). An instance
+    /// that registers in a pass without publishing a state it held has stopped publishing it: the state goes at that
+    /// pass's end.
     published: HashMap<StateKey, CommandState>,
+    /// The state keys published in the running pass of their instance's viewport.
+    published_now: HashSet<StateKey>,
     /// The revision of each state key that has changed: the value of `state_seq` when it last did.
     revisions: HashMap<StateKey, u64>,
     /// Moves with every state change.
@@ -2073,6 +2077,7 @@ fn publish_at(ctx: &Context, at: Option<Id>, chain: &CommandChain, command: &Com
         }
         let changed = !same_state(board.published.get(&key), Some(&state));
         board.published.insert(key, state);
+        board.published_now.insert(key);
         if changed {
             board.bump_state(key);
         }
@@ -2578,7 +2583,7 @@ pub(crate) fn begin(ctx: &Context) {
 /// inside them.
 pub(crate) fn end(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
-    with(ctx, |board| {
+    let lapsed = with(ctx, |board| {
         let live = pass::live_viewports(ctx);
         let alive: Vec<bool> = board.instances.iter().map(|i| board.live(ctx, i) && live.contains(&i.viewport)).collect();
         // An instance of this viewport this pass did not register is dead from the viewport's next pass: resolutions
@@ -2591,6 +2596,18 @@ pub(crate) fn end(ctx: &Context) {
             board.revisions.retain(|(_, instance), _| instance.is_none_or(|id| !gone.contains(&id)));
             board.published.retain(|(_, instance), _| instance.is_none_or(|id| !gone.contains(&id)));
         }
+        // An instance of this viewport that ran this pass (it registered, in a run or a replay of its region) and did
+        // not publish a state it held has stopped publishing it: a conditional publisher's state does not outlive it.
+        let pass_nr = pass::pass_nr(ctx, viewport);
+        let ran_now = |id: Id| board.instances.get(id).is_some_and(|i| i.viewport == viewport && i.stamp == pass_nr);
+        let lapsed: Vec<StateKey> =
+            board.published.keys().filter(|key| !board.published_now.contains(*key) && key.1.is_some_and(ran_now)).copied().collect();
+        for key in &lapsed {
+            board.published.remove(key);
+            board.bump_state(*key);
+        }
+        let instances = &board.instances;
+        board.published_now.retain(|(_, instance)| instance.and_then(|id| instances.get(id)).is_some_and(|i| i.viewport != viewport));
         if dies || !gone.is_empty() {
             board.gens.shared += 1;
         }
@@ -2620,5 +2637,9 @@ pub(crate) fn end(ctx: &Context) {
             Some(oldest) => board.state_log.retain(|(seq, _)| *seq > oldest),
             None => board.state_log.clear(),
         }
+        lapsed
     });
+    for (number, instance) in lapsed {
+        lazy::note_edit(ctx, BindKey::Command(number, instance));
+    }
 }
