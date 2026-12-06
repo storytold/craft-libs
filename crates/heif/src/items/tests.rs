@@ -1249,3 +1249,29 @@ proptest::proptest! {
         }
     }
 }
+
+/// `exif_ranges` names the file bytes of the photo's EXIF item: a buffer of the file's length that
+/// holds only the head, `meta` and those ranges reads the same EXIF as the whole file. An item in
+/// `idat` needs no range, and one split into more than `MAX_EXIF_RANGES` extents is not handed out.
+#[test]
+fn exif_ranges_are_what_read_needs() {
+    for extents in [1, 3] {
+        let f = Heif::new().item(2, b"Exif", exif_item(&[], &SWEEP_TIFF), Store::File, extents).cdsc(2, &[1]).build();
+        let (meta_start, meta_end) = meta_extent(&f).unwrap();
+        let ranges = exif_ranges(&f);
+        assert_eq!(ranges.len(), extents);
+        let mut sparse = vec![0u8; f.len()];
+        let copy = |sparse: &mut [u8], a: usize, b: usize| sparse[a..b].copy_from_slice(&f[a..b]);
+        copy(&mut sparse, 0, usize::try_from(meta_end).unwrap());
+        assert!(meta_start < meta_end);
+        for &(a, b) in &ranges {
+            copy(&mut sparse, usize::try_from(a).unwrap(), usize::try_from(b).unwrap());
+        }
+        assert_eq!(read(&sparse).unwrap().0, Some(SWEEP_TIFF.to_vec()), "{extents} extents");
+    }
+    let idat = Heif::new().item(2, b"Exif", exif_item(&[], &SWEEP_TIFF), Store::Idat, 1).cdsc(2, &[1]).build();
+    assert!(exif_ranges(&idat).is_empty());
+    let split = Heif::new().item(2, b"Exif", exif_item(&[], &SWEEP_TIFF), Store::File, 4 * MAX_EXIF_RANGES).cdsc(2, &[1]).build();
+    assert!(exif_ranges(&split).is_empty());
+    assert_eq!(meta_extent(b"not a heif at all"), None);
+}
