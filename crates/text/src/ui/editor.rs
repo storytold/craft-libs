@@ -559,7 +559,7 @@ impl Outcome for TextEditorOutput {
 ///   line, Cmd+Up and Cmd+Down to the text's start or end, Home and End to the line's edges, Shift extends any of
 ///   them. Backspace and Delete by char, Alt by word, Cmd+Backspace to the line start. Cmd+A all, Cmd+C, Cmd+X and
 ///   Cmd+V the clipboard. The host may give Tab and Shift+Tab, the word and paragraph stops, the word deletes and
-///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter commits; Esc commits or cancels; Cmd+. cancels;
+///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter or a distinct physical keypad Enter commits; Esc commits or cancels; Cmd+. cancels;
 ///   Cmd+T asks the host for its Character panel. In a form field ([`mode`](Self::mode)) Tab and Shift+Tab end the
 ///   session toward the next or previous field, a press that moves focus away commits, and in a one-line field Enter commits. The
 ///   [`TextEditorCommand`]s format. In vertical text the arrows turn with the flow, the formatting keys too: Alt+Up
@@ -768,6 +768,9 @@ fn apply_steps(
                 ending = edits.session.preedit.clone();
             }
             EditorInput::Text(text) => edits.done.changed |= edits.insert_typed(&text),
+            EditorInput::Newline { keypad: true, .. } if mode == EditorMode::Canvas => {
+                edits.command(TextEditorCommand::Commit, &mut character_panel);
+            }
             EditorInput::Newline { .. } if edits.session.preedit.is_none() && mode.multiline() => {
                 edits.done.changed |= edits.insert_text("\n", EditKind::Typed);
             }
