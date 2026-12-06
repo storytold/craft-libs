@@ -7,7 +7,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-widgets: compact text field
 
 - `TextField::compact()` sets the text in the caption role with hairline (`space.gap.tight`) side padding, so a short
-  word fits a narrow slot such as a rail's page box. The height is unchanged.
+  word fits a narrow slot such as a rail's page box. The height is unchanged. A monospace field is set in the caption
+  size too, `width_chars` counts its characters at that size with the tight padding, and a text `prefix` follows the
+  field's role whichever of the two calls came first.
 
 ### craft-ui-panels: one unsaved-changes dialog
 

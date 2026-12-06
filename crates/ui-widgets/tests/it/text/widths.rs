@@ -103,26 +103,123 @@ fn a_small_percent_field_shows_its_value_whole_beside_the_chevron() {
     assert!((long - cell).abs() < 0.01, "a field over a long range is one cell wide: {long} against {cell}");
 }
 
-/// A compact field keeps a short word whole in a narrow slot: in a box of the standard field's padding plus a few
-/// characters the standard field clips the word, the compact one paints it inside its clip, in a smaller face.
-#[trial]
-fn a_compact_field_shows_a_short_word_whole_in_a_narrow_box() {
-    let mut text = String::from("Cover");
-    // The standard padding leaves too little of this box.
-    let slot = egui::vec2(40.0, 28.0);
-    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
-        let at = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 10.0), slot);
-        TextField::new("Standard", Bind::bound(&mut text.clone())).id_salt("standard").show_at(ui, at(10.0));
-        TextField::new("Compact", Bind::bound(&mut text)).compact().id_salt("compact").show_at(ui, at(100.0));
-    });
+/// A painted text run: where it is and what clips it.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    rect: egui::Rect,
+    clip: egui::Rect,
+}
+
+/// What `build` shows: the painted text run `text` and the field's rect, in a field shown at its own width.
+fn shown(text: &str, build: impl Fn(&mut egui::Ui, &mut String) -> egui::Rect + 'static) -> (Run, egui::Rect) {
+    shown_run(text, text, build)
+}
+
+/// As [`shown`], for the run of `find` in a field that shows `text`.
+fn shown_run(text: &str, find: &str, build: impl Fn(&mut egui::Ui, &mut String) -> egui::Rect + 'static) -> (Run, egui::Rect) {
+    let rect = Cell::new(egui::Rect::NOTHING);
+    let rect = std::rc::Rc::new(rect);
+    let inside = rect.clone();
+    let mut value = text.to_owned();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| inside.set(build(ui, &mut value)));
     fixture.settle();
     fixture.idle(3);
-    let word = |left: bool| {
-        let texts = fixture.texts();
-        texts.iter().find(|run| run.text == "Cover" && (run.rect.center().x < 90.0) == left).cloned().expect("the word is painted")
+    let run = fixture.texts().iter().find(|run| run.text == find).map(|run| Run { rect: run.rect, clip: run.clip }).expect("the text is painted");
+    (run, rect.get())
+}
+
+/// A field in the caption role with tight padding that a slot can be sized from: the width of `word` in a compact field
+/// that has room, which a standard field's padding does not leave in the slot of that width plus a little.
+fn slot_for(word: &str) -> egui::Vec2 {
+    let (run, _) = shown(word, |ui, text| {
+        TextField::new("Compact", Bind::bound(text))
+            .compact()
+            .id_salt("measure")
+            .show_at(ui, egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(300.0, 28.0)))
+            .response
+            .rect
+    });
+    egui::vec2(run.rect.width() + 4.0, 28.0)
+}
+
+/// A compact field keeps a short word whole in a narrow slot: in a box a few pixels wider than the word the standard
+/// field clips it, the compact one paints it inside its clip, in a smaller face.
+#[trial]
+fn a_compact_field_shows_a_short_word_whole_in_a_narrow_box() {
+    let slot = slot_for("Cover");
+    let build = |compact: bool| {
+        move |ui: &mut egui::Ui, text: &mut String| {
+            let at = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), slot);
+            let field = TextField::new("Cover", Bind::bound(text)).id_salt("word");
+            (if compact { field.compact() } else { field }).show_at(ui, at).response.rect
+        }
     };
-    let (standard, compact) = (word(true), word(false));
+    let ((standard, _), (compact, _)) = (shown("Cover", build(false)), shown("Cover", build(true)));
     assert!(!standard.clip.contains_rect(standard.rect), "the standard field cuts the word: {standard:?}");
     assert!(compact.clip.contains_rect(compact.rect), "the compact field shows it whole: {compact:?}");
     assert!(compact.rect.width() < standard.rect.width(), "the compact word is set smaller: {compact:?} against {standard:?}");
+}
+
+/// A compact monospace field sets its text in the caption size too, not the monospace role's.
+#[trial]
+fn a_compact_monospace_field_is_set_smaller_than_a_standard_one() {
+    let build = |compact: bool| {
+        move |ui: &mut egui::Ui, text: &mut String| {
+            let field = TextField::new("Code", Bind::bound(text)).mono().id_salt("mono");
+            (if compact { field.compact() } else { field }).show(ui).response.rect
+        }
+    };
+    let ((standard, _), (compact, _)) = (shown("Cover", build(false)), shown("Cover", build(true)));
+    assert!(compact.rect.width() < standard.rect.width(), "the compact text is smaller: {compact:?} against {standard:?}");
+}
+
+/// A compact `width_chars(n)` field shows `n` (24) zeros whole, and is narrower than the standard one; in the monospace face
+/// as in the body face.
+#[trial]
+fn a_compact_width_chars_field_holds_its_characters_whole_and_is_narrower() {
+    let zeros = "0".repeat(24);
+    for mono in [false, true] {
+        let build = |compact: bool| {
+            move |ui: &mut egui::Ui, text: &mut String| {
+                let field = TextField::new("Digits", Bind::bound(text)).width_chars(24).id_salt("digits");
+                let field = if mono { field.mono() } else { field };
+                (if compact { field.compact() } else { field }).show(ui).response.rect
+            }
+        };
+        let ((_, standard), (run, compact)) = (shown(&zeros, build(false)), shown(&zeros, build(true)));
+        assert!(run.clip.contains_rect(run.rect), "mono {mono}: the digits are whole: {run:?} in {compact:?}");
+        assert!(compact.width() < standard.width(), "mono {mono}: the compact field is narrower: {compact:?} against {standard:?}");
+    }
+}
+
+/// `role` after `compact` sets the text in another role and keeps the tight padding.
+#[trial]
+fn a_compact_field_keeps_its_tight_padding_with_another_role() {
+    let zeros = "0".repeat(24);
+    let build = |compact: bool| {
+        move |ui: &mut egui::Ui, text: &mut String| {
+            let field = TextField::new("Digits", Bind::bound(text)).width_chars(24).id_salt("role");
+            (if compact { field.compact() } else { field }).role(craft_ui::style::TypeRole::Body).show(ui).response.rect
+        }
+    };
+    let ((_, standard), (run, compact)) = (shown(&zeros, build(false)), shown(&zeros, build(true)));
+    assert!(compact.width() < standard.width(), "the padding stays tight: {compact:?} against {standard:?}");
+    // Within a pixel of the clip: the box is the digits' measured width, which the laid-out run may exceed by rounding.
+    assert!(run.clip.expand(1.0).contains_rect(run.rect), "the digits are whole: {run:?}");
+}
+
+/// A `#` prefix of a compact field is set in the caption size whichever call came first.
+#[trial]
+fn a_compact_field_sets_its_prefix_in_its_role_in_either_order() {
+    let build = |compact_first: bool| {
+        move |ui: &mut egui::Ui, text: &mut String| {
+            let field = TextField::new("Hex", Bind::bound(text)).id_salt("prefix");
+            let field = if compact_first { field.compact().prefix("#") } else { field.prefix("#").compact() };
+            field.show(ui).response.rect
+        }
+    };
+    let ((first, _), (second, _)) = (shown_run("ff", "#", build(true)), shown_run("ff", "#", build(false)));
+    assert!((first.rect.width() - second.rect.width()).abs() < 0.01, "the prefix is the same either way: {first:?} against {second:?}");
+    let caption = shown_run("ff", "#", |ui, text| TextField::new("Hex", Bind::bound(text)).prefix("#").id_salt("prefix").show(ui).response.rect).0;
+    assert!(first.rect.width() < caption.rect.width(), "the compact prefix is smaller than a body one: {first:?} against {caption:?}");
 }

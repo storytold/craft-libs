@@ -84,6 +84,15 @@ impl Adornment {
         self
     }
 
+    /// A text adornment set in `role` instead, as the prefix of a field whose role changes after it; a glyph, a button
+    /// or an [`apart`](Self::apart) text adornment (a unit in its own role) is returned as it is.
+    pub fn in_role(mut self, role: TypeRole) -> Adornment {
+        if let Kind::Text { role: own, apart: false, .. } = &mut self.kind {
+            *own = role;
+        }
+        self
+    }
+
     /// A text adornment that keeps the gap to the field's text, as a glyph does: a handle in the box, not part of what
     /// the field shows. A glyph or a button is returned as it is.
     pub fn apart(mut self) -> Adornment {
