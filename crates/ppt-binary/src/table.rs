@@ -165,8 +165,10 @@ pub(crate) fn from_shapes(children: &[Shape], heights: Option<&[f64]>) -> Option
         let mut cell = Cell { grid_span: (c1 - c0) as u32, row_span: (r1 - r0) as u32, ..Cell::new("") };
         let mut text = s.text.clone().unwrap_or_default();
         let b = &mut text.body;
-        if let (Some(l), Some(r), Some(tp), Some(bt)) = (b.inset_l, b.inset_r, b.inset_t, b.inset_b) {
-            cell.margins = Some([l, r, tp, bt]);
+        // An inset not given is the format's default, which is a cell's too.
+        let given = [b.inset_l, b.inset_r, b.inset_t, b.inset_b];
+        if given.iter().any(Option::is_some) {
+            cell.margins = Some([0, 1, 2, 3].map(|i| given[i].unwrap_or([7.2, 7.2, 3.6, 3.6][i])));
         }
         cell.anchor = b.anchor.take();
         cell.vertical = b.vert.take();
@@ -490,5 +492,17 @@ mod tests {
         let t = from_shapes(&shapes, None).expect("a table");
         let red = |r: usize| t.rows[r].cells[2].borders[0].as_ref().and_then(|l| l.fill.clone());
         assert_ne!(red(0), red(1));
+    }
+
+    /// A cell shape with only some insets keeps them, the others at their defaults.
+    #[test]
+    fn a_cell_with_some_insets_keeps_them() {
+        let mut shapes = vec![rect(0.0, 0.0, 50.0, 50.0), rect(50.0, 0.0, 50.0, 50.0)];
+        let mut text = craft_pptx::TextBody::from_text("a");
+        text.body.inset_l = Some(20.0);
+        shapes[0].text = Some(text);
+        let t = from_shapes(&shapes, None).expect("a table");
+        assert_eq!(t.rows[0].cells[0].margins, Some([20.0, 7.2, 3.6, 3.6]));
+        assert_eq!(t.rows[0].cells[1].margins, None);
     }
 }
