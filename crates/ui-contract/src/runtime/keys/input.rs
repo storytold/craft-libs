@@ -314,6 +314,7 @@ impl Strip<'_> {
         if !lone {
             let PressUse::Claimed { chord, .. } = self.use_of(key, &input) else { return false };
             batch.claimed.push(chord);
+            batch.claimed_places.push(batch.place);
             return true;
         }
         let (pushed, claims, menu_keys) = (batch.presses.len(), batch.claimed.len(), batch.menu.len());
@@ -419,6 +420,7 @@ impl Strip<'_> {
         match self.use_of(key, input) {
             PressUse::Claimed { chord, egui } => {
                 batch.claimed.push(chord);
+                batch.claimed_places.push(batch.place);
                 egui
             }
             PressUse::Edit(command) => {
@@ -520,21 +522,48 @@ impl Strip<'_> {
         }
     }
 
-    /// Whether `event` ends the pass's key events: a press that moves focus in the begin hook (Tab, a pane key) after
-    /// key input of this pass, which the focused component reads in the pass, and an AccessKit Focus request after such
-    /// input, which egui applies when the pass begins. The begin hook moves focus before any component runs, so the
-    /// press or request and every event after it wait for the next frame (`HeldInput`): the component reads what came
-    /// before the move, and the move and what follows it apply in the order they arrived.
-    fn ends_pass(&self, batch: &Batch, event: &KeyEvent) -> bool {
+    /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
+    /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
+    /// another node after a text edit wait unless they only scroll. Key input after a text-editing or text-selection
+    /// request to a node other than the focused one waits too, so that it goes where that request moved the focus.
+    fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
         let typed = !batch.texts.is_empty()
             || !batch.presses.is_empty()
             || !batch.clips.is_empty()
             || !batch.claimed.is_empty()
             || !batch.escapes.is_empty()
             || !batch.releases.is_empty();
+        let edited = batch.access.iter().any(|(request, _)| request.edits_text());
+        let selected = batch.access.iter().any(|(request, _)| request.selects_text());
+        let owner = |request: &raw_input::Action| {
+            request.1.as_ref().map_or_else(|| crate::runtime::access::text::owner_node(ctx, request.node()), |report| report.owner)
+        };
+        let moves_focus = || {
+            let focused = focus::record(ctx, viewport).focused.map(crate::runtime::egui::access::node_key);
+            batch.access.iter().any(|(request, _)| (request.edits_text() || request.selects_text()) && focused != Some(owner(request)))
+        };
         match event {
-            KeyEvent::Press { key, input, .. } => typed && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)),
-            KeyEvent::Access(request) => typed && matches!(request.kind(), raw_input::ActionKind::Focus),
+            KeyEvent::Press { key, input, .. } => {
+                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)))
+                    || ((edited || selected) && moves_focus())
+            }
+            KeyEvent::Text(_) | KeyEvent::Clip { .. } => (edited || selected) && moves_focus(),
+            KeyEvent::Access(request) => {
+                (typed && (request.edits_text() || request.selects_text() || matches!(request.kind(), raw_input::ActionKind::Focus)))
+                    || (request.edits_text()
+                        && focus::record(ctx, viewport)
+                            .focused
+                            .is_some_and(|focused| crate::runtime::egui::access::node_key(focused) != owner(request))
+                        && crate::runtime::ime::queued_before(ctx, viewport, batch.place))
+                    || (request.selects_text()
+                        && request.1.as_ref().is_some_and(|report| report.editor)
+                        && (edited || crate::runtime::ime::queued_before(ctx, viewport, batch.place)))
+                    || (!request.scrolls()
+                        && batch.access.iter().any(|(before, _)| {
+                            (before.edits_text() || (before.selects_text() && before.1.as_ref().is_some_and(|report| report.editor)))
+                                && owner(before) != owner(request)
+                        }))
+            }
             _ => false,
         }
     }
@@ -656,7 +685,7 @@ pub(super) fn chrome_toggle_of(ctx: &Context, input: &KeyInput) -> Option<Chrome
 /// The input hook's key steps (H3) on `events`, the input's events with their arrival times. Reads only `RawInput`
 /// and records keyed by `input.viewport_id`. Returns whether it removed an event, so the hook asks for a repaint, and
 /// the events that wait for the next frame (`Strip::ends_pass`), in order.
-pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -> (bool, Vec<Arrived>) {
+pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -> (bool, Vec<Arrived>, Option<usize>) {
     let viewport = input.viewport_id;
     // Taken first, before any early return: the raw-input step set it in this hook call, and it must not reach a later
     // one.
@@ -692,11 +721,15 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         with(ctx, viewport, |stage| {
             stage.keyed = false;
             stage.stirred = false;
+            stage.releases.clear();
+            stage.events.clear();
+            stage.key_plain.clear();
+            stage.escape_places.clear();
             stage.textless_paste = false;
             stage.fired_before.clone_from(&stage.fired_down);
             stage.hold_ends.clear();
         });
-        return (removed || trimmed, Vec::new());
+        return (removed || trimmed, Vec::new(), None);
     }
     let os = crate::runtime::windows::os_of(ctx);
     let record = focus::record(ctx, viewport);
@@ -718,7 +751,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     let repeats = Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
     let latest_pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
-    let (batch, visible, later) = with(ctx, viewport, |stage| {
+    let (batch, visible, later, split) = with(ctx, viewport, |stage| {
         let claims = stage_claims(&record, target_canvas.as_ref(), stage);
         let edits = |command| !record.host && keys.is_some_and(|keys| keys.edits.contains(command));
         stage.layout.set_latin(input.keyboard_layout_is_latin);
@@ -753,6 +786,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         let mut batch = Batch::default();
         let mut visible = None;
         let mut later = Vec::new();
+        let mut split = None;
         let mut released = false;
         stage.keyed = false;
         stage.stirred = false;
@@ -771,16 +805,26 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             // Every event the IME engine left counts, as the engine counts them (`ime::take_placed`).
             batch.place = place;
             place += 1;
-            let read = raw_input::key_event(&arrived.event, os, latin, stage.alt.last.unwrap_or(Mods::NONE));
+            let mut read = raw_input::key_event(&arrived.event, os, latin, stage.alt.last.unwrap_or(Mods::NONE));
+            if let KeyEvent::Access(request) = &mut read {
+                request.1.clone_from(&arrived.reported);
+            }
             // Sensing commits a release during the pass, after the key stage. Let it finish before a later Escape;
             // otherwise Escape would cancel a gesture that the user had already released.
             let escape_after_release =
                 released && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape));
-            if !later.is_empty() || escape_after_release || strip.ends_pass(&batch, &read) {
+            if !later.is_empty() || escape_after_release || strip.ends_pass(ctx, viewport, &batch, &read) {
+                split.get_or_insert(batch.place);
                 later.push(arrived.clone());
                 return false;
             }
+            if matches!(arrived.event, Event::Key { .. } | Event::PointerMoved(_) | Event::PointerGone | Event::PointerButton { .. }) {
+                batch.events.push((batch.place, arrived.event.clone()));
+            }
             released |= matches!(arrived.event, egui::Event::PointerButton { pressed: false, .. });
+            if let egui::Event::PointerButton { pressed: true, pos, .. } = arrived.event {
+                batch.pointer_presses.push((batch.place, pos));
+            }
             // Read from the event the pass applies, so a held-back one is not read twice.
             batch.focus_lost |= matches!(arrived.event, egui::Event::WindowFocused(false));
             if requested_paste && let KeyEvent::Clip { command: EditCommand::Paste, pasted: Some(content), .. } = &read {
@@ -840,7 +884,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         for (physical, mods, text) in std::mem::take(&mut batch.learned) {
             stage.layout.observe(physical, mods, &text);
         }
-        (batch, visible, later)
+        (batch, visible, later, split)
     });
     if let Some(content) = requested_content {
         commands::board::deliver_requested_paste(ctx, viewport, content);
@@ -852,9 +896,23 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         crate::runtime::frame::refuse(ctx);
     }
     with(ctx, viewport, |stage| {
+        stage.releases = batch
+            .releases
+            .iter()
+            .map(|release| {
+                (
+                    release.key,
+                    super::KeyRelease {
+                        pointer: release.pointer,
+                        escape_before: batch.escapes.iter().any(|escape| !escape.repeat && escape.place < release.place),
+                        presses_before: batch.pointer_presses.iter().filter(|(place, _)| *place < release.place).map(|(_, pos)| *pos).collect(),
+                    },
+                )
+            })
+            .collect();
         stage.batch = batch;
     });
-    (trimmed || events.len() != before, later)
+    (trimmed || events.len() != before, later, split)
 }
 
 /// The chords the key stage takes as claimed (`PressUse::Claimed`).
@@ -888,7 +946,7 @@ fn stage_claims(record: &focus::FocusedRecord, canvas: Option<&focus::Stop>, sta
 
 /// Whether the key stage of `input`'s viewport will take a press as a claimed chord (`PressUse::Claimed`), read before
 /// the stage runs in the same hook call: the raw-input step leaves such an Alt+digit to its owner instead of folding it
-/// into an Alt code (`alt_code::fold`).
+/// into an Alt code (`alt_code::fold`), except a keypad digit under `AltCodeKeys::Keypad`.
 pub(crate) fn claims_press(ctx: &Context, input: &RawInput) -> impl Fn(&egui::Event) -> bool + use<> {
     let viewport = input.viewport_id;
     let os = crate::runtime::windows::os_of(ctx);
@@ -946,6 +1004,13 @@ fn released_at(pressed: &[(Key, Option<Key>)], input: &KeyInput) -> Option<usize
         }
         (None, None) => None,
     }
+}
+
+/// Whether the event at `place` among `events` is a key press that auto-repeats; `None` when no key press has that
+/// place.
+pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> Option<bool> {
+    let (_, event) = events.iter().find(|(at, _)| *at == place)?;
+    matches!(event, egui::Event::Key { pressed: true, .. }).then(|| matches!(event, egui::Event::Key { repeat: true, .. }))
 }
 
 /// Updates the keys held after `event`: a press adds its key, a release removes it, and the window losing focus
