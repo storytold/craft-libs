@@ -445,7 +445,6 @@ pub(crate) mod trials {
         runs_of,
     };
     use crate::testing::trial;
-    use std::sync::LazyLock;
 
     const PLAIN_WITH_SUBSTRINGS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 24 24"><polygon points="4,4 20,4 12,20" fill="none" stroke="black" stroke-width="2" stroke-linejoin="round" stroke-dashoffset="2"/><rect class="on-off accent-two" x="6" y="10" width="12" height="8" fill="black"/></svg>"#;
     const MULTI_CLASS_VISIBILITY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="2" width="6" height="6" fill="black"/><circle class="foo on bar" cx="18" cy="6" r="3" fill="black"/><circle class="foo off bar" cx="18" cy="18" r="3" fill="black"/></svg>"#;
@@ -470,18 +469,20 @@ pub(crate) mod trials {
         Box::leak(out.into_boxed_slice())
     }
 
-    static TEST_SET: AppIcons = AppIcons::new(
+    const TEST_SET: AppIcons = AppIcons::new(
         "zz-svg-set-stylesheet-omission",
         None,
         &[(PLAIN_NAME, PLAIN_WITH_SUBSTRINGS), (VIS_NAME, MULTI_CLASS_VISIBILITY), (LAYERED_NAME, LAYERED_CLASSES), (ENTITY_NAME, ENTITY_CLASSES)],
     );
-    static STROKED_SET: AppIcons = AppIcons::new("zz-svg-set-stroked", Some(2.0), &[(STROKED_NAME, STROKED_PLAIN)]);
-    static UTF16_SET: LazyLock<AppIcons> = LazyLock::new(|| {
-        const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"2\" width=\"6\" height=\"6\" fill=\"black\"/><rect class=\"on\" x=\"16\" y=\"2\" width=\"6\" height=\"6\" fill=\"black\"/><rect class=\"fixed\" x=\"10\" y=\"14\" width=\"8\" height=\"8\" fill=\"#d02020\"/></svg>";
+    const STROKED_SET: AppIcons = AppIcons::new("zz-svg-set-stroked", Some(2.0), &[(STROKED_NAME, STROKED_PLAIN)]);
+    const UTF16_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"2\" width=\"6\" height=\"6\" fill=\"black\"/><rect class=\"on\" x=\"16\" y=\"2\" width=\"6\" height=\"6\" fill=\"black\"/><rect class=\"fixed\" x=\"10\" y=\"14\" width=\"8\" height=\"8\" fill=\"#d02020\"/></svg>";
+
+    /// The UTF-16 set, leaked for the registry's `'static` borrow.
+    fn utf16_set() -> &'static AppIcons {
         let icons: &'static [(&'static str, &'static [u8])] =
-            Box::leak(Box::new([(UTF16_LE_NAME, utf16_bytes(SVG, false)), (UTF16_BE_NAME, utf16_bytes(SVG, true))]));
-        AppIcons::new("zz-svg-set-utf16", None, icons)
-    });
+            Box::leak(Box::new([(UTF16_LE_NAME, utf16_bytes(UTF16_SVG, false)), (UTF16_BE_NAME, utf16_bytes(UTF16_SVG, true))]));
+        Box::leak(Box::new(AppIcons::new("zz-svg-set-utf16", None, icons)))
+    }
 
     fn texel_alpha(image: &ColorImage, x: usize, y: usize) -> u8 {
         image.pixels[y * 24 + x].a()
@@ -512,7 +513,7 @@ pub(crate) mod trials {
     fn rasterise_entry_matches_unconditional_stylesheet_pixels() {
         register_app_icons(&TEST_SET);
         register_app_icons(&STROKED_SET);
-        register_app_icons(&UTF16_SET);
+        register_app_icons(utf16_set());
 
         for name in [PLAIN_NAME, STROKED_NAME, VIS_NAME, LAYERED_NAME, ENTITY_NAME, UTF16_LE_NAME, UTF16_BE_NAME] {
             let Some(entry) = lookup(name) else {
@@ -531,7 +532,7 @@ pub(crate) mod trials {
                 let run_doc = match layer {
                     Layer::Run { run, .. } => {
                         let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
-                        registry.runs[s][icon].documents.get(usize::from(run)).cloned()
+                        registry.runs_at(s, icon).and_then(|runs| runs.documents.get(usize::from(run)).cloned())
                     }
                     Layer::Silhouette => None,
                 };
