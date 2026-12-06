@@ -210,10 +210,18 @@ pub(super) fn formats(offer: &mut Offer) -> Vec<String> {
     platform::formats(&mut offer.state)
 }
 
-/// Whether the offer holds one of `mimes`, each looked up as [`holds`] does.
+/// Whether the offer holds one of `mimes`, each looked up as [`holds`] does. This is the paste
+/// probe's check: on Linux and the BSDs a failed X11 connection is retried after a growing wait.
 pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     let mut offered = None;
-    mimes.iter().any(|&mime| holds(offer, mime, &mut offered))
+    mimes.iter().any(|&mime| {
+        let encoded = platform::holds_encoded(&mut offer.state, mime);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let formats = || platform::probe_formats(&mut offer.state);
+        #[cfg(any(windows, target_os = "macos"))]
+        let formats = || platform::formats(&mut offer.state);
+        held(mime, encoded, &mut offered, formats)
+    })
 }
 
 /// Whether the offer holds `mime`. [`RTF`], [`SVG`] and [`PNG`] on Windows, and [`RTF`], [`SVG`], [`PDF`] and [`PNG`]

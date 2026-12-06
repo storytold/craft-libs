@@ -211,6 +211,46 @@ fn a_boxed_backend_answers_as_the_backend_it_holds() {
     assert_eq!(memory.formats(), vec![TEXT.to_owned()]);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_probe_worker_uses_the_background_check_through_a_boxed_backend() {
+    struct BackgroundCheck {
+        clipboard: MemoryClipboard,
+        calls: std::sync::mpsc::Sender<bool>,
+    }
+
+    impl ClipboardBackend for BackgroundCheck {
+        fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            self.clipboard.write(flavors)
+        }
+        fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            self.clipboard.read(mimes, limit)
+        }
+        fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            self.clipboard.read_image(limit)
+        }
+        fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            self.clipboard.read_files(limit)
+        }
+        fn has(&mut self, _mimes: &[&str]) -> bool {
+            self.calls.send(false).unwrap();
+            false
+        }
+        fn has_in_background(&mut self, mimes: &[&str]) -> bool {
+            assert_eq!(mimes, &[TEXT]);
+            self.calls.send(true).unwrap();
+            true
+        }
+    }
+
+    let (calls, called) = std::sync::mpsc::channel();
+    let backend: Box<dyn ClipboardBackend> = Box::new(BackgroundCheck { clipboard: MemoryClipboard::default(), calls });
+    let mut probe = ClipboardProbe::start(Box::new(move || Box::new(backend)), vec![TEXT], craft_host::Wake::new(|| {})).unwrap();
+    assert!(probe.pasteable(true).is_some());
+    assert!(called.recv().unwrap(), "the worker calls has_in_background instead of has");
+    drop(probe);
+}
+
 /// A backend that takes longer to drop than the probe's old 250 ms wait, as an X11 handle does
 /// while it hands the copy to the clipboard manager.
 struct SlowToDrop(Arc<std::sync::atomic::AtomicBool>);
@@ -264,4 +304,158 @@ fn a_held_uri_list_reads_as_files() {
     let files = clipboard.read_files().unwrap().unwrap();
     assert_eq!(files.len(), 2);
     assert!(files[0].ends_with("a b.txt") && files[1].ends_with("c.csv"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod reopen {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use crate::clipboard::{Asker, FIRST_WAIT, Reopen};
+
+    /// A clock that starts now and moves only when told.
+    struct Clock(Cell<Instant>);
+
+    impl Clock {
+        fn new() -> Self {
+            Self(Cell::new(Instant::now()))
+        }
+        fn now(&self) -> Instant {
+            self.0.get()
+        }
+        fn advance(&self, by: Duration) {
+            self.0.set(self.0.get() + by);
+        }
+    }
+
+    fn fail() -> Result<u8, String> {
+        Err("no compositor".into())
+    }
+
+    fn name(_: &u8) -> &'static str {
+        "fake"
+    }
+
+    #[test]
+    fn the_paste_check_retries_with_a_growing_wait() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (clock, attempts) = (Clock::new(), Cell::new(0));
+        let mut cb = Reopen::new(&LOGGED);
+        // Every 250 ms for a minute, as `ClipboardProbe` asks.
+        for _ in 0..240 {
+            let open = || {
+                attempts.set(attempts.get() + 1);
+                fail()
+            };
+            assert!(cb.get(Asker::Probe, || clock.now(), open, name).is_none());
+            clock.advance(Duration::from_millis(250));
+        }
+        // 0, 1, 3, 7, 15 and 31 s: not one connection a check.
+        assert_eq!(attempts.get(), 6);
+        assert!(LOGGED.load(Ordering::Relaxed), "the outage is logged");
+    }
+
+    #[test]
+    fn the_wait_stops_growing_at_a_minute() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (clock, attempts) = (Clock::new(), Cell::new(0));
+        let mut cb = Reopen::new(&LOGGED);
+        for _ in 0..(20 * 60) {
+            let open = || {
+                attempts.set(attempts.get() + 1);
+                fail()
+            };
+            let _ = cb.get(Asker::Probe, || clock.now(), open, name);
+            clock.advance(Duration::from_secs(1));
+        }
+        // 0, 1, 3, 7, 15, 31, 63 s, then a minute apart until 20 minutes are up.
+        assert_eq!(attempts.get(), 7 + (20 * 60 - 63 - 1) / 60);
+    }
+
+    #[test]
+    fn a_copy_or_paste_retries_at_most_once_a_second() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (clock, attempts) = (Clock::new(), Cell::new(0));
+        let mut cb = Reopen::new(&LOGGED);
+        let mut ask = |asker| {
+            let open = || {
+                attempts.set(attempts.get() + 1);
+                fail()
+            };
+            let _ = cb.get(asker, || clock.now(), open, name);
+        };
+        // Long after the paste check gave up for a minute, a held Ctrl+V for 3 s at 30 a second.
+        for _ in 0..8 {
+            ask(Asker::Probe);
+            clock.advance(Duration::from_secs(70));
+        }
+        let before = attempts.get();
+        for _ in 0..90 {
+            ask(Asker::User);
+            clock.advance(Duration::from_millis(33));
+        }
+        assert_eq!(attempts.get() - before, 3);
+    }
+
+    #[test]
+    fn a_success_is_kept_and_ends_the_outage() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let clock = Clock::new();
+        let mut cb = Reopen::new(&LOGGED);
+        assert!(cb.get(Asker::Probe, || clock.now(), fail, name).is_none());
+        assert!(LOGGED.load(Ordering::Relaxed));
+        assert!(cb.failed());
+        clock.advance(FIRST_WAIT);
+        assert_eq!(cb.get(Asker::Probe, || clock.now(), || Ok(7), name).copied(), Some(7));
+        assert!(!LOGGED.load(Ordering::Relaxed), "the recovery is logged");
+        assert!(!cb.failed());
+        // Kept: not opened again, even where opening would now fail.
+        assert_eq!(cb.get(Asker::Probe, || clock.now(), fail, name).copied(), Some(7));
+        assert_eq!(cb.opened().copied(), Some(7));
+    }
+
+    #[test]
+    fn one_outage_is_logged_once_across_handles() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let clock = Clock::new();
+        let (mut ui, mut probe) = (Reopen::new(&LOGGED), Reopen::new(&LOGGED));
+        assert!(probe.get(Asker::Probe, || clock.now(), fail, name).is_none());
+        assert!(LOGGED.load(Ordering::Relaxed));
+        // The other handle's failure is the same outage: `swap` reports it already logged.
+        assert!(ui.get(Asker::User, || clock.now(), fail, name).is_none());
+        assert!(LOGGED.load(Ordering::Relaxed));
+        assert!(probe.opened().is_none() && ui.opened().is_none());
+    }
+
+    #[test]
+    fn the_wait_starts_when_a_slow_failure_returns() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (clock, attempts) = (Clock::new(), Cell::new(0));
+        let mut cb = Reopen::new(&LOGGED);
+        let slow_fail = || {
+            attempts.set(attempts.get() + 1);
+            // The connection attempt takes longer than the wait it earns.
+            clock.advance(FIRST_WAIT * 3);
+            fail()
+        };
+        assert!(cb.get(Asker::User, || clock.now(), slow_fail, name).is_none());
+        let open = || {
+            attempts.set(attempts.get() + 1);
+            fail()
+        };
+        assert!(cb.get(Asker::User, || clock.now(), open, name).is_none());
+        assert_eq!(attempts.get(), 1, "no retry straight after a slow failure");
+    }
+
+    #[test]
+    fn a_handle_not_yet_asked_is_neither_open_nor_failed() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let clock = Clock::new();
+        let mut cb = Reopen::<u8>::new(&LOGGED);
+        assert!(!cb.failed() && cb.opened().is_none());
+        // A first ask always tries, whoever asks.
+        assert_eq!(cb.get(Asker::User, || clock.now(), || Ok(3), name).copied(), Some(3));
+        assert!(!LOGGED.load(Ordering::Relaxed));
+    }
 }
