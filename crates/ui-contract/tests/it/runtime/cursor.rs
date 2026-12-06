@@ -127,6 +127,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
         PaintedCursor::PreciseCrosshair,
         PaintedCursor::circle(12.0).marked(true, Some(CursorBadge::Add)),
         PaintedCursor::outline(vec![ring]).marked(true, None),
+        PaintedCursor::strokes(vec![vec![Pos2::new(-8.0, 0.0), Pos2::new(8.0, 0.0)]]),
         PaintedCursor::Hand,
         PaintedCursor::Grabbing,
         PaintedCursor::Move,
