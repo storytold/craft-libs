@@ -222,7 +222,7 @@ impl Directories for SystemDirectories {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").filter(|h| !h.is_empty()).or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty())).map(PathBuf::from)
+    craft_platform::home::home_dir()
 }
 
 /// Whether the path has a dot-prefixed name or a Windows or macOS hidden attribute.
