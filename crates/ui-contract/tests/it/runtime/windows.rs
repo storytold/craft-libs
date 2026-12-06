@@ -1730,6 +1730,132 @@ fn a_window_with_its_own_scale_reports_the_monitor_under_it_on_a_mixed_scale_des
     let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1440, 0], [1920, 1080], 1.0);
     let found = monitor_at(Os::Mac, vec![first, second], Pos2::new(1500.0, 50.0), 1.0, 1.0);
     assert_eq!(found.as_deref(), Some("second"), "macOS: the window is on the second monitor");
+    let first = Monitor::new(MonitorKey::new("first", [3840, 2160]), [0, 0], [3840, 2160], 2.0);
+    let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [3840, 0], [1920, 1080], 1.0);
+    let found = monitor_at(Os::Windows, vec![first, second], Pos2::new(3840.0, 50.0), 1.0, 1.0);
+    assert_eq!(found.as_deref(), Some("second"), "Windows: a window at the seam is on the monitor it starts");
+}
+
+/// The monitor of the main window asked in its own pass while the interface zoom changes from 1 to 2. The window's
+/// corner at pixel 1100 on the first of two scale-1 monitors is listed at 1100 points in the input measured before the
+/// pass applies the new zoom, and at 550 points after.
+#[trial]
+fn the_main_windows_monitor_across_a_zoom_change_stays_the_monitor_under_it() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1920, 0], [1920, 1080], 1.0);
+    system.set_monitors(vec![first, second]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system));
+    let placed_at = |x: f32| {
+        let placed = Rect::from_min_size(Pos2::new(x, 50.0), Vec2::new(600.0, 400.0));
+        ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() }
+    };
+    let seen = std::cell::RefCell::new(Vec::new());
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            let found = WindowHost::of(ui.ctx()).monitor_of(egui::ViewportId::ROOT).map(|monitor| monitor.key.name);
+            seen.borrow_mut().push((ui.ctx().zoom_factor(), found));
+        })
+    };
+    windows.root_info(placed_at(1100.0));
+    frame();
+    frame();
+    windows.root_env(RootEnv::new().scale(Scale::new(2.0)));
+    frame();
+    windows.root_info(placed_at(550.0));
+    frame();
+    frame();
+    let seen = seen.into_inner();
+    assert!(seen.iter().any(|(zoom, _)| *zoom == 2.0), "the interface zoom became 2: {seen:?}");
+    assert!(seen.iter().all(|(_, found)| found.as_deref() == Some("first")), "the main window stays on the first monitor: {seen:?}");
+}
+
+/// A dialog opened from a main window at interface zoom 2 is placed on the owner's monitor. The owner at pixel 2000 on
+/// the second of two scale-1 monitors reports 1000 points, and that monitor spans points 960 to 1920 at zoom 2.
+#[trial]
+fn a_dialog_opened_at_interface_zoom_2_is_placed_on_its_owners_monitor() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1920, 0], [1920, 1080], 1.0);
+    system.set_monitors(vec![first, second]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system));
+    windows.root_env(RootEnv::new().scale(Scale::new(2.0)));
+    let owner = Rect::from_min_size(Pos2::new(1000.0, 50.0), Vec2::new(200.0, 150.0));
+    windows.root_info(ViewportInfo {
+        inner_rect: Some(owner),
+        outer_rect: Some(owner),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    });
+    // The dialog opens once the zoom has applied, so the input measures the owner at zoom 2.
+    let show = std::cell::Cell::new(false);
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            if show.get() {
+                let mount = Mount::viewport_with(
+                    Overlay::floating().fit(craft_ui::contract::overlay::OverlayFit::Resizable).size(Vec2::new(100.0, 80.0)),
+                    WindowSpec::dialog(),
+                );
+                Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
+            }
+        })
+    };
+    frame();
+    frame();
+    show.set(true);
+    let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
+    let dialog = builder_titled(&outs[0], "dialog").0;
+    let placed = outs.iter().flat_map(|out| out.builders.iter()).filter(|(id, _)| *id == dialog).filter_map(|(_, builder)| builder.position).next();
+    let Some(corner) = placed else { panic!("the dialog was placed") };
+    assert!((960.0..1920.0).contains(&corner.x), "the dialog at {corner:?} lies on the second monitor's points 960 to 1920");
+}
+
+/// A dialog that first opens in the pass that changes the interface zoom from 1 to 2 is placed on its owner's monitor.
+/// That pass's input lists the owner at pixel 2000 on the second of two scale-1 monitors as 2000 points, measured at
+/// zoom 1, and the dialog is placed in points at zoom 2, where that monitor spans points 960 to 1920.
+#[trial]
+fn a_dialog_opened_as_the_interface_zoom_changes_is_placed_on_its_owners_monitor() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1920, 0], [1920, 1080], 1.0);
+    system.set_monitors(vec![first, second]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system));
+    let owner = Rect::from_min_size(Pos2::new(2000.0, 100.0), Vec2::new(400.0, 300.0));
+    windows.root_info(ViewportInfo {
+        inner_rect: Some(owner),
+        outer_rect: Some(owner),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    });
+    let show = std::cell::Cell::new(false);
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            if show.get() {
+                let mount = Mount::viewport_with(
+                    Overlay::floating().fit(craft_ui::contract::overlay::OverlayFit::Resizable).size(Vec2::new(100.0, 80.0)),
+                    WindowSpec::dialog(),
+                );
+                Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
+            }
+        })
+    };
+    frame();
+    frame();
+    windows.root_env(RootEnv::new().scale(Scale::new(2.0)));
+    show.set(true);
+    let out = frame();
+    let (_, builder) = builder_titled(&out, "dialog");
+    let Some(corner) = builder.position else { panic!("the dialog was placed") };
+    // At zoom 2 the owner spans points 1000 to 1200 across and 50 to 200 down.
+    let center = corner + Vec2::new(50.0, 40.0);
+    let owner_now = Rect::from_min_max(Pos2::new(1000.0, 50.0), Pos2::new(1200.0, 200.0));
+    assert!(owner_now.contains(center), "the dialog centered at {center:?} lies over its owner's {owner_now:?}");
 }
 
 /// The monitor of a palette asked from the main window's pass while the interface zoom changes from 1 to 2. The
