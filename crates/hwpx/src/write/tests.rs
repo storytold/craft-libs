@@ -675,3 +675,27 @@ fn a_drawn_border_of_width_zero_is_written() {
     let none = craft_wordmodel::props::Border { style: craft_wordmodel::props::BorderStyle::None, width: 1.0, ..Default::default() };
     assert_eq!(super::new::side(Some(none)).0, "NONE");
 }
+
+/// A page number keeps the format its field asks for (`PAGE \* roman`): Hancom shows digits for
+/// an automatic number written as digits.
+#[test]
+fn new_hwpx_page_numbers_keep_their_format() {
+    let mut doc = craft_wordmodel::Document::from_text("본문");
+    if let Some(craft_wordmodel::Block::Para(p)) = doc.body.first_mut().map(std::sync::Arc::make_mut) {
+        for instr in ["PAGE \\* roman", "PAGE \\* ALPHABETIC", "PAGE"] {
+            let field = craft_wordmodel::InlineObject::Field {
+                instr: instr.into(),
+                result: "1".into(),
+                locked: false,
+                dirty: false,
+                code: false,
+                form: String::new(),
+            };
+            p.push_object(field, &craft_wordmodel::CharProps::default());
+        }
+    }
+    let (bytes, _) = new_hwpx(&doc).unwrap();
+    let section = zip_part(&bytes, "Contents/section0.xml");
+    let formats: Vec<&str> = section.split("numType=\"PAGE\"><hp:autoNumFormat type=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+    assert_eq!(formats, ["ROMAN_SMALL", "LATIN_CAPITAL", "DIGIT"], "{section}");
+}
