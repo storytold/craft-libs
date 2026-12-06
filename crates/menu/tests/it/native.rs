@@ -229,7 +229,14 @@ fn two_taps_of_a_key_in_one_frame_keep_their_own_releases() {
     events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+Z"))]);
     let delivered = key(Key::Z, false, Modifiers::COMMAND);
     let seen = through(&mut menu, &mut frames, vec![delivered.clone()]);
-    assert_eq!(seen, [vec![key(Key::Z, true, cmd), delivered], tap(Key::Z).to_vec()].concat());
+    assert_eq!(seen, [vec![key(Key::Z, true, cmd), delivered.clone()], tap(Key::Z).to_vec()].concat());
+
+    // ⌘Z, ⌘Z, ⌘S with key-ups of Z and S delivered: the second ⌘Z finds none and goes last, so ⌘S takes its key-up
+    // after it. Undo, Undo, Save, as they were pressed.
+    events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+S"))]);
+    let s_up = key(Key::S, false, Modifiers::COMMAND);
+    let seen = through(&mut menu, &mut frames, vec![delivered.clone(), s_up.clone()]);
+    assert_eq!(seen, [vec![key(Key::Z, true, cmd), delivered], tap(Key::Z).to_vec(), vec![key(Key::S, true, cmd), s_up]].concat());
 }
 
 /// #3895: ⌘Z twice, each through the menu with no key-up of Z reaching egui, as AppKit and
