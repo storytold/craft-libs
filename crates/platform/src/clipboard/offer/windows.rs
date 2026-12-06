@@ -144,15 +144,14 @@ fn read_enhmetafile(limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     if !raw::is_format_avail(cf::CF_ENHMETAFILE) {
         return Ok(None);
     }
-    let handle = raw::get_clipboard_data(cf::CF_ENHMETAFILE).map_err(|error| ClipboardError::Other(error.to_string()))?;
-    // The handle stays valid while the clipboard is open.
-    let raw_handle = handle.as_ptr() as isize;
-    let size = craft_win32::enhmetafile_bits(raw_handle, None);
+    // `_open` keeps the clipboard open for both calls, so both read the same metafile.
+    let size = craft_win32::clipboard_enhmetafile_bits(None)
+        .ok_or_else(|| ClipboardError::Other("the clipboard's enhanced metafile could not be retrieved".to_owned()))?;
     if u64::from(size) > limit {
         return Err(ClipboardError::TooLarge { limit });
     }
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    Ok(enhmetafile_bits(|buffer| craft_win32::enhmetafile_bits(raw_handle, buffer), limit))
+    Ok(enhmetafile_bits(|buffer| craft_win32::clipboard_enhmetafile_bits(buffer).unwrap_or(0), limit))
 }
 
 /// The clipboard's text (`CF_UNICODETEXT`) up to its first NUL, at most `limit` bytes of UTF-8. Only the start of
@@ -203,19 +202,25 @@ fn read_registered(name: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardE
 }
 
 /// The bytes of the first of the registered formats `names` the clipboard holds, chosen and read in one opening of
-/// the clipboard, at most `limit` of them.
+/// the clipboard, at most `limit` of them. A held format whose block cannot be read is passed over for the next one;
+/// the last read error is returned when none can be read.
 fn read_first_registered(names: &[&str], limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     let formats: Vec<u32> = names.iter().filter_map(|name| register(name)).collect();
     let _open = open()?;
-    let Some(format) = formats.into_iter().find(|&format| raw::is_format_avail(format)) else { return Ok(None) };
-    // Checked before the copy, so a hostile owner's size never becomes an allocation.
-    let Some(size) = raw::size(format) else { return Ok(None) };
-    if size.get() as u64 > limit {
-        return Err(ClipboardError::TooLarge { limit });
+    let mut failed = None;
+    for format in formats.into_iter().filter(|&format| raw::is_format_avail(format)) {
+        // Checked before the copy, so a hostile owner's size never becomes an allocation.
+        let Some(size) = raw::size(format) else { continue };
+        if size.get() as u64 > limit {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        let mut out = Vec::new();
+        match raw::get_vec(format, &mut out) {
+            Ok(_) => return Ok(Some(out)),
+            Err(error) => failed = Some(ClipboardError::Other(error.to_string())),
+        }
     }
-    let mut out = Vec::new();
-    raw::get_vec(format, &mut out).map_err(|error| ClipboardError::Other(error.to_string()))?;
-    Ok(Some(out))
+    failed.map_or(Ok(None), Err)
 }
 
 /// The MIME type a format is read as, for [`formats`]; `None` for formats nothing reads.
