@@ -742,7 +742,7 @@ mod tests {
         Image::from_raw(w, h, layout, sample, bytes).expect("sized buffer")
     }
 
-    /// 16-bit and float TIFF export writes every sample of the frame it borrows: each layout,
+    /// 16-bit and float TIFF export (16-bit for Lab) writes every sample of the frame it borrows: each layout,
     /// uncompressed and compressed, classic and BigTIFF, with and without a pyramid, decodes
     /// back to the bytes it was given (NaN, infinity and negative zero included). It goes through
     /// `crate::encode`, which needs the `tiff` feature; the borrow test below needs none.
@@ -750,7 +750,9 @@ mod tests {
     #[test]
     fn exported_16_bit_and_float_frames_decode_back_to_their_samples() {
         use ChannelLayout as L;
-        // Large enough for several strips of the widest layout, and for one pyramid level.
+        // Wide and tall enough for one pyramid level. The `tiff` writer puts a whole frame this size in one strip
+        // (1_000_000 bytes per strip), except with PackBits, which writes one row per strip: those cases cover the
+        // multi-strip path.
         let (w, h) = (67, 41);
         let cases = [
             (L::Gray, SampleType::U16),
@@ -765,9 +767,18 @@ mod tests {
             (L::Cmyk, SampleType::F32),
             (L::CmykA, SampleType::U16),
             (L::CmykA, SampleType::F32),
+            // Lab has no float form. 16-bit Lab and LabA are written through the converted copy, whose samples are borrowed.
+            (L::Lab, SampleType::U16),
+            (L::LabA, SampleType::U16),
         ];
         for (layout, sample) in cases {
-            let img = image(w, h, layout, sample);
+            let mut img = image(w, h, layout, sample);
+            if matches!(layout, L::Lab | L::LabA) {
+                // The file keeps a* and b* at a coarser step than the 16-bit image: start from values it holds exactly.
+                let channels = layout.channels();
+                convert_ab(img.data_mut(), channels, sample, true, true);
+                convert_ab(img.data_mut(), channels, sample, true, false);
+            }
             for (compression, bigtiff, pyramid) in [
                 (TiffCompression::None, false, false),
                 (TiffCompression::None, true, true),
