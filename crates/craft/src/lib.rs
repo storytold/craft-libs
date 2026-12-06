@@ -235,6 +235,8 @@ pub use craft_macho as macho;
 pub use craft_markdown as markdown;
 #[cfg(feature = "material-graph")]
 pub use craft_material_graph as material_graph;
+#[cfg(feature = "material-graph-wgpu")]
+pub use craft_material_graph_wgpu as material_graph_wgpu;
 #[cfg(feature = "materialx")]
 pub use craft_materialx as materialx;
 #[cfg(feature = "math")]
