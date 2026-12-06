@@ -326,9 +326,17 @@ pub fn clip_band(path: &[(f64, f64)], y0: f64, y1: f64, last: bool) -> (Vec<Path
                 return p;
             }
             let e = if p.1 < y0 { y0 } else { y1 };
-            // Kept within the segment's x range, where rounding at large coordinates can step out.
-            let t = (half(a.1, e) / hy).clamp(0.0, 1.0);
-            let x = a.0 + hx * t + hx * t;
+            // Measured from `a`, unless the edge's offset from `a` is lost at large coordinates and
+            // the midpoint's y is exact: then from the midpoint, so two edges keep apart. Kept within
+            // the segment's x range, where rounding at large coordinates can step out.
+            let d = e - a.1;
+            let (mx, my) = (a.0 + hx, a.1 + hy);
+            let x = if (!d.is_finite() || a.1 + d != e) && my - a.1 == hy && b.1 - my == hy {
+                mx + hx * ((e - my) / hy).clamp(-1.0, 1.0)
+            } else {
+                let t = (half(a.1, e) / hy).clamp(0.0, 1.0);
+                a.0 + hx * t + hx * t
+            };
             (x.clamp(a.0.min(b.0), a.0.max(b.0)), e)
         };
         let (a_in, b_in) = (hy == 0.0 || inside(a.1), hy == 0.0 || inside(b.1));
@@ -603,6 +611,18 @@ mod tests {
 
     #[test]
     fn clip_band_keeps_the_runs_inside_and_cuts_an_edge_line_once() {
+        // An ordinary crossing is measured from the first end, bit for bit.
+        assert_eq!(clip_band(&[(-8.9375, 0.0), (16.0625, 25.0)], 9.0, 25.0, false).0[0][0].0.to_bits(), 0.0625_f64.to_bits());
+        let original_x = |a: (f64, f64), b: (f64, f64), e: f64| {
+            let half = |p: f64, q: f64| q * 0.5 - p * 0.5;
+            let (hx, hy) = (half(a.0, b.0), half(a.1, b.1));
+            let t = (half(a.1, e) / hy).clamp(0.0, 1.0);
+            a.0 + hx * t + hx * t
+        };
+        assert_eq!(
+            clip_band(&[(-71.9375, 0.0), (15.0625, 29.0)], 24.0, 29.0, false).0[0][0].0.to_bits(),
+            original_x((-71.9375, 0.0), (15.0625, 29.0), 24.0).to_bits()
+        );
         // A zigzag down through the band 5..=15: entering and leaving make one point each.
         let zig = vec![(0.0, 0.0), (10.0, 10.0), (20.0, 20.0)];
         assert_eq!(clip_band(&zig, 5.0, 15.0, false), (vec![vec![(5.0, 5.0), (10.0, 10.0), (15.0, 15.0)]], 2));
@@ -624,6 +644,12 @@ mod tests {
         assert!(runs[0][1].0.is_finite() && (runs[0][1].0 - 1e307).abs() < 1e293);
         // A crossing is kept when both edges' parameters round to the same value.
         assert_eq!(clip_band(&[(0.0, -1e308), (0.0, 1e308)], 0.0, 10.0, false), (vec![vec![(0.0, 0.0), (0.0, 10.0)]], 2));
+        // A diagonal crossing keeps x == y when both edges' parameters round to the same value.
+        assert_eq!(clip_band(&[(-1e308, -1e308), (1e308, 1e308)], 0.0, 10.0, false), (vec![vec![(0.0, 0.0), (10.0, 10.0)]], 2));
+        // A crossing near an end keeps an exact x.
+        assert_eq!(clip_band(&[(0.0, 0.0), (0.1, 0.2)], 0.025, 1.0, false).0, vec![vec![(0.0125, 0.025), (0.1, 0.2)]]);
+        // A nearly horizontal crossing whose midpoint y rounds is measured from the first end.
+        assert_eq!(clip_band(&[(0.0, 99.99999999999997), (30.0, 100.00000000000001)], 100.0, 200.0, false).0[0][0], (20.0, 100.0));
         // A crossing near one end stays within the segment's x range.
         let near = [(1e16, -4.0), (1.0, 4.000000000000001)];
         let x = clip_band(&near, 0.0, 4.0, false).0[0][1].0;
