@@ -1,6 +1,6 @@
 //! The types of text parts and editors (18.2, 18.4): keys, options, completion and the own-caret editor state.
 
-use crate::primitives::{ColorRanges, TextLayout};
+use crate::primitives::{ColorRanges, TextLayout, Wrap};
 use crate::runtime::env::{Label, Message};
 use crate::style::Ink;
 use craft_behavior::{PartKey, TextPos};
@@ -160,6 +160,9 @@ pub struct TextOptions {
     /// only: editing, the caret, selection, wrapping and what assistive technology reads are as without it. A masked or
     /// disabled part, and a text past [`COLORED_TEXT_LIMIT`](crate::primitives::COLORED_TEXT_LIMIT), show no colours.
     pub color_ranges: Option<Arc<ColorRanges>>,
+    /// How an idle field lays out its line: an elided line is marked cut, so the field's tooltip gives the full text.
+    /// Editing shows the whole text whatever this is.
+    pub elide: Wrap,
 }
 
 /// Which Enter chord submits a multi-line text.
@@ -215,6 +218,7 @@ impl Default for TextOptions {
             submit_key: SubmitKey::CommandEnter,
             resting: None,
             color_ranges: None,
+            elide: Wrap::Wrap,
         }
     }
 }
