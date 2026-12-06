@@ -2,32 +2,68 @@
 
 use craft_behavior::PixelSize;
 use craft_behavior::geometry::Constraint;
+use craft_host::{AppInfo, Host};
 use craft_ui::bars::{Bar, BarKind, ConstraintFields};
 use craft_ui::contract::{Bind, Entry, Role, ShowContainer as _};
 use craft_ui::runtime::env::UnitKind;
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const ROOM: Vec2 = Vec2::new(900.0, 80.0);
 const DOCUMENT: PixelSize = PixelSize::new(1000, 500);
 
 fn rig(start: Constraint, units: Option<UnitKind>, enabled: bool) -> (Fixture, Rc<Cell<Constraint>>) {
+    let (fixture, state, _) = rig_with_picks(start, units, enabled);
+    (fixture, state)
+}
+
+/// The last unit the cells reported as picked.
+type Picked = Rc<Cell<Option<UnitKind>>>;
+
+/// Like [`rig`], also keeping the last unit the cells reported as picked.
+fn rig_with_picks(start: Constraint, units: Option<UnitKind>, enabled: bool) -> (Fixture, Rc<Cell<Constraint>>, Picked) {
+    rig_full(start, units, enabled, 100.0, None)
+}
+
+/// Like [`rig`], at `dpi` and, when given, under the `locale`'s number format.
+fn rig_at(start: Constraint, units: Option<UnitKind>, enabled: bool, dpi: f64, locale: Option<&str>) -> (Fixture, Rc<Cell<Constraint>>) {
+    let (fixture, state, _) = rig_full(start, units, enabled, dpi, locale);
+    (fixture, state)
+}
+
+fn rig_full(start: Constraint, units: Option<UnitKind>, enabled: bool, dpi: f64, locale: Option<&str>) -> (Fixture, Rc<Cell<Constraint>>, Picked) {
     let state = Rc::new(Cell::new(start));
-    let seen = state.clone();
+    let picked = Rc::new(Cell::new(None));
+    let (seen, picks) = (state.clone(), picked.clone());
     let mut fixture = Fixture::new(move |ui| {
-        let list = [Entry::new(UnitKind::Pixels, "Pixels"), Entry::new(UnitKind::Inches, "Inches"), Entry::new(UnitKind::Centimetres, "Centimetres")];
+        let list = [
+            Entry::new(UnitKind::Pixels, "Pixels"),
+            Entry::new(UnitKind::Inches, "Inches"),
+            Entry::new(UnitKind::Centimetres, "Centimetres"),
+            Entry::new(UnitKind::Percent, "Percent"),
+        ];
         let mut value = seen.get();
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
             let fields = ConstraintFields::new(Bind::bound(&mut value)).enabled(enabled);
-            let fields = if let Some(unit) = units { fields.size_units(unit, &list, 100.0, DOCUMENT) } else { fields };
-            fields.show(ui);
+            let fields = if let Some(unit) = units { fields.size_units(unit, &list, dpi, DOCUMENT) } else { fields };
+            if let Some(unit) = fields.show(ui).unit_picked {
+                picks.set(Some(unit));
+            }
         });
         seen.set(value);
     });
+    if let Some(tag) = locale {
+        let catalogs = if tag == "en" { Vec::new() } else { vec![(tag.to_owned(), String::new(), String::new())] };
+        let (i18n, problems) = craft_i18n::I18n::from_owned(catalogs, &[tag]);
+        assert!(problems.is_empty(), "{problems:?}");
+        i18n.set_format(craft_i18n::Format::from_tag(tag));
+        fixture.host(Arc::new(Host::builder(AppInfo { id: "constraint-test", name: "Constraint test", version: "0" }).i18n(Arc::new(i18n)).build()));
+    }
     fixture.room(ROOM).settle();
-    (fixture, state)
+    (fixture, state, picked)
 }
 
 /// The Width field, then the Height field.
@@ -110,4 +146,173 @@ fn typed_lengths_convert_through_the_document_in_every_unit() {
     assert_eq!(typed(UnitKind::Inches, "250px", true), Constraint::Size(250.0, 480.0), "pixels in an Inches field");
     assert_eq!(typed(UnitKind::Inches, "50%", true), Constraint::Size(500.0, 480.0), "percent of the width");
     assert_eq!(typed(UnitKind::Pixels, "50%", false), Constraint::Size(640.0, 250.0), "percent of the height");
+}
+
+/// Number and unit may be separate painted runs inside the same number field.
+fn assert_size_field(fixture: &Fixture, field: &Target, number: &str, suffix: &str) {
+    let texts: Vec<_> = fixture.texts().iter().filter(|text| field.rect.contains(text.rect.center())).collect();
+    let value = texts.iter().find(|text| text.text == number).expect("the visible numeric value");
+    let unit = texts.iter().find(|text| text.text == suffix).expect("the visible unit inside this field");
+    assert!(value.rect.right() <= unit.rect.left(), "unit follows its value");
+}
+
+/// PhotoCraft #18147: the document reader keeps the unit's localized display suffix.
+#[trial]
+fn fixed_size_paints_pixels_percent_and_four_place_inches() {
+    for (unit, number, suffix) in [(UnitKind::Pixels, "100", "px"), (UnitKind::Percent, "50", "%"), (UnitKind::Inches, "1.3889", "in")] {
+        let size = if unit == UnitKind::Percent { Constraint::Size(500.0, 250.0) } else { Constraint::Size(100.0, 50.0) };
+        let (fixture, _) = rig_at(size, Some(unit), true, 72.0, Some("en"));
+        let (width, height) = fields(&fixture);
+        assert_size_field(&fixture, &width, number, suffix);
+        if unit == UnitKind::Pixels {
+            assert_size_field(&fixture, &height, "50", "px");
+        }
+    }
+}
+
+#[trial]
+fn fixed_size_inches_follow_the_local_decimal_separator() {
+    let (fixture, _) = rig_at(Constraint::Size(100.0, 50.0), Some(UnitKind::Inches), true, 72.0, Some("de"));
+    let (width, _) = fields(&fixture);
+    assert_size_field(&fixture, &width, "1,3889", "in");
+}
+
+#[trial]
+fn a_four_place_rounded_commit_keeps_the_exact_pixel_size() {
+    for (locale, text) in [("en", "1.3889 in"), ("de", "1,3889 in")] {
+        let original = Constraint::Size(100.0, 50.0);
+        let (mut fixture, state) = rig_at(original, Some(UnitKind::Inches), true, 72.0, Some(locale));
+        let (width, _) = fields(&fixture);
+        type_into(&mut fixture, &width, text);
+        assert_eq!(state.get(), original, "the display's rounding does not change stored pixels");
+        type_into(&mut fixture, &width, if locale == "de" { "2,0000 in" } else { "2.0000 in" });
+        assert_eq!(state.get(), Constraint::Size(144.0, 50.0), "a different localized value is parsed and committed");
+    }
+}
+
+#[trial]
+fn retyping_a_displayed_rounding_midpoint_preserves_exact_pixels() {
+    for (locale, number, text) in [("en", "0.0312", "0.0312 in"), ("de", "0,0312", "0,0312 in")] {
+        let original = Constraint::Size(2.25, 50.0); // At 72 DPI this is exactly 0.03125 inches.
+        let (mut fixture, state) = rig_at(original, Some(UnitKind::Inches), true, 72.0, Some(locale));
+        let (width, _) = fields(&fixture);
+        assert_size_field(&fixture, &width, number, "in");
+        type_into(&mut fixture, &width, text);
+        assert_eq!(state.get(), original, "retyping the actual midpoint display keeps exact pixels");
+        type_into(&mut fixture, &width, if locale == "de" { "2,0000 in" } else { "2.0000 in" });
+        assert_eq!(state.get(), Constraint::Size(144.0, 50.0), "the midpoint no-op does not hide a rejected parser");
+    }
+}
+
+#[trial]
+fn ratio_fields_stay_unitless_even_when_host_units_are_inches() {
+    let (fixture, _) = rig_at(Constraint::Ratio(2.0, 1.0), Some(UnitKind::Inches), true, 72.0, Some("en"));
+    let texts: Vec<_> = fixture.texts().iter().map(|text| text.text.as_str()).collect();
+    assert!(texts.contains(&"2") && texts.contains(&"1"));
+    assert!(!texts.iter().any(|text| text.ends_with(" in") || text.ends_with(" px") || text.ends_with('%')));
+}
+
+#[trial]
+fn other_length_units_keep_their_previous_decimal_precision() {
+    for (unit, number, suffix) in [(UnitKind::Centimetres, "3.53", "cm"), (UnitKind::Millimetres, "35.28", "mm")] {
+        let (fixture, _) = rig_at(Constraint::Size(100.0, 50.0), Some(unit), true, 72.0, Some("en"));
+        let (width, _) = fields(&fixture);
+        assert_size_field(&fixture, &width, number, suffix);
+    }
+}
+
+#[trial]
+fn fixed_size_secondary_click_keeps_the_units_menu() {
+    let (mut fixture, _) = rig_at(Constraint::Size(100.0, 50.0), Some(UnitKind::Pixels), true, 72.0, Some("en"));
+    let (width, _) = fields(&fixture);
+    let at = width.center();
+    fixture.frame(vec![egui::Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        fixture.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+    }
+    fixture.idle(3);
+    for label in ["Pixels", "Inches", "Centimetres"] {
+        assert!(fixture.by_label(label).is_some(), "unit menu retains {label}");
+    }
+}
+
+/// Fixed Ratio sides take up to 999.999 and keep 3 decimals: the value the field shows is the value the binding holds.
+/// Typed under an English locale, so "." is the decimal symbol whatever the machine's settings.
+#[trial]
+fn typed_ratios_clamp_to_999_999_and_keep_three_decimals() {
+    let (i18n, problems) = craft_i18n::I18n::from_owned(std::iter::empty(), &["en"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    i18n.set_format(craft_i18n::Format::from_tag("en"));
+    let host = Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build());
+    let typed = |text: &str| {
+        let (mut fixture, state) = rig(Constraint::Ratio(1.0, 1.0), None, true);
+        fixture.host(host.clone()).settle();
+        let (w, _) = fields(&fixture);
+        type_into(&mut fixture, &w, text);
+        match state.get() {
+            Constraint::Ratio(w, _) => w,
+            other => panic!("still Fixed Ratio, got {other:?}"),
+        }
+    };
+    assert_eq!(typed("2000"), 999.999, "above the range clamps to its top");
+    assert_eq!(typed("999.5"), 999.5, "a value inside the range is kept");
+    assert_eq!(typed("1.23456"), 1.235, "more than 3 decimals round to 3");
+    assert_eq!(typed("0"), 0.001, "the bottom of the range");
+}
+
+/// A unit named in the typed text becomes the size unit when the menu lists it; a bare number, the field's own unit
+/// and a unit the menu lacks leave it.
+#[trial]
+fn a_typed_unit_the_menu_lists_is_reported_as_picked() {
+    let picked = |unit: UnitKind, text: &str| {
+        let (mut fixture, _, picked) = rig_with_picks(Constraint::Size(640.0, 480.0), Some(unit), true);
+        let (w, _) = fields(&fixture);
+        type_into(&mut fixture, &w, text);
+        picked.get()
+    };
+    assert_eq!(picked(UnitKind::Pixels, "3in"), Some(UnitKind::Inches));
+    assert_eq!(picked(UnitKind::Pixels, "50%"), Some(UnitKind::Percent));
+    assert_eq!(picked(UnitKind::Inches, "250px"), Some(UnitKind::Pixels));
+    assert_eq!(picked(UnitKind::Inches, "3"), None, "a bare number keeps the unit");
+    assert_eq!(picked(UnitKind::Inches, "4in"), None, "the field's own unit is no pick");
+    assert_eq!(picked(UnitKind::Pixels, "30mm"), None, "a unit the menu lacks is no pick");
+}
+
+/// With its own Height unit, a unit picked on Width changes Width alone: Height keeps showing and reading its unit,
+/// and the pick is reported as Width's (photocraft#18145).
+#[trial]
+fn a_unit_picked_on_width_leaves_heights_own_unit() {
+    let state = Rc::new(Cell::new(Constraint::Size(100.0, 64.0)));
+    let units = Rc::new(Cell::new((UnitKind::Pixels, UnitKind::Pixels)));
+    let picks = Rc::new(Cell::new((None, None)));
+    let (seen, held, reported) = (state.clone(), units.clone(), picks.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let list = [Entry::new(UnitKind::Pixels, "Pixels"), Entry::new(UnitKind::Inches, "Inches"), Entry::new(UnitKind::Centimetres, "Centimetres")];
+        let mut value = seen.get();
+        let (width_unit, height_unit) = held.get();
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let shown =
+                ConstraintFields::new(Bind::bound(&mut value)).size_units(width_unit, &list, 100.0, DOCUMENT).height_unit(height_unit).show(ui);
+            if shown.unit_picked.is_some() {
+                reported.set((shown.width_unit_picked, shown.height_unit_picked));
+                held.set((shown.width_unit_picked.unwrap_or(width_unit), shown.height_unit_picked.unwrap_or(height_unit)));
+            }
+        });
+        seen.set(value);
+    });
+    fixture.room(ROOM).settle();
+    let (width, _) = fields(&fixture);
+    fixture.frame(vec![pointer::moved(width.center()), pointer::secondary(width.center(), true)]);
+    fixture.frame(vec![pointer::secondary(width.center(), false)]);
+    fixture.settle();
+    let inches = fixture.by_label("Inches").expect("a secondary click on Width opens the units menu");
+    fixture.click(&inches).settle();
+    assert_eq!(picks.get(), (Some(UnitKind::Inches), None), "the pick belongs to Width");
+    assert_eq!(state.get(), Constraint::Size(100.0, 64.0), "a unit pick keeps the size in pixels");
+
+    // Width now reads inches (100 pixels per inch), Height still pixels.
+    let (width, height) = fields(&fixture);
+    type_into(&mut fixture, &width, "2");
+    type_into(&mut fixture, &height, "30");
+    assert_eq!(state.get(), Constraint::Size(200.0, 30.0));
 }
