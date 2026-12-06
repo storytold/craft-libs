@@ -944,22 +944,23 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
-        if self.options.placeholder.is_none() {
-            if self.mixed_word && shown.is_none() {
-                self.options.placeholder = Some(cx.words::<TextWords>().mixed.clone());
-            } else if self.shows_blank(shown) {
-                self.options.placeholder = Some(BLANK.into());
-            } else if self.automatic {
-                self.options.placeholder = Some(cx.words::<TextWords>().automatic.clone());
-            }
-        }
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
         let ruled = self.ruled(&cx.env, shown.is_none(), names);
         // A derived value shows in parentheses until the field is edited; the text part keeps the plain number for the
         // edit to start from.
         self.options.resting = shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units()));
-        cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &self.options);
+        let mut options = self.options.clone();
+        if options.placeholder.is_none() {
+            if self.mixed_word && shown.is_none() {
+                options.placeholder = Some(cx.words::<TextWords>().mixed.clone());
+            } else if self.shows_blank(shown) {
+                options.placeholder = Some(BLANK.into());
+            } else if self.automatic {
+                options.placeholder = Some(cx.words::<TextWords>().automatic.clone());
+            }
+        }
+        cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &options);
         let slider_reason =
             if self.presets.is_some() { "Alt+Down opens the presets list; the slider opens by pointer" } else { "Alt+Down opens the slider" };
         let chevron_rects = &placed.trailing[self.chevron_range(chevrons.len())];
@@ -1066,7 +1067,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 PressPhase::Held { start, .. } => (start, false),
                 _ => continue,
             };
-            if cx.resolved.read_only || !cx.resolved.enabled {
+            if cx.resolved.read_only || !cx.resolved.enabled || crate::contract::edit_target_press_blocked(cx, press) {
                 continue;
             }
             let ctx = cx.response.ctx.clone();

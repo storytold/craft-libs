@@ -11,6 +11,7 @@ use crate::primitives::sensing::{self, MemberSpec, RootSpec};
 use crate::primitives::{PaintRecord, PartResult};
 use crate::runtime::access::{self, Politeness, Role, SetPosition, scope};
 use crate::runtime::commands::ResolvedCommand;
+use crate::runtime::egui::sizing;
 use crate::runtime::env::{AppValues, ColumnSweep, Env, EnvView, ThemeScope};
 use crate::runtime::layout_memory::{Call, Inputs};
 use crate::runtime::lazy::LineItem;
@@ -587,6 +588,10 @@ pub(crate) trait ErasedPass<'a> {
     /// Step 7: the component's parts, then the shape's.
     fn parts(&mut self, rect: Rect, flow: Flow, content_rect: Rect, parts: &mut PartsStep, input: &MeasureIn<'_>, rtl: bool);
     fn parts_value_changed(&self) -> bool;
+    /// Reloads a changed text target before rebuilding its parts and reports whether the target changed.
+    fn refresh_text_target(&mut self, step: &super::text::TextStep) -> bool;
+    /// Blocks the previous target's scrub press using this pass's sensed input.
+    fn block_edit_target_scrub(&mut self);
     /// Step 8b for a text part.
     fn text(&mut self, ui: &mut Ui, step: &mut super::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32);
     /// Step 8b for an editor part.
@@ -690,6 +695,8 @@ struct Pass<'p, 'r, 'a> {
     room: Option<f32>,
     /// The size step 5 measured, before `sized` made it fill.
     measured: Vec2,
+    /// The natural Ideal size step 5 measured before capping or filling.
+    uncapped: Vec2,
     /// The size the root takes in the parent `Ui`.
     size: Vec2,
     /// The parent `Ui`: a host that runs the pass in a `Ui` of its own gives the room the root fills there.
@@ -987,6 +994,53 @@ struct HostStep {
     inside: Rect,
 }
 
+/// Reloads the binding and rebuilds value-dependent parts before recording their hit regions.
+fn refresh_text_target(
+    p: &mut Pass<'_, '_, '_>,
+    ui: &Ui,
+    env: &Env,
+    parts: &mut PartsStep,
+    (at, rect, flow, content_rect): (ShowAt, Rect, Flow, Rect),
+    rtl: bool,
+) -> bool {
+    let e = &mut *p.p;
+    let resolved = p.resolved;
+    let own_content = (!p.inert && matches!(at, ShowAt::Flow) && e.shape() == ShapeKind::Leaf && super::text::target_changed(e.core(), &parts.text))
+        .then(|| {
+            let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: p.room };
+            crate::layout::ColumnGroup::own_content(ui.ctx(), || e.measure_content(&input, resolved).0)
+        });
+    let changed_target = !p.inert && e.refresh_text_target(&parts.text);
+    if changed_target {
+        // A changed natural size needs a fresh layout pass, even when a cap or fill hides the change.
+        if matches!(at, ShowAt::Flow) && e.shape() == ShapeKind::Leaf && e.parts_value_changed() {
+            let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: p.room };
+            let content = e.measure_content(&input, resolved).0;
+            let measured = steps::measure(p.style, &input, content, Vec2::ZERO, resolved);
+            let own_changed =
+                own_content.is_some_and(|old| old != crate::layout::ColumnGroup::own_content(ui.ctx(), || e.measure_content(&input, resolved).0));
+            if measured != p.uncapped || own_changed {
+                let ctx = &e.core_ref().ctx;
+                if sizing::discardable(ctx) {
+                    sizing::request_discard(ctx, sizing::Rerun::Edit);
+                } else {
+                    ctx.request_repaint();
+                }
+            }
+        }
+        let commit_now = parts.text.commit_now;
+        *parts = PartsStep {
+            decls: Default::default(),
+            rovings: Vec::new(),
+            scrolls: Vec::new(),
+            text: super::text::TextStep { commit_now, ..Default::default() },
+        };
+        let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: p.room };
+        e.parts(rect, flow, content_rect, parts, &input, rtl);
+    }
+    changed_target
+}
+
 /// Steps 6 to 8b: place, parts, sense and the text part. `None` when the pass stops before 8b: a sizing pass, or an
 /// inert component.
 // Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
@@ -1038,6 +1092,8 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         let input = MeasureIn { ui: &*ui, env, proposal: Proposal::Ideal, room: p.room };
         e.parts(rect, flow, content_rect, &mut parts, &input, rtl);
     }
+    let changed_target = refresh_text_target(p, ui, env, &mut parts, (at, rect, flow, content_rect), rtl);
+    let e = &mut *p.p;
     #[cfg(feature = "testing")]
     if checking_parts && !declares_parts && !steps::declares_none(&parts) {
         crate::testing::contract::bad_parts(facts.name);
@@ -1161,6 +1217,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         core.lent = keys::lend(&ctx, arena.0, id);
     }
     core.intents = keys::intents_of(&ctx, Some(id), rtl);
+    if changed_target {
+        super::text::discard_target_requests(core);
+    }
     // An explicitly inert component captures no keys and registers no wheel: a reorder header made inert leaves the
     // stacking keys to the rest of the window.
     if !p.explicitly_inert {
@@ -1178,6 +1237,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // The popups the text part and `update` register start over for this pass.
     if facts.overlays {
         overlay::begin_owner(&ctx, id);
+    }
+    if changed_target {
+        e.block_edit_target_scrub();
     }
     // 8b text part
     if parts.text.decl.is_some() {
@@ -1666,6 +1728,8 @@ struct Sizes {
     room: Option<f32>,
     /// The size step 5 measured, before `sized` made it fill.
     measured: Vec2,
+    /// The natural Ideal size step 5 measured before capping or filling.
+    uncapped: Vec2,
     /// The size the root takes in the parent `Ui`.
     size: Vec2,
     inert: bool,
@@ -1770,12 +1834,13 @@ fn measure_step(
     let Room { room, in_flow, fill_body, shrink, cap, dropped } = *room;
     if begun.inert {
         begun.trace().mark(Step::Measure);
-        return Sizes { room, measured: Vec2::ZERO, size: Vec2::ZERO, inert: true, dropped };
+        return Sizes { room, measured: Vec2::ZERO, uncapped: Vec2::ZERO, size: Vec2::ZERO, inert: true, dropped };
     }
     let ask = |t: &mut dyn Erased, proposal: Proposal, room: Option<f32>, extent: Vec2| {
         measured(t, &MeasureIn { ui: &*ui, env, proposal, room }, style, resolved, extent)
     };
     let (size, inputs) = ask(&mut *t, Proposal::Ideal, room, extent);
+    let uncapped = size;
     let ideal = Call { proposal: Proposal::Ideal, room, inputs, took: size };
     // A control in a label scope reports its narrowest width, in a measuring run too: the real run's label step reads
     // it to decide whether the row fits the label beside it.
@@ -1890,7 +1955,7 @@ fn measure_step(
             log::debug!("{} measured the size {size:?} and shows nothing", facts.name);
         }
     }
-    Sizes { room, measured, size, inert, dropped }
+    Sizes { room, measured, uncapped, size, inert, dropped }
 }
 
 /// Steps 6 to 17 under the run's one `CxCore`, which this frame owns: a sizing child that recurses inside step 5
@@ -1942,6 +2007,7 @@ fn passes<'a>(
         at,
         room: sizes.room,
         measured: sizes.measured,
+        uncapped: sizes.uncapped,
         size: sizes.size,
         parent: ui.scope_id(),
         explicitly_inert: begun.inert,
