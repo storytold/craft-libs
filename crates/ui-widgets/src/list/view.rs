@@ -100,6 +100,8 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// dragged rows would go. A refused spot shows no drop mark.
     #[prop(func = "Fn(&ListDrag<K>, Option<&K>, usize) -> bool")]
     accepts: Option<DropTest<'a, K>>,
+    /// Accepts a resolved reorder, after tree nesting and the dragged rows' final positions are known.
+    #[prop(name = "filter_reorder", boxed = "Fn(&ReorderMove<K>) -> bool + 'a")]
     reorder_filter: Option<Box<ReorderFilter<'a, K>>>,
     /// The list is a listbox of options: the popup of a value picker.
     #[prop(flag)]
@@ -223,13 +225,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
     #[must_use]
     pub fn scroll_anchor(mut self, anchor: crate::contract::ScrollAnchor) -> Self {
         self.items.scroll_anchor = anchor;
-        self
-    }
-
-    /// Accepts a resolved reorder, after tree nesting and the dragged rows' final positions are known.
-    #[must_use]
-    pub fn filter_reorder(mut self, test: impl Fn(&ReorderMove<K>) -> bool + 'a) -> Self {
-        self.reorder_filter = Some(Box::new(test));
         self
     }
 
