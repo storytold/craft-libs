@@ -236,13 +236,15 @@ fn an_unreadable_signing_certificate_attribute_is_refused() {
         // In v1 there is no hash algorithm.
         (SIGNING_CERT, Some(ess(&[&DigestAlg::Sha1.algorithm(), &sha256]))),
         // issuerSerial: not a SEQUENCE, a part missing, a serial that is not an INTEGER or empty,
-        // GeneralNames that are not a SEQUENCE, or a directoryName with nothing in it.
+        // GeneralNames that are not a SEQUENCE, or a directoryName with nothing in it or with no
+        // Name in it.
         (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::octets(&[1])]))),
         (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::seq(&[&names])]))),
         (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::seq(&[&names, &der::octets(&cert.serial)])]))),
         (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::seq(&[&names, &der::tlv(tag::INTEGER, &[])])]))),
         (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::seq(&[&der::octets(&[1]), &serial])]))),
         (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::seq(&[&der::seq(&[&der::tlv(tag::ctx(4), &[])]), &serial])]))),
+        (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::seq(&[&der::seq(&[&der::explicit(4, &der::octets(&[1]))]), &serial])]))),
     ] {
         let attr = match &value {
             Some(v) => attribute(oid, &[v]),

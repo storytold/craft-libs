@@ -339,7 +339,11 @@ fn parse_ess_cert_id(value: &Tlv<'_>, v2: bool) -> Result<EssCertId, Error> {
         }
         // A directoryName ([4], explicit: Name is a CHOICE) is how a certificate's issuer is named.
         if let Some(name) = names.children()?.into_iter().find(|n| n.tag == tag::ctx(4)) {
-            issuer = Some(name.inner()?.raw.to_vec());
+            let name = name.inner()?;
+            if !crate::x509::is_name(name.raw) {
+                return Err(unreadable());
+            }
+            issuer = Some(name.raw.to_vec());
         }
         serial = Some(number.value.to_vec());
     }
