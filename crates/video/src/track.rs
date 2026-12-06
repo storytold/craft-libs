@@ -63,7 +63,7 @@ enum Inner {
 /// | FFV1 | `ffv1` | required version 3 configuration record; container width and height are required too |
 /// | Motion JPEG | `mjpeg` | ignored (each packet carries its own picture) |
 /// | VP8 | `vp8-decode` | ignored (key frames carry the format) |
-/// | Cinepak | `cinepak-decode` | a palette for indexed pictures |
+/// | Cinepak | `cinepak-decode` | ignored; an optional palette is in `CodecParams::palette` |
 ///
 /// With an `avcC` or `hvcC` record, packets are length-prefixed NAL units, as MP4 and Matroska
 /// store them. Otherwise they are Annex B, as MPEG-TS and AVI store them, and the parameter sets

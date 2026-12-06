@@ -21,6 +21,8 @@ pub struct FrameBuffer<'a> {
     pub v: Option<&'a mut [u8]>,
     /// Optional palette for indexed strips in a mixed RGB picture.
     pub palette: Option<&'a [u8; 768]>,
+    /// Per-pixel marker for a mixed RGB picture: nonzero means `y_val` is a palette index.
+    pub indexed: Option<&'a mut [u8]>,
 }
 
 impl<'a> FrameBuffer<'a> {
@@ -55,6 +57,11 @@ impl<'a> FrameBuffer<'a> {
 
         if let Some(y_out) = self.y.get_mut(pixel_idx) {
             *y_out = y_val;
+        }
+        if let Some(indexed) = self.indexed.as_deref_mut()
+            && let Some(indexed_out) = indexed.get_mut(pixel_idx)
+        {
+            *indexed_out = u8::from(!is_color);
         }
     }
 

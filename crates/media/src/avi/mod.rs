@@ -136,11 +136,7 @@ impl BitmapInfo {
 
     /// The 8-bit Windows colour table as RGB triplets, when the complete declared table is present.
     pub fn palette(&self) -> Option<[u8; 768]> {
-        if self.bit_count == 0 || self.bit_count > 8 {
-            return None;
-        }
-        let default = 1usize.checked_shl(u32::from(self.bit_count))?;
-        let count = if self.colors_used == 0 { default } else { usize::try_from(self.colors_used).ok()? }.min(256);
+        let count = self.palette_entry_count()?;
         let table = self.extra.get(..count.checked_mul(4)?)?;
         let mut palette = [0; 768];
         for (i, entry) in table.as_chunks::<4>().0.iter().enumerate() {
@@ -149,6 +145,14 @@ impl BitmapInfo {
             palette[i * 3 + 2] = entry[0];
         }
         Some(palette)
+    }
+
+    fn palette_entry_count(&self) -> Option<usize> {
+        if self.bit_count == 0 || self.bit_count > 8 {
+            return None;
+        }
+        let default = 1usize.checked_shl(u32::from(self.bit_count))?;
+        Some(if self.colors_used == 0 { default } else { usize::try_from(self.colors_used).ok()? }.min(256))
     }
 }
 
@@ -290,13 +294,17 @@ impl Stream {
                 b"CVID" => Id::Cinepak,
                 _ => Id::Unknown,
             };
+            let palette = if id == Id::Cinepak { b.palette() } else { None };
+            let mut extradata = b.extra.clone();
+            if let Some(count) = palette.as_ref().and_then(|_| b.palette_entry_count()) {
+                let table_bytes = count.checked_mul(4).unwrap_or(extradata.len());
+                extradata.drain(..table_bytes.min(extradata.len()));
+            }
             let mut params = crate::CodecParams::new(id)
                 .with_tag(b.compression)
-                .with_extradata(b.extra.clone())
+                .with_extradata(extradata)
                 .with_size(b.width.unsigned_abs(), b.height.unsigned_abs());
-            if id == Id::Cinepak
-                && let Some(palette) = b.palette()
-            {
+            if let Some(palette) = palette {
                 params = params.with_palette(palette);
             }
             return params;

@@ -236,6 +236,54 @@ mod tests {
     use super::*;
     use crate::isobmff::DolbyVisionConfig;
 
+    fn color_table() -> Vec<u8> {
+        let mut table = vec![0; 16];
+        table[4..6].copy_from_slice(&1u16.to_be_bytes());
+        table
+    }
+
+    #[test]
+    fn cinepak_writer_normalizes_custom_table_id_to_zero() {
+        let fourcc = FourCc(*b"cvid");
+        let entry = SampleEntry {
+            format: fourcc,
+            data_reference_index: 1,
+            codec: CodecConfig::Cinepak { fourcc, color_table_id: 7, color_table: Some(color_table()) },
+            video: Some(VideoParams { width: 4, height: 4, depth: 8, ..Default::default() }),
+            audio: None,
+            bitrate: None,
+        };
+        let mut bytes = BoxBuf::new();
+        entry.write(&mut bytes, true).expect("write");
+        let parsed = parse_sample_entry(fourcc, &bytes.buf[8..], FourCc(*b"vide"), true).expect("parse");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: 0, color_table: Some(_), .. }));
+    }
+
+    #[test]
+    fn cinepak_writer_does_not_write_bare_id_zero() {
+        let mut entry = SampleEntry::cinepak(4, 4);
+        entry.codec = CodecConfig::Cinepak { fourcc: FourCc(*b"cvid"), color_table_id: 0, color_table: None };
+        let mut bytes = BoxBuf::new();
+        entry.write(&mut bytes, true).expect("write");
+        let parsed = parse_sample_entry(entry.format, &bytes.buf[8..], FourCc(*b"vide"), true).expect("parse");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: -1, color_table: None, .. }));
+    }
+
+    #[test]
+    fn cinepak_rejects_missing_or_truncated_color_tables() {
+        let format = FourCc(*b"cvid");
+        let mut entry = SampleEntry::cinepak(4, 4);
+        entry.codec = CodecConfig::Cinepak { fourcc: format, color_table_id: 0, color_table: None };
+        let mut bytes = BoxBuf::new();
+        entry.write(&mut bytes, true).expect("write");
+        bytes.buf[84..86].copy_from_slice(&0i16.to_be_bytes());
+        assert!(parse_sample_entry(format, &bytes.buf[8..], FourCc(*b"vide"), true).is_err());
+
+        entry.codec = CodecConfig::Cinepak { fourcc: format, color_table_id: 0, color_table: Some(vec![0; 8]) };
+        let mut bytes = BoxBuf::new();
+        assert!(entry.write(&mut bytes, true).is_err());
+    }
+
     fn roundtrip(e: &SampleEntry, qt: bool, handler: &[u8; 4]) -> SampleEntry {
         let mut b = BoxBuf::new();
         e.write(&mut b, qt).unwrap();

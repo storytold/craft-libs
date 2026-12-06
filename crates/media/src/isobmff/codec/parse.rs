@@ -131,7 +131,7 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
         v.compressor_name = String::from_utf8_lossy(&name[1..1 + n]).into_owned();
         v.depth = c.u16()?;
         let ctab = c.i16()?;
-        let color_table = parse_sample_entry_color_table(&mut c, f, ctab);
+        let color_table = parse_sample_entry_color_table(&mut c, f, ctab)?;
         let mut codec = None;
         let mut bitrate = None;
         let mut log_seen = false;
@@ -287,24 +287,28 @@ fn read_once<T>(slot: &mut Option<T>, seen: &mut bool, value: Option<T>) {
     *seen = true;
 }
 
-fn parse_sample_entry_color_table(c: &mut Cur<'_>, fourcc: &[u8; 4], ctab: i16) -> Option<Vec<u8>> {
-    (matches!(fourcc, b"cvid" | b"CVID") && ctab == 0).then(|| parse_qt_color_table(c)).flatten()
+fn parse_sample_entry_color_table(c: &mut Cur<'_>, fourcc: &[u8; 4], ctab: i16) -> Result<Option<Vec<u8>>> {
+    if matches!(fourcc, b"cvid" | b"CVID") && ctab == 0 {
+        parse_qt_color_table(c).map(Some).map_err(|_| Error::Invalid("Cinepak color-table id 0 has no complete table".into()))
+    } else {
+        Ok(None)
+    }
 }
 
-fn parse_qt_color_table(c: &mut Cur<'_>) -> Option<Vec<u8>> {
+fn parse_qt_color_table(c: &mut Cur<'_>) -> Result<Vec<u8>> {
     let mut probe = c.clone();
-    let seed = probe.u32().ok()?;
-    let flags = probe.u16().ok()?;
-    let size = probe.u16().ok()?;
-    let entries = (size as usize).checked_add(1)?;
-    let payload = probe.bytes(entries.checked_mul(8)?).ok()?;
+    let seed = probe.u32()?;
+    let flags = probe.u16()?;
+    let size = probe.u16()?;
+    let entries = (size as usize).checked_add(1).ok_or_else(|| Error::Invalid("Cinepak color-table size overflow".into()))?;
+    let payload = probe.bytes(entries.checked_mul(8).ok_or_else(|| Error::Invalid("Cinepak color-table size overflow".into()))?)?;
     *c = probe;
     let mut table = Vec::with_capacity(8 + payload.len());
     table.extend_from_slice(&seed.to_be_bytes());
     table.extend_from_slice(&flags.to_be_bytes());
     table.extend_from_slice(&size.to_be_bytes());
     table.extend_from_slice(payload);
-    Some(table)
+    Ok(table)
 }
 
 fn qt_pcm(f: &[u8; 4], a: &AudioParams) -> Result<PcmConfig> {

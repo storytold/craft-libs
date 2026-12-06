@@ -168,6 +168,11 @@ impl SampleEntry {
             b.end(m);
             return Ok(());
         }
+        if let CodecConfig::Cinepak { color_table: Some(table), .. } = &self.codec
+            && super::parse_qt_palette(table).is_none()
+        {
+            return Err(Error::Invalid("Cinepak color table is truncated".into()));
+        }
         if let CodecConfig::Timecode(tc) = &self.codec {
             let m = b.start(b"tmcd");
             b.zeros(6);
@@ -327,7 +332,13 @@ impl SampleEntry {
         b.bytes(&nb);
         b.u16(v.depth);
         if let CodecConfig::Cinepak { color_table_id, color_table, .. } = &self.codec {
-            b.i16(*color_table_id);
+            b.i16(if color_table.is_some() {
+                0
+            } else if *color_table_id == 0 {
+                -1
+            } else {
+                *color_table_id
+            });
             if let Some(table) = color_table {
                 b.bytes(table);
             }

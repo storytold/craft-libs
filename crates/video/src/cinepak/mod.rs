@@ -41,10 +41,13 @@ pub struct Frame {
     pub v: Option<Vec<u8>>,
     /// Whether this was an intra-coded frame (keyframe).
     pub key: bool,
-    /// Whether color codebooks (12 bpp) were decoded.
+    /// Whether the picture is represented by native YUV planes.
     pub is_color: bool,
     /// Palette captured for an indexed frame.
     pub(crate) palette: Option<[u8; 768]>,
+    /// One byte per pixel while `rgb` is present, marking samples whose RGB came from `y` as a
+    /// palette index. Native YUV samples are zero.
+    indexed: Option<Vec<u8>>,
     written: bool,
 }
 
@@ -54,7 +57,7 @@ pub fn picture_bytes(width: u32, height: u32) -> Option<u64> {
     let h = height as u64;
     let area = w.checked_mul(h)?;
     let chroma = w.div_ceil(2).checked_mul(h.div_ceil(2))?;
-    area.checked_mul(4)?.checked_add(chroma.checked_mul(2)?)?.checked_add(768)
+    area.checked_mul(5)?.checked_add(chroma.checked_mul(2)?)?.checked_add(768)
 }
 
 /// Checks that all simultaneously live staging picture buffers (working, reference, and output)
@@ -88,7 +91,10 @@ pub fn check_decode_budget(width: u32, height: u32, last_frame: Option<&Frame>) 
 impl Frame {
     /// Allocate a new, blank frame with the given dimensions, checking the memory budget.
     pub fn new(width: u32, height: u32, is_color: bool) -> Result<Self> {
-        check_memory_budget(width, height)?;
+        let bytes = picture_bytes(width, height).ok_or(Error::MemoryBudget { width, height })?;
+        if bytes > crate::budget::DECODE_MEMORY_BUDGET {
+            return Err(Error::MemoryBudget { width, height });
+        }
         let w = width as u64;
         let h = height as u64;
         let area = w.checked_mul(h).ok_or(Error::MemoryBudget { width, height })?;
@@ -104,7 +110,7 @@ impl Frame {
             (None, None)
         };
 
-        Ok(Self { width, height, rgb: None, y: vec![0; y_len], u, v, key: true, is_color, palette: None, written: false })
+        Ok(Self { width, height, rgb: None, y: vec![0; y_len], u, v, key: true, is_color, palette: None, indexed: None, written: false })
     }
 
     /// Read an RGB pixel at `(x, y)`. Returns `None` if out of bounds.
@@ -166,23 +172,20 @@ impl Frame {
             return Ok(());
         }
         if self.rgb.is_none() && self.is_color != color {
-            let mut rgb = Vec::with_capacity(self.y.len().saturating_mul(3));
-            for py in 0..self.height {
-                for px in 0..self.width {
-                    rgb.extend_from_slice(&self.pixel_rgb(px, py).unwrap_or([0; 3]));
-                }
-            }
-            self.rgb = Some(rgb);
+            self.promote_to_rgb();
         }
-        if color {
-            self.is_color = true;
-        } else {
-            self.palette = palette;
-        }
+        self.palette = palette;
         Ok(())
     }
 
     fn prepare_mixed(&mut self, palette: Option<[u8; 768]>) {
+        if self.rgb.is_none() {
+            self.promote_to_rgb();
+        }
+        self.palette = palette;
+    }
+
+    fn promote_to_rgb(&mut self) {
         if self.rgb.is_none() {
             let mut rgb = Vec::with_capacity(self.y.len().saturating_mul(3));
             for py in 0..self.height {
@@ -191,9 +194,30 @@ impl Frame {
                 }
             }
             self.rgb = Some(rgb);
+            self.indexed = Some(vec![u8::from(!self.is_color); self.y.len()]);
+            self.is_color = false;
         }
+    }
+
+    fn replace_palette(&mut self, palette: Option<[u8; 768]>) {
         self.palette = palette;
-        self.is_color = true;
+        let (Some(rgb), Some(indexed)) = (self.rgb.as_mut(), self.indexed.as_ref()) else {
+            return;
+        };
+        for (pixel, _) in indexed.iter().enumerate().filter(|(_, indexed)| **indexed != 0) {
+            let Some(&value) = self.y.get(pixel) else { break };
+            let color = match palette {
+                Some(palette) => {
+                    let i = usize::from(value) * 3;
+                    [palette[i], palette[i + 1], palette[i + 2]]
+                }
+                None => [value; 3],
+            };
+            let Some(offset) = pixel.checked_mul(3) else { break };
+            if let Some(dst) = rgb.get_mut(offset..offset + 3) {
+                dst.copy_from_slice(&color);
+            }
+        }
     }
 }
 
@@ -203,7 +227,6 @@ pub struct Decoder {
     last_frame: Option<Frame>,
     strips: Vec<StripState>,
     palette: Option<[u8; 768]>,
-    require_palette: bool,
 }
 
 impl Decoder {
@@ -214,11 +237,11 @@ impl Decoder {
 
     /// Create a new Cinepak decoder with an 8-bit palette (256 RGB triplets = 768 bytes).
     pub fn with_palette(palette: [u8; 768]) -> Self {
-        Self { last_frame: None, strips: Vec::new(), palette: Some(palette), require_palette: false }
+        Self { last_frame: None, strips: Vec::new(), palette: Some(palette) }
     }
 
     pub(crate) fn for_track(palette: Option<[u8; 768]>) -> Self {
-        Self { last_frame: None, strips: Vec::new(), palette, require_palette: true }
+        Self { last_frame: None, strips: Vec::new(), palette }
     }
 
     /// Create a new Cinepak decoder with an 8-bit palette from a byte slice (up to 768 bytes).
@@ -231,15 +254,14 @@ impl Decoder {
 
     /// Set or clear the 8-bit color palette.
     ///
-    /// An 8 bpp picture is stored as palette indices (`Frame::y`) next to the RGB it produced, and
-    /// an inter frame keeps the pixels of its skipped blocks. So that those pixels and the blocks
-    /// the next frame decodes share one palette, changing the palette recolors the retained
-    /// reference picture from its indices. 12 bpp color pictures do not use the palette and are
-    /// left as they are.
+    /// An 8 bpp picture is stored as palette indices (`Frame::y`), including in the RGB copy of a
+    /// mixed picture, and an inter frame keeps skipped blocks. Changing the palette therefore
+    /// recolors every retained indexed pixel; native 12 bpp pixels are left as they are. Clearing
+    /// the palette renders indexed pixels as grayscale.
     pub fn set_palette(&mut self, palette: Option<[u8; 768]>) {
         self.palette = palette;
-        if let Some(frame) = self.last_frame.as_mut().filter(|frame| !frame.is_color && frame.rgb.is_none()) {
-            frame.palette = palette;
+        if let Some(frame) = self.last_frame.as_mut() {
+            frame.replace_palette(palette);
         }
     }
 
@@ -251,8 +273,8 @@ impl Decoder {
             pal[..n].copy_from_slice(&p[..n]);
             pal
         });
-        if let Some(frame) = self.last_frame.as_mut().filter(|frame| !frame.is_color && frame.rgb.is_none()) {
-            frame.palette = self.palette;
+        if let Some(frame) = self.last_frame.as_mut() {
+            frame.replace_palette(self.palette);
         }
     }
 
@@ -269,7 +291,7 @@ impl Decoder {
         }
 
         let flags = data[0];
-        let can_inherit = (flags & 0x01) != 0;
+        let inherit_between_strips = (flags & 0x01) == 0;
         let total_len = ((data[1] as usize) << 16) | ((data[2] as usize) << 8) | (data[3] as usize);
         let width = u16::from_be_bytes([data[4], data[5]]) as u32;
         let height = u16::from_be_bytes([data[6], data[7]]) as u32;
@@ -318,7 +340,7 @@ impl Decoder {
         frame.key = is_key;
 
         // Stage strip updates in a local copy so decode errors leave decoder state unchanged.
-        let mut strips = if !is_key || can_inherit {
+        let mut strips = if !is_key {
             let mut s = self.strips.clone();
             if s.len() < num_strips {
                 s.resize_with(num_strips, StripState::default);
@@ -336,17 +358,18 @@ impl Decoder {
             let hdr = StripHeader::parse(strip_hdr_data)?;
 
             let strip_end = offset + hdr.size;
-            let bounds = hdr.resolve_bounds(s_idx == 0, prev_bottom_y, width, height)?;
-            prev_bottom_y = bounds.3;
+            let raw_bounds =
+                hdr.resolve_bounds_with_mode(s_idx == 0, prev_bottom_y, width, height, !inherit_between_strips && (hdr.id & 0x0100) == 0)?;
+            prev_bottom_y = raw_bounds.3;
+            let bounds = (raw_bounds.0.min(width), raw_bounds.1.min(height), raw_bounds.2.min(width), raw_bounds.3.min(height));
 
-            // When codebook inheritance is enabled, a strip starts from the codebooks and mode of the strip
-            // before it: the previous strip of this frame, or for the first strip the last strip
-            // of the previous frame.
-            if can_inherit {
-                let source = if s_idx > 0 { strips.get(s_idx - 1) } else { self.strips.last() };
-                if let Some(prev_strip) = source.cloned() {
-                    strips[s_idx] = prev_strip;
-                }
+            // Frame flag 0 permits a strip after the first to inherit the previous strip's
+            // codebooks. Flag 1 keeps codebooks separate by strip index.
+            if inherit_between_strips
+                && s_idx > 0
+                && let Some(prev_strip) = strips.get(s_idx - 1).cloned()
+            {
+                strips[s_idx] = prev_strip;
             }
 
             let strip_slice = &data[offset + 12..strip_end];
@@ -406,13 +429,7 @@ impl Decoder {
                         strip.is_color = strip.v1_codebook.is_color || strip.v4_codebook.is_color;
                     }
                     0x30..=0x32 => {
-                        if self.require_palette && !strip.is_color && self.palette.is_none() {
-                            return Err(Error::MissingPalette);
-                        }
                         let mixed_codebooks = matches!(chunk_type, 0x30 | 0x31) && strip.v1_codebook.is_color != strip.v4_codebook.is_color;
-                        if self.require_palette && mixed_codebooks && self.palette.is_none() {
-                            return Err(Error::MissingPalette);
-                        }
                         if mixed_codebooks {
                             frame.prepare_mixed(self.palette);
                         } else {
@@ -431,6 +448,7 @@ impl Decoder {
                             u: frame.u.as_deref_mut(),
                             v: frame.v.as_deref_mut(),
                             palette: self.palette.as_ref(),
+                            indexed: frame.indexed.as_deref_mut(),
                         };
                         decode_vector_chunk(&mut fb, strip, chunk_type, payload, bounds)?;
                         frame.written = true;
@@ -445,13 +463,10 @@ impl Decoder {
             offset = strip_end;
         }
 
-        // Only this frame's strips count: the next frame's first strip inherits from the last.
+        // Only this frame's strips are retained for same-index reuse by the next inter frame.
         strips.truncate(num_strips);
-        if frame.rgb.is_none() {
-            frame.is_color = (!is_key && frame.is_color) || strips.iter().any(|s| s.is_color);
-            if !frame.is_color {
-                frame.palette = self.palette;
-            }
+        if frame.rgb.is_none() && !frame.is_color {
+            frame.palette = self.palette;
         }
         self.strips = strips;
         let out_frame = frame.clone();

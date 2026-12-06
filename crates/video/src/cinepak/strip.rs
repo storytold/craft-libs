@@ -50,9 +50,22 @@ impl StripHeader {
     }
 
     /// Resolve effective strip boundaries `(x0, y0, x1, y1)` given the preceding strip's bottom Y
-    /// and overall frame dimensions.
+    /// and overall frame dimensions. Coordinates are clipped by the decoder, but the returned
+    /// coordinates retain the bitstream extent for subsequent relative strips.
     pub fn resolve_bounds(&self, is_first: bool, prev_bottom_y: u32, frame_width: u32, frame_height: u32) -> Result<(u32, u32, u32, u32)> {
-        let (actual_y0, actual_y1) = if !is_first && self.y0 == 0 {
+        self.resolve_bounds_with_mode(is_first, prev_bottom_y, frame_width, frame_height, false)
+    }
+
+    /// Resolve a strip while selecting absolute coordinates for frame-flag-1 intra strips.
+    pub fn resolve_bounds_with_mode(
+        &self,
+        is_first: bool,
+        prev_bottom_y: u32,
+        frame_width: u32,
+        frame_height: u32,
+        absolute: bool,
+    ) -> Result<(u32, u32, u32, u32)> {
+        let (actual_y0, actual_y1) = if !is_first && !absolute {
             let actual_y0 = prev_bottom_y;
             let actual_y1 = actual_y0.checked_add(self.y1).ok_or(Error::InvalidStrip("vertical coordinate overflow"))?;
             (actual_y0, actual_y1)
@@ -63,8 +76,11 @@ impl StripHeader {
         let x0 = self.x0;
         let x1 = if self.x1 == 0 { frame_width } else { self.x1 };
 
-        if actual_y0 > actual_y1 || actual_y1 > frame_height || x0 > x1 || x1 > frame_width {
-            return Err(Error::InvalidStrip("strip coordinates exceed frame dimensions"));
+        if actual_y0 > actual_y1 || x0 > x1 {
+            return Err(Error::InvalidStrip("strip coordinates are inverted"));
+        }
+        if frame_width == 0 || frame_height == 0 {
+            return Err(Error::InvalidStrip("frame dimensions are empty"));
         }
 
         Ok((x0, actual_y0, x1, actual_y1))

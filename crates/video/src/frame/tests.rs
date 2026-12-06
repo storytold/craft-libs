@@ -97,7 +97,7 @@ fn cinepak_color_frames_keep_their_yuv_planes() {
     c.v = Some(vec![6]);
     let f = VideoFrame::try_from(c).unwrap();
     assert_eq!((f.family(), f.subsampling(), f.bit_depth()), (ColorFamily::YCbCr, Subsampling::S420, 8));
-    assert_eq!(f.color, ColorTags { matrix: 6, full_range: false, ..ColorTags::UNSPECIFIED });
+    assert_eq!(f.color, ColorTags::UNSPECIFIED);
     assert_eq!(f.plane(0).unwrap().samples(), &Samples::U8(vec![1, 2, 3, 4]));
     assert_eq!(f.plane(1).unwrap().samples(), &Samples::U8(vec![5]));
     assert_eq!(f.plane(2).unwrap().samples(), &Samples::U8(vec![6]));

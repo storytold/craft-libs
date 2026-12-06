@@ -2,6 +2,17 @@
 //! and black-box verification against FFmpeg.
 
 use craft_video::cinepak::{Decoder, Error, decode_frame, decode_frame_with_palette};
+use std::process::{Command, Output};
+
+fn ffmpeg_output(mut command: Command, operation: &str) -> Option<Output> {
+    match command.output() {
+        Ok(output) if output.status.success() => Some(output),
+        Ok(output) => {
+            craft_media_testkit::skip(&format!("{operation} failed ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim()))
+        }
+        Err(error) => craft_media_testkit::skip(&format!("{operation} could not start: {error}")),
+    }
+}
 
 /// Helper to build a minimal 4x4 Cinepak keyframe with a single V1 vector.
 fn build_synthetic_v1_keyframe(y: [u8; 4], u: i8, v: i8) -> Vec<u8> {
@@ -396,36 +407,30 @@ fn test_hostile_inputs_never_panic() {
 fn test_ffmpeg_oracle_rgb24_and_gray() {
     let Some(ff) = craft_media_testkit::ffmpeg_or_skip("cinepak oracle") else { return };
 
-    let temp_dir = std::env::temp_dir().join("craft_cinepak_test");
-    let _ = std::fs::create_dir_all(&temp_dir);
+    let temp_dir = craft_media_testkit::fixture_subdir("cinepak-oracle");
 
     // Test 1: Color Cinepak AVI
     let avi_color = temp_dir.join("test_color.avi");
-    let cmd = std::process::Command::new(&ff)
-        .args([
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc=size=16x16:rate=1:duration=2",
-            "-c:v",
-            "cinepak",
-            "-pix_fmt",
-            "rgb24",
-            avi_color.to_str().expect("path"),
-        ])
-        .output();
-    let Ok(output) = cmd else { return };
-    if !output.status.success() {
-        return;
-    }
+    let mut cmd = Command::new(&ff);
+    cmd.args([
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x240:rate=5:duration=1",
+        "-c:v",
+        "cinepak",
+        "-pix_fmt",
+        "rgb24",
+        avi_color.to_str().expect("path"),
+    ]);
+    let Some(_) = ffmpeg_output(cmd, "encode color Cinepak AVI") else { return };
 
     // Decode oracle reference using ffmpeg to raw rgb24
-    let oracle_raw = std::process::Command::new(&ff)
-        .args(["-i", avi_color.to_str().expect("path"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-        .output()
-        .expect("oracle decode")
-        .stdout;
+    let mut cmd = Command::new(&ff);
+    cmd.args(["-i", avi_color.to_str().expect("path"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    let Some(oracle) = ffmpeg_output(cmd, "decode color Cinepak AVI oracle") else { return };
+    let oracle_raw = oracle.stdout;
 
     // Read and decode through craft-media AVI demuxer and our cinepak decoder
     let avi_bytes = std::fs::read(&avi_color).expect("read avi");
@@ -438,40 +443,35 @@ fn test_ffmpeg_oracle_rgb24_and_gray() {
     for (frame_idx, _) in stream.chunks.iter().enumerate() {
         let chunk_data = avi.read_chunk(&avi_bytes, 0, frame_idx).expect("read chunk");
         let frame = decoder.decode(&chunk_data).expect("decode frame");
-        assert_eq!(frame.width, 16);
-        assert_eq!(frame.height, 16);
+        assert_eq!((frame.width, frame.height), (320, 240));
 
-        let oracle_slice = &oracle_raw[frame_idx * 16 * 16 * 3..(frame_idx + 1) * 16 * 16 * 3];
+        let frame_bytes = 320 * 240 * 3;
+        let oracle_slice = &oracle_raw[frame_idx * frame_bytes..(frame_idx + 1) * frame_bytes];
         assert_eq!(frame.rgb_bytes(), oracle_slice, "frame {frame_idx} pixel mismatch with ffmpeg oracle");
     }
-    assert_eq!(stream.chunks.len(), 2, "expected 2 decoded frames");
+    assert_eq!(stream.chunks.len(), 5, "expected 5 decoded frames");
 
     // Test 2: Grayscale Cinepak AVI
     let avi_gray = temp_dir.join("test_gray.avi");
-    let cmd_gray = std::process::Command::new(&ff)
-        .args([
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc=size=16x16:rate=1:duration=2",
-            "-c:v",
-            "cinepak",
-            "-pix_fmt",
-            "gray",
-            avi_gray.to_str().expect("path"),
-        ])
-        .output();
-    let Ok(output_gray) = cmd_gray else { return };
-    if !output_gray.status.success() {
-        return;
-    }
+    let mut cmd_gray = Command::new(&ff);
+    cmd_gray.args([
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=16x16:rate=1:duration=2",
+        "-c:v",
+        "cinepak",
+        "-pix_fmt",
+        "gray",
+        avi_gray.to_str().expect("path"),
+    ]);
+    let Some(_) = ffmpeg_output(cmd_gray, "encode grayscale Cinepak AVI") else { return };
 
-    let oracle_gray_raw = std::process::Command::new(&ff)
-        .args(["-i", avi_gray.to_str().expect("path"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-        .output()
-        .expect("oracle gray decode")
-        .stdout;
+    let mut cmd = Command::new(&ff);
+    cmd.args(["-i", avi_gray.to_str().expect("path"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    let Some(oracle) = ffmpeg_output(cmd, "decode grayscale Cinepak AVI oracle") else { return };
+    let oracle_gray_raw = oracle.stdout;
 
     let avi_gray_bytes = std::fs::read(&avi_gray).expect("read gray avi");
     let avi_gray = craft_media::avi::open(&avi_gray_bytes).expect("avi gray open");
@@ -493,19 +493,14 @@ fn test_ffmpeg_oracle_rgb24_and_gray() {
 
     // Test 3: QuickTime MOV Cinepak demux & decode
     let mov_color = temp_dir.join("test_color.mov");
-    let cmd_mov = std::process::Command::new(&ff)
-        .args(["-y", "-f", "lavfi", "-i", "testsrc=size=16x16:rate=1:duration=2", "-c:v", "cinepak", mov_color.to_str().expect("path")])
-        .output();
-    let Ok(output_mov) = cmd_mov else { return };
-    if !output_mov.status.success() {
-        return;
-    }
+    let mut cmd_mov = Command::new(&ff);
+    cmd_mov.args(["-y", "-f", "lavfi", "-i", "testsrc=size=16x16:rate=1:duration=2", "-c:v", "cinepak", mov_color.to_str().expect("path")]);
+    let Some(_) = ffmpeg_output(cmd_mov, "encode Cinepak MOV") else { return };
 
-    let oracle_mov_raw = std::process::Command::new(&ff)
-        .args(["-i", mov_color.to_str().expect("path"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-        .output()
-        .expect("oracle mov decode")
-        .stdout;
+    let mut cmd = Command::new(&ff);
+    cmd.args(["-i", mov_color.to_str().expect("path"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    let Some(oracle) = ffmpeg_output(cmd, "decode Cinepak MOV oracle") else { return };
+    let oracle_mov_raw = oracle.stdout;
 
     let mov_bytes = std::fs::read(&mov_color).expect("read mov");
     let mp4 = craft_media::isobmff::open(&mov_bytes).expect("open isobmff mov");
@@ -719,7 +714,7 @@ fn test_strip_codebook_inheritance() {
     let strip1_len = 12 + 5; // 17 bytes (no 0x22 codebook, only vector!)
     let total_len = (10 + strip0_len + strip1_len) as u32; // 54 bytes
 
-    data.push(0x01); // can_inherit
+    data.push(0x00); // frame flag 0 permits inheritance between strips
     data.extend_from_slice(&total_len.to_be_bytes()[1..4]);
     data.extend_from_slice(&4u16.to_be_bytes()); // Width 4
     data.extend_from_slice(&8u16.to_be_bytes()); // Height 8
@@ -924,10 +919,9 @@ fn frame_of(flags: u8, height: u16, strips: &[Vec<u8>]) -> Vec<u8> {
     data
 }
 
-/// The first strip of a frame inherits the codebooks of the previous frame's last strip, not its
-/// first.
+/// Frame flag 1 keeps codebooks separate by strip index across inter frames.
 #[test]
-fn test_first_strip_inherits_the_last_strip_of_the_previous_frame() {
+fn test_flag_one_reuses_the_same_strip_index() {
     let red = ([72, 72, 72, 72], -37, 91);
     let green = ([150, 150, 150, 150], -40, -50);
     let want_red = decode_frame(&build_synthetic_v1_keyframe(red.0, red.1, red.2)).expect("red").pixel_rgb(0, 0).expect("px");
@@ -941,10 +935,11 @@ fn test_first_strip_inherits_the_last_strip_of_the_previous_frame() {
     assert_eq!(frame0.pixel_rgb(0, 0).expect("px"), want_red);
     assert_eq!(frame0.pixel_rgb(0, 7).expect("px"), want_green);
 
-    // Frame 1: one strip, inheriting, with no codebook of its own.
-    let f1 = frame_of(1, 4, &[strip_with_codebook(0, 4, None)]);
+    // Frame 1: one strip, reusing strip index 0 from frame 0, not the previous frame's last strip.
+    let mut f1 = frame_of(1, 8, &[strip_with_codebook(0, 4, None)]);
+    f1[10..12].copy_from_slice(&0x1100u16.to_be_bytes());
     let frame1 = decoder.decode(&f1).expect("frame 1");
-    assert_eq!(frame1.pixel_rgb(0, 0).expect("px"), want_green);
+    assert_eq!(frame1.pixel_rgb(0, 0).expect("px"), want_red);
 }
 
 #[test]
@@ -1199,18 +1194,17 @@ fn test_palette_change_recolors_the_blocks_an_inter_frame_skips() {
 }
 
 #[test]
-fn track_decoder_uses_container_palette_and_rejects_missing_indexed_palette() {
+fn track_decoder_uses_container_palette_or_decodes_unpaletted_indexed_frames_as_gray() {
     use craft_media::{CodecId, CodecParams};
+    use craft_video::TrackDecoder;
     use craft_video::frame::{ColorFamily, Samples};
-    use craft_video::{TrackDecoder, VideoError};
 
     let params = CodecParams::new(CodecId::Cinepak);
     let mut without_palette = TrackDecoder::new(&params).expect("construct");
     let packet = indexed_frame(true, 7, &[0, 0]);
-    assert!(matches!(
-        without_palette.decode(&packet, 10),
-        Err(VideoError::Unsupported(message)) if message.contains("Cinepak")
-    ));
+    let gray = without_palette.decode(&packet, 10).expect("decode grayscale");
+    assert_eq!(gray[0].family(), ColorFamily::Gray);
+    assert_eq!(gray[0].plane(0).expect("gray").samples(), &Samples::U8(vec![7; 32]));
 
     let mut palette = [0u8; 768];
     palette[21..24].copy_from_slice(&[1, 2, 3]);
@@ -1225,4 +1219,71 @@ fn track_decoder_uses_container_palette_and_rejects_missing_indexed_palette() {
     let mut color = TrackDecoder::new(&CodecParams::new(CodecId::Cinepak)).expect("construct");
     let frames = color.decode(&build_synthetic_v1_keyframe([100; 4], 10, -20), 20).expect("decode color");
     assert_eq!(frames[0].family(), ColorFamily::YCbCr);
+    assert_eq!(frames[0].color, craft_video::frame::ColorTags::UNSPECIFIED);
+}
+
+fn mixed_frame(inter: bool) -> Vec<u8> {
+    let mut body = Vec::new();
+    if !inter {
+        body.extend_from_slice(&[0x20, 0, 0, 10, 100, 100, 100, 100, 0, 0]);
+        body.extend_from_slice(&[0x26, 0, 0, 8, 7, 7, 7, 7]);
+        body.extend_from_slice(&[0x30, 0, 0, 13, 0x40, 0, 0, 0, 0, 0, 0, 0, 0]);
+    } else {
+        body.extend_from_slice(&[0x31, 0, 0, 8, 0, 0, 0, 0]);
+    }
+    let strip_len = (12 + body.len()) as u16;
+    let mut data = vec![u8::from(inter)];
+    data.extend_from_slice(&(10 + u32::from(strip_len)).to_be_bytes()[1..4]);
+    data.extend_from_slice(&[0, 8, 0, 4, 0, 1]);
+    data.extend_from_slice(&(if inter { 0x1100u16 } else { 0x1000 }).to_be_bytes());
+    data.extend_from_slice(&strip_len.to_be_bytes());
+    data.extend_from_slice(&[0, 0, 0, 0, 0, 4, 0, 8]);
+    data.extend(body);
+    data
+}
+
+#[test]
+fn palette_changes_recolor_only_indexed_parts_of_a_mixed_reference() {
+    let palette = |rgb: [u8; 3]| {
+        let mut palette = [0; 768];
+        palette[21..24].copy_from_slice(&rgb);
+        palette
+    };
+    let red = [255, 0, 0];
+    let blue = [0, 0, 255];
+    let mut decoder = Decoder::with_palette(palette(red));
+    let first = decoder.decode(&mixed_frame(false)).expect("mixed keyframe");
+    assert!(!first.is_color && first.u.is_none() && first.v.is_none());
+    assert_eq!(first.pixel_rgb(0, 0), Some(red));
+    assert_eq!(first.pixel_rgb(4, 0), Some([100; 3]));
+
+    decoder.set_palette(Some(palette(blue)));
+    let second = decoder.decode(&mixed_frame(true)).expect("mixed inter");
+    assert_eq!(second.pixel_rgb(0, 0), Some(blue));
+    assert_eq!(second.pixel_rgb(4, 0), Some([100; 3]), "native YUV pixels do not change with a palette");
+}
+
+#[test]
+fn color_codebook_without_color_vectors_never_advertises_missing_uv() {
+    let frame = decode_frame(&indexed_frame(true, 42, &[0, 0])).expect("gray decode");
+    assert!(!frame.is_color);
+    assert!(frame.u.is_none() && frame.v.is_none());
+}
+
+#[test]
+fn strip_bounds_are_clipped_to_the_picture() {
+    let mut strip = strip_with_codebook(0, 8, Some(([100; 4], 0, 0)));
+    strip[10..12].copy_from_slice(&8u16.to_be_bytes());
+    let frame = decode_frame(&frame_of(0, 4, &[strip])).expect("clipped strip");
+    assert_eq!(frame.pixel_rgb(3, 3), Some([100; 3]));
+}
+
+#[test]
+fn picture_budget_counts_rgb_indices_and_all_live_copies() {
+    let side = ((craft_video::budget::DECODE_MEMORY_BUDGET / 16) as f64).sqrt() as u32;
+    assert!(
+        craft_video::cinepak::check_memory_budget(side, side).is_err(),
+        "the RGB, Y, chroma, per-pixel index map, retained reference and output must all fit"
+    );
+    assert!(craft_video::cinepak::check_memory_budget(side / 2, side / 2).is_ok());
 }

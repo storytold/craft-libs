@@ -48,8 +48,9 @@ comes with its codec's feature):
 - Samples keep the decoder's storage, `u8` or `u16`, with a bit depth per plane (HEVC chroma may
  differ from luma). Converting moves the buffers and copies no samples, except for Motion
  JPEG's interleaved output and paletted Cinepak/VMD pictures, which are expanded to 8-bit R,
- G, B planes. Hap's packed output is split into planes. Native 12-bit Cinepak remains 4:2:0 YUV
- without an RGB duplicate.
+ G, B planes. Unpaletted Cinepak becomes gray. Hap's packed output is split into planes. Native
+ 12-bit Cinepak remains 4:2:0 YUV without an RGB duplicate and leaves its nonstandard colour
+ matrix unspecified.
 - Chroma subsampling is a log2 shift per axis, 0 to 3 (FFV1 codes up to 3).
 - Colour is given as ITU-T H.273 code points (`ColorTags`), mapped from each codec's own
   signalling. Codecs that do not signal a value leave it unspecified (2).
@@ -135,7 +136,7 @@ is built with any of the decoder features below and decodes the codecs whose fea
 | FFV1 | `ffv1` | required version 3 configuration record; container width and height are required too |
 | Motion JPEG | `mjpeg` | ignored (each packet carries its own picture) |
 | VP8 | `vp8-decode` | ignored (key frames carry the format) |
-| Cinepak | `cinepak-decode` | a palette from the container for indexed pictures |
+| Cinepak | `cinepak-decode` | ignored; an optional 256-colour palette is carried separately |
 
 Configuration that holds picture data (a slice, a frame OBU, an MPEG-2 picture) is refused.
 Errors are `VideoError`: `Unsupported`, `Malformed`, or a picture that did not convert.

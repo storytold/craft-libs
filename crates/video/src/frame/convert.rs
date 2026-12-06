@@ -54,9 +54,8 @@ fn h273(code: u8) -> u8 {
 impl TryFrom<crate::cinepak::Frame> for VideoFrame {
     type Error = FrameError;
 
-    /// Pure 12-bit Cinepak stays in its native 4:2:0 YUV planes. Indexed pictures and mixed-strip
-    /// pictures become RGB, applying their captured palette without retaining a second copy in the
-    /// decoder's frame.
+    /// Pure 12-bit Cinepak stays in its native 4:2:0 YUV planes. Indexed pictures with a palette
+    /// and mixed-strip pictures become RGB; an indexed picture without a palette is gray.
     fn try_from(p: crate::cinepak::Frame) -> Result<Self, FrameError> {
         let (w, h) = (p.width, p.height);
         let pixels = usize::try_from(w)
@@ -82,8 +81,7 @@ impl TryFrom<crate::cinepak::Frame> for VideoFrame {
                 Subsampling::S420,
                 vec![Plane::packed(w, h, 8, Samples::U8(p.y))?, Plane::packed(cw, ch, 8, Samples::U8(u))?, Plane::packed(cw, ch, 8, Samples::U8(v))?],
             )
-        } else {
-            let palette = p.palette.ok_or(FrameError::Shape("Cinepak indexed frame has no palette"))?;
+        } else if let Some(palette) = p.palette {
             let mut channels = [Vec::with_capacity(pixels), Vec::with_capacity(pixels), Vec::with_capacity(pixels)];
             for index in p.y {
                 let i = usize::from(index) * 3;
@@ -93,13 +91,12 @@ impl TryFrom<crate::cinepak::Frame> for VideoFrame {
             }
             let planes = channels.into_iter().map(|samples| Plane::packed(w, h, 8, Samples::U8(samples))).collect::<Result<Vec<_>, _>>()?;
             (ColorFamily::Rgb, Subsampling::S444, planes)
+        } else {
+            (ColorFamily::Gray, Subsampling::S444, vec![Plane::packed(w, h, 8, Samples::U8(p.y))?])
         };
         let mut f = VideoFrame::new(w, h, family, sub, planes, None)?;
-        f.color = if family == ColorFamily::Rgb {
-            ColorTags { matrix: 0, full_range: true, ..ColorTags::UNSPECIFIED }
-        } else {
-            ColorTags { matrix: 6, full_range: false, ..ColorTags::UNSPECIFIED }
-        };
+        f.color =
+            if family == ColorFamily::Rgb { ColorTags { matrix: 0, full_range: true, ..ColorTags::UNSPECIFIED } } else { ColorTags::UNSPECIFIED };
         Ok(f)
     }
 }
