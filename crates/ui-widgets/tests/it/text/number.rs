@@ -219,6 +219,15 @@ fn typed(host: Option<Arc<Host>>, kind: Option<UnitKind>, text: &str) -> Option<
 
 /// A field set up by `configure` under `host`'s locale, with `text` typed over its value and committed.
 fn typed_with(host: Option<Arc<Host>>, text: &str, configure: impl for<'a> Fn(NumberField<'a>) -> NumberField<'a>) -> Option<f64> {
+    typed_with_states(host, text, configure).1
+}
+
+/// The bound model after typing but before Enter, and after the commit, through the same real field fixture.
+fn typed_with_states(
+    host: Option<Arc<Host>>,
+    text: &str,
+    configure: impl for<'a> Fn(NumberField<'a>) -> NumberField<'a>,
+) -> (Option<f64>, Option<f64>) {
     let mut frames = Frames::new();
     if let Some(host) = host {
         frames.host(host);
@@ -235,9 +244,24 @@ fn typed_with(host: Option<Arc<Host>>, text: &str, configure: impl for<'a> Fn(Nu
     frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
     frames.frame(vec![Event::Text(text.into())], &mut show);
     frames.idle(1, &mut show);
+    let before_enter = *value.borrow();
     frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
     frames.idle(3, &mut show);
-    value.into_inner()
+    (before_enter, value.into_inner())
+}
+
+#[trial]
+fn an_absolute_plus_field_keeps_expressions_and_relative_products() {
+    assert_eq!(typed_with_states(None, "+4", |field| field), (Some(START), Some(14.0)), "relative addition waits for Enter");
+    assert_eq!(
+        typed_with_states(None, "+4", |field| field.leading_plus_absolute(true)),
+        (Some(4.0), Some(4.0)),
+        "absolute plus applies before Enter"
+    );
+    assert_eq!(typed_with(None, "+4", |field| field), Some(14.0), "ordinary fields retain relative addition");
+    for (text, expected) in [("+4", 4.0), ("10+5", 15.0), ("2*3", 6.0), ("70-3", 67.0), ("100/4", 25.0), ("*2", 20.0), ("/2", 5.0)] {
+        assert_eq!(typed_with(None, text, |field| field.leading_plus_absolute(true)), Some(expected), "{text}");
+    }
 }
 
 /// Under a decimal-comma locale the comma is the decimal separator.
