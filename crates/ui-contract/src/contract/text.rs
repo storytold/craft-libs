@@ -821,6 +821,19 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         .map(|press| press.origin)
         .filter(|at| core.visible.contains(*at));
     let by_pointer = by_pointer || (decl.options.pointer_caret_on_focus && press.is_some());
+    // A field that scrubs takes the focus when the click is released, a pass after the press, so the press is gone
+    // here: a click that brought the focus to a `pointer_caret_on_focus` part puts its caret where the pointer is, as a
+    // press on the text of a field that does not scrub does.
+    let clicked_in = decl.options.pointer_caret_on_focus
+        && scrubs
+        && arrived_before
+        && !access_selected
+        && !select_all
+        && crate::runtime::focus::focused_rec(&ctx)
+            .and_then(|rec| crate::runtime::focus::origin(&ctx, &rec))
+            .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Press);
+    let caret_at = frame.pos.filter(|at| clicked_in && core.visible.contains(*at));
+    let by_pointer = by_pointer || caret_at.is_some();
     if arrived_before && !access_selected {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
@@ -844,6 +857,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             held,
             keeps_selection: held || returns_here,
             press,
+            caret_at,
             ink,
             intents: &mut core.intents,
             list_open,

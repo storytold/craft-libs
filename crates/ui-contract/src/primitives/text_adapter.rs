@@ -182,6 +182,9 @@ pub(crate) struct AdapterIn<'a> {
     pub keeps_selection: bool,
     /// This pass's primary press on the component, on its text or the room around it, while the text takes the pointer.
     pub press: Option<Pos2>,
+    /// Where a click that brought the focus in this pass was, for a part that puts its caret there
+    /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component.
+    pub caret_at: Option<Pos2>,
     pub ink: egui::Color32,
     pub intents: &'a mut Intents,
     /// A list the component opened on the text is shown (a dropdown, the completions): Escape is the list's, except
@@ -751,6 +754,11 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
+    if let Some(at) = input.caret_at.filter(|_| shown.focused) {
+        let near = at.clamp(input.rect.min, input.rect.max);
+        let caret = shown.galley.cursor_from_pos(near - shown.galley_pos).index.0;
+        select(ctx, widget, caret, caret);
+    }
     if let Some((caret, anchor)) = kept
         && selection(ctx, widget).is_some_and(|(at, _)| (caret.min(anchor)..=caret.max(anchor)).contains(&at))
     {

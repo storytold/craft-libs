@@ -94,3 +94,72 @@ fn opacity_and_fill_commit_text_once_and_keep_scrub_preview() {
     });
     assert!(seen.borrow().iter().any(|event| matches!(event, LayerPropertyEdit::Opacity(EditEvent::Commit { after, .. }) if *after < 80.0)));
 }
+
+/// The rows with editable Opacity 80 and Fill 65, recording their edits.
+fn editable_rows() -> (Fixture, Rc<RefCell<Vec<LayerPropertyEdit>>>) {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.opacity = 80.0;
+    properties.fill = 65.0;
+    properties.editable = true;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(320.0);
+        events.borrow_mut().extend(BlendRows::new(Some(&properties), &modes).show(ui).events);
+    });
+    fixture.settle();
+    (fixture, seen)
+}
+
+/// The focused field's name and whether its whole text is selected.
+fn focus_and_selection(fixture: &Fixture) -> (Option<String>, bool) {
+    use craft_ui::testing::access::focused_key;
+    let node = focused_key(fixture.tree());
+    let name = ["Opacity", "Fill"].into_iter().find(|label| fixture.by_label(label).is_some_and(|field| field.node == node));
+    let selected = fixture.focused().and_then(|id| fixture.tree().text_selection(id)).is_some_and(|(anchor, focus)| anchor.1.abs_diff(focus.1) >= 2);
+    (name.map(str::to_owned), selected)
+}
+
+/// photocraft#19889: Tab and Shift+Tab in Opacity or Fill commit and move to the other field with its text selected,
+/// never to a Lock button.
+#[trial]
+fn tab_and_shift_tab_cycle_between_opacity_and_fill() {
+    let (mut fixture, seen) = editable_rows();
+    let at = run(&fixture, "80").expect("the Opacity value shows").center();
+    fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("50");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(matches!(seen.borrow().as_slice(), [LayerPropertyEdit::Opacity(EditEvent::Set { after, .. })] if *after == 50.0), "Tab commits Opacity");
+    assert_eq!(focus_and_selection(&fixture), (Some("Fill".to_owned()), true), "Tab from Opacity goes to Fill");
+
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focus_and_selection(&fixture), (Some("Opacity".to_owned()), true), "Tab from Fill wraps to Opacity");
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_eq!(focus_and_selection(&fixture), (Some("Fill".to_owned()), true), "Shift+Tab from Opacity goes to Fill");
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_eq!(focus_and_selection(&fixture), (Some("Opacity".to_owned()), true), "Shift+Tab from Fill goes to Opacity");
+    assert_eq!(seen.borrow().len(), 1, "Tab with an unchanged value edits nothing");
+}
+
+/// photocraft#19893: a single click in the value puts a caret at the click; a double-click still selects it all.
+#[trial]
+fn a_click_in_the_value_places_a_caret() {
+    for value in ["80", "65"] {
+        let (mut fixture, seen) = editable_rows();
+        let text = run(&fixture, value).expect("the value shows");
+        let at = egui::pos2(text.left() + text.width() * 0.3, text.center().y);
+        fixture.click_at(at).settle();
+        let focused = fixture.focused().expect("the click focuses the field");
+        let (anchor, focus) = fixture.tree().text_selection(focused).expect("the field exposes its caret");
+        assert_eq!(anchor, focus, "a click in {value} selects nothing");
+        assert!(focus.1 > 0 && focus.1 < 2, "the caret sits between the digits of {value}: {focus:?}");
+        fixture.key(Key::Backspace, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+        // Backspace at the caret takes the digit before it, not the whole value.
+        let want: f64 = format!("{}{}", &value[..focus.1 - 1], &value[focus.1..]).parse().unwrap_or_default();
+        assert!(
+            seen.borrow().iter().any(|edit| matches!(edit, LayerPropertyEdit::Opacity(EditEvent::Set { after, .. }) | LayerPropertyEdit::Fill(EditEvent::Set { after, .. }) if *after == want)),
+            "the edit happens at the caret: {want} in {:?}",
+            seen.borrow()
+        );
+    }
+}
