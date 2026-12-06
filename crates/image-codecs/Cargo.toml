@@ -54,7 +54,7 @@ jp2 = ["dep:hayro-jpeg2000"]
 craft-dds = { workspace = true }
 crc32fast = "1.5"
 thiserror = { workspace = true }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "qoi", "hdr"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "qoi", "hdr"] }
 png = "0.18"
 tiff = { version = "0.11", default-features = false, features = ["deflate", "fax", "jpeg", "lzw"] }
 exr = { version = "1.73", default-features = false, optional = true }

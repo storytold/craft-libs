@@ -152,6 +152,9 @@ pub struct Metadata {
     /// Photoshop layer data (TIFF tag 37724 `ImageSourceData`): a layered TIFF's layers. Kept
     /// opaque here; `photocraft-io` reads and writes it through `photocraft-psd`.
     pub photoshop_layers: Option<Vec<u8>>,
+    /// Hotspot of a cursor (`.cur`) entry: `hotspot_x` then `hotspot_y`, in pixels from the top
+    /// left of the image. `None` for an icon or an image built in memory.
+    pub cursor_hotspot: Option<(u16, u16)>,
     /// Samples per pixel beyond the colour channels and the one alpha sample. TIFF extra
     /// samples (spot colours, extra alpha channels) the pixel layout does not hold. Each entry
     /// is one sample per pixel, native endian, in the image's [`SampleType`], row-major.
@@ -182,6 +185,7 @@ impl Metadata {
             && self.photoshop_resources.is_none()
             && self.photoshop_layers.is_none()
             && self.extra_samples.is_empty()
+            && self.cursor_hotspot.is_none()
     }
 }
 
@@ -582,6 +586,17 @@ impl Image {
 
     pub fn with_meta(mut self, meta: Metadata) -> Self {
         self.meta = meta;
+        self
+    }
+
+    /// The hotspot a cursor (`.cur`) was opened with, when the file had one.
+    pub fn cursor_hotspot(&self) -> Option<(u16, u16)> {
+        self.meta.cursor_hotspot
+    }
+
+    /// The hotspot a cursor (`.cur`) will carry when it is encoded.
+    pub fn with_cursor_hotspot(mut self, hotspot: (u16, u16)) -> Self {
+        self.meta.cursor_hotspot = Some(hotspot);
         self
     }
 
