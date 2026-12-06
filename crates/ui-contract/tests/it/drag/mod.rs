@@ -472,24 +472,28 @@ fn a_typed_drag_reads_back_in_another_window_with_the_session_pointer() {
             });
         });
     };
+    // The other window sits at (100, 100) on the desktop: both points the drag reads at lie inside it, where the
+    // session pointer maps into it (`drag::cross_window_pointer`).
+    let (over, further) = (Pos2::new(350.0, 135.0), Pos2::new(410.0, 175.0));
     let from = CHIP.center();
     for _ in 0..2 {
         frame(vec![]);
     }
     frame(vec![moved(from)]);
     frame(vec![press(from)]);
-    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0)] {
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0), over] {
         frame(vec![moved(to)]);
     }
     frame(vec![]);
+    eprintln!("DIAG a_typed_drag_reads_back_in_another_window_with_the_session_pointer: first read {:?}", *read.borrow());
     let (payload, first, egui_first) = read.borrow().expect("the other window reads the running drag");
     assert_eq!(payload, 7, "the payload is the one the chip dragged");
-    frame(vec![moved(from + Vec2::new(160.0, 40.0))]);
+    frame(vec![moved(further)]);
     frame(vec![]);
     let (_, second, egui_second) = read.borrow().expect("the drag still runs");
     assert!((second - first).length() > 1.0, "the session pointer follows the source window's pointer: {first:?} -> {second:?}");
     assert_eq!(egui_second, egui_first, "egui's pointer in the other window saw no move");
-    frame(vec![release(from + Vec2::new(160.0, 40.0))]);
+    frame(vec![release(further)]);
     for _ in 0..2 {
         frame(vec![]);
     }
