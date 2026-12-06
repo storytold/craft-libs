@@ -66,8 +66,9 @@ pub(crate) fn spawn(
 
 struct Reader {
     state: State,
-    /// The XInput type names of the last `ListInputDevices` that succeeded, by device id.
-    kinds: HashMap<u16, String>,
+    /// The device names and XInput type names of the last `ListInputDevices` that succeeded, by
+    /// device id.
+    kinds: HashMap<u16, (String, String)>,
     /// The sequence number of the last tool lookup on each pen with a shared wheel. An event with
     /// a lower sequence number was made before the server answered that lookup.
     lookups: HashMap<u16, SequenceNumber>,
@@ -174,15 +175,13 @@ fn current_tool(conn: &RustConnection, id: u16, serial_ids: u32) -> Option<(Sequ
 }
 
 /// The slave pointer devices with their names, XInput types and valuators, and whether the types
-/// were read. When `ListInputDevices` fails, each device keeps the type `kinds` last held for its
-/// id; otherwise `kinds` takes the new types.
-fn query_devices(conn: &RustConnection, kinds: &mut HashMap<u16, String>) -> Result<(Vec<Device>, bool), String> {
+/// were read. A device takes the type listed for its id only while `ListInputDevices` lists it
+/// under the same name. When `ListInputDevices` fails, the types in `kinds` are used and `kinds` is
+/// left as it was; otherwise `kinds` takes the new names and types.
+fn query_devices(conn: &RustConnection, kinds: &mut HashMap<u16, (String, String)>) -> Result<(Vec<Device>, bool), String> {
     let reply = conn.xinput_xi_query_device(ALL_DEVICES).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
     let read = device_kinds(conn);
     let kinds_read = read.is_some();
-    if let Some(read) = read {
-        *kinds = read;
-    }
     let mut out = Vec::new();
     for info in reply.infos.iter().take(xi::MAX_DEVICES) {
         if info.type_ != DeviceType::SLAVE_POINTER && info.type_ != DeviceType::FLOATING_SLAVE {
@@ -194,17 +193,33 @@ fn query_devices(conn: &RustConnection, kinds: &mut HashMap<u16, String>) -> Res
             }
             _ => None,
         });
-        let name = String::from_utf8_lossy(&info.name);
-        out.push(Device::new(info.deviceid, &name, kinds.get(&info.deviceid).map(String::as_str), valuators.collect::<Vec<_>>()));
+        let name = String::from_utf8_lossy(&info.name).into_owned();
+        let kind = cached_kind(read.as_ref().unwrap_or(kinds), info.deviceid, &name);
+        out.push(Device::new(info.deviceid, &name, kind, valuators.collect::<Vec<_>>()));
+    }
+    if let Some(read) = read {
+        *kinds = read;
     }
     Ok((out, kinds_read))
 }
 
-/// Each device's XInput type name (`ListInputDevices`), by device id; `None` when the request
-/// fails. A device with no type is left out, and is then known by its name only.
-fn device_kinds(conn: &RustConnection) -> Option<HashMap<u16, String>> {
+/// The type held for device `id`, if it was read while the device had the name `name`.
+fn cached_kind<'a>(kinds: &'a HashMap<u16, (String, String)>, id: u16, name: &str) -> Option<&'a str> {
+    kinds.get(&id).filter(|(cached, _)| cached == name).map(|(_, kind)| kind.as_str())
+}
+
+/// Each device's name and XInput type name from one `ListInputDevices` reply, by device id; `None`
+/// when the request fails. A device with no type is left out, and is then known by its name only.
+fn device_kinds(conn: &RustConnection) -> Option<HashMap<u16, (String, String)>> {
     let reply = conn.xinput_list_input_devices().ok()?.reply().ok()?;
-    Some(reply.devices.iter().take(xi::MAX_DEVICES).filter_map(|d| Some((u16::from(d.device_id), atom_name(conn, d.device_type)?))).collect())
+    let types = reply.devices.iter().map(|d| (u16::from(d.device_id), atom_name(conn, d.device_type)));
+    let names = reply.names.iter().map(|n| String::from_utf8_lossy(&n.name).into_owned());
+    Some(named_kinds(types.zip(names).take(xi::MAX_DEVICES).map(|((id, kind), name)| (id, name, kind))))
+}
+
+/// The devices that have a type, keyed by id, each with the name it was listed under.
+fn named_kinds(devices: impl Iterator<Item = (u16, String, Option<String>)>) -> HashMap<u16, (String, String)> {
+    devices.filter_map(|(id, name, kind)| Some((id, (name, kind?)))).collect()
 }
 
 fn atom_name(conn: &RustConnection, atom: u32) -> Option<String> {
@@ -213,4 +228,27 @@ fn atom_name(conn: &RustConnection, atom: u32) -> Option<String> {
     }
     let reply = conn.get_atom_name(atom).ok()?.reply().ok()?;
     Some(String::from_utf8_lossy(&reply.name).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cached_type_is_used_only_while_the_device_keeps_its_name() {
+        let kinds = HashMap::from([(11, ("Tablet Eraser".to_owned(), "ERASER".to_owned()))]);
+        assert_eq!(cached_kind(&kinds, 11, "Tablet Eraser"), Some("ERASER"));
+        assert_eq!(cached_kind(&kinds, 11, "Tablet Stylus"), None);
+        assert_eq!(cached_kind(&kinds, 12, "Tablet Eraser"), None);
+    }
+
+    #[test]
+    fn listed_types_keep_the_name_listed_with_them() {
+        let listed = [(11, "Pen B".to_owned(), Some("ERASER".to_owned())), (12, "Mouse".to_owned(), None)];
+        let kinds = named_kinds(listed.into_iter());
+        assert_eq!(kinds.len(), 1);
+        // The query that found id 11 still under its old name does not take the new device's type
+        assert_eq!(cached_kind(&kinds, 11, "Pen A"), None);
+        assert_eq!(cached_kind(&kinds, 11, "Pen B"), Some("ERASER"));
+    }
 }
