@@ -35,6 +35,10 @@ pub struct BrushesPanel<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'st
     state: Bind<'a, PresetState<K>>,
     diameter: Bind<'a, f64>,
     max_size: f64,
+    /// Whether the host's current tool has a size. Only the Size row is disabled and cleared;
+    /// preset browsing and search remain available.
+    #[prop]
+    size_available: bool,
     /// The selected preset, which the host keeps.
     #[prop]
     selected: Option<K>,
@@ -77,15 +81,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
         diameter: Bind<'a, f64>,
         max_size: f64,
     ) -> Self {
-        BrushesPanel { label: label.into(), source, state, diameter, max_size, selected: None, drop_zone: None, import: false }
+        BrushesPanel { label: label.into(), source, state, diameter, max_size, selected: None, drop_zone: None, import: false, size_available: true }
     }
 
     /// Shows the panel.
     pub fn show(self, ui: &mut Ui) -> BrushesPanelOutput<K> {
-        let BrushesPanel { label, source, mut state, mut diameter, max_size, mut selected, mut drop_zone, import } = self;
+        let BrushesPanel { label, source, mut state, mut diameter, max_size, mut selected, mut drop_zone, import, size_available } = self;
         let words = Env::of(ui).words::<BrushPresetWords>();
         let shown = Stack::new().label(label.clone()).fill().show(ui, |ui, _| {
-            let size = BrushSizeField::new(words.size.clone(), diameter.reborrowed(), max_size).show(ui);
+            let size = BrushSizeField::new(words.size.clone(), diameter.reborrowed(), max_size).available(size_available).show(ui);
             let mut footer = PresetFooterOptions::new().new_group(false);
             if import {
                 footer = footer.action(FooterAction::new(IconId::new("folder_open"), words.menu_import.clone()));
