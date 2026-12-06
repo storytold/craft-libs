@@ -91,7 +91,8 @@ threads; `Decoder::with_threads` bounds everything):
 
 Units deblock their own edges in their windows (vertical edges and horizontal edges inside the
 unit); the finished windows are copied into the picture state, where whichever thread holds it
-(never waiting for it) filters the edges between CTB rows, applies SAO and publishes rows; the
+(never waiting for it) filters the edges between CTB rows, applies SAO and publishes rows (tiles
+with `loop_filter_across_tiles` set are deblocked in full there instead); the
 thread finishing the last unit finishes the picture. A unit that fails or panics counts as done
 (the picture then publishes grey rows), so readers never block. With 2 or 3 threads, frame-level
 parallelism already keeps the threads busy and the split only adds its copies, so it is off
@@ -119,6 +120,10 @@ A picture is refused when the pictures the decoder would hold at its size (the D
 picture and those in flight, at two bytes a sample) do not fit `Decoder::set_memory_budget`
 (`craft_video::budget::DECODE_MEMORY_BUDGET` by default: 4 GiB, 1 GiB on 32-bit targets); the
 per-picture size cap applies as well.
+
+The windows and queues of a picture split over threads are charged to a separate budget,
+`Decoder::set_parallel_scratch_budget` (512 MiB by default on 64-bit targets, 128 MiB on 32-bit). A picture whose
+reservation does not fit that budget is decoded on the whole-picture serial path instead.
 
 `configure_hvcc` checks every array of the record before it handles any NAL unit: arrays may hold
 VPS, SPS, PPS and prefix / suffix SEI, and each NAL header must agree with its array's type. A
@@ -254,8 +259,8 @@ context-coded bins are branch-free. Single-threaded 4K now splits into CABAC res
   streams that use none of those tools (what cameras and libx265 write) decode.
 - 12-bit 4:2:2 is implemented but no fixture or ffmpeg comparison covers `yuv422p12le` yet.
 - Pictures with both tiles and WPP are not split over threads (decoded serially, with the
-  filters next to the parsing thread); without WPP the parsing of a picture stays serial (only
-  its in-loop filters move to other threads).
+  filters inline on the job thread); without WPP or tiles the parsing of a picture stays serial
+  (only its in-loop filters move to other threads).
 - Error concealment is minimal: missing references are replaced by grey pictures, undecodable
   slices leave grey / partial content.
 - No fixture covers the `pic_output_flag = 0` path or decoding-order-only CRA handling after EOS

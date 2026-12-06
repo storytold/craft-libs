@@ -8,7 +8,8 @@
 //! window ([`deblock_unit`]): every edge whose two sides lie in the unit. The picture state then
 //! only filters the horizontal edges on the CTB row boundaries between units
 //! ([`StageDeblock::Top`]), or nothing when units can't share filtered edges
-//! ([`StageDeblock::None`]: tiles without filtering across tile boundaries).
+//! ([`StageDeblock::None`]: tiles without filtering across tile boundaries). Tiles that filter
+//! across their boundaries are deblocked in full by the picture state ([`StageDeblock::Full`]).
 
 use crate::hevc::decode::picture::{ColMv, FrameRow, Sample};
 use crate::hevc::decode::slicedec::{E_PU_H, E_PU_V, E_TU_H, E_TU_V, F_CBF, F_CODED, F_INTRA, F_NOFILTER, MvField, PicState};

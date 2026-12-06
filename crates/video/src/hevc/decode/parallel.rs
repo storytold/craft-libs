@@ -5,11 +5,11 @@
 //! The picture is split into units (a CTB row with WPP, a tile with tiles), each holding the
 //! substreams of the slice segments that cover it: the entry points of the slice segment headers
 //! (`entry_point_offset_minus1`, 7.4.7.1) give where each substream starts. A thread claims the
-//! next unit and decodes it into a private window ([`PicState::window`]); with WPP it first waits
-//! for the row above to be two CTBs ahead (above-right availability, 6.4.1) and copies in what the
-//! row reads of it: the bottom sample lines, 4x4 block state and motion, the CTB slice addresses
-//! and SAO parameters, and the contexts stored after the second CTB of that row (9.3.2.3). Tiles
-//! need nothing from each other (no prediction across tile boundaries).
+//! next unit and decodes it into a private window ([`PicState::window`]); with WPP a row is parked
+//! (nothing waits) until the row above is two CTBs ahead (above-right availability, 6.4.1), and
+//! copies in what the row reads of it: the bottom sample lines, 4x4 block state and motion, the
+//! CTB slice addresses and SAO parameters, and the contexts stored after the second CTB of that
+//! row (9.3.2.3). Tiles need nothing from each other (no prediction across tile boundaries).
 //!
 //! Finished windows are copied into the picture state the in-loop filters run on; whichever
 //! thread holds it (never waiting for it) deblocks, applies SAO to and publishes the rows that are
@@ -154,10 +154,12 @@ impl Plan {
 }
 
 /// Hands the substreams of the slice segments (first CTB in tile scan, `rbsp` position of every
-/// substream) to the units. None unless the segments cover the picture without a gap: the first
-/// starts at the first CTB of the first unit, every later one continues in the unit where the
-/// previous one ended or starts at the first CTB of the next unit, and the last substream lies in
-/// the last unit. Otherwise the serial path, which does not need entry points, decodes the picture.
+/// substream) to the units. None unless the segments follow each other: the first starts at the
+/// first CTB of the first unit, every later one starts after the start of the previous segment's
+/// last substream in the same unit or at the first CTB of the next unit, and the last substream
+/// lies in the last unit. A header does not say where a segment ends, so a gap inside a unit is
+/// not detected here. Otherwise the serial path, which does not need entry points, decodes the
+/// picture.
 fn assign_entries(units: &mut [Unit], unit_of: impl Fn(u32) -> Option<usize>, segments: &[(u32, Vec<usize>)]) -> Option<()> {
     // (unit, CTB) of the last substream of the previous segment
     let mut prev: Option<(usize, u32)> = None;
@@ -395,7 +397,9 @@ impl<S: Sample> Job<S> {
 
     /// A window for `unit` (re-used if one is free).
     fn window_for(&self, unit: &Unit) -> PicState<S> {
-        match lock(&self.free).pop() {
+        // the lock is released before the window is reset or allocated
+        let free = lock(&self.free).pop();
+        match free {
             Some(mut w) => {
                 w.reset_window(unit.rows.0, unit.rows.1, false);
                 w

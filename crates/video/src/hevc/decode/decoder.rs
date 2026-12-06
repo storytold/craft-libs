@@ -66,7 +66,9 @@ pub struct DecodeStats {
     pub missing_refs: u64,
     /// Pictures decoded in draft mode without in-loop filters ([`Decoder::set_draft`]).
     pub draft_pictures: u64,
-    /// Pictures whose wavefront rows or tiles were decoded by several threads.
+    /// Pictures decoded through the thread-pool job: wavefront rows or tiles decoded by several
+    /// threads, or other pictures parsed in order on the job thread with their in-loop filters on
+    /// other threads.
     pub parallel_pictures: u64,
 }
 
