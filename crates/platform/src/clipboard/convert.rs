@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_uri_list_longer_than_the_limit_stops_one_past_it() {
-        assert_eq!(MAX, 1024);
+        assert_eq!(MAX, 10_000);
         let list = |n: usize| (0..n).map(|i| format!("# file {i}\r\nfile:///f{i}.svg\r\n")).collect::<String>();
         // Comment lines don't count.
         assert_eq!(parse_uri_list(list(MAX).as_bytes(), MAX).len(), MAX);

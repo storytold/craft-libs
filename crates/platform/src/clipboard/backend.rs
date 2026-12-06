@@ -176,8 +176,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 /// macOS, Windows. Not on wasm.
 ///
 /// The handle opens on first use and stays open (on X11 the last handle alive hands what the app
-/// copied to the clipboard manager at exit). When no backend opens, every call answers
-/// [`ClipboardError::Unavailable`] and [`unreadable`](Self::unreadable) turns true. On Wayland a
+/// copied to the clipboard manager at exit). When no backend opens, every call that needs the handle
+/// answers [`ClipboardError::Unavailable`] and [`unreadable`](Self::unreadable) turns true; a read of
+/// copied files that finds no list on offer is one of them. On Wayland a
 /// bitmap arboard can't read (it asks for `image/png` only; a screenshot tool may offer only
 /// `image/jpeg` or `image/bmp`, storytold/photocraft#2546) reads as `None`.
 ///
@@ -256,16 +257,20 @@ impl SystemClipboard {
     fn copied_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            // No clipboard at all answers Unavailable, as the other reads do.
-            self.open()?;
+            // The offer is read first, so a list the offer holds is read even when arboard can't
+            // open. With nothing on offer, no clipboard at all answers Unavailable, as the other
+            // reads do.
             let listed = offer::read_uri_list(&mut self.offer, FILE_LIST_BYTES)?.map(|list| parse_uri_list(&list, limit));
             if listed.as_ref().is_some_and(|files| !files.is_empty()) {
                 return Ok(listed);
             }
-            match offer::read_gnome_copied_files(&mut self.offer, FILE_LIST_BYTES)? {
-                Some(list) => Ok(Some(parse_gnome_copied_files(&list, limit))),
-                None => Ok(listed),
+            if let Some(list) = offer::read_gnome_copied_files(&mut self.offer, FILE_LIST_BYTES)? {
+                return Ok(Some(parse_gnome_copied_files(&list, limit)));
             }
+            if listed.is_none() {
+                self.open()?;
+            }
+            Ok(listed)
         }
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         {
@@ -383,6 +388,11 @@ impl ClipboardBackend for SystemClipboard {
             mimes,
             limit,
             move |clipboard, mime| {
+                // On Linux and the BSDs copied files are read from the offer, as `copied_files` reads
+                // them, so a list on offer is held even when arboard can't open.
+                if cfg!(all(unix, not(target_os = "macos"))) && mime == URI_LIST && offer::holds(&mut clipboard.offer, mime, &mut offered) {
+                    return Ok(true);
+                }
                 clipboard.open()?;
                 Ok(offer::holds(&mut clipboard.offer, mime, &mut offered))
             },

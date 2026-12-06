@@ -120,10 +120,7 @@ pub(super) fn add_piece(out: &mut Vec<u8>, piece: &[u8], remaining: usize, cap: 
 fn wayland_types() -> Option<Vec<String>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
     match get_mime_types_ordered(ClipboardType::Regular, Seat::Unspecified) {
-        Ok(mut types) => {
-            types.truncate(MAX_TYPES);
-            Some(types)
-        }
+        Ok(types) => Some(limit_types(types)),
         // Nothing is copied.
         Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => Some(Vec::new()),
         Err(error) => {
@@ -131,6 +128,21 @@ fn wayland_types() -> Option<Vec<String>> {
             None
         }
     }
+}
+
+/// The first [`MAX_TYPES`] of a Wayland offer's `types`, followed by the file-list types
+/// ([`URI_LIST`] and [`GNOME_COPIED_FILES`], in any letter case) the offer lists after them.
+pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
+    let later: Vec<String> = types
+        .iter()
+        .skip(MAX_TYPES)
+        .filter(|name| [URI_LIST, GNOME_COPIED_FILES].iter().any(|mime| name.eq_ignore_ascii_case(mime)))
+        .take(2)
+        .cloned()
+        .collect();
+    types.truncate(MAX_TYPES);
+    types.extend(later);
+    types
 }
 
 /// One Wayland MIME type's bytes, at most `limit` of them.
@@ -257,7 +269,8 @@ pub(super) fn x11_may_hold_file_list(offered: &[String], cut: bool) -> bool {
 }
 
 /// A list of copied files under `mime`, read as [`encoded`] reads a type. On X11 the type is
-/// also requested when the owner's `TARGETS` list is longer than the part that was read.
+/// also requested when the owner's `TARGETS` list is longer than the part that was read; on
+/// Wayland [`limit_types`] keeps the file-list types of the whole offer.
 pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     if let Some(types) = wayland_types() {
         return match offered_name(&types, mime) {

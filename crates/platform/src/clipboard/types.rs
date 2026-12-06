@@ -109,13 +109,13 @@ pub struct ClipboardLimits {
     /// Bytes of text, rich text and SVG markup: 128 MiB (PhotoCraft's `MAX_CLIPBOARD_SVG_BYTES`,
     /// the size an `.svgz` may inflate to).
     pub text_bytes: u64,
-    /// Paths in one list of copied files: 1,024. A longer list reads as too large.
+    /// Paths in one list of copied files: 10,000. A longer list reads as too large.
     pub files: usize,
 }
 
 impl ClipboardLimits {
-    /// The limits used when none are set: 1 GiB of image data, 128 MiB of text, 1,024 files.
-    pub const DEFAULT: ClipboardLimits = ClipboardLimits { image_bytes: 4 * 16384 * 16384, text_bytes: 128 << 20, files: 1024 };
+    /// The limits used when none are set: 1 GiB of image data, 128 MiB of text, 10,000 files.
+    pub const DEFAULT: ClipboardLimits = ClipboardLimits { image_bytes: 4 * 16384 * 16384, text_bytes: 128 << 20, files: 10_000 };
 }
 
 impl Default for ClipboardLimits {

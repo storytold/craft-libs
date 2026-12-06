@@ -284,7 +284,7 @@ fn a_held_uri_list_reads_as_files() {
 }
 
 // GNOME Files' own list reads as copied files when no text/uri-list names a local file, and a
-// list of more files than the limit (1,024 by default) reads as too large.
+// list of more files than the limit (10,000 by default) reads as too large.
 #[test]
 fn a_gnome_list_reads_as_files_and_a_long_list_is_too_large() {
     let held = |flavors: &[Flavor]| {
@@ -297,12 +297,12 @@ fn a_gnome_list_reads_as_files_and_a_long_list_is_too_large() {
     assert_eq!(files, [PathBuf::from("/tmp/a.svg"), PathBuf::from("/tmp/b.png")]);
     let remote = Flavor::new(URI_LIST, b"file://server/a.svg\r\n".to_vec());
     assert_eq!(held(&[remote, gnome]).read_files().unwrap().unwrap().len(), 2);
-    assert_eq!(ClipboardLimits::DEFAULT.files, 1024);
+    assert_eq!(ClipboardLimits::DEFAULT.files, 10_000);
     let list = |n: usize| (0..n).map(|i| format!("file:///tmp/f{i}.svg\r\n")).collect::<String>().into_bytes();
-    assert_eq!(held(&[Flavor::new(URI_LIST, list(1024))]).read_files().unwrap().unwrap().len(), 1024);
-    let too_many = held(&[Flavor::new(URI_LIST, list(1025))]).read_files();
-    assert_eq!(too_many, Err(ClipboardError::TooManyFiles { limit: 1024 }));
-    assert_eq!(too_many.unwrap_err().to_string(), "What's on the clipboard is too large to paste (more than 1024 files).");
+    assert_eq!(held(&[Flavor::new(URI_LIST, list(10_000))]).read_files().unwrap().unwrap().len(), 10_000);
+    let too_many = held(&[Flavor::new(URI_LIST, list(10_001))]).read_files();
+    assert_eq!(too_many, Err(ClipboardError::TooManyFiles { limit: 10_000 }));
+    assert_eq!(too_many.unwrap_err().to_string(), "What's on the clipboard is too large to paste (more than 10000 files).");
 }
 
 // With no display to reach, a read of copied files answers Unavailable, as other reads do, not nothing.

@@ -203,6 +203,25 @@ fn an_x11_file_list_past_the_targets_read_is_still_requested() {
     assert!(x11_may_hold_file_list(&["x-special/gnome-copied-files".to_string()], false));
 }
 
+// A Wayland offer keeps the file-list types it lists past the first 128 types, and a long offer
+// that lists none gains none.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_wayland_file_list_past_the_types_kept_is_still_found() {
+    use super::unix::{limit_types, offered_has, offered_name};
+    use crate::clipboard::types::URI_LIST;
+    let mut long: Vec<String> = (0..200).map(|i| format!("application/x-type-{i}")).collect();
+    long[150] = "Text/URI-List".to_string();
+    long[190] = "x-special/gnome-copied-files".to_string();
+    let kept = limit_types(long);
+    assert_eq!(kept.len(), 130);
+    assert_eq!(offered_name(&kept, URI_LIST), Some("Text/URI-List"));
+    assert_eq!(offered_name(&kept, "x-special/gnome-copied-files"), Some("x-special/gnome-copied-files"));
+    let none = limit_types((0..200).map(|i| format!("application/x-type-{i}")).collect());
+    assert_eq!(none.len(), 128);
+    assert!(!offered_has(&none, URI_LIST));
+}
+
 // A read finds the name an offer lists in any letter case, as discovery does, and reads it by the source's spelling.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
