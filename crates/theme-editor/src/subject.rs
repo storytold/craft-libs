@@ -1,21 +1,28 @@
-//! The theme under inspection, what the user picked in the panels, and the caches of the two sweeps.
+//! The theme under inspection, what the user picked in the panels, and the explanation the panels share.
 
-use craft_theme::report::{ContrastReport, contrast_report};
-use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Explained, ThemeDef, ThemeId, explain_sized};
+use crate::session::Sessions;
+use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Explained, ThemeDef, explain_sized};
+use craft_ui::contract::{MemoProps, PlainData, Tracked};
+use egui::{Context, Id};
 use std::sync::Arc;
 
-/// The theme and appearance the panels explain, and the app whose pins apply.
-#[derive(Clone)]
+/// The theme and appearance the panels explain, the app whose pins apply, and the app's size overrides. Every field is
+/// a tracked value or a plain one, so a view or a derived value keyed on a subject follows every change of it.
+#[derive(Clone, Copy, MemoProps)]
 pub struct ThemeSubject<'a> {
-    pub(crate) theme: &'a ThemeDef,
+    /// The committed draft of the theme's session.
+    pub(crate) theme: &'a Tracked<Arc<ThemeDef>>,
+    #[memo_props(hash = "a plain value: mode, contrast, size, text size and motion")]
     pub(crate) appearance: Appearance,
+    #[memo_props(hash = "an app id: a string")]
     pub(crate) app: Option<&'a AppId>,
+    pub(crate) sizes: &'a Tracked<AppSizes>,
 }
 
 impl<'a> ThemeSubject<'a> {
-    /// The subject `theme` shows in `appearance`, with no app pins.
-    pub fn new(theme: &'a ThemeDef, appearance: Appearance) -> Self {
-        ThemeSubject { theme, appearance, app: None }
+    /// The subject `theme` shows in `appearance` with the size overrides `sizes`, and no app pins.
+    pub fn new(theme: &'a Tracked<Arc<ThemeDef>>, appearance: Appearance, sizes: &'a Tracked<AppSizes>) -> Self {
+        ThemeSubject { theme, appearance, app: None, sizes }
     }
 
     /// The pins of `app` apply.
@@ -24,11 +31,28 @@ impl<'a> ThemeSubject<'a> {
         self.app = Some(app);
         self
     }
+
+    /// The theme explained.
+    pub fn theme(&self) -> &'a ThemeDef {
+        self.theme
+    }
+}
+
+/// The id the explanation is derived under: one for every panel, so they share one build.
+fn explanation_id() -> Id {
+    Id::NULL.with("craft-theme-editor.explained")
+}
+
+/// The explanation of `subject`: built once per subject and shared by every panel that asks for it in a frame.
+pub fn explained(ctx: &Context, subject: &ThemeSubject<'_>) -> Arc<Explained> {
+    craft_ui::runtime::derived::derived(ctx, explanation_id(), subject, || {
+        explain_sized(subject.theme, subject.appearance, subject.app, subject.sizes)
+    })
 }
 
 /// A row the user picked in the browser, the Problems view or the detail: a colour token, or a size by its
 /// path.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PlainData)]
 #[non_exhaustive]
 pub enum Pick {
     /// A colour token.
@@ -37,69 +61,25 @@ pub enum Pick {
     Size(String),
 }
 
-/// The inputs of the last explanation, as the theme's id, the appearance, the app and the revision of the app layer,
-/// and the explanation.
-type Explanation = (ThemeId, Appearance, Option<AppId>, u64, Arc<Explained>);
-
-/// What the theme panels share: the app layer, the picked row, and the explanation and contrast report of the
-/// subject, computed again only when the subject's theme, appearance or app changes or the app layer is edited.
+/// What the theme panels share: the sessions of the themes opened, the picked row, the row Problems asks the browser to
+/// bring into view, and the app layer. Its fields are apart, so a host can lend a session's draft and the app layer to
+/// a subject while a panel edits the pick.
 #[derive(Default)]
 #[non_exhaustive]
 pub struct ThemeWorkspace {
-    explanation: Option<Explanation>,
-    report: Option<(ThemeId, Arc<ContrastReport>)>,
+    /// One session per theme opened in this run.
+    pub sessions: Sessions,
     /// The row picked in the browser, the Problems view or the detail.
-    pub pick: Option<Pick>,
-    sizes: AppSizes,
-    /// Counts the edits of `sizes`: the explanation is current while it has not moved.
-    sizes_revision: u64,
+    pub pick: Tracked<Option<Pick>>,
+    /// A row the Problems view asked the browser to bring into view; the browser clears it once it has.
+    pub reveal: Tracked<Option<Pick>>,
+    /// The app's size overrides: the sizes the panels explain with.
+    pub sizes: Tracked<AppSizes>,
 }
 
 impl ThemeWorkspace {
-    /// A workspace with an empty app layer and nothing picked.
+    /// A workspace with no session, an empty app layer and nothing picked.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// The app's size overrides: the sizes the gallery resolves with.
-    pub fn sizes(&self) -> &AppSizes {
-        &self.sizes
-    }
-
-    /// Counts the edits of the app's size overrides.
-    pub fn sizes_revision(&self) -> u64 {
-        self.sizes_revision
-    }
-
-    /// Runs `edit` over the app's size overrides. It returns whether it changed them; a change makes the next
-    /// `refresh` explain the subject again.
-    pub fn edit_sizes(&mut self, edit: impl FnOnce(&mut AppSizes) -> bool) {
-        if edit(&mut self.sizes) {
-            self.sizes_revision += 1;
-        }
-    }
-
-    /// Brings the explanation and the contrast report up to date with `subject` and the app layer.
-    pub fn refresh(&mut self, subject: &ThemeSubject<'_>) {
-        let current = self.explanation.as_ref().is_some_and(|(theme, appearance, app, revision, _)| {
-            *theme == subject.theme.id && *appearance == subject.appearance && app.as_ref() == subject.app && *revision == self.sizes_revision
-        });
-        if !current {
-            let explained = Arc::new(explain_sized(subject.theme, subject.appearance, subject.app, &self.sizes));
-            self.explanation = Some((subject.theme.id.clone(), subject.appearance, subject.app.cloned(), self.sizes_revision, explained));
-        }
-        if self.report.as_ref().is_none_or(|(theme, _)| *theme != subject.theme.id) {
-            self.report = Some((subject.theme.id.clone(), Arc::new(contrast_report(subject.theme))));
-        }
-    }
-
-    /// The explanation of the subject of the last `refresh`.
-    pub fn explained(&self) -> Option<&Arc<Explained>> {
-        self.explanation.as_ref().map(|(_, _, _, _, explained)| explained)
-    }
-
-    /// The contrast report of the theme of the last `refresh`.
-    pub fn report(&self) -> Option<&Arc<ContrastReport>> {
-        self.report.as_ref().map(|(_, report)| report)
     }
 }

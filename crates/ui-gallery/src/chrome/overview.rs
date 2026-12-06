@@ -10,6 +10,7 @@ use crate::viewer::{Catalog, Cells, ComponentInfo, PanelId, TreeKey, by_level, e
 use craft_behavior::{ColumnWidth, Selection};
 use craft_theme::variant::Tone;
 use craft_theme::{Tokens, TypeRole};
+use craft_theme_editor::ThemeList;
 use craft_ui::contract::{
     Bind, BodyCx, Entry, Gap, Lazy, MemoProps, MemoView, Outbox, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, StoryLayout, Tracked,
 };
@@ -117,7 +118,8 @@ impl Spec {
             open: self.open,
             usable: self.usable,
             selected: self.selected,
-            look: self.look,
+            look: self.look.clone(),
+            themes: None,
             gated: self.gated,
             inspect: None,
         }
@@ -147,6 +149,8 @@ pub struct Centre<'a> {
     pub generation: u32,
     /// How the tab's selected card is inspected, while the inspector is on and the tab is in front.
     pub inspected: Option<Inspected>,
+    /// The themes the Variants view offers.
+    pub themes: &'a Tracked<ThemeList>,
     /// The Variants view open in this tab.
     pub variants: Option<VariantsIn>,
     /// The components whose tab a card asked to open.
@@ -180,6 +184,7 @@ pub(super) fn grid(
     generation: u32,
     one_column: bool,
     reveal: Option<&'static str>,
+    themes: Option<&Tracked<ThemeList>>,
 ) -> Vec<Reported> {
     let mut reported = Vec::new();
     let tokens = Env::of(ui).tokens.clone();
@@ -203,6 +208,7 @@ pub(super) fn grid(
                             let stories = spec.card_stories();
                             let mut card = spec.card(&stories, format!("{}-{generation}", spec.key), room);
                             card.inspect = inspected.filter(|_| spec.selected).cloned();
+                            card.themes = themes.filter(|_| spec.look.theme.is_some());
                             let events = card.show(ui, cells);
                             reported.push(Reported { spec: row * columns + at, events });
                         });
@@ -306,7 +312,7 @@ fn overview_view(p: &mut OverviewProps<'_>, ui: &mut Ui) {
             Text::new("Level:").shade(Shade::Muted).show(ui);
             Select::new("Level", Bind::bound(&mut chosen), &entries).sizing(Sizing::Content).show(ui);
         });
-        reported = grid(ui, level.title(), inspected.as_ref(), &cards, centre.cells, generation, false, follow.flatten());
+        reported = grid(ui, level.title(), inspected.as_ref(), &cards, centre.cells, generation, false, follow.flatten(), None);
     });
     if ran && let Some(selected) = follow {
         **followed = Some(selected);
@@ -416,7 +422,7 @@ fn component_tab_view(p: &mut ComponentTabProps<'_>, ui: &mut Ui) {
     let mut reported = Vec::new();
     let (inspected, generation) = (centre.inspected.clone(), centre.generation);
     on_background(ui, "component", |ui, _| {
-        reported = grid(ui, ("component", type_name), inspected.as_ref(), &cards, centre.cells, generation, true, None);
+        reported = grid(ui, ("component", type_name), inspected.as_ref(), &cards, centre.cells, generation, true, None, None);
     });
     apply(centre, &cards, reported);
 }

@@ -5,6 +5,7 @@ use super::catalog::Catalog;
 use super::layout;
 use super::state::{Preview, Viewer, Workspace};
 use craft_settings::Settings;
+use craft_theme::ThemeId;
 use craft_ui::runtime::env::RootEnv;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -37,6 +38,8 @@ pub struct GallerySettings {
     pub workspace: String,
     /// What the theme workspace's preview shows: `app` or `components`.
     pub preview: String,
+    /// Whether the theme workspace shows the open draft in the editor's chrome too.
+    pub show_edits: bool,
     /// The slug of the level the Overview shows; empty when none is chosen.
     pub level: String,
     /// The name of the story each component's card shows, by the component's registered type name.
@@ -65,7 +68,7 @@ impl GallerySettings {
         let env = &viewer.env;
         let browser = &viewer.browser;
         GallerySettings {
-            theme: env.theme_id().as_str().to_owned(),
+            theme: viewer.wanted_theme.as_ref().unwrap_or_else(|| env.theme_id()).as_str().to_owned(),
             mode: MODES.name(env.mode).to_owned(),
             contrast: CONTRASTS.name(env.contrast).to_owned(),
             text_size: TEXT_SIZES.name(env.text_size).to_owned(),
@@ -76,6 +79,7 @@ impl GallerySettings {
             direction: DIRECTIONS.name(env.direction).to_owned(),
             workspace: workspace_name(viewer.workspace).to_owned(),
             preview: preview_name(viewer.preview).to_owned(),
+            show_edits: viewer.show_edits,
             level: (*browser.level).clone(),
             stories: browser.story_of.iter().map(|(component, story)| ((*component).to_owned(), (*story).to_owned())).collect(),
             filter: (*browser.filter).clone(),
@@ -98,6 +102,12 @@ impl GallerySettings {
         env.motion = MOTIONS.parse(&self.motion).unwrap_or(default.motion);
         env.scale = SCALES.parse(&self.scale).unwrap_or(default.scale);
         env.direction = DIRECTIONS.parse(&self.direction).unwrap_or(default.direction);
+    }
+
+    /// The library theme these settings name, which only the suite library can resolve; `None` for a built-in or an
+    /// unreadable id.
+    pub fn library_theme(&self) -> Option<ThemeId> {
+        ThemeId::parse_user(&self.theme).ok().filter(|id| theme_named(&self.theme).is_none() && !id.is_builtin())
     }
 
     /// The workspace these settings show; the components workspace when the name is unknown.

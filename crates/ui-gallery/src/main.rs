@@ -18,7 +18,7 @@ fn main() {
         eprintln!("the selected story commands are invalid");
         std::process::exit(1);
     }
-    if let Err(error) = craft_ui::shell::app::run(spec(), |_| Gallery::open()) {
+    if let Err(error) = craft_ui::shell::app::run(spec(), Gallery::open) {
         eprintln!("{error}");
         std::process::exit(1);
     }
@@ -47,7 +47,7 @@ fn main() {
             console::error_1(&JsValue::from_str("craft-ui-gallery: the page has no canvas with id gallery_canvas"));
             return;
         };
-        if let Err(error) = craft_ui::shell::app::start_web(canvas, spec(), |_| Gallery::open()).await {
+        if let Err(error) = craft_ui::shell::app::start_web(canvas, spec(), Gallery::open).await {
             console::error_2(&JsValue::from_str("craft-ui-gallery: the app did not start"), &error);
         }
     });

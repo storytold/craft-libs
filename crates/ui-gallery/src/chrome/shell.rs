@@ -4,17 +4,20 @@ use super::card::Look;
 use super::dock::GalleryDock;
 use super::inspect::Inspect;
 use super::options::options_bar;
-use super::panels::ThemePanels;
 use super::persist::Persisted;
 use super::variants::{VariantsEvent, VariantsIn};
-use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, Viewer, Workspace, theme_of};
+use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, Viewer, Workspace};
 use craft_behavior::dock::{PanelState, Workspace as Dock};
+use craft_host::{AppInfo, Host};
+use craft_settings::Settings;
 use craft_theme::AppSizes;
-use craft_theme_editor::{ThemeSubject, parse_sizes};
+use craft_theme_editor::{Held, ThemeLibrary, ThemePanels, parse_sizes};
+use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Tracked};
 use craft_ui::docking::DockConfig;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::popover::DropVeil;
+use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::commands::{CommandInput, CommandStates};
 use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::WindowKey;
@@ -28,11 +31,22 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use web_time::Instant;
 
+/// The app id the gallery's settings, recovery folder and host share.
+const APP_ID: &str = <GallerySettings as Settings>::APP_ID;
+
 /// The viewer as the root window's app.
 pub struct Gallery {
     viewer: Viewer,
     persisted: Persisted,
-    /// What came of the files last dropped on the theme workspace.
+    /// The services the stories and the theme workspace's background work use.
+    host: Arc<Host>,
+    /// The theme drafts kept across runs; none on the web and in tests.
+    #[cfg(not(target_arch = "wasm32"))]
+    drafts: Option<craft_theme_editor::Drafts>,
+    /// The suite library behind the Theme select.
+    suite: SuiteClient,
+    library: ThemeLibrary,
+    /// What came of the files last dropped on the theme workspace, or of opening a library theme.
     drop_note: Option<String>,
     /// The notes already shown as toasts.
     noted: HashSet<String>,
@@ -44,20 +58,67 @@ pub struct Gallery {
 }
 
 impl Gallery {
-    /// The viewer of the stories linked into the binary, in the state the gallery's settings hold.
-    pub fn open() -> Self {
-        Gallery::new(Catalog::linked(), Persisted::open())
+    /// The viewer of the stories linked into the binary, in the state the gallery's settings hold, with the theme
+    /// drafts an earlier run left, over the suite folder. A change in the folder repaints the window through `ctx`.
+    pub fn open(ctx: &egui::Context) -> Self {
+        let ctx = ctx.clone();
+        let suite = SuiteClient::new(SuiteWatch::start(SuiteDir::resolve(false), move || ctx.request_repaint()));
+        let gallery = Gallery::new(Catalog::linked(), Persisted::open(), suite);
+        #[cfg(not(target_arch = "wasm32"))]
+        let gallery = gallery.with_drafts();
+        gallery
     }
 
-    /// The viewer of `catalog` over `persisted`.
-    pub fn new(catalog: Catalog, persisted: Persisted) -> Self {
+    /// The viewer of `catalog` over `persisted`, with the suite library behind `suite`.
+    pub fn new(catalog: Catalog, persisted: Persisted, suite: SuiteClient) -> Self {
         let viewer = Viewer::new(catalog, persisted.get());
-        Gallery { viewer, persisted, drop_note: None, noted: HashSet::new(), command_ran: false, command_states: (None, Tracked::default()) }
+        let host = Arc::new(Host::builder(AppInfo { id: APP_ID, name: "craft-ui stories", version: env!("CARGO_PKG_VERSION") }).build());
+        Gallery {
+            viewer,
+            persisted,
+            suite,
+            library: ThemeLibrary::new(),
+            host,
+            #[cfg(not(target_arch = "wasm32"))]
+            drafts: None,
+            drop_note: None,
+            noted: HashSet::new(),
+            command_ran: false,
+            command_states: (None, Tracked::default()),
+        }
+    }
+
+    /// Opens the recovery folder's theme drafts and restores the sessions they hold, without asking.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_drafts(mut self) -> Self {
+        use craft_platform::autosave::{SettingsMode, recovery_dir};
+        let Some(dir) = recovery_dir(APP_ID, APP_ID, self.persisted.dir(), SettingsMode::Platform, |name| std::env::var_os(name)) else {
+            return self;
+        };
+        match craft_theme_editor::Drafts::open(dir) {
+            Ok(mut drafts) => {
+                for session in drafts.restore(self.host.files()) {
+                    self.viewer.themes.sessions.open(session);
+                }
+                self.drafts = Some(drafts);
+            }
+            Err(error) => self.drop_note = Some(format!("Theme drafts are not kept: {error}")),
+        }
+        self
+    }
+
+    /// The gallery's model state, read-only.
+    pub fn viewer(&self) -> &Viewer {
+        &self.viewer
     }
 
     /// Shows what the settings and a dropped file have to say, once each, as toasts.
     fn announce(&mut self, ctx: &egui::Context) {
-        let notes = self.persisted.notes().into_iter().chain(self.drop_note.take());
+        #[cfg(not(target_arch = "wasm32"))]
+        let drafts = self.drafts.as_mut().and_then(craft_theme_editor::Drafts::take_note);
+        #[cfg(target_arch = "wasm32")]
+        let drafts = None;
+        let notes = self.persisted.notes().into_iter().chain(self.drop_note.take()).chain(drafts);
         for note in notes {
             if self.noted.insert(note.clone()) {
                 toast::post(ctx, &WindowKey::main(), Toast::new(note));
@@ -106,13 +167,42 @@ fn place_variants(viewer: &mut Viewer) {
     viewer.variants_tab = owner;
 }
 
+/// Undo and Redo of the shown theme's session, while the theme workspace is shown.
+fn step_session(cx: &mut BodyCx<'_>, viewer: &mut Viewer, theme: &craft_theme::ThemeId) {
+    if viewer.workspace != Workspace::Theme {
+        return;
+    }
+    let Some(session) = viewer.themes.sessions.get_mut(theme) else { return };
+    while let Some(step) = cx.take_step(session.can_undo(), session.can_redo()) {
+        session.step(step);
+    }
+}
+
 /// The dock of the shown workspace over the viewer's state.
-fn body(ui: &mut Ui, _: &mut BodyCx<'_>, viewer: &mut Viewer) {
+fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     place_variants(viewer);
     let selected = front_component(viewer).map(PanelId::component);
-    let Viewer { env, workspace, preview, browser, dock, themes, theme_dock, specs, mock, variants, variants_tab, inspect_layers, .. } = viewer;
+    let theme = viewer.open_session();
+    step_session(cx, viewer, &theme);
+    let scope = viewer.draft_scope();
+    let Viewer {
+        env,
+        workspace,
+        preview,
+        browser,
+        dock,
+        themes,
+        theme_list,
+        theme_dock,
+        specs,
+        mock,
+        variants,
+        variants_tab,
+        inspect_layers,
+        picked_theme,
+        ..
+    } = viewer;
     let appearance = env.appearance(ui.ctx());
-    let subject = ThemeSubject::new(theme_of(env.theme_id()), appearance);
     let in_theme = *workspace == Workspace::Theme;
     let dock: &mut Arc<Dock<_>> = if in_theme { theme_dock } else { dock };
     let front = |panel: &PanelId| dock.layout().panel_state(panel) == PanelState::Front;
@@ -120,14 +210,24 @@ fn body(ui: &mut Ui, _: &mut BodyCx<'_>, viewer: &mut Viewer) {
         on: !in_theme && variants.is_none() && front(&PanelId::Inspect),
         front: [Some(PanelId::Overview), selected].into_iter().flatten().filter(|panel| front(panel)).collect(),
     };
-    let window = Look { mode: Some(appearance.mode), direction: Some(env.direction), set: Some(env.component_set()), ..Look::default() };
+    let window = Look {
+        mode: Some(appearance.mode),
+        direction: Some(env.direction),
+        set: Some(env.component_set()),
+        theme: Some(env.theme_id().clone()),
+        contrast: Some(appearance.contrast),
+        density: Some(env.density),
+        ..Look::default()
+    };
     let variants_in = (*variants).zip(variants_tab.clone()).map(|(axis, tab)| (tab, VariantsIn::new(axis, window)));
     let mut content = GalleryDock {
         browser,
         inspect,
         layers: inspect_layers,
         variants: variants_in,
-        theme: ThemePanels { themes, subject, revealed: None },
+        theme: ThemePanels::new(themes, &theme, appearance),
+        themes: theme_list,
+        scope,
         preview: *preview,
         app: mock,
         opened: Vec::new(),
@@ -136,7 +236,8 @@ fn body(ui: &mut Ui, _: &mut BodyCx<'_>, viewer: &mut Viewer) {
     // Component tabs are documents: they close from their ×.
     let config = DockConfig::default().tab_close_buttons(true);
     DockArea::new(if in_theme { "Theme dock" } else { "Components dock" }, Bind::bound(&mut *dock), specs, &mut content, config).show(ui);
-    let GalleryDock { opened, variants_out, .. } = content;
+    let GalleryDock { opened, variants_out, theme: panels, .. } = content;
+    let sizes = panels.into_sizes();
     for type_name in opened {
         let _ = Arc::make_mut(dock).set_visible(PanelId::component(type_name), true, Some(PanelId::Overview), false, |panel| panel.permissions());
     }
@@ -151,6 +252,15 @@ fn body(ui: &mut Ui, _: &mut BodyCx<'_>, viewer: &mut Viewer) {
             if let Some(set) = look.set {
                 env.values.set(set);
             }
+            if let Some(contrast) = look.contrast {
+                env.contrast = contrast.into();
+            }
+            if let Some(density) = look.density {
+                env.density = density;
+            }
+            if let Some(theme) = look.theme {
+                *picked_theme = Some(theme);
+            }
         }
         *variants = None;
     }
@@ -158,6 +268,11 @@ fn body(ui: &mut Ui, _: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let component = |panel: &PanelId| matches!(panel, PanelId::Component(_));
     if dock.hidden().iter().any(|(panel, _)| component(panel)) {
         Arc::make_mut(dock).forget_hidden(component);
+    }
+    if let Some(sizes) = sizes {
+        viewer.set_sizes(sizes);
+        // The panels and the window take the new layer in the next pass.
+        ui.ctx().request_repaint();
     }
 }
 
@@ -173,7 +288,7 @@ impl ShellApp for Gallery {
                 .flat_map(|type_name| browser.catalog.stories_of(type_name).iter().map(|&at| &browser.catalog.entries[at].registration.story));
             self.command_states = (front, Tracked::new(craft_ui::testing::Story::command_states(stories)));
         }
-        FrameInput::new(self.viewer.env.clone()).commands(CommandInput::new().states(&self.command_states.1))
+        FrameInput::new(self.viewer.env.clone()).commands(CommandInput::new().states(&self.command_states.1)).host(Arc::clone(&self.host))
     }
 
     fn output(&mut self, output: FrameOutput) {
@@ -185,11 +300,38 @@ impl ShellApp for Gallery {
         }
     }
 
+    fn logic(&mut self, ctx: &egui::Context) {
+        let Viewer { env, themes, theme_list, wanted_theme, .. } = &mut self.viewer;
+        let shown = env.theme_id().clone();
+        let held = Held::new(theme_list, &mut themes.sessions, wanted_theme, &shown);
+        let synced = self.library.sync(&mut self.suite, held);
+        if let Some(show) = synced.show {
+            show.apply(env);
+            self.viewer.root_replaced();
+            // `frame_input` took the root's environment before this ran, so the change reaches the screen next frame.
+            ctx.request_repaint();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        for id in &synced.discarded {
+            if let Some(drafts) = self.drafts.as_mut() {
+                drafts.discard(id);
+            }
+        }
+        if let Some(note) = synced.note {
+            self.drop_note = Some(note);
+        }
+    }
+
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         let (deadline, merged) = self.persisted.tick(now);
         if let Some(settings) = merged {
             self.viewer.restore(&settings);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let deadline = {
+            let drafts = self.drafts.as_mut().and_then(|drafts| drafts.tick(now, &self.viewer.themes.sessions, self.host.jobs()));
+            deadline.into_iter().chain(drafts).min()
+        };
         deadline
     }
 
@@ -217,16 +359,26 @@ impl ShellApp for Gallery {
         if let Some(file) = dropped.as_ref().and_then(|dropped| dropped.files.first()) {
             self.drop_note = Some(match read_dropped(file) {
                 Ok(sizes) => {
-                    self.viewer.themes.edit_sizes(|layer| {
-                        *layer = sizes;
-                        true
-                    });
+                    self.viewer.set_sizes(sizes);
+                    // The panels and the window take the new layer in the next pass.
+                    ui.ctx().request_repaint();
                     format!("Loaded {}", file.name)
                 }
                 Err(message) => message,
             });
         }
-        self.viewer.sync_sizes();
+        if let Some(id) = self.viewer.picked_theme.take() {
+            let Viewer { env, themes, theme_list, .. } = &mut self.viewer;
+            if let Some(show) = self.library.open(&self.suite, &id, theme_list, &mut themes.sessions) {
+                show.apply(env);
+                self.viewer.root_replaced();
+            }
+            ui.ctx().request_repaint();
+        }
+        // The root holds the open draft while the toggle is on: an edit of this pass shows in the next one.
+        if self.viewer.sync_root() {
+            ui.ctx().request_repaint();
+        }
         self.announce(ui.ctx());
         // The controls change the viewer only on input, and a command only in `output`: a pass with neither has
         // nothing new to save.

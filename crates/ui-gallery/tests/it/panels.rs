@@ -50,7 +50,7 @@ fn fixture(filter: &str, selected: &str, dock: &Dock<PanelId>) -> Fixture {
         .map(|component| component.type_name.to_owned())
         .unwrap_or_default();
     store.set(settings);
-    let mut gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report));
+    let mut gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory());
     let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
     fixture.room(Vec2::new(1400.0, 900.0)).settle().idle(3);
     fixture

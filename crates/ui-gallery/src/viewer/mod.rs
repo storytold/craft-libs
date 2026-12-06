@@ -9,9 +9,7 @@ mod settings;
 mod state;
 mod tree;
 
-pub use appearance::{
-    CONTRASTS, Choice, Choices, DENSITIES, DIRECTIONS, MODES, MOTIONS, SCALES, SETS, TEXT_SIZES, VariantAxis, theme_entries, theme_named, theme_of,
-};
+pub use appearance::{CONTRASTS, Choice, Choices, DENSITIES, DIRECTIONS, MODES, MOTIONS, SCALES, SETS, TEXT_SIZES, VariantAxis, theme_named};
 pub use catalog::{Catalog, ComponentInfo, Declared, Entry, StoryGroup, display_name};
 pub use commands::GalleryCommands;
 pub use layout::{PanelId, TabName, default_components, default_for, default_theme, load as load_layout, open_tabs, reconciled, save as save_layout};

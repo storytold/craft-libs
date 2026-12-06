@@ -8,7 +8,7 @@ use super::tokens::{ColorToken, ColorTokens, Edge, GripMark, GripShape, KnobShap
 use crate::{AppId, IconPackId, ThemeId};
 
 /// A theme: seeds to derive from, values that override the derivation, and an optional shape.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct ThemeDef {
     /// Stable identity.
     pub id: ThemeId,
@@ -40,7 +40,7 @@ pub struct ThemeDef {
 
 /// What a theme changes for one app. The pins apply after the theme's pins and before its
 /// high-contrast pins, and the high-contrast pins after the theme's high-contrast pins.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct AppOverrides {
     /// Control derivation selected independently of the app's identity; the default preserves pins.
     // PLAN: An absent selector uses Preserve rather than None, matching the parser, writer and derivation.
@@ -126,7 +126,7 @@ impl ThemeDef {
 }
 
 /// Seed colours. Each one becomes a 12-step ramp per mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub struct Seeds {
     /// The grey family and its tint.
     pub neutral: Rgba,
@@ -153,7 +153,7 @@ impl AccentSeeds {
 }
 
 /// Seeds one mode replaces; a field left `None` keeps the theme's value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub struct SeedOverrides {
     /// Replaces the neutral seed.
     pub neutral: Option<Rgba>,
@@ -171,7 +171,7 @@ impl SeedOverrides {
 }
 
 /// Seed overrides for each mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub struct ModeSeeds {
     /// Used in light mode.
     pub light: SeedOverrides,
@@ -191,7 +191,7 @@ impl ModeSeeds {
 
 /// Fixed colours for some colour tokens, and references: tokens
 /// that take another token's final value (`"{accent.solid}"` in a theme file).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub struct Pins {
     /// Tokens pinned to a colour.
     pub colors: BTreeMap<ColorToken, Rgba>,
@@ -221,7 +221,7 @@ impl FromIterator<(ColorToken, Rgba)> for Pins {
 }
 
 /// Pins for each mode.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub struct ModePins {
     /// Used in light mode.
     pub light: Pins,
@@ -254,7 +254,7 @@ pub enum PinLayer {
 }
 
 /// A theme's own shape. Fields left `None` come from the Size preset.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct ShapeSeed {
     /// Replaces every radius of the preset.
     pub radius: Option<RadiusSet>,
@@ -277,7 +277,7 @@ pub struct ShapeSeed {
 
 /// A theme's reference point squares ([`LocatorShape`](crate::LocatorShape)): each `None` takes the Size preset's value, `size.handle.md`
 /// for the step and `size.handle.sm` for the square.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct LocatorSeed {
     /// The step from one square's centre to the next, in points.
     pub cell: Option<f32>,
@@ -286,7 +286,7 @@ pub struct LocatorSeed {
 }
 
 /// A theme's grip marks: each `None` keeps [`GripShape::DEFAULT`]'s value.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct GripSeed {
     /// Ticks or dots.
     pub mark: Option<GripMark>,
@@ -315,7 +315,7 @@ impl GripSeed {
 }
 
 /// Per-tier additions to the corner radii, in logical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct RadiusOffset {
     /// Added to `control`.
     pub control: f32,
@@ -340,7 +340,7 @@ impl RadiusOffset {
 
 /// A theme's edge style. A bevel's colours are the `edge.light` and `edge.dark` colour tokens:
 /// `surface.panel` lit and shaded unless pinned.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub enum EdgeSeed {
     /// No edge effect.
     Flat,
@@ -362,7 +362,7 @@ impl EdgeSeed {
 }
 
 /// Which modes a theme has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub enum Variants {
     /// Light and dark.
     Both,
@@ -384,7 +384,7 @@ impl Variants {
 }
 
 /// The contrast a theme is designed for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub enum ContrastIntent {
     /// Meets the standard minimums except where pins say otherwise.
     #[default]
@@ -442,7 +442,7 @@ impl TextSize {
 /// [`TextSizeSteps::PHOTOSHOP`]. Only the roles scale: faces, icon sizes and control heights
 /// don't, so Size and Text size stay independent. Scaled sizes round as every type size does
 /// (`values::TYPE_ROUNDING`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct TextSizeSteps {
     /// Multipliers in [`TextSize::ALL`] order; the second is 1.0.
     pub factors: [f32; 4],

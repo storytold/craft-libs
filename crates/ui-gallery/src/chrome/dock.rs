@@ -2,15 +2,17 @@
 
 use super::inspect::{self, Inspect};
 use super::overview::{self, Centre};
-use super::panels::{self, ThemePanels};
+use super::panels;
 use super::variants::{VariantsEvent, VariantsIn};
 use crate::viewer::{Browser, GalleryCommands, PanelId, Preview};
 use craft_behavior::dock::Permissions;
 use craft_theme::variant::Tone;
+use craft_theme_editor::{ThemeList, ThemePanels};
 use craft_ui::contract::Show as _;
-use craft_ui::contract::{BodyCx, Outbox, SizeLimits, Tracked};
+use craft_ui::contract::{BodyCx, Outbox, ShowContainer as _, SizeLimits, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::docking::{DockHeights, DockPanels, PanelSpec, PanelSpecs};
+use craft_ui::layout_components::Stack;
 use craft_ui::menu::PanelRow;
 use craft_ui::notices::Notice;
 use craft_window::policy::WindowKind;
@@ -30,6 +32,11 @@ pub struct GalleryDock<'a> {
     pub variants: Option<(PanelId, VariantsIn)>,
     /// The theme workspace's panels.
     pub theme: ThemePanels<'a>,
+    /// The themes the Variants view offers.
+    pub themes: &'a Tracked<ThemeList>,
+    /// The open draft's scope: what the preview and the centre resolve their tokens from, while the root holds the
+    /// saved theme.
+    pub scope: Option<ThemeScope>,
     /// What the theme workspace's preview shows.
     pub preview: Preview,
     /// The mock application the App preview shows.
@@ -50,8 +57,9 @@ impl GalleryDock<'_> {
             story_of,
             cells,
             generation: *generation,
+            themes: self.themes,
             inspected: self.inspect.of(tab, **self.layers),
-            variants: self.variants.as_ref().filter(|(owner, _)| owner == tab).map(|(_, view)| *view),
+            variants: self.variants.as_ref().filter(|(owner, _)| owner == tab).map(|(_, view)| view.clone()),
             opened: Outbox::new(&mut self.opened),
             variants_out: Outbox::new(&mut self.variants_out),
         };
@@ -59,6 +67,23 @@ impl GalleryDock<'_> {
             PanelId::Overview => overview::overview(ui, centre, filter, level, followed),
             _ => overview::component_tab(ui, centre, tab),
         }
+    }
+}
+
+/// Runs `add` in a container that resolves its tokens under `scope` when there is one. It sits at the dock body,
+/// outside every memoized view, so the views under it key on the scope's theme.
+fn in_scope(ui: &mut Ui, scope: Option<ThemeScope>, add: impl FnOnce(&mut Ui)) {
+    match scope {
+        Some(scope) => {
+            // The container's body is an `FnMut` that runs once here.
+            let mut add = Some(add);
+            Stack::new().fill().theme(scope).show(ui, |ui, _| {
+                if let Some(add) = add.take() {
+                    add(ui);
+                }
+            });
+        }
+        None => add(ui),
     }
 }
 
@@ -86,19 +111,26 @@ impl PanelSpecs<PanelId> for GallerySpecs {
 
 impl DockPanels<PanelId> for GalleryDock<'_> {
     fn body(&mut self, panel: &PanelId, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        let scope = self.scope.clone();
         match (panel, self.preview) {
-            (PanelId::Preview, Preview::App) => {
-                crate::mock::EditorMock::new("Preview", self.app).show(ui);
-            }
-            (PanelId::Preview, Preview::Components) => {
-                Notice::new(Tone::Info, "The Controls level comes with the overview.").show(ui);
-            }
+            (PanelId::Preview, preview) => in_scope(ui, scope, |ui| match preview {
+                Preview::App => {
+                    crate::mock::EditorMock::new("Preview", self.app).show(ui);
+                }
+                Preview::Components => {
+                    Notice::new(Tone::Info, "The Controls level comes with the overview.").show(ui);
+                }
+            }),
             (PanelId::Components, _) => panels::components(ui, self.browser, &mut self.opened),
             (PanelId::Stories, _) => panels::stories(ui, self.browser),
             (PanelId::Properties, _) => panels::properties(ui, self.browser),
             (PanelId::Inspect, _) => inspect::panel(ui, self.browser, &self.inspect, self.layers),
-            (PanelId::Overview | PanelId::Component(_), _) => self.centre_body(ui, panel),
-            _ => self.theme.show(ui, panel),
+            (PanelId::Overview | PanelId::Component(_), _) => in_scope(ui, scope, |ui| self.centre_body(ui, panel)),
+            _ => {
+                if let Some(panel) = panels::theme_panel(panel) {
+                    self.theme.show(ui, panel);
+                }
+            }
         }
     }
 
