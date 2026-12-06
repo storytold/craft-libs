@@ -469,3 +469,22 @@ fn a_new_files_least_line_height_reads_back() {
     // 60 pt is 6000 HWPUNIT
     assert!(least.iter().any(|v| (v - 6000).abs() <= 2), "{least:?}");
 }
+
+/// A row's height counts spaces and punctuation narrower than Hangul: a cell of them takes far
+/// fewer lines than a cell of as many Hangul syllables (counting them wide made rows of short
+/// mixed lines two lines tall, and cells' text sat in the middle of rows far too tall).
+#[test]
+fn a_new_files_rows_count_narrow_characters_narrow() {
+    let mut t = craft_wordmodel::table::Table::new(2, 1, 200.0);
+    for (r, row) in t.rows.iter_mut().enumerate() {
+        let text = if r == 0 { "가".repeat(300) } else { ", ".repeat(150) };
+        for cell in row.cells.iter_mut() {
+            *cell = craft_wordmodel::table::Cell { props: cell.props.clone(), ..craft_wordmodel::table::Cell::with_text(&text) };
+        }
+    }
+    let mut doc = craft_wordmodel::Document::from_text("");
+    doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Table(t))];
+    let rebuilt = read::open(&crate::write(&doc).unwrap()).unwrap();
+    let heights: Vec<i64> = rebuilt.sections[0].iter("hp:cellSz").filter_map(|c| c.get("height").and_then(|h| h.parse().ok())).collect();
+    assert!(heights.len() >= 2 && heights[0] > 2 * heights[1], "{heights:?}");
+}
