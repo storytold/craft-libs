@@ -3,7 +3,9 @@
 
 use craft_theme::ControlSize;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Sizing};
+use craft_ui::layout_components::Row;
 use craft_ui::pickers::{Select, SelectLook};
+use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use std::cell::Cell;
@@ -112,6 +114,45 @@ fn quiet_width(held: u8) -> f32 {
 fn a_quiet_select_fits_the_entry_it_shows() {
     let (short, long) = (quiet_width(0), quiet_width(1));
     assert!(short > 0.0 && short < long, "the quiet select is narrower showing the short entry: {short} against {long}");
+}
+
+/// A quiet select showing a short entry is at least `size.length.short` wide on its own; in a row that is short of
+/// room beside a number field it narrows past that, and the two do not overlap.
+#[trial]
+fn a_quiet_select_narrows_past_its_least_width_only_in_a_row_short_of_room() {
+    let alone = Rc::new(Cell::new((0.0, 0.0)));
+    let seen = alone.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Normal"), Entry::new(1u8, "Multiply")];
+        let select = Select::new("Blend", Bind::given(0u8), &entries).look(SelectLook::Quiet).show(ui).response.rect.width();
+        let number = NumberField::new("Opacity", Bind::given(Some(100.0f64))).show(ui).response.rect.width();
+        seen.set((select, number));
+    });
+    fixture.settle();
+    let short = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.size.length.short).0;
+    let (select, number) = alone.get();
+    assert!(select >= short - 0.5, "the quiet select alone is at least size.length.short ({short}) wide: {select}");
+
+    // The room holds both at the widths they take alone, but not the gap between them.
+    let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(select + number, 60.0));
+    let rects = Rc::new(Cell::new([egui::Rect::NOTHING; 2]));
+    let seen = rects.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Normal"), Entry::new(1u8, "Multiply")];
+        in_region(ui, room, |ui| {
+            let _ = Row::new().fill_width().show(ui, |ui, _| {
+                let select = Select::new("Blend", Bind::given(0u8), &entries).look(SelectLook::Quiet).show(ui).response.rect;
+                let number = NumberField::new("Opacity", Bind::given(Some(100.0f64))).show(ui).response.rect;
+                seen.set([select, number]);
+            });
+        });
+    });
+    fixture.settle();
+    let [in_row, field] = rects.get();
+    let dump = format!("room {room:?}, select {in_row:?}, field {field:?}");
+    assert!(in_row.width() < short - 0.5, "the row narrows the quiet select past size.length.short ({short}): {dump}");
+    assert!(in_row.max.x <= field.min.x + 0.5, "the select ends before the field starts: {dump}");
+    assert!(field.max.x <= room.max.x + 0.5, "the field ends inside the room: {dump}");
 }
 
 /// A filled select (`SelectLook::Filled`, VectorCraft's status bar) paints its closed box in `surface.control`, which
