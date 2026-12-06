@@ -171,6 +171,7 @@ impl<K: MemoProps> MemoProps for ListedRows<'_, K> {
             row.dimmed.key(key);
             row.tooltip.key(key);
             row.accessible_name.key(key);
+            row.search_name.key(key);
             row.keywords.key(key);
             row.mark.key(key);
             row.tag.key(key);

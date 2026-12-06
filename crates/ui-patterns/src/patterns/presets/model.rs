@@ -153,6 +153,9 @@ pub struct PresetRow<K> {
     pub accessible_name: Option<String>,
     /// List view: icons after the label at the row's end, each with its accessible name; the grid ignores them.
     pub trailing: Vec<(IconSpec<'static>, String)>,
+    /// The name the browser's Find also matches, beside the label: a library item's stored name beside its shown,
+    /// translated name.
+    pub search_name: Option<String>,
     /// Extra texts the browser's search matches, never shown.
     pub keywords: Vec<String>,
     /// List view: the row's state in the mark column; `None` when the row has no mark.
@@ -191,6 +194,7 @@ impl<K> PresetRow<K> {
             tooltip: None,
             accessible_name: None,
             trailing: Vec::new(),
+            search_name: None,
             keywords: Vec::new(),
             mark: None,
             tag: None,
