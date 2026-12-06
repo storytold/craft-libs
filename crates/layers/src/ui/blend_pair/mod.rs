@@ -39,8 +39,8 @@ pub enum BlendArrangement {
 ///
 /// - **Select**: [`SelectLook::Quiet`], taking the width the field leaves. It proposes nothing on hover: a pick, an
 ///   arrow key or a wheel notch is a `Set`.
-/// - **Opacity**: the 0 to 100 % field [`BlendRows`](super::rows::BlendRows) uses, with its pop-up slider, without a
-///   visible caption; its name says what it belongs to.
+/// - **Opacity**: the 0 to 100 % field [`BlendRows`](super::rows::BlendRows) uses, with its pop-up slider, as wide as
+///   its content and without a visible caption; its name says what it belongs to.
 /// - **Names**: with [`name`](Self::name), "Blend Mode of {owner}" and "Opacity of {owner}"; else "Blend Mode" and
 ///   "Opacity".
 /// - **Off**: both controls disabled, the off word their reason.
@@ -111,7 +111,7 @@ impl<'a> BlendPair<'a> {
         let enabled = !off;
 
         let mut events = Vec::new();
-        // The select takes the room the field leaves, as in `BlendRows`, in either arrangement.
+        // The select takes the room the field leaves, in either arrangement.
         let mut controls = |ui: &mut Ui| {
             let picked = Select::new(blend_name.clone(), Bind::given(mode.clone()), modes)
                 .look(SelectLook::Quiet)
@@ -120,7 +120,10 @@ impl<'a> BlendPair<'a> {
                 .tooltip(TooltipSpec::new(blend_name.clone()).disabled_text(reason.clone()))
                 .show(ui);
             events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
-            events.extend(percent_input(ui, &opacity_name, opacity, enabled, &reason).into_iter().map(LayerPropertyEdit::Opacity));
+            // The field takes its content's width, with no number-cell floor, so the select keeps the rest of a
+            // narrow cell.
+            let edits = percent_input(ui, &opacity_name, opacity, enabled, &reason, Some(Sizing::Content));
+            events.extend(edits.into_iter().map(LayerPropertyEdit::Opacity));
         };
         let response = match arrangement {
             BlendArrangement::Stacked => Stack::new().fill_width().show(ui, |ui, _| controls(ui)).output,
