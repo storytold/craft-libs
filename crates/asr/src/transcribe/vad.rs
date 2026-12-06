@@ -7,7 +7,9 @@
 //! editing need the silences, so every word is measured against 10 ms frames whose level is
 //! compared with a threshold set between the clip's noise floor (10th percentile of the levels of
 //! frames above −100 dBFS) and its speech level (95th percentile): 30 % of the way up, and at
-//! least 6 dB above the floor. Two passes:
+//! least 6 dB above the floor. A clip whose pauses are digital silence and that has no recorded
+//! floor (synthesised speech, an edited export) has only speech above −100 dBFS, so that margin
+//! would put the threshold above the speech itself; its floor is −100 dBFS instead. Two passes:
 //!
 //! 1. **A pause inside a word's span ends the word.** A run of at least 200 ms of frames below
 //!    the threshold with voice on both sides of it is a pause between two words, never part of
@@ -34,6 +36,8 @@ const MIN_PAUSE_FRAMES: usize = 20;
 const FRAMES_PER_LETTER: usize = 5;
 /// Letters counted towards the expected length (a longer word is no longer than this).
 const MAX_LETTERS: usize = 40;
+/// Frames at or below this level (dBFS) are digital silence, not the recording's noise floor.
+const DIGITAL_SILENCE: f32 = -100.0;
 
 /// Frame levels in dBFS (10 ms RMS).
 pub fn frame_db(audio: &[f32]) -> Vec<f32> {
@@ -52,14 +56,20 @@ pub fn threshold(db: &[f32]) -> f32 {
         return -60.0;
     }
     // digital silence (< −100 dBFS) would drag the floor far below the recording's own noise
-    let mut s: Vec<f32> = db.iter().copied().filter(|v| *v > -100.0).collect();
+    let mut s: Vec<f32> = db.iter().copied().filter(|v| *v > DIGITAL_SILENCE).collect();
     if s.is_empty() {
         return -60.0;
     }
+    let has_digital_silence = s.len() < db.len();
     s.sort_by(f32::total_cmp);
     let q = |p: f32| s.get(((s.len() - 1) as f32 * p) as usize).copied().unwrap_or(-60.0);
     let (floor, speech) = (q(0.10), q(0.95));
-    (floor + 0.3 * (speech - floor)).max(floor + 6.0)
+    let threshold = (floor + 0.3 * (speech - floor)).max(floor + 6.0);
+    if has_digital_silence && threshold >= speech {
+        // no floor besides the digital silence: the quietest frames left are speech
+        return DIGITAL_SILENCE + 0.3 * (speech - DIGITAL_SILENCE);
+    }
+    threshold
 }
 
 /// The frame range `[a, b)` of a word, clamped to the `frames` of the clip.
@@ -232,6 +242,17 @@ mod tests {
         // "hello" sounds 0.0–0.5, a 0.5 s pause, "world" sounds 1.0–1.5; the alignment put the
         // start of "world" 0.5 s late, so "hello" spans the pause and half of "world"
         let a = audio(2.0, &[(0.0, 0.5), (1.0, 1.5)]);
+        let mut w = vec![word("hello", 0.0, 1.25), word("world", 1.25, 1.5)];
+        tighten_words(&a, &mut w);
+        assert_eq!(bounds(&w), [(0.0, 0.5), (1.0, 1.5)]);
+    }
+
+    #[test]
+    fn pauses_of_digital_silence_are_found_without_a_noise_floor() {
+        // as above, but the pause is exact zeros and both sounds are at one level, as in
+        // synthesised speech: only the speech is above digital silence
+        let mut a = audio(2.0, &[(0.0, 0.5), (1.0, 1.5)]);
+        a.iter_mut().filter(|s| s.abs() < 0.001).for_each(|s| *s = 0.0);
         let mut w = vec![word("hello", 0.0, 1.25), word("world", 1.25, 1.5)];
         tighten_words(&a, &mut w);
         assert_eq!(bounds(&w), [(0.0, 0.5), (1.0, 1.5)]);
