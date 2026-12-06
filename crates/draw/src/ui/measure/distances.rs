@@ -13,7 +13,7 @@ use craft_ui::canvas_controls::{Measure, SmartLine};
 /// the other axis, else through `a`'s centre; where it ends beside `b`, a dotted extension
 /// ([`SmartLine::dotted`]) continues `b`'s edge across the line to `a`'s far edge. A box `b` apart from `a` by a gap on one axis
 /// whose span on the other axis lies within `a`'s (a narrower layer above `a`) gets only the gap (touching boxes don't): no like-edge
-/// distances, its edges still continued to `a`'s far edge. Above `a` and centred on it, only `b`'s first edge is, and `b`'s
+/// distances, its edges still continued to `a`'s far edge. Above `a`, narrower and centred on it, only `b`'s first edge is, and `b`'s
 /// near edge continues back to `a`'s first edge when that lies outside `b`. `label` formats a length in document units along an axis ([`Axis::X`]: a distance
 /// along x) in the app's ruler unit.
 ///
@@ -44,8 +44,9 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
     let within = |k: usize| a[k] <= b[k] && b[k + 2] <= a[k + 2];
     // `b` lies beside `a` on one axis only, its span on the other within `a`'s.
     let one_axis = (apart(1) && !apart(0) && within(0)) || (apart(0) && !apart(1) && within(1));
-    // Above `a` and centred on it along x: the measured layout, with its own extensions. Other sides keep the rule above.
-    let centred = one_axis && b[3] < a[1] && (a[0] + a[2] - b[0] - b[2]).abs() < 1e-9;
+    // Above `a`, narrower and centred on it along x: the measured layout, with its own extensions. Other sides and
+    // boxes as wide as `a` keep the rule above.
+    let centred = one_axis && b[3] < a[1] && a[0] < b[0] && b[2] < a[2] && (a[0] + a[2] - b[0] - b[2]).abs() < 1e-9;
     for horizontal in [true, false] {
         // Spans along the measured axis (`sa`, `sb`) and across it (`oa`, `ob`).
         let (k, o) = if horizontal { (0, 1) } else { (1, 0) };
