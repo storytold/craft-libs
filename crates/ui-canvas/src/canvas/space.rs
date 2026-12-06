@@ -5,7 +5,7 @@
 //! control reads it with [`canvas_space`]; the canvas's tool reads it with `ToolContext::space`, handed over by
 //! `CanvasOutput::space`.
 
-use super::PasteboardColor;
+use super::{EaseToken, PasteboardColor};
 use crate::contract::{Component, Cx, Focus as _, Pointer as _};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
@@ -28,6 +28,7 @@ pub struct CanvasSpace {
     pub pixels_per_point: f32,
     target: CanvasView,
     easing: bool,
+    ease_token: Option<EaseToken>,
     follows_pointer: bool,
     keys: BodyKeys,
     document: Option<Size>,
@@ -57,6 +58,7 @@ impl CanvasSpace {
             pixels_per_point,
             target: view,
             easing: false,
+            ease_token: None,
             follows_pointer: false,
             keys: BodyKeys::default(),
             document: None,
@@ -123,12 +125,15 @@ impl CanvasSpace {
         self.target = view;
         self.view = self.on_screen(view);
         self.easing = false;
+        self.ease_token = None;
     }
 
-    /// Shows `shown`, part way to the target while a zoom eases, by the same rule as [`set_view`](Self::set_view).
-    pub(crate) fn ease_through(&mut self, shown: CanvasView) {
+    /// Shows `shown`, part way to the target while a zoom eases, by the same rule as [`set_view`](Self::set_view);
+    /// `token` names a tool's ease.
+    pub(crate) fn ease_through(&mut self, shown: CanvasView, token: Option<EaseToken>) {
         self.view = self.on_screen(shown);
         self.easing = true;
+        self.ease_token = token;
     }
 
     fn on_screen(&self, view: CanvasView) -> CanvasView {
@@ -290,6 +295,13 @@ impl CanvasSpace {
     /// Whether a zoom eases in this pass, so `view` is part way to [`target`](Self::target).
     pub fn easing(&self) -> bool {
         self.easing
+    }
+
+    /// The token of the ease running in this pass when a tool started it
+    /// ([`ToolContext::ease_view`](super::ToolContext::ease_view)): a tool tells its own ease from another with the
+    /// same target. `None` while nothing eases, or a view command, the app or the Navigator eases.
+    pub fn ease_token(&self) -> Option<EaseToken> {
+        self.ease_token
     }
 
     /// The screen point the wheel or a pinch zoomed about in this pass, in the canvas root's screen space; `None` when
