@@ -1,4 +1,5 @@
-//! Behaviour of the RAW Develop workspace: the filmstrip, the footer's buttons, the history, Before and the scope.
+//! Behaviour of the RAW Develop workspace: the filmstrip, the footer's buttons, the history, Before, the scope and
+//! the White Balance tool.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -12,7 +13,8 @@ use craft_host::target::ShellInfo;
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::scopes::ClippingMask;
 use craft_imaging::ui::raw_develop::{
-    RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawFinish, RawPreviewRequest, RawTarget,
+    RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawFinish, RawNeutral, RawNeutralRefusal, RawPreviewRequest,
+    RawTarget,
 };
 use craft_imaging::ui::scopes::{ScopeFrame, ScopeReadout};
 use craft_imaging::ui::wide_angle::PreviewDone;
@@ -62,23 +64,60 @@ impl RasterSource for Grey {
     }
 }
 
-/// The app's side: two pictures, a count of the develops asked for, and whether the scope gets a histogram.
+/// The app's side: two pictures, a count of the develops asked for, whether the scope gets a histogram, and what a
+/// spot answers the White Balance tool.
 struct Source {
     after: Grey,
     before: Grey,
     develops: AtomicUsize,
     histogram: bool,
+    /// The Temperature a spot asks for and whether it reaches the neutral, or why the spot gives none. `None` leaves
+    /// the trait's default: the source sets no white balance from a spot.
+    neutral: Option<Result<(f32, bool), RawNeutralRefusal>>,
+    /// The spots the workspace asked about: their centre and side.
+    asked: Mutex<Vec<([f64; 2], f64)>>,
 }
 
 impl Source {
     /// A source whose scope shows no frame.
     fn new() -> Arc<Self> {
-        Arc::new(Source { after: Grey::new(0x80), before: Grey::new(0x40), develops: AtomicUsize::new(0), histogram: false })
+        Arc::new(Source {
+            after: Grey::new(0x80),
+            before: Grey::new(0x40),
+            develops: AtomicUsize::new(0),
+            histogram: false,
+            neutral: None,
+            asked: Mutex::default(),
+        })
+    }
+
+    /// A source whose every spot answers the White Balance tool with `neutral`.
+    fn answering(neutral: Result<(f32, bool), RawNeutralRefusal>) -> Arc<Self> {
+        Arc::new(Source {
+            after: Grey::new(0x80),
+            before: Grey::new(0x40),
+            develops: AtomicUsize::new(0),
+            histogram: false,
+            neutral: Some(neutral),
+            asked: Mutex::default(),
+        })
+    }
+
+    /// The spots the workspace asked about so far.
+    fn asked(&self) -> Vec<([f64; 2], f64)> {
+        self.asked.lock().expect("the asked spots").clone()
     }
 
     /// A source whose scope shows a flat histogram, so the plot and its tone zones show.
     fn with_histogram() -> Arc<Self> {
-        Arc::new(Source { after: Grey::new(0x80), before: Grey::new(0x40), develops: AtomicUsize::new(0), histogram: true })
+        Arc::new(Source {
+            after: Grey::new(0x80),
+            before: Grey::new(0x40),
+            develops: AtomicUsize::new(0),
+            histogram: true,
+            neutral: None,
+            asked: Mutex::default(),
+        })
     }
 }
 
@@ -120,6 +159,14 @@ impl RawDevelopSource for Source {
 
     fn has_selection(&self) -> bool {
         false
+    }
+
+    fn neutral_at(&self, at: [f64; 2], side: f64, settings: &RawDevelopSettings) -> Result<RawNeutral, RawNeutralRefusal> {
+        let Some(answer) = self.neutral else { return Err(RawNeutralRefusal::Unsupported) };
+        self.asked.lock().expect("the asked spots").push((at, side));
+        let (temperature, reached) = answer?;
+        let neutral = RawNeutral::new(RawDevelopSettings { temperature, ..settings.clone() });
+        Ok(if reached { neutral } else { neutral.partial() })
     }
 }
 
@@ -472,4 +519,137 @@ fn a_tone_zone_drag_moves_exposure_from_where_it_started() {
     fixture.idle(4);
     let moved = exposure(&host);
     assert!((moved - 3.0).abs() < 0.01, "the drag counts from the press, a rerun pass inside a frame included: {moved}");
+}
+
+fn temperature(host: &Rc<RefCell<DialogHost>>) -> f32 {
+    host.borrow_mut().get_mut::<Hosted>().map_or(f32::NAN, |hosted| hosted.workspace().session().temperature)
+}
+
+fn fields(host: &Rc<RefCell<DialogHost>>) -> serde_json::Value {
+    host.borrow_mut().get_mut::<Hosted>().and_then(|hosted| hosted.workspace().json_fields(&**hosted.source())).unwrap_or_default()
+}
+
+#[trial]
+fn a_click_of_the_white_balance_tool_sets_the_white_balance_as_one_step() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    let source = Source::answering(Ok((40.0, true)));
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), source.clone()));
+    fixture.idle(10);
+    let canvas = focus_canvas(&mut fixture);
+    assert!(source.asked().is_empty() && temperature(&host) == 0.0, "a click of the Hand tool sets no white balance");
+
+    fixture.key(Key::I, Modifiers::NONE).idle(2);
+    fixture.click(&canvas).idle(4);
+    assert_eq!(temperature(&host), 40.0, "I picks the White Balance tool and its click sets what the source answers");
+    let asked = source.asked();
+    let (at, side) = asked[0];
+    assert!((0.0..f64::from(IMAGE[0])).contains(&at[0]) && (0.0..f64::from(IMAGE[1])).contains(&at[1]), "the spot is on the picture: {at:?}");
+    assert!(side > 0.0, "the spot has a size: {side}");
+    let events = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
+    assert!(events.iter().any(|event| matches!(event, RawDevelopEvent::Settings(_))), "the app hears of the settings: {events:?}");
+
+    // The tool stays: a second click asks again, and the same answer is no second step.
+    fixture.click(&canvas).idle(4);
+    assert_eq!(source.asked().len(), 2, "the tool stays for a second click");
+    fixture.key(Key::Z, Modifiers::COMMAND).idle(4);
+    assert_eq!(temperature(&host), 0.0, "one undo takes the white balance back");
+}
+
+#[trial]
+fn a_spot_that_gives_no_white_balance_changes_nothing_and_says_why() {
+    let cases = [
+        (Some(Err(RawNeutralRefusal::Clipped)), "That spot is overexposed"),
+        (Some(Err(RawNeutralRefusal::Dark)), "That spot is too dark"),
+        // A source that keeps the trait's default.
+        (None, "White balance from a click is not available"),
+    ];
+    for (answer, says) in cases {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+        let source = answer.map_or_else(Source::new, Source::answering);
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), source.clone()));
+        fixture.idle(10);
+        let canvas = focus_canvas(&mut fixture);
+        fixture.key(Key::I, Modifiers::NONE).idle(2);
+        fixture.click(&canvas).idle(4);
+        let events = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
+        assert!(events.iter().all(|event| !matches!(event, RawDevelopEvent::Settings(_))), "{says}: nothing is edited: {events:?}");
+        fixture.key(Key::Z, Modifiers::COMMAND).idle(4);
+        assert_eq!(temperature(&host), 0.0, "{says}: no history step");
+        // The same refusal through the automation surface carries the words the status line shows.
+        let probe: &dyn RawDevelopSource = &*source;
+        let refused = host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut().set_json_field(
+            fixture.ctx(),
+            probe,
+            "whiteBalanceAt",
+            serde_json::json!([10.0, 10.0]),
+        );
+        assert!(refused.as_ref().is_err_and(|error| error.starts_with(says)), "{says}: {refused:?}");
+    }
+
+    // A cast beyond the controls still sets the nearest white balance, and says it is not the whole way.
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::answering(Ok((-100.0, false)))));
+    fixture.idle(10);
+    let canvas = focus_canvas(&mut fixture);
+    fixture.key(Key::I, Modifiers::NONE).idle(2);
+    fixture.click(&canvas).idle(4);
+    assert_eq!(temperature(&host), -100.0);
+    assert_eq!(fields(&host)["whiteBalanceSpot"]["neutral"], false, "a partly corrected cast is not reported as done");
+}
+
+#[trial]
+fn the_automation_surface_sets_the_white_balance_from_a_point() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    let source = Source::answering(Ok((25.0, true)));
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), source.clone()));
+    fixture.idle(10);
+    let probe: &dyn RawDevelopSource = &*source;
+    let set = |field: &str, value: serde_json::Value| {
+        host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut().set_json_field(fixture.ctx(), probe, field, value)
+    };
+    assert_eq!(fields(&host)["whiteBalanceSpot"], serde_json::Value::Null);
+
+    set("whiteBalanceAt", serde_json::json!([100.0, 50.0])).expect("a point on the picture");
+    assert_eq!(temperature(&host), 25.0);
+    assert_eq!(source.asked()[0].0, [100.0, 50.0], "the source is asked about the point given");
+    assert_eq!(fields(&host)["whiteBalanceSpot"], serde_json::json!({ "at": [100.0, 50.0], "neutral": true }));
+
+    // A point off the picture and a value that is no point are refused in words, and the source is not asked.
+    for refused in
+        [serde_json::json!([-5.0, 50.0]), serde_json::json!([f64::from(IMAGE[0]), 10.0]), serde_json::json!("middle"), serde_json::json!([1.0])]
+    {
+        let error = set("whiteBalanceAt", refused.clone()).expect_err("refused");
+        assert!(!error.is_empty(), "{refused}: the refusal says why");
+    }
+    assert_eq!(source.asked().len(), 1);
+
+    set("whiteBalanceTool", serde_json::json!(true)).expect("the tool");
+    assert_eq!(fields(&host)["whiteBalanceTool"], true);
+    fixture.idle(2);
+    let canvas = fixture.by_role(Role::CANVAS).into_iter().next().expect("the workspace shows a canvas");
+    fixture.click(&canvas).idle(4);
+    assert_eq!(source.asked().len(), 2, "the tool the automation surface picked takes the click");
+}
+
+#[trial]
+fn the_white_balance_button_picks_the_tool_and_gives_it_back() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::answering(Ok((40.0, true)))));
+    fixture.idle(10);
+    let color = fixture.by_label("Color").expect("the Color section");
+    fixture.click(&color).idle(6);
+    let button = fixture.by_label("White Balance Tool").expect("the Color section shows the tool's button");
+    fixture.click(&button).idle(4);
+    assert_eq!(fields(&host)["whiteBalanceTool"], true, "the button picks the tool");
+    let canvas = fixture.by_role(Role::CANVAS).into_iter().next().expect("the workspace shows a canvas");
+    fixture.click(&canvas).idle(4);
+    assert_eq!(temperature(&host), 40.0, "the tool the button picked takes the click");
+    let button = fixture.by_label("White Balance Tool").expect("the button stays");
+    fixture.click(&button).idle(4);
+    assert_eq!(fields(&host)["whiteBalanceTool"], false, "the button pressed again gives the canvas back to the Hand tool");
 }

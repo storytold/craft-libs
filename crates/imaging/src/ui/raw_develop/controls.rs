@@ -3,7 +3,8 @@
 use std::ops::RangeInclusive;
 
 use craft_behavior::EditEvents;
-use craft_ui::buttons::Button;
+use craft_behavior::IconId;
+use craft_ui::buttons::{Button, ToggleButton};
 use craft_ui::contract::{Bind, EditResponse, Entry, NoValue, Outcome, Pattern, Props, SaveKey, Show as _, ShowContainer as _, clicked};
 use craft_ui::form::SliderField;
 use craft_ui::layout_components::Stack;
@@ -30,6 +31,8 @@ pub struct RawDevelopPanelOutput {
     pub edit: EditResponse<RawDevelopSettings>,
     /// The Auto button was pressed.
     pub auto: bool,
+    /// The White Balance tool's button was turned on or off this pass.
+    pub white_balance_tool: Option<bool>,
     /// The demosaic the user picked this pass, while a raw is being opened.
     pub demosaic: Option<Demosaic>,
 }
@@ -200,6 +203,7 @@ pub(super) fn lift<T>(events: EditEvents<T>, base: &RawDevelopSettings, set: &im
 struct Pass {
     edit: EditEvents<RawDevelopSettings>,
     auto: bool,
+    white_balance_tool: Option<bool>,
     demosaic: Option<Demosaic>,
 }
 
@@ -316,18 +320,22 @@ pub struct RawDevelopPanel<'a> {
     /// The demosaic select shows while a raw is being opened.
     #[prop]
     demosaic: Option<Demosaic>,
+    /// Whether the White Balance tool is the canvas's tool: its button shows in the Color section, pressed while it
+    /// is. `None` shows no button, for a host whose canvas runs no such tool.
+    #[prop]
+    white_balance_tool: Option<bool>,
 }
 
 impl<'a> RawDevelopPanel<'a> {
     /// The panel over `settings`.
     pub fn new(settings: Bind<'a, RawDevelopSettings>) -> Self {
-        RawDevelopPanel { settings, demosaic: None }
+        RawDevelopPanel { settings, demosaic: None, white_balance_tool: None }
     }
 
     /// Draws the sections. A body that runs twice in one pass (the measuring run, then the real one) builds its rows
     /// afresh each run; only the real run sees input, so the edit is the real run's.
     pub fn show(self, ui: &mut Ui) -> RawDevelopPanelOutput {
-        let Self { mut settings, demosaic } = self;
+        let Self { mut settings, demosaic, white_balance_tool } = self;
         let words = Env::of(ui).words::<RawDevelopWords>();
         let defaults = RawDevelopSettings::default();
         // Across the Settings column, so the slider rows span it as the scope strip above them does.
@@ -341,6 +349,13 @@ impl<'a> RawDevelopPanel<'a> {
                 rows.table(ui, &words, LIGHT);
             });
             section(&words.section_color, "color", false).show(ui, |ui, _| {
+                if let Some(active) = white_balance_tool {
+                    let mut on = active;
+                    let button = ToggleButton::new(words.white_balance_tool.clone(), Bind::bound(&mut on)).icon(IconId::new("eyedropper"));
+                    if let Some(next) = button.id_salt("white-balance-tool").show(ui).edit.value().copied() {
+                        rows.pass.white_balance_tool = Some(next);
+                    }
+                }
                 rows.table(ui, &words, COLOR);
             });
             section(&words.section_effects, "effects", false).show(ui, |ui, _| {
@@ -375,6 +390,7 @@ impl<'a> RawDevelopPanel<'a> {
             edit: EditResponse::lifted(shown.output.clone(), pass.edit, None),
             response: shown.output,
             auto: pass.auto,
+            white_balance_tool: pass.white_balance_tool,
             demosaic: pass.demosaic,
         }
     }

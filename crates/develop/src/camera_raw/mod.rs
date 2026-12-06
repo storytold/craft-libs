@@ -485,7 +485,92 @@ fn is_linear(c: &[[f32; 2]]) -> bool {
 pub fn white_balance_gains(temperature: f32, tint: f32) -> [f32; 3] {
     let t = temperature / 100.0;
     let tn = tint / 100.0;
-    [1.0 + 0.35 * t, 1.0 - 0.25 * tn, 1.0 - 0.35 * t]
+    [1.0 + TEMPERATURE_REACH * t, 1.0 - TINT_REACH * tn, 1.0 - TEMPERATURE_REACH * t]
+}
+
+/// How far Temperature moves red and blue, and Tint moves green, at the ends of the sliders.
+const TEMPERATURE_REACH: f32 = 0.35;
+const TINT_REACH: f32 = 0.25;
+/// A sampled pixel with a channel at or above this (in the document's encoding) is clipped: the channel no longer
+/// says how much light there was, so the pixel can't show the cast.
+const SAMPLE_CLIPPED: f32 = 0.99;
+/// A sampled pixel whose brightest channel is below this (in the document's encoding) is too dark: noise decides
+/// its colour.
+const SAMPLE_DARK: f32 = 0.04;
+
+/// The Temperature and Tint that make a sample neutral ([`neutral_white_balance`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct NeutralBalance {
+    /// The Temperature, a whole number in −100…100.
+    pub temperature: f32,
+    /// The Tint, a whole number in −100…100.
+    pub tint: f32,
+    /// Whether the sliders reach the neutral. `false` when the cast is stronger than Temperature or Tint can
+    /// correct: the values are the nearest the sliders have, and the sample keeps part of its cast.
+    pub neutral: bool,
+}
+
+/// Why a sample gives no white balance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NeutralRefusal {
+    /// The sample has no pixel: it is empty, transparent or not finite.
+    Empty,
+    /// Most of the sample is clipped in a channel.
+    Clipped,
+    /// Most of the sample is too dark to show its colour.
+    Dark,
+}
+
+/// The Temperature and Tint under which [`develop`] renders the sample `px` neutral: the white-balance tool's
+/// answer for a click on something that should be grey. `px` are the sampled pixels *before* the develop (straight
+/// RGBA in the document's encoding), so the answer does not depend on the Temperature and Tint in effect and a
+/// second click on the same spot gives the same values. `float` is the develop's: a 32-bit document's values above
+/// 1 are not clipped.
+///
+/// The sample's colour is the mean in linear light of its usable pixels: clipped and too-dark pixels are left out,
+/// and so is the darkest and the brightest eighth of the rest, so a speck or an edge inside the sample doesn't
+/// pull the mean. The answer is the exact inverse of [`white_balance_gains`], rounded to whole slider steps.
+pub fn neutral_white_balance(px: &[[f32; 4]], float: bool) -> Result<NeutralBalance, NeutralRefusal> {
+    let (mut clipped, mut dark) = (0usize, 0usize);
+    let mut usable: Vec<[f64; 3]> = Vec::with_capacity(px.len());
+    let mut valid = 0usize;
+    for q in px.iter().filter(|q| q[3] > 0.0 && q.iter().all(|v| v.is_finite())) {
+        valid += 1;
+        let (mx, mn) = (q[0].max(q[1]).max(q[2]), q[0].min(q[1]).min(q[2]));
+        if !float && mx >= SAMPLE_CLIPPED {
+            clipped += 1;
+        } else if mx < SAMPLE_DARK || mn <= 0.0 {
+            dark += 1;
+        } else {
+            usable.push([0, 1, 2].map(|c| f64::from(srgb_to_linear(q[c]))));
+        }
+    }
+    if valid == 0 {
+        return Err(NeutralRefusal::Empty);
+    }
+    if usable.len() * 2 < valid {
+        return Err(if clipped >= dark { NeutralRefusal::Clipped } else { NeutralRefusal::Dark });
+    }
+    usable.sort_by(|a, b| (a[0] + a[1] + a[2]).total_cmp(&(b[0] + b[1] + b[2])));
+    let trim = usable.len() / 8;
+    let kept = &usable[trim..usable.len() - trim];
+    let [r, g, b] = [0, 1, 2].map(|c| kept.iter().map(|p| p[c]).sum::<f64>() / kept.len() as f64);
+    if !(r > 0.0 && g > 0.0 && b > 0.0) {
+        return Err(NeutralRefusal::Dark);
+    }
+    let (t_reach, tint_reach) = (f64::from(TEMPERATURE_REACH), f64::from(TINT_REACH));
+    // Red and blue meet where (1 + reach·t)·r = (1 − reach·t)·b.
+    let exact_t = 100.0 * (b - r) / (t_reach * (r + b));
+    let temperature = exact_t.round().clamp(-100.0, 100.0);
+    // Green meets the middle of red and blue as that Temperature leaves them: their common value when it reaches.
+    let t = temperature / 100.0;
+    let middle = ((1.0 + t_reach * t) * r + (1.0 - t_reach * t) * b) / 2.0;
+    let exact_tint = 100.0 * (1.0 - middle / g) / tint_reach;
+    let tint = exact_tint.round().clamp(-100.0, 100.0);
+    let neutral = exact_t.abs() <= 100.5 && exact_tint.abs() <= 100.5;
+    Ok(NeutralBalance { temperature: temperature as f32, tint: tint as f32, neutral })
 }
 
 /// Runs the Camera Raw pipeline on straight RGBA pixels (`w × h`, display-encoded RGB).
@@ -1067,6 +1152,66 @@ mod tests {
 
     fn mean(px: &[[f32; 4]], c: usize) -> f32 {
         px.iter().map(|q| q[c]).sum::<f32>() / px.len() as f32
+    }
+
+    /// The widest gap between two colour channels of the pixel in the middle of `px`.
+    fn cast(px: &[[f32; 4]]) -> f32 {
+        let q = px[px.len() / 2];
+        q[0].max(q[1]).max(q[2]) - q[0].min(q[1]).min(q[2])
+    }
+
+    #[test]
+    fn a_sampled_cast_develops_to_neutral() {
+        // Bluish, warm, green and magenta greys, as a 5 × 5 sample of each.
+        for rgb in [[0.42, 0.45, 0.55], [0.55, 0.5, 0.45], [0.45, 0.5, 0.45], [0.5, 0.46, 0.5], [0.2, 0.21, 0.19]] {
+            let sample = vec![[rgb[0], rgb[1], rgb[2], 1.0]; 25];
+            let picked = neutral_white_balance(&sample, false).unwrap();
+            assert!(picked.neutral, "{rgb:?}: {picked:?}");
+            let mut developed = sample.clone();
+            develop(&mut developed, 5, 5, &cr! { temperature: picked.temperature, tint: picked.tint }, false);
+            assert!(cast(&developed) < 0.004, "{rgb:?} with {picked:?} gives {:?}", developed[12]);
+            // The sample is the picture before the develop, so the answer for the same spot doesn't move.
+            assert_eq!(neutral_white_balance(&sample, false).unwrap(), picked);
+        }
+        // A grey needs nothing.
+        let grey = neutral_white_balance(&[[0.5, 0.5, 0.5, 1.0]; 9], false).unwrap();
+        assert_eq!((grey.temperature, grey.tint, grey.neutral), (0.0, 0.0, true));
+    }
+
+    #[test]
+    fn a_cast_beyond_the_sliders_is_reported_and_reduced() {
+        // Tungsten light under a daylight balance: more red over blue than Temperature can take back.
+        let sample = vec![[0.8, 0.55, 0.25, 1.0]; 25];
+        let picked = neutral_white_balance(&sample, false).unwrap();
+        assert!(!picked.neutral, "{picked:?}");
+        assert!(picked.temperature <= -100.0, "{picked:?}");
+        let mut developed = sample.clone();
+        develop(&mut developed, 5, 5, &cr! { temperature: picked.temperature, tint: picked.tint }, false);
+        assert!(cast(&developed) < cast(&sample), "{:?}", developed[12]);
+    }
+
+    #[test]
+    fn a_sample_that_shows_no_colour_is_refused() {
+        assert_eq!(neutral_white_balance(&[], false), Err(NeutralRefusal::Empty));
+        assert_eq!(neutral_white_balance(&[[0.5, 0.5, 0.5, 0.0]; 9], false), Err(NeutralRefusal::Empty));
+        assert_eq!(neutral_white_balance(&[[f32::NAN, 0.5, 0.5, 1.0]; 9], false), Err(NeutralRefusal::Empty));
+        // A blown highlight: red and green are at the top, so only blue still says anything.
+        assert_eq!(neutral_white_balance(&[[1.0, 1.0, 0.9, 1.0]; 9], false), Err(NeutralRefusal::Clipped));
+        assert_eq!(neutral_white_balance(&[[0.01, 0.012, 0.008, 1.0]; 9], false), Err(NeutralRefusal::Dark));
+        // A 32-bit document's values above 1 are light, not clipping.
+        assert!(neutral_white_balance(&[[1.2, 1.3, 1.5, 1.0]; 9], true).is_ok());
+    }
+
+    #[test]
+    fn specks_inside_the_sample_do_not_move_the_answer() {
+        let clean = vec![[0.42, 0.45, 0.55, 1.0]; 25];
+        let want = neutral_white_balance(&clean, false).unwrap();
+        // A specular dot, a dust speck and a strongly coloured pixel among the 25.
+        let mut specked = clean;
+        specked[3] = [1.0, 1.0, 1.0, 1.0];
+        specked[11] = [0.0, 0.0, 0.0, 1.0];
+        specked[20] = [0.9, 0.2, 0.1, 1.0];
+        assert_eq!(neutral_white_balance(&specked, false).unwrap(), want);
     }
 
     #[test]
