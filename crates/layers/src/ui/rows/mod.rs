@@ -11,7 +11,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use egui::{Response, Ui};
 
 use super::tree::{LayerProperties, LockKind};
@@ -31,6 +31,8 @@ pub enum LayerPropertyEdit {
     Opacity(EditEvent<f64>),
     /// Fill, 0 to 100, as Opacity.
     Fill(EditEvent<f64>),
+    /// A typed Opacity or Fill value was held to its range. The host shows its range alert.
+    OutOfRange(RangeAlert),
     /// A lock button: the lock `kind` asks to be `on`.
     #[non_exhaustive]
     Lock {
@@ -147,7 +149,9 @@ impl<'a> BlendRows<'a> {
                     .show(ui);
                 events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
                 let caption = words.opacity.clone();
-                events.extend(percent_field(ui, &caption, props.opacity, editable, &unavailable).into_iter().map(LayerPropertyEdit::Opacity));
+                let (edits, alert) = percent_field(ui, &caption, props.opacity, editable, &unavailable, props.whole_percentages);
+                events.extend(edits.into_iter().map(LayerPropertyEdit::Opacity));
+                events.extend(alert.map(LayerPropertyEdit::OutOfRange));
             });
             if !locks {
                 return;
@@ -184,7 +188,9 @@ impl<'a> BlendRows<'a> {
                     });
                 });
                 let caption = words.fill.clone();
-                events.extend(percent_field(ui, &caption, props.fill, editable, &unavailable).into_iter().map(LayerPropertyEdit::Fill));
+                let (edits, alert) = percent_field(ui, &caption, props.fill, editable, &unavailable, props.whole_percentages);
+                events.extend(edits.into_iter().map(LayerPropertyEdit::Fill));
+                events.extend(alert.map(LayerPropertyEdit::OutOfRange));
             });
         });
         BlendRowsOutput { response: block.output, events }
@@ -192,11 +198,16 @@ impl<'a> BlendRows<'a> {
 }
 
 /// A 0 to 100 % field with its pop-up slider and a caption that scrubs it; returns its edits.
-fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason: &Label) -> EditEvents<f64> {
+fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason: &Label, whole: bool) -> (EditEvents<f64>, Option<RangeAlert>) {
     let mut edit = EditEvents::new();
+    let mut alert = None;
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
+        // Deferring typed whole percentages keeps rejected fractions out of the host's provisional edits and History.
         let field = NumberField::new(caption.clone(), Bind::given(Some(value)))
             .range(0.0..=100.0)
+            .whole_only(whole)
+            .snap_typed(whole)
+            .reject_fractional_typing(whole)
             .unit_kind(UnitKind::Percent)
             .popup_slider(0.0..=100.0)
             .scrub_by_label()
@@ -204,6 +215,13 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason
             .tooltip(TooltipSpec::new(caption.clone()).disabled_text(reason.clone()))
             .show(ui);
         edit = field.edit.events.map(|typed| typed.unwrap_or(value));
+        alert = field.out_of_range;
+        if whole
+            && let Some(alert) = alert.as_mut()
+            && alert.typed.fract() != 0.0
+        {
+            alert.kept = value;
+        }
     });
-    edit
+    (edit, alert)
 }
