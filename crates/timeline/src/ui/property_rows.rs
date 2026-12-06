@@ -36,6 +36,28 @@ pub const LANE: ColumnKey = ColumnKey::new("lane");
 
 const NAME: PartKey = PartKey::new("name");
 const SEPARATOR: PartKey = PartKey::new("separator");
+/// The glyph of a group row's effect switch, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum GateGlyph {
+    /// The suite's `fx` icon.
+    #[default]
+    Standard,
+    /// `fx` filling the icon's live area at a lighter stroke (`fx_large`), FilmCraft's.
+    Large,
+}
+
+impl GateGlyph {
+    /// The icon the switch shows while the effect is on; off, it is the struck-out `fx` in either look.
+    pub fn on_icon(self) -> IconId {
+        match self {
+            GateGlyph::Large => IconId::new("fx_large"),
+            GateGlyph::Standard => IconId::new("fx"),
+        }
+    }
+}
+
 /// The role the row names paint in.
 const NAME_ROLE: TypeRole = TypeRole::Label;
 /// The face of a heading row's name.
@@ -698,10 +720,10 @@ fn keyed<C: Props>(component: C, row: &PropertyRowInfo<'_>, part: &str) -> C {
 }
 
 /// An icon-only toggle named `name`, with its keyed part.
-fn toggle<'a>(row: &PropertyRowInfo<'_>, part: &str, name: &Label, on: bool, off_icon: &'static str, on_icon: &'static str) -> ToggleButton<'a> {
+fn toggle<'a>(row: &PropertyRowInfo<'_>, part: &str, name: &Label, on: bool, off_icon: IconId, on_icon: IconId) -> ToggleButton<'a> {
     let button = ToggleButton::new(name.clone(), Bind::given(on))
-        .icon(IconSpec::svg(IconId::new(off_icon)))
-        .on_icon(IconSpec::svg(IconId::new(on_icon)))
+        .icon(IconSpec::svg(off_icon))
+        .on_icon(IconSpec::svg(on_icon))
         .icon_only()
         .size(ControlSize::Sm)
         .enabled(row.enabled);
@@ -732,7 +754,7 @@ fn show_controls(
             }
             if let (Some(on), Some(rect)) = (gate, places.gate) {
                 // The switch is its glyph, `fx` or the struck-out `fx`, with no plate.
-                let gate = toggle(row, "gate", &words.gate, *on, "fx_off", "fx");
+                let gate = toggle(row, "gate", &words.gate, *on, IconId::new("fx_off"), Env::of(ui).get::<GateGlyph>().on_icon());
                 let gate = with_env(
                     ui,
                     |overrides| {
@@ -754,7 +776,7 @@ fn show_controls(
         RowKind::Property { animation, graphs, navigator, reset } => {
             if let (Some(on), Some(rect)) = (animation, places.stopwatch) {
                 // The stopwatch is its glyph with no plate, in the accent while the property animates.
-                let watch = toggle(row, "stopwatch", &keys.toggle_animation, *on, "clock", "clock");
+                let watch = toggle(row, "stopwatch", &keys.toggle_animation, *on, IconId::new("clock"), IconId::new("clock"));
                 let watch = with_env(
                     ui,
                     |overrides| {

@@ -197,10 +197,11 @@ fn the_first_row_grows_with_the_panel_and_stays_inside_it() {
     let small_value = fixture.texts().iter().find(|run| run.text == "CurrentTime").expect("the first value is painted").rect;
     let add = fixture.by_label("Add a timecode row").expect("the add button remains").rect;
     assert!(small.bottom() <= add.top(), "the first row stays above Add");
-    let third = fixture.by_label(third_name).expect("a row past the panel's height is kept, to scroll to");
-    assert!(third.rect.top() >= add.top() - 0.5, "a later row lies past the rows' view, which ends over Add: {:?} {add:?}", third.rect);
-    let second = fixture.by_label(second_name).expect("the second row is kept");
-    assert!(second.rect.top() < add.top() && second.rect.top() >= small.bottom(), "the second row starts in the rows' view, under the first");
+    // The video look hides the rows past the panel's height, later rows first.
+    assert!(fixture.by_label(third_name).is_none(), "later rows are dropped first");
+    if let Some(second) = fixture.by_label(second_name) {
+        assert!(second.rect.bottom() <= add.top() + 0.5, "a placed row stays above Add");
+    }
 
     let narrow_value = |fixture: &mut Fixture, width: f32| {
         fixture.room(Vec2::new(width, 350.0));
@@ -349,4 +350,34 @@ fn a_filling_panel_scales_its_first_time_to_the_panels_width() {
     assert!(filled.width() > grown.width() + 1.0, "the filling time is wider than the grown one: {filled:?} vs {grown:?}");
     assert!(filled.width() > narrower.width() + 1.0, "it follows the panel's width: {filled:?} vs {narrower:?}");
     assert!(filled.left() >= 0.0 && filled.right() <= 900.0, "it stays inside the panel: {filled:?}");
+}
+
+/// FilmCraft's short docked panel: three rows, the first filling the width, in the video look.
+fn short_video_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let text = TimecodeText::new(|row| format!("{:?}", row.kind));
+    craft_ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(craft_timeline::ui::TimecodeLook::Video);
+        },
+        |ui| TimecodePanel::new("Timecode", data.bind("settings", rows()), text).scale(craft_timeline::ui::TimecodeScale::FillWidth).show(ui).into(),
+    )
+}
+
+/// Under the video look a panel too short for its rows shows the ones that fit whole above Add and hides the rest,
+/// with nothing to scroll, as production's did; the standard look scrolls them
+/// (`rows_past_a_short_panels_height_scroll_into_view`).
+#[trial]
+fn a_short_video_panel_shows_the_rows_that_fit_and_hides_the_rest() {
+    for height in [150.0, 180.0, 220.0] {
+        let mut fixture = Fixture::story(&Story::new("timecode panel", short_video_panel));
+        fixture.room(Vec2::new(1400.0, height));
+        fixture.settle();
+        let add = fixture.by_label("Add a timecode row").expect("the add button").rect;
+        let second = fixture.by_label("Program \u{b7} Duration: Duration").expect("the filling first row leaves room for the second");
+        let shown = fixture.visible(&second).expect("the second row shows").rect;
+        assert!((shown.height() - second.rect.height()).abs() < 0.5, "at {height} px the second row shows whole: {shown:?} of {:?}", second.rect);
+        assert!(second.rect.bottom() <= add.top() + 0.5, "at {height} px the second row stays above Add");
+        assert!(fixture.by_label("Program \u{b7} Remaining: Remaining").is_none(), "at {height} px the third row hides");
+    }
 }
