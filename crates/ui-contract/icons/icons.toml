@@ -32,7 +32,7 @@ drawing_stroke_width = 16.0
 stroke_drawings = [
     "adjustment-layer", "adjustment-black-white", "adjustment-brightness-contrast", "adjustment-channel-mixer",
     "adjustment-color-balance", "adjustment-color-lookup", "adjustment-curves", "adjustment-exposure",
-    "adjustment-gradient-map", "adjustment-hue-saturation", "adjustment-invert", "adjustment-levels",
+    "adjustment-gradient-map", "adjustment-grain", "adjustment-hue-saturation", "adjustment-invert", "adjustment-levels",
     "adjustment-photo-filter", "adjustment-posterize", "adjustment-selective-color", "adjustment-threshold",
     "adjustment-vibrance",
     "bandage-sparkle", "brush-replace", "clip-below", "clip-release", "convert-point",
@@ -537,6 +537,11 @@ phosphor = "adjustment-exposure"  # drawn in Phosphor's style: the adjustment's 
 name = "adjustment_gradient_map"
 directional = false
 phosphor = "adjustment-gradient-map"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_grain"
+directional = false
+phosphor = "adjustment-grain"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
 
 [[icon]]
 name = "adjustment_hue_saturation"

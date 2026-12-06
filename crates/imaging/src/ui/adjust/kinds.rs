@@ -11,6 +11,8 @@ use super::AdjustWords;
 pub enum AdjustmentKind {
     /// Brightness/Contrast.
     BrightnessContrast,
+    /// Grain.
+    Grain,
     /// Levels.
     Levels,
     /// Curves.
@@ -45,8 +47,9 @@ pub enum AdjustmentKind {
 
 impl AdjustmentKind {
     /// Every kind, in the panel's order.
-    pub const ALL: [AdjustmentKind; 16] = [
+    pub const ALL: [AdjustmentKind; 17] = [
         AdjustmentKind::BrightnessContrast,
+        AdjustmentKind::Grain,
         AdjustmentKind::Levels,
         AdjustmentKind::Curves,
         AdjustmentKind::Exposure,
@@ -68,6 +71,7 @@ impl AdjustmentKind {
     pub fn key(self) -> &'static str {
         match self {
             AdjustmentKind::BrightnessContrast => "brightnessContrast",
+            AdjustmentKind::Grain => "grain",
             AdjustmentKind::Levels => "levels",
             AdjustmentKind::Curves => "curves",
             AdjustmentKind::Exposure => "exposure",
@@ -90,6 +94,7 @@ impl AdjustmentKind {
     pub fn icon(self) -> IconId {
         IconId::new(match self {
             AdjustmentKind::BrightnessContrast => "adjustment_brightness_contrast",
+            AdjustmentKind::Grain => "adjustment_grain",
             AdjustmentKind::Levels => "adjustment_levels",
             AdjustmentKind::Curves => "adjustment_curves",
             AdjustmentKind::Exposure => "adjustment_exposure",
@@ -112,6 +117,7 @@ impl AdjustmentKind {
     pub fn label(self, words: &AdjustWords) -> Label {
         match self {
             AdjustmentKind::BrightnessContrast => words.brightness_contrast.clone(),
+            AdjustmentKind::Grain => words.grain.clone(),
             AdjustmentKind::Levels => words.levels.clone(),
             AdjustmentKind::Curves => words.curves.clone(),
             AdjustmentKind::Exposure => words.exposure.clone(),
