@@ -77,7 +77,7 @@ impl Writer<'_> {
                 if self.current_note == Some((foot, *id)) {
                     // The note's own number is the w:footnoteRef / w:endnoteRef mark, written once
                     // per note: here for its first reference to itself, never as a reference.
-                    if let Some(mark) = self.pending_mark.take() {
+                    if let Some(mark) = self.own_mark.take() {
                         let mut p = props.clone();
                         if p.style.is_none() && p.vert_align.is_none() {
                             p.vert_align = Some(craft_wordmodel::props::VertAlign::Superscript);

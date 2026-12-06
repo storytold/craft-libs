@@ -97,12 +97,9 @@ impl Writer<'_> {
             }
             w.close("w:pPr");
         }
-        // A note's first paragraph starts with its reference mark. When the paragraph holds the
-        // note's reference to itself (notes read from a file, or made by references.footnote),
-        // the mark is written there instead, with that reference's formatting.
-        if !self.holds_own_ref(p)
-            && let Some(mark) = self.pending_mark.take()
-        {
+        // A note whose text holds no reference to the note itself starts its first paragraph with
+        // its reference mark; a note that holds one gets the mark there (`note_blocks`).
+        if let Some(mark) = self.pending_mark.take() {
             w.raw("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>");
             w.empty(mark, &[]);
             w.raw("</w:r>");
