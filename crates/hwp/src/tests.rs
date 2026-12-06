@@ -393,3 +393,36 @@ fn a_document_from_an_hwpx_is_written_as_a_new_hwp() {
     let back = crate::read(&bytes).unwrap();
     assert!(back.body.iter().filter_map(|b| b.as_para()).any(|p| p.text.contains("가나다")));
 }
+
+/// A new file's table rows are as tall as their text: Hancom's viewer draws an HWP table's rows
+/// at the heights its cells give (it doesn't grow them as it does an HWPX's), and the cells had
+/// only their margins' height, so their text ran over the lines below. A cell of many lines
+/// makes its row taller than a row of one line.
+#[test]
+fn a_new_files_table_rows_hold_their_text() {
+    let mut t = craft_wordmodel::table::Table::new(2, 2, 200.0);
+    let long = "가나다라마바사아자차카타파하 ".repeat(20);
+    for (r, row) in t.rows.iter_mut().enumerate() {
+        for cell in row.cells.iter_mut() {
+            let text = if r == 1 { long.as_str() } else { "칸" };
+            *cell = craft_wordmodel::table::Cell { props: cell.props.clone(), ..craft_wordmodel::table::Cell::with_text(text) };
+        }
+    }
+    let mut doc = craft_wordmodel::Document::from_text("");
+    doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Table(t))];
+    let rebuilt = read::open(&crate::write(&doc).unwrap()).unwrap();
+    let heights: Vec<(i64, i64)> = rebuilt
+        .sections
+        .iter()
+        .flat_map(|s| s.iter("hp:tc"))
+        .map(|tc| {
+            let at =
+                |tag: &str, name: &str| tc.children.iter().find(|c| c.tag == tag).and_then(|e| e.get(name)).and_then(|v| v.parse().ok()).unwrap_or(0);
+            (at("hp:cellAddr", "rowAddr"), at("hp:cellSz", "height"))
+        })
+        .collect();
+    let row = |r: i64| heights.iter().filter(|(at, _)| *at == r).map(|(_, h)| *h).min().unwrap_or(0);
+    // a line of 10 pt text is 1000 HWPUNIT and more
+    assert!(row(0) >= 1000, "a row of one line: {heights:?}");
+    assert!(row(1) > 3 * row(0), "a row of many lines: {heights:?}");
+}

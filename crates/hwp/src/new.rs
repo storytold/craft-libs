@@ -229,6 +229,7 @@ pub(crate) fn write(doc: &Document, opts: &WriteOptions) -> Result<(Vec<u8>, Sav
         memos: Default::default(),
         memo_fields: Default::default(),
         merged_shapes: Default::default(),
+        metrics: crate::enc::Metrics::of(head),
     };
     let mut sections: Vec<Vec<u8>> = Vec::new();
     for sec in &pkg.sections {
