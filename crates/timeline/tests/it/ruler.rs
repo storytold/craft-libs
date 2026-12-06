@@ -1034,6 +1034,46 @@ fn a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves() {
     }
 }
 
+/// A work-area drag whose ruler turns read-only or disabled mid-drag still ends, as cancelled, and leaves nothing for
+/// a later drag: the host never holds a begun drag open.
+#[trial]
+fn a_work_area_drag_on_a_ruler_that_stops_taking_edits_ends_cancelled() {
+    for read_only in [true, false] {
+        let off = Rc::new(Cell::new(false));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (flag, report) = (off.clone(), seen.clone());
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let mut playhead = Tick::ZERO;
+        let mut fixture = Fixture::new(move |ui| {
+            let format = TimeFormat::timecode(FrameRate::FPS_30);
+            TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
+                let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).work_area(TimeRange::from_bounds(secs(2.0), secs(6.0)));
+                let ruler = if read_only { ruler.read_only(flag.get()) } else { ruler.enabled(!flag.get()) };
+                report.borrow_mut().extend(ruler.show(ui).work_area);
+            });
+        });
+        fixture.room(vec2(600.0, 120.0)).settle();
+        let bar = fixture.by_label("Work Area").expect("the work-area bar").rect;
+        let from = bar.center();
+        fixture.drag_hold_at(from, vec2(40.0, 0.0));
+        assert!(seen.borrow().iter().any(|event| matches!(event, DragEvent::Begin(_))), "premise: the drag began");
+        off.set(true);
+        fixture.frame(vec![pointer::moved(from + vec2(60.0, 0.0))]);
+        fixture.release_at(from + vec2(60.0, 0.0));
+        fixture.settle();
+        let ends: Vec<_> = seen.borrow().iter().filter(|event| matches!(event, DragEvent::Commit(_) | DragEvent::Cancel)).cloned().collect();
+        assert!(matches!(ends.as_slice(), [DragEvent::Cancel]), "read-only {read_only}: the drag ends once, cancelled: {:?}", seen.borrow());
+
+        // Taking edits again, a click on the bar starts nothing from the old drag.
+        off.set(false);
+        fixture.settle();
+        seen.borrow_mut().clear();
+        fixture.click_at(from);
+        fixture.frame(vec![pointer::moved(from + vec2(1.0, 0.0))]);
+        assert!(seen.borrow().iter().all(|event| !matches!(event, DragEvent::Update(_))), "no stale hold feeds an update: {:?}", seen.borrow());
+    }
+}
+
 /// A marker's end dragged back onto its start loses its part (a marker of no length has no end), and the drag still
 /// commits.
 #[trial]
