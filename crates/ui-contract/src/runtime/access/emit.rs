@@ -93,6 +93,8 @@ pub struct FaceFacts<'a> {
     pub expanded: Option<bool>,
     pub value: Option<&'a str>,
     pub color: Option<craft_theme::Srgba>,
+    /// The axis along which the face's value increases.
+    pub orientation: Option<craft_behavior::Axis>,
 }
 
 /// The id of the sub-node of `part` below the component `id`.
@@ -309,6 +311,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     spec.value = access.value.clone();
     spec.color = access.color;
     spec.numeric = numeric.cloned();
+    spec.orientation = access.orientation;
     spec.expanded = expanded;
     spec.has_popup = access.has_popup.or_else(|| popup.map(|popup| popup.kind));
     spec.required = access.required;
@@ -424,6 +427,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     // The composite's declared value and colour win; else the face painted for the part gives its own.
     spec.value = node.value.clone().or_else(|| decl.face.as_ref().and_then(|face| face.value.map(str::to_owned)));
     spec.color = node.color.or_else(|| decl.face.as_ref().and_then(|face| face.color));
+    spec.orientation = node.orientation.or_else(|| decl.face.as_ref().and_then(|face| face.orientation));
     spec.expanded = expanded;
     spec.access_key = node.access_key;
     spec.shortcut = node.shortcut.clone();

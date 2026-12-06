@@ -331,6 +331,10 @@ pub struct TagSizes {
     /// The side of the square left out of each corner of the label's square fill, in whole physical pixels at every
     /// display scale: 0 leaves the corners whole.
     pub notch: f32,
+    /// From the label's left edge to its text.
+    pub pad_start: f32,
+    /// From the label's text to its right edge.
+    pub pad_end: f32,
 }
 
 impl TagSizes {

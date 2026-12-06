@@ -316,7 +316,8 @@ struct Ended {
 pub(crate) struct Board {
     session: Option<Session>,
     ended: Option<Ended>,
-    /// The sessions started on this context, for tests.
+    /// The sessions started on this context. [`end_detached`] compares it, so a later session is not ended for an
+    /// earlier one.
     started: u64,
 }
 
@@ -483,8 +484,8 @@ pub(crate) fn active_of(ctx: &Context, payload: TypeId) -> Option<Arc<dyn Any + 
     also.into_iter().find(|also| Any::type_id(&**also) == payload)
 }
 
-/// How many sessions have started on this context.
-#[doc(hidden)]
+/// How many sessions have started on this context: the count a host records to end its own session later with
+/// [`end_detached`].
 pub fn started(ctx: &Context) -> u64 {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     board(ctx, |board| board.started)
@@ -552,6 +553,33 @@ pub fn cancel(ctx: &Context, reason: CancelReason) {
         pointer::cancel_press_in(ctx, session.viewport, press);
     }
     frame::note_cancelled_press_in(ctx, session.viewport);
+}
+
+/// Ends the running session without a drop as [`cancel`] does, when `source` started it, and asks for the end of every
+/// captured press of the running pass's viewport as [`cancel`] does. A session another source started runs on, and no
+/// press ends then. Returns whether a session ended.
+pub fn cancel_from(ctx: &Context, source: Id, reason: CancelReason) -> bool {
+    if !board(ctx, |board| board.session.as_ref().is_some_and(|session| session.source == source)) {
+        return false;
+    }
+    cancel(ctx, reason);
+    true
+}
+
+/// Ends the session `source` started as the session counted `started` by [`started`], without a drop, for a host whose
+/// press already ended while the session ran on. No press ends: a press open now belongs to another gesture. A later
+/// session, or one another source started, runs on. Returns whether a session ended.
+pub fn end_detached(ctx: &Context, source: Id, started: u64) -> bool {
+    // The session drops outside the board, so a payload's destructor may read the drag state.
+    let ended = board(ctx, |board| {
+        let ends = board.started == started && board.session.as_ref().is_some_and(|session| session.source == source);
+        if ends { board.session.take() } else { None }
+    });
+    // The ghost and the drop mark leave at the next pass, also in a window with no input.
+    if ended.is_some() {
+        crate::runtime::egui::repaint::request(ctx);
+    }
+    ended.is_some()
 }
 
 /// Ends the session `source` started without a drop, for a host that ends `source`'s press
