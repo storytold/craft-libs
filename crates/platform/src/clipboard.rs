@@ -12,6 +12,12 @@
 //!   a clipboard.
 //! - [`ClipboardProbe`]: asks a second clipboard handle on a worker thread whether Paste has
 //!   something to take, so a slow clipboard owner never stalls a frame.
+#![cfg_attr(
+    not(target_arch = "wasm32"),
+    doc = "- [`Reopen`]: a clipboard handle that, after a failure to open, is tried again only after a",
+    doc = "  wait that grows from [`FIRST_WAIT`] to [`MAX_WAIT`]; a Copy or Paste waits [`USER_RETRY`] at",
+    doc = "  most. One outage is logged once."
+)]
 //!
 //! No egui.
 
@@ -23,6 +29,8 @@ mod memory;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 mod offer;
 mod probe;
+#[cfg(not(target_arch = "wasm32"))]
+mod reopen;
 mod types;
 
 pub use backend::*;
@@ -30,6 +38,8 @@ pub use event::*;
 pub use facade::*;
 pub use memory::MemoryClipboard;
 pub use probe::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub use reopen::*;
 pub use types::*;
 
 // The probe's backend lives on its worker.
