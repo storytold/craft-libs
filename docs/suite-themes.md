@@ -176,9 +176,13 @@ never reaches the others.
   `Shown { theme, appearance, resolved, notices }`. `System` mode or contrast uses what the OS
   reports (`SystemAppearance`); with no answer, mode uses `fallback_mode` (notice
   `SystemSilent`) and contrast is standard.
-- An unknown theme id falls back to the app default's slot, then to `SUITE_DEFAULT`, with an
-  `UnknownTheme` notice. A single-variant theme in the other mode's slot shows its own variant
+- `theme_for(&pair, mode, &defaults, lookup)` picks the theme for one mode. An unknown theme id falls back to the
+  app default's slot, then to `SUITE_DEFAULT`, with an `UnknownTheme` notice. A single-variant theme in the other mode's slot shows its own variant
   (notice `OnlyVariant`).
+- A UI app follows the suite through `craft::ui::shell::SuiteFollow` (craft-framework.md 2.2): it holds the app's
+  `SuiteClient`, its `AppDefaults` and its `AppChoice`, and puts the result into the app's `RootEnv` each frame, a
+  library theme as its definition (`RootEnv::set_library_theme`). A theme editor's preview drops the user's accent
+  with `ThemeScope::without_accent`.
 
 ## Suite folder and store
 

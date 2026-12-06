@@ -28,6 +28,8 @@ craft-behavior = { workspace = true }
 # `open::CAN_REVEAL`: whether the start screen offers Show in Folder.
 craft-platform = { workspace = true }
 craft-theme = { workspace = true }
+# `shell::SuiteFollow`: the suite's selection and library themes.
+craft-theme-store = { workspace = true }
 craft-ui-macros = { workspace = true }
 egui = { workspace = true }
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts"], optional = true }
@@ -60,6 +62,7 @@ craft-ui-test-kit = { workspace = true, features = ["suite"] }
 craft-window = { workspace = true }
 egui = { workspace = true }
 serde_json = { workspace = true }
+tempfile = "3"
 
 [[test]]
 name = "it"

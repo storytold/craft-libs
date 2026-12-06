@@ -134,6 +134,10 @@ The facade's rules and features are in [3.3](#33-the-craft-facade).
 
 An app that has no eframe `App` of its own implements `ShellApp` and starts with `shell::app::run` (`start_web` on the web), which installs the runtime and drives every frame. Both need the facade's `ui-app` feature.
 
+#### Follow the suite's appearance
+
+An app shows the suite's appearance selection (the theme for each mode, mode, contrast, motion, size and text size, library themes included) through one `craft::ui::shell::SuiteFollow`, built once with `SuiteFollow::open(ctx, AppDefaults)` (the suite folder of [suite-themes.md](suite-themes.md)). On `app::run`, the app returns it from `ShellApp::suite_follow`; the driver syncs it and applies it to the root `frame_input` returned, before each frame. An app with its own eframe `App` calls `follow.sync()` and `follow.apply(ctx, &mut input.root)` in its `embed::before_input` closure. The app's own choice goes in with `set_app_choice` and wins where set; the Appearance page of Preferences works on `follow.client()`. The watcher wakes the app when the folder changes, and a frame with nothing new resolves no tokens. The accent, the app's sizes and its component set stay the app's own.
+
 #### Host the runtime from your own eframe `App`
 
 An app with its own eframe `App` calls the hooks in `craft::ui::shell::embed`. `app::run`'s driver calls the same hooks, so both kinds of app run the same code.
