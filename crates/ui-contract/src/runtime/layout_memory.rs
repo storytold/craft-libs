@@ -15,10 +15,13 @@
 
 use crate::runtime::egui::sizing;
 use crate::runtime::frame::{self, PerViewport};
+use crate::runtime::inputs::Input;
+use crate::runtime::reads::BindKey;
 use craft_behavior::layout_memory::{SizeTween, measure_tolerance, measured_change_asks_for_discard};
 use craft_behavior::{Axis, Proposal};
 use egui::{Context, Id, IdMap, IdSet, Vec2};
 use std::any::Any;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 /// What an entry holds.
@@ -164,9 +167,40 @@ struct Transcript {
     leaves: IdMap<Leaf>,
     /// The `Proposal::Min` answers of the leaves that measured inside a memoized view in the body (`note_least`).
     least: IdMap<Least>,
+    /// What the run read beyond its inputs `key`, the bodies nested in it included.
+    read: Read,
     /// What the real run of the pass that measured found for the body's regions and its rows that run lazily: the
     /// backstop for content that allocates without a component.
     real: Mutex<Option<IdMap<Vec2>>>,
+}
+
+/// The bindings a measuring run read (`note_measured_read`), and whether it read a framework input (`note_sensed`),
+/// behind boundaries too.
+#[derive(Default)]
+struct Read {
+    bindings: HashSet<BindKey>,
+    sensed: bool,
+}
+
+impl Read {
+    /// Takes in what the nested transcripts among `items` read: a nested body that served from its own transcript
+    /// read nothing in this run.
+    fn with_nested(mut self, items: &[Item]) -> Read {
+        for item in items {
+            if let Item::Body(_, nested) = item {
+                self.bindings.extend(nested.read.bindings.iter().copied());
+                self.sensed |= nested.read.sensed;
+            }
+        }
+        self
+    }
+
+    /// Whether a rerun that shows the bindings `edited` anew may take the transcript: the run read no framework input,
+    /// which a rerun can show otherwise (a press edge enters only a frame's first pass), and no binding an edit in
+    /// `edited` reaches.
+    fn unchanged_by(&self, edited: &[BindKey]) -> bool {
+        !self.sensed && !self.bindings.iter().any(|read| edited.iter().any(|edit| edit.reaches(*read)))
+    }
 }
 
 /// A record of this pass's runs.
@@ -241,6 +275,8 @@ enum Open {
         /// The `Proposal::Min` answers of the leaves that measured behind a boundary inside the body (`note_least`).
         least: IdMap<Least>,
         inputs: Inputs,
+        /// What the content read beyond the body's inputs.
+        read: Read,
     },
     Boundary,
     /// A run that asks a question of content and reads nothing the pass found outside it (`probing`).
@@ -287,6 +323,11 @@ pub(crate) struct Entries {
     served: IdMap<Arc<Transcript>>,
     measuring: Vec<Open>,
     scopes: Vec<Scope>,
+    /// What the real runs of each body's content read in a frame (`note_measured_read`, `note_sensed` outside a
+    /// measuring run), by body, with the frame: a later pass of that frame checks it as well as the transcript's.
+    live: IdMap<(u64, Read)>,
+    /// Which kept transcripts the running pass may take (`pass_reuse`), by cumulative pass number and edit serial.
+    reuse: Option<((u64, u64), Arc<Reuse>)>,
     /// The kept calls and leasts a real run asks again, innermost last: `read_input` gives what they read.
     replaying: Vec<Replay>,
     /// The drafts open, innermost last.
@@ -1281,7 +1322,65 @@ pub(crate) fn begin_measure(ctx: &Context, body: Id) {
             leaves: IdMap::default(),
             least: IdMap::default(),
             inputs: Inputs::default(),
+            read: Read::default(),
         })
+    });
+}
+
+/// Notes what `note` notes for every body whose run is open now, behind boundaries too: in each body's measuring run
+/// open, and in the frame's live record of each body whose content scope is open in a real run, since a rerun that
+/// takes that real run's kept transcript does not run a measurement nested in it again.
+fn note_open_reads(ctx: &Context, note: impl Fn(&mut Read)) {
+    let moment = Moment::of(ctx);
+    let measuring = crate::runtime::measure::active(ctx);
+    with(ctx, &moment, |memory| {
+        for open in memory.measuring.iter_mut().filter(|_| measuring) {
+            if let Open::Body { read, .. } = open {
+                note(read);
+            }
+        }
+        let Entries { scopes, live, .. } = memory;
+        for body in scopes.iter().filter_map(|scope| scope.body) {
+            let (frame, read) = live.entry(body).or_insert_with(|| (moment.frame, Read::default()));
+            if *frame != moment.frame {
+                (*frame, *read) = (moment.frame, Read::default());
+            }
+            note(read);
+        }
+    });
+}
+
+/// Whether a read of `input` can see another value in a rerun of the same frame: every input but the keymap, the
+/// keyboard layout and the window facts, which stay for the frame.
+pub(crate) fn senses(input: Input) -> bool {
+    !matches!(input, Input::Keymap | Input::Keyboard | Input::Shell)
+}
+
+/// Notes that the running code read the framework input `input`: when it [`senses`] it, a rerun measures every body
+/// whose run is open around the read again instead of taking its kept transcript.
+pub(crate) fn note_sensed(ctx: &Context, input: Input) {
+    if senses(input) {
+        note_open_reads(ctx, |read| read.sensed = true);
+    }
+}
+
+/// Notes what a replayed memoized view's run read, the bindings `reads` and a framework input when `sensed`, as the
+/// run itself would have noted it.
+pub(crate) fn note_replayed(ctx: &Context, reads: &[BindKey], sensed: bool) {
+    if reads.is_empty() && !sensed {
+        return;
+    }
+    note_open_reads(ctx, |read| {
+        read.bindings.extend(reads.iter().copied());
+        read.sensed |= sensed;
+    });
+}
+
+/// Notes that the running code read the binding `key`: a rerun after an edit that reaches it measures every body
+/// whose run is open around the read again.
+pub(crate) fn note_read(ctx: &Context, key: BindKey) {
+    note_open_reads(ctx, |read| {
+        read.bindings.insert(key);
     });
 }
 
@@ -1291,8 +1390,9 @@ pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
     let moment = Moment::of(ctx);
     with(ctx, &moment, |memory| {
         let Some(at) = memory.measuring.iter().rposition(|open| matches!(open, Open::Body { id, .. } if *id == body)) else { return };
-        let Open::Body { items, leaves, least, .. } = memory.measuring.remove(at) else { return };
-        let transcript = Arc::new(Transcript { key: Box::new(key), items, leaves, least, real: Mutex::new(None) });
+        let Open::Body { items, leaves, least, read, .. } = memory.measuring.remove(at) else { return };
+        let read = read.with_nested(&items);
+        let transcript = Arc::new(Transcript { key: Box::new(key), items, leaves, least, read, real: Mutex::new(None) });
         let served = memory.served.remove(&body);
         let last = memory.kept.remove(&body);
         let moved = last.as_ref().and_then(|last| last.moved);
@@ -1323,25 +1423,64 @@ pub(crate) fn kept_also_under<K: PartialEq + Send + Sync + 'static>(ctx: &Contex
     });
 }
 
-/// Whether the running pass may take kept transcripts: it is not a rerun that shows something the measuring pass did
-/// not see (an edit, a held update, input, an app's own reason).
-fn reuse_allowed(ctx: &Context) -> bool {
-    sizing::rerun_reasons(ctx).is_none_or(|reasons| !reasons.is_empty() && reasons.iter().all(|reason| *reason == sizing::Rerun::Layout))
+/// Which kept transcripts the running pass may take.
+enum Reuse {
+    /// Every one: a frame's first pass, or a rerun only a changed size asked for.
+    All,
+    /// None: a rerun for an app's own reason, a held update or a discard egui was asked for directly, or one after an
+    /// edit of a value content can also read without the framework seeing it (a bound place, a tracked field, kept or
+    /// saved state). Such a rerun can show state no read record holds.
+    None,
+    /// Those whose run read nothing this frame's edits reach and no framework input: a rerun for input, or after edits
+    /// only of values content reads through the framework (an inspection record, a command state, a focused edit).
+    Unchanged(Vec<BindKey>),
+}
+
+fn reuse(ctx: &Context) -> Reuse {
+    let Some(reasons) = sizing::rerun_reasons(ctx) else { return Reuse::All };
+    let untracked = |reason: &sizing::Rerun| matches!(reason, sizing::Rerun::App(_) | sizing::Rerun::HeldUpdate);
+    if reasons.is_empty() || reasons.iter().any(untracked) || sizing::rerun_has_foreign(ctx) {
+        return Reuse::None;
+    }
+    if reasons.iter().all(|reason| *reason == sizing::Rerun::Layout) {
+        return Reuse::All;
+    }
+    let edited = crate::runtime::lazy::edited_in_frame(ctx);
+    let mediated = |edit: &BindKey| matches!(edit, BindKey::Record(_) | BindKey::Command(..) | BindKey::FocusedEdit(_));
+    if !edited.iter().all(mediated) {
+        return Reuse::None;
+    }
+    Reuse::Unchanged(edited)
+}
+
+/// [`reuse`] for the running pass, worked out once per pass and edit serial.
+fn pass_reuse(ctx: &Context, moment: &Moment) -> Arc<Reuse> {
+    let at = (ctx.cumulative_pass_nr(), crate::runtime::lazy::edits(ctx));
+    if let Some(reuse) = with(ctx, moment, |memory| memory.reuse.as_ref().filter(|(key, _)| *key == at).map(|(_, reuse)| reuse.clone())) {
+        return reuse;
+    }
+    let reuse = Arc::new(reuse(ctx));
+    with(ctx, moment, |memory| memory.reuse = Some((at, reuse.clone())));
+    reuse
 }
 
 /// Whether `body`, offered the inputs `key`, takes its kept transcript in this pass instead of measuring: the inputs
 /// are the ones it measured under, no real run since found its content changed, the content did not change in this
-/// frame or the last, and the pass may take kept transcripts. When it does, the transcript's records serve this pass,
+/// frame or the last, and the run read nothing the pass shows anew (`reuse`). When it does, the transcript's records serve this pass,
 /// its contributions are made again, and the bodies nested in it take theirs as well.
 ///
 /// Only the outermost measuring run takes a kept transcript (a body's own measuring run, from its real run). Inside an
 /// enclosing measuring run every body runs its content, so a show call runs its closure and returns its result.
 pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, body: Id, key: &K) -> bool {
-    if !reuse_allowed(ctx) || !crate::runtime::measure::outermost(ctx) {
+    if !crate::runtime::measure::outermost(ctx) {
+        return false;
+    }
+    let moment = Moment::of(ctx);
+    let reuse = pass_reuse(ctx, &moment);
+    if matches!(*reuse, Reuse::None) {
         return false;
     }
     crate::runtime::replay::note_layout_keep(ctx, body);
-    let moment = Moment::of(ctx);
     if with(ctx, &moment, |memory| memory.probing()) {
         return false;
     }
@@ -1361,7 +1500,14 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         }
         let kept = memory.kept.get_mut(&body)?;
         let settled = kept.moved.is_none_or(|frame| frame + 1 < moment.frame);
-        if !settled || !kept.valid || !under(kept) {
+        let unchanged = match &*reuse {
+            Reuse::Unchanged(edited) => {
+                let live = memory.live.get(&body).filter(|(frame, _)| *frame == moment.frame);
+                kept.transcript.read.unchanged_by(edited) && live.is_none_or(|(_, read)| read.unchanged_by(edited))
+            }
+            Reuse::All | Reuse::None => true,
+        };
+        if !settled || !kept.valid || !under(kept) || !unchanged {
             return None;
         }
         kept.touched = moment.frame;
@@ -1572,6 +1718,7 @@ pub(crate) fn end_hook(ctx: &Context) {
             }
         }
         memory.kept.retain(|_, kept| kept.touched + 1 >= moment.frame);
+        memory.live.retain(|_, (frame, _)| *frame == moment.frame);
         memory.measured.clear();
         memory.served.clear();
         memory.measuring.clear();
