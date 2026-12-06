@@ -56,3 +56,43 @@ fn each_bad_form_is_an_error_at_its_path() {
     assert!(matches!(at("icons.big"), Some(ErrorKind::BadValue { .. })));
     assert_eq!(found.len(), 3, "{found:?}");
 }
+
+#[test]
+fn an_edit_that_leaves_an_invalid_pack_is_refused_at_its_path_and_a_change_reverts() {
+    use icon_pack::{PackChange, PackEdit};
+    use std::sync::Arc;
+    let saved = icon_pack::parse(pack().to_string().as_bytes()).unwrap().pack;
+    let refused = |edit: PackEdit| {
+        let e = icon_pack::apply(&saved, &edit).expect_err("the edit is refused");
+        e.0.into_iter().map(|e| e.path_string()).collect::<Vec<_>>()
+    };
+    let svg: Arc<str> = Arc::from("<svg/>");
+    assert_eq!(refused(PackEdit::SetIcon { name: "Bad Key".into(), svg: Arc::clone(&svg) }), ["icons.Bad Key"]);
+    assert_eq!(refused(PackEdit::SetIcon { name: "big".into(), svg: Arc::from("x".repeat(MAX_DRAWING_BYTES + 1)) }), ["icons.big"]);
+    assert_eq!(refused(PackEdit::StrokeWidth(Some(0.0))), ["stroke_width"]);
+
+    let replaced = icon_pack::apply(&saved, &PackEdit::SetIcon { name: "close".into(), svg: Arc::from("<svg><path/></svg>") }).unwrap();
+    let draft = icon_pack::apply(&replaced, &PackEdit::SetIcon { name: "search".into(), svg }).unwrap();
+    let changes = icon_pack::diff(&saved, &draft);
+    assert!(
+        matches!(&changes[..], [PackChange::Icon { name: a, saved: Some(_), .. }, PackChange::Icon { name: b, saved: None, .. }] if a == "close" && b == "search")
+    );
+    let back = changes.iter().try_fold(draft, |pack, change| icon_pack::apply(&pack, &change.revert())).unwrap();
+    assert_eq!(back, saved);
+}
+
+#[test]
+fn a_base_names_a_built_in_set_and_never_a_library_pack() {
+    let with_base = |base: Value| {
+        let mut v = pack();
+        v["base"] = base;
+        v
+    };
+    let file = icon_pack::parse(with_base(json!("craft.phosphor")).to_string().as_bytes()).unwrap();
+    assert_eq!(file.pack.base.as_ref().map(|base| base.as_str()), Some("craft.phosphor"));
+    let text = icon_pack::write(&file).unwrap();
+    assert_eq!(icon_pack::parse(text.as_bytes()).unwrap(), file, "the base round-trips");
+    let unknown = icon_pack::parse(with_base(json!("craft.someday")).to_string().as_bytes()).unwrap();
+    assert!(unknown.pack.base.is_some(), "a built-in id a newer build may have is kept");
+    assert!(matches!(&errors(&with_base(json!("user.rounded")))[..], [(path, ErrorKind::BadValue { .. })] if path == "base"));
+}

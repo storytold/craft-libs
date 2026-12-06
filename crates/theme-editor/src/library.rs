@@ -7,7 +7,7 @@
 
 use craft_behavior::{IconId, keyed};
 use craft_theme::{SuiteChoice, ThemeId, Variants};
-use craft_theme_store::{FileId, Op, SelectionChange, Snapshot, StoreError, SuiteClient};
+use craft_theme_store::{FileId, Op, PackEntry, SelectionChange, Snapshot, StoreError, SuiteClient};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CollectionEvent, Outbox, PlainData, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, Prompt, StackDialog, dialog_id};
@@ -58,6 +58,11 @@ impl LibraryState {
             && self.refused == other.refused
             && self.conflict == other.conflict
             && self.failure == other.failure
+    }
+
+    /// The library's icon packs, as the last snapshot lists them.
+    pub(crate) fn packs(&self) -> &[PackEntry] {
+        self.snapshot.as_ref().map_or(&[], |snapshot| &snapshot.packs)
     }
 
     fn refusal(&self, id: &FileId) -> Option<&str> {

@@ -5,7 +5,7 @@
 
 use crate::apps::Apps;
 use crate::basics::Basics;
-use crate::changes::{Changes, ChangesSubject, changed_tokens, changes};
+use crate::changes::{Changes, ChangesSubject, PackChangesSubject, changed_tokens, changes, pack_changes};
 use crate::detail::Editing;
 use crate::editing::{EditLayer, ReadOnly, Refusal};
 use crate::library::{self, LibraryAction};
@@ -128,9 +128,10 @@ impl<'a> ThemePanels<'a> {
             }
             ThemePanel::Changes => {
                 let subject = ChangesSubject { draft: session.draft(), saved: session.saved() };
+                let pack = PackChangesSubject { draft: session.pack(), saved: session.pack_saved() };
                 let read_only = ReadOnly::of(session.source());
                 let edits = Outbox::new(&mut self.edits);
-                let props = ChangesProps { subject, read_only, refused, edits };
+                let props = ChangesProps { subject, pack, read_only, refused, edits };
                 let _ = MemoView::new(id, props, changes_view).show(ui);
             }
             ThemePanel::AppSizes => {
@@ -143,6 +144,7 @@ impl<'a> ThemePanels<'a> {
                     live: session.live(),
                     read_only: ReadOnly::of(session.source()),
                     refused,
+                    library: Some(&*library),
                     edits: Outbox::new(&mut self.edits),
                 };
                 let _ = MemoView::new(id, props, basics_view).show(ui);
@@ -154,6 +156,7 @@ impl<'a> ThemePanels<'a> {
                     live: session.live(),
                     read_only: ReadOnly::of(session.source()),
                     refused,
+                    library: None,
                     edits: Outbox::new(&mut self.edits),
                 };
                 let _ = MemoView::new(id, props, apps_view).show(ui);
@@ -281,15 +284,20 @@ struct BasicsProps<'a> {
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
+    /// The library listing, whose packs the Icons select offers; none for the Apps panel, which has no Icons select.
+    library: Option<&'a Tracked<crate::library::LibraryState>>,
     edits: Outbox<'a, SessionEdit>,
 }
 
 fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
-    let BasicsProps { subject, live, read_only, refused, edits } = props;
+    let BasicsProps { subject, live, read_only, refused, library, edits } = props;
     let explained = explained(ui.ctx(), subject);
     let layer = EditLayer::of(subject.theme(), subject.appearance, subject.app);
     let shown = (***live).as_deref().unwrap_or(subject.theme());
     let mut basics = Basics::new(shown, &explained, &layer, subject.appearance.size);
+    if let Some(library) = library {
+        basics = basics.packs(library.packs());
+    }
     if let Some(read_only) = *read_only {
         basics = basics.read_only(read_only);
     }
@@ -302,7 +310,7 @@ fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
 }
 
 fn apps_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
-    let BasicsProps { subject, live, read_only, refused, edits } = props;
+    let BasicsProps { subject, live, read_only, refused, edits, .. } = props;
     let explained = explained(ui.ctx(), subject);
     let layer = EditLayer::of(subject.theme(), subject.appearance, subject.app);
     let shown = (***live).as_deref().unwrap_or(subject.theme());
@@ -323,6 +331,7 @@ fn apps_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
 #[derive(MemoProps)]
 struct ChangesProps<'a> {
     subject: ChangesSubject<'a>,
+    pack: PackChangesSubject<'a>,
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
@@ -330,9 +339,10 @@ struct ChangesProps<'a> {
 }
 
 fn changes_view(props: &mut ChangesProps<'_>, ui: &mut Ui) {
-    let ChangesProps { subject, read_only, refused, edits } = props;
+    let ChangesProps { subject, pack, read_only, refused, edits } = props;
     let diff = changes(ui.ctx(), subject);
-    let mut panel = Changes::new(&diff);
+    let pack_diff = pack_changes(ui.ctx(), pack);
+    let mut panel = Changes::new(&diff).pack_changes(&pack_diff);
     if let Some(read_only) = *read_only {
         panel = panel.read_only(read_only);
     }

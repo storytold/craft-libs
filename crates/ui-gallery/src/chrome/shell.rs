@@ -257,6 +257,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let theme = viewer.open_session();
     step_session(cx, viewer, &theme);
     viewer.derive_shown_packs(ui.ctx());
+    viewer.derive_draft_packs(ui.ctx());
     let scope = viewer.draft_scope();
     // A removed section or another theme takes the axis back to the base layer.
     let apps = viewer.theme_apps();
@@ -387,10 +388,11 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     }
 }
 
-/// The revisions of what the dock shows of the session of `theme`: its draft, its live value and the refusal.
-fn shown_models(themes: &ThemeWorkspace, theme: &SessionKey) -> Option<(Revision, Revision, Revision)> {
+/// The revisions of what the dock shows of the session of `theme`: its draft, its live value, its pack draft and the
+/// refusal.
+fn shown_models(themes: &ThemeWorkspace, theme: &SessionKey) -> Option<(Revision, Revision, Revision, Revision)> {
     let session = themes.sessions.get(theme)?;
-    Some((session.draft().revision(), session.live().revision(), session.refused().revision()))
+    Some((session.draft().revision(), session.live().revision(), session.pack().revision(), session.refused().revision()))
 }
 
 /// The theme panels' output changed a model the dock read earlier in this pass (the draft and live value the preview
@@ -446,19 +448,33 @@ impl ShellApp for Gallery {
     }
 
     fn logic(&mut self, ctx: &egui::Context) {
-        if let Some(packs) = self.viewer.take_shown_packs() {
-            self.suite.set_shown_packs(packs);
-        }
+        let asked = match self.viewer.take_shown_packs() {
+            Some(packs) => {
+                self.suite.set_shown_packs(packs);
+                true
+            }
+            None => false,
+        };
         let shown = self.viewer.shown().clone();
         let Viewer { themes, theme_list, wanted_theme, .. } = &mut self.viewer;
         let held = Held::new(theme_list, &mut themes.sessions, wanted_theme, &shown);
         let synced = self.library.sync(&mut self.suite, held);
         if synced.synced {
-            let env = &mut self.viewer.env;
-            let packs = IconPacks::follow(env.loaded_icon_packs(), self.suite.snapshot().active_packs.iter().map(|record| &*record.pack));
-            if !Arc::ptr_eq(&packs, env.loaded_icon_packs()) {
+            let Viewer { env, themes, .. } = &mut self.viewer;
+            let packs = IconPacks::follow(&*themes.icon_packs, self.suite.snapshot().active_packs.iter().map(|record| &*record.pack));
+            if !Arc::ptr_eq(&packs, &*themes.icon_packs) {
+                *themes.icon_packs = Arc::clone(&packs);
                 env.set_icon_packs(&packs);
                 // `frame_input` took the root's environment before this ran, so the packs reach the screen next frame.
+                ctx.request_repaint();
+            }
+        }
+        // The shown session takes the library pack its draft names once the suite has loaded it: when a snapshot
+        // arrives, and when the draft names other packs (the snapshot may hold them already).
+        if (synced.synced || asked)
+            && let Some(session) = self.viewer.themes.sessions.get_mut(&shown)
+        {
+            if session.take_packs(self.suite.snapshot()) {
                 ctx.request_repaint();
             }
         }

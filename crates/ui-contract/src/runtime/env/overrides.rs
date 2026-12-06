@@ -6,6 +6,7 @@ use super::host_words::overlaid_words;
 use super::tokens::{same_def, tokens_for};
 use super::{Env, Restore, Scoped};
 use crate::runtime::egui::child;
+use crate::style::IconPacks;
 use craft_behavior::MotionMode;
 use craft_i18n::{Direction, WordRows, Words};
 use craft_theme::{AccentSeeds, Contrast, ControlSize, Mode, Size, ThemeDef};
@@ -25,6 +26,7 @@ pub struct ThemeScope {
     mode: Option<Mode>,
     contrast: Option<Contrast>,
     density: Option<Size>,
+    icon_packs: Option<Arc<IconPacks>>,
 }
 
 impl ThemeScope {
@@ -71,6 +73,14 @@ impl ThemeScope {
         self
     }
 
+    /// Draws library icon packs from `packs` in place of the inherited ones: a theme editor's draft of a pack, which
+    /// its preview shows while the root keeps the library's. The token cache keys the packs by their `Arc`, so a
+    /// caller keeps one `Arc` per version of the packs.
+    pub fn icon_packs(mut self, packs: Arc<IconPacks>) -> Self {
+        self.icon_packs = Some(packs);
+        self
+    }
+
     /// Puts the scope's tokens into `scoped`.
     pub(crate) fn apply(&self, ctx: &Context, scoped: &mut Scoped) {
         let mut inputs = (*scoped.token_inputs).clone();
@@ -92,6 +102,9 @@ impl ThemeScope {
         if let Some(density) = self.density {
             inputs.density = density;
         }
+        if let Some(packs) = &self.icon_packs {
+            inputs.icon_packs = Arc::clone(packs);
+        }
         let inherited = scoped.inherited_mut();
         inherited.tokens = tokens_for(ctx, &inputs);
         inherited.token_inputs = Arc::new(inputs);
@@ -105,6 +118,10 @@ impl PartialEq for ThemeScope {
             && self.mode == other.mode
             && self.contrast == other.contrast
             && self.density == other.density
+            && match (&self.icon_packs, &other.icon_packs) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
     }
 }
 
@@ -116,6 +133,7 @@ impl std::fmt::Debug for ThemeScope {
             .field("mode", &self.mode)
             .field("contrast", &self.contrast)
             .field("density", &self.density)
+            .field("icon_packs", &self.icon_packs.as_ref().map(|packs| packs.iter().map(|pack| pack.id().as_str()).collect::<Vec<_>>()))
             .finish()
     }
 }

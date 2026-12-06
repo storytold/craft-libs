@@ -1,8 +1,9 @@
-//! The Changes panel: every difference between the saved theme and the draft, each with a Revert, and the set of
-//! tokens the diff touches, which the token browser marks.
+//! The Changes panel: every difference between the saved theme and the draft, and between the saved pack the theme
+//! names and its draft, each with a Revert, and the set of tokens the diff touches, which the token browser marks.
 
 use super::words::{change_words, value_color, value_text};
 use craft_theme::edit::{Change, Key, Value, diff};
+use craft_theme::icon_pack::{self, IconPackDef, PackChange};
 use craft_theme::variant::Tone;
 use craft_theme::{ColorToken, Srgba, ThemeDef};
 use craft_ui::buttons::Button;
@@ -39,6 +40,23 @@ pub(crate) fn changes(ctx: &Context, subject: &ChangesSubject<'_>) -> Arc<Vec<Ch
     craft_ui::runtime::derived::derived(ctx, changes_id(), subject, || diff(subject.saved, subject.draft))
 }
 
+/// The pack draft and the pack's saved version, both tracked.
+#[derive(Clone, Copy, MemoProps)]
+pub(crate) struct PackChangesSubject<'a> {
+    pub(crate) draft: &'a Tracked<Option<Arc<IconPackDef>>>,
+    pub(crate) saved: &'a Tracked<Option<Arc<IconPackDef>>>,
+}
+
+/// The differences between the saved pack and the pack draft, built once per pair of values; none without a pack.
+pub(crate) fn pack_changes(ctx: &Context, subject: &PackChangesSubject<'_>) -> Arc<Vec<PackChange>> {
+    craft_ui::runtime::derived::derived(ctx, Id::NULL.with("craft-theme-editor.pack-changes"), subject, || {
+        match (&**subject.saved, &**subject.draft) {
+            (Some(saved), Some(draft)) => icon_pack::diff(saved, draft),
+            _ => Vec::new(),
+        }
+    })
+}
+
 /// The colour tokens a pin of `changes` touches, in any slot or mode.
 pub(crate) fn changed_tokens(changes: &[Change]) -> HashSet<ColorToken> {
     changes
@@ -56,6 +74,9 @@ pub(crate) fn changed_tokens(changes: &[Change]) -> HashSet<ColorToken> {
 #[derive(Pattern, Props)]
 pub struct Changes<'a> {
     changes: &'a [Change],
+    /// The differences in the pack the theme names.
+    #[prop]
+    pack_changes: &'a [PackChange],
     /// Why the session takes no edits: the buttons show disabled, under the reason.
     #[prop]
     read_only: Option<ReadOnly>,
@@ -67,29 +88,33 @@ pub struct Changes<'a> {
 impl<'a> Changes<'a> {
     /// The panel over `changes`, the differences in a session.
     pub fn new(changes: &'a [Change]) -> Self {
-        Changes { changes, read_only: None, refused: None }
+        Changes { changes, pack_changes: &[], read_only: None, refused: None }
     }
 
     /// Shows the panel across the room offered, scrolling. The edits the user made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let Changes { changes, read_only, refused } = self;
+        let Changes { changes, pack_changes, read_only, refused } = self;
         let mut out = Vec::new();
         let enabled = read_only.is_none();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
             if let Some(why) = read_only {
                 Notice::new(Tone::Info, why.notice()).show(ui);
             }
-            let line = match changes.len() {
+            let count = changes.len() + pack_changes.len();
+            let line = match count {
                 0 => "No changes".to_owned(),
                 1 => "1 change from the saved theme".to_owned(),
                 n => format!("{n} changes from the saved theme"),
             };
             Text::new(line).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-            if clicked(&Button::new("Revert all").enabled(enabled && !changes.is_empty()).show(ui)) {
+            if clicked(&Button::new("Revert all").enabled(enabled && count > 0).show(ui)) {
                 out.push(SessionEdit::revert_all("Revert all changes"));
             }
             for (at, change) in changes.iter().enumerate() {
                 change_row(ui, at, change, enabled, refused, &mut out);
+            }
+            for (at, change) in pack_changes.iter().enumerate() {
+                pack_row(ui, changes.len() + at, change, enabled, &mut out);
             }
         });
         out
@@ -115,6 +140,36 @@ fn change_row(ui: &mut Ui, at: usize, change: &Change, enabled: bool, refused: O
             }
         });
     });
+}
+
+/// One difference in the pack: `saved to draft` in words, and Revert.
+fn pack_row(ui: &mut Ui, at: usize, change: &PackChange, enabled: bool, out: &mut Vec<SessionEdit>) {
+    let (words, saved, draft) = pack_change_words(change);
+    Field::new(words.clone()).show(ui, |ui, _| {
+        Row::new().wrap(true).show(ui, |ui, _| {
+            Text::new(saved.clone()).show(ui);
+            Text::new("to").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            Text::new(draft.clone()).show(ui);
+            let revert = Button::new(format!("Revert {words}")).painted("Revert").id_salt(at).enabled(enabled).show(ui);
+            if clicked(&revert) {
+                out.push(SessionEdit::pack(change.revert(), format!("Revert {words}")));
+            }
+        });
+    });
+}
+
+/// A pack difference in words: what changed, the saved value and the draft value.
+fn pack_change_words(change: &PackChange) -> (String, String, String) {
+    let width = |width: &Option<f32>| width.map_or_else(|| "as drawn".to_owned(), |width| format!("{width}"));
+    let drawing = |svg: &Option<Arc<str>>| if svg.is_some() { "pack drawing" } else { "fallback" }.to_owned();
+    match change {
+        PackChange::StrokeWidth { saved, draft } => ("Icon stroke width".to_owned(), width(saved), width(draft)),
+        PackChange::Icon { name, saved, draft } => {
+            let draft = if saved.is_some() && draft.is_some() { "new drawing".to_owned() } else { drawing(draft) };
+            (format!("Icon {name}"), drawing(saved), draft)
+        }
+        _ => ("Icon pack".to_owned(), String::new(), String::new()),
+    }
 }
 
 /// A value: its colour chip when it is a colour, and its text.

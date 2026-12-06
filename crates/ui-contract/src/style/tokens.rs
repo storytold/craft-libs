@@ -27,7 +27,7 @@ fn theme_icons(pack: Option<&IconPackId>, packs: &IconPacks) -> Icons {
         return Icons { set, pack: None };
     }
     match packs.get(pack) {
-        Some(library) => Icons { set: IconSet::default(), pack: Some(Arc::clone(library)) },
+        Some(library) => Icons { set: library.base, pack: Some(Arc::clone(library)) },
         None => {
             log_once(format!("pack:{pack}"), || log::warn!("icon pack {pack:?} is not installed; the default icons are drawn"));
             Icons::default()

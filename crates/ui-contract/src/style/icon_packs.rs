@@ -11,9 +11,13 @@ use std::sync::Arc;
 ///
 /// Its content key covers the id, the stroke width and every drawing, so two packs never share a texture and an
 /// unchanged pack keeps its textures and its place in the token cache however often it is rebuilt.
+#[derive(crate::contract::PlainData)]
 pub struct IconPack {
     pub(crate) id: IconPackId,
     pub(crate) key: u64,
+    /// The built-in set the icons the pack does not draw fall back to.
+    #[plain_data(assume = "a fieldless enum the build script generates")]
+    pub(crate) base: IconSet,
     /// The drawings' own stroke width in view-box units; `None` draws them as drawn.
     pub(crate) stroke_width: Option<f32>,
     /// Sorted by name; drawings that failed to parse are left out, so their ids fall back.
@@ -21,6 +25,7 @@ pub struct IconPack {
 }
 
 /// One drawing of a pack.
+#[derive(crate::contract::PlainData)]
 pub(crate) struct PackIcon {
     pub(crate) name: Arc<str>,
     pub(crate) svg: Arc<str>,
@@ -61,7 +66,7 @@ impl std::fmt::Debug for IconPack {
 /// The library icon packs a host loaded, by id: what a theme naming a library pack draws from. The root holds one set
 /// ([`RootEnv::set_icon_packs`](crate::runtime::env::RootEnv::set_icon_packs)), and every theme scope under it reads
 /// the same set. [`IconPacks::follow`] builds it from the packs a suite snapshot loaded.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, crate::contract::PlainData)]
 pub struct IconPacks {
     /// Sorted by id.
     pub(crate) packs: Vec<Arc<IconPack>>,

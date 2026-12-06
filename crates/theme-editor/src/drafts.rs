@@ -3,13 +3,15 @@
 //! is no folder (the web), one item of the settings store.
 //!
 //! A record is a small JSON envelope: the theme's id, the stamp of the file the draft is based on, the path of that
-//! file when it is outside the library, and the base and the draft as theme file text. The recovery store keys records
+//! file when it is outside the library, the base and the draft as theme file text, and, while the pack the theme
+//! names has changes, that pack's base and draft as pack file text. The recovery store keys records
 //! by document id: each document gets one for the run, and a restored record's key is adopted, so the next write
 //! replaces it. The settings item keeps one record per theme.
 
-use crate::{SessionKey, Sessions, ThemeSession, ThemeSource};
+use crate::session::RestoredPack;
+use crate::{PackSource, SessionKey, Sessions, ThemeSession, ThemeSource};
 use craft_host::{Files, Jobs};
-use craft_theme::format;
+use craft_theme::{format, icon_pack};
 use craft_theme_store::FileStamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -50,6 +52,50 @@ pub(crate) struct Record {
     pub(crate) base: String,
     /// The draft, as theme file text.
     pub(crate) draft: String,
+    /// The pack the draft names, while it has changes; none for a record without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pack: Option<PackPart>,
+}
+
+/// The pack part of a record: the pack's saved version and its draft, as pack file text, and where the saved version
+/// comes from.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PackPart {
+    /// The stamp of the library pack file the draft is based on; none for a pack a theme file carries or a new pack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stamp: Option<FileStamp>,
+    /// The pack was made in the session and has no file yet.
+    #[serde(default)]
+    pub(crate) new: bool,
+    /// The pack's saved version, as pack file text.
+    pub(crate) base: String,
+    /// The pack draft, as pack file text.
+    pub(crate) draft: String,
+}
+
+impl PackPart {
+    fn of(session: &ThemeSession) -> Option<Option<PackPart>> {
+        let Some((base, source, draft)) = session.pack_record() else { return Some(None) };
+        let mut written = base.clone();
+        written.pack = draft.clone();
+        let (stamp, new) = match source {
+            PackSource::Library { stamp } => (Some(*stamp), false),
+            PackSource::New => (None, true),
+            _ => (None, false),
+        };
+        Some(Some(PackPart { stamp, new, base: icon_pack::write(base).ok()?, draft: icon_pack::write(&written).ok()? }))
+    }
+
+    fn restore(&self) -> Option<RestoredPack> {
+        let base = icon_pack::parse(self.base.as_bytes()).ok()?;
+        let draft = icon_pack::parse(self.draft.as_bytes()).ok()?.pack;
+        let source = match (self.stamp, self.new) {
+            (Some(stamp), _) => PackSource::library(stamp),
+            (None, true) => PackSource::New,
+            (None, false) => PackSource::Embedded,
+        };
+        (draft.id == base.pack.id).then_some(RestoredPack { base, source, draft })
+    }
 }
 
 impl Record {
@@ -57,7 +103,14 @@ impl Record {
     pub(crate) fn of(session: &ThemeSession) -> Option<Record> {
         let stamp = session.stamp()?;
         let path = session.path().map(|path| path.to_path_buf());
-        Some(Record { source: session.id().as_str().to_owned(), stamp, path, base: session.saved_file().ok()?, draft: session.draft_file().ok()? })
+        Some(Record {
+            source: session.id().as_str().to_owned(),
+            stamp,
+            path,
+            base: session.saved_file().ok()?,
+            draft: session.draft_file().ok()?,
+            pack: PackPart::of(session)?,
+        })
     }
 
     /// The session the record restores: the base, with the draft as one undo step over it.
@@ -70,7 +123,11 @@ impl Record {
             Some(path) => ThemeSource::file(path.as_path(), self.stamp),
             None => ThemeSource::library(self.stamp),
         };
-        (base.theme.id.as_str() == self.source && draft.theme.id == base.theme.id).then(|| ThemeSession::restored(base, source, draft.theme))
+        let pack = match &self.pack {
+            Some(part) => Some(part.restore()?),
+            None => None,
+        };
+        (base.theme.id.as_str() == self.source && draft.theme.id == base.theme.id).then(|| ThemeSession::restored(base, source, draft.theme, pack))
     }
 }
 
@@ -154,7 +211,7 @@ impl Drafts {
             }
             let doc = self.doc(session.key());
             self.store.adopt(doc, &left);
-            self.timer.mark_autosaved(doc, session.draft().revision().count);
+            self.timer.mark_autosaved(doc, session.revision());
             restored.push(session);
         }
         restored
@@ -171,7 +228,7 @@ impl Drafts {
         let editable: Vec<&ThemeSession> = sessions.iter().filter(|session| !session.is_read_only()).collect();
         let docs: Vec<AutosaveDoc> = editable
             .iter()
-            .map(|session| AutosaveDoc { id: self.doc(session.key()), revision: session.draft().revision().count, dirty: session.is_dirty() })
+            .map(|session| AutosaveDoc { id: self.doc(session.key()), revision: session.revision(), dirty: session.is_dirty() })
             .collect();
         let due = self.timer.due(now, docs.iter().copied());
         for doc in due.discard {

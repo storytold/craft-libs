@@ -46,8 +46,8 @@ pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList,
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
 pub use problems::{Problems, ProblemsOutput, ShownAppearance};
 pub use rows::Row;
-pub use session::{EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession, ThemeSource};
-pub use subject::{Pick, ThemeSubject, ThemeWorkspace, explained};
+pub use session::{EditRefused, PackSource, SessionEdit, SessionKey, Sessions, ThemeSession, ThemeSource};
+pub use subject::{Pick, ThemeSubject, ThemeWorkspace, draft_icon_packs, explained};
 pub use words::{appearance_words, count_words};
 
 /// The stories this crate registers for the integration binary.

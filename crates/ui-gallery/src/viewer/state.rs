@@ -13,12 +13,13 @@ use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
 use craft_theme::{AccentSeeds, AppId, AppSizes, IconPackId, Rgba, ThemeDef, ThemeId};
-use craft_theme_editor::{RootTheme, SessionKey, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace};
+use craft_theme_editor::{RootTheme, SessionKey, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_icon_packs};
 use craft_ui::contract::{Level, MemoProps, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::shell::ScreenMode;
+use craft_ui::style::IconPacks;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -151,6 +152,9 @@ pub struct Viewer {
     shown_packs: Arc<Vec<IconPackId>>,
     /// `shown_packs` changed since the host last asked the suite for them.
     shown_packs_moved: bool,
+    /// The icon packs the shown draft draws from, as the body last derived them: the library packs with the session's
+    /// pack draft in place.
+    draft_packs: Arc<IconPacks>,
     /// The draft the root holds while the editor's chrome shows it; `None` while the root holds the saved theme.
     root_draft: Option<Arc<ThemeDef>>,
     /// The components workspace's dock layout.
@@ -201,6 +205,7 @@ impl Viewer {
             show_edits: false,
             shown_packs: Arc::default(),
             shown_packs_moved: false,
+            draft_packs: Arc::default(),
             root_draft: None,
             dock: Arc::new(layout::default_components()),
             theme_dock: Arc::new(layout::default_theme()),
@@ -332,6 +337,18 @@ impl Viewer {
         }
     }
 
+    /// Derives the icon packs the shown draft draws from ([`draft_icon_packs`]): built again only when the library packs
+    /// or the session's pack draft change.
+    pub(crate) fn derive_draft_packs(&mut self, ctx: &egui::Context) {
+        let packs = match self.themes.sessions.get(&self.shown) {
+            Some(session) => draft_icon_packs(ctx, session, &self.themes.icon_packs),
+            None => Arc::clone(&*self.themes.icon_packs),
+        };
+        if !Arc::ptr_eq(&packs, &self.draft_packs) {
+            self.draft_packs = packs;
+        }
+    }
+
     /// The library icon packs the shown theme names, once each time they change.
     pub(crate) fn take_shown_packs(&mut self) -> Option<&[IconPackId]> {
         std::mem::take(&mut self.shown_packs_moved).then_some(self.shown_packs.as_slice())
@@ -340,12 +357,11 @@ impl Viewer {
     /// The scope the preview and the components centre resolve their tokens under: the open draft, while the session is
     /// editable and the root does not hold it. A read-only session shows the saved theme, which the root resolves.
     pub fn draft_scope(&self) -> Option<ThemeScope> {
-        let draft = self
-            .themes
-            .sessions
-            .get(&self.shown)
-            .filter(|session| self.root_draft.is_none() && !session.is_read_only())
-            .map(|session| ThemeScope::new().theme(Arc::clone(session.shown())));
+        let draft = self.themes.sessions.get(&self.shown).filter(|session| self.root_draft.is_none() && !session.is_read_only()).map(|session| {
+            let scope = ThemeScope::new().theme(Arc::clone(session.shown()));
+            // The draft's pack, where it differs from the library's, draws from the draft.
+            if Arc::ptr_eq(&self.draft_packs, &*self.themes.icon_packs) { scope } else { scope.icon_packs(Arc::clone(&self.draft_packs)) }
+        });
         if self.workspace != Workspace::Theme {
             return draft;
         }
@@ -365,8 +381,10 @@ impl Viewer {
             .flatten();
         match draft {
             Some(shown) => {
-                let changed = !self.root_draft.as_ref().is_some_and(|held| Arc::ptr_eq(held, &shown));
+                let changed = !self.root_draft.as_ref().is_some_and(|held| Arc::ptr_eq(held, &shown))
+                    || !Arc::ptr_eq(&self.draft_packs, self.env.loaded_icon_packs());
                 self.env.set_library_theme(Arc::clone(&shown));
+                self.env.set_icon_packs(&self.draft_packs);
                 self.root_draft = Some(shown);
                 changed
             }
@@ -374,6 +392,7 @@ impl Viewer {
                 if self.root_draft.take().is_none() {
                     return false;
                 }
+                self.env.set_icon_packs(&self.themes.icon_packs);
                 let saved = match &self.shown {
                     SessionKey::Theme(id) => self.theme_list.get(id).map(|listed| match listed.origin {
                         ThemeOrigin::Builtin => RootTheme::Builtin(id.clone()),

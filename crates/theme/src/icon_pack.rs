@@ -28,9 +28,10 @@ const ICON_KEY: &str = "an icon id: 1 to 64 of a-z, 0-9, '_' or '-', starting wi
 /// What a drawing must be.
 const DRAWING: &str = "SVG text of at most 65536 bytes";
 const STROKE_WIDTH: &str = "a number above 0";
+const BASE: &str = "a built-in icon set id (craft.<set>)";
 
 /// Top-level keys in the order a file lists them; other keys follow, sorted.
-const TOP_ORDER: [&str; 7] = ["schema", "schema_version", "id", "name", "version", "stroke_width", "icons"];
+const TOP_ORDER: [&str; 8] = ["schema", "schema_version", "id", "name", "version", "base", "stroke_width", "icons"];
 
 /// A pack: its identity and its drawings.
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
@@ -41,6 +42,9 @@ pub struct IconPackDef {
     pub name: String,
     /// The author's revision of the pack.
     pub version: u32,
+    /// The built-in set (a `craft.` id) the icons the pack does not draw fall back to; none, or an id no build has,
+    /// falls back to the default set. Never a library pack: packs do not chain.
+    pub base: Option<IconPackId>,
     /// The drawings' own stroke width in view-box units. Set, every `stroke-width` is scaled to the theme's icon
     /// stroke, as the stroke sets are; `None` draws them as drawn.
     pub stroke_width: Option<f32>,
@@ -92,6 +96,16 @@ fn from_object(raw: Map<String, Value>) -> Result<IconPackFile, FormatErrors> {
     let id = p.id(&raw, IconPackId::parse_user);
     let name = p.name(&raw);
     let version = p.version(&raw);
+    let base = p.at("base", |p| match raw.get("base") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_str().and_then(|text| IconPackId::parse(text).ok()).filter(IconPackId::is_builtin) {
+            Some(base) => Some(base),
+            None => {
+                p.fail(ErrorKind::BadValue { expected: BASE });
+                None
+            }
+        },
+    });
     let stroke_width = p.at("stroke_width", |p| match raw.get("stroke_width") {
         None | Some(Value::Null) => None,
         Some(v) => match v.as_f64().map(|w| w as f32).filter(|w| w.is_finite() && *w > 0.0) {
@@ -116,7 +130,7 @@ fn from_object(raw: Map<String, Value>) -> Result<IconPackFile, FormatErrors> {
     match (id, icons) {
         (Some(id), Some(icons)) if p.errors.is_empty() => {
             let name = name.unwrap_or_else(|| id.as_str().to_owned());
-            Ok(IconPackFile { pack: IconPackDef { id, name, version, stroke_width, icons }, raw })
+            Ok(IconPackFile { pack: IconPackDef { id, name, version, base, stroke_width, icons }, raw })
         }
         _ => Err(FormatErrors(p.errors)),
     }
@@ -151,6 +165,9 @@ impl IconPackDef {
         if let Err(e) = IconPackId::parse_user(self.id.as_str()) {
             errors.push(at(&["id"], ErrorKind::BadId(e)));
         }
+        if self.base.as_ref().is_some_and(|base| !base.is_builtin()) {
+            errors.push(at(&["base"], ErrorKind::BadValue { expected: BASE }));
+        }
         if self.stroke_width.is_some_and(|w| !(w.is_finite() && w > 0.0)) {
             errors.push(at(&["stroke_width"], ErrorKind::BadValue { expected: STROKE_WIDTH }));
         }
@@ -165,6 +182,92 @@ impl IconPackDef {
     }
 }
 
+/// One edit of a pack's drawings or stroke width: the edits a theme editor makes, each one undo step.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum PackEdit {
+    /// Draws icon `name` with `svg`, replacing any drawing it had.
+    SetIcon {
+        /// The icon id.
+        name: String,
+        /// The SVG text.
+        svg: Arc<str>,
+    },
+    /// Removes the drawing of icon `name`, so the icon falls back.
+    RemoveIcon {
+        /// The icon id.
+        name: String,
+    },
+    /// Sets the drawings' own stroke width; `None` draws them as drawn.
+    StrokeWidth(Option<f32>),
+}
+
+/// `pack` with `edit` made. Fails with [`IconPackDef::validate`]'s errors when the result is not a valid pack: a bad
+/// icon id, a drawing over [`MAX_DRAWING_BYTES`], a stroke width that is not above 0.
+pub fn apply(pack: &IconPackDef, edit: &PackEdit) -> Result<IconPackDef, FormatErrors> {
+    let mut after = pack.clone();
+    match edit {
+        PackEdit::SetIcon { name, svg } => {
+            after.icons.insert(name.clone(), Arc::clone(svg));
+        }
+        PackEdit::RemoveIcon { name } => {
+            after.icons.remove(name);
+        }
+        PackEdit::StrokeWidth(width) => after.stroke_width = *width,
+    }
+    after.validate()?;
+    Ok(after)
+}
+
+/// One difference between two versions of a pack.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum PackChange {
+    /// The stroke width differs.
+    StrokeWidth {
+        /// The value before.
+        saved: Option<f32>,
+        /// The value after.
+        draft: Option<f32>,
+    },
+    /// The drawing of an icon differs: added, replaced or removed.
+    Icon {
+        /// The icon id.
+        name: String,
+        /// The drawing before; none when the icon fell back.
+        saved: Option<Arc<str>>,
+        /// The drawing after; none when the icon falls back.
+        draft: Option<Arc<str>>,
+    },
+}
+
+impl PackChange {
+    /// The edit that sets this difference back to the saved value.
+    pub fn revert(&self) -> PackEdit {
+        match self {
+            PackChange::StrokeWidth { saved, .. } => PackEdit::StrokeWidth(*saved),
+            PackChange::Icon { name, saved: Some(svg), .. } => PackEdit::SetIcon { name: name.clone(), svg: Arc::clone(svg) },
+            PackChange::Icon { name, saved: None, .. } => PackEdit::RemoveIcon { name: name.clone() },
+        }
+    }
+}
+
+/// The differences from `saved` to `draft`: the stroke width first, then the icons by id.
+pub fn diff(saved: &IconPackDef, draft: &IconPackDef) -> Vec<PackChange> {
+    let mut out = Vec::new();
+    if saved.stroke_width != draft.stroke_width {
+        out.push(PackChange::StrokeWidth { saved: saved.stroke_width, draft: draft.stroke_width });
+    }
+    let names: std::collections::BTreeSet<&String> = saved.icons.keys().chain(draft.icons.keys()).collect();
+    for name in names {
+        let (before, after) = (saved.icons.get(name), draft.icons.get(name));
+        if before != after {
+            out.push(PackChange::Icon { name: name.clone(), saved: before.cloned(), draft: after.cloned() });
+        }
+    }
+    out
+}
+
 /// The file's JSON: known values from `file.pack`, unknown top-level keys from the file that was parsed.
 pub(crate) fn to_value(file: &IconPackFile) -> Result<Value, FormatErrors> {
     let pack = &file.pack;
@@ -175,6 +278,10 @@ pub(crate) fn to_value(file: &IconPackFile) -> Result<Value, FormatErrors> {
     raw.insert("id".to_owned(), pack.id.as_str().into());
     raw.insert("name".to_owned(), pack.name.as_str().into());
     raw.insert("version".to_owned(), pack.version.into());
+    match &pack.base {
+        Some(base) => raw.insert("base".to_owned(), base.as_str().into()),
+        None => raw.remove("base"),
+    };
     match pack.stroke_width {
         Some(w) => raw.insert("stroke_width".to_owned(), number(w)),
         None => raw.remove("stroke_width"),

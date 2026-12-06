@@ -3,10 +3,12 @@
 //! suite folder, with pickers answered from a queue.
 
 use crate::fixtures::DiskFiles;
+use craft_behavior::edit_history::Step;
 use craft_host::Picked;
 use craft_theme::ThemeId;
 use craft_theme::edit::{Edit, Meta};
 use craft_theme::format;
+use craft_theme::icon_pack::PackEdit;
 use craft_theme_editor::{
     ConflictChoice, DocumentCx, DocumentDialog, DocumentsOutput, Held, NameAnswer, Place, SessionEdit, SessionKey, Sessions, ThemeCommands,
     ThemeDocuments, ThemeLibrary, ThemeList,
@@ -73,12 +75,18 @@ impl Desk {
         self.discarded.extend(out.discarded);
     }
 
-    /// One frame: the library takes the suite's snapshot, then the documents take their answers.
+    /// One frame: the suite is asked for the pack the shown draft names, the library takes the suite's snapshot and the
+    /// shown session the pack, then the documents take their answers.
     fn pass(&mut self) {
+        let named = self.sessions.get(&self.shown).and_then(|session| session.draft().icon_pack.clone());
+        self.suite.set_shown_packs(named.iter());
         let held = Held::new(&mut self.list, &mut self.sessions, &mut self.wanted, &self.shown);
         let synced = self.library.sync(&mut self.suite, held);
         if let Some(show) = synced.show {
             self.shown = SessionKey::from(show.id());
+        }
+        if let Some(session) = self.sessions.get_mut(&self.shown) {
+            session.take_packs(self.suite.snapshot());
         }
         let cx = DocumentCx::new(&mut self.suite, &self.files, &mut self.library, &self.list, &mut self.sessions, &self.shown);
         let out = self.documents.poll(cx);
@@ -380,4 +388,142 @@ fn add_to_library_installs_the_sets_the_file_embeds() {
     assert_eq!(packs.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["rounded"]);
     let stored = std::fs::read_to_string(library_file(dir.path(), "shared")).unwrap();
     assert!(!stored.contains("embedded"), "the library theme does not embed");
+}
+
+fn pack_file(dir: &Path, id: &str) -> craft_theme::icon_pack::IconPackDef {
+    craft_theme::icon_pack::parse(&std::fs::read(dir.join("icons").join(format!("{id}.json"))).unwrap()).expect("a pack file").pack
+}
+
+/// Draws `close` in the shown document's pack draft with `svg`.
+fn replace_close(desk: &mut Desk, svg: &str) {
+    let session = desk.sessions.get_mut(&desk.shown).expect("the shown document is open");
+    let edit = PackEdit::SetIcon { name: "close".to_owned(), svg: Arc::from(svg) };
+    session.edit(SessionEdit::pack(edit, "Replace icon")).expect("the pack edit is taken");
+}
+
+/// A library theme naming library pack `rounded`, shown with its pack draft.
+fn desk_with_pack(dir: &Path) -> Desk {
+    store(dir).import_icon_pack(pack_json("rounded", "<svg id='lib'/>").as_bytes(), false).unwrap();
+    store(dir).import(shared_json("mine", "rounded", None).as_bytes(), false).unwrap();
+    let mut desk = Desk::over(dir, Some("mine"));
+    desk.passes(2);
+    assert!(desk.shown_session().pack().is_some(), "the session holds the pack the theme names");
+    desk
+}
+
+/// Replacing an icon edits the pack draft as one undo step with the theme edits: undo and redo step both, and Revert
+/// all sets both back.
+#[trial]
+fn replacing_an_icon_edits_the_pack_draft_and_undo_reverts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = desk_with_pack(dir.path());
+    let close = |desk: &Desk| desk.shown_session().pack().as_ref().and_then(|pack| pack.icons.get("close").map(|svg| svg.to_string()));
+    desk.rename("Mine, edited");
+    replace_close(&mut desk, "<svg id='new'/>");
+    assert_eq!(close(&desk).as_deref(), Some("<svg id='new'/>"));
+    assert!(desk.shown_session().is_pack_dirty());
+    let session = desk.sessions.get_mut(&desk.shown).unwrap();
+    assert!(session.step(Step::Undo));
+    assert_eq!(close(&desk).as_deref(), Some("<svg id='lib'/>"), "undo takes the drawing back");
+    let session = desk.sessions.get_mut(&desk.shown).unwrap();
+    assert!(!session.is_pack_dirty() && session.is_dirty(), "the theme edit stays");
+    assert!(session.step(Step::Redo));
+    assert_eq!(close(&desk).as_deref(), Some("<svg id='new'/>"), "redo brings it again");
+    let session = desk.sessions.get_mut(&desk.shown).unwrap();
+    session.edit(SessionEdit::revert_all("Revert all")).unwrap();
+    assert!(!session.is_dirty(), "Revert all sets the theme and the pack back");
+}
+
+/// Save writes the pack, then the theme, each with its next version; the document is clean.
+#[trial]
+fn save_writes_the_pack_then_the_theme_with_their_next_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = desk_with_pack(dir.path());
+    desk.rename("Mine, edited");
+    replace_close(&mut desk, "<svg id='new'/>");
+    desk.run(ThemeCommands::Save);
+    desk.passes(3);
+    assert!(desk.notes.is_empty(), "notes: {:?}", desk.notes);
+    let pack = pack_file(dir.path(), "rounded");
+    assert_eq!((pack.version, pack.icons.get("close").map(|svg| svg.to_string())), (2, Some("<svg id='new'/>".to_owned())));
+    let theme = read_theme(&library_file(dir.path(), "mine"));
+    assert_eq!((theme.version, theme.name.as_str()), (2, "Mine, edited"));
+    let session = desk.shown_session();
+    assert!(!session.is_dirty(), "saved");
+    assert_eq!(session.pack_saved().as_ref().map(|pack| pack.version), Some(2));
+}
+
+/// Another app changed the pack: Save asks before writing anything, the theme keeps its version, and Overwrite writes
+/// the pack and then the theme.
+#[trial]
+fn a_pack_that_changed_on_disk_stops_the_save_before_the_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = desk_with_pack(dir.path());
+    desk.rename("Mine, edited");
+    replace_close(&mut desk, "<svg id='new'/>");
+    let mut other = store(dir.path());
+    let rounded = craft_theme::IconPackId::parse_user("rounded").unwrap();
+    let stamp = other.pack_stamp(&rounded).unwrap().expect("listed");
+    other.save_icon_pack(&rounded, pack_json("rounded", "<svg id='other'/>").as_bytes(), stamp).expect("the other app saves");
+    desk.suite.watch().request(Op::Rescan);
+    desk.passes(2);
+    desk.run(ThemeCommands::Save);
+    assert_eq!(read_theme(&library_file(dir.path(), "mine")).version, 1, "the theme is not written");
+    assert_eq!(pack_file(dir.path(), "rounded").icons.get("close").map(|svg| svg.to_string()), Some("<svg id='other'/>".to_owned()));
+    desk.resolve(ConflictChoice::Overwrite);
+    desk.passes(3);
+    assert_eq!(pack_file(dir.path(), "rounded").icons.get("close").map(|svg| svg.to_string()), Some("<svg id='new'/>".to_owned()));
+    assert_eq!(read_theme(&library_file(dir.path(), "mine")).version, 2, "the theme follows the pack");
+    assert!(!desk.shown_session().is_dirty());
+}
+
+/// A theme file naming a library pack carries its edited pack inside the file; the library pack stays as it was.
+#[trial]
+fn a_file_save_embeds_the_edited_pack_and_leaves_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    store(dir.path()).import_icon_pack(pack_json("rounded", "<svg id='lib'/>").as_bytes(), false).unwrap();
+    let path = elsewhere.path().join("shared.json");
+    std::fs::write(&path, shared_json("shared", "rounded", None)).unwrap();
+    let mut desk = Desk::over(dir.path(), None);
+    desk.open(&path);
+    desk.passes(2);
+    replace_close(&mut desk, "<svg id='new'/>");
+    desk.run(ThemeCommands::Save);
+    desk.passes(3);
+    assert!(embedded_close(&path).is_some_and(|close| close.contains("new")), "notes: {:?}", desk.notes);
+    let library = pack_file(dir.path(), "rounded");
+    assert_eq!((library.version, library.icons.get("close").map(|svg| svg.to_string())), (1, Some("<svg id='lib'/>".to_owned())));
+    assert!(!desk.shown_session().is_dirty());
+}
+
+/// New pack on a theme that names a built-in set: the theme names an empty pack whose base is that set, as one undo
+/// step. Save adds the pack to the library under a free id (the library already has `shared-icons`) and the saved
+/// theme names that id.
+#[trial]
+fn a_new_pack_keeps_the_theme_s_set_as_its_base_and_save_adds_it_under_a_free_id() {
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path()).import_icon_pack(pack_json("shared-icons", "<svg id='other'/>").as_bytes(), false).unwrap();
+    store(dir.path()).import(shared_json("mine", "craft.phosphor", None).as_bytes(), false).unwrap();
+    let mut desk = Desk::over(dir.path(), Some("mine"));
+    let session = desk.sessions.get_mut(&desk.shown).expect("the shown document is open");
+    session.edit(SessionEdit::new_pack("New pack")).expect("the theme names a built-in set");
+    let pack = session.pack().as_deref().cloned().expect("the session holds the new pack");
+    assert_eq!(session.draft().icon_pack.as_ref(), Some(&pack.id), "the theme names the new pack");
+    assert_eq!((pack.id.as_str(), pack.base.as_ref().map(|base| base.as_str()), pack.icons.len()), ("shared-icons", Some("craft.phosphor"), 0));
+    assert!(matches!(session.edit(SessionEdit::new_pack("New pack")), Err(craft_theme_editor::EditRefused::HasPack)));
+    assert!(session.step(Step::Undo), "one undo step");
+    assert_eq!(session.draft().icon_pack.as_ref().map(|id| id.as_str()), Some("craft.phosphor"));
+    assert!(session.pack().is_none() && !session.is_dirty());
+    assert!(session.step(Step::Redo));
+    replace_close(&mut desk, "<svg id='new'/>");
+    desk.run(ThemeCommands::Save);
+    desk.passes(3);
+    assert!(desk.notes.is_empty(), "notes: {:?}", desk.notes);
+    let added = pack_file(dir.path(), "shared-icons-2");
+    assert_eq!(added.base.as_ref().map(|base| base.as_str()), Some("craft.phosphor"));
+    assert_eq!(added.icons.get("close").map(|svg| svg.to_string()), Some("<svg id='new'/>".to_owned()));
+    assert_eq!(read_theme(&library_file(dir.path(), "mine")).icon_pack.map(|id| id.as_str().to_owned()), Some("shared-icons-2".to_owned()));
+    assert_eq!(pack_file(dir.path(), "shared-icons").icons.get("close").map(|svg| svg.to_string()), Some("<svg id='other'/>".to_owned()));
+    assert!(!desk.shown_session().is_dirty(), "notes: {:?}", desk.notes);
 }

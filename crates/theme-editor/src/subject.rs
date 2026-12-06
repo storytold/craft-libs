@@ -1,9 +1,11 @@
 //! The theme under inspection, what the user picked in the panels, and the explanation the panels share.
 
 use crate::editing::Refusal;
-use crate::session::{EditRefused, SessionEdit, SessionKey, Sessions};
+use crate::session::{EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession};
+use craft_theme::icon_pack::IconPackDef;
 use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Explained, ThemeDef, explain_sized};
 use craft_ui::contract::{MemoProps, PlainData, Tracked};
+use craft_ui::style::{IconPack, IconPacks};
 use egui::{Context, Id};
 use std::sync::Arc;
 
@@ -51,6 +53,29 @@ pub fn explained(ctx: &Context, subject: &ThemeSubject<'_>) -> Arc<Explained> {
     })
 }
 
+/// What the packs a draft draws from are derived from: the library packs the host loaded and the session's pack draft.
+#[derive(Clone, Copy, MemoProps)]
+struct DraftPacks<'a> {
+    library: &'a Tracked<Arc<IconPacks>>,
+    pack: &'a Tracked<Option<Arc<IconPackDef>>>,
+}
+
+/// The icon packs `session`'s draft draws from: the `library` packs with the session's pack draft in place of the
+/// library's version of it, so a preview shows the draft while the root keeps the library's. The library `Arc` itself
+/// without a pack draft. Built again only when the library packs or the pack draft change; one build is shared by
+/// every caller in a frame.
+pub fn draft_icon_packs(ctx: &Context, session: &ThemeSession, library: &Tracked<Arc<IconPacks>>) -> Arc<IconPacks> {
+    let key = DraftPacks { library, pack: session.pack() };
+    let built = craft_ui::runtime::derived::derived(ctx, Id::NULL.with("craft-theme-editor.draft-packs"), &key, || match &**session.pack() {
+        Some(pack) if library.get(&pack.id).is_none_or(|held| held.key() != IconPack::key_of(pack)) => Some(library.with_pack(pack)),
+        _ => None,
+    });
+    match &*built {
+        Some(packs) => Arc::clone(packs),
+        None => Arc::clone(&**library),
+    }
+}
+
 /// A row the user picked in the browser, the Problems view or the detail: a colour token, or a size by its
 /// path.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PlainData)]
@@ -80,6 +105,8 @@ pub struct ThemeWorkspace {
     pub library: Tracked<crate::library::LibraryState>,
     /// What the Library panel asked for since the host last took it ([`LibraryHost::run`](crate::LibraryHost::run)).
     pub library_actions: Vec<crate::library::LibraryAction>,
+    /// The library icon packs the host loaded, as the root draws from them; the host sets it when they change.
+    pub icon_packs: Tracked<Arc<IconPacks>>,
 }
 
 impl ThemeWorkspace {
@@ -100,7 +127,11 @@ impl ThemeWorkspace {
                 _ => None,
             };
             let clears = match &edit {
-                SessionEdit::Set { .. } | SessionEdit::Revert { .. } | SessionEdit::RevertAll { .. } => true,
+                SessionEdit::Set { .. }
+                | SessionEdit::Revert { .. }
+                | SessionEdit::RevertAll { .. }
+                | SessionEdit::Pack { .. }
+                | SessionEdit::NewPack { .. } => true,
                 SessionEdit::Commit { .. } => session.live().is_some(),
                 _ => false,
             };

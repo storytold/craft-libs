@@ -195,7 +195,19 @@ impl IconPack {
                 }
             })
             .collect();
-        IconPack { id: def.id.clone(), key: pack_key(def), stroke_width: def.stroke_width, icons }
+        let base = match &def.base {
+            None => IconSet::default(),
+            Some(base) => IconSet::of_pack(base).unwrap_or_else(|| {
+                log::warn!("icon pack {:?}: base {:?} is not a built-in set here; the default set is drawn", def.id.as_str(), base.as_str());
+                IconSet::default()
+            }),
+        };
+        IconPack { id: def.id.clone(), key: pack_key(def), base, stroke_width: def.stroke_width, icons }
+    }
+
+    /// The content key the pack `def` defines would have ([`key`](IconPack::key)), without building it.
+    pub fn key_of(def: &IconPackDef) -> u64 {
+        pack_key(def)
     }
 }
 
@@ -204,6 +216,7 @@ fn pack_key(def: &IconPackDef) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     def.id.as_str().hash(&mut hasher);
+    def.base.as_ref().map(|base| base.as_str()).hash(&mut hasher);
     def.stroke_width.map(f32::to_bits).hash(&mut hasher);
     def.icons.hash(&mut hasher);
     hasher.finish()
@@ -228,6 +241,18 @@ impl IconPacks {
                 None => Arc::new(IconPack::new(def)),
             })
             .collect();
+        Arc::new(IconPacks { packs })
+    }
+
+    /// These packs with the one `def` defines in place of any pack of its id: a theme editor's draft of a library pack
+    /// over the packs the host loaded, so a preview of the draft draws it while the root keeps the library's.
+    pub fn with_pack(&self, def: &IconPackDef) -> Arc<IconPacks> {
+        let pack = Arc::new(IconPack::new(def));
+        let mut packs = self.packs.clone();
+        match packs.binary_search_by(|held| held.id.cmp(&def.id)) {
+            Ok(at) => packs[at] = pack,
+            Err(at) => packs.insert(at, pack),
+        }
         Arc::new(IconPacks { packs })
     }
 }

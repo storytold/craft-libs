@@ -263,7 +263,7 @@ An icon pack is one JSON file in `icons/`, read and written by `craft_theme::ico
 {
   "schema": "craft-icon-pack", "schema_version": 1,
   "id": "user.rounded", "name": "Rounded", "version": 1,
-  "stroke_width": 1.5,
+  "base": "craft.phosphor", "stroke_width": 1.5,
   "icons": { "close": "<svg ...>...</svg>", "arrow-left-right": "<svg ...>...</svg>" }
 }
 ```
@@ -274,6 +274,7 @@ An icon pack is one JSON file in `icons/`, read and written by `craft_theme::ico
 | `id` | yes | the pack id, which is also the file name; `craft.` ids are the built-in sets and are never files |
 | `name` | no | display name; default the id |
 | `version` | no | the author's revision, default 1 |
+| `base` | no | the built-in set (`craft.<set>`) the icons the pack does not draw fall back to; absent, or an id this build lacks (logged), the default set. Never a library pack |
 | `stroke_width` | no | the drawings' own stroke width in view-box units, above 0. Set, every `stroke-width` is scaled to the theme's icon stroke; absent, drawn as drawn |
 | `icons` | yes | icon id (`[a-z0-9][a-z0-9_-]{0,63}`: catalog names use `_`, app icon names `-`) to SVG text of at most 64 KiB. Ids no catalog or running app has are kept |
 
@@ -285,6 +286,16 @@ Packs take the same lock and `library_revision` as themes. `import_icon_pack` (w
 `save_icon_pack` (stamp-checked), `export_icon_pack` and `load_icon_pack` work as their theme
 counterparts. `delete_icon_pack` refuses a pack that a theme in either suite slot names (`InUse`);
 other themes that name it draw the default icons. Built-in ids are `BuiltIn`.
+
+A theme editor makes a new pack from a theme that names a built-in set or none: an empty pack `<theme-slug>-icons`
+whose `base` is the set the theme named, so the theme looks the same until icons are replaced. A theme editor edits a
+pack inside the theme document that names it (`craft_theme_editor::ThemeSession`): the
+session holds a draft of the pack beside the theme draft, with one undo history over both (`icon_pack::PackEdit`,
+`icon_pack::diff` for the Changes rows). Save of a library theme writes the pack first (`save_icon_pack` against its
+stamp, or `Op::ImportPack` for a new pack, whose free id the theme then names), then the theme; a pack whose file
+changed asks Overwrite or Cancel before anything is written. Several themes can name one library pack, so an edit of
+it reaches all of them. A theme file outside the library never writes the library: its pack edits are saved in its
+`embedded` copy. A draft record keeps the pack draft and its saved version beside the theme's.
 
 ### App-icon set files
 

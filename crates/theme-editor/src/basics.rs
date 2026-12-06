@@ -9,6 +9,7 @@ use craft_theme::{
     AppId, ContrastIntent, Edge, EdgeSeed, Explained, IconPackId, KnobShape, RESERVED_PREFIX, RadiusOffset, RadiusSet, Rgba, ShapeSeed, Size,
     ThemeDef, Variants, WellShape,
 };
+use craft_theme_store::PackEntry;
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Gap, Pattern, Props, Scroll, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, Help};
@@ -53,18 +54,21 @@ pub struct Basics<'a> {
     /// The last refused edit: its first error shows at the field of its value.
     #[prop]
     refused: Option<&'a Refusal>,
+    /// The library's icon packs, which the Icons select offers after the built-in sets.
+    #[prop]
+    packs: &'a [PackEntry],
 }
 
 impl<'a> Basics<'a> {
     /// The basics of `theme`, with the pins `explained` (its committed draft explained) applies, edited in `layer`,
     /// with the Size preset `size` as the shape a theme value replaces.
     pub fn new(theme: &'a ThemeDef, explained: &'a Explained, layer: &'a EditLayer, size: Size) -> Self {
-        Basics { theme, explained, layer, size, read_only: None, refused: None }
+        Basics { theme, explained, layer, size, read_only: None, refused: None, packs: &[] }
     }
 
     /// Shows the form across the room offered, scrolling. Returns the edits made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let Basics { theme, explained, layer, size, read_only, refused } = self;
+        let Basics { theme, explained, layer, size, read_only, refused, packs } = self;
         let form = Form { theme, explained, layer, size, refused };
         let mut out = Vec::new();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
@@ -73,7 +77,7 @@ impl<'a> Basics<'a> {
                 form.theme_section(ui, &mut out);
                 form.seeds_section(ui, &mut out);
                 form.shape_section(ui, &mut out, None, "Shape");
-                form.icons_section(ui, &mut out);
+                form.icons_section(ui, packs, &mut out);
             });
         });
         out
@@ -305,7 +309,9 @@ impl Form<'_> {
         );
     }
 
-    fn icons_section(&self, ui: &mut Ui, out: &mut Vec<SessionEdit>) {
+    /// The Icons select: Default, the built-in sets, then the library's packs by name; a pack the theme names that is
+    /// not installed shows its id with a note.
+    fn icons_section(&self, ui: &mut Ui, packs: &[PackEntry], out: &mut Vec<SessionEdit>) {
         let pack = self.theme.icon_pack.clone();
         let mut entries = vec![Entry::new(None, "Default")];
         for set in IconSet::ALL {
@@ -313,10 +319,13 @@ impl Form<'_> {
                 entries.push(Entry::new(Some(id), set.title()));
             }
         }
+        for listed in packs {
+            entries.push(Entry::new(Some(listed.id.clone()), listed.name.clone()));
+        }
         if let Some(id) = &pack
             && !entries.iter().any(|entry| entry.value().is_some_and(|value| value.as_ref() == Some(id)))
         {
-            entries.push(Entry::new(Some(id.clone()), id.as_str().to_owned()));
+            entries.push(Entry::new(Some(id.clone()), format!("{} (not installed)", id.as_str())));
         }
         Section::fixed("Icons").show(ui, |ui, _| {
             self.field(
