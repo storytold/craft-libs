@@ -398,7 +398,6 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     tab_look: PanelTabLook,
     /// The header shows the shown panel's title (with its count) and a close button in place of the tab strip, as a
     /// single titled panel does: the panels are shown from a rail, not by tabs.
-    #[prop(flag)]
     titled: bool,
     /// The tab row takes key focus in this pass: [`take_focus`](DockGroup::take_focus).
     take_focus: bool,
@@ -478,6 +477,16 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         .label(title)
     }
 
+    /// Shows the active panel title with the standard panel inset, aligned with the body beneath it.
+    #[must_use]
+    pub fn titled(mut self) -> Self {
+        self.titled = true;
+        if let Some(header) = self.props.header.as_mut() {
+            header.inset = crate::contract::Pad::Regular;
+        }
+        self
+    }
+
     /// The shown panel's footer: the closure fills a footer bar pinned under the body, across the group, that stays in
     /// view while the body scrolls. A minimized group shows none.
     #[must_use]
@@ -496,10 +505,13 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     }
 
     /// The look of the tabs ([`DockConfig::tab_look`](super::DockConfig::tab_look)). [`PanelTabLook::Block`] tabs
-    /// lie on a strip of `surface.canvas`, the others on the window's background.
+    /// lie on a strip of `surface.canvas`, the others ([`PanelTabLook::Plain`], [`PanelTabLook::Pill`] and
+    /// [`PanelTabLook::PillCaption`]) on the window's background.
     #[must_use]
     pub fn tab_look(mut self, look: PanelTabLook) -> Self {
-        self.props = self.props.header(HeaderRegion::new().fill(strip_surface(look)));
+        if let Some(header) = self.props.header.as_mut() {
+            *header = header.fill(strip_surface(look));
+        }
         self.tab_look = look;
         self
     }
@@ -565,7 +577,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
 
     /// The band the group is dragged by and the panel menu button, at the end of the header: the band first. The
     /// button sits at the strip's top, level with the tab labels' caps, as the "…" of the old tab strips did; beside
-    /// [`PanelTabLook::Pill`] and [`PanelTabLook::Block`] tabs, in the strip's middle.
+    /// [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`] and [`PanelTabLook::Block`] tabs, in the strip's middle.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(slot) = cx.header_slot(HeaderEdge::End) else { return };
         let words = cx.words::<DockWords>();
@@ -842,7 +854,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             focus::request(ui.ctx(), FocusTarget::Id(*strip));
         }
         if let Some((strip, tabs, overflow)) = &strip {
-            self.reported.tabs = tabs.iter().map(|(key, rect)| (*key, *rect, crate::contract::item_node(*strip, key))).collect();
+            self.reported.tabs = tabs.iter().map(|(key, rect)| (*key, *rect, crate::contract::item_node_in(ui.ctx(), *strip, key))).collect();
             self.reported.overflow = *overflow;
         }
         let size = self.size;

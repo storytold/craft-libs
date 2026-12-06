@@ -58,6 +58,8 @@
 //! connected monitors, and keeps the `window.json` store beside `config.toml` on desktop (memory on the web).
 #![warn(missing_docs)]
 
+#[cfg(any(windows, test))]
+mod borderless;
 pub mod capture;
 pub mod desktop;
 mod layout;

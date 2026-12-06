@@ -3,6 +3,7 @@
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayersEvent, LayersPanel};
+use craft_layers::ui::tree::{LayerPart, LayerSelection};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_runs, pointer, trial};
 use egui::{Ui, Vec2};
@@ -107,6 +108,77 @@ fn one_layer_edit_builds_once() {
     rig.frame();
     assert_eq!(rig.builds(), 0, "the next pass builds nothing");
     assert_eq!(rig.host_runs(), (0, 1), "and replays");
+}
+
+/// A tree that reports an order revision keeps its display order through a selection change: the view runs for the new
+/// selection and builds no rows.
+#[trial]
+fn a_selection_change_keeps_the_display_order_of_a_tree_with_an_order_revision() {
+    let mut tree = FakeLayers::fifty();
+    tree.order = Some(1);
+    let mut rig = rig(tree);
+    let title = rig.tree.borrow().layers.iter().find(|layer| layer.info.name == "Title").map(|layer| layer.id).expect("Title is in the tree");
+    rig.tree.borrow_mut().selection = LayerSelection::new(vec![title], Some(title), LayerPart::Pixels);
+    rig.frame();
+    assert_eq!(rig.host_runs().0, 1, "the selection runs the view");
+    assert_eq!(rig.builds(), 0, "and keeps the display order");
+}
+
+/// A change of the order revision builds the display order once, and the rows follow the new structure.
+#[trial]
+fn an_order_revision_change_builds_once() {
+    let mut tree = FakeLayers::fifty();
+    tree.order = Some(1);
+    let mut rig = rig(tree);
+    assert!(rig.fixture.by_label("Title").is_some(), "the open Header group shows Title");
+    {
+        let mut tree = rig.tree.borrow_mut();
+        let header = tree.layers.iter_mut().find(|layer| layer.info.name == "Header").expect("Header is in the tree");
+        header.open = false;
+        tree.order = Some(2);
+    }
+    rig.frame();
+    assert_eq!(rig.builds(), 1, "the new order revision builds the display order once");
+    rig.fixture.idle(2);
+    assert!(rig.fixture.by_label("Title").is_none(), "the closed Header group hides Title");
+}
+
+/// Another tree in the panel builds its own display order, even when it reports the same order revision.
+#[trial]
+fn another_tree_with_the_same_order_revision_builds_its_own_rows() {
+    let mut tree = FakeLayers::fifty();
+    tree.order = Some(1);
+    let mut rig = rig(tree);
+    assert!(rig.fixture.by_label("Tagline").is_some(), "the first tree shows Tagline");
+    let mut other = FakeLayers::sample();
+    other.order = Some(1);
+    *rig.tree.borrow_mut() = Tracked::new(other);
+    rig.frame();
+    assert_eq!(rig.builds(), 1, "the other tree builds its display order once");
+    rig.fixture.idle(2);
+    assert!(rig.fixture.by_label("Levels 1").is_some(), "the other tree's rows show");
+    assert!(rig.fixture.by_label("Tagline").is_none(), "and the first tree's rows are gone");
+}
+
+/// While the filter is active the display order follows the tracked revision too: a selection change builds it again,
+/// as the filter reads what the rows show.
+#[trial]
+fn an_active_filter_builds_on_every_tracked_edit_of_a_tree_with_an_order_revision() {
+    let mut tree = FakeLayers::fifty();
+    tree.order = Some(1);
+    let mut rig = rig(tree);
+    {
+        let mut filter = rig.filter.borrow_mut();
+        filter.by = FilterBy::Name;
+        filter.name = String::from("mark");
+    }
+    rig.frame();
+    rig.frame();
+    assert_eq!(rig.builds(), 0, "the filtered order is kept while nothing changes");
+    let title = rig.tree.borrow().layers.iter().find(|layer| layer.info.name == "Title").map(|layer| layer.id).expect("Title is in the tree");
+    rig.tree.borrow_mut().selection = LayerSelection::new(vec![title], Some(title), LayerPart::Pixels);
+    rig.frame();
+    assert_eq!(rig.builds(), 1, "an edit under the filter builds the display order once");
 }
 
 /// A filter change builds the display order once.

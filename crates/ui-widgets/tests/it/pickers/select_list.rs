@@ -14,6 +14,7 @@ use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
 use egui::{Event, Key, Modifiers, Ui, Vec2};
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// A select over One to Four.
@@ -335,6 +336,73 @@ fn the_wheel_steps_the_open_select_a_line_an_entry_and_commits_when_it_stops() {
     assert_eq!(*value.borrow(), 4);
 }
 
+/// What an open list shows: the window, the select's field, the popup, the list, its option rows and
+/// `space.pad.regular`.
+struct OpenList {
+    window: egui::Rect,
+    field: egui::Rect,
+    popup: egui::Rect,
+    list: egui::Rect,
+    rows: Vec<egui::Rect>,
+    pad: f32,
+}
+
+/// The open list of a long select in a short window, whose list may be wider than the window.
+fn opened_long_list(room: Vec2, list_width: Option<f32>) -> OpenList {
+    use craft_ui::runtime::env::Env;
+    let pad = Rc::new(Cell::new(0.0f32));
+    let seen = Rc::clone(&pad);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Env::of(ui).tokens.tokens().space.pad.regular);
+        let entries: Vec<Entry<u8>> = (0..60u8).map(|at| Entry::new(at, format!("Item {at}"))).collect();
+        let select = Select::new("Pick", Bind::given(0u8), &entries);
+        let _ = match list_width {
+            Some(width) => select.list_width(width),
+            None => select,
+        }
+        .show(ui);
+    });
+    fixture.room(room).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    let window = fixture.ctx().content_rect();
+    let field = fixture.by_role(Role::COMBO_BOX).first().expect("the select's field").rect;
+    let list = fixture.by_role(Role::LIST_BOX).first().expect("Alt+Down opens the list").rect;
+    let rows = fixture.by_role(Role::LIST_BOX_OPTION).into_iter().map(|row| row.rect).collect();
+    let layers = craft_ui::testing::snapshot::layer_rects(fixture.ctx());
+    let popup = layers.into_iter().find(|layer| layer.contains_rect(list)).expect("the list's popup layer");
+    OpenList { window, field, popup, list, rows, pad: pad.get() }
+}
+
+/// A popup that asks to be as wide as the window or wider keeps `space.pad.regular` off the window's edges, except
+/// where its field reaches nearer the edge than that.
+#[trial]
+fn a_long_list_keeps_a_margin_from_the_window_edges() {
+    for (room, wide) in [(Vec2::new(900.0, 640.0), None), (Vec2::new(900.0, 640.0), Some(2000.0)), (Vec2::new(1000.0, 700.0), Some(1000.0))] {
+        let OpenList { window, field, popup, pad, .. } = opened_long_list(room, wide);
+        assert!(pad > 0.0, "the theme has a regular pad");
+        let inside = window.shrink(pad).union(field);
+        assert!(inside.expand(0.5).contains_rect(popup), "the popup {popup:?} in a {room:?} window keeps {pad} off its edges {window:?}");
+        if wide.is_some() {
+            assert!(popup.right() <= window.right() - pad + 0.5, "the wide popup {popup:?} keeps {pad} off the window's end edge {window:?}");
+        }
+    }
+}
+
+/// A list too long for its popup ends on a whole row and scrolls the rest: no row is cut off at its bottom edge.
+#[trial]
+fn a_long_list_ends_on_a_whole_row() {
+    for height in [640.0, 700.0, 733.0, 811.0, 917.0] {
+        let OpenList { list, rows, .. } = opened_long_list(Vec2::new(900.0, height), None);
+        assert!(rows.len() < 60 || rows.iter().any(|row| row.top() >= list.bottom()), "the list scrolls in a window {height} high");
+        for row in rows.iter().filter(|row| row.top() < list.bottom() - 0.5 && row.bottom() > list.top() + 0.5) {
+            let whole = row.top() >= list.top() - 0.5 && row.bottom() <= list.bottom() + 0.5;
+            assert!(whole, "a row {row:?} is cut off by an end of the list {list:?} in a window {height} high");
+        }
+    }
+}
+
 /// The entry a long select holds.
 const HELD: u8 = 40;
 
@@ -413,4 +481,59 @@ fn a_separator_in_the_list_draws_a_rule_and_the_keys_pass_over_it() {
     fixture.key(Key::ArrowDown, Modifiers::NONE);
     fixture.settle();
     assert_eq!(value(&mut fixture), 3, "Down from Two lands on Three");
+}
+
+/// The optional host-submit policy on an otherwise ordinary select, including a disabled first row.
+fn select_with_enter_policy(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let submit = *data.value("enter_submits", false);
+    let entries = [Entry::new(0u8, "Unavailable").enabled(false), Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three")];
+    Select::new("Pick", data.bind("value", 1u8), &entries).enter_submits(submit).show(ui).into()
+}
+
+fn focused_enter_policy(submit: bool) -> Fixture {
+    let mut fixture = Fixture::story(&Story::new("select_enter_policy", select_with_enter_policy));
+    *fixture.data().value("enter_submits", false) = submit;
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().expect("the select").node;
+    assert_eq!(fixture.tree().focused_key(), field, "the select owns real focus");
+    fixture
+}
+
+#[trial]
+fn select_enter_policy_is_opt_in() {
+    for submit in [false, true] {
+        let mut fixture = focused_enter_policy(submit);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(list_open(&mut fixture), !submit, "only the opted-in field leaves closed Enter to its host");
+        assert_eq!(value(&mut fixture), 1, "an opening or unhandled Enter changes no value");
+    }
+}
+
+#[trial]
+fn select_enter_policy_preserves_moves_popup_pick_and_cancel() {
+    let mut fixture = focused_enter_policy(true);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 2);
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 3);
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(list_open(&mut fixture), "Space still opens the opted-in field");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "Enter in the popup picks and closes it");
+    assert_eq!(value(&mut fixture), 2);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "closed Enter does not reopen the popup");
+    assert_eq!(value(&mut fixture), 2);
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(list_open(&mut fixture), "Alt+Down still opens the opted-in field");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 3);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture));
+    assert_eq!(value(&mut fixture), 2, "Escape restores the opening value");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 1, "closed navigation still skips the disabled first row");
 }

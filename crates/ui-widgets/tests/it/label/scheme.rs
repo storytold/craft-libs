@@ -2,8 +2,11 @@
 
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui::contract::{Bind, FieldLayout, GlyphColon, GlyphLabel, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _, SideLabel};
+use craft_ui::contract::{
+    Bind, FieldLayout, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _, SideLabel,
+};
 use craft_ui::form::{Field, FieldGroup};
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{HexField, NumberField};
 use egui::{Rect, Ui};
@@ -55,6 +58,36 @@ fn a_form_and_an_inspector_lay_out_the_same_rows_their_own_way() {
     let (short, long) = (control(&inspector, SHORT), control(&inspector, LONG));
     assert!((short.min.x - long.min.x).abs() <= SLACK, "the controls share one column: {short:?} {long:?}");
     assert!(short.width() > kept.width() + SLACK, "an inspector's control fills the row, a form's keeps its width: {short:?} {kept:?}");
+}
+
+/// Under `LabelGap::Section` an inspector's controls stand farther from the widest caption than under the default
+/// gap, so a readout's value does not run into its name.
+#[trial]
+fn a_section_label_gap_sets_the_controls_apart_from_the_widest_caption() {
+    let gap = |wide: LabelGap| {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(wide);
+                },
+                |ui| {
+                    FieldGroup::new("Shape").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                        for name in [SHORT, LONG] {
+                            Field::new(name).show(ui, |ui, _| {
+                                NumberField::new(name, Bind::given(Some(8.0))).show(ui);
+                            });
+                        }
+                    })
+                },
+            );
+        });
+        fixture.settle();
+        control(&fixture, LONG).min.x - caption(&fixture, LONG).max.x
+    };
+    let (inline, section) = (gap(LabelGap::Inline), gap(LabelGap::Section));
+    assert!(inline >= 0.0, "the control follows its caption: {inline}");
+    assert!(section > inline + SLACK, "the section gap sets the control farther off: {section} against {inline}");
 }
 
 /// An inline form sets each caption at the row's start with a colon, its control right after it at its own width: the

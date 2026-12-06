@@ -145,6 +145,7 @@ fn pnm_specific_malformations() {
     }
 }
 
+#[cfg(feature = "pnm")]
 #[test]
 fn pnm_valid_variants() {
     let img = decode(b"P1\n# comment\n3 2\n1 0 1\n0 1 0\n").unwrap();
@@ -263,6 +264,7 @@ fn tiny_tiff(extra: &[(u16, u16, u32, u32)]) -> Vec<u8> {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_fixture_decodes() {
     let img = decode_as_with(Format::Tiff, &tiny_tiff(&[]), &tight()).unwrap();
     assert_eq!((img.width(), img.height()), (1, 1));

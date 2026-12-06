@@ -61,6 +61,8 @@ pub use craft_color_ui as color_ui;
 pub use craft_control as control;
 #[cfg(feature = "control-protocol")]
 pub use craft_control_protocol as control_protocol;
+#[cfg(feature = "crop-geom")]
+pub use craft_crop_geom as crop_geom;
 #[cfg(feature = "crs")]
 pub use craft_crs as crs;
 #[cfg(feature = "crw")]
@@ -245,6 +247,8 @@ pub use craft_mcp as mcp;
 pub use craft_mcp_server as mcp_server;
 #[cfg(feature = "media")]
 pub use craft_media as media;
+#[cfg(feature = "media-catalog")]
+pub use craft_media_catalog as media_catalog;
 #[cfg(feature = "media-source")]
 pub use craft_media_source as media_source;
 #[cfg(feature = "menu")]
@@ -261,6 +265,8 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "nightly")]
+pub use craft_nightly as nightly;
 #[cfg(feature = "odf")]
 pub use craft_odf as odf;
 #[cfg(feature = "ods")]
@@ -277,6 +283,8 @@ pub use craft_ora as ora;
 pub use craft_pages as pages;
 #[cfg(feature = "palette")]
 pub use craft_palette as palette;
+#[cfg(feature = "pathops")]
+pub use craft_pathops as pathops;
 #[cfg(feature = "pbr")]
 pub use craft_pbr as pbr;
 #[cfg(feature = "pcap")]
@@ -329,6 +337,8 @@ pub use craft_pst as pst;
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]
 pub use craft_raster_codecs as raster_codecs;
+#[cfg(feature = "raster3d")]
+pub use craft_raster3d as raster3d;
 #[cfg(feature = "raw")]
 pub use craft_raw as raw;
 #[cfg(feature = "review")]
@@ -359,6 +369,8 @@ pub use craft_silhouette_studio as silhouette_studio;
 pub use craft_sketch as sketch;
 #[cfg(feature = "smime")]
 pub use craft_smime as smime;
+#[cfg(feature = "snappy")]
+pub use craft_snappy as snappy;
 #[cfg(feature = "sniff")]
 pub use craft_sniff as sniff;
 #[cfg(feature = "sourcemap")]
@@ -379,6 +391,8 @@ pub use craft_suite_account as suite_account;
 pub use craft_svg as svg;
 #[cfg(feature = "table")]
 pub use craft_table as table;
+#[cfg(feature = "tablet")]
+pub use craft_tablet as tablet;
 #[cfg(feature = "tar")]
 pub use craft_tar as tar;
 #[cfg(feature = "tcraft")]
@@ -400,6 +414,8 @@ pub use craft_tiff as tiff;
 pub use craft_time as time;
 #[cfg(feature = "timeline")]
 pub use craft_timeline as timeline;
+#[cfg(feature = "trace")]
+pub use craft_trace as trace;
 #[cfg(feature = "tracked")]
 pub use craft_tracked as tracked;
 #[cfg(feature = "ui")]

@@ -17,7 +17,22 @@ use super::fixture;
 
 #[trial]
 fn shortcut_replacement_is_unavailable_on_an_app_tab() {
+    shortcut_edit_is_unavailable_on_an_app_tab("replace", json!({"old": "Cmd+S", "new": "Cmd+E"}));
+}
+
+#[trial]
+fn shortcut_removal_is_unavailable_on_an_app_tab() {
+    shortcut_edit_is_unavailable_on_an_app_tab("remove", json!("Cmd+S"));
+}
+
+#[trial]
+fn a_new_shortcut_cannot_be_pressed_on_an_app_tab() {
+    shortcut_edit_is_unavailable_on_an_app_tab("pressed", json!("Cmd+E"));
+}
+
+fn shortcut_edit_is_unavailable_on_an_app_tab(field: &'static str, value: serde_json::Value) {
     for (tab, app_tab) in [("menus", true), ("unknown", false)] {
+        let value = value.clone();
         let result = Rc::new(RefCell::new(None));
         let observed = result.clone();
         let drawn = Rc::new(Cell::new(false));
@@ -31,19 +46,14 @@ fn shortcut_replacement_is_unavailable_on_an_app_tab() {
             })];
             if observed.borrow().is_none() {
                 ShortcutsDialog::new(&mut keys).tabs(&mut tabs).set_json_field(ui, &mut state, "command", &json!("file.save")).unwrap();
-                let answer = ShortcutsDialog::new(&mut keys).tabs(&mut tabs).set_json_field(
-                    ui,
-                    &mut state,
-                    "replace",
-                    &json!({"old": "Cmd+S", "new": "Cmd+E"}),
-                );
+                let answer = ShortcutsDialog::new(&mut keys).tabs(&mut tabs).set_json_field(ui, &mut state, field, &value);
                 *observed.borrow_mut() = Some(answer);
             }
             ShortcutsDialog::new(&mut keys).tabs(&mut tabs).show(ui, &mut state);
         });
         fixture.settle();
         assert_eq!(drawn.get(), app_tab);
-        assert_eq!(result.borrow().as_ref().unwrap().is_err(), app_tab);
+        assert_eq!(result.borrow().as_ref().unwrap().is_err(), app_tab, "{field} on {tab}");
     }
 }
 
@@ -135,4 +145,33 @@ fn app_tabs_keep_overflow_when_the_labels_do_not_fit() {
     pointer::click(&mut frames, hidden.center(), &mut show);
     frames.idle(2, &mut show);
     assert!(frames.texts().iter().any(|text| text.text == "Toolbar tool visibility"), "the overflow choice opens the Toolbar page");
+}
+
+#[trial]
+fn the_controls_under_the_set_row_show_on_the_shortcuts_page_only() {
+    for (tab, shown) in [(None, true), (Some("menus"), false)] {
+        let drawn = Rc::new(Cell::new(false));
+        let controls_drawn = drawn.clone();
+        let mut keys = fixture::keymap(Platform::Mac);
+        let mut profiles = Profiles::default();
+        let builtins = fixture::builtins();
+        let mut state = match tab {
+            Some(tab) => DialogState::new().with_tab(tab),
+            None => DialogState::new(),
+        };
+        let mut fixture = Fixture::new(move |ui| {
+            let mut tabs = [DialogTab::new("menus", "Menus", |_| false)];
+            let controls_drawn = controls_drawn.clone();
+            ShortcutsDialog::new(&mut keys)
+                .sets(&mut profiles, &builtins)
+                .tabs(&mut tabs)
+                .under_sets(move |ui| {
+                    ui.label("Read at the next launch");
+                    controls_drawn.set(true);
+                })
+                .show(ui, &mut state);
+        });
+        fixture.settle();
+        assert_eq!(drawn.get(), shown, "{tab:?}");
+    }
 }

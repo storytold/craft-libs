@@ -42,6 +42,7 @@ jobs:
       tests: ${{ steps.select.outputs.tests }}
       filter: ${{ steps.select.outputs.filter }}
       audit: ${{ steps.audit.outputs.audit }}
+      codecs: ${{ steps.audit.outputs.codecs }}
       profile: ${{ steps.audit.outputs.profile }}
       deps-profile: ${{ steps.audit.outputs.deps-profile }}
     steps:
@@ -63,7 +64,7 @@ jobs:
           select-tests: true
           label: full-ci
       # Whether the selection reaches a replay-audit crate, which runs the Linux leg as a build job
-      # and three test shards (see `native`), and the hash of the profile overrides every test build
+      # and three or four test shards (see `native`), and the hash of the profile overrides every test build
       # passes (scripts/ci-workspace-tests.sh), which names the Workspace legs' cache entries:
       # rust-cache's key does not hash these files, and an entry built with other overrides would be
       # rebuilt in full on every run. Other events than a pull request check out only these files.
@@ -86,6 +87,7 @@ jobs:
           CRAFT_TEST_SKIP: ${{ steps.select.outputs.skip }}
         run: |
           echo "audit=$(bash scripts/ci-workspace-tests.sh audit)" >> "$GITHUB_OUTPUT"
+          echo "codecs=$(bash scripts/ci-workspace-tests.sh codecs)" >> "$GITHUB_OUTPUT"
           echo "profile=$(cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
           # An assignment, so a failure stops the step (`bash -e`) instead of naming every entry `v2-`.
           deps=$(python3 -I - <<'PY'
@@ -142,6 +144,7 @@ jobs:
         PROPTEST_CASES=64
         CRAFT_TESTS=${{ needs.platforms.outputs.tests }}
         CRAFT_TEST_FILTER=${{ needs.platforms.outputs.filter }}
+        CRAFT_IMAGE_CODECS=${{ needs.platforms.outputs.codecs }}
       setup-command: &setup bash scripts/ci-test-inputs.sh
       # The PhotoCraft corpora, keyed on the script that pins them: a hit skips the PhotoCraft
       # checkout and its xtask build (1:51 on Windows).
@@ -163,12 +166,13 @@ jobs:
         cargo clippy --workspace --all-targets --locked -- -D warnings
         cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # A selection that reaches a replay-audit crate builds once in a `build` job, which writes
-      # three nextest archives and then runs the doctests; three shard legs run them in parallel:
+      # three or four nextest archives and then runs the doctests; shard legs run them in parallel:
       # every selected test outside the replay audit's crates and craft-draw, those crates (run plainly,
-      # then the audit crates with the audit), and craft-image-codecs with default features. Any other selection
+      # then the audit crates with the audit), the crates with default features, and craft-image-codecs
+      # without TIFF when selected. Any other selection
       # (and every macOS and Windows leg) builds and runs in one leg. scripts/ci-workspace-tests.sh
       # holds every step.
-      test-shards: ${{ needs.platforms.outputs.audit == 'true' && 3 || 0 }}
+      test-shards: ${{ needs.platforms.outputs.audit == 'true' && (needs.platforms.outputs.codecs == 'true' && 4 || 3) || 0 }}
       shard-archives: ${{ needs.platforms.outputs.audit == 'true' }}
       archive-command: ${{ needs.platforms.outputs.audit == 'true' && 'bash scripts/ci-workspace-tests.sh archive' || '' }}
       after-archive-command: bash scripts/ci-workspace-tests.sh doctest

@@ -62,3 +62,51 @@ fn a_modals_strip_stands_for_the_hit_sink() {
     }
     assert!(sent.iter().all(|(_, command)| *command != ViewportCommand::StartDrag), "the platform moves the window, not the app: {sent:?}");
 }
+
+/// photocraft: Edit › Preferences, a dialog in an OS window of its own in a window the app frames, did not move by its
+/// title row: on Windows the platform answers the hit test there (a sink installed), and the sink had no drag area for
+/// the title row, so a press on it was a plain click.
+#[trial]
+fn a_dialog_in_its_own_window_moves_it_by_its_title_row() {
+    let shell = ShellInfo::default();
+    let shell = shell.clone().caps(shell.caps.union(Caps::OS_RESIZES_UNDECORATED));
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+    let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(640.0, 480.0));
+    windows.child_info(egui::ViewportInfo {
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(1.0),
+        ..Default::default()
+    });
+    let title = Cell::new(Rect::NOTHING);
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(vec![], events, |ui| {
+            let mut open = true;
+            let shown = Dialog::new("Preferences")
+                .resizable(true)
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .viewport()
+                .show(ui, |ui, _| {
+                    Block::new(Vec2::new(300.0, 200.0)).show(ui);
+                });
+            let rect = shown.output.response.rect;
+            title.set(Rect::from_min_size(rect.min, vec2(rect.width(), 40.0)));
+        })
+    };
+    let child = frame(vec![]).builders.iter().map(|(id, _)| *id).find(|id| *id != ViewportId::ROOT).expect("the dialog opened a window");
+    let host = WindowHost::of(&windows.ctx);
+    let _sink = host.install_hit_sink(child);
+    for _ in 0..4 {
+        frame(vec![]);
+    }
+    let regions = host.caption_regions(child).expect("the dialog's window registered its parts");
+    let on_title = Pos2::new(title.get().center().x + 60.0, title.get().top() + 16.0);
+    assert_eq!(regions.hit(on_title), Some(WindowHit::Move), "the title row is a drag area for the sink at {on_title:?}: {regions:?}");
+    // The close action at the row's end keeps its press: the platform does not move the window from it.
+    let on_close = Pos2::new(title.get().right() - 20.0, title.get().top() + 16.0);
+    assert_eq!(regions.hit(on_close), None, "the close action is no drag area at {on_close:?}: {regions:?}");
+}

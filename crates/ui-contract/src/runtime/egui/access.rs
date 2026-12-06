@@ -19,7 +19,8 @@ pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
 pub(crate) use patch::{write_label_patch, write_merge_patch, write_set_position, write_status};
 pub(crate) use text::{
-    NodeEnd, RunNode, TextNode, fold_widget, is_text_request, requested_selection, requested_value, write_run, write_selection, write_text,
+    NodeEnd, RunNode, TextNode, fold_widget, is_text_request, requested_insert, requested_selection, requested_value, write_run, write_selection,
+    write_text,
 };
 pub use tree::{AccessTree, Declared, NodeKey, is_interactive, name};
 
@@ -37,9 +38,17 @@ pub fn bounds(ctx: &Context, id: Id) -> Option<egui::Rect> {
 }
 
 /// Whether a widget on `layer` sits behind the open modal of `viewport`: a modal layer is open there and `layer` is
-/// not above it. The access tree and [`bounds`] both ask this, so automation never gets a rect the tree hides.
+/// not above it, by egui's modal and area order of the last finished pass, which hold every layer the tree showed in
+/// that pass, so automation never gets a rect the tree hides. That order puts a transformed body's sublayer directly
+/// above the layer it is a sublayer of, so the body is judged as that layer, as [`hide_behind_modal`] judges it.
 fn behind_modal(ctx: &Context, viewport: ViewportId, layer: egui::LayerId) -> bool {
-    crate::runtime::commands::modal_root(ctx, viewport).is_some() && !ctx.memory(|memory| memory.is_above_modal_layer(layer))
+    modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer))
+}
+
+/// Whether a modal is open in `viewport`, the running one: a framework modal layer, or a modal egui alone shows. The
+/// access tree ([`hide_behind_modal`]) and [`bounds`] both ask this.
+fn modal_open(ctx: &Context, viewport: ViewportId) -> bool {
+    crate::runtime::commands::modal_root(ctx, viewport).is_some() || ctx.memory(|memory| memory.top_modal_layer()).is_some()
 }
 
 /// The AccessKit id of a node, as a host test holds it.
@@ -215,6 +224,8 @@ struct Emitted {
     focus: Option<Id>,
     /// Components that offer a context menu this pass (a `Trigger::Context` opener on them).
     context: IdSet,
+    /// The sub-nodes of each component whose parts take context requests: they offer the component's context menu.
+    context_parts: IdMap<Vec<Id>>,
 }
 
 impl Emitted {
@@ -301,8 +312,9 @@ pub(crate) fn note_written(ctx: &Context, id: Id) {
 /// The pass-end step: the children of each node the runtime wrote follow the order the runtime emitted them in,
 /// which is reading order. Children the runtime never emitted follow them in egui's order. A folded text widget
 /// that holds key focus reports its owner's node as focused, unless the runtime reported another node this pass
-/// (the active item of a list the field drives).
-pub(crate) fn order_children(ctx: &Context) {
+/// (the active item of a list the field drives). Returns the ids of the nodes the runtime wrote, for
+/// [`hide_behind_modal`] once the overlay has ordered the pass's layers.
+pub(crate) fn order_children(ctx: &Context) -> IdSet {
     let viewport = pass::current_viewport(ctx);
     let emitted = pass_state::with::<Reported, _>(ctx, |reported| {
         reported.ended = Some(viewport);
@@ -321,25 +333,31 @@ pub(crate) fn order_children(ctx: &Context) {
         Some(node) => memory::put(ctx, focused_node_key(viewport), FocusedNode(node)),
         None => drop(memory::take::<FocusedNode>(ctx, focused_node_key(viewport))),
     }
-    hide_behind_modal(ctx, viewport, &emitted.written);
-    for parent in emitted.written {
-        ctx.accesskit_node_builder(parent, |node| {
+    for parent in &emitted.written {
+        ctx.accesskit_node_builder(*parent, |node| {
             let mut children = node.children().to_vec();
             children.sort_by_key(|id| emitted.order.get(&id.0).copied().unwrap_or(usize::MAX));
             node.set_children(children);
         });
     }
+    emitted.written
 }
 
-/// While a modal layer is open in `viewport`, hides the nodes the runtime wrote on layers below it: what sits behind
-/// a modal is inert for assistive technology, as it is for the pointer and the keys.
-fn hide_behind_modal(ctx: &Context, viewport: ViewportId, written: &IdSet) {
+/// While a modal layer is open in the running viewport, hides the nodes in `written` that the runtime wrote on layers
+/// below it: what sits behind a modal is inert for assistive technology, as it is for the pointer and the keys. Runs
+/// after the overlay's pass end, so a layer is judged against the pass's own top modal and layer order: a dialog that
+/// first shows over a modal, or as the modal under it finishes, is in the tree in its first frame.
+pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
+    let viewport = pass::current_viewport(ctx);
     // Without a modal nothing is behind one; this spares reading every written node's response.
-    if crate::runtime::commands::modal_root(ctx, viewport).is_none() {
+    if !modal_open(ctx, viewport) {
         return;
     }
     for id in written {
-        let behind = ctx.read_response(*id).is_some_and(|response| behind_modal(ctx, viewport, response.layer_id));
+        let Some(layer) = ctx.read_response(*id).map(|response| response.layer_id) else { continue };
+        // A layer the overlay does not order (an app panel) is judged by egui's modal gate.
+        let behind =
+            crate::runtime::overlay::below_pass_modal(ctx, layer).unwrap_or_else(|| !ctx.memory(|memory| memory.is_above_modal_layer(layer)));
         if behind {
             hide(ctx, *id);
         }
@@ -350,19 +368,48 @@ fn hide_behind_modal(ctx: &Context, viewport: ViewportId, written: &IdSet) {
 /// menu action. An opener that runs after the component reported (a context menu hung on its response after `show`)
 /// adds the action to the node written already: only the node's own write clears its actions, and that ran.
 pub(crate) fn offer_context_menu(ctx: &Context, id: Id) {
-    let written = with_emitted(ctx, |emitted| {
+    let (written, parts) = with_emitted(ctx, |emitted| {
         emitted.context.insert(id);
-        emitted.written.contains(&id)
+        (emitted.written.contains(&id), emitted.context_parts.get(&id).cloned().unwrap_or_default())
     });
     if written {
         ctx.accesskit_node_builder(id, |node| node.add_action(accesskit::Action::ShowContextMenu));
     }
+    for part in parts {
+        ctx.accesskit_node_builder(part, |node| node.add_action(accesskit::Action::ShowContextMenu));
+    }
     crate::runtime::replay::journal(ctx, || id, |ctx, &id| offer_context_menu(ctx, id));
+}
+
+/// Records that the sub-node `node` of the component `owner` belongs to a part that takes context requests: a
+/// request on the part is one on `owner`, so the sub-node offers `owner`'s context menu, whether the opener runs
+/// before or after the component reports. A sub-node the runtime did not write offers nothing.
+pub(crate) fn offer_part_context_menu(ctx: &Context, owner: Id, node: Id) {
+    let offered = with_emitted(ctx, |emitted| {
+        if !emitted.written.contains(&node) {
+            return false;
+        }
+        emitted.context_parts.entry(owner).or_default().push(node);
+        emitted.context.contains(&owner)
+    });
+    if offered {
+        ctx.accesskit_node_builder(node, |node| node.add_action(accesskit::Action::ShowContextMenu));
+    }
+    crate::runtime::replay::journal(ctx, || (owner, node), |ctx, &(owner, node)| offer_part_context_menu(ctx, owner, node));
 }
 
 /// Whether `id` has a `Trigger::Context` opener recorded in this pass.
 pub(crate) fn offers_context_menu(ctx: &Context, id: Id) -> bool {
     with_emitted(ctx, |emitted| emitted.context.contains(&id))
+}
+
+/// The move an AccessKit increment (forward) or decrement (back) asks of a numeric part; `None` for any other action.
+pub(crate) fn step_move(action: accesskit::Action) -> Option<craft_behavior::NavMove> {
+    match action {
+        accesskit::Action::Increment => Some(craft_behavior::NavMove::Forward),
+        accesskit::Action::Decrement => Some(craft_behavior::NavMove::Back),
+        _ => None,
+    }
 }
 
 /// Turns AccessKit output on, so every viewport's pass settles an update ([`settle_output`]) that automation reads

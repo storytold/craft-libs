@@ -119,16 +119,16 @@ impl Body<'_> {
         }
     }
 
-    /// The hex field: an entry sets the colour with the edited colour's alpha.
+    /// The hex field: an entry sets the colour with the edited colour's alpha. It is empty for a host's `edited(None)`.
     fn hex(&mut self, ui: &mut Ui) {
         let color = self.color();
-        let words = self.words;
+        let (words, shown) = (self.words, self.shown(color.to_rgba()));
         let edit = Field::new(words.hex_color.clone())
             .side(HexField::hash_label())
-            .show(ui, |ui, _| TextField::hex(words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui))
+            .show(ui, |ui, _| TextField::hex(words.hex_color.clone(), Bind::given(shown)).show(ui))
             .inner;
         for event in edit.into_iter().flat_map(|edit| edit.events) {
-            self.push(self.target, event.map(|rgba| PickedColor::rgb(Srgba::from(rgba).with_alpha(color.a))));
+            self.push_from_complete(self.target, event.map(|rgba| PickedColor::rgb(Srgba::from(rgba).with_alpha(color.a))));
         }
     }
 
@@ -206,6 +206,9 @@ impl Body<'_> {
     fn set_color(&mut self, target: PanelTarget, color: Srgba) {
         let before = self.colors[target.index()];
         let name = self.words.title.as_str();
-        self.push(target, EditEvent::set(Mixed::Same(PickedColor::rgb(before)), PickedColor::rgb(color.with_alpha(before.a)), name.into(), None));
+        self.push_from_complete(
+            target,
+            EditEvent::set(Mixed::Same(PickedColor::rgb(before)), PickedColor::rgb(color.with_alpha(before.a)), name.into(), None),
+        );
     }
 }

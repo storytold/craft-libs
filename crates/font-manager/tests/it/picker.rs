@@ -10,7 +10,7 @@ use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
 use craft_font_manager::missing::MissingFontsWords;
 use craft_font_manager::picker::{
     FamilyInfos, FamilySet, FilterLayout, FontClass, FontFilters, FontPicker, FontPickerKind, FontPickerSettings, FontPickerWords, FontPreviewSize,
-    FontScript, HostFontGroup, HostFontRow, MissingAdvice, SIMILAR_COUNT, SampleText, family_rows,
+    FontScript, HostFontGroup, HostFontRow, MissingAdvice, NameClick, SIMILAR_COUNT, SampleText, family_rows,
 };
 use craft_font_manager::{Catalog, FontEnv};
 use craft_theme::{Contrast, Mode};
@@ -44,6 +44,8 @@ struct Seen {
     rested: Vec<String>,
     /// The family the open list proposes as a live preview, as the last pass reported it.
     preview: Option<String>,
+    /// The style the preview shows, as the pass that last reported a preview gave it.
+    preview_style: Option<String>,
     actions: Vec<usize>,
     /// The id of the shown picker, as the last pass reported it.
     id: Option<egui::Id>,
@@ -97,8 +99,11 @@ fn rig_full(
         }
         let out = picker.show(ui);
         match out.preview {
-            Preview::Shows(family) => seen.preview = Some(family),
-            Preview::Ended => seen.preview = None,
+            Preview::Shows(family) => {
+                seen.preview = Some(family);
+                seen.preview_style = out.preview_style;
+            }
+            Preview::Ended => (seen.preview, seen.preview_style) = (None, None),
             _ => {}
         }
         if let Some(family) = out.picked {
@@ -163,6 +168,160 @@ fn a_style_row_under_an_expanded_family_picks_family_and_style_once() {
 
     open(&mut fx);
     assert!(!present(&fx, "SemiBold"), "the expanded set is gone when the list reopens");
+}
+
+/// The rows a typed query lists: Hack is listed only when the query does not narrow the list to Inter.
+fn hack_listed(fx: &Fixture) -> bool {
+    fx.by_label("Favorite Hack").is_some()
+}
+
+/// A click on a family's disclosure or star while a typed query filters the list keeps the query, the field's focus
+/// and the narrowed list; a style row picked then picks that family and style.
+#[trial]
+fn a_typed_query_stays_while_a_family_opens_its_styles_or_takes_a_star() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Int");
+    fx.settle();
+    assert!(!hack_listed(&fx), "the query narrows the list to Inter");
+
+    let expand = fx.by_label("Expand Inter").expect("Inter's disclosure");
+    fx.click(&expand);
+    fx.settle();
+    assert!(present(&fx, "SemiBold"), "the open family lists its styles");
+    assert!(!hack_listed(&fx), "the list stays narrowed by the query");
+    assert!(present(&fx, "Int"), "the field keeps the typed query");
+
+    let star = fx.by_label("Favorite Inter").expect("Inter's star");
+    fx.click(&star);
+    fx.settle();
+    assert!(!hack_listed(&fx), "a star keeps the query too");
+    assert!(present(&fx, "SemiBold"), "and the open family");
+
+    // Typing goes on in the field: the focus stayed there.
+    fx.type_text("e");
+    fx.settle();
+    assert!(present(&fx, "Inte"), "the field takes the next letter");
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked yet");
+
+    let style = fx.by_label("SemiBold").expect("the style row");
+    fx.click(&style);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("SemiBold".to_owned()))], "the style row picks family and style");
+    assert!(!present(&fx, "SemiBold"), "the list closed");
+}
+
+/// A typed query that names a family whole stays as typed through a click on its disclosure: the caret stays at its
+/// end, so Backspace takes one letter and the query still narrows the list.
+#[trial]
+fn a_whole_family_name_typed_keeps_its_caret_through_a_disclosure_click() {
+    let (mut fx, _) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Inter");
+    fx.settle();
+    let expand = fx.by_label("Expand Inter").expect("Inter's disclosure");
+    fx.click(&expand);
+    fx.settle();
+    fx.key(Key::Backspace, Modifiers::NONE);
+    fx.settle();
+    assert!(present(&fx, "Inte"), "Backspace takes the last letter of the query");
+    assert!(!hack_listed(&fx), "the query still narrows the list");
+}
+
+/// A row of the family the field already shows, picked over a typed query, closes the list and puts the family's name
+/// back in the field.
+#[trial]
+fn picking_the_current_family_over_a_query_shows_its_name_again() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    seen.borrow_mut().family = "Inter".to_owned();
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Int");
+    fx.settle();
+    let star = fx.by_label("Favorite Inter").expect("Inter's star");
+    fx.click(&star);
+    fx.settle();
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.click(&inter);
+    fx.settle();
+    assert!(fx.by_label("Favorite Inter").is_none(), "the list closed");
+    assert!(!present(&fx, "Int"), "the query is gone from the field");
+    assert!(present(&fx, "Inter"), "the field shows the family again");
+}
+
+/// A style row of another family picked over a typed query, in a field that shows a mixed selection or one other
+/// family, closes the list and shows the picked family's name in place of the query.
+#[trial]
+fn picking_another_family_over_a_query_shows_its_name() {
+    for mixed in [true, false] {
+        let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]);
+        let mut family = if mixed { craft_behavior::Mixed::<String>::Mixed } else { craft_behavior::Mixed::Same("Hack".to_owned()) };
+        let mut fx = Fixture::new(move |ui| {
+            FontPicker::new("Font family", Bind::bound_mixed(&mut family), &catalog).show(ui);
+        });
+        fx.in_room(Room::Window);
+        fx.settle();
+        let field = fx.by_label("Font family").expect("the family field");
+        fx.click(&field);
+        fx.settle();
+        fx.type_text("Int");
+        fx.settle();
+        let expand = fx.by_label("Expand Inter").expect("Inter's disclosure");
+        fx.click(&expand);
+        fx.settle();
+        let style = fx.by_label("SemiBold").expect("the style row");
+        fx.click(&style);
+        fx.settle();
+        assert!(!present(&fx, "SemiBold"), "the list closed (mixed: {mixed})");
+        assert!(!present(&fx, "Int"), "the query is gone from the field (mixed: {mixed})");
+        let field = fx.by_role(craft_ui::runtime::access::Role::COMBO_BOX).into_iter().next().expect("the family field");
+        assert_eq!(fx.tree().value_of(field.node), Some("Inter"), "the field shows the picked family (mixed: {mixed})");
+    }
+}
+
+/// A style row shows the sample in its own face: SemiBold's sample is wider than the regular face's at one size.
+#[trial]
+fn a_style_row_samples_the_text_in_its_own_face() {
+    let (mut fx, _) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), vec![]);
+    open(&mut fx);
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.access(AccessActionKind::Expand, &inter);
+    fx.settle();
+    let sample = fx.by_label("Inter SemiBold: Sample").expect("the style row has a sample");
+    let family = fx.by_label("Inter: Sample").expect("the family row's sample");
+    let ink = |rect: egui::Rect| {
+        fx.texts().iter().find(|painted| painted.text == "Sample" && rect.contains(painted.rect.center())).map(|painted| painted.rect)
+    };
+    let (bold, regular) = (ink(sample.rect).expect("SemiBold's sample is painted"), ink(family.rect).expect("Inter's sample is painted"));
+    assert!((bold.height() - regular.height()).abs() < 0.5, "both samples are set at one size: {bold:?} {regular:?}");
+    assert!(bold.width() > regular.width(), "the style's sample is drawn in the heavier face: {bold:?} {regular:?}");
+}
+
+/// The lead on a style row previews its family in that style; back on the family row the preview has no style.
+#[trial]
+fn a_style_row_under_the_pointer_previews_its_style() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), vec![]);
+    open(&mut fx);
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.access(AccessActionKind::Expand, &inter);
+    fx.settle();
+    let style = fx.by_label("SemiBold").expect("the style row");
+    fx.frame(vec![Event::PointerMoved(style.center())]);
+    fx.settle();
+    assert_eq!(seen.borrow().preview.as_deref(), Some("Inter"), "the style row previews its family");
+    assert_eq!(seen.borrow().preview_style.as_deref(), Some("SemiBold"), "in the hovered style");
+
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.frame(vec![Event::PointerMoved(inter.center())]);
+    fx.settle();
+    assert_eq!(seen.borrow().preview.as_deref(), Some("Inter"));
+    assert_eq!(seen.borrow().preview_style, None, "the family row previews no style of its own");
 }
 
 #[trial]
@@ -350,6 +509,141 @@ fn the_closed_fields_wheel_steps_one_family_per_line_through_the_filtered_order_
     assert_eq!(seen.borrow().picks, [(all[2].clone(), None)]);
 }
 
+/// A huge or non-finite wheel delta takes at most one pass over the stops. The step counter fails the test on the
+/// first step past the last stop, so a walk that would run on stops there.
+#[trial]
+fn a_huge_or_non_finite_wheel_delta_takes_at_most_one_pass_over_the_stops() {
+    let len = 3;
+    let cases = [
+        (1e30, Some(0)),
+        (-1e30, Some(2)),
+        (f64::MAX, Some(0)),
+        (-3.0, Some(2)),
+        (1.4, Some(0)),
+        (f64::INFINITY, Some(1)),
+        (f64::NEG_INFINITY, Some(1)),
+        (f64::NAN, Some(1)),
+    ];
+    for (along, reached) in cases {
+        let mut steps = 0;
+        let stop = craft_font_manager::picker::wheel_walk(len, Some(1), along, |stop, forward| {
+            steps += 1;
+            assert!(steps <= len, "a delta of {along} took more than one pass over {len} stops");
+            stop.map(|at: usize| if forward { (at + 1).min(len - 1) } else { at.saturating_sub(1) })
+        });
+        assert_eq!(stop, reached, "a delta of {along}");
+    }
+}
+
+#[trial]
+fn an_arrow_and_an_opposite_wheel_notch_in_one_pass_stay_two_edits() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let (mut fx, seen) = rig(three_faces(), vec![]);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    let down = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let up = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: false, repeat: false, modifiers: Modifiers::NONE };
+    fx.frame(vec![down, wheel_lines(1.0)]);
+    fx.frame(vec![up]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[0], "the wheel steps back to the start");
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None), (all[0].clone(), None)], "the arrow and the wheel each pick once");
+}
+
+#[trial]
+fn a_deferred_wheel_notch_replays_before_the_next_arrow() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    for replay_on_idle in [false, true] {
+        let (mut fx, seen) = rig(three_faces(), vec![]);
+        seen.borrow_mut().family = all[0].clone();
+        aim_at_field(&mut fx);
+        let down = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let up = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: false, repeat: false, modifiers: Modifiers::NONE };
+        fx.frame(vec![down.clone(), wheel_lines(1.0)]);
+        assert_eq!(seen.borrow().family, all[1], "the first arrow steps forward");
+        if replay_on_idle {
+            fx.frame(vec![]);
+            assert_eq!(seen.borrow().family, all[0], "the idle frame replays the deferred wheel notch");
+            assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "the wheel run stays open on the idle frame");
+        }
+        fx.frame(vec![up.clone(), down]);
+        assert_eq!(seen.borrow().family, all[0], "the deferred wheel steps back before the next arrow");
+        fx.frame(vec![up]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().family, all[1], "the second arrow steps forward again");
+        assert_eq!(
+            seen.borrow().picks,
+            [(all[1].clone(), None), (all[0].clone(), None), (all[1].clone(), None)],
+            "the arrows and the deferred wheel each pick once"
+        );
+    }
+}
+
+#[trial]
+fn queued_arrows_survive_a_wheel_commit_that_clears_the_host_row() {
+    let catalog = three_faces();
+    let all = listed(&catalog, &FontFilters::default(), &[]);
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let filtered = Rc::clone(&filters);
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let shown = Rc::clone(&seen);
+    let mut current_host = Some("document".to_owned());
+    let rows = [HostFontRow::face("document", "Document Sans", None)];
+    let mut fx = Fixture::new(move |ui| {
+        let mut seen = shown.borrow_mut();
+        let mut filters = filtered.borrow_mut();
+        let groups = [HostFontGroup::new(None, &rows)];
+        let mut picker = FontPicker::new("Font family", Bind::bound(&mut seen.family), &catalog).filters(Bind::bound(&mut filters)).host(&groups);
+        if let Some(key) = &current_host {
+            picker = picker.current_host(key.clone());
+        }
+        let out = picker.show(ui);
+        if let Some(family) = out.picked {
+            current_host = None;
+            seen.picks.push((family, out.picked_style));
+        }
+        seen.host_picks.extend(out.host_picked);
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[0], "the wheel proposes the first family from the host row");
+    assert!(seen.borrow().picks.is_empty(), "the wheel has not committed");
+
+    filters.borrow_mut().script = Some(FontScript::Latin);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    assert!(jobs.waiting() > 0, "the arrows wait for font information");
+    assert!(seen.borrow().picks.is_empty(), "the wheel stays open while the arrows wait");
+    jobs.run_all();
+    fx.settle();
+    assert_eq!(seen.borrow().family, all[2], "both queued arrows advance after the host row clears");
+    assert_eq!(seen.borrow().picks, [(all[0].clone(), None), (all[2].clone(), None)], "the wheel and queued arrows each commit once");
+    assert!(seen.borrow().host_picks.is_empty(), "the queued arrows pick families");
+}
+
+#[trial]
+fn a_host_family_change_discards_the_deferred_wheel_notch_after_an_arrow() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let (mut fx, seen) = rig(three_faces(), vec![]);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    let down = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let up = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: false, repeat: false, modifiers: Modifiers::NONE };
+    fx.frame(vec![down, wheel_lines(1.0)]);
+    assert_eq!(seen.borrow().family, all[1], "the arrow steps forward before the wheel replays");
+    seen.borrow_mut().family = all[2].clone();
+    fx.frame(vec![up]);
+    assert_eq!(seen.borrow().family, all[2], "the deferred wheel leaves the host's replacement family unchanged");
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[2]);
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "only the arrow picks a family");
+}
+
 #[trial]
 fn a_script_filter_keeps_only_the_families_whose_face_covers_the_script() {
     let catalog = three_faces();
@@ -383,6 +677,65 @@ fn a_thai_and_a_cjk_face_each_pass_their_own_scripts_filter() {
         "Japanese: {japanese:?}"
     );
     assert!(!thai.iter().chain(&japanese).any(|family| family.contains("Inter")), "Inter covers neither");
+}
+
+/// A face named `family` whose `cmap` maps the basic Latin letters and `extra`: only the tables the catalog and the
+/// coverage read, with an empty `glyf` so it counts as drawable.
+fn face_mapping(family: &str, extra: &[char]) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::tables::cmap::Cmap;
+    use write_fonts::tables::maxp::Maxp;
+    use write_fonts::tables::name::{Name, NameRecord};
+    use write_fonts::tables::os2::Os2;
+    use write_fonts::types::{GlyphId, NameId, Tag};
+
+    let chars: Vec<char> = ('A'..='Z').chain('a'..='z').chain(extra.iter().copied()).collect();
+    let cmap = Cmap::from_mappings(chars.iter().zip(1u32..).map(|(&c, g)| (c, GlyphId::new(g)))).expect("a cmap");
+    let mut records = vec![
+        NameRecord::new(3, 1, 0x409, NameId::new(1), family.to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(2), "Regular".to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(4), format!("{family} Regular").into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(6), format!("{}-Regular", family.replace(' ', "")).into()),
+    ];
+    records.sort_by_key(|r| r.name_id);
+    let mut builder = FontBuilder::new();
+    builder.add_table(&Name::new(records)).expect("name");
+    builder.add_table(&Os2 { us_weight_class: 400, us_width_class: 5, ..Default::default() }).expect("OS/2");
+    builder.add_table(&cmap).expect("cmap");
+    builder.add_table(&Maxp::new(u16::try_from(chars.len() + 1).expect("few glyphs"))).expect("maxp");
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    builder.build()
+}
+
+/// An Indic script is read from the face's `cmap` (KA and vowel sign AA); no code page marks it. A face with
+/// Devanagari passes the Devanagari filter, not the Gujarati one, and Latin-only and Thai faces pass neither.
+#[trial]
+fn an_indic_face_passes_its_own_scripts_filter() {
+    const THAI: &[u8] = include_bytes!("../../../font-subset/tests/data/sarabun/Sarabun-Regular.ttf");
+    let deva = face_mapping("Test Devanagari", &['\u{0915}', '\u{093E}']);
+    // A lone KA, as a symbol font might carry, is not coverage.
+    let ka_only = face_mapping("Test Lone Ka", &['\u{0A95}']);
+    let catalog = catalog_of(&[INTER_REGULAR, THAI, &deva, &ka_only]);
+    let with = |script: FontScript| {
+        let mut filters = FontFilters::default();
+        filters.script = Some(script);
+        listed(&catalog, &filters, &[])
+    };
+    let devanagari = with(FontScript::Devanagari);
+    assert!(devanagari.iter().any(|family| family.contains("Test Devanagari")), "Devanagari: {devanagari:?}");
+    assert!(!devanagari.iter().any(|family| family.contains("Inter") || family.contains("Sarabun")), "Devanagari: {devanagari:?}");
+    assert!(with(FontScript::Gujarati).is_empty(), "nothing covers Gujarati: {:?}", with(FontScript::Gujarati));
+}
+
+/// A served family has no local face, so its scripts are unknown: a script filter keeps it listed.
+#[trial]
+fn a_script_filter_keeps_a_served_family() {
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::Thai);
+    let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), vec!["Gotham".to_owned()], FontPickerSettings::default(), Some(filters));
+    open(&mut fx);
+    assert!(present(&fx, "Gotham"), "the served family lists");
+    assert!(!present(&fx, "Inter"), "a local family without Thai is filtered out");
 }
 
 #[trial]
@@ -643,6 +996,64 @@ fn clicking_the_font_field_selects_all_without_opening_dropdown_and_chevron_togg
     assert!(!present(&fx, all), "dropdown closes on chevron click toggle");
 }
 
+/// A plain box whose name click opens the list (a slide editor's font box) opens it on the first click on the name,
+/// with the name selected so typing replaces it; the default plain box does not.
+#[trial]
+fn a_plain_box_that_opens_on_a_name_click_opens_the_list_and_selects_the_name() {
+    let words = FontPickerWords::default();
+    let all = words.all_fonts.as_str().to_owned();
+    let open_after_click = |name_click: NameClick| {
+        let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
+        let family = Rc::new(RefCell::new(String::from("Inter")));
+        let shown = Rc::clone(&family);
+        let mut fx = Fixture::new(move |ui| {
+            FontPicker::new("Font family", Bind::bound(&mut *shown.borrow_mut()), &catalog)
+                .kind(FontPickerKind::Plain)
+                .name_click(name_click)
+                .show(ui);
+        });
+        fx.in_room(Room::Window);
+        fx.settle();
+        let field = fx.by_label("Font family").expect("the family field");
+        fx.click(&field);
+        fx.settle();
+        let open = present(&fx, &all);
+        fx.type_text("Ha");
+        fx.settle();
+        (open, fx)
+    };
+    let (default_open, _) = open_after_click(NameClick::ByKind);
+    assert!(!default_open, "the default plain box opens nothing on a name click");
+    let (open, fx) = open_after_click(NameClick::OpensList);
+    assert!(open, "a name click opens the list");
+    assert!(present(&fx, "Hack"), "typing replaces the selected name and filters the list to it");
+}
+
+/// An accessibility Click on the name (what a screen reader or an automation client sends) is a click on it: the box
+/// that opens on a name click opens its list, with the name selected so typing replaces it.
+#[trial]
+fn an_access_click_on_the_name_opens_the_list_as_a_pointer_click_does() {
+    let words = FontPickerWords::default();
+    let all = words.all_fonts.as_str().to_owned();
+    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
+    let family = Rc::new(RefCell::new(String::from("Inter")));
+    let shown = Rc::clone(&family);
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut *shown.borrow_mut()), &catalog)
+            .kind(FontPickerKind::Plain)
+            .name_click(NameClick::OpensList)
+            .show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.access(AccessActionKind::Click, &field).settle();
+    assert!(present(&fx, &all), "an access Click on the name opens the list");
+    fx.type_text("Ha");
+    fx.settle();
+    assert!(present(&fx, "Hack"), "typing replaces the selected name and filters the list to it");
+}
+
 #[trial]
 fn clicking_the_focused_plain_box_places_caret_instead_of_selecting_all() {
     let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
@@ -860,7 +1271,7 @@ fn mesh_tints(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<egui::Colo
 }
 
 /// The painted tint colours of the missing-font warning icon in `mode`/`contrast`, enabled or disabled, together with
-/// the theme's `status.warn.fg`, `text.normal` and `text.disabled` colours.
+/// the theme's `status.warn.solid` (at 3:1 on the well), `text.normal` and `text.disabled` colours.
 fn missing_warning_colors(
     mode: craft_theme::Mode,
     contrast: craft_theme::Contrast,
@@ -884,36 +1295,38 @@ fn missing_warning_colors(
             .shown_as("Inter")
             .enabled(enabled)
             .show(ui);
-        held.set((Some(out.edit.response.id), color(tokens.status.warn.fg.0), color(tokens.text.normal.0), color(tokens.text.disabled.0)));
+        // The warning ink: the solid, pushed to the non-text minimum on the field's well.
+        let warn = craft_theme::ensure_contrast(tokens.status.warn.solid, tokens.surface.sunken, craft_theme::non_text_contrast_min(contrast));
+        held.set((Some(out.edit.response.id), color(warn.0), color(tokens.text.normal.0), color(tokens.text.disabled.0)));
     });
     fx.theme(mode, contrast);
     fx.in_room(Room::Window);
     fx.settle();
-    let (id, warn_fg, text_normal, text_disabled) = seen.get();
+    let (id, warn_solid, text_normal, text_disabled) = seen.get();
     let picker = id.expect("the picker");
     let mark = fx.part_rect(picker, PartKey::new("missing")).expect("the field carries a mark while the family is not installed");
     let mut tints = Vec::new();
     mesh_tints(&fx.frame_shapes(), mark, &mut tints);
     tints.dedup();
-    (tints, warn_fg, text_normal, text_disabled)
+    (tints, warn_solid, text_normal, text_disabled)
 }
 
 #[trial]
-fn the_missing_font_warning_icon_paints_in_status_warn_fg_and_dims_when_disabled() {
+fn the_missing_font_warning_icon_paints_in_status_warn_solid_and_dims_when_disabled() {
     use craft_theme::{Contrast, Mode};
 
     for (mode, contrast) in [(Mode::Light, Contrast::Standard), (Mode::Dark, Contrast::Standard), (Mode::Dark, Contrast::High)] {
-        let (tints, warn_fg, text_normal, _) = missing_warning_colors(mode, contrast, true);
-        assert_ne!(warn_fg, text_normal, "{mode:?} {contrast:?}: warning ink differs from neutral text ink");
+        let (tints, warn_solid, text_normal, _) = missing_warning_colors(mode, contrast, true);
+        assert_ne!(warn_solid, text_normal, "{mode:?} {contrast:?}: warning ink differs from neutral text ink");
         assert!(!tints.is_empty(), "{mode:?} {contrast:?}: the missing-font warning icon paints");
         assert!(
-            tints.iter().all(|tint| *tint == warn_fg),
-            "{mode:?} {contrast:?}: the warning icon paints in status.warn.fg {warn_fg:?}, not {tints:?}"
+            tints.iter().all(|tint| *tint == warn_solid),
+            "{mode:?} {contrast:?}: the warning icon paints in status.warn.solid {warn_solid:?}, not {tints:?}"
         );
     }
 
-    let (tints, warn_fg, _, text_disabled) = missing_warning_colors(Mode::Dark, Contrast::Standard, false);
-    assert_ne!(text_disabled, warn_fg, "disabled ink differs from warning ink");
+    let (tints, warn_solid, _, text_disabled) = missing_warning_colors(Mode::Dark, Contrast::Standard, false);
+    assert_ne!(text_disabled, warn_solid, "disabled ink differs from warning ink");
     assert!(!tints.is_empty(), "a disabled picker still paints its warning icon");
     assert!(
         tints.iter().all(|tint| *tint == text_disabled),
@@ -1060,20 +1473,27 @@ const SAMPLE_TEXTS: [(&str, &str, &str); 2] = [("selection", "Selected Text", "H
 /// An open library list in the `Chips` layout over Inter, keeping `settings`, with the host's sample texts when
 /// `offered` and "Hello" as the preview text.
 fn sample_texts_rig(settings: Rc<RefCell<FontPickerSettings>>, offered: bool) -> Fixture {
+    sample_texts_rig_with(settings, offered, Some(FontFilters::default()))
+}
+
+/// [`sample_texts_rig`] with the filters bound only when `filters` is given.
+fn sample_texts_rig_with(settings: Rc<RefCell<FontPickerSettings>>, offered: bool, filters: Option<FontFilters>) -> Fixture {
     let catalog = catalog_of(&[INTER_REGULAR]);
     let mut family = "Inter".to_owned();
-    let mut filters = FontFilters::default();
+    let mut filters = filters;
     let mut fx = Fixture::new(move |ui| {
         let texts: Vec<SampleText<'_>> =
             if offered { SAMPLE_TEXTS.iter().map(|(key, label, text)| SampleText::new(key, *label, text)).collect() } else { Vec::new() };
         let mut settings = settings.borrow_mut();
-        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+        let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
             .settings(Bind::bound(&mut settings))
-            .filters(Bind::bound(&mut filters))
             .filter_layout(FilterLayout::Chips)
             .preview_text("Hello")
-            .sample_texts(&texts)
-            .show(ui);
+            .sample_texts(&texts);
+        if let Some(filters) = filters.as_mut() {
+            picker = picker.filters(Bind::bound(filters));
+        }
+        picker.show(ui);
     });
     fx.in_room(Room::Window);
     fx.settle();
@@ -1112,6 +1532,23 @@ fn the_sample_text_dropdown_picks_what_every_sample_shows() {
     let fx = sample_texts_rig(stored("word"), false);
     assert!(fx.by_label("Sample Text").is_none(), "without the host's sample texts there is no dropdown");
     assert!(fx.by_label("Inter: Hello").is_some(), "without sample texts the rows show the preview text");
+}
+
+/// A library list in the `Chips` layout without bound filters still offers the Sample Text dropdown, and a choice
+/// from it changes every row.
+#[trial]
+fn the_sample_text_dropdown_shows_without_bound_filters() {
+    let settings = Rc::new(RefCell::new(FontPickerSettings::default()));
+    let mut fx = sample_texts_rig_with(Rc::clone(&settings), true, None);
+    assert!(fx.by_label("Inter: Hello").is_some(), "the rows show the first sample text");
+    let dropdown = fx.by_label("Sample Text").expect("the sample text dropdown without bound filters");
+    fx.click(&dropdown);
+    fx.settle();
+    let word = fx.by_label("Word").expect("the dropdown lists the host's sample texts");
+    fx.click(&word);
+    fx.settle();
+    assert_eq!(settings.borrow().sample_text.as_deref(), Some("word"), "the choice is kept in the settings");
+    assert!(fx.by_label("Inter: Abc").is_some(), "the row follows the chosen sample text");
 }
 
 /// The repository's Noto Sans CJK SC subset (CFF): its line (hhea 1160/-288) is taller than Inter's.
@@ -1339,13 +1776,79 @@ fn east_asian_script_filter_keeps_cjk_faces_and_narrows_a_plain_picker() {
             .filters(Bind::given(filters.clone()))
             .show(ui);
     });
+    // The script reads run as host jobs; the trial runs them itself before reading the rows.
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
     fx.in_room(Room::Window);
     fx.settle();
     open(&mut fx);
+    while jobs.run_all() > 0 {
+        fx.settle();
+    }
 
     let words = FontPickerWords::default();
     assert!(!present(&fx, words.clear_all.as_str()), "plain picker keeps the filter bar hidden");
     assert!(present(&fx, "Noto Sans CJK SC"), "plain picker with East Asian filter lists CJK font");
     assert!(!present(&fx, "Inter"), "plain picker with East Asian filter excludes Latin font");
     assert!(!present(&fx, "Sarabun"), "plain picker with East Asian filter excludes Thai font");
+}
+
+/// In the `Toolbar` layout the host's scripts make a Script select in the filter row: a pick from it narrows the
+/// list to the faces of that script, as the script chips do in the `Chips` layout.
+#[trial]
+fn the_toolbar_script_select_filters_by_script() {
+    let deva = face_mapping("Test Devanagari", &['\u{0915}', '\u{093E}']);
+    let catalog = catalog_of(&[INTER_REGULAR, &deva]);
+    let picked = Rc::new(RefCell::new(FontFilters::default()));
+    let kept = Rc::clone(&picked);
+    let mut family = "Inter".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let mut filters = kept.borrow_mut();
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .filters(Bind::bound(&mut filters))
+            .scripts(&[FontScript::Latin, FontScript::Devanagari])
+            .show(ui);
+    });
+    // The script reads run as host jobs; the trial runs them itself, so the list is read when it is checked.
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    let inters = |fx: &Fixture| fx.texts().iter().filter(|painted| painted.text.contains("Inter")).count();
+    let before = inters(&fx);
+    let select = fx.by_label("Script").expect("the Script select in the toolbar row");
+    fx.click(&select);
+    fx.settle();
+    let devanagari = fx.by_label("Devanagari").expect("the select lists the host's scripts");
+    fx.click(&devanagari);
+    fx.settle();
+    assert_eq!(picked.borrow().script, Some(FontScript::Devanagari), "the pick is the filters' script");
+    while jobs.run_all() > 0 {
+        fx.settle();
+    }
+    assert!(present(&fx, "Test Devanagari"), "the Devanagari family is listed once the reads finished");
+    assert!(inters(&fx) < before, "a Latin-only family leaves the list ({} of {before} left)", inters(&fx));
+}
+
+/// A kept script the host no longer offers still narrows the list, so the closed Script select names it rather than
+/// showing a blank face.
+#[trial]
+fn the_toolbar_script_select_names_a_kept_script_the_host_does_not_offer() {
+    let catalog = catalog_of(&[INTER_REGULAR]);
+    let mut family = "Inter".to_owned();
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::Thai);
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .filters(Bind::bound(&mut filters))
+            .scripts(&[FontScript::Latin, FontScript::Devanagari])
+            .show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    assert!(present(&fx, "Thai"), "the closed select names the kept script");
 }

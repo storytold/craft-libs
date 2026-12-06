@@ -3,8 +3,8 @@
 //!
 //! wgpu's default uncaptured-error handler panics, and `Device::poll` panics on a lost device
 //! whatever the handler. [`DeviceHealth::watch`] replaces the handler with one that records the
-//! fault and registers the device-lost callback, and the polls here run only while the device is
-//! healthy, catching the poll's panic as a last resort. Every GPU entry point checks
+//! fault and registers the device-lost callback. [`DeviceHealth::probe`] keeps polling until
+//! that callback runs or a poll panics. Every GPU entry point checks
 //! [`DeviceHealth::fault`] first.
 //!
 //! Builds for the web too: the callbacks only touch atomics and a mutex.
@@ -101,8 +101,10 @@ struct Inner {
     /// The first other error.
     error: OnceLock<String>,
     errors: AtomicU64,
-    /// wgpu itself reported the device lost (see [`DeviceHealth::device_lost`]).
+    /// A device loss was confirmed (see [`DeviceHealth::device_lost`]).
     device_lost: AtomicBool,
+    /// The device-lost callback ran or a poll panicked.
+    polling_stopped: AtomicBool,
 }
 
 /// Shared health flag of one wgpu device. Cheap to clone; every clone sees the same state.
@@ -137,8 +139,8 @@ impl DeviceHealth {
             };
             log::error!("wgpu device lost ({reason:?}): {detail}");
             // The loss first: a caller that sees `device_lost` then also sees the fault.
-            lost.mark(Fault::Lost(detail));
-            lost.0.device_lost.store(true, Ordering::Release);
+            lost.confirm_device_lost(detail);
+            lost.0.polling_stopped.store(true, Ordering::Release);
         });
         let errors = health.clone();
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| errors.uncaptured(&e)));
@@ -236,6 +238,16 @@ impl DeviceHealth {
         self.0.error.get().map(|text| Fault::Error(text.clone()))
     }
 
+    /// A recorded device loss or error other than out of memory that stops polls and waits.
+    pub fn polling_fault(&self) -> Option<Fault> {
+        self.0.lost.get().map(|text| Fault::Lost(text.clone())).or_else(|| self.0.error.get().map(|text| Fault::Error(text.clone())))
+    }
+
+    /// Whether an error other than out of memory was recorded, even if a device loss was also recorded.
+    pub fn has_non_oom_error(&self) -> bool {
+        self.0.error.get().is_some()
+    }
+
     /// The device loss in the form of `craft_gpu::GpuContext::device_status`:
     /// [`GpuFault::DeviceLost`](craft_gpu::GpuFault::DeviceLost) once a loss is recorded,
     /// otherwise `Ok`. Other errors are reported by [`fault`](Self::fault). wgpu keeps one
@@ -253,8 +265,10 @@ impl DeviceHealth {
         self.0.errors.load(Ordering::Relaxed)
     }
 
-    /// Whether wgpu itself reported the device lost: its device-lost callback ran, or polling it
-    /// panicked. A fault recorded with [`mark`](Self::mark) is not one. After a real loss nothing
+    /// Whether a device loss was confirmed: its device-lost callback ran, polling it panicked,
+    /// or [`confirm_device_lost`](Self::confirm_device_lost) or
+    /// [`record_device_loss`](Self::record_device_loss) was called. A fault recorded with
+    /// [`mark`](Self::mark) is not one. After a real loss nothing
     /// drawn with the device reaches the screen, the window's own frames included.
     pub fn device_lost(&self) -> bool {
         self.0.device_lost.load(Ordering::Acquire)
@@ -262,9 +276,10 @@ impl DeviceHealth {
 
     /// Non-blocking poll that runs even after a fault was recorded, so a device that is lost
     /// later (a driver reset while the app sat idle, or the PC slept) is noticed before the next
-    /// frame is drawn with it. Skipped once [`device_lost`](Self::device_lost).
+    /// frame is drawn with it. Polling stops only after the device-lost callback ran or a poll
+    /// panicked, including when a caller already confirmed the loss.
     pub fn probe(&self, device: &wgpu::Device) {
-        if self.device_lost() {
+        if self.0.polling_stopped.load(Ordering::Acquire) {
             return;
         }
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.poll(wgpu::PollType::Poll))).is_err() {
@@ -274,7 +289,19 @@ impl DeviceHealth {
 
     /// `Device::poll` panicked: wgpu found the device lost.
     fn lost_by_poll(&self) {
-        self.mark(Fault::Lost("the device stopped responding".into()));
+        self.record_device_loss("the device stopped responding".into());
+        self.0.polling_stopped.store(true, Ordering::Release);
+    }
+
+    /// Record a confirmed device loss even when wgpu has deferred its device-lost callback.
+    /// [`probe`](Self::probe) continues polling until that callback runs or a poll panics.
+    pub fn record_device_loss(&self, detail: String) {
+        self.confirm_device_lost(detail);
+    }
+
+    /// Record a caller-confirmed device loss without stopping [`probe`](Self::probe).
+    pub fn confirm_device_lost(&self, detail: String) {
+        self.mark(Fault::Lost(detail));
         self.0.device_lost.store(true, Ordering::Release);
     }
 
@@ -290,33 +317,42 @@ impl DeviceHealth {
     /// loss. Native only: the web has no blocking wait.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn wait(&self, device: &wgpu::Device, index: wgpu::SubmissionIndex) -> bool {
+        self.wait_with_check(device, index, || true)
+    }
+
+    /// This method calls `check` before each [`Self::wait`] slice and stops if it returns false.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait_with_check(&self, device: &wgpu::Device, index: wgpu::SubmissionIndex, check: impl FnMut() -> bool) -> bool {
         const SLICE: Duration = Duration::from_millis(100);
-        self.wait_unbounded(|| {
-            let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                device.poll(wgpu::PollType::Wait { submission_index: Some(index.clone()), timeout: Some(SLICE) })
-            }));
-            match poll {
-                Ok(Ok(_)) => SlicePoll::Done,
-                Ok(Err(wgpu::PollError::Timeout)) => SlicePoll::Pending,
-                Ok(Err(e)) => {
-                    log::warn!("wgpu poll: {e}");
-                    SlicePoll::Failed
+        self.wait_unbounded(
+            || {
+                let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    device.poll(wgpu::PollType::Wait { submission_index: Some(index.clone()), timeout: Some(SLICE) })
+                }));
+                match poll {
+                    Ok(Ok(_)) => SlicePoll::Done,
+                    Ok(Err(wgpu::PollError::Timeout)) => SlicePoll::Pending,
+                    Ok(Err(e)) => {
+                        log::warn!("wgpu poll: {e}");
+                        SlicePoll::Failed
+                    }
+                    Err(_) => {
+                        self.lost_by_poll();
+                        SlicePoll::Failed
+                    }
                 }
-                Err(_) => {
-                    self.lost_by_poll();
-                    SlicePoll::Failed
-                }
-            }
-        })
+            },
+            check,
+        )
     }
 
     /// [`Self::wait`]'s loop: `poll` runs one slice and reports what wgpu returned. The loop ends
     /// when a slice finished or failed, and before the next slice once a clone of this flag
     /// recorded a loss or an error other than out of memory.
     #[cfg(not(target_arch = "wasm32"))]
-    fn wait_unbounded(&self, mut poll: impl FnMut() -> SlicePoll) -> bool {
+    fn wait_unbounded(&self, mut poll: impl FnMut() -> SlicePoll, mut check: impl FnMut() -> bool) -> bool {
         loop {
-            if !self.pollable() {
+            if !self.pollable() || !check() || !self.pollable() {
                 return false;
             }
             match poll() {
@@ -507,6 +543,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn confirming_device_loss_keeps_probe_polling() {
+        let h = DeviceHealth::new();
+        h.clone().confirm_device_lost("destroyed".into());
+        assert!(h.device_lost());
+        assert_eq!(h.fault(), Some(Fault::Lost("destroyed".into())));
+        assert!(!h.0.polling_stopped.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn first_fault_wins_but_loss_replaces_an_error() {
         let h = DeviceHealth::new();
         assert!(h.is_ok());
@@ -626,26 +671,60 @@ mod tests {
         let h = DeviceHealth::new();
         let other = h.clone();
         let mut polls = 0;
-        let finished = h.wait_unbounded(|| {
-            polls += 1;
-            if polls == 2 {
-                other.mark(Fault::Error("Validation Error".into()));
-            }
-            assert!(polls <= 2, "a slice ran after the fault");
-            SlicePoll::Pending
-        });
+        let finished = h.wait_unbounded(
+            || {
+                polls += 1;
+                if polls == 2 {
+                    other.mark(Fault::Error("Validation Error".into()));
+                }
+                assert!(polls <= 2, "a slice ran after the fault");
+                SlicePoll::Pending
+            },
+            || true,
+        );
         assert!(!finished);
         assert_eq!(polls, 2);
         // out of memory alone keeps the wait going until the work finishes
         let oom = DeviceHealth::new();
         oom.mark(Fault::Error(OUT_OF_MEMORY.into()));
         let mut polls = 0;
-        assert!(oom.wait_unbounded(|| {
-            polls += 1;
-            if polls < 3 { SlicePoll::Pending } else { SlicePoll::Done }
-        }));
+        assert!(oom.wait_unbounded(
+            || {
+                polls += 1;
+                if polls < 3 { SlicePoll::Pending } else { SlicePoll::Done }
+            },
+            || true,
+        ));
         assert_eq!(polls, 3);
-        assert!(!DeviceHealth::new().wait_unbounded(|| SlicePoll::Failed));
+        assert!(!DeviceHealth::new().wait_unbounded(|| SlicePoll::Failed, || true));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_validity_check_between_wait_slices_stops_pending_work() {
+        for fault in [None, Some(Fault::Lost("destroyed".into())), Some(Fault::Error("Validation Error".into()))] {
+            let health = DeviceHealth::new();
+            let polls = std::cell::Cell::new(0);
+            let finished = health.wait_unbounded(
+                || {
+                    polls.set(polls.get() + 1);
+                    if polls.get() == 1 { SlicePoll::Pending } else { SlicePoll::Done }
+                },
+                || {
+                    if polls.get() == 0 {
+                        return true;
+                    }
+                    if let Some(fault) = &fault {
+                        health.mark(fault.clone());
+                        true
+                    } else {
+                        false
+                    }
+                },
+            );
+            assert!(!finished);
+            assert_eq!(polls.get(), 1);
+        }
     }
 
     #[test]
@@ -667,6 +746,31 @@ mod tests {
         h.mark(Fault::Error(OUT_OF_MEMORY.into()));
         assert!(h.fault().is_some_and(|f| f.is_lost()));
         assert!(!Fault::Lost("out of memory".into()).is_out_of_memory());
+    }
+
+    #[test]
+    fn non_oom_errors_remain_visible_regardless_of_fault_precedence() {
+        for loss_first in [false, true] {
+            let health = DeviceHealth::new();
+            assert!(!health.has_non_oom_error());
+            health.mark(Fault::Error(OUT_OF_MEMORY.into()));
+            assert!(!health.has_non_oom_error());
+            if loss_first {
+                health.mark(Fault::Lost("reset".into()));
+                assert!(!health.has_non_oom_error());
+            }
+            health.mark(Fault::Error("Validation Error".into()));
+            assert!(health.has_non_oom_error());
+            health.mark(Fault::Error(OUT_OF_MEMORY.into()));
+            assert!(health.has_non_oom_error());
+            if !loss_first {
+                health.mark(Fault::Lost("reset".into()));
+            }
+            assert_eq!(health.polling_fault(), Some(Fault::Lost("reset".into())));
+            assert!(health.has_non_oom_error());
+            health.clear_out_of_memory(health.out_of_memory_count());
+            assert!(health.has_non_oom_error());
+        }
     }
 
     #[test]
