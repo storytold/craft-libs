@@ -386,9 +386,7 @@ fn drop_absent_modes(theme: &mut ThemeDef, variants: Variants) {
 /// a source defined by other tokens or by a fixed colour.
 pub fn seed_of(source: ColorSource) -> Option<Seed> {
     match source {
-        ColorSource::Neutral(_) | ColorSource::Anchored(_) | ColorSource::StateVariant { .. } | ColorSource::NeutralAlpha(..) => {
-            Some(Seed::Neutral)
-        }
+        ColorSource::Neutral(_) | ColorSource::Anchored(_) | ColorSource::StateVariant { .. } | ColorSource::NeutralAlpha(..) => Some(Seed::Neutral),
         ColorSource::Accent(_) | ColorSource::AccentMix { .. } => Some(Seed::Accent),
         ColorSource::Status(kind, _) | ColorSource::StatusMix { kind, .. } => Some(match kind {
             StatusKind::Good => Seed::Good,

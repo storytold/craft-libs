@@ -154,7 +154,8 @@ fn an_edit_names_the_key_diff_reports_for_it() {
     let mut base = bare();
     base.mode_seeds = Default::default();
     base.icon_pack = Some(IconPackId::parse("craft.tabler").unwrap());
-    let pinned = apply(&base, &Edit::SetPin { slot: slot.clone(), mode: Mode::Light, token: ColorToken::TextMuted, color: Rgba::rgb(1, 2, 3) }).unwrap();
+    let pinned =
+        apply(&base, &Edit::SetPin { slot: slot.clone(), mode: Mode::Light, token: ColorToken::TextMuted, color: Rgba::rgb(1, 2, 3) }).unwrap();
     let radius = RadiusSet { sm: 0.0, control: 3.0, surface: 5.0, window: 7.0, panel: 2.0, button: 3.0, pill: 9.0 };
     let edits = [
         (&base, Edit::SetSeed { seed: Seed::Warn, color: Rgba::rgb(250, 200, 10) }),

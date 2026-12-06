@@ -1,13 +1,17 @@
 //! The theme panels as memoized views over a [`ThemeWorkspace`]: each reads the subject (the open session's draft, the
 //! appearance, the app and the app layer) and the pick, and runs only when one of them changes. They share one
-//! explanation per subject ([`explained`]). The App sizes panel sends the layer it edited out; the host applies it,
-//! with whatever else follows the app layer.
+//! explanation per subject ([`explained`]). The editing panels send their edits out and the App sizes panel the layer
+//! it edited ([`PanelsOutput`]); the host applies them.
 
+use crate::basics::Basics;
+use crate::editing::{EditLayer, ReadOnly, Refusal};
+use crate::session::SessionEdit;
 use crate::subject::{Pick, ThemeSubject, ThemeWorkspace, explained};
 use crate::{AppLayerEditor, Problems, TokenBrowser, TokenDetail};
-use craft_theme::{AppId, AppSizes, Appearance, ThemeId};
+use craft_theme::{AppId, AppSizes, Appearance, ThemeDef, ThemeId};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Tracked, bind_tracked};
 use egui::Ui;
+use std::sync::Arc;
 
 /// One of the theme panels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -21,6 +25,19 @@ pub enum ThemePanel {
     Problems,
     /// The app layer editor.
     AppSizes,
+    /// The theme's name, variants, seeds, shape and icons.
+    Basics,
+}
+
+/// What the panels of one pass sent out: the host applies the edits to the open session
+/// ([`ThemeWorkspace::apply`]) and makes the app layer the workspace's.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct PanelsOutput {
+    /// The app layer the App sizes panel last sent.
+    pub sizes: Option<AppSizes>,
+    /// The edits the editing panels sent, in order.
+    pub edits: Vec<SessionEdit>,
 }
 
 /// The theme panels of one pass: the workspace they read and edit, the theme whose session they show, the appearance
@@ -32,12 +49,14 @@ pub struct ThemePanels<'a> {
     app: Option<&'a AppId>,
     /// The layers the App sizes panel sent in this pass.
     sizes: Vec<AppSizes>,
+    /// The edits the editing panels sent in this pass.
+    edits: Vec<SessionEdit>,
 }
 
 impl<'a> ThemePanels<'a> {
     /// The panels of `workspace` over the session of `theme` in `appearance`. A theme without a session shows nothing.
     pub fn new(workspace: &'a mut ThemeWorkspace, theme: &'a ThemeId, appearance: Appearance) -> Self {
-        ThemePanels { workspace, theme, appearance, app: None, sizes: Vec::new() }
+        ThemePanels { workspace, theme, appearance, app: None, sizes: Vec::new(), edits: Vec::new() }
     }
 
     /// The pins of `app` apply.
@@ -49,7 +68,7 @@ impl<'a> ThemePanels<'a> {
 
     /// Shows the body of `panel`. A body may show more than once in a pass.
     pub fn show(&mut self, ui: &mut Ui, panel: ThemePanel) {
-        let ThemeWorkspace { sessions, pick, reveal, sizes, .. } = &mut *self.workspace;
+        let ThemeWorkspace { sessions, pick, reveal, sizes, refused, .. } = &mut *self.workspace;
         let Some(session) = sessions.get(self.theme) else { return };
         let mut subject = ThemeSubject::new(session.draft(), self.appearance, sizes);
         if let Some(app) = self.app {
@@ -70,12 +89,22 @@ impl<'a> ThemePanels<'a> {
                 let edited = Outbox::new(&mut self.sizes);
                 let _ = MemoView::new(id, SizesProps { subject, pick, edited }, sizes_view).show(ui);
             }
+            ThemePanel::Basics => {
+                let props = BasicsProps {
+                    subject,
+                    live: session.live(),
+                    read_only: ReadOnly::of(session.source()),
+                    refused,
+                    edits: Outbox::new(&mut self.edits),
+                };
+                let _ = MemoView::new(id, props, basics_view).show(ui);
+            }
         }
     }
 
-    /// The app layer the App sizes panel last sent in this pass: the host makes it the workspace's layer.
-    pub fn into_sizes(self) -> Option<AppSizes> {
-        self.sizes.into_iter().last()
+    /// What the panels sent in this pass.
+    pub fn into_output(self) -> PanelsOutput {
+        PanelsOutput { sizes: self.sizes.into_iter().last(), edits: self.edits }
     }
 }
 
@@ -153,5 +182,34 @@ fn sizes_view(props: &mut SizesProps<'_>, ui: &mut Ui) {
     }
     if editor.show(ui) {
         edited.send(layer);
+    }
+}
+
+/// What the Basics panel reads, and where it sends its edits. It follows the running gesture through `live`; the
+/// explanation it counts pins in stays keyed on the committed draft.
+#[derive(MemoProps)]
+struct BasicsProps<'a> {
+    subject: ThemeSubject<'a>,
+    live: &'a Tracked<Option<Arc<ThemeDef>>>,
+    #[memo_props(hash = "a plain enum")]
+    read_only: Option<ReadOnly>,
+    refused: &'a Tracked<Option<Refusal>>,
+    edits: Outbox<'a, SessionEdit>,
+}
+
+fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
+    let BasicsProps { subject, live, read_only, refused, edits } = props;
+    let explained = explained(ui.ctx(), subject);
+    let layer = EditLayer::of(subject.theme(), subject.appearance, subject.app);
+    let shown = (***live).as_deref().unwrap_or(subject.theme());
+    let mut basics = Basics::new(shown, &explained, &layer, subject.appearance.size);
+    if let Some(read_only) = *read_only {
+        basics = basics.read_only(read_only);
+    }
+    if let Some(refusal) = &***refused {
+        basics = basics.refused(refusal);
+    }
+    for edit in basics.show(ui) {
+        edits.send(edit);
     }
 }
