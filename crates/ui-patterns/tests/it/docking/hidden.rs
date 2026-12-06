@@ -262,3 +262,50 @@ fn a_tab_drag_into_a_revealed_dock_joins_that_dock() {
     let target = layout.place(&LAYERS).and_then(|place| layout.group(&place)).expect("Layers is still in a dock group");
     assert!(target.panels.contains(&TOOLBAR), "the dragged tab joined Layers: {target:?}");
 }
+
+/// Drags the toolbar's tab (kept by Shift+Tab) to the point `to` picks in the body of the revealed end dock, over the
+/// canvas the reveal covers, and returns the layout after the release.
+fn release_in_revealed_dock(to: impl Fn(Rect) -> Pos2) -> Layout<usize> {
+    let size = Vec2::new(780.0, 400.0);
+    let room = Rect::from_min_size(Pos2::ZERO, size);
+    let shell = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room).with_panels_hidden(true).with_edge_reveal(RevealEdge::End, true);
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout()))));
+    let shown = Rc::clone(&workspace);
+    let specs = Tracked::new(Specs);
+    let keep = Tracked::new(BTreeSet::from([PanelKey::of(&TOOLBAR)]));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = shown.borrow_mut();
+        let mut panels = ClickPanels(Rc::clone(&clicks));
+        let config = DockConfig::default().overlay_edge_reveals(true);
+        DockArea::new("Reveal drop", Bind::bound(&mut *workspace), &specs, &mut panels, config).hide(HidePanels::Except(&keep)).show(ui);
+    });
+    fixture.room(size).root_value(ShellEntry(Some(shell))).settle();
+    let from = fixture.by_label("Panel 2").expect("the toolbar tab stayed open").center();
+    let body = fixture.by_label("Revealed action").expect("the revealed Layers body shows").rect;
+    let canvas = fixture.by_label("Canvas action").expect("the covered canvas shows").rect;
+    let to = to(body);
+    assert!(canvas.contains(to), "the release point lies over the covered canvas too");
+    fixture.drag_hold_at(from, to - from);
+    fixture.release_at(to).settle();
+    workspace.borrow().layout().clone()
+}
+
+/// A release anywhere over a revealed dock lands in that dock, also where the canvas group it covers has a side zone
+/// (its end edge, under the dock's end edge) or its body's centre.
+#[trial]
+fn a_release_over_a_revealed_dock_never_lands_in_the_covered_canvas() {
+    let points: [(&str, fn(Rect) -> Pos2); 3] = [
+        ("the canvas's end side", |body| Pos2::new(body.right() - 2.0, body.center().y)),
+        ("the dock body's centre", |body| body.center()),
+        ("the dock's start edge", |body| Pos2::new(body.left() + 2.0, body.center().y)),
+    ];
+    for (name, to) in points {
+        let layout = release_in_revealed_dock(to);
+        let end = layout.dock_path(DockEdge::End).expect("the end dock stays");
+        match layout.place(&TOOLBAR) {
+            Some(craft_behavior::dock::PanelPlace::Dock { path, .. }) => assert_eq!(path, end, "{name}: the toolbar joined the end dock"),
+            place => panic!("{name}: the toolbar landed at {place:?}, not in the revealed dock"),
+        }
+    }
+}

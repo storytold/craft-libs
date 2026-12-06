@@ -346,14 +346,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Drops<'_, P> {
         let shell = cx.env.get::<ShellEntry>().0;
         let bounds = inset_top(shell.as_ref().map_or(cx.rect, ShellCx::float_bounds), self.top_inset);
         let space = float_space(&ctx, bounds, &sizes, self.config, self.specs);
-        self.with_target(&ctx, sizes, shell.as_ref(), &space, |target| {
+        self.with_target(&ctx, self.dock, sizes, shell.as_ref(), &space, |target| {
             cx.drop_target::<GroupDrag<P>, _>(target).or_else(|| cx.drop_target::<PanelDrag, _>(target))
         })
     }
 
+    /// The area's drop target, resolving against the spots `dock` registered: the area's, or a revealed edge dock's
+    /// ([`revealed_dock_registry`]).
     fn with_target<R>(
         &self,
         ctx: &Context,
+        dock: Id,
         sizes: DockSizes,
         shell: Option<&ShellCx>,
         space: &FloatSpace<P>,
@@ -362,7 +365,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Drops<'_, P> {
         let spec = |panel: &P| spec_in(self.specs, self.unnamed, panel).clone();
         let protected = |panel: &P| (self.permissions)(panel).is_protected();
         let prune = hide::Prune::new(self.layout, self.hide, shell, self.config.overlay_edge_reveals);
-        let mut target = DockDropTarget::new(ctx, self.dock, self.layout, self.permissions);
+        let mut target = DockDropTarget::new(ctx, dock, self.layout, self.permissions);
         target.rtl = self.rtl;
         target.space = Some(space);
         target.float_on_empty = self.config.float_on_empty_drop;
@@ -812,6 +815,11 @@ struct DockPlan<'p, P> {
     /// Each column's `(width, floor)` and card place ([`DockGeometry::dock`]).
     natural: &'p [(f32, Option<f32>)],
     cards: &'p [Option<CardInset>],
+}
+
+/// The registry the revealed edge dock at `edge` of the area `dock` registers its drop spots in.
+fn revealed_dock_registry(dock: Id, edge: DockEdge) -> Id {
+    dock.with(("revealed dock targets", edge))
 }
 
 /// A fixed modeless layer. The shell owns its lifetime and the dock still owns its controls.
@@ -2017,6 +2025,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.leaf(ui, split, node, rect);
             }
             let flow = Flow::new(split.rect, scene.rtl);
+            let mut covered = Vec::new();
             for (edge, rect) in split.dock_frames() {
                 let Some(path) = scene.layout.dock_path(edge) else { continue };
                 let Some(Node::Dock { columns, .. }) = scene.layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
@@ -2035,17 +2044,28 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let (natural, cards) = at.geometry.dock(edge);
                 let plan = DockPlan { edge, columns, rect, within, flow, open: at.open.clone(), natural, cards };
                 if revealing && rect.is_positive() {
+                    // The revealed dock's spots go to a registry of their own, so a release over it cannot land on
+                    // a canvas group it covers.
+                    let layer = revealed_dock_registry(scene.dock, edge);
+                    DockTargets::<P>::register_room(&ctx, layer, split.rect);
+                    covered.push(rect);
                     self.revealing_dock = true;
+                    let area_dock = std::mem::replace(&mut self.dock, layer);
                     RevealedDock::new(rect).id_salt(("edge dock", scene.dock, edge)).show(ui, |ui, body| {
                         self.take_revealed_drop(ui, edge, rect, at.shell.as_ref());
                         self.dock(ui, body, &plan);
                     });
+                    self.dock = area_dock;
                     self.revealing_dock = false;
                 } else {
                     self.dock(ui, split, &plan);
                 }
             }
             register_bands(scene, &ctx, at.room, &leaves);
+            // The area's spots under a revealed dock take no drop: the layer above them takes it, or nothing does.
+            for rect in covered {
+                DockTargets::<P>::register(&ctx, scene.dock, DockSpot::Blocked, rect);
+            }
         });
         let splits = area
             .output
@@ -2064,7 +2084,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let scene = self.scene;
         let owner = scene.dock.with(("edge dock drop", edge));
         let zone = drag::DropZone::new(ui.layer_id(), rect);
-        let dropped = self.drops.with_target(ui.ctx(), scene.sizes, shell, scene.space, |target| {
+        let layer = revealed_dock_registry(scene.dock, edge);
+        let dropped = self.drops.with_target(ui.ctx(), layer, scene.sizes, shell, scene.space, |target| {
             drag::zone_target::<GroupDrag<P>, _>(ui, owner, zone, target).or_else(|| drag::zone_target::<PanelDrag, _>(ui, owner, zone, target))
         });
         if let Some(dropped) = dropped {
