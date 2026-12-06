@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use craft_color_ui::gradient::GradientStops;
 use craft_theme::{Srgba, TypeRole};
-use craft_ui::contract::{CommandSet as _, Entry, NoValue, Outcome, Pattern, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{CommandSet as _, Entry, NoValue, Outcome, Pages, Pattern, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetFns, PresetSource};
@@ -263,7 +263,28 @@ impl<'a> LayerStyleDialog<'a> {
                     words: &words,
                     units: &units,
                 };
-                work.page(ui, &page, style_presets);
+                // Every page the list can open takes its turn in one place as large as the largest, so a page switch
+                // neither moves nor resizes the dialog. An effect not added yet is measured with a fresh instance.
+                let mut fresh = draft.clone();
+                let mut keys = vec![PageKey(LayerStylePage::Styles, false), PageKey(LayerStylePage::Blending, false)];
+                for kind in EffectKind::ALL {
+                    let present: Vec<EffectId> = draft.style.instances(kind).collect();
+                    if present.is_empty() {
+                        let defaults = specs.iter().find(|spec| spec.kind == kind).map(|spec| spec.defaults.clone()).unwrap_or_default();
+                        keys.push(PageKey(LayerStylePage::Effect(fresh.add_instance(kind, &defaults)), true));
+                    } else {
+                        keys.extend(present.into_iter().map(|id| PageKey(LayerStylePage::Effect(id), false)));
+                    }
+                }
+                let fresh_env = PageEnv { draft: &fresh, ..page };
+                // A hidden page is measured only: what it reports goes to a spare that nothing reads.
+                let mut spare = Work { next: draft.clone(), edit: EditEvents::new(), extras: Extras::default() };
+                let current = PageKey(draft.page, false);
+                Pages::new("layer-style-pages", &keys, &current).show(ui, |ui, key| match *key {
+                    shown if shown == current => work.page(ui, &page, style_presets, shown.0),
+                    PageKey(hidden, false) => spare.page(ui, &page, style_presets, hidden),
+                    PageKey(hidden, true) => spare.page(ui, &fresh_env, style_presets, hidden),
+                });
             });
             if let Some(actions) = list.inner {
                 work.list_actions(actions, specs, &name);
@@ -332,7 +353,12 @@ impl<'a> LayerStyleDialog<'a> {
     }
 }
 
+/// A page the body can show, and whether it is an effect not added yet, measured on a draft with a fresh instance.
+#[derive(Clone, Copy, PartialEq, Hash)]
+struct PageKey(LayerStylePage, bool);
+
 /// What the page needs besides the draft's view state.
+#[derive(Clone, Copy)]
 struct PageEnv<'a> {
     draft: &'a LayerStyleDraft,
     specs: &'a [EffectSpec],
@@ -406,14 +432,14 @@ impl Work {
         }
     }
 
-    /// Draws the page of the pass; its controls add their edits to the pass's.
-    fn page(&mut self, ui: &mut Ui, env: &PageEnv<'_>, presets: Option<&PresetSource<'_, String>>) {
+    /// Draws `page`; its controls add their edits to the pass's.
+    fn page(&mut self, ui: &mut Ui, env: &PageEnv<'_>, presets: Option<&PresetSource<'_, String>>, page: LayerStylePage) {
         let (words, draft) = (env.words, env.draft);
-        let instance = match draft.page {
+        let instance = match page {
             LayerStylePage::Effect(id) => draft.style.effect(id).cloned(),
             _ => None,
         };
-        match (draft.page, instance) {
+        match (page, instance) {
             (LayerStylePage::Blending, _) => {
                 Text::new(words.blending_options.clone()).role(TypeRole::Title).show(ui);
                 let input = BlendingInput {
