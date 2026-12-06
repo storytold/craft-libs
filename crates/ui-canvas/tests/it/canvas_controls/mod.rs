@@ -19,3 +19,5 @@ pub(crate) mod precise_painting_crosshair;
 pub(crate) mod smart_guide_label;
 
 pub(crate) mod task_bar;
+
+pub(crate) mod task_bar_more_menu;
