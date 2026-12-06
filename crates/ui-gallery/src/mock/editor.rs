@@ -103,6 +103,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, state: &mut MockState) {
             slots: &state.slots,
             last_used: &mut state.last_used,
             picked: None,
+            opacity: &mut state.opacity,
+            hardness: &mut state.hardness,
         };
         // The mock app is a preview inside the gallery's page: its floats stay in it.
         let mut area =

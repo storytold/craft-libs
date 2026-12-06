@@ -18,6 +18,7 @@ use craft_ui::contract::{Level, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
 use craft_ui::runtime::env::RootEnv;
+use craft_ui::shell::ScreenMode;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -65,11 +66,30 @@ pub enum Workspace {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Preview {
-    /// A mock application.
+    /// Scene A, the canvas application: a mock editor with title bar, menus, rails, rulers, docked and floating panels.
     #[default]
-    App,
+    CanvasApp,
     /// The Controls level's overview.
     Components,
+}
+
+/// What the Components preview shows: the Overview's own values, so the preview never moves the browser's level or
+/// filter.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ComponentsPreview {
+    /// The text that narrows the components; always empty.
+    pub filter: Tracked<String>,
+    /// The level shown, by its title.
+    pub level: Tracked<String>,
+    /// The selection the cards last followed.
+    pub followed: Tracked<Option<Option<&'static str>>>,
+}
+
+impl Default for ComponentsPreview {
+    fn default() -> Self {
+        ComponentsPreview { filter: Tracked::default(), level: Tracked::new(Level::Controls.title().to_owned()), followed: Tracked::default() }
+    }
 }
 
 /// The viewer: the options bar's values and the browser.
@@ -81,6 +101,10 @@ pub struct Viewer {
     pub workspace: Workspace,
     /// What the theme workspace's preview shows.
     pub preview: Preview,
+    /// The screen mode the scene previews show.
+    pub scene_mode: ScreenMode,
+    /// What the Components preview shows.
+    pub components: ComponentsPreview,
     /// The Variants view of the target story, over the front centre tab, while one is open.
     pub variants: Option<VariantAxis>,
     /// The centre tab the Variants view is open in.
@@ -132,6 +156,8 @@ impl Viewer {
             env: RootEnv::default(),
             workspace: Workspace::default(),
             preview: Preview::default(),
+            scene_mode: ScreenMode::default(),
+            components: ComponentsPreview::default(),
             variants: None,
             variants_tab: None,
             more_open: false,
@@ -159,6 +185,7 @@ impl Viewer {
         self.show_edits = settings.show_edits;
         self.workspace = settings.workspace();
         self.preview = settings.preview();
+        self.scene_mode = settings.scene_mode();
         let browser = &mut self.browser;
         browser.filter.edit(|filter| filter.clone_from(&settings.filter));
         let mut open = OpenSet::new();
