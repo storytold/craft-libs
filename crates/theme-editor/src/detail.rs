@@ -2,10 +2,13 @@
 //! ramp it steps through.
 
 use super::chip::chip;
+use super::editing::{EditLayer, ReadOnly, Refusal};
+use super::editor::TokenEditor;
+use super::session::SessionEdit;
 use super::subject::Pick;
 use super::words::{layer_words, pin_words, ramp_name, value_words};
 use craft_behavior::keyed;
-use craft_theme::{ColorOrigin, ColorToken, Explained, Rgba, SizeOrigin};
+use craft_theme::{ColorOrigin, ColorToken, Explained, Rgba, SizeOrigin, ThemeDef};
 use craft_ui::contract::{Gap, Pattern, Props, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
@@ -37,7 +40,7 @@ impl Facts {
     /// Shows the lines as a read-only list named `label`.
     fn show(&self, ui: &mut Ui, label: &'static str) {
         let source = keyed(&self.0, |fact| fact.id);
-        List::<usize>::new(label).select(SelectMode::None).sizing(Sizing::Content).show_items(ui, &source, &mut |key, _| {
+        List::<usize>::new(label).select(SelectMode::None).natural_height(true).sizing(Sizing::Content).show_items(ui, &source, &mut |key, _| {
             let Some(fact) = self.0.get(*key) else { return ListRow::spacer() };
             let mut row = ListRow::new(fact.name.clone()).trailing(fact.value.clone());
             if let Some(color) = fact.color {
@@ -59,39 +62,59 @@ pub struct TokenDetail<'a> {
     /// The row to describe; without one the detail says to select a row.
     #[prop]
     pick: Option<&'a Pick>,
+    /// What the colour editor above the value needs; without it the detail is read-only.
+    editing: Option<Editing<'a>>,
+}
+
+/// The layer a detail edits, in the theme as the pass shows it.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct Editing<'a> {
+    /// The draft, or the live value while a gesture runs.
+    pub theme: &'a ThemeDef,
+    /// The layer the edits write to.
+    pub layer: &'a EditLayer,
+    /// Set for a theme that cannot be edited.
+    pub read_only: Option<ReadOnly>,
+    /// The refusal of the last edit, when it is this theme's.
+    pub refused: Option<&'a Refusal>,
 }
 
 impl<'a> TokenDetail<'a> {
     /// A detail over `explained`.
     pub fn new(explained: &'a Explained) -> Self {
-        TokenDetail { explained, pick: None }
+        TokenDetail { explained, pick: None, editing: None }
     }
 
-    /// Shows the detail across the room offered, scrolling.
-    pub fn show(self, ui: &mut Ui) -> Response {
-        let TokenDetail { explained, pick } = self;
-        Stack::new()
-            .fill()
-            .scroll(Scroll::vertical())
-            .gap(Gap::Section)
-            .show(ui, |ui, _| match pick {
+    /// Shows the colour editor of the picked token in `editing`'s layer.
+    #[must_use]
+    pub fn editing(mut self, editing: Editing<'a>) -> Self {
+        self.editing = Some(editing);
+        self
+    }
+
+    /// Shows the detail across the room offered, scrolling; the edits the colour editor made.
+    pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
+        let TokenDetail { explained, pick, editing } = self;
+        let mut edits = Vec::new();
+        Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| match pick {
+            None => {
+                Text::new("Select a row to see its facts, contrast pairs and ramp.").shade(Shade::Muted).show(ui);
+            }
+            Some(Pick::Size(path)) => match explained.sizes.iter().find(|origin| origin.path == *path) {
+                Some(origin) => size(ui, origin),
                 None => {
-                    Text::new("Select a row to see its facts, contrast pairs and ramp.").shade(Shade::Muted).show(ui);
+                    Text::new("This size is not in the explanation.").shade(Shade::Muted).show(ui);
                 }
-                Some(Pick::Size(path)) => match explained.sizes.iter().find(|origin| origin.path == *path) {
-                    Some(origin) => size(ui, origin),
-                    None => {
-                        Text::new("This size is not in the explanation.").shade(Shade::Muted).show(ui);
-                    }
-                },
-                Some(Pick::Token(token)) => match explained.color(*token) {
-                    Some(origin) => color(ui, explained, *token, origin),
-                    None => {
-                        Text::new("This colour is not in the explanation.").shade(Shade::Muted).show(ui);
-                    }
-                },
-            })
-            .output
+            },
+            Some(Pick::Token(token)) => match explained.color(*token) {
+                Some(origin) => edits = color(ui, explained, *token, origin, editing),
+                None => {
+                    Text::new("This colour is not in the explanation.").shade(Shade::Muted).show(ui);
+                }
+            },
+        });
+        edits
     }
 }
 
@@ -108,8 +131,21 @@ fn size(ui: &mut Ui, origin: &SizeOrigin) {
     facts.show(ui, "Size facts");
 }
 
-fn color(ui: &mut Ui, explained: &Explained, token: ColorToken, origin: &ColorOrigin) {
+fn color(ui: &mut Ui, explained: &Explained, token: ColorToken, origin: &ColorOrigin, editing: Option<Editing<'_>>) -> Vec<SessionEdit> {
     heading(ui, token.path().to_owned());
+    let edits = match editing {
+        Some(Editing { theme, layer, read_only, refused }) => {
+            let mut editor = TokenEditor::new(token, origin, theme, layer);
+            if let Some(read_only) = read_only {
+                editor = editor.read_only(read_only);
+            }
+            if let Some(refusal) = refused {
+                editor = editor.refused(refusal);
+            }
+            editor.show(ui)
+        }
+        None => Vec::new(),
+    };
     Section::fixed("Value").show(ui, |ui, _| {
         let mut facts = Facts::default();
         let value = facts.push("Value", origin.value.to_hex());
@@ -133,6 +169,7 @@ fn color(ui: &mut Ui, explained: &Explained, token: ColorToken, origin: &ColorOr
         };
         Section::fixed(title).show(ui, |ui, _| ramp(ui, &steps, step, toward));
     }
+    edits
 }
 
 /// Every pair `token` takes part in: the other colour's chip and path, the ratio against the minimum and the result in

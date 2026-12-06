@@ -13,6 +13,7 @@ pub(crate) mod detail;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drafts;
 pub(crate) mod editing;
+pub(crate) mod editor;
 pub(crate) mod layer;
 mod listing;
 mod panels;
@@ -27,10 +28,11 @@ mod words;
 pub use basics::Basics;
 pub use browser::TokenBrowser;
 pub use changes::Changes;
-pub use detail::TokenDetail;
+pub use detail::{Editing, TokenDetail};
 #[cfg(not(target_arch = "wasm32"))]
 pub use drafts::Drafts;
 pub use editing::{EditLayer, ReadOnly, Refusal};
+pub use editor::TokenEditor;
 pub use layer::{AppLayerEditor, parse_sizes};
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};

@@ -5,6 +5,7 @@
 
 use crate::basics::Basics;
 use crate::changes::{Changes, ChangesSubject, changed_tokens, changes};
+use crate::detail::Editing;
 use crate::editing::{EditLayer, ReadOnly, Refusal};
 use crate::session::SessionEdit;
 use crate::subject::{Pick, ThemeSubject, ThemeWorkspace, explained};
@@ -88,7 +89,11 @@ impl<'a> ThemePanels<'a> {
                 let _ = MemoView::new(id, TokensProps { subject, saved, pick, reveal }, tokens_view).show(ui);
             }
             ThemePanel::Detail => {
-                let _ = MemoView::new(id, DetailProps { subject, pick }, detail_view).show(ui);
+                // Only a picked colour has an editor to follow a gesture; without one the detail keys on the draft alone.
+                let live = matches!(&**pick, Some(Pick::Token(_))).then(|| session.live());
+                let props =
+                    DetailProps { subject, pick, live, read_only: ReadOnly::of(session.source()), refused, edits: Outbox::new(&mut self.edits) };
+                let _ = MemoView::new(id, props, detail_view).show(ui);
             }
             ThemePanel::Problems => {
                 let (edits, shown) = (Outbox::new(&mut self.edits), Outbox::new(&mut self.shown));
@@ -155,16 +160,29 @@ fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
 struct DetailProps<'a> {
     subject: ThemeSubject<'a>,
     pick: &'a Tracked<Option<Pick>>,
+    edits: Outbox<'a, SessionEdit>,
+    live: Option<&'a Tracked<Option<Arc<ThemeDef>>>>,
+    #[memo_props(hash = "a plain enum")]
+    read_only: Option<ReadOnly>,
+    refused: &'a Tracked<Option<Refusal>>,
 }
 
 fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
-    let DetailProps { subject, pick } = props;
+    let DetailProps { subject, pick, edits, live, read_only, refused } = props;
     let explained = explained(ui.ctx(), subject);
+    let layer = EditLayer::of(subject.theme(), subject.appearance, subject.app);
     let mut detail = TokenDetail::new(&explained);
+    // Only a picked colour has an editor to follow a gesture; a detail without one does not read `live`.
     if let Some(pick) = &***pick {
         detail = detail.pick(pick);
+        if let (Pick::Token(_), Some(live)) = (pick, live) {
+            let shown = (**live).as_deref().unwrap_or(subject.theme());
+            detail = detail.editing(Editing { theme: shown, layer: &layer, read_only: *read_only, refused: (***refused).as_ref() });
+        }
     }
-    detail.show(ui);
+    for edit in detail.show(ui) {
+        edits.send(edit);
+    }
 }
 
 /// What the Problems view reads and edits: a pair it reports becomes the pick, and the browser brings it into view.
