@@ -560,6 +560,71 @@ fn four_up_options(host: &Rc<RefCell<DialogHost>>) -> [SaveForWebOptions; 2] {
     [options(1), options(2)]
 }
 
+fn ready_four_up(format: WebFormat) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let mut options = SaveForWebOptions::default();
+    options.format = format;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+    fixture.ctx().options_mut(|options| options.input_options.max_double_click_delay = 0.8);
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&tab).settle();
+    {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        for variant in web.wanted_variants() {
+            web.set_variant(WebVariant::new(variant.index, variant.request.revision, texture(), 1000));
+        }
+    }
+    fixture.advance(1.0).settle();
+    (host, fixture)
+}
+
+fn variant_target(fixture: &Fixture, label: &str) -> craft_ui::testing::Target {
+    let tree = fixture.tree();
+    tree.keys()
+        .into_iter()
+        .find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with(label)))
+        .and_then(|key| fixture.target(key))
+        .expect("the ready variant")
+}
+
+#[trial]
+fn pending_variant_is_invalidated_when_a_bound_option_changes() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Jpeg);
+    let pane = variant_target(&fixture, "Optimized 2: ");
+    fixture.click(&pane);
+    assert_eq!(current(&host).quality, 60);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 80.into()).expect("quality is settable");
+    fixture.advance(1.0).settle();
+    assert_eq!(current(&host).quality, 80);
+    let wanted = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").wanted_variants();
+    assert_eq!(wanted.iter().find(|variant| variant.index == 1).expect("a fresh half preview was requested").request.options.quality, 40);
+}
+
+#[trial]
+fn save_and_done_resolve_pending_selection_first() {
+    for label in ["Save…", "Done"] {
+        let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+        let pane = variant_target(&fixture, "Optimized 3: ");
+        let finish = fixture.by_label(label).expect("footer action");
+        fixture.click(&pane).click(&finish);
+        assert_eq!(current(&host).format, WebFormat::Png24, "the click window has not expired");
+        let path = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").pick_path();
+        assert!(path.is_none(), "the picker must wait for the selected format");
+        fixture.advance(1.0).settle();
+        if label == "Save…" {
+            let mut host = host.borrow_mut();
+            let web = host.get_mut::<HostedSaveForWeb>().expect("open while picking a path");
+            let path = web.pick_path().expect("the deferred save opens a picker");
+            assert_eq!(path.file_name.as_deref(), Some("poster.gif"));
+            web.answer_path(path.key, PathBuf::from("poster.gif"));
+            drop(host);
+            fixture.settle();
+        }
+        let saved = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the deferred action finishes");
+        assert_eq!(saved.options.format, WebFormat::Gif);
+    }
+}
+
 #[trial]
 fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
     let mut slices = slices();

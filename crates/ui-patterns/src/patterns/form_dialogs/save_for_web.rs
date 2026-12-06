@@ -19,7 +19,7 @@ use crate::style::TypeRole;
 
 use crate::runtime::env::{Env, Label};
 
-use crate::runtime::memory::{Remember as _, SaveKey};
+use crate::runtime::memory::{Remember as _, SaveKey, with_shown};
 
 use crate::runtime::motion::Animate;
 use crate::runtime::overlay::CloseReason;
@@ -326,6 +326,7 @@ struct Live {
     clock: f64,
     revision: u64,
     reported: u64,
+    preview_options: Option<SaveForWebOptions>,
     pending_variant: Option<PendingVariant>,
     /// The selection of the Color Table's cells.
     table: Selection<usize>,
@@ -349,6 +350,12 @@ struct PendingVariant {
     deadline: f64,
 }
 
+#[derive(Clone, Copy)]
+enum FinishAction {
+    Save,
+    Done,
+}
+
 impl Default for Live {
     fn default() -> Self {
         Live {
@@ -362,6 +369,7 @@ impl Default for Live {
             clock: 0.0,
             revision: 1,
             reported: 0,
+            preview_options: None,
             pending_variant: None,
             table: Selection::default(),
             table_actions: [None; 2],
@@ -722,6 +730,7 @@ impl<'a> SaveForWebDialog<'a> {
                 }
             }
             let before = (options.clone(), live.link.pixels(), live.view, live.frame);
+            let bound_changed = live.preview_options.as_ref().is_some_and(|requested| requested != options);
             // A measuring run reads the view but never writes it, as `FormDialog` does for its own bind.
             let measuring = crate::runtime::measure::active(ui.ctx());
             if let Some(held) = view_held.as_mut()
@@ -802,7 +811,10 @@ impl<'a> SaveForWebDialog<'a> {
                 });
                 // The ready panes were encoded before this pass. A host answer can change the settings
                 // before a click is handled, and a later pass can invalidate a queued click.
-                if (&*options, live.link.pixels(), live.view, live.frame) != (&before.0, before.1, before.2, before.3) || live.view != WebView::FourUp
+                if bound_changed
+                    || saving
+                    || (&*options, live.link.pixels(), live.view, live.frame) != (&before.0, before.1, before.2, before.3)
+                    || live.view != WebView::FourUp
                 {
                     live.pending_variant = None;
                 } else if !measuring && let Some(index) = variant_click {
@@ -862,7 +874,7 @@ impl<'a> SaveForWebDialog<'a> {
             if adopted_variant || options.reduction() != before.0.reduction() {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }
-            if (options.clone(), live.link.pixels(), live.view, live.frame) != before {
+            if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {
                 live.revision += 1;
             }
             if live.frame != frame_before
@@ -885,7 +897,10 @@ impl<'a> SaveForWebDialog<'a> {
                 cx.requests().request_color(request);
             }
             wanted = Self::wanted(&live, options);
-            live.reported = live.revision;
+            if live.reported != live.revision {
+                live.preview_options = Some(options.clone());
+                live.reported = live.revision;
+            }
             *cx.memory::<Live>() = live.clone();
             let accepts = !live.optimize.open;
             after = live;
@@ -897,12 +912,33 @@ impl<'a> SaveForWebDialog<'a> {
         let live = after;
         let pixels = live.link.pixels();
         let mut requests = shown.requests;
-        if shown.picked == Some(0) {
+        let picked = match shown.picked {
+            Some(0) => Some(FinishAction::Save),
+            Some(DONE_BUTTON) => Some(FinishAction::Done),
+            _ => None,
+        };
+        let action = if crate::runtime::measure::active(ui.ctx()) {
+            None
+        } else {
+            // The footer reports its pick after the body has returned, so remember the pick under the dialog.
+            let owner = shown.response.id;
+            with_shown(ui.ctx(), owner, owner.with("save-for-web-finish"), |deferred: &mut Option<FinishAction>| {
+                if shown.closed.is_some() {
+                    *deferred = None;
+                    return None;
+                }
+                if let Some(picked) = picked {
+                    *deferred = Some(picked);
+                }
+                if live.pending_variant.is_none() { deferred.take() } else { None }
+            })
+        };
+        if matches!(action, Some(FinishAction::Save)) {
             requests.request_path(save_request(&name, finished.format));
         }
         let finish = if let (Some(accepted), Some(path)) = (shown.accepted, chosen) {
             Some((accepted, Some(path)))
-        } else if shown.picked == Some(DONE_BUTTON) {
+        } else if matches!(action, Some(FinishAction::Done)) {
             Some((finished.clone(), None))
         } else {
             None
