@@ -73,7 +73,8 @@ impl From<std::io::Error> for SpeechError {
 pub struct Options {
     /// ISO 639-1 language code; `None` = detect from the first 30 s.
     pub language: Option<String>,
-    /// Label speakers ([`diarize`]); otherwise words carry no speaker (`None`).
+    /// Label speakers ([`diarize`]); otherwise words carry no speaker (`None`). Applies to the
+    /// Whisper transcriber; [`FixedTranscriber`] ignores `Options` and keeps the speakers it was given.
     pub diarize: bool,
     /// Upper bound for the number of speakers found.
     pub max_speakers: usize,
