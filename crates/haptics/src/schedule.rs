@@ -35,13 +35,10 @@ pub(crate) fn run(rx: &Receiver<Command>, sink: &mut impl Sink) {
                 sink.stop();
                 Flow::Idle
             }
-            Command::Play(pulse) => {
-                let began = Instant::now();
-                match sink.start(&pulse) {
-                    Some((repeats, period)) => repeat(rx, sink, &pulse, repeats, began, period),
-                    None => Flow::Idle,
-                }
-            }
+            Command::Play(pulse) => match sink.start(&pulse) {
+                Some((repeats, period)) => repeat(rx, sink, &pulse, repeats, period),
+                None => Flow::Idle,
+            },
         };
         command = match flow {
             Flow::Next(next) => next,
@@ -62,23 +59,26 @@ fn latest(mut command: Command, rx: &Receiver<Command>) -> Command {
     command
 }
 
-/// Triggers `pulse` again `repeats` times, each `period` after the previous one's start, counting
-/// from `began`, so the time a send takes doesn't add up over the repeats. Any new command ends
-/// the repeats.
-fn repeat(rx: &Receiver<Command>, sink: &mut impl Sink, pulse: &Pulse, repeats: u8, began: Instant, period: Duration) -> Flow {
-    for n in 1..=u32::from(repeats) {
-        let due = period.checked_mul(n).and_then(|offset| began.checked_add(offset));
+/// Triggers `pulse` again `repeats` times after the first trigger has gone out, one `period`
+/// apart. Each repeat is due a period after the previous one was due, so the time a send takes
+/// doesn't add up; one that ran past that (a mouse slow to wake) is followed a full period after
+/// it went out, so repeats never bunch up. Any new command ends the repeats.
+fn repeat(rx: &Receiver<Command>, sink: &mut impl Sink, pulse: &Pulse, repeats: u8, period: Duration) -> Flow {
+    let mut due = Instant::now().checked_add(period);
+    for _ in 0..repeats {
         // A period too long to count to never comes: wait for the next command instead.
-        let Some(due) = due else {
+        let Some(at) = due else {
             return rx.recv().map_or(Flow::Exit, Flow::Next);
         };
-        match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+        match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
             Ok(command) => return Flow::Next(command),
             Err(RecvTimeoutError::Disconnected) => return Flow::Exit,
             Err(RecvTimeoutError::Timeout) => {
                 if !sink.again(pulse) {
                     return Flow::Idle;
                 }
+                let sent = Instant::now();
+                due = at.checked_add(period).filter(|next| *next > sent).or_else(|| sent.checked_add(period));
             }
         }
     }

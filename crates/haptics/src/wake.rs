@@ -4,7 +4,8 @@ use crate::hidpp::{
     DEVICE_INDICES, HAPTICS_FEATURE, HIDPP_LONG_USAGE, HIDPP_USAGE_PAGE, LOGITECH_VENDOR_ID, LONG_REPORT_LEN, feature_reply, get_feature, ping,
     ping_answered,
 };
-use hidapi::{HidApi, HidDevice};
+use hidapi::{DeviceInfo, HidApi, HidDevice};
+use std::ffi::CStr;
 use std::time::{Duration, Instant};
 
 /// How long to wait for the device that owns the haptics feature to answer. Every paired device
@@ -29,21 +30,26 @@ pub struct Wake {
 }
 
 impl Wake {
-    /// The HID++ link to the haptic mouse behind the receiver `vendor:product`, when that is a
-    /// Logitech receiver and the mouse is paired to it. `None` otherwise: nothing to wake.
+    /// The HID++ link to the haptic mouse whose haptics collection is `haptics`, when that sits
+    /// behind a Logitech receiver and the mouse is paired to it. `None` otherwise: nothing to wake.
     ///
-    /// Two receivers of the same model share `vendor:product`, so each one's HID++ collection is
-    /// asked in turn, and the link is the one with a paired device that has the haptics feature.
-    pub fn find(api: &HidApi, vendor: u16, product: u16) -> Option<Self> {
+    /// The HID++ collection is taken from the same physical receiver: the one Windows gives the
+    /// same container. When a container can't be read, every receiver of that model is asked in
+    /// turn, and the link is the first with a paired device that has the haptics feature.
+    pub fn find(api: &HidApi, haptics: &DeviceInfo) -> Option<Self> {
+        let (vendor, product) = (haptics.vendor_id(), haptics.product_id());
         if vendor != LOGITECH_VENDOR_ID {
             return None;
         }
+        let container = container_id(haptics.path());
+        let same_receiver = |info: &DeviceInfo| container.is_none() || container_id(info.path()) == container;
         let mut candidates = 0;
         let found = api
             .device_list()
             .filter(|info| info.vendor_id() == vendor && info.product_id() == product)
             .inspect(|info| log::debug!("haptics: receiver collection {:#06x}/{:#06x}", info.usage_page(), info.usage()))
             .filter(|info| info.usage_page() == HIDPP_USAGE_PAGE && info.usage() == HIDPP_LONG_USAGE)
+            .filter(|info| same_receiver(info))
             .find_map(|info| {
                 candidates += 1;
                 let device = info.open_device(api).inspect_err(|e| log::debug!("haptics: can't open the receiver's HID++ collection: {e}")).ok()?;
@@ -91,6 +97,23 @@ fn haptic_device(device: &HidDevice) -> Option<u8> {
     })
 }
 
+/// The container Windows groups a HID collection's physical device under (one per receiver), from
+/// the collection's device instance in the registry. `None` when it can't be read.
+fn container_id(path: &CStr) -> Option<String> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    let key = format!(r"SYSTEM\CurrentControlSet\Enum\{}", instance_id(path.to_str().ok()?)?);
+    let id: String = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(key).ok()?.get_value("ContainerID").ok()?;
+    Some(id.to_ascii_lowercase())
+}
+
+/// The device instance of a HID interface path: `\\?\HID#VID_046D&PID_C548&MI_02&Col01#8&16aa19ab&0&0000#{guid}`
+/// is `HID\VID_046D&PID_C548&MI_02&Col01\8&16aa19ab&0&0000`.
+fn instance_id(path: &str) -> Option<String> {
+    let (instance, guid) = path.strip_prefix(r"\\?\")?.rsplit_once('#')?;
+    (guid.starts_with('{') && instance.contains('#')).then(|| instance.replace('#', r"\"))
+}
+
 /// Drops the input reports queued since the last read, so a wait sees only what comes next.
 fn drain(device: &HidDevice) {
     let mut buffer = [0u8; LONG_REPORT_LEN];
@@ -118,4 +141,17 @@ fn wait<T>(device: &HidDevice, timeout: Duration, mut pick: impl FnMut(&[u8]) ->
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hid_interface_path_names_its_device_instance() {
+        let path = r"\\?\HID#VID_046D&PID_C548&MI_02&Col01#8&16aa19ab&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        assert_eq!(instance_id(path).as_deref(), Some(r"HID\VID_046D&PID_C548&MI_02&Col01\8&16aa19ab&0&0000"));
+        assert_eq!(instance_id("/dev/hidraw0"), None);
+        assert_eq!(instance_id(r"\\?\HID#no-guid"), None);
+    }
 }

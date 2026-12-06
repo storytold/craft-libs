@@ -140,7 +140,7 @@ impl Device {
             layout.cutoff_max,
             durations
         );
-        let wake = crate::wake::Wake::find(api, info.vendor_id(), info.product_id());
+        let wake = crate::wake::Wake::find(api, info);
         Some(Self { device, layout, ordinals, durations, wake })
     }
 }
