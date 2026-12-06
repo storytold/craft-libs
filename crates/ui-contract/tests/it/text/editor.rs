@@ -1103,3 +1103,40 @@ fn tab_never_focuses_a_disabled_editor_s_widget() {
     let focused = craft_ui::testing::focus::egui_focused(&frames.ctx);
     assert!(focused == Some(app) || focused == Some(button.get()), "the arrow never reaches the disabled editor {:?}: {focused:?}", editor.get());
 }
+
+/// Firing `EditCommands::Paste` from a menu while an editor has focus routes `EditorInput::Edit(EditCommand::Paste)`
+/// to the editor when a host clipboard is installed, even when no platform `Event::Paste` arrives.
+#[trial]
+fn menu_paste_reaches_focused_editor_without_platform_paste_event() {
+    use craft_platform::clipboard::{Clipboard, Flavor, MemoryClipboard};
+    use craft_ui::runtime::commands::{self, EditCommands, FireSource};
+
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let _ = clipboard.write(&[Flavor::text("pasted text")]).expect("the clipboard writes");
+    let frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, craft_ui::testing::install_spec().clipboard(clipboard)).expect("the runtime installs once");
+    let mut rig = Rig {
+        frames,
+        log: RefCell::new(Vec::new()),
+        id: Cell::new(Id::NULL),
+        read_only: false,
+        purpose: EditorPurpose::Text,
+        doc: None,
+        next: None,
+        canvas: true,
+    };
+    for _ in 0..3 {
+        rig.frame(Vec::new());
+    }
+    rig.focus();
+    rig.frame(Vec::new());
+    rig.take();
+
+    assert!(commands::fire(&rig.frames.ctx, EditCommands::Paste, FireSource::Menu), "the Paste command fires");
+    rig.frame(Vec::new());
+    let inputs = rig.take();
+    assert!(
+        inputs.iter().any(|input| matches!(input, EditorInput::Edit(EditCommand::Paste))),
+        "focused editor receives Paste without a platform Event::Paste: {inputs:?}"
+    );
+}

@@ -1,5 +1,6 @@
 //! The installed clipboard, its egui backend, and the once-per-frame late paste flag.
 
+use crate::runtime::commands::ClipContent;
 use crate::runtime::pass_state;
 use craft_platform::clipboard::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, Flavor, RGBA8, TEXT};
 use egui::{ColorImage, Context};
@@ -163,4 +164,19 @@ pub(crate) fn copy_text(ctx: &Context, text: String) {
 /// Asks the platform for the clipboard text, which arrives as a paste event.
 pub(crate) fn request_paste(ctx: &Context) {
     ctx.send_viewport_cmd_to(super::root::target(ctx, ctx.viewport_id()), egui::ViewportCommand::RequestPaste);
+}
+
+/// Reads the installed host clipboard for a paste command, returning `None` when egui's own
+/// fallback backend is active (which only delivers paste contents via a platform paste event).
+pub(crate) fn read_paste(ctx: &Context) -> Option<ClipContent> {
+    let has_host = pass_state::with::<Installed, _>(ctx, |installed| installed.clipboard.is_some());
+    if !has_host {
+        return None;
+    }
+    let content = with(ctx, |clipboard| {
+        let text = clipboard.read_text().ok().flatten().map(|s| Arc::<str>::from(s.as_str()));
+        let image = clipboard.read_image().ok().flatten().and_then(|img| color_image(&img)).map(Arc::new);
+        ClipContent { text, image }
+    });
+    Some(content)
 }
