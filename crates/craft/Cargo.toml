@@ -406,6 +406,7 @@ cloud-ui-esign = ["cloud-ui", "craft-cloud-ui/esign"]
 cloud-ui-share = ["cloud-ui", "craft-cloud-ui/share"]
 
 cms = ["dep:craft-cms"]
+cms-serde = ["cms", "craft-cms/serde"]
 
 codepage = ["dep:craft-codepage"]
 
