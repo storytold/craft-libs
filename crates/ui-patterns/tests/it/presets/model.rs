@@ -167,7 +167,6 @@ fn a_reorder_reports_source_errors_in_key_order_without_changes() {
 /// Moving the first preset to an empty folder stops scanning the source after its first match.
 #[trial]
 fn a_reorder_of_an_early_preset_bounds_source_visits() {
-    use craft_ui::patterns::presets::take_reorder_lookups;
     let visits = |count: usize| {
         let items: Vec<_> = (1..=count).map(|id| serde_json::json!({ "id": id, "name": format!("P{id}"), "value": 0 })).collect();
         let saved = serde_json::json!({
@@ -178,9 +177,8 @@ fn a_reorder_of_an_early_preset_bounds_source_visits() {
         let mut lib: PresetLibrary<u32> = serde_json::from_value(saved).unwrap();
         let target = GroupPath::new(["Target"]);
         let id = PresetId::new(1);
-        take_reorder_lookups();
-        lib.reorder_into(&[PresetKey::item(id)], &target, usize::MAX).unwrap();
-        let visits = take_reorder_lookups();
+        let (moved, visits) = lib.reorder_into_with_lookups(&[PresetKey::item(id)], &target, usize::MAX);
+        moved.unwrap();
         assert_eq!(item_ids(&lib, &target), [id]);
         assert_eq!(lib.group(&GroupPath::root()).unwrap().items.len(), count - 1);
         visits
@@ -194,7 +192,6 @@ fn a_reorder_of_an_early_preset_bounds_source_visits() {
 /// the rows times the presets moved.
 #[trial]
 fn a_reorder_of_many_presets_bounds_row_visits_and_key_comparisons() {
-    use craft_ui::patterns::presets::take_reorder_lookups;
     const PRESETS: usize = 1500;
     let mut lib = PresetLibrary::new();
     let many = lib.new_group(&GroupPath::root(), "Many").unwrap();
@@ -205,16 +202,15 @@ fn a_reorder_of_many_presets_bounds_row_visits_and_key_comparisons() {
     let last = PresetKey::item(ids[PRESETS - 1]);
 
     let to = before(&lib, &keys, &last);
-    take_reorder_lookups();
-    lib.reorder(&keys, to).unwrap();
-    let lookups = take_reorder_lookups();
+    let (moved_rows, lookups) = lib.reorder_with_lookups(&keys, to);
+    moved_rows.unwrap();
     assert!(lookups <= 16 * rows, "{lookups} row visits and key comparisons for {} keys in {rows} rows", keys.len());
     let stayed = ids.iter().skip(1).step_by(2).take(PRESETS / 2 - 1).copied();
     let expected: Vec<PresetId> = stayed.chain(moved.iter().copied()).chain([ids[PRESETS - 1]]).collect();
     assert_eq!(item_ids(&lib, &many), expected);
 
-    lib.reorder_into(&keys, &many, 0).unwrap();
-    let lookups = take_reorder_lookups();
+    let (moved_rows, lookups) = lib.reorder_into_with_lookups(&keys, &many, 0);
+    moved_rows.unwrap();
     assert!(lookups <= 16 * rows, "{lookups} row visits and key comparisons for {} keys in {rows} rows", keys.len());
     let stayed = ids.iter().skip(1).step_by(2).copied();
     assert_eq!(item_ids(&lib, &many), stayed.chain(moved.iter().copied()).collect::<Vec<_>>());
@@ -223,7 +219,6 @@ fn a_reorder_of_many_presets_bounds_row_visits_and_key_comparisons() {
 /// Moving a chain of selected folders with many presets keeps descendant row visits proportional to the rows.
 #[trial]
 fn a_reorder_of_nested_folders_bounds_descendant_row_visits() {
-    use craft_ui::patterns::presets::take_reorder_lookups;
     const FOLDERS: usize = 64;
     const PRESETS: usize = 128;
     let mut groups = Vec::new();
@@ -248,9 +243,8 @@ fn a_reorder_of_nested_folders_bounds_descendant_row_visits() {
         keys.push(PresetKey::Group(source.clone()));
     }
     let rows = lib.rows().len();
-    take_reorder_lookups();
-    let changes = lib.reorder_into(&keys, &target, usize::MAX).unwrap();
-    let lookups = take_reorder_lookups();
+    let (changes, lookups) = lib.reorder_into_with_lookups(&keys, &target, usize::MAX);
+    let changes = changes.unwrap();
     assert!(lookups <= 16 * rows, "{lookups} row visits and key comparisons for {} keys in {rows} rows", keys.len());
     assert!(lib.group(&root.child("Folder0")).is_none());
     assert_eq!(lib.rows().len(), rows);
@@ -264,7 +258,6 @@ fn a_reorder_of_nested_folders_bounds_descendant_row_visits() {
 /// Moving deep presets and unrelated folders checks selected ancestors once per path and preserves key order.
 #[trial]
 fn a_reorder_of_deep_presets_bounds_selected_ancestor_lookups() {
-    use craft_ui::patterns::presets::take_reorder_lookups;
     const FOLDERS: usize = 256;
     const PRESETS: usize = 256;
     let mut groups = Vec::new();
@@ -298,9 +291,8 @@ fn a_reorder_of_deep_presets_bounds_selected_ancestor_lookups() {
     // Preset source paths and selected folder paths bound the total ancestor walk length.
     let moved_path_names = PRESETS * source.depth() + sibling.depth() + shallow.depth();
     let rows = lib.rows().len();
-    take_reorder_lookups();
-    let changes = lib.reorder_into(&keys, &target, usize::MAX).unwrap();
-    let lookups = take_reorder_lookups();
+    let (changes, lookups) = lib.reorder_into_with_lookups(&keys, &target, usize::MAX);
+    let changes = changes.unwrap();
     assert!(lookups <= 16 * (rows + moved_path_names), "{lookups} row visits and key comparisons for {} keys in {rows} rows", keys.len());
     assert_eq!(item_ids(&lib, &target), moved);
     assert!(item_ids(&lib, &source).is_empty());
@@ -322,7 +314,6 @@ fn a_reorder_of_deep_presets_bounds_selected_ancestor_lookups() {
 /// Moving one preset from each sibling folder keeps source lookups proportional to the rows.
 #[trial]
 fn a_reorder_from_many_folders_bounds_source_lookups() {
-    use craft_ui::patterns::presets::take_reorder_lookups;
     let mut lib = PresetLibrary::new();
     let root = GroupPath::root();
     let target = lib.new_group(&root, "Target").unwrap();
@@ -336,9 +327,8 @@ fn a_reorder_from_many_folders_bounds_source_lookups() {
     // Reverse key order to check that source positions do not determine the moved preset order.
     let moved: Vec<PresetId> = ids.into_iter().rev().collect();
     let keys: Vec<Key> = moved.iter().map(|id| PresetKey::item(*id)).collect();
-    take_reorder_lookups();
-    let changes = lib.reorder_into(&keys, &target, usize::MAX).unwrap();
-    let lookups = take_reorder_lookups();
+    let (changes, lookups) = lib.reorder_into_with_lookups(&keys, &target, usize::MAX);
+    let changes = changes.unwrap();
     assert!(lookups <= 16 * rows, "{lookups} row visits and key comparisons for {} keys in {rows} rows", keys.len());
     assert_eq!(item_ids(&lib, &target), moved);
     assert!(lib.group(&root).unwrap().groups.iter().skip(1).all(|group| group.items.is_empty()));
@@ -352,7 +342,6 @@ fn a_reorder_from_many_folders_bounds_source_lookups() {
 /// Moving many sibling folders keeps folder lookups proportional to the rows and preserves key order and contents.
 #[trial]
 fn a_reorder_of_many_folders_bounds_folder_lookups() {
-    use craft_ui::patterns::presets::take_reorder_lookups;
     let mut lib = PresetLibrary::new().with_nesting(1);
     let root = GroupPath::root();
     let target = lib.new_group(&root, "Target").unwrap();
@@ -366,9 +355,8 @@ fn a_reorder_of_many_folders_bounds_folder_lookups() {
     sources.reverse();
     let rows = lib.rows().len();
     let keys: Vec<Key> = sources.iter().map(|(path, _)| PresetKey::Group(path.clone())).collect();
-    take_reorder_lookups();
-    let changes = lib.reorder_into(&keys, &target, usize::MAX).unwrap();
-    let lookups = take_reorder_lookups();
+    let (changes, lookups) = lib.reorder_into_with_lookups(&keys, &target, usize::MAX);
+    let changes = changes.unwrap();
     assert!(lookups <= 16 * rows, "{lookups} row visits and key comparisons for {} keys in {rows} rows", keys.len());
     assert_eq!(lib.group(&root).unwrap().groups.len(), 1);
     let moved = &lib.group(&target).unwrap().groups;
@@ -386,7 +374,6 @@ fn a_reorder_of_many_folders_bounds_folder_lookups() {
 /// preserves key order and contents.
 #[trial]
 fn a_reorder_of_folders_from_many_parents_bounds_folder_lookups() {
-    use craft_ui::patterns::presets::take_reorder_lookups;
     let visits = |count: usize| {
         let mut lib = PresetLibrary::new().with_nesting(1);
         let root = GroupPath::root();
@@ -405,9 +392,8 @@ fn a_reorder_of_folders_from_many_parents_bounds_folder_lookups() {
         sources.reverse();
         let rows = lib.rows().len();
         let keys: Vec<Key> = sources.iter().map(|(path, _)| PresetKey::Group(path.clone())).collect();
-        take_reorder_lookups();
-        let changes = lib.reorder_into(&keys, &target, usize::MAX).unwrap();
-        let visits = take_reorder_lookups();
+        let (changes, visits) = lib.reorder_into_with_lookups(&keys, &target, usize::MAX);
+        let changes = changes.unwrap();
         assert!(visits <= 16 * rows, "{visits} row visits and key comparisons for {} keys in {rows} rows", keys.len());
         assert!(lib.group(&root).unwrap().groups.iter().skip(1).all(|group| group.groups.is_empty()));
         let moved = &lib.group(&target).unwrap().groups;
@@ -429,7 +415,6 @@ fn a_reorder_of_folders_from_many_parents_bounds_folder_lookups() {
 /// Moving one folder does not index the contents of unrelated folders.
 #[trial]
 fn a_reorder_of_one_folder_bounds_unrelated_folder_visits() {
-    use craft_ui::patterns::presets::take_reorder_lookups;
     let visits = |count: usize| {
         let mut lib = PresetLibrary::new().with_nesting(1);
         let root = GroupPath::root();
@@ -440,9 +425,8 @@ fn a_reorder_of_one_folder_bounds_unrelated_folder_visits() {
             lib.new_group(&unrelated, &format!("Folder{n}")).unwrap();
         }
         let target = lib.new_group(&root, "Target").unwrap();
-        take_reorder_lookups();
-        let changes = lib.reorder_into(&[PresetKey::Group(source.clone())], &target, usize::MAX).unwrap();
-        let visits = take_reorder_lookups();
+        let (changes, visits) = lib.reorder_into_with_lookups(&[PresetKey::Group(source.clone())], &target, usize::MAX);
+        let changes = changes.unwrap();
         assert!(lib.group(&source).is_none());
         assert_eq!(item_ids(&lib, &target.child("Source")), [id]);
         assert_eq!(lib.group(&unrelated).unwrap().groups.len(), count);

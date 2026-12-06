@@ -4,9 +4,6 @@
 mod apply;
 mod library;
 
-#[cfg(feature = "testing")]
-#[doc(hidden)]
-pub use apply::take_reorder_lookups;
 pub use library::{GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetLibrary, PresetNames};
 
 use crate::list::ThumbAspect;
