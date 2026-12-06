@@ -604,13 +604,13 @@ fn a_greyed_filter_bar_keeps_the_rows_in_place_and_takes_no_edit() {
         fixture.idle(2);
         fixture.type_text("zz");
         fixture.idle(2);
-        let edited = *filter.borrow() != LayerFilter::default();
-        (rows, edited)
+        let after = filter.borrow().clone();
+        (rows, after)
     };
-    let (enabled_rows, enabled_edited) = shown_with(true);
-    let (greyed_rows, greyed_edited) = shown_with(false);
+    let (enabled_rows, enabled_filter) = shown_with(true);
+    let (greyed_rows, greyed_filter) = shown_with(false);
     assert_eq!(enabled_rows.len(), 3, "the rows are on screen: {enabled_rows:?}");
     assert_eq!(greyed_rows, enabled_rows, "the greyed bar keeps its place");
-    assert!(enabled_edited, "the enabled bar takes the typing");
-    assert!(!greyed_edited, "the greyed bar takes no edit");
+    assert_eq!(enabled_filter.name, "zz", "the enabled bar takes the typing");
+    assert_eq!(greyed_filter, LayerFilter::default(), "the greyed bar takes no edit, not even Find Layers' switch to Name");
 }

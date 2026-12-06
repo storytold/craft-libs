@@ -501,32 +501,42 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 let mut edited = false;
                 if filter_bar && settings.show_filters && !filter_types.is_empty() {
                     let modes = tree.blend_modes(false, &before.mode);
-                    let mut bar = |ui: &mut Ui| match filter.as_mut() {
-                        Some(bind) => {
-                            let out = LayerFilterBar::new(bind.reborrowed())
-                                .filter_types(filter_types.as_slice())
-                                .blend_modes(&modes)
-                                .focus_name(find_name && filter_enabled)
-                                .show(ui);
-                            filter_focused.set(out.search_focused);
-                            edited = out.edit.is_some();
-                            events.borrow_mut().extend(out.edit.map(|edit| LayersEvent::Filter(Box::new(edit))));
-                        }
-                        None => {
-                            let own = &mut stack.memory::<Session<T::Id>>().filter;
-                            let out = LayerFilterBar::new(Bind::bound(own))
-                                .filter_types(filter_types.as_slice())
-                                .blend_modes(&modes)
-                                .focus_name(find_name && filter_enabled)
-                                .show(ui);
-                            filter_focused.set(out.search_focused);
-                            edited = out.changed;
-                        }
-                    };
-                    if filter_enabled {
-                        bar(ui);
+                    if !filter_enabled {
+                        // A greyed bar shows the filter and writes nothing back: no edit, no Find Layers switch and
+                        // no fallback to an offered type (the rows below still list by that fallback).
+                        with_env(
+                            ui,
+                            |set| set.enabled = Some(false),
+                            |ui| {
+                                let _ = LayerFilterBar::new(Bind::given(before.clone()))
+                                    .filter_types(filter_types.as_slice())
+                                    .blend_modes(&modes)
+                                    .show(ui);
+                            },
+                        );
                     } else {
-                        with_env(ui, |set| set.enabled = Some(false), bar);
+                        match filter.as_mut() {
+                            Some(bind) => {
+                                let out = LayerFilterBar::new(bind.reborrowed())
+                                    .filter_types(filter_types.as_slice())
+                                    .blend_modes(&modes)
+                                    .focus_name(find_name)
+                                    .show(ui);
+                                filter_focused.set(out.search_focused);
+                                edited = out.edit.is_some();
+                                events.borrow_mut().extend(out.edit.map(|edit| LayersEvent::Filter(Box::new(edit))));
+                            }
+                            None => {
+                                let own = &mut stack.memory::<Session<T::Id>>().filter;
+                                let out = LayerFilterBar::new(Bind::bound(own))
+                                    .filter_types(filter_types.as_slice())
+                                    .blend_modes(&modes)
+                                    .focus_name(find_name)
+                                    .show(ui);
+                                filter_focused.set(out.search_focused);
+                                edited = out.changed;
+                            }
+                        }
                     }
                 }
                 let mut listed = held(&mut filter, stack);
