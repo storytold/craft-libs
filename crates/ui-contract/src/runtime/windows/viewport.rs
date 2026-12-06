@@ -124,6 +124,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         hidden: PerViewport::<Record>::with(ctx, viewport, |record| record.awaiting_first_paint || (hidden && record.facts.is_none())),
         active: spec.takes_focus,
         passes_pointer: spec.passes_pointer,
+        transparent: spec.transparent,
         app_id: &app,
         x11_type: x11_window_type(spec.kind),
     };
