@@ -238,3 +238,50 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
         false
     }
 }
+
+/// Attaches the AppKit window titled `sheet` to the one titled `parent` as its sheet: it slides down from the
+/// parent's title bar and blocks only that window, and VoiceOver announces it as a sheet. egui has no viewport command
+/// for it; the windows are found by title as in [`set_opacity`]. Does nothing when the window is already a sheet, so it
+/// can run each frame. Returns whether the sheet is attached; false off macOS or while a window is missing.
+pub fn begin_sheet(parent: &str, sheet: &str) -> bool {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        let Some(child) = titled(sheet) else { return false };
+        if child.sheetParent().is_some() {
+            return true;
+        }
+        let Some(parent) = titled(parent).filter(|parent| *parent != child) else { return false };
+        parent.beginSheet_completionHandler(&child, None);
+        child.sheetParent().is_some()
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    {
+        let _ = (parent, sheet);
+        false
+    }
+}
+
+/// Ends the sheet [`begin_sheet`] attached, before its window closes: AppKit slides it up and gives the parent its
+/// keys and clicks back. Returns whether a sheet was ended.
+pub fn end_sheet(sheet: &str) -> bool {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        let Some(child) = titled(sheet) else { return false };
+        let Some(parent) = child.sheetParent() else { return false };
+        parent.endSheet(&child);
+        true
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    {
+        let _ = sheet;
+        false
+    }
+}
+
+/// The first AppKit window titled `title`.
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+fn titled(title: &str) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    let title = objc2_foundation::NSString::from_str(title);
+    objc2_app_kit::NSApplication::sharedApplication(mtm).windows().iter().find(|window| window.title().isEqualToString(&title))
+}
