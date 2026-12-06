@@ -525,7 +525,8 @@ fn a_reopened_dialog_focuses_its_first_enabled_field_again() {
 
 /// The window of the title-band trial: room around the dialog to move it in.
 const BAND_ROOM: Vec2 = Vec2::new(900.0, 700.0);
-/// Where a drag in the body starts, from the middle of the dialog's bottom edge: inside the body, far from the title.
+/// Where a drag in the body starts, from the middle of the inner edge of the dialog's bottom grip: inside the body, far
+/// from the title.
 const IN_BODY: Vec2 = Vec2::new(0.0, -6.0);
 /// The drag that starts in the body.
 const BODY_DRAG: Vec2 = Vec2::new(60.0, 40.0);
@@ -562,6 +563,16 @@ const HALF_POINT: f32 = 0.5;
 /// How much narrower one-letter labels make a row of four side buttons, at least.
 const SHORTER_ROW: f32 = 12.0;
 
+/// How far the dialog's edge grips reach in from its edges.
+fn grip_reach(fixture: &Fixture) -> f32 {
+    crate::style::StyleCx::with_root(fixture.ctx(), |cx| crate::contract::grip_band(cx.tokens))
+}
+
+/// The point a drag in the body of `dialog` starts at, above its bottom grip.
+fn in_body(fixture: &Fixture, dialog: Rect) -> Pos2 {
+    dialog.center_bottom() - Vec2::new(0.0, grip_reach(fixture)) + IN_BODY
+}
+
 #[trial]
 fn a_dialog_moves_by_its_title_band_stays_on_screen_and_reopens_where_left() {
     let open = std::rc::Rc::new(Cell::new(true));
@@ -580,7 +591,7 @@ fn a_dialog_moves_by_its_title_band_stays_on_screen_and_reopens_where_left() {
     };
     let start = dialog(&fixture);
 
-    let from = start.center_bottom() + IN_BODY;
+    let from = in_body(&fixture, start);
     fixture.drag_at(from, BODY_DRAG).settle();
     assert_eq!(dialog(&fixture), start, "a drag that starts in the body moves nothing");
 
@@ -628,10 +639,12 @@ fn a_dialog_moves_by_the_padding_around_its_title() {
     let line = title(&fixture);
     let padding = crate::runtime::env::Env::of_root(fixture.ctx()).tokens.space.pad.dialog;
     assert!(line.top() - start.top() >= padding, "the title lies inside the frame's padding: {line:?} in {start:?}");
+    // Beside the title, between the side grips and the title.
+    let grip = grip_reach(&fixture);
     let points = [
         ("above the title", Pos2::new(line.center().x, (start.top() + line.top()) / 2.0)),
-        ("before the title", Pos2::new((start.left() + line.left()) / 2.0, line.center().y)),
-        ("after the title", Pos2::new(start.right() - 3.0, line.center().y)),
+        ("before the title", Pos2::new((start.left() + grip + line.left()) / 2.0, line.center().y)),
+        ("after the title", Pos2::new((line.right() + start.right() - grip) / 2.0, line.center().y)),
     ];
     for (what, at) in points {
         let before = dialog(&fixture);
@@ -640,7 +653,7 @@ fn a_dialog_moves_by_the_padding_around_its_title() {
         assert_eq!(dialog(&fixture).min - before.min, BAND_DRAG, "a drag in the padding {what} moves the dialog");
     }
     let before = dialog(&fixture);
-    fixture.drag_at(before.center_bottom() + IN_BODY, BODY_DRAG).settle();
+    fixture.drag_at(in_body(&fixture, before), BODY_DRAG).settle();
     assert_eq!(dialog(&fixture), before, "a drag that starts in the body still moves nothing");
 }
 
