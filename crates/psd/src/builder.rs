@@ -93,32 +93,35 @@ impl PixelData {
     }
 
     fn composite_plane(&self, c: usize, n: usize) -> Vec<u8> {
-        // Photoshop stores transparent RGB composites against white; layer channels stay straight,
-        // and so do Gray and CMYK composites here (see `PsdBuilder::composite`).
+        // Photoshop stores transparent composites against white; layer channels stay straight.
+        // The matte works on the stored samples: white is the maximum, which in CMYK (stored
+        // inverted) is no ink, so the inks are drawn on white paper at their coverage.
+        let spp = self.spp();
+        if c + 1 >= spp {
+            return self.plane(c, n);
+        }
+        let invert = self.mode_depth().0 == ColorMode::Cmyk;
         match self {
-            Self::Rgba8(v) if c < 3 => v
-                .as_chunks::<4>()
-                .0
-                .iter()
+            Self::Rgba8(v) | Self::GrayA8(v) | Self::Cmyka8(v) => v
+                .chunks_exact(spp)
                 .take(n)
                 .map(|p| {
-                    let (color, alpha) = (u32::from(p[c]), u32::from(p[3]));
-                    if alpha == 0 { p[c] } else { ((color * alpha + 127) / 255 + 255 - alpha) as u8 }
+                    let s = if invert { 255 - p[c] } else { p[c] };
+                    let (color, alpha) = (u32::from(s), u32::from(p[spp - 1]));
+                    if alpha == 0 { s } else { ((color * alpha + 127) / 255 + 255 - alpha) as u8 }
                 })
                 .collect(),
-            Self::Rgba16(v) if c < 3 => v
-                .as_chunks::<4>()
-                .0
-                .iter()
+            Self::Rgba16(v) | Self::GrayA16(v) | Self::Cmyka16(v) => v
+                .chunks_exact(spp)
                 .take(n)
                 .flat_map(|p| {
-                    let (color, alpha) = (u32::from(p[c]), u32::from(p[3]));
-                    let value = if alpha == 0 { p[c] } else { ((color * alpha + 32767) / 65535 + 65535 - alpha) as u16 };
+                    let s = if invert { 65535 - p[c] } else { p[c] };
+                    let (color, alpha) = (u32::from(s), u32::from(p[spp - 1]));
+                    let value = if alpha == 0 { s } else { ((color * alpha + 32767) / 65535 + 65535 - alpha) as u16 };
                     value.to_be_bytes()
                 })
                 .collect(),
             Self::Solid(p) => p.composite_plane(c, 1).repeat(n),
-            _ => self.plane(c, n),
         }
     }
 }
@@ -139,7 +142,8 @@ pub struct MaskSpec {
 /// A raster layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayerSpec {
-    /// Name (written both as legacy Pascal name and `luni`).
+    /// Name (written both as legacy Pascal name and `luni`, cut to at most 255 UTF-16 code
+    /// units on a character boundary).
     pub name: String,
     /// Left edge.
     pub left: i32,
@@ -208,6 +212,19 @@ impl GroupSpec {
     pub fn new(name: impl Into<String>) -> Self {
         GroupSpec { name: name.into(), blend_mode: BlendMode::PassThrough, opacity: 255, visible: true, open: true }
     }
+}
+
+/// `name` cut to at most 255 UTF-16 code units, the longest name a layer can hold, before the
+/// character that would pass the limit (never inside a surrogate pair).
+fn layer_name(name: &str) -> &str {
+    let mut units = 0;
+    for (at, c) in name.char_indices() {
+        units += c.len_utf16();
+        if units > 255 {
+            return &name[..at];
+        }
+    }
+    name
 }
 
 /// Whether `dpi` is a resolution the 16.16 fixed-point fields store as more than zero.
@@ -322,9 +339,9 @@ impl PsdBuilder {
         Ok(self)
     }
     /// Supplies the merged composite (straight samples, same format as layers, full canvas).
-    /// Transparent RGB is stored against white, quantized at the document depth. Gray and CMYK
-    /// composites with alpha are stored straight (not matted against white as Photoshop would):
-    /// a test that reads them as a Photoshop merged image has to allow for that.
+    /// A transparent composite is stored against white, quantized at the document depth, as
+    /// Photoshop stores it: RGB and gray over white, CMYK inks at their coverage on white paper.
+    /// [`PsdFile::composite_rgba8`] and [`PsdFile::composite_f32`] remove the matte again.
     pub fn composite(&mut self, pixels: PixelData) -> &mut Self {
         self.composite = Some(pixels);
         self
@@ -452,7 +469,7 @@ impl PsdBuilder {
         }
         let mut flags = LayerFlags(0);
         flags.set_hidden(!spec.visible);
-        let mut blocks = vec![TaggedBlock::unicode_name(&spec.name), TaggedBlock::layer_id(id)];
+        let mut blocks = vec![TaggedBlock::unicode_name(layer_name(&spec.name)), TaggedBlock::layer_id(id)];
         if let Some(f) = spec.fill_opacity {
             blocks.push(TaggedBlock::fill_opacity(f));
         }
@@ -467,7 +484,7 @@ impl PsdBuilder {
             filler: 0,
             mask,
             blending_ranges: BlendingRanges::full(cc),
-            name: encode_legacy_name(&spec.name),
+            name: encode_legacy_name(layer_name(&spec.name)),
             blocks,
             extra_trailing: Vec::new(),
         })
@@ -511,9 +528,9 @@ impl PsdBuilder {
                         opacity: g.opacity,
                         flags,
                         blending_ranges: BlendingRanges::full(cc),
-                        name: encode_legacy_name(&g.name),
+                        name: encode_legacy_name(layer_name(&g.name)),
                         blocks: vec![
-                            TaggedBlock::unicode_name(&g.name),
+                            TaggedBlock::unicode_name(layer_name(&g.name)),
                             TaggedBlock::layer_id(id),
                             TaggedBlock::section_divider(kind, Some(g.blend_mode), None),
                         ],
