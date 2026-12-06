@@ -367,6 +367,13 @@ pub(crate) fn para_key(rp: &ResolvedPara, font_size: f32) -> ParaKey {
         // ran lines together in table cells (viewer).
         LineSpacing::Exactly(pt) if font_size > 0.0 && pt.is_finite() => ("PERCENT", ((pt / font_size * 100.0).round() as i64).clamp(50, 500)),
         LineSpacing::Exactly(pt) => ("FIXED", hu(pt).max(100)),
+        // A least line height as a percentage too while one fits (HWP's percentages grow lines to
+        // fit taller text and objects, as a least height does): the reader turns a percentage of a
+        // paragraph holding objects into a least height, and HWP's least kind drew such
+        // paragraphs' lines about three times as far apart (viewer).
+        LineSpacing::AtLeast(pt) if font_size > 0.0 && pt.is_finite() && pt.max(font_size) / font_size <= 5.0 => {
+            ("PERCENT", ((pt.max(font_size) / font_size * 100.0).round() as i64).clamp(100, 500))
+        }
         LineSpacing::AtLeast(pt) => ("AT_LEAST", hu(pt.max(font_size)).max(100)),
     };
     let before = if rp.before_auto { craft_wordmodel::resolve::AUTO_SPACING } else { rp.space_before };
@@ -896,9 +903,34 @@ fn sub_list(paras: &[OutPara], valign: &str, w: i64, h: i64) -> String {
 
 /// An automatic number (page, total pages, note number) as a control.
 fn auto_num(kind: &str, num: usize, suffix: &str) -> String {
+    auto_num_as(kind, num, suffix, "DIGIT")
+}
+
+fn auto_num_as(kind: &str, num: usize, suffix: &str, format: &str) -> String {
     format!(
-        "<hp:ctrl><hp:autoNum num=\"{num}\" numType=\"{kind}\"><hp:autoNumFormat type=\"DIGIT\" userChar=\"\" prefixChar=\"\" suffixChar=\"{suffix}\" supscript=\"0\"/></hp:autoNum></hp:ctrl>"
+        "<hp:ctrl><hp:autoNum num=\"{num}\" numType=\"{kind}\"><hp:autoNumFormat type=\"{format}\" userChar=\"\" prefixChar=\"\" suffixChar=\"{suffix}\" supscript=\"0\"/></hp:autoNum></hp:ctrl>"
     )
+}
+
+/// HWP's number format for a page-number field's format switch (`PAGE \* roman`): Roman numerals
+/// and letters, small when the switch is written small; anything else is digits.
+fn field_num_format(instr: &str) -> &'static str {
+    let mut words = instr.split_whitespace();
+    while let Some(w) = words.next() {
+        if w != "\\*" {
+            continue;
+        }
+        let Some(f) = words.next() else { break };
+        let small = f.chars().all(|c| c.is_ascii_lowercase());
+        match (f.to_ascii_lowercase().as_str(), small) {
+            ("roman", true) => return "ROMAN_SMALL",
+            ("roman", false) => return "ROMAN_CAPITAL",
+            ("alphabetic", true) => return "LATIN_SMALL",
+            ("alphabetic", false) => return "LATIN_CAPITAL",
+            _ => {}
+        }
+    }
+    "DIGIT"
 }
 
 /// Word's default cell margins (top, left, bottom, right), points.
@@ -1110,8 +1142,8 @@ impl Builder<'_> {
             InlineObject::Field { instr, result, .. } => {
                 let name = instr.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
                 match name.as_str() {
-                    "PAGE" => Some(Piece::Run(auto_num("PAGE", 1, ""), 0.0)),
-                    "NUMPAGES" => Some(Piece::Run(auto_num("TOTAL_PAGE", 1, ""), 0.0)),
+                    "PAGE" => Some(Piece::Run(auto_num_as("PAGE", 1, "", field_num_format(instr)), 0.0)),
+                    "NUMPAGES" => Some(Piece::Run(auto_num_as("TOTAL_PAGE", 1, "", field_num_format(instr)), 0.0)),
                     // HWPX's total-page number counts the document; a section's page count has
                     // no number of its own: its shown value is written, and said so
                     "SECTIONPAGES" => {
