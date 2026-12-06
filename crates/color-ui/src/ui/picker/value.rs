@@ -40,7 +40,7 @@ impl Rules<'_> {
 }
 
 /// `values` with every hue at the end of a full turn (360° in a 0° to 360° channel) set to 0°.
-fn hue_wrapped(values: &ModelValues, model: &dyn ColorModel) -> ModelValues {
+pub(crate) fn hue_wrapped(values: &ModelValues, model: &dyn ColorModel) -> ModelValues {
     let mut values = *values;
     for (channel, value) in model.channels().iter().zip(values.values.iter_mut()) {
         let full_turn = channel.unit == "°" && channel.min == 0.0 && channel.max == 360.0;

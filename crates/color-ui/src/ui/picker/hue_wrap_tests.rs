@@ -31,3 +31,19 @@ fn the_hue_sliders_top_end_reads_0() {
     assert_eq!(rig.text("Hue"), "0", "the top end is 0");
     assert_eq!(rig.color(), "#ff0000");
 }
+
+/// A drag above the hue slider's top end reads 0 there, and going back down with the button held goes on with the same
+/// drag: the wrap to 0 is not a change of the host's under the gesture.
+#[trial]
+fn a_hue_drag_past_the_top_goes_on_when_it_comes_back() {
+    let mut rig = Rig::open("#00ff00");
+    let tree = rig.fixture.tree();
+    let strip = rig.fixture.by_role(Role::SLIDER).into_iter().find(|t| tree.name_of(t.node) == Some("Hue")).expect("the hue slider beside the field");
+    let middle = strip.rect.center();
+    rig.fixture.drag_hold_at(middle, egui::vec2(0.0, -strip.rect.height()));
+    assert_eq!(rig.text("Hue"), "0", "above the top end is 0");
+    rig.fixture.frame(vec![craft_ui::testing::pointer::moved(middle)]);
+    rig.fixture.release_at(middle);
+    assert_eq!(rig.text("Hue"), "180", "the drag went on to the middle");
+    assert_eq!(rig.color(), "#00ffff");
+}
