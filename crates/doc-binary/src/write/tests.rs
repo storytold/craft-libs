@@ -488,7 +488,6 @@ fn tracked_object_anchors_round_trip() {
 }
 
 #[test]
-#[ignore = "the reader pairs bookmark ends through FBKF.ibkl once craft-libs#1817 is in"]
 fn overlapping_bookmarks_keep_their_ends() {
     // Outer starts first and ends last; inner ends before it: the ends sort apart from the starts.
     let mut p = para("abcdef");

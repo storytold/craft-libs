@@ -45,7 +45,8 @@ fn plc_of(table: &[u8], fc: u32, lcb: u32, data_size: usize) -> Option<Vec<u32>>
     }
     // aCP has one more element than aData: n = (len - data_size) / (4 + data_size).
     let n = (plc.len() - data_size) / (4 + data_size);
-    if n == 0 || n > MAX {
+    // A bare array (no data) has one CP per element, so its terminal CP is one beyond the item limit.
+    if n == 0 || n > MAX + usize::from(data_size == 0) {
         return None;
     }
     let mut cps = Vec::with_capacity(n.min(MAX));
@@ -69,11 +70,16 @@ pub(crate) enum Mark {
 pub(crate) fn parse_bookmarks(table: &[u8], fib: &crate::fib::Fib) -> Vec<(u32, Mark)> {
     let names = fib.pair(crate::fib::pair::STTBF_BKMK).and_then(|(fc, lcb)| sttb_strings(table, fc, lcb)).unwrap_or_default();
     let starts = fib.pair(crate::fib::pair::PLCF_BKF).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 4)).unwrap_or_default();
-    let ends = fib.pair(crate::fib::pair::PLCF_BKL).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 2)).unwrap_or_default();
-    let n = starts.len().saturating_sub(1).min(ends.len().saturating_sub(1)).min(names.len()).min(MAX);
+    // The limits are a bare array of CPs, in the order of the ends; each FBKF names the one that ends
+    // its bookmark (`ibkl`, [MS-DOC] 2.9.84), so bookmarks that overlap or nest end where they should.
+    let limits = fib.pair(crate::fib::pair::PLCF_BKL).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 0)).unwrap_or_default();
+    let ibkl = fib.pair(crate::fib::pair::PLCF_BKF).map(|(fc, lcb)| fbkf_ibkl(table, fc, lcb, starts.len().saturating_sub(1))).unwrap_or_default();
+    let n = starts.len().saturating_sub(1).min(names.len()).min(MAX);
     let mut out = Vec::with_capacity(n * 2);
     for i in 0..n {
-        let (Some(&a), Some(&b)) = (starts.get(i), ends.get(i)) else { break };
+        let Some(&a) = starts.get(i) else { break };
+        let limit = ibkl.get(i).map_or(i, |&k| usize::from(k));
+        let Some(&b) = limits.get(limit) else { continue };
         if b < a {
             continue;
         }
@@ -87,6 +93,14 @@ pub(crate) fn parse_bookmarks(table: &[u8], fib: &crate::fib::Fib) -> Vec<(u32, 
     }
     out.sort_by_key(|(cp, m)| (*cp, matches!(m, Mark::End(_))));
     out
+}
+
+/// The `ibkl` of each of the `n` FBKFs of the Plcfbkf at `table[fc..fc+lcb]`: the first two bytes of
+/// each four-byte data element, after the `n + 1` CPs.
+fn fbkf_ibkl(table: &[u8], fc: u32, lcb: u32, n: usize) -> Vec<u16> {
+    let Some(plc) = table.get(fc as usize..(fc as usize).saturating_add(lcb as usize)) else { return Vec::new() };
+    let data = plc.get((n + 1) * 4..).unwrap_or_default();
+    data.chunks_exact(4).take(n).map(|e| u16::from_le_bytes([e[0], e[1]])).collect()
 }
 
 /// Strings of an STTB: extended (fExtend = 0xFFFF, 2-byte length and UTF-16 chars) or not
@@ -142,7 +156,7 @@ pub(crate) fn sttb_strings_max(table: &[u8], fc: u32, lcb: u32, max: usize) -> O
 
 #[cfg(test)]
 mod tests {
-    use super::sttb_strings;
+    use super::{MAX, plc_of, sttb_strings};
 
     fn ext_sttb(names: &[&str], extra: &[u8]) -> Vec<u8> {
         let mut b = vec![0xFF, 0xFF];
@@ -209,5 +223,17 @@ mod tests {
         }
         let got = sttb_strings(&b, 0, b.len() as u32).unwrap();
         assert_eq!(got, vec!["one".to_string(), "caf\u{e9}".to_string()]);
+    }
+
+    #[test]
+    fn the_terminal_cp_is_not_counted_against_the_item_limit() {
+        // MAX items need MAX + 1 CPs, in the bare array of limits as in the one with data.
+        let bare = vec![0u8; (MAX + 1) * 4];
+        assert_eq!(plc_of(&bare, 0, bare.len() as u32, 0).map(|c| c.len()), Some(MAX + 1));
+        let with_data = vec![0u8; (MAX + 1) * 4 + MAX * 4];
+        assert_eq!(plc_of(&with_data, 0, with_data.len() as u32, 4).map(|c| c.len()), Some(MAX + 1));
+        // One more item than the limit is still refused.
+        let over = vec![0u8; (MAX + 2) * 4 + (MAX + 1) * 4];
+        assert!(plc_of(&over, 0, over.len() as u32, 4).is_none());
     }
 }
