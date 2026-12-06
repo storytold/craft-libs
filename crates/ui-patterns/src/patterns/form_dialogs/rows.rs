@@ -1556,8 +1556,8 @@ impl<'p> Pass<'p> {
         let option_prefix = if line.param.option().options_keyed_by_dialog() { self.prefix.clone() } else { line.automation_key.clone() };
         // Options whose rows stand beside them (production's Audio Gain amounts) share one column for those rows: each such
         // option's radio is at least as wide as the widest of them, measured last pass.
-        let column_id = Id::unique(("form beside column", self.prefix.as_deref(), line.key));
-        let widest = ui.ctx().data(|data| data.get_temp::<f32>(column_id)).unwrap_or(0.0);
+        let column_id = crate::runtime::memory::unique(("form beside column", self.prefix.as_deref(), line.key));
+        let widest = crate::runtime::memory::with_session(ui.ctx(), column_id, |widest: &mut f32| *widest);
         let measured = Cell::new(0.0_f32);
         let group = group.show(ui, |ui, cx| {
             let mut radios = |ui: &mut Ui| {
@@ -1623,7 +1623,7 @@ impl<'p> Pass<'p> {
         });
         let measured = measured.get();
         if !ui.is_sizing_pass() && measured > 0.0 && (measured - widest).abs() > 0.5 {
-            ui.ctx().data_mut(|data| data.insert_temp(column_id, measured));
+            crate::runtime::memory::with_session(ui.ctx(), column_id, |widest: &mut f32| *widest = measured);
             ui.ctx().request_repaint();
         }
         self.note(&group.output.events, |v| Some(FieldValue::Text(v)));

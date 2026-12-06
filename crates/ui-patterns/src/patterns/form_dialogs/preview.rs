@@ -319,6 +319,7 @@ impl PreviewPane<'_> {
     /// A pane exactly `width` over `aspect` tall at the width its container gives: the aspect alone decides its height,
     /// with no floor of the plot height (a dialog's fixed preview box, production FilmCraft's Link Media 192 by 108).
     #[must_use]
+    // design: allow[props/point-size](`aspect` is a width over height ratio, as the `aspect` prop declares, not a size in points)
     pub fn sized(mut self, aspect: f32) -> Self {
         self.aspect = Some(aspect);
         self.sized = aspect > 0.0;
