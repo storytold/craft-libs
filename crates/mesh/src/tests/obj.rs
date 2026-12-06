@@ -500,3 +500,161 @@ fn each_object_keeps_the_pool_entries_it_uses_in_file_order() {
         }
     }
 }
+
+/// OBJ text that exercises the cut into stretches: a byte order mark, CRLF and LF, comments
+/// (one ending in `\`), continued lines, coloured vertices, material libraries (one missing),
+/// every face reference form with 1-based and negative references across the whole pools,
+/// object, group, material and smoothing lines between faces, and a last line without a line
+/// end. `bad_faces` adds face lines that cannot be read (a token that is no reference, too few
+/// corners, references out of range). `unusable` adds a vertex and a texture coordinate that
+/// cannot be used, referenced from later objects. Six objects of 8 new entries per pool each.
+fn stretch_sample(bad_faces: bool, unusable: bool) -> String {
+    use std::fmt::Write as _;
+    let mut rng = Lcg(11);
+    let mut text = String::from("\u{feff}# stretches\r\nmtllib cube.mtl\nmtllib missing.mtl\n");
+    let (mut nv, mut nvt, mut nvn) = (0usize, 0usize, 0usize);
+    let mut unusable_at = None;
+    for o in 0..6 {
+        let end = |rng: &mut Lcg| if rng.below(3) == 0 { "\r\n" } else { "\n" };
+        write!(text, "o object{o}{}", end(&mut rng)).unwrap();
+        for k in 0..8 {
+            match k {
+                0 => write!(text, "v {nv} 1 \\{}  2{}", end(&mut rng), end(&mut rng)).unwrap(),
+                1 => write!(text, "v {nv} 1 2 0.5 0.25 1{}", end(&mut rng)).unwrap(),
+                _ => write!(text, "v {nv} {k} -1{}", end(&mut rng)).unwrap(),
+            }
+            write!(text, "vt 0.{k} {o}{}vn {k} 0 1{}", end(&mut rng), end(&mut rng)).unwrap();
+            (nv, nvt, nvn) = (nv + 1, nvt + 1, nvn + 1);
+        }
+        if unusable && o == 1 {
+            text.push_str("v nan 0 0\nvt 1e39 0\nv 1 2\n");
+            unusable_at = Some((nv, nvt));
+            (nv, nvt) = (nv + 2, nvt + 1);
+        }
+        if let Some((v, vt)) = unusable_at.filter(|_| o >= 3) {
+            write!(text, "f {} 1 2\nf 1/{} 2 3\n", v + 1, vt + 1).unwrap();
+        }
+        for _ in 0..12 {
+            match rng.below(9) {
+                0 => write!(text, "usemtl {}{}", ["Red", "Gold", "Blue", ""][rng.below(4)], end(&mut rng)).unwrap(),
+                1 => write!(text, "s {}{}", ["1", "off", "2"][rng.below(3)], end(&mut rng)).unwrap(),
+                2 => write!(text, "g {}{}", ["a", "b"][rng.below(2)], end(&mut rng)).unwrap(),
+                3 => write!(text, "# a comment \\{}{}", end(&mut rng), end(&mut rng)).unwrap(),
+                4 if bad_faces => write!(text, "f 1 2 x\nf 1 2\nf 1 2 {}\nf -{} 1 2{}", nv + 1, nv + 1, end(&mut rng)).unwrap(),
+                _ => {}
+            }
+            text.push('f');
+            for c in 0..3 + rng.below(3) {
+                let (v, vt, vn) = (rng.below(nv), rng.below(nvt), rng.below(nvn));
+                let v = rng.reference(v, nv);
+                let corner = match rng.below(4) {
+                    0 => v,
+                    1 => format!("{v}/{}", rng.reference(vt, nvt)),
+                    2 => format!("{v}//{}", rng.reference(vn, nvn)),
+                    _ => format!("{v}/{}/{}", rng.reference(vt, nvt), rng.reference(vn, nvn)),
+                };
+                // A face continued on the next line.
+                let gap = if c == 2 && rng.below(5) == 0 { " \\\r\n" } else { " " };
+                write!(text, "{gap}{corner}").unwrap();
+            }
+            text.push_str(end(&mut rng));
+        }
+    }
+    text.push_str("f 1 2 3");
+    text
+}
+
+/// Reading a file in stretches on several threads gives the same result (scene with warnings,
+/// or error) and asks for the same material libraries in the same order as reading it in one
+/// pass, wherever the stretches end. Stretches of one byte end at every line, so every object,
+/// group, material and smoothing line starts a stretch at some size. Limits trip in later
+/// stretches, both where a stretch sees them (pool sizes) and where only the joining does
+/// (objects), in both orders. An entry that cannot be used is also checked inside the last
+/// stretch, which reads it without falling back to one pass.
+#[test]
+fn a_file_read_in_stretches_matches_one_pass() {
+    use crate::obj::{ReadOptions, read_in_stretches};
+    use std::fmt::Write as _;
+    let read = |text: &str, limits: &Limits, options: &ReadOptions, size: Option<usize>| {
+        let mut asked = Vec::new();
+        let mut resolve = |name: &str| {
+            asked.push(name.to_string());
+            (name == "cube.mtl").then(|| CUBE_MTL.as_bytes().to_vec())
+        };
+        let result = read_in_stretches(text.as_bytes(), limits, &mut resolve, options, size);
+        (result, asked)
+    };
+    let texture_craft = ReadOptions { strict: true, preserve_runs: true, ignore_material_libraries: true, groups_as_objects: true };
+    let mut limits = vec![
+        Limits::default(),
+        Limits { max_vertices: 47, ..Limits::default() },
+        Limits { max_vertices: 24, ..Limits::default() },
+        Limits { max_triangles: 60, ..Limits::default() },
+        // Less than one long stretch holds on its own.
+        Limits { max_triangles: 20, ..Limits::default() },
+        Limits { max_face_corners: 4, ..Limits::default() },
+        Limits { max_parts: 9, ..Limits::default() },
+        // The third object is refused before the 33rd vertex, and the 17th vertex before the
+        // fifth object.
+        Limits { max_meshes: 2, max_vertices: 32, ..Limits::default() },
+        Limits { max_meshes: 4, max_vertices: 16, ..Limits::default() },
+    ];
+    let plain = stretch_sample(false, false);
+    let first = |l: &Limits| read(&plain, l, &ReadOptions::default(), None).0;
+    let triangles = first(&limits[0]).map(|s| s.meshes.iter().map(Mesh::triangle_count).sum::<usize>()).unwrap();
+    assert!(first(&limits[0]).is_ok_and(|s| s.meshes.len() == 6 && s.warnings.len() == 1));
+    assert!(matches!(first(&limits[7]), Err(Error::TooLarge(m)) if m.contains("objects")));
+    assert!(matches!(first(&limits[8]), Err(Error::TooLarge(m)) if m.contains("vertices")));
+    // Stretches of `plain.len() + 1` bytes put these lines alone in the last stretch.
+    let tail = format!("{plain}\nv nan 0 0\nvt 1e39 0\nf -1 1 2\nf 1/-1 2 3\n");
+    // Every triangle of `plain` in the first stretch, exactly at the limit, and none after it.
+    let exact = format!("{plain}\ng end\n");
+    limits.push(Limits { max_triangles: triangles, ..Limits::default() });
+    for text in [plain.clone(), stretch_sample(true, false), stretch_sample(true, true), tail, exact] {
+        for options in [ReadOptions::default(), texture_craft] {
+            for l in &limits {
+                let whole = read(&text, l, &options, None);
+                for size in (1..=40).chain([64, 97, 256, 1024, plain.len() + 1]) {
+                    assert_eq!(read(&text, l, &options, Some(size)), whole, "size {size}, {options:?}, {l:?}");
+                }
+            }
+        }
+    }
+    // The first face of a run is refused for its part before the run passes the triangle limit.
+    let head = "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n";
+    let text = format!("{head}usemtl b\nf 1 2 3\nf 1 2 3\nf 1 2 3\n");
+    let l = Limits { max_parts: 1, max_triangles: 2, ..Limits::default() };
+    let whole = read(&text, &l, &ReadOptions::default(), None);
+    assert!(matches!(&whole.0, Err(Error::TooLarge(m)) if m.contains("groups")));
+    assert_eq!(read(&text, &l, &ReadOptions::default(), Some(head.len())), whole);
+    // A file of a size that is read in stretches by default.
+    let mut rng = Lcg(3);
+    let (n, mut big) = (100, String::new());
+    for y in 0..=n {
+        for x in 0..=n {
+            writeln!(big, "v {x} {y} 0\nvt {} {}\nvn 0 0 1", x as f32 / n as f32, y as f32 / n as f32).unwrap();
+        }
+    }
+    let count = (n + 1) * (n + 1);
+    for y in 0..n {
+        if y % 8 == 0 {
+            writeln!(big, "o rows{y}\nusemtl m{}", y % 3).unwrap();
+        }
+        for x in 0..n {
+            let corners = [y * (n + 1) + x, y * (n + 1) + x + 1, (y + 1) * (n + 1) + x + 1, (y + 1) * (n + 1) + x];
+            big.push('f');
+            for i in corners {
+                let r = rng.reference(i, count);
+                write!(big, " {r}/{r}/{r}").unwrap();
+            }
+            big.push('\n');
+        }
+    }
+    assert!(big.len() > 256 * 1024);
+    for options in [ReadOptions::default(), texture_craft] {
+        let whole = read(&big, &Limits::default(), &options, None);
+        assert!(whole.0.is_ok());
+        assert_eq!(read(&big, &Limits::default(), &options, Some(64 * 1024)), whole);
+        assert_eq!(crate::obj::read_with_options(big.as_bytes(), &Limits::default(), &mut no_external, &options), whole.0);
+    }
+}
