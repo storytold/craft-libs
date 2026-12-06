@@ -3,8 +3,8 @@
 craft_ui::words! {
     /// The words of the dialog family: the standard prompts, the unsaved-changes question, the recovery dialog and the
     /// job progress window.
-    /// Cancel, OK and "Don't show again" are the common words. The unsaved-changes question asks Yes, No and Cancel
-    /// on Windows and Linux and Save, Don't Save and Cancel on macOS.
+    /// Cancel, OK and "Don't show again" are the common words. The unsaved-changes question asks Save, Don't Save and
+    /// Cancel on every platform, in one order everywhere.
     pub struct DialogWords {
         confirm_delete_title: "prompt.confirmDeleteTitle" = "Delete";
         confirm_delete_one: template "prompt.confirmDeleteOne" = "Delete {name}?";
@@ -36,8 +36,6 @@ craft_ui::words! {
         unsaved_reverting: template "unsaved.reverting" = "Revert “{name}” to the last saved version? Your changes will be lost.";
         unsaved_save: "unsaved.save" = "Save";
         unsaved_dont_save: "unsaved.dontSave" = "Don't Save";
-        unsaved_yes: "unsaved.yes" = "Yes";
-        unsaved_no: "unsaved.no" = "No";
         unsaved_revert: "unsaved.revert" = "Revert";
         unsaved_apply_to_all: "unsaved.applyToAll" = "Apply to All";
         recovery_title: "recovery.title" = "Recover Unsaved Work";

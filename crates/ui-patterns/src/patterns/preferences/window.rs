@@ -151,9 +151,10 @@ struct Session<'h, 'b, H: ?Sized> {
 }
 
 impl<H: PreferencesDraft + ?Sized> Session<'_, '_, H> {
-    /// Shows the page `step` places from the shown one among the listed pages, wrapping at either end; the first
-    /// listed page when none is shown.
+    /// Clears search and moves `step` places from the shown page through all pages, wrapping at either end.
     fn step_page(&mut self, cx: &mut impl StageAccess, step: isize) {
+        self.pages = self.host.pages().into_iter().map(|page| page.id.to_owned()).collect();
+        self.work.search.clear();
         let count = self.pages.len();
         if count == 0 {
             return;

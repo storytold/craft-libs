@@ -126,6 +126,7 @@ pass_state! {
         inspect: crate::runtime::inspect::Log,
         recorder: crate::runtime::replay::Recorder,
         pen: crate::runtime::pen::InstalledPen,
+        links: crate::runtime::egui::output::InstalledLinks,
         clipboard: crate::runtime::egui::clipboard::Installed,
         #[cfg(feature = "testing")]
         noted: crate::runtime::egui::widgets::noted::Noted,
@@ -329,6 +330,21 @@ pub(crate) fn running(ctx: &Context) -> Option<PassFacts> {
     }
     note_unbound();
     HELD.with(|held| held.borrow().get(ctx).and_then(|entry| entry.passes.borrow().last().copied()))
+}
+
+/// Whether a pass of `viewport` is on the running stack of `ctx` under the innermost one: an outer pass waiting for
+/// the immediate child viewport it opened.
+pub(crate) fn outer_running(ctx: &Context, viewport: egui::ViewportId) -> bool {
+    let outer = |entry: &Held| {
+        let passes = entry.passes.borrow();
+        passes.split_last().is_some_and(|(_, below)| below.iter().any(|pass| pass.viewport == viewport))
+    };
+    if RUNNING.is_set()
+        && let Some(found) = RUNNING.with(|entry| (entry.ctx == *ctx).then(|| outer(entry)))
+    {
+        return found;
+    }
+    HELD.with(|held| held.borrow().get(ctx).is_some_and(outer))
 }
 
 /// Puts the pass the begin hook starts on the running stack of `ctx`, whose state this thread holds: a pass of the
