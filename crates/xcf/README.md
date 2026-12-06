@@ -65,6 +65,19 @@ the generic representation. The existing synthetic tests are not independent
 conformance proof. See [PROVENANCE.md](PROVENANCE.md) before treating
 these interpretations as established format facts.
 
+## Inert graph text
+
+`effects::graph::parse` accepts a consumer-supplied operation/field schema and
+returns ordered literals, typed values, dependency-first nodes, labels and
+indexed diagnostics. It never executes operations, evaluates configuration or
+opens linked resources. Relative numeric coefficients retain their `rel` unit
+as `Value::RelativeNumber`, for later resolution by the consumer.
+
+The public chain guide documents assignments, auxiliary blocks, references and
+relative units. Two corpus graph forms have pinned public-API authoring records.
+Finer scalar/quoting/colour rules still lack the provenance requested in review;
+see [PROVENANCE.md](PROVENANCE.md) for the exact evidence and remaining hold.
+
 ## Limits
 
 | Limit | Value |
@@ -109,3 +122,16 @@ retained-storage accounting are separate from the caller's pixel budget.
 
 The effect reader is inert source delivery. Successful checks of synthetic
 inputs do not settle the missing effect/colour/text provenance listed above.
+
+### Graph fixed caps
+
+| Limit | Cap |
+| --- | --- |
+| Graph input | 32768 bytes |
+| Logical tokens | 2048 |
+| Nodes | 64 |
+| Arguments | 256 |
+| Nested auxiliary depth | 8 |
+
+Graph parsing shares the caller's effect work/storage budget. Its bounded
+synthetic tests guard the reader implementation, not independent GEGL conformance.

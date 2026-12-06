@@ -157,3 +157,49 @@ retained as documented above. That check does not establish whether its author
 derived any implementation from libbzip2. No such derivation audit was performed
 in this follow-up, and no absence-of-derivation claim is made. Maintainer
 admission of this pinned decoder remains a separate decision.
+
+## Graph syntax: documented subset and recorded corpus scope
+
+The public [GEGL operation chain guide](https://www.gegl.org/gegl-chain.html)
+(last updated 2025-04-18) describes operation/property assignments, auxiliary
+chains in brackets, `id`/`ref` references and the `rel` numeric suffix. This
+reader retains relative coefficients as `Value::RelativeNumber`; consumers
+resolve a dimension later. It does not execute a chain or open resources.
+
+A retained, publicly inspectable observation record exists for exactly two graph
+forms in Storytold's corpus, pinned at
+[`c08e9b5af6d2d222d8c76582e9549b434fd5932c`](https://github.com/storytold/photocraft-corpus/tree/c08e9b5af6d2d222d8c76582e9549b434fd5932c/tools/gimp-xcf):
+
+- `invert-linear`
+- `id=original over aux=[ ref=original invert-linear ]`
+
+`graph_filters.provenance.json` identifies stock Windows x86_64 GIMP 3.2.6,
+its official installer URL and SHA-256, the public-API author/save/delete/reopen
+procedure, and the disclosed experimental graph-effect opt-in.
+`graph_filters.source-facts.json` records the authored pixels, graph strings and
+XCF/PNG hashes. `ATTRIBUTION.md` records the original procedural inputs and
+helpers by PhotoCraft contributors under MIT OR Apache-2.0. The archived
+`graph_filters.py` SHA-256 was checked against its provenance record:
+`95a1cb1a586466980dd471798ba1d7d00bf332e8cd3063e7c9e0dde0274fb894`.
+No corpus assets were imported by this follow-up and no producer was rerun.
+This is verification of the retained record, not a new observation of GIMP.
+
+That two-form record does not establish these finer compatibility rules:
+
+- The exact true-token set attributed to GEGL 0.4.62, including `on` versus `ON`.
+- Reading non-integral integer spellings through a double then truncating.
+- Case-insensitive colour function names and whitespace before parentheses.
+- Namespace aliases, whole quoted assignments, empty quote fragments and the
+  other exact shell-like lexical boundary rules.
+
+No permitted public source or retained isolated GEGL input/output receipt for
+those details was established. Source comments and test names now describe
+reader policy rather than asserting independent GEGL conformance. The historical
+no-GEGL/GIMP-source-reading declaration is still not established by the retained
+record; no implementation source was consulted in this follow-up. Graph
+provenance remains blocked on those facts and the inherited requirements above.
+
+The earlier 57-file sample-comparison claim is withdrawn: the record checked
+here does not identify that exact comparison's complete input/hash set and run
+receipt. The two recorded graph forms must not be expanded into a claim of
+unrestricted graph compatibility, sample-transfer proof or compositor equivalence.

@@ -43,8 +43,8 @@ fn check_edges(graph: &Graph<'_>) {
 
 #[test]
 fn application_authored_corpus_graph_forms_preserve_source_and_dependency_order() {
-    // Original public GIMP3.2.6 inputs in photocraft-corpus/tools/gimp-xcf/
-    // graph_filters.source-facts.json (no bootstrap or private binary fixtures).
+    // Two public-API-authored forms from the pinned Storytold corpus record.
+    // See PROVENANCE.md for source-facts, authoring/licence details and limits.
     let linear = read("invert-linear");
     assert_eq!(linear.output, Input::Node(0));
     assert_eq!(linear.nodes[0].input, Some(Input::Source));
@@ -376,7 +376,7 @@ fn cmyk_components_are_retained_without_rgb_conversion_or_unit_normalization() {
 }
 
 #[test]
-fn boolean_spellings_match_the_public_gegl_0462_chain_api() {
+fn boolean_spellings_follow_the_retained_reader_policy() {
     for literal in ["true", "True", "TRUE", "1", "yes", "Yes", "YES", "on", "y", "Y"] {
         let raw = format!("gain enabled='{literal}'");
         let graph = read(&raw);

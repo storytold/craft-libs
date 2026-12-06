@@ -271,7 +271,7 @@ fn word_character(word: &mut String, ch: char, equal: &mut bool, value: &mut boo
     character(word, ch, budget)
 }
 
-// Public chain syntax uses inert shell quoting: no variable, command or path expansion.
+// This reader uses inert shell-like quoting: no variable, command or path expansion.
 // Only the first assignment '=' separates name and scalar value. Auxiliary delimiters
 // apply at the value's start/end; brackets in the middle of a scalar remain literal data.
 fn tokenize(raw: &str, budget: &mut Budget, keep_going: &dyn Fn() -> bool) -> Result<Vec<Token>> {
@@ -707,8 +707,8 @@ fn typed_value(literal: &str, kind: Option<FieldType<'_>>, budget: &mut Budget, 
         }
         Some(FieldType::Integer) => signed_integer(number).map_or(Value::Unknown, Value::Integer),
         Some(FieldType::UnsignedInteger) => unsigned_integer(number).map_or(Value::Unknown, Value::UnsignedInteger),
-        // GEGL 0.4.62's public chain API uses this explicit true set, not general
-        // case folding (for example, "on" is true but "ON" is false).
+        // Retained reader policy, not independently established GEGL conformance.
+        // The exact token set still needs the source evidence listed in PROVENANCE.md.
         Some(FieldType::Boolean) => Value::Boolean(matches!(literal, "true" | "True" | "TRUE" | "1" | "yes" | "Yes" | "YES" | "on" | "y" | "Y")),
         Some(FieldType::Text) => Value::Text,
         Some(FieldType::Configuration) => Value::Configuration,
@@ -742,7 +742,7 @@ fn typed_value(literal: &str, kind: Option<FieldType<'_>>, budget: &mut Budget, 
     })
 }
 
-/// GEGL parses decimal/scientific integer spellings through a double and truncates
+/// This reader parses decimal/scientific integer spellings through a double and truncates
 /// toward zero. Exact integer text keeps its full source precision before that fallback.
 /// Reject nonfinite/overflow values rather than reproducing platform-dependent C casts.
 fn integer_scalar(literal: &str) -> Result<f64> {
@@ -791,8 +791,9 @@ fn unsigned_integer(literal: &str) -> Result<u32> {
     Ok(value as u32)
 }
 
-/// GEGL color functions have an ASCII-case-insensitive name and may separate it
-/// from '(' with ASCII whitespace. Keep component parsing and source units separate.
+/// This reader accepts ASCII-case-insensitive color function names and separates them
+/// from '(' with ASCII whitespace. This compatibility policy needs provenance;
+/// keep component parsing and source units separate.
 fn color_function(literal: &str) -> Option<(&str, &str)> {
     // Trim only the scanner view for functions. Hex/named colors still inspect the
     // original literal, and Property::literal keeps every source whitespace byte.
