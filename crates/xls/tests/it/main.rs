@@ -5,5 +5,6 @@ mod common;
 
 mod objects;
 mod read;
+mod rich_text;
 mod styles;
 mod validation;
