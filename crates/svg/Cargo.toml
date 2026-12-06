@@ -48,8 +48,8 @@ image-webp = { version = "=0.2.4", optional = true }
 [features]
 default = ["paths"]
 # `craft_svg::paths`: the geometry reader (Bézier paths in millimetres) for cutters, plotters and
-# CAD import. Off, the crate is SVG text, guards, path data, colours and the writer only, with no
-# app crates (vectorcraft) among its dependencies.
+# CAD import. Off, the crate is SVG text, guards, path data, colours and the writer only, without
+# the in-tree `craft-geom` and `craft-pathops` kernel crates.
 paths = ["dep:craft-geom", "dep:craft-pathops"]
 # `craft_svg::tree` without images: usvg behind the bounded entry point, the preflight, the
 # limits and the draw check. For a caller that parses SVG it trusts no `<image>` in (UI icons).
