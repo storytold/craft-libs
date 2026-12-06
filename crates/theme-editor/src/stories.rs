@@ -1,8 +1,8 @@
 //! Stories of the theme panels, over the first built-in theme.
 
-use super::editing::{EditLayer, ReadOnly};
-use super::{AppLayerEditor, Pick, Problems, ThemeSubject, TokenBrowser, TokenDetail, TokenEditor};
-use craft_theme::{AppId, ColorToken, AppSizes, Appearance, Contrast, Explained, Mode, Size, TextSize, ThemeDef, builtins, explain_sized};
+use super::{AppLayerEditor, Basics, EditLayer, Pick, Problems, ReadOnly, SessionEdit, ThemeSubject, TokenBrowser, TokenDetail, TokenEditor};
+use craft_theme::edit::apply;
+use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Contrast, Explained, Mode, Size, TextSize, ThemeDef, builtins, explain_sized};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
@@ -95,5 +95,31 @@ fn picked_size() -> &'static Pick {
 #[story(AppLayerEditor<'static>, covers = [], drive = Drive::Activate)]
 fn app_layer_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     AppLayerEditor::new(data.bind("sizes", AppSizes::default()), &EXPLAINED).pick(picked_size()).show(ui);
+    StoryOutput::default()
+}
+
+// Every control edits a theme the story keeps: a set or a gesture's proposal replaces it when the result is valid.
+#[story(Basics<'static>, covers = [], drive = Drive::Activate)]
+fn basics(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let theme = data.value("theme", builtins()[0].clone()).clone();
+    let layer = EditLayer::of(&theme, appearance(), None);
+    let edits = Basics::new(&theme, &EXPLAINED, &layer, appearance().size).show(ui);
+    let kept = data.value("theme", builtins()[0].clone());
+    for edit in edits {
+        if let SessionEdit::Set { edit, .. } | SessionEdit::Update { edit, .. } = edit
+            && let Ok(next) = apply(kept, &edit)
+        {
+            *kept = next;
+        }
+    }
+    StoryOutput::default()
+}
+
+// A built-in theme: the fields show read-only under the notice and send nothing.
+#[story(Basics<'static>, covers = [], drive = Drive::Activate)]
+fn basics_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let layer = EditLayer::of(&FIRST, appearance(), None);
+    let edits = Basics::new(&FIRST, &EXPLAINED, &layer, appearance().size).read_only(ReadOnly::Builtin).show(ui);
+    debug_assert!(edits.is_empty(), "a read-only Basics sends no edit");
     StoryOutput::default()
 }

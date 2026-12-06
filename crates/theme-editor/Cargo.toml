@@ -1,6 +1,6 @@
 [package]
 name = "craft-theme-editor"
-description = "The theme editor: editing sessions of themes with undo and drafts kept across runs, and the panels (token browser, token detail, problems list, app size overrides) over an explained theme."
+description = "The theme editor: editing sessions of themes with undo and drafts kept across runs, and the panels (basics, token browser, token detail, problems list, app size overrides) over an explained theme."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -26,6 +26,7 @@ screen-testing = ["craft-ui/testing"]
 
 [dependencies]
 craft-behavior = { workspace = true }
+# The seed wells and their picker.
 craft-color-ui = { workspace = true, features = ["ui"] }
 craft-host = { workspace = true }
 craft-theme = { workspace = true }

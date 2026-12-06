@@ -1,15 +1,16 @@
 //! The editor of the picked colour token in the shown layer: pin it to a colour, make it follow another token, or
 //! reset it to its derived value.
 
-use crate::editing::{EditLayer, LayerHeader, ReadOnly, Refusal, color_edits};
+use crate::editing::{EditLayer, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, session_edits};
 use crate::session::SessionEdit;
+use craft_behavior::{EditEvent, EditEvents, Mixed};
 use craft_color_ui::{ColorPopover, PickedColor};
 use craft_theme::edit::{self, Edit, Key, Value};
 use craft_theme::{ColorOrigin, ColorToken, Rgba, ThemeDef};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, Pattern, Props, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
-use craft_ui::form::{Field, Help};
+use craft_ui::form::Field;
 use craft_ui::pickers::Select;
 use craft_ui::sections::Section;
 use egui::Ui;
@@ -45,7 +46,6 @@ impl<'a> TokenEditor<'a> {
             Some(Value::Pin(entry)) => Some(entry),
             _ => None,
         };
-        let refusal = refused.filter(|refusal| refusal.key == key).and_then(|refusal| refusal.errors.0.first());
         let editable = read_only.is_none();
         let mut edits = Vec::new();
         Section::fixed("Edit").show(ui, |ui, _| {
@@ -70,19 +70,21 @@ impl<'a> TokenEditor<'a> {
                 ColorToken::ALL.iter().filter(|other| **other != token).map(|other| Entry::new(*other, other.path())).collect();
             let following = held.and_then(|entry| entry.reference).unwrap_or(token);
             let mut field = Field::new("Follow another token");
-            if let Some(error) = refusal {
-                field = field.help(Help::Status(craft_theme::variant::Tone::Bad, error.to_string().into()));
+            if let Some(help) = refusal_help(refused, &theme.id, |refused| *refused == key) {
+                field = field.help(help);
             }
             field.show(ui, |ui, _| {
                 let select = Select::new("Follow another token", Bind::given(following), &others).enabled(editable).show(ui);
-                if let Some(target) = select.value().copied() {
-                    edits.push(SessionEdit::set(Edit::SetReference { slot: slot.clone(), mode, token, target }, "Follow token"));
-                }
+                edits.extend(session_edits(&select.events, "Follow token", |target: &ColorToken| {
+                    Some(Edit::SetReference { slot: slot.clone(), mode, token, target: *target })
+                }));
             });
 
             let pinned = held.is_some();
             if clicked(&Button::new("Reset to derived").enabled(editable && pinned).show(ui)) {
-                edits.push(SessionEdit::set(Edit::ClearPin { slot: slot.clone(), mode, token }, "Reset token"));
+                let mut reset = EditEvents::new();
+                reset.push(EditEvent::set(Mixed::Same(()), (), "Reset token".into(), None));
+                edits.extend(session_edits(&reset, "Reset token", |()| Some(Edit::ClearPin { slot: slot.clone(), mode, token })));
             }
             if !pinned && editable {
                 Text::new("Derived from the seeds.").shade(craft_ui::display::Shade::Muted).show(ui);
