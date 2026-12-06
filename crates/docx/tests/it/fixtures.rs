@@ -885,6 +885,289 @@ fn table_style_whole_table_shading_and_margins() {
     assert_eq!(merged.parts.cell_margins, Some([1.0, 14.4, 0.0, 14.4]), "from Base");
 }
 
+/// The first table in a file: `styles` is the styles part's content (`None`, no part), `tbl_pr` the
+/// table's `w:tblPr` content.
+fn table_in_file(mode: u32, styles: Option<&str>, tbl_pr: &str, nested: bool) -> craft_wordmodel::Table {
+    let d = craft_docx::read(&file_with_table(mode, styles, tbl_pr, nested)).unwrap();
+    let t = d.body[0].as_table().unwrap().clone();
+    if nested { t.rows[0].cells[0].blocks[0].as_table().unwrap().clone() } else { t }
+}
+
+/// The file [`table_in_file`] reads.
+fn file_with_table(mode: u32, styles: Option<&str>, tbl_pr: &str, nested: bool) -> Vec<u8> {
+    let inner = format!(
+        r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:tcMar><w:left w:w="300" w:type="dxa"/></w:tcMar></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#
+    );
+    let body = if nested {
+        format!(r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{inner}<w:p/></w:tc></w:tr></w:tbl><w:p/>"#)
+    } else {
+        format!("{inner}<w:p/>")
+    };
+    let settings = format!(
+        r#"<w:settings {W_NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{mode}"/></w:compat></w:settings>"#
+    );
+    let styles = styles.map(|s| format!("<w:styles {W_NS}>{s}</w:styles>"));
+    let mut rels = vec![("rId1", "settings", "settings.xml")];
+    let mut parts = vec![("word/settings.xml", settings.as_str())];
+    if let Some(s) = &styles {
+        rels.push(("rId2", "styles", "styles.xml"));
+        parts.push(("word/styles.xml", s.as_str()));
+    }
+    docx(&body, &rels, &parts)
+}
+
+/// Before mode 15, with no Normal Table behind a table, its edge is at the margin rather than out by
+/// its first cell's margin, as measured in Word for Windows. That goes on the table as the indent
+/// that cancels the margin, and a save keeps it.
+#[test]
+fn a_table_without_normal_table_starts_at_the_margin() {
+    let normal = r#"<w:style w:type="table" w:default="1" w:styleId="TN"><w:name w:val="Normal Table"/></w:style>"#;
+    let not_flagged = r#"<w:style w:type="table" w:styleId="TN"><w:name w:val="Normal Table"/></w:style>"#;
+    let other_default = r#"<w:style w:type="table" w:default="1" w:styleId="TN"><w:name w:val="TableNormal"/></w:style>"#;
+    let alone = r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/></w:style>"#;
+    let child = r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/><w:basedOn w:val="TN"/></w:style>"#;
+    let broken = r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/><w:basedOn w:val="Gone"/></w:style>"#;
+    let indented = r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/><w:tblPr><w:tblInd w:w="600" w:type="dxa"/></w:tblPr></w:style>"#;
+    let default_indented =
+        r#"<w:style w:type="table" w:default="1" w:styleId="F"><w:name w:val="Foo"/><w:tblPr><w:tblInd w:w="600" w:type="dxa"/></w:tblPr></w:style>"#;
+    let margins = r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/><w:tblPr><w:tblCellMar><w:left w:w="200" w:type="dxa"/><w:right w:w="200" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>"#;
+    let own = r#"<w:tblCellMar><w:left w:w="75" w:type="dxa"/><w:right w:w="75" w:type="dxa"/></w:tblCellMar>"#;
+    let named = format!(r#"<w:tblStyle w:val="T"/>{own}"#);
+    let gone = format!(r#"<w:tblStyle w:val="Gone"/>{own}"#);
+    let indent = |mode, styles: Option<&str>, pr: &str| table_in_file(mode, styles, pr, false).props.indent;
+    // Normal Table is behind it: no indent to add.
+    for (styles, pr) in [
+        (normal.to_string(), own),
+        (normal.to_string(), gone.as_str()),
+        (format!("{normal}{child}"), named.as_str()),
+        (format!("{not_flagged}{child}"), named.as_str()),
+    ] {
+        assert_eq!(indent(14, Some(&styles), pr), None, "{styles} {pr}");
+    }
+    // It isn't: no part, no default, a default of another name, or a style with no way to it. The
+    // first cell's own 15pt left margin is how far the edge would otherwise have stood out.
+    for (styles, pr) in [
+        (None, own),
+        (None, named.as_str()),
+        (Some(String::new()), own),
+        (Some(not_flagged.to_string()), own),
+        (Some(other_default.to_string()), own),
+        (Some(format!("{normal}{alone}")), named.as_str()),
+        (Some(format!("{normal}{broken}")), named.as_str()),
+        (Some(String::new()), gone.as_str()),
+    ] {
+        assert_eq!(indent(14, styles.as_deref(), pr), Some(15.0), "{styles:?} {pr}");
+        assert_eq!(indent(15, styles.as_deref(), pr), None, "{styles:?} {pr}: mode 15 is at the margin anyway");
+    }
+    // The table's own indent stays, and a style's margins count.
+    assert_eq!(indent(14, None, &format!(r#"<w:tblInd w:w="240" w:type="dxa"/>{own}"#)), Some(12.0));
+    assert_eq!(indent(14, Some(margins), r#"<w:tblStyle w:val="T"/>"#), Some(15.0));
+    // Without a margin from the table or its style it's still the first cell's own: Word reports
+    // the table's indent as those 15 pt then too.
+    assert_eq!(indent(14, None, ""), Some(15.0));
+    assert_eq!(indent(14, Some(alone), r#"<w:tblStyle w:val="T"/>"#), Some(15.0));
+    // A style's indent is where Word starts, whichever way the table has that style.
+    assert_eq!(indent(14, Some(indented), &named), None);
+    assert_eq!(indent(14, Some(default_indented), own), None);
+    // Not in a cell, where the edge doesn't follow this rule.
+    assert_eq!(table_in_file(14, None, own, true).props.indent, None);
+    // A margin of zero has nothing to cancel.
+    let zero = r#"<w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>"#;
+    let bytes = docx(
+        &format!(r#"<w:tbl><w:tblPr>{zero}</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"#),
+        &[],
+        &[],
+    );
+    assert_eq!(craft_docx::read(&bytes).unwrap().body[0].as_table().unwrap().props.indent, None);
+    // A save keeps it.
+    let bytes = docx(
+        &format!(r#"<w:tbl><w:tblPr>{own}</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"#),
+        &[],
+        &[],
+    );
+    let saved = craft_docx::write(&craft_docx::read(&bytes).unwrap()).unwrap();
+    assert_eq!(craft_docx::read(&saved).unwrap().body[0].as_table().unwrap().props.indent, Some(3.75));
+}
+
+/// Word reads a `w:tblInd` in twips (`dxa`, the default) as set, even to 0 and with no `w:w`, and
+/// one of type `nil`, `pct` or `auto` as cleared, whatever its `w:w`: the table's own first, then
+/// its style's chain from the style down. Set, before mode 15 the table stands out by its first
+/// cell's margin; cleared, its edge is at the margin, past a style's indent or Normal Table behind
+/// it (measured in Word for Windows, wordcraft#6973).
+#[test]
+fn a_tables_indent_is_set_in_twips_and_cleared_by_nil_pct_or_auto() {
+    let own = r#"<w:tblCellMar><w:left w:w="75" w:type="dxa"/><w:right w:w="75" w:type="dxa"/></w:tblCellMar>"#;
+    let ind = |w: &str, ty: &str| {
+        let w = if w.is_empty() { String::new() } else { format!(r#" w:w="{w}""#) };
+        let ty = if ty.is_empty() { String::new() } else { format!(r#" w:type="{ty}""#) };
+        format!("<w:tblInd{w}{ty}/>{own}")
+    };
+    let indent = |mode, styles: Option<&str>, pr: &str| table_in_file(mode, styles, pr, false).props.indent;
+    let normal = r#"<w:style w:type="table" w:default="1" w:styleId="TN"><w:name w:val="Normal Table"/></w:style>"#;
+    let style = |id: &str, base: &str, ind: &str| {
+        let base = if base.is_empty() { String::new() } else { format!(r#"<w:basedOn w:val="{base}"/>"#) };
+        format!(r#"<w:style w:type="table" w:styleId="{id}"><w:name w:val="{id}"/>{base}<w:tblPr>{ind}</w:tblPr></w:style>"#)
+    };
+    let set = |w: &str| format!(r#"<w:tblInd w:w="{w}" w:type="dxa"/>"#);
+    let cleared = |ty: &str| format!(r#"<w:tblInd w:w="240" w:type="{ty}"/>"#);
+    let named = |pr: &str| format!(r#"<w:tblStyle w:val="T"/>{pr}"#);
+
+    // The table's own: set in twips, even to 0 or with no length, whatever its style says.
+    let t720 = style("T", "", &set("720"));
+    let foo720 =
+        r#"<w:style w:type="table" w:default="1" w:styleId="F"><w:name w:val="Foo"/><w:tblPr><w:tblInd w:w="720" w:type="dxa"/></w:tblPr></w:style>"#;
+    for mode in [14, 15] {
+        for pr in [ind("0", "dxa"), ind("0", ""), ind("", "dxa")] {
+            assert_eq!(indent(mode, None, &pr), Some(0.0), "mode {mode}: {pr}");
+            assert_eq!(indent(mode, Some(normal), &pr), Some(0.0), "mode {mode}: {pr}");
+            assert_eq!(indent(mode, Some(&t720), &named(&pr)), Some(0.0), "mode {mode}: {pr}");
+            assert_eq!(indent(mode, Some(foo720), &pr), Some(0.0), "mode {mode}: {pr}");
+        }
+        assert_eq!(indent(mode, None, &ind("240", "")), Some(12.0), "mode {mode}");
+        assert_eq!(indent(mode, None, &ind("-20", "dxa")), Some(-1.0), "mode {mode}");
+    }
+    // Cleared: at the margin, before mode 15 by cancelling the first cell's 15 pt margin, from
+    // mode 15 by cancelling a style's indent.
+    for pr in [ind("0", "nil"), ind("240", "nil"), ind("240", "pct"), ind("240", "auto")] {
+        assert_eq!(indent(14, None, &pr), Some(15.0), "{pr}");
+        assert_eq!(indent(14, Some(normal), &pr), Some(15.0), "{pr}: past Normal Table");
+        assert_eq!(indent(14, Some(&t720), &named(&pr)), Some(15.0), "{pr}: past the style's");
+        assert_eq!(indent(14, Some(foo720), &pr), Some(15.0), "{pr}: past the default style's");
+        assert_eq!(indent(15, None, &pr), None, "{pr}");
+        assert_eq!(indent(15, Some(normal), &pr), None, "{pr}");
+        assert_eq!(indent(15, Some(&t720), &named(&pr)), Some(0.0), "{pr}: the style's 36 pt cancelled");
+        assert_eq!(indent(15, Some(foo720), &pr), Some(0.0), "{pr}: the default style's 36 pt cancelled");
+    }
+
+    // With no margins set, the one cancelled is what Word gives: the first cell's own 15 pt here,
+    // or Normal Table's 0.08" (measured: 5.4 pt).
+    let bare_nil = r#"<w:tblInd w:w="0" w:type="nil"/>"#;
+    assert_eq!(indent(14, Some(normal), bare_nil), Some(15.0));
+    assert_eq!(indent(14, Some(&format!("{normal}{}", style("T", "TN", ""))), &named(bare_nil)), Some(15.0));
+    let settings = format!(
+        r#"<w:settings {W_NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="14"/></w:compat></w:settings>"#
+    );
+    let styles = format!("<w:styles {W_NS}>{normal}</w:styles>");
+    let bytes = docx(
+        &format!(
+            r#"<w:tbl><w:tblPr>{bare_nil}</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"#
+        ),
+        &[("rId1", "settings", "settings.xml"), ("rId2", "styles", "styles.xml")],
+        &[("word/settings.xml", settings.as_str()), ("word/styles.xml", styles.as_str())],
+    );
+    assert_eq!(craft_docx::read(&bytes).unwrap().body[0].as_table().unwrap().props.indent, Some(5.4));
+
+    // A right-to-left table stands out by its first cell's left margin too, on the cell's far
+    // side, and Word reports that as the indent when the edge is at the margin (measured: left
+    // 15 pt, right 3 pt), so that's the one cancelled.
+    let rtl = r#"<w:bidiVisual/><w:tblCellMar><w:left w:w="300" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tblCellMar>"#;
+    assert_eq!(indent(14, None, rtl), Some(15.0));
+
+    // A style's: the nearest in its chain decides, the table taking a set one.
+    let b720 = style("B", "", &set("720"));
+    for (styles, expected) in [
+        (style("T", "", &set("0")), None),
+        (format!("{b720}{}", style("T", "B", &set("0"))), None),
+        (format!("{b720}{}", style("T", "B", r#"<w:tblInd w:type="dxa"/>"#)), None),
+        (format!("{normal}{}", style("T", "TN", r#"<w:tblInd w:w="240"/>"#)), None),
+        (style("T", "", &cleared("nil")), Some(15.0)),
+        (format!("{normal}{}", style("T", "TN", &cleared("nil"))), Some(15.0)),
+        (format!("{normal}{}", style("T", "TN", &cleared("pct"))), Some(15.0)),
+        (format!("{b720}{}", style("T", "B", &cleared("nil"))), Some(15.0)),
+        (format!("{b720}{}", style("T", "B", &cleared("pct"))), Some(15.0)),
+        (format!("{b720}{}", style("T", "B", &cleared("auto"))), Some(15.0)),
+    ] {
+        assert_eq!(indent(14, Some(&styles), &named(own)), expected, "{styles}");
+        // From mode 15 a cleared indent is 0 and overrides the base's.
+        assert_eq!(indent(15, Some(&styles), &named(own)), None, "{styles}");
+    }
+    let d = craft_docx::read(&file_with_table(15, Some(&format!("{b720}{}", style("T", "B", &cleared("nil")))), &named(own), false)).unwrap();
+    assert_eq!(d.styles.table_style("T").unwrap().parts.indent, Some(0.0), "the base's indent cleared");
+}
+
+/// A table style defined again is its last definition: what decides where a table starts comes
+/// from that one, and `w:default="on"` flags a default as `1` does.
+#[test]
+fn a_redefined_table_style_decides_where_a_table_starts_by_its_last_definition() {
+    let own = r#"<w:tblCellMar><w:left w:w="75" w:type="dxa"/><w:right w:w="75" w:type="dxa"/></w:tblCellMar>"#;
+    let normal = |default: &str| format!(r#"<w:style w:type="table" w:default="{default}" w:styleId="TN"><w:name w:val="Normal Table"/></w:style>"#);
+    let plain = r#"<w:style w:type="table" w:styleId="TN"><w:name w:val="Foo"/></w:style>"#;
+    let indent = |styles: &str| table_in_file(14, Some(styles), own, false).props.indent;
+    assert_eq!(indent(&normal("on")), None, "Normal Table is the default");
+    assert_eq!(indent(&format!("{}{plain}", normal("1"))), Some(15.0), "redefined as another, not default");
+    let indented = r#"<w:style w:type="table" w:default="1" w:styleId="TN"><w:name w:val="Foo"/><w:tblPr><w:tblInd w:w="720" w:type="dxa"/></w:tblPr></w:style>"#;
+    let unindented = r#"<w:style w:type="table" w:default="1" w:styleId="TN"><w:name w:val="Foo"/></w:style>"#;
+    assert_eq!(indent(&format!("{indented}{unindented}")), Some(15.0), "the indent was the earlier definition's");
+}
+
+/// A file that flags more than one default table style, or defines one again, has the last default
+/// definition in effect, and a save keeps that one the default.
+#[test]
+fn a_save_keeps_the_default_table_style_in_effect() {
+    let normal = r#"<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style>"#;
+    let foo = r#"<w:style w:type="table" w:default="1" w:styleId="Foo"><w:name w:val="Foo"/></w:style>"#;
+    let own = r#"<w:tblCellMar><w:left w:w="75" w:type="dxa"/><w:right w:w="75" w:type="dxa"/></w:tblCellMar>"#;
+    let indent = |bytes: &[u8]| craft_docx::read(bytes).unwrap().body[0].as_table().unwrap().props.indent;
+    for (styles, expected) in [
+        (format!("{normal}{foo}{normal}"), None),
+        (format!("{foo}{normal}"), None),
+        (format!("{foo}{normal}{foo}"), Some(15.0)),
+        (format!("{normal}{foo}"), Some(15.0)),
+    ] {
+        let bytes = file_with_table(14, Some(&styles), own, false);
+        assert_eq!(indent(&bytes), expected, "{styles}");
+        let saved = craft_docx::write(&craft_docx::read(&bytes).unwrap()).unwrap();
+        assert_eq!(indent(&saved), expected, "{styles}: after a save");
+    }
+}
+
+/// A table style's `w:tblCellMar` that leaves out sides takes them from the style it is based on,
+/// side by side: Normal Table behind it gives its 0.08" left and right whatever the file writes in
+/// it, and a style with no base gives none (measured in Word for Windows).
+#[test]
+fn a_table_styles_margins_take_the_sides_they_leave_out_from_its_base() {
+    let normal = |pr: &str| format!(r#"<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/>{pr}</w:style>"#);
+    let style = |id: &str, base: &str, sides: &str| {
+        let base = if base.is_empty() { String::new() } else { format!(r#"<w:basedOn w:val="{base}"/>"#) };
+        format!(
+            r#"<w:style w:type="table" w:styleId="{id}"><w:name w:val="{id}"/>{base}<w:tblPr><w:tblCellMar>{sides}</w:tblCellMar></w:tblPr></w:style>"#
+        )
+    };
+    let left = r#"<w:left w:w="144" w:type="dxa"/>"#;
+    let b = r#"<w:right w:w="200" w:type="dxa"/><w:top w:w="40" w:type="dxa"/>"#;
+    let foo = r#"<w:style w:type="table" w:default="1" w:styleId="Foo"><w:name w:val="Foo"/></w:style>"#;
+    let normal_right = normal(r#"<w:tblPr><w:tblCellMar><w:right w:w="300" w:type="dxa"/></w:tblCellMar></w:tblPr>"#);
+    // Word's top, left, bottom and right padding for a table in style T.
+    for (styles, word) in [
+        (format!("{}{}", normal(""), style("T", "TableNormal", left)), [0.0, 7.2, 0.0, 5.4]),
+        (style("T", "", left), [0.0, 7.2, 0.0, 0.0]),
+        (format!("{}{}", normal(""), style("T", "", left)), [0.0, 7.2, 0.0, 0.0]),
+        (format!("{}{}", style("B", "", b), style("T", "B", left)), [2.0, 7.2, 0.0, 10.0]),
+        (format!("{normal_right}{}", style("T", "TableNormal", left)), [0.0, 7.2, 0.0, 5.4]),
+        (format!("{foo}{}", style("T", "Foo", left)), [0.0, 7.2, 0.0, 0.0]),
+        (format!("{}{}{}", normal(""), style("B", "TableNormal", r#"<w:top w:w="40" w:type="dxa"/>"#), style("T", "B", left)), [2.0, 7.2, 0.0, 5.4]),
+    ] {
+        let d = craft_docx::read(&file_with_table(15, Some(&styles), r#"<w:tblStyle w:val="T"/>"#, false)).unwrap();
+        assert_eq!(d.styles.table_style("T").and_then(|s| s.parts.cell_margins), Some(word), "{styles}");
+        // A table that sets only its top margin keeps the style's other sides.
+        let own = r#"<w:tblStyle w:val="T"/><w:tblCellMar><w:top w:w="20" w:type="dxa"/></w:tblCellMar>"#;
+        assert_eq!(table_in_file(15, Some(&styles), own, false).props.cell_margins, Some([1.0, word[1], word[2], word[3]]), "{styles}");
+    }
+}
+
+/// A saved WordCraft file has Table Grid with no base: it keeps the margins it was written with, in
+/// WordCraft and, after a save, in Word.
+#[test]
+fn table_grid_saved_with_no_base_takes_normal_table() {
+    let normal = r#"<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style>"#;
+    let grid = r#"<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/></w:style>"#;
+    let own = r#"<w:tblStyle w:val="TableGrid"/><w:tblCellMar><w:left w:w="75" w:type="dxa"/></w:tblCellMar>"#;
+    assert_eq!(table_in_file(14, Some(&format!("{normal}{grid}")), own, false).props.indent, None);
+    assert_eq!(table_in_file(14, Some(&format!("{grid}{normal}")), own, false).props.indent, None, "in either order");
+    // Without Normal Table in the file there's nothing to base it on.
+    assert_eq!(table_in_file(14, Some(grid), own, false).props.indent, Some(15.0));
+}
+
 fn gallery_ids(styles: &str) -> Vec<String> {
     let bytes = docx("<w:p/>", &[("rId1", "styles", "styles.xml")], &[("word/styles.xml", styles)]);
     let d = craft_docx::read(&bytes).unwrap();
