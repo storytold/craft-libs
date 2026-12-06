@@ -9,9 +9,20 @@ pub fn suggest(word: &str, max: usize) -> Vec<String> {
     suggest_in(&super::dictionary(), word, max)
 }
 
-/// [`suggest`] against a given dictionary.
+/// [`suggest`] against a given dictionary. A word with a vowel letter typed in parts (`અ` + `ા`
+/// for `આ`) is ranked as it should be typed, since the dictionary spells its words so, and that
+/// spelling comes first when the dictionary has it.
 pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
-    crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT)
+    let Some(fixed) = crate::vowel_letters::compose(word, crate::vowel_letters::GUJARATI) else {
+        return crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT);
+    };
+    let mut out = crate::affix_suggest::suggest_in(d, &fixed, max, &Tuning::DEFAULT);
+    if max > 0 && d.check(&fixed) && d.can_suggest(&fixed) {
+        out.retain(|s| *s != fixed);
+        out.insert(0, fixed);
+        out.truncate(max);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -83,6 +94,18 @@ mod tests {
             let s = suggest(word, 8);
             assert!(s.contains(&want.into()), "{word}: {s:?}");
         }
+    }
+
+    /// A word with a vowel letter typed in parts (`ઓ` as `અ` + `ો`) and another slip is ranked
+    /// as it should be typed, so the dictionary's word is found.
+    #[test]
+    fn vowel_letters_typed_in_parts_are_ranked_as_typed_right() {
+        crate::gu::test_dict::install();
+        let s = suggest("ગામઅોમા", 8);
+        assert!(s.contains(&"ગામઓમાં".into()), "{s:?}");
+        // With no other slip, the word typed right is the first suggestion.
+        assert_eq!(suggest("ઘરઅો", 8).first().map(String::as_str), Some("ઘરઓ"));
+        assert!(suggest("ઘરઅો", 0).is_empty());
     }
 
     #[test]

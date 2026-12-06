@@ -4,7 +4,8 @@
 use crate::script_checks::Rules;
 use crate::{Issue, ProofLang};
 
-/// Checks `text` for repeated words and spacing problems, with Gujarati messages.
+/// Checks `text` for repeated words, spacing problems and vowel letters typed in parts
+/// (`અ` + `ા` for `આ`), with Gujarati messages.
 pub fn check(text: &str) -> Vec<Issue> {
     crate::script_checks::check(text, &RULES)
 }
@@ -12,6 +13,9 @@ pub fn check(text: &str) -> Vec<Issue> {
 const RULES: Rules = Rules {
     lang: ProofLang::Gu,
     script: &super::SCRIPT,
+    in_parts: Some(&crate::vowel_letters::InParts {
+        sequences: crate::vowel_letters::GUJARATI, message: "સ્વર ભાગોમાં લખાયો છે"
+    }),
     repeated_word: "પુનરાવર્તિત શબ્દ",
     space_before_punctuation: "વિરામચિહ્ન પહેલાં જગ્યા",
     double_space: "બેવડી જગ્યા",
