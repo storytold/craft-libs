@@ -293,6 +293,32 @@ fn group_properties() {
 }
 
 #[test]
+fn group_dividers_mark_their_pixels_irrelevant() {
+    let mut b = PsdBuilder::new(1, 1);
+    b.begin_group(GroupSpec { visible: false, ..GroupSpec::new("G") });
+    b.push_layer(LayerSpec::new("x", 0, 0, 1, 1, PixelData::Rgba8(vec![0; 4])));
+    b.end_group().unwrap();
+    let f = built(&b);
+    for i in [0, 2] {
+        let flags = f.layers()[i].flags;
+        assert!(flags.bit4_useful() && flags.pixel_data_irrelevant(), "divider {i}");
+    }
+    assert!(f.layers()[2].flags.hidden());
+    assert!(!f.layers()[1].flags.pixel_data_irrelevant());
+}
+
+#[test]
+fn a_resolution_a_file_cant_hold_is_an_error() {
+    for dpi in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -300.0, 0.000_001, 65_536.0] {
+        assert!(PsdBuilder::new(1, 1).resolution(dpi).build().is_err(), "{dpi}");
+    }
+    for dpi in [1.0 / 65536.0, 30_001.0, 65_535.0] {
+        let f = built(&PsdBuilder::new(1, 1).resolution(dpi));
+        assert!((f.resolution().unwrap().v_res() - dpi).abs() < 1e-9, "{dpi}");
+    }
+}
+
+#[test]
 fn psb_builder_large_canvas_header() {
     let b = PsdBuilder::new(40_000, 1).version(Version::Psb).compression(Compression::Rle);
     let f = built(&b);
