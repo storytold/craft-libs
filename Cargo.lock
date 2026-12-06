@@ -3546,6 +3546,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-nest"
+version = "0.1.0"
+
+[[package]]
 name = "craft-nightly"
 version = "0.1.0"
 dependencies = [
