@@ -483,6 +483,10 @@ impl PenTool {
             if matches!(self.shape, PenShape::Closed { .. }) {
                 let mut draft = self.shown.clone();
                 draft.closed = true;
+                // The Curvature Pen's handles follow the closing segment too, as when a press closes the path.
+                if self.mode == PenMode::Curvature {
+                    draft.reflow_kept(self.kept);
+                }
                 self.change(draft);
             }
             self.commit();
@@ -602,7 +606,9 @@ impl PenTool {
                             k.in_ctrl += by;
                             k.out_ctrl += by;
                             drag.in_ctrl += by;
-                        } else if self.mode != PenMode::Corners || kind != Kind::Pull {
+                        } else if self.mode != PenMode::Corners || matches!(kind, Kind::Grab(_)) {
+                            // A Corners drag pulls no handle: not off a new anchor, the first one it closes on or the
+                            // last one; only a grabbed handle moves.
                             pull(k, kind, to, mods, &mut drag.in_ctrl);
                         }
                         self.change(draft);
