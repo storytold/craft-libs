@@ -129,7 +129,7 @@ fn a_quiet_select_narrows_past_its_least_width_only_in_a_row_short_of_room() {
         seen.set((select, number));
     });
     fixture.settle();
-    let short = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.size.length.short).0;
+    let short = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.size.length.short);
     let (select, number) = alone.get();
     assert!(select >= short - 0.5, "the quiet select alone is at least size.length.short ({short}) wide: {select}");
 
@@ -140,7 +140,7 @@ fn a_quiet_select_narrows_past_its_least_width_only_in_a_row_short_of_room() {
     let mut fixture = Fixture::new(move |ui| {
         let entries = [Entry::new(0u8, "Normal"), Entry::new(1u8, "Multiply")];
         in_region(ui, room, |ui| {
-            let _ = Row::new().fill_width().show(ui, |ui, _| {
+            let _ = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
                 let select = Select::new("Blend", Bind::given(0u8), &entries).look(SelectLook::Quiet).show(ui).response.rect;
                 let number = NumberField::new("Opacity", Bind::given(Some(100.0f64))).show(ui).response.rect;
                 seen.set([select, number]);
