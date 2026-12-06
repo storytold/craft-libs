@@ -86,8 +86,13 @@ pub fn theme_xml(out: &mut dyn Sink, t: &Theme) -> Vec<u8> {
         let tag = format!("a:{}", slot.xml_name());
         w.open(&tag, &[]);
         let rgb = t.colors.get(slot);
-        match t.sys_colors.iter().find(|s| s.slot == slot && s.last == rgb && crate::color::is_system_name(&s.name)) {
-            Some(s) => w.tag("a:sysClr").attr("val", &s.name).attr("lastClr", rgb.hex()).empty(),
+        // A slot still drawn as its system colour stays `a:sysClr`, with the `lastClr` it was read with.
+        match t
+            .sys_colors
+            .iter()
+            .find(|s| s.slot == slot && crate::color::system_color(&s.name, s.last) == rgb && crate::color::is_system_name(&s.name))
+        {
+            Some(s) => w.tag("a:sysClr").attr("val", &s.name).attr("lastClr", s.last.hex()).empty(),
             None => w.tag("a:srgbClr").attr("val", rgb.hex()).empty(),
         }
         w.close();
