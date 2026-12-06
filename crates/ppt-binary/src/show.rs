@@ -114,11 +114,11 @@ pub fn write(p: &Presentation, slide_id: &dyn Fn(SlideId) -> Option<u32>, lose: 
     }
     // A chosen custom show comes before a range, as in .pptx.
     let mut name = [0u8; 64];
-    if let Some(n) = &s.custom_show
-        && p.custom_shows.iter().any(|c| &c.name == n)
-    {
+    if let Some(n) = &s.custom_show {
         let units: Vec<u16> = n.encode_utf16().collect();
-        if !shows.iter().any(|c| &c.name == n) {
+        if !p.custom_shows.iter().any(|c| &c.name == n) {
+            lose("a slide show set to a custom show the presentation lacks (written without it)");
+        } else if !shows.iter().any(|c| &c.name == n) {
             lose("a custom show past 1000 as the slide show (the whole show is written)");
         } else if units.len() > 31 {
             lose("a custom show past 31 characters as the slide show (the whole show is written)");

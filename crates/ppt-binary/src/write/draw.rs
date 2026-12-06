@@ -279,7 +279,7 @@ impl<'p> Drawing<'p> {
         let body_ph = ph(PhType::Body);
         // The notes master body's fill and line, else none.
         let mut props = self.fill_props(w, body_ph.and_then(|s| s.fill.as_ref()), false);
-        props.extend(self.line_props(body_ph.and_then(|s| s.line.as_ref())));
+        props.extend(self.line_props(body_ph.and_then(|s| s.line.as_ref()), w));
         let scheme = self.page.scheme.clone();
         let mut kids = vec![fsp(RECT, spid, 0xA00), fopt(props)];
         kids.push(client_anchor(&body));
@@ -412,7 +412,7 @@ impl<'p> Drawing<'p> {
                 let mut head = vec![atom_ver(1, rt::FSPGR, 0, &rect.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()), fsp(0, spid, flags)];
                 let mut props = vec![];
                 rotation_prop(&mut props, &x);
-                name_props(&mut props, sh);
+                name_props(&mut props, sh, w);
                 if sh.hidden {
                     props.push(Prop::new(prop::GROUP_BOOLS, 0x0002_0002));
                 }
@@ -520,7 +520,10 @@ impl<'p> Drawing<'p> {
             TEXT_BOX
         } else {
             match &sh.geom {
-                Geom::Preset { name, .. } => preset_type(name).unwrap_or(RECT),
+                Geom::Preset { name, .. } => preset_type(name).unwrap_or_else(|| {
+                    w.lose("preset shapes the format has no type for (written as rectangles)");
+                    RECT
+                }),
                 Geom::Custom { .. } => {
                     w.lose("freeform shapes (written as their bounding box)");
                     RECT
@@ -588,7 +591,7 @@ impl<'p> Drawing<'p> {
                 None => line = Some(l.clone()),
             }
         }
-        props.extend(self.line_props(line.as_ref()));
+        props.extend(self.line_props(line.as_ref(), w));
         if let Some(sd) = sh.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()) {
             let (dx, dy) = (sd.dist * sd.dir.to_radians().cos(), sd.dist * sd.dir.to_radians().sin());
             props.push(Prop::new(prop::SHADOW_COLOR, colorref(sd.color.resolve(&self.page.scheme, None))));
@@ -606,7 +609,7 @@ impl<'p> Drawing<'p> {
             let (ib, mb) = (lp.and_then(|s| s.text.as_ref()), mp.and_then(|s| s.text.as_ref()));
             body_props(&mut props, &t.body, ib.map(|t| &t.body), mb.map(|t| &t.body), w);
         }
-        name_props(&mut props, sh);
+        name_props(&mut props, sh, w);
         if sh.hidden {
             props.push(Prop::new(prop::GROUP_BOOLS, 0x0002_0002));
         }
@@ -765,6 +768,22 @@ impl<'p> Drawing<'p> {
                 if shades.is_some() && stops.iter().any(|s| (s.color.alpha() - (a0 + (a1 - a0) * s.pos.clamp(0.0, 1.0))).abs() > 0.01) {
                     w.lose("gradient stop opacity between the end stops'");
                 }
+                // What the fill properties have no place for.
+                if g.flip.is_some_and(|f| f != craft_pptx::style::GradientFlip::None) || g.tile.iter().any(|t| t.abs() > 1e-9) {
+                    w.lose("gradient flips and tile boxes (written without them)");
+                }
+                if g.rotate_with_shape == Some(false) {
+                    w.lose("gradients that keep their angle when the shape turns (written turning with it)");
+                }
+                match &g.shape {
+                    Some(GradientShape::Path { focus, .. }) if focus.iter().any(|f| (f - 0.5).abs() > 1e-9) => {
+                        w.lose("path gradients centred off the middle (written centred)");
+                    }
+                    Some(GradientShape::Linear { angle, scaled: true }) if (angle.rem_euclid(90.0) - 45.0).abs() < 45.0 - 1e-6 => {
+                        w.lose("scaled linear gradient angles (written unscaled)");
+                    }
+                    _ => {}
+                }
                 let mut v = vec![];
                 if let Some(stops) = shades {
                     let mut b = [stops.len() as u16, stops.len() as u16, 8].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
@@ -811,12 +830,17 @@ impl<'p> Drawing<'p> {
         }
     }
 
-    fn line_props(&self, line: Option<&Line>) -> Vec<Prop> {
+    fn line_props(&self, line: Option<&Line>, w: &mut Writer) -> Vec<Prop> {
         let off = vec![Prop::new(prop::LINE_BOOLS, 0x0008_0000)];
         let Some(l) = line else { return off };
         let color = match l.fill.as_ref() {
             None | Some(Fill::None) => return off,
-            Some(f) => text::fill_rgb(f, &self.page.scheme).unwrap_or(craft_pptx::Rgba::BLACK),
+            Some(f) => {
+                if matches!(f, Fill::Gradient(_) | Fill::Pattern(_) | Fill::Picture(_)) {
+                    w.lose("gradient, pattern and picture lines (written in one colour)");
+                }
+                text::fill_rgb(f, &self.page.scheme).unwrap_or(craft_pptx::Rgba::BLACK)
+            }
         };
         let mut v = vec![Prop::new(prop::LINE_COLOR, colorref(color))];
         if let Some(Fill::Solid { color: c }) = &l.fill
@@ -951,10 +975,14 @@ fn placeholder_atom(position: i32, kind: u8) -> Vec<u8> {
     atom(rt::PLACEHOLDER_ATOM, 0, &b)
 }
 
-fn name_props(props: &mut Vec<Prop>, sh: &Shape) {
+fn name_props(props: &mut Vec<Prop>, sh: &Shape, w: &mut Writer) {
     for (id, s) in [(prop::NAME, &sh.name), (prop::DESCRIPTION, &sh.descr)] {
         if !s.is_empty() {
-            let mut b: Vec<u8> = s.encode_utf16().take(1024).flat_map(u16::to_le_bytes).collect();
+            let (units, cut) = crate::write::utf16_cut(s, 1024);
+            if cut {
+                w.lose("shape names and descriptions past 1024 characters (cut)");
+            }
+            let mut b: Vec<u8> = units.into_iter().flat_map(u16::to_le_bytes).collect();
             b.extend_from_slice(&[0, 0]);
             props.push(Prop { id: 0x8000 | id, op: b.len() as u32, complex: b });
         }
