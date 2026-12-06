@@ -21,6 +21,12 @@
 //! - **Object form after a preposition** in Bokmål, where the pronoun ends the phrase (`med de.`
 //!   → `med dem.`, `hos jeg,` → `hos meg,`). `han` is an accepted object form; `være på du` is
 //!   an idiom.
+//! - **Særskriving, a compound written as two words** (`fot ball` → `fotball`, `barne hage` →
+//!   `barnehage`): only when the joined word is one the dictionary lists itself (a lexicalized
+//!   compound or a form of one; never one it would only build by compounding) and the second
+//!   word is known. Function words, adjectives that also make a phrase with the noun (`en stor
+//!   mann`, `fri tid`), an infinitive after `å` or a modal verb (`skal lese bok`) and names stay
+//!   quiet. Without a dictionary the rule is off.
 //! - **Spacing**: a space before `,` `.` `;` `:` `!` `?`, inside parentheses, or doubled.
 //! - **Repeated word** (`er er`), except repetitions Norwegian makes on purpose (`ja ja`,
 //!   `det det handler om`, `der der`).
@@ -28,10 +34,11 @@
 //!   abbreviations (`f.eks.`, `bl.a.`, `kl.`, `nr.`), dates (`17. mai`), initials and dialogue
 //!   (`– Kommer du? spurte hun.`).
 //!
-//! No agreement, word-order, comma or compound-splitting rule yet: those need word classes from
-//! the dictionary.
+//! No agreement, word-order or comma rule yet: those need word classes the dictionaries don't
+//! carry.
 
 use super::Variety;
+use crate::affix::AffixDict;
 use crate::{Issue, IssueKind, ProofLang, words};
 
 /// A message in Bokmål or Nynorsk.
@@ -375,6 +382,464 @@ fn object_after_preposition(text: &str, ws: &[(usize, usize)], v: Variety, lang:
     }
 }
 
+/// Words of closed classes (prepositions, conjunctions, determiners, pronouns, common adverbs,
+/// numerals, auxiliary and modal verbs) in Bokmål and Nynorsk. Next to one, two words are a
+/// phrase as often as a compound (`en gang` and `engang`, `over alt` and `overalt`), so the
+/// særskriving rule leaves them alone.
+const FUNCTION_WORDS: &[&str] = &[
+    // Prepositions and particles.
+    "i",
+    "på",
+    "til",
+    "fra",
+    "frå",
+    "med",
+    "av",
+    "om",
+    "for",
+    "over",
+    "under",
+    "etter",
+    "før",
+    "ved",
+    "hos",
+    "mot",
+    "uten",
+    "utan",
+    "mellom",
+    "gjennom",
+    "blant",
+    "bak",
+    "foran",
+    "framfor",
+    "fremfor",
+    "langs",
+    "rundt",
+    "innen",
+    "innan",
+    "siden",
+    "sidan",
+    "utenfor",
+    "utanfor",
+    "innenfor",
+    "innanfor",
+    "ut",
+    "inn",
+    "opp",
+    "ned",
+    "bort",
+    "hjem",
+    "heim",
+    "fram",
+    "frem",
+    "tilbake",
+    "unntatt",
+    "per",
+    "pr",
+    "via",
+    // Conjunctions and subjunctions.
+    "og",
+    "eller",
+    "men",
+    "at",
+    "som",
+    "når",
+    "da",
+    "då",
+    "fordi",
+    "hvis",
+    "viss",
+    "enn",
+    "så",
+    "både",
+    "verken",
+    "enten",
+    "mens",
+    "medan",
+    // Determiners and pronouns.
+    "en",
+    "ei",
+    "et",
+    "eit",
+    "ein",
+    "den",
+    "det",
+    "de",
+    "dei",
+    "denne",
+    "dette",
+    "disse",
+    "desse",
+    "min",
+    "mi",
+    "mitt",
+    "mine",
+    "din",
+    "di",
+    "ditt",
+    "dine",
+    "sin",
+    "si",
+    "sitt",
+    "sine",
+    "hans",
+    "hennes",
+    "hennar",
+    "vår",
+    "vårt",
+    "våre",
+    "deres",
+    "dykkar",
+    "deira",
+    "hver",
+    "kvar",
+    "hvert",
+    "kvart",
+    "alle",
+    "all",
+    "alt",
+    "noen",
+    "nokon",
+    "noe",
+    "noko",
+    "ingen",
+    "inga",
+    "ingenting",
+    "jeg",
+    "eg",
+    "du",
+    "han",
+    "hun",
+    "ho",
+    "vi",
+    "me",
+    "dere",
+    "meg",
+    "deg",
+    "ham",
+    "henne",
+    "oss",
+    "dem",
+    "seg",
+    "man",
+    "hva",
+    "kva",
+    "hvem",
+    "kven",
+    "hvor",
+    "hvorfor",
+    "kvifor",
+    "hvordan",
+    "korleis",
+    "hvilken",
+    "hvilke",
+    "selv",
+    "sjølv",
+    "samme",
+    "same",
+    "annen",
+    "annan",
+    "andre",
+    "anna",
+    "annet",
+    "mange",
+    "mye",
+    "mykje",
+    "flere",
+    "fleire",
+    "få",
+    "lite",
+    "litt",
+    "begge",
+    "slik",
+    "sånn",
+    "slike",
+    // Adverbs.
+    "ikke",
+    "ikkje",
+    "også",
+    "bare",
+    "berre",
+    "ganske",
+    "veldig",
+    "svært",
+    "nå",
+    "no",
+    "her",
+    "der",
+    "hit",
+    "dit",
+    "aldri",
+    "alltid",
+    "ofte",
+    "igjen",
+    "allerede",
+    "altså",
+    "kanskje",
+    "nok",
+    "jo",
+    "vel",
+    "enda",
+    "ennå",
+    "enno",
+    "likevel",
+    "først",
+    "sist",
+    "snart",
+    "gjerne",
+    "helst",
+    "heller",
+    "nesten",
+    "omtrent",
+    "mer",
+    "meir",
+    "mest",
+    "mindre",
+    "minst",
+    "nettopp",
+    "akkurat",
+    "vekk",
+    "borte",
+    "hjemme",
+    "heime",
+    "ute",
+    "inne",
+    "oppe",
+    "nede",
+    "sammen",
+    "saman",
+    "alene",
+    "åleine",
+    "tidlig",
+    "tidleg",
+    "sent",
+    "seint",
+    "altfor",
+    "overalt",
+    // Numerals.
+    "ett",
+    "eitt",
+    "to",
+    "tre",
+    "fire",
+    "fem",
+    "seks",
+    "sju",
+    "syv",
+    "åtte",
+    "ni",
+    "ti",
+    "elleve",
+    "tolv",
+    "tjue",
+    "tyve",
+    "hundre",
+    "tusen",
+    "første",
+    "tredje",
+    // Auxiliary and modal verbs.
+    "er",
+    "var",
+    "vært",
+    "være",
+    "vere",
+    "har",
+    "hadde",
+    "hatt",
+    "ha",
+    "blir",
+    "ble",
+    "vart",
+    "blitt",
+    "vorte",
+    "bli",
+    "kan",
+    "kunne",
+    "skal",
+    "skulle",
+    "vil",
+    "ville",
+    "må",
+    "måtte",
+    "bør",
+    "burde",
+    "får",
+    "fikk",
+    "fekk",
+    "la",
+    "lot",
+    "gjør",
+    "gjorde",
+    "gjer",
+];
+
+/// Common adjectives that make a phrase with a noun as readily as a compound (`en stor mann`, a
+/// tall man, and `en stormann`, a magnate; `fri tid` and `fritid`): the dictionary can't tell
+/// which is meant, so these stay quiet.
+const PHRASE_ADJECTIVES: &[&str] = &[
+    "stor",
+    "store",
+    "stort",
+    "liten",
+    "lita",
+    "lite",
+    "små",
+    "lang",
+    "lange",
+    "langt",
+    "kort",
+    "korte",
+    "god",
+    "gode",
+    "godt",
+    "fri",
+    "frie",
+    "fritt",
+    "ny",
+    "nye",
+    "nytt",
+    "gammel",
+    "gamle",
+    "gammelt",
+    "gammal",
+    "høy",
+    "høye",
+    "høyt",
+    "høg",
+    "låg",
+    "lav",
+    "lave",
+    "rød",
+    "raud",
+    "hvit",
+    "kvit",
+    "svart",
+    "grønn",
+    "blå",
+    "gul",
+    "fin",
+    "fine",
+    "fint",
+    "varm",
+    "kald",
+    "ung",
+    "unge",
+    "hel",
+    "hele",
+    "heile",
+    "heilt",
+    "halv",
+    "halve",
+    "full",
+    "fulle",
+    "tom",
+    "ren",
+    "rein",
+    "åpen",
+    "open",
+    "sterk",
+    "svak",
+    "rik",
+    "fattig",
+    "tung",
+    "lett",
+    "rask",
+    "sein",
+    "sen",
+    "ekte",
+    "eldre",
+    "yngre",
+    "større",
+    "beste",
+    "bedre",
+    "verste",
+    "siste",
+    "egen",
+    "eigen",
+    "eget",
+    "eige",
+    "egne",
+    "eigne",
+    "norsk",
+    "engelsk",
+    "privat",
+    "offentlig",
+    "offentleg",
+    "lokal",
+    "stille",
+    "rett",
+    "feil",
+    "sann",
+    "falsk",
+    "dårlig",
+    "dårleg",
+    "vanlig",
+    "vanleg",
+    "mørk",
+    "lys",
+    "smal",
+    "brei",
+    "bred",
+    "dyp",
+    "djup",
+    "flat",
+    "glad",
+    "sur",
+    "søt",
+    "salt",
+    "våt",
+    "tørr",
+    "myk",
+    "mjuk",
+    "hard",
+    "blank",
+];
+
+/// Words after which the next word may be an infinitive (`skal lese bok`, `å spise middag`), where
+/// a listed compound (`lesebok`, `spisebord`) is no reason to join.
+const BEFORE_INFINITIVE: &[&str] = &["å", "kan", "kunne", "skal", "skulle", "vil", "ville", "må", "måtte", "bør", "burde", "får", "la", "lot", "lar"];
+
+/// `fot ball` → `fotball`: two words that the dictionary lists as one.
+fn split_compounds(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &AffixDict, out: &mut Vec<Issue>) {
+    if d.is_empty() {
+        return;
+    }
+    for (k, pair) in ws.windows(2).enumerate() {
+        let [(a0, b0), (a1, b1)] = pair else { continue };
+        let (Some(w0), Some(gap), Some(w1)) = (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1)) else { continue };
+        if gap != " " || w1.chars().count() < 2 || !w1.chars().all(char::is_lowercase) || !w0.chars().all(char::is_alphabetic) {
+            continue;
+        }
+        let before = k.checked_sub(1).and_then(|p| ws.get(p));
+        let gap_before = before.and_then(|(_, e)| text.get(*e..*a0));
+        // A capital is a name, except at the start of the text or a sentence.
+        let sentence_start = gap_before.is_none_or(|g| g.contains(['.', '!', '?', '\n', ':']));
+        if w0.chars().skip(1).any(char::is_uppercase) || (w0.chars().next().is_some_and(char::is_uppercase) && !sentence_start) {
+            continue;
+        }
+        let lower0 = w0.to_lowercase();
+        let prev = before.and_then(|(s, e)| text.get(*s..*e)).map(str::to_lowercase);
+        if FUNCTION_WORDS.contains(&lower0.as_str())
+            || FUNCTION_WORDS.contains(&w1)
+            || PHRASE_ADJECTIVES.contains(&lower0.as_str())
+            || prev.as_deref().is_some_and(|p| BEFORE_INFINITIVE.contains(&p) && gap_before == Some(" "))
+        {
+            continue;
+        }
+        // A first part that is no word alone (`barne`) needs some length to be a part at all.
+        if !d.check(w1) || (!d.check(&lower0) && lower0.chars().count() < 3) {
+            continue;
+        }
+        let joined = format!("{lower0}{w1}");
+        if !d.is_listed(&joined) {
+            continue;
+        }
+        let fixed = same_case(w0, &joined);
+        let message = say(v, &format!("Sammensatt ord skrives i ett: «{fixed}»"), &format!("Samansett ord skrivast i eitt: «{fixed}»"));
+        out.push(issue(*a0, *b1, message, vec![fixed], lang));
+    }
+}
+
 /// A space before punctuation, inside parentheses, or doubled.
 fn spaces(text: &str, v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
     let before = say(v, "Mellomrom foran tegnsetting", "Mellomrom framfor teiknsetjing");
@@ -602,6 +1067,13 @@ fn sentence_capitals(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
 /// Grammar issues in a paragraph of Norwegian text (`nb` or `nn` locale), in order; none for any
 /// other language. Every issue carries `lang`.
 pub fn check_in(text: &str, lang: ProofLang) -> Vec<Issue> {
+    let Some(locale) = lang.pack_locale().filter(|_| super::variety(lang).is_some()) else { return Vec::new() };
+    check_in_with(text, lang, &crate::pack_lang::dictionary(locale))
+}
+
+/// [`check_in`] with the dictionary `d` for the rules that look words up (særskriving), instead
+/// of the installed pack's.
+pub fn check_in_with(text: &str, lang: ProofLang, d: &AffixDict) -> Vec<Issue> {
     let Some(v) = super::variety(lang) else { return Vec::new() };
     let ws = words(text);
     let mut out = Vec::new();
@@ -612,6 +1084,7 @@ pub fn check_in(text: &str, lang: ProofLang) -> Vec<Issue> {
     genitive_apostrophes(text, &ws, v, lang, &mut out);
     og_after_position(text, &ws, v, lang, &mut out);
     object_after_preposition(text, &ws, v, lang, &mut out);
+    split_compounds(text, &ws, v, lang, d, &mut out);
     spaces(text, v, lang, &mut out);
     repeated_words(text, &ws, v, lang, &mut out);
     sentence_capitals(text, &ws, v, lang, &mut out);
@@ -619,6 +1092,8 @@ pub fn check_in(text: &str, lang: ProofLang) -> Vec<Issue> {
     out
 }
 
+#[cfg(test)]
+mod test_dict;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;

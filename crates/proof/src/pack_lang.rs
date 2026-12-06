@@ -302,6 +302,11 @@ fn get_with_scripts(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, Arc
     (dict, file, scripts)
 }
 
+/// `locale`'s dictionary (an empty one when there is none), for rules that look words up.
+pub(crate) fn dictionary(locale: PackLocale) -> Arc<AffixDict> {
+    get(locale).0
+}
+
 /// Load `locale`'s dictionary, with its estimated memory.
 fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
     let names = names(locale);

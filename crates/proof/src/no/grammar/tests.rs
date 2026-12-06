@@ -180,3 +180,50 @@ fn older_norwegian_tags_reach_the_norwegian_rules() {
     assert_eq!(ProofLang::from_tag(Some("nno-NO")), nn());
     assert!(!crate::check_grammar_in("Vi ses på Mandag.", ProofLang::from_tag(Some("no"))).is_empty());
 }
+
+/// Each særskriving issue as the text it covers and its first suggestion, against the test
+/// dictionary.
+fn joined(text: &str, lang: ProofLang) -> Vec<(String, String)> {
+    let d = super::test_dict::dictionary();
+    check_in_with(text, lang, &d)
+        .into_iter()
+        .map(|i| (text.get(i.start..i.end).unwrap().to_string(), i.suggestions.first().cloned().unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn a_compound_the_dictionary_lists_is_written_as_one_word() {
+    for (text, covered, fix) in [
+        ("Vi spilte fot ball i går.", "fot ball", "fotball"),
+        ("Han kjøpte to data maskiner.", "data maskiner", "datamaskiner"),
+        // `barne` is no word alone: only a part of compounds.
+        ("Barna går i barne hage.", "barne hage", "barnehage"),
+        ("Fot ball er gøy.", "Fot ball", "Fotball"),
+    ] {
+        let found = joined(text, nb());
+        assert!(found.iter().any(|(c, f)| c == covered && f == fix), "{text}: {found:?}");
+    }
+    assert!(joined("Me spelte fot ball.", nn()).iter().any(|(_, f)| f == "fotball"));
+}
+
+#[test]
+fn særskriving_stays_quiet_where_two_words_are_a_phrase() {
+    for text in [
+        // Only a compound the dictionary builds from parts, never one it lists.
+        "Han bar en fot sekk.",
+        // An adjective and a noun, a function word, an infinitive after a modal verb.
+        "Han er en stor mann.",
+        "Har du fri tid nå?",
+        "Det var en gang en konge.",
+        "Vi skal lese bok i kveld.",
+        // A name mid-sentence, and a misspelled second word.
+        "Vi så Fot ball i går.",
+        "Vi spilte fot balll i går.",
+    ] {
+        let d = super::test_dict::dictionary();
+        let split: Vec<Issue> = check_in_with(text, nb(), &d).into_iter().filter(|i| i.message.starts_with("Sammensatt")).collect();
+        assert!(split.is_empty(), "{text}: {split:?}");
+    }
+    // Without a dictionary the rule is off.
+    assert!(check_in_with("Vi spilte fot ball i går.", nb(), &AffixDict::default()).is_empty());
+}

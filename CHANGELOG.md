@@ -13,6 +13,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   after a verb of position (`sitter og leser`), the object form after a preposition (Bokmål), spacing, repeated words
   and sentence capitals that know Norwegian abbreviations and dialogue. Spelling still comes from the `nb` and `nn`
   packs.
+- Norwegian særskriving: two words that the `nb` or `nn` dictionary lists as one compound are flagged with the joined
+  word (`fot ball` → `fotball`, `barne hage` → `barnehage`). A compound the dictionary only builds from parts, a phrase
+  with a function word or a common adjective (`en stor mann`), an infinitive after `å` or a modal verb and names stay
+  quiet. `no::grammar::check_in_with` takes the dictionary to use.
+- `AffixDict::is_listed`: is a word a stem or an affixed form the dictionary lists, without compounding?
 - `ProofLang::from_tag` reads `no`, `nor` and `nob` as Bokmål and `nno` as Nynorsk, keeping the region (`no-NO` →
   `nb-no`), so older documents reach the `nb` and `nn` packs instead of looking for a `no` one. Bokmål still finds a
   dictionary installed only under the older names (`no_NO`, `no`), after its own.
