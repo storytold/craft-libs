@@ -4,6 +4,7 @@ mod dns_discovery_answers;
 mod dns_question_class;
 mod dns_rdata_names;
 mod pcap_dns_name_limit;
+mod pcap_dns_txt_binary_rdata;
 mod pcap_dns_txt_lengths;
 mod pcap_flow_time_range;
 mod pcap_http_host_boundary;

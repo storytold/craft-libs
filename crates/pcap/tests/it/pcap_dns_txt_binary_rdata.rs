@@ -1,0 +1,56 @@
+use super::support::{dns_query, eth, ipv4_pkt, pcap, udp};
+use craft_pcap::{decode, summarize};
+use std::collections::BTreeSet;
+
+/// A response for the question in `dns_query`, with one TXT answer holding `strings`.
+fn frame(strings: &[&[u8]]) -> Vec<u8> {
+    let mut rdata = Vec::new();
+    for string in strings {
+        rdata.push(u8::try_from(string.len()).unwrap());
+        rdata.extend(*string);
+    }
+    let mut message = dns_query();
+    message[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+    message[6..8].copy_from_slice(&1u16.to_be_bytes());
+    message.extend([0xc0, 12, 0, 16, 0, 1, 0, 0, 0, 60]);
+    message.extend(u16::try_from(rdata.len()).unwrap().to_be_bytes());
+    message.extend(rdata);
+    eth(0x0800, &ipv4_pkt(17, [192, 0, 2, 2], [192, 0, 2, 1], &udp(53, 51000, &message)))
+}
+
+fn txt_value(strings: &[&[u8]]) -> String {
+    let dns = decode(1, &frame(strings)).dns.unwrap();
+    assert!(!dns.incomplete);
+    assert_eq!(dns.answers.len(), 1);
+    assert_eq!(dns.answers[0].rtype, "TXT");
+    dns.answers[0].value.clone()
+}
+
+/// Character-strings are opaque bytes: distinct wire bytes must stay distinct values.
+#[test]
+fn binary_txt_rdata_keeps_distinct_wire_values() {
+    let records: [&[&[u8]]; 3] = [&[b"\xffXYZ"], &[b"\xfeXYZ"], &[b"\x80XYZ"]];
+    let values: Vec<String> = records.iter().map(|strings| txt_value(strings)).collect();
+    for value in &values {
+        assert!(value.is_ascii(), "{value:?}");
+        assert!(!value.contains('\u{fffd}'), "{value:?}");
+        assert!(value.ends_with("XYZ"), "{value:?}");
+    }
+    assert_eq!(values.iter().collect::<BTreeSet<_>>().len(), values.len(), "{values:?}");
+    // Three different records must not merge into one inventory row.
+    let capture = pcap(&records.iter().map(|strings| frame(strings)).collect::<Vec<_>>());
+    let summary = summarize(&capture, &|| false).unwrap();
+    assert_eq!(summary.dns_answers.len(), values.len());
+    assert_eq!(summary.dns_answers.iter().map(|entry| entry.count).sum::<u64>(), 3);
+}
+
+/// Escaping leaves readable text alone, and a literal backslash never reads as an escape.
+#[test]
+fn printable_txt_rdata_stays_readable_and_backslashes_stay_literal() {
+    assert_eq!(txt_value(&[b"v=spf1 -all"]), "v=spf1 -all");
+    let literal = txt_value(&[b"\\255"]);
+    let escaped = txt_value(&[&[0xff]]);
+    assert_ne!(literal, escaped);
+    assert_eq!(literal.matches('\\').count(), 2, "{literal:?}");
+    assert_eq!(escaped.matches('\\').count(), 1, "{escaped:?}");
+}
