@@ -7,12 +7,12 @@ use super::title_row::{GateLook, HeaderAction, HeaderStrength, MenuRows, TitleRo
 use super::words::SectionWords;
 use crate::contract::overlay::Popup;
 use crate::contract::{
-    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Gap, HeaderRegion, Outcome, Pad,
+    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Edit as _, Gap, HeaderRegion, Outcome, Pad,
     Pointer as _, Props as _, REORDER_BAND, Role, SaveKey, Show as _, Sizing, WordSetCx as _, reorder,
 };
 use crate::runtime::env::Label;
 use crate::style::{BandFill, ComponentStyle, StyleCx, SurfaceKind};
-use craft_behavior::{Metrics, PointerButton, PressPhase, Sense};
+use craft_behavior::{EditEvents, Metrics, PointerButton, PressPhase, Sense};
 use egui::{Id, Response, Ui};
 
 #[cfg(feature = "suite")]
@@ -39,6 +39,8 @@ pub struct SectionOutput {
     pub grabbed: Option<Label>,
     /// A stacking key was pressed with focus in the section.
     pub nudged: Option<reorder::ItemMove>,
+    /// The gate's edits this pass, in order; empty for an ungated section or a pass that left the gate alone.
+    pub gate: EditEvents<bool>,
 }
 
 /// The section's value is its gate (`Section::gate`): the container's bound bool, which the body step reads as the
@@ -48,6 +50,11 @@ impl Outcome for SectionOutput {
 
     fn response(&self) -> &Response {
         &self.response
+    }
+
+    #[cfg(feature = "testing")]
+    fn story_facts(&self) -> crate::testing::StoryOutput {
+        crate::testing::StoryOutput::of_edit(&self.response, &self.gate)
     }
 }
 
@@ -247,7 +254,8 @@ impl Component for Section<'_> {
             .part_if_declared(REORDER_BAND)
             .is_some_and(|band| matches!(band.press.phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary))
             .then(|| cx.label());
-        SectionOutput { response: cx.response.clone(), action: self.taken, grabbed, nudged: self.nudged }
+        let gate = cx.edit_response().events;
+        SectionOutput { response: cx.response.clone(), action: self.taken, grabbed, nudged: self.nudged, gate }
     }
 }
 
