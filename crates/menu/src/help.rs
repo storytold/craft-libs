@@ -92,7 +92,7 @@ impl HelpLink {
 /// let help = HelpMenu::new("PhotoCraft")
 ///     .help_center("https://getartcraft.com/apps/photocraft/help")
 ///     .link(HelpLink::new("help.discord", "Join the ArtCraft Discord…", "https://discord.gg/artcraft"))
-///     .report_issue("https://github.com/storytold/photocraft/issues")
+///     .report_issue_repo("storytold/photocraft")
 ///     .check_for_updates(true);
 /// bar.menus.push(help.menu(&HelpLabels::default()));
 /// // When a click reports a command:
@@ -143,6 +143,17 @@ impl HelpMenu {
     pub fn report_issue(mut self, url: impl Into<String>) -> Self {
         self.report_issue = Some(url.into());
         self
+    }
+
+    /// Sets the GitHub Issues destination for this app's `owner/repo`, for example `"storytold/photocraft"`.
+    /// Uses the browser reporting row until the app enables in-app reporting with [`Self::report_bug`].
+    pub fn report_issue_repo(self, repo: &str) -> Self {
+        self.report_issue(format!("https://github.com/{repo}/issues"))
+    }
+
+    /// The configured issue tracker URL, including when the in-app reporting row is shown.
+    pub fn issue_report_url(&self) -> Option<&str> {
+        self.report_issue.as_deref()
     }
 
     /// Uses "Report a Bug…" as the reporting row. Enable this when the app handles [`HelpCommand::ReportBug`]
@@ -208,7 +219,7 @@ impl HelpMenu {
         }
         match HelpCommand::from_command(command)? {
             HelpCommand::HelpCenter => self.help_center.as_deref(),
-            HelpCommand::ReportIssue => self.report_issue.as_deref(),
+            HelpCommand::ReportIssue => self.issue_report_url(),
             _ => None,
         }
     }

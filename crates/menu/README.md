@@ -47,6 +47,14 @@ list them in the Window menu. The items the
 layout adds itself run a `Builtin` command (Hide, Hide Others, Minimize, Quit), which the crate
 handles.
 
+## Bug reporting
+
+Set `HelpMenu::report_issue_repo("owner/repo")` to use the app's GitHub Issues page, or
+`HelpMenu::report_issue(url)` for a custom issue tracker. **Report an Issue…** opens that URL
+through the app's usual Help command handler. When the app enables **Report a Bug…** with
+`HelpMenu::report_bug(true)`, the in-app dialog takes that menu slot. The app owns report delivery
+and can still read the configured browser destination through `HelpMenu::issue_report_url()`.
+
 ## Layouts
 
 `layout(&bar, target, &LayoutOptions::new("PhotoCraft"))` lays the menus out for a `Target`
