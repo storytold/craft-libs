@@ -701,14 +701,16 @@ fn the_new_document_fields_run_background_before_the_advanced_ones_and_save_sits
     assert!(!fixture.texts().iter().any(|run| run.text.starts_with("Save ")), "the save control is an icon, with no text");
 }
 
-/// The images of the textured meshes centred in `rect`, as the recorded frames uploaded them; the font atlas is left out.
-fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<egui::ColorImage>> {
-    fn meshes(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<egui::TextureId>) {
+/// The images of the textured meshes centred in `rect`, using each mesh's atlas UVs.
+/// Several icons share one texture, so the last upload for a texture is not necessarily the icon that mesh paints.
+fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<egui::ColorImage> {
+    fn meshes(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<(egui::TextureId, egui::Rect)>) {
         for shape in shapes {
             match shape {
                 egui::Shape::Vec(inner) => meshes(inner, rect, out),
                 egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && rect.contains(mesh.calc_bounds().center()) => {
-                    out.push(mesh.texture_id)
+                    let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|v| v.uv).collect::<Vec<_>>());
+                    out.push((mesh.texture_id, uv));
                 }
                 _ => {}
             }
@@ -721,35 +723,35 @@ fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<eg
     }
     let images = textures
         .iter()
-        .filter_map(|texture| paint.textures_delta.set.get(texture).and_then(|deltas| deltas.last()))
-        .map(|delta| match &delta.image {
-            egui::ImageData::Color(image) => std::sync::Arc::clone(image),
+        .map(|(texture, uv)| {
+            let deltas = paint.textures_delta.set.get(texture).expect("the texture was uploaded");
+            let full = deltas.iter().rfind(|delta| delta.pos.is_none()).expect("the texture page was allocated");
+            let egui::ImageData::Color(page) = &full.image;
+            let min = [(uv.min.x * page.size[0] as f32).round() as usize, (uv.min.y * page.size[1] as f32).round() as usize];
+            let max = [(uv.max.x * page.size[0] as f32).round() as usize, (uv.max.y * page.size[1] as f32).round() as usize];
+            // A packed icon is uploaded as one rectangular patch. Find its most recent upload, not a sibling's.
+            deltas
+                .iter()
+                .rev()
+                .find_map(|delta| {
+                    let [x, y] = delta.pos.unwrap_or([0, 0]);
+                    let egui::ImageData::Color(image) = &delta.image;
+                    (min[0] >= x && min[1] >= y && max[0] <= x + image.size[0] && max[1] <= y + image.size[1])
+                        .then(|| image.region_by_pixels([min[0] - x, min[1] - y], [max[0] - min[0], max[1] - min[1]]))
+                })
+                .expect("the mesh's atlas rectangle was uploaded")
         })
         .collect();
     paint.drop_without_applying_deltas();
     images
 }
 
-/// Draw the reference inside the same form and row context as the New Document save action, so its
-/// theme, density and icon rasterisation agree rather than comparing against an unrelated root control.
-fn lone_icon(name: &'static str) -> Vec<std::sync::Arc<egui::ColorImage>> {
-    use craft_ui::contract::ShowContainer as _;
-    use craft_ui::form::FieldGroup;
-    use craft_ui::layout_components::Row;
-    use craft_ui::patterns::form_dialogs::FormDialog;
-
-    let mut value = String::new();
+/// The image a lone icon button paints for the catalog icon `name`.
+fn lone_icon(name: &'static str) -> Vec<egui::ColorImage> {
     let mut fixture = Fixture::new(move |ui| {
-        FormDialog::new("Icon reference", Bind::bound(&mut value)).collection_body(true).outer_gesture(true).show(ui, |ui, _, _| {
-            FieldGroup::new("Preset Details").show(ui, |ui, _| {
-                Row::new().show(ui, |ui, _| {
-                    IconButton::new(IconId::new(name)).label("Probe").show(ui);
-                });
-            });
-            true
-        });
+        let _ = IconButton::new(IconId::new(name)).label("Probe").show(ui);
     });
-    fixture.record_paint().room(Vec2::new(1400.0, 1000.0)).idle(30);
+    fixture.record_paint().room(Vec2::new(200.0, 200.0)).idle(4);
     let button = fixture.by_label("Probe").expect("the probe button").rect;
     icon_images(&mut fixture, button)
 }
