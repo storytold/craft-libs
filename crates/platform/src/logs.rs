@@ -461,6 +461,20 @@ impl AppLogger {
         // filmcraft: apps/filmcraft/src/logging.rs:258
         self.sink.lock().unwrap_or_else(PoisonError::into_inner).close();
     }
+
+    /// Hand the log over to a new instance of the app that this one is about to start in its
+    /// place (a restart): unlock and drop this instance's owner lock, keeping the log file open
+    /// and the sink unchanged. Records keep going to the file if starting the replacement fails.
+    /// When this instance writes `<app>.log`, the new instance's [`Self::attach_dir`] renames
+    /// it to `<app>.1.log`, where this instance's later records also go. An instance writing
+    /// `<app>-<pid>.log` only frees its own log. Call this after [`Self::attach_dir`] has returned.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn hand_over(&self) {
+        if let Some(lock) = self.owner.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            // Unlocked before it is closed: Windows may release the lock of a closed handle later.
+            let _ = lock.unlock();
+        }
+    }
 }
 
 impl log::Log for AppLogger {
