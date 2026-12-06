@@ -63,6 +63,9 @@ fn look_around_and_back_references_are_found() {
     // `\G` likewise; the same letters in a comment are text the linear engine skips.
     assert!(FindPattern::compile(r"(?!\G)(a)", &regex).is_err());
     assert!(FindPattern::compile("(?x)a # \\K", &regex).is_ok(), "a comment's \\K");
+    for commented in ["(?x)a(?=b) # \\K", "(?x)a(?=b) # \\G"] {
+        assert_eq!(compile(commented, regex).find_all("ab", 10), [span(0, 1)], "{commented}");
+    }
 }
 
 // `(?R)`, which both engines would read as a flag and match something else, is refused; an
