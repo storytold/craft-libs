@@ -153,11 +153,10 @@ fn the_first_row_grows_with_the_panel_and_stays_inside_it() {
     let small_value = fixture.texts().iter().find(|run| run.text == "CurrentTime").expect("the first value is painted").rect;
     let add = fixture.by_label("Add a timecode row").expect("the add button remains").rect;
     assert!(small.bottom() <= add.top(), "the first row stays above Add");
-    assert!(fixture.by_label(third_name).is_none(), "later rows are dropped first");
-    match fixture.by_label(second_name) {
-        Some(second) => assert!(second.rect.bottom() <= add.top(), "a placed row stays above Add"),
-        None => assert!(fixture.by_label(second_name).is_none(), "the second row is dropped"),
-    }
+    let third = fixture.by_label(third_name).expect("a row past the panel's height is kept, to scroll to");
+    assert!(third.rect.top() >= add.top() - 0.5, "a later row lies past the rows' view, which ends over Add: {:?} {add:?}", third.rect);
+    let second = fixture.by_label(second_name).expect("the second row is kept");
+    assert!(second.rect.top() < add.top() && second.rect.top() >= small.bottom(), "the second row starts in the rows' view, under the first");
 
     let narrow_value = |fixture: &mut Fixture, width: f32| {
         fixture.room(Vec2::new(width, 350.0));
@@ -177,6 +176,26 @@ fn the_first_row_grows_with_the_panel_and_stays_inside_it() {
     assert!(second.bottom() <= third.top() && third.bottom() <= add.top());
     assert!(add.bottom() <= 350.0, "the panel's contents stay in its room");
     assert!(add.top() - third.bottom() > large.height(), "Add keeps to the panel's bottom edge under the stacked rows");
+}
+
+/// A panel too short for its rows scrolls them: a row past its height is still there, and the wheel brings it into view
+/// above Add with its menu, as the rows were all shown before the panel kept to its room.
+#[trial]
+fn rows_past_a_short_panels_height_scroll_into_view() {
+    let mut fixture = Fixture::story(&Story::new("timecode panel", panel));
+    fixture.room(Vec2::new(300.0, 110.0));
+    fixture.settle();
+    let third_name = "Program \u{b7} Remaining: Remaining";
+    let first = fixture.by_label("Program \u{b7} Current Time: CurrentTime").expect("the first row").rect;
+    for _ in 0..4 {
+        fixture.frame(vec![pointer::moved(first.center())]);
+        fixture.frame(vec![pointer::wheel(-40.0)]);
+        fixture.idle(30);
+    }
+    let add = fixture.by_label("Add a timecode row").expect("the add button").rect;
+    let third = fixture.by_label(third_name).expect("the third row is reachable");
+    let shown = fixture.visible(&third).expect("the wheel scrolled the third row into view").rect;
+    assert!(shown.bottom() <= add.top() + 0.5, "the scrolled row lies above Add: {shown:?} over {add:?}");
 }
 
 fn kinds(fixture: &mut Fixture) -> Vec<TimecodeRowKind> {
