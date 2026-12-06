@@ -1,7 +1,7 @@
 //! [`PolygonLassoTool`]: the Polygonal Lasso, click by click.
 
 use craft_behavior::geometry::{DraftKind, DraftPoint, DraftReach, OutlineDraft, SelectionOperation};
-use craft_behavior::{CancelReason, Cursor, PointerButton};
+use craft_behavior::{CancelReason, Cursor, CursorBadge, PaintedCursor, PointerButton, PointerGlyph};
 use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::{Draw, ToolIcon};
@@ -15,9 +15,10 @@ use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionPr
 /// The drawing rules are [`OutlineDraft`]'s with [`DraftKind::Polygonal`]: Shift (without Alt) puts the new vertex in
 /// the nearest of eight directions from the last vertex (not the first vertex), an Alt drag draws freehand. The first
 /// click latches the operation (Alt with nothing selected is New). The outline closes on a click near the first
-/// vertex (3 or more), on a click at the last, on Enter or a double-click. Backspace, Delete or a secondary click
-/// retract the last vertex (the last one cancels): the tool takes the secondary button while an outline is open, so
-/// the app calls nothing and shows no context menu then. Escape cancels, between clicks and during a press alike; a
+/// vertex (3 or more; within 3 screen points of it on both axes, a 7 x 7 square, smaller for an outline under 12
+/// points across so its corners stay vertices), on a click at the last, on Enter or a double-click. Backspace, Delete
+/// or a secondary click retract the last vertex (the last one cancels): the tool takes the secondary button while an
+/// outline is open, so the app calls nothing and shows no context menu then. Escape cancels, between clicks and during a press alike; a
 /// document change or [`reset`](Self::reset) drops it. While an outline is open, hovering near the canvas edge
 /// scrolls the view toward it (`CanvasTool::autoscrolls_on_hover`).
 ///
@@ -100,10 +101,11 @@ impl PolygonLassoTool {
 }
 
 impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
-    /// The reach, the document check, modifier changes to the draft, and the kept keys while an outline is open.
+    /// The reach (the first vertex's a square), the document check, modifier changes to the draft, and the kept keys
+    /// while an outline is open.
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         let (tool, probe) = (&mut *self.tool, self.probe);
-        tool.draft.set_reach(reach(cx));
+        tool.draft.set_reach(reach(cx).square());
         if tool.draft.for_document(probe.document()).is_some() {
             tool.inside = None;
         }
@@ -128,8 +130,17 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         button == PointerButton::Primary || (button == PointerButton::Secondary && self.tool.draft.is_open())
     }
 
+    /// With an outline open, where a click closes it (near the first vertex) and while Cmd is held: the arrow with the
+    /// polygonal lasso icon and the close badge, also under the precise cursor. Otherwise the lassos' shared cursor.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
+        if tool.draft.is_open()
+            && let Some(place) = Place::of(cx)
+            && (cx.mods.cmd
+                || cx.pointer.is_some_and(|pointer| tool.draft.near_start(DraftPoint::new(place.doc(pointer.pos), cx.mods, place.zoom()))))
+        {
+            return PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, ToolIcon::PolygonalLasso.icon(), Some(CursorBadge::Close)).into();
+        }
         let rule = PressRule::Clicks { outline_open: tool.draft.is_open() };
         let shown = LassoCursor {
             icon: ToolIcon::PolygonalLasso,
