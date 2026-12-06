@@ -7,7 +7,7 @@ use crate::runtime::access::scope;
 use crate::runtime::env::ScrubDrags;
 use crate::runtime::memory::sub;
 use crate::runtime::windows::WindowHost;
-use craft_behavior::{CancelReason, Cursor, CursorPriority, DragWarp, GesturePhase, PaintedCursor, ValueDrag};
+use craft_behavior::{CancelReason, Cursor, CursorPriority, DragAccel, DragWarp, GesturePhase, PaintedCursor, ValueDrag};
 use egui::{Pos2, Vec2};
 
 /// Which of a scrub's label and body sources the root's `ScrubDrags` leaves on, as `(label, field)`. A part's source
@@ -50,6 +50,10 @@ struct ScrubStart(f64);
 /// The pointer warps of the running label scrub.
 #[derive(Clone, Default)]
 struct ScrubWarp(DragWarp);
+
+/// The pointer speed the running label scrub has accelerated by.
+#[derive(Clone, Default)]
+struct ScrubAccel(DragAccel);
 
 /// The total warp of the running scrub. A scrub that warps moves the pointer to the other side of the window when
 /// it reaches an edge, once the pointer from the last warp has shown up at its new place; a platform that cannot
@@ -119,6 +123,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let core = v.core();
             core.memory.shown::<ScrubStart>(start_id).0 = start;
             *core.memory.shown::<ScrubWarp>(sub(core.id, "scrub_warp")) = ScrubWarp::default();
+            *core.memory.shown::<ScrubAccel>(sub(core.id, "scrub_accel")) = ScrubAccel::default();
             hide_scrub_cursor(core, &drag);
             v.begin();
         }
@@ -126,7 +131,9 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             hide_scrub_cursor(core, &drag);
             let start = core.memory.shown::<ScrubStart>(start_id).0;
             let shift = scrub_warp(core, &drag, pos);
-            if let Some(next) = drag.value_shifted(start, &press, rtl, shift) {
+            let time = crate::runtime::pointer::frame_raw(&core.ctx).time;
+            let accel = &mut core.memory.shown::<ScrubAccel>(sub(core.id, "scrub_accel")).0;
+            if let Some(next) = drag.value_accelerated(start, &press, rtl, shift, accel, time) {
                 v.scrub_to(next);
             }
         }
