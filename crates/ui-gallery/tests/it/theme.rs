@@ -5,9 +5,11 @@ use craft_behavior::Mixed;
 use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_theme::{AppSizes, ContrastChoice, ContrastIntent, Size, ThemeId};
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft_ui::runtime::access::Role;
 use craft_ui::runtime::pending::finish_jobs;
 use craft_ui::shell::app::ShellApp;
-use craft_ui::testing::{Frames, app_fixture, last_frame_derived_builds, pointer, trial};
+use craft_ui::testing::access::NodeKey;
+use craft_ui::testing::{Fixture, Frames, app_fixture, last_frame_derived_builds, pointer, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings};
 use std::cell::RefCell;
@@ -81,8 +83,8 @@ fn an_edit_in_basics_reaches_the_open_session_and_undoes_from_the_shell() {
     assert_eq!(fixture.tree().toggled_of(low.node), Some(Mixed::Same(false)), "and the field shows it");
 }
 
-#[trial]
-fn a_click_on_an_appearance_row_of_problems_sets_the_windows_contrast_and_density() {
+/// The 1400x900 theme workspace with the Problems tab in front and its appearance counts in.
+fn problems_in_front() -> (Rc<RefCell<Gallery>>, Fixture) {
     let (mut settings_store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut settings = settings_store.get().clone();
     settings.workspace = "theme".to_owned();
@@ -95,16 +97,81 @@ fn a_click_on_an_appearance_row_of_problems_sets_the_windows_contrast_and_densit
     // The table's rows come from the contrast job, which runs on the host's lanes.
     assert!(finish_jobs(fixture.ctx(), Duration::from_secs(10)), "the contrast job finishes");
     fixture.settle();
-    // A row's name is whole where its text is cut short to fit the column. The theme's own rows come first, in view;
-    // the apps' rows follow.
+    (gallery, fixture)
+}
+
+/// The node of the collection named `name`, its rect and the rect of the dock group around it.
+fn list_in_group(fixture: &Fixture, name: &str) -> (NodeKey, egui::Rect, egui::Rect) {
     let tree = fixture.tree();
-    let row = tree
-        .keys()
+    let list = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(name)).unwrap_or_else(|| panic!("the {name} list shows"));
+    let group = std::iter::successors(tree.parent_of_key(list), |key| tree.parent_of_key(*key))
+        .find(|key| tree.role_of(*key) == Some(Role::TAB_PANEL))
+        .expect("the list sits in a dock group");
+    (list, tree.bounds_of(list).expect("the list has bounds"), tree.bounds_of(group).expect("the group has bounds"))
+}
+
+/// The rows of `list` in the latest tree: their nodes, names, rects and places in the list (index, row count).
+fn rows_of(fixture: &Fixture, list: NodeKey) -> Vec<(NodeKey, String, egui::Rect, Option<(usize, usize)>)> {
+    let tree = fixture.tree();
+    tree.keys()
         .into_iter()
-        .find(|key| tree.name_of(*key) == Some("Light, High contrast, Comfortable"))
-        .and_then(|key| fixture.target(key))
-        .expect("Problems lists the theme's High, Comfortable row")
-        .center();
+        .filter(|key| std::iter::successors(tree.parent_of_key(*key), |key| tree.parent_of_key(*key)).any(|key| key == list))
+        .filter(|key| tree.role_of(*key) == Some(Role::LIST_ITEM))
+        .filter_map(|key| Some((key, tree.name_of(key)?.to_owned(), tree.bounds_of(key)?, tree.position_of(key))))
+        .collect()
+}
+
+/// Wheels `list` (shown at `list_rect`) down, from the pointer over it, until `found` finds what it looks for in the
+/// latest tree, and returns that. Each step scrolls half the list's height, so every row shorter than that lies whole
+/// in the list at some step.
+fn wheel_until<T>(fixture: &mut Fixture, list_rect: egui::Rect, found: impl Fn(&Fixture) -> Option<T>) -> Option<T> {
+    fixture.frame(vec![pointer::moved(list_rect.center())]);
+    for _ in 0..60 {
+        if let Some(found) = found(fixture) {
+            return Some(found);
+        }
+        fixture.frame(vec![pointer::wheel(-list_rect.height() / 2.0)]).settle();
+    }
+    found(fixture)
+}
+
+#[trial]
+fn the_appearances_table_stays_inside_the_problems_panel_and_scrolls_to_its_last_row() {
+    let (_gallery, mut fixture) = problems_in_front();
+    let (list, list_rect, panel) = list_in_group(&fixture, "Appearances");
+    assert!(panel.contains_rect(list_rect), "the table {list_rect:?} lies in the Problems panel {panel:?}");
+    let (_, pairs, _) = list_in_group(&fixture, "Contrast problems");
+    assert!(pairs.height() > 0.0 && panel.contains_rect(pairs), "the pairs list {pairs:?} lies in the Problems panel {panel:?}");
+    assert!(pairs.top() >= list_rect.bottom(), "the pairs list {pairs:?} follows the table {list_rect:?}");
+    let rows = rows_of(&fixture, list);
+    let names: Vec<&str> = rows.iter().map(|(_, name, ..)| name.as_str()).collect();
+    for (clip, shape) in fixture.frame_clipped_shapes() {
+        let egui::Shape::Text(text) = shape else { continue };
+        let painted = text.visual_bounding_rect().intersect(clip);
+        if painted.is_positive() && names.iter().any(|name| *name == text.galley.job.text) {
+            assert!(panel.contains_rect(painted), "the row {:?} paints {painted:?} outside the Problems panel {panel:?}", text.galley.job.text);
+        }
+    }
+    let count = rows.iter().find_map(|(.., place)| place.map(|(_, count)| count)).expect("the rows report their place in the table");
+    let last_shown = |fixture: &Fixture| {
+        rows_of(fixture, list).into_iter().any(|(_, _, rect, place)| place == Some((count - 1, count)) && list_rect.contains_rect(rect)).then_some(())
+    };
+    assert!(last_shown(&fixture).is_none(), "the table's {count} rows are more than the room the panel gives it shows");
+    assert!(wheel_until(&mut fixture, list_rect, last_shown).is_some(), "scrolling the table brings its last row (row {count}) into view");
+}
+
+#[trial]
+fn a_click_on_an_appearance_row_of_problems_sets_the_windows_contrast_and_density() {
+    let (gallery, mut fixture) = problems_in_front();
+    // A row's name is whole where its text is cut short to fit the column. The theme's own rows come first; the
+    // table's share of the panel shows only the first of them, so the row is wheeled into view.
+    let (list, list_rect, _) = list_in_group(&fixture, "Appearances");
+    let row = wheel_until(&mut fixture, list_rect, |fixture| {
+        let (key, ..) = rows_of(fixture, list).into_iter().find(|(_, name, ..)| name == "Light, High contrast, Comfortable")?;
+        fixture.target(key).filter(|target| list_rect.contains_rect(target.rect))
+    })
+    .expect("wheeling the table brings the theme's High, Comfortable row into view")
+    .center();
     fixture.click_at(row).settle();
     let input = gallery.borrow_mut().frame_input();
     assert_eq!(input.root.contrast, ContrastChoice::High, "the window takes the row's contrast");

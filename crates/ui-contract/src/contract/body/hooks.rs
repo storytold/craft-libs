@@ -347,10 +347,10 @@ impl BodyHooks<'_> {
         let (vertical, pad) = (plan.vertical, plan.pad);
         let took = match plan.reused {
             Some(reused) => self.take_reused(&plan, reused),
-            // A share of a scrolling view is laid out as given while the content fits it, so the children that fill
-            // share it; taller, the body takes its content height (the children that fill at their least) and the view
-            // scrolls.
-            None if plan.scrolled_share => self.measure_share(pass, at, &plan),
+            // A share of a scrolling view is laid out as given, so the children that fill share it as the real run
+            // shows them; content taller than the share (the children that fill at their least) takes its height and
+            // the view scrolls.
+            None if plan.scrolled_share => self.measure_run(pass, at, plan.key, None),
             // A capped body takes its content height while that fits its room. Taller, the run is taken back and the body
             // is laid out as given the room, at the footer and header this run measured, so the children that fill share
             // it; its record of the content height lets later runs of the pass and kept transcripts lay it out the same.
@@ -2289,15 +2289,6 @@ impl BodyHooks<'_> {
             layout_memory::kept_also_under(&plan.ctx, plan.id, plan.key.clone());
         }
         took
-    }
-
-    /// The measuring run of a share of a scrolling view: as given while the content fits it, else at its content.
-    fn measure_share(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
-        let fits = self.room.y + plan.tolerance;
-        self.given.1 = false;
-        let (content, kept) = crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, plan.key.clone(), None), |took| took.y > fits);
-        self.given.1 = true;
-        if kept { content } else { self.measure_run(pass, at, plan.key.clone(), None) }
     }
 
     /// The measuring run of a capped body: its content height while that fits the room, else laid out as given the room.

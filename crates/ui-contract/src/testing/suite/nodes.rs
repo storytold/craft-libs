@@ -71,8 +71,7 @@ pub(super) fn focused_row(fixture: &Fixture, rows: &[Target]) -> Option<(usize, 
 
 /// The zero-based position and the set size a row reports.
 pub(super) fn position_in_set(fixture: &Fixture, row: NodeKey) -> Option<(usize, usize)> {
-    let node = fixture.tree().data_of(row)?;
-    Some((node.position_in_set()?, node.size_of_set()?))
+    fixture.tree().position_of(row)
 }
 
 /// Whether the node reports itself selected.

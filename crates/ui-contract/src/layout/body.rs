@@ -465,9 +465,10 @@ enum MainFill {
 }
 
 /// The size the child `id` of `ui`'s body takes along `axis`: one fill rule for leaves, containers and the
-/// collection's fill width. On a bounded axis `Room(least)` gives `least.max(offered)` and `Share(s, least)` gives
-/// `least.max(s)`; on an axis the body scrolls or sizes from its content it is `measured` (`measured.max(share)` in a
-/// scrolled share); a fill child along y in a content-height row line takes `measured.max(line)`.
+/// collection's fill width and height. On a bounded axis `Room(least)` gives `least.max(offered)` and
+/// `Share(s, least)` gives `least.max(s)`; on an axis the body scrolls or sizes from its content it is `measured`
+/// (`measured.max(share)` in a scrolled share); a fill child along y in a content-height row line takes
+/// `measured.max(line)`.
 ///
 /// `given` is the caller's own fact: whether the child is given `axis` (a leaf where its body does not size from its
 /// content, a container given the axis or held across its column, a collection where it fills). `offered` is the room

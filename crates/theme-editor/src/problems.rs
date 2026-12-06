@@ -111,86 +111,82 @@ impl<'a> Problems<'a> {
             })
             .collect();
         let cells = cells_of(theme);
-        Stack::new()
-            .fill()
-            .header(|ui, cx| {
-                let counts: Vec<Option<usize>> = cells
-                    .iter()
-                    .map(|cell| {
-                        let (swept, app) = (Arc::clone(&**theme), cell.app.clone());
-                        let (mode, contrast, size) = (cell.mode, cell.contrast, cell.size);
-                        let key = MemoKey::of(&(theme, appearance_words(cell.app.as_ref(), mode, contrast, size)));
-                        match cx.pending(key, move || {
-                            Job::new(move |_, _| Ok::<_, ()>(Arc::new(appearance_report(&swept, app.as_ref(), mode, contrast, size).warnings.len())))
-                        }) {
-                            Pending::Ready(count) => Some(**count),
-                            _ => None,
-                        }
-                    })
-                    .collect();
-                let shown = cells.iter().position(|cell| cell.is(appearance, app));
-                let mut selection = shown.map_or_else(Selection::default, |at| Selection::single(at as u64));
-                let rows: Vec<u64> = (0..cells.len() as u64).collect();
-                let source = keyed(&rows, |at: &u64| *at);
-                let events = List::<u64>::new("Appearances")
-                    .select(SelectMode::Single)
-                    .natural_height(true)
-                    .selection(Bind::bound(&mut selection))
-                    .show_items(ui, &source, &mut |key, _| {
-                        let at = *key as usize;
-                        let cell = &cells[at];
-                        ListRow::new(appearance_words(cell.app.as_ref(), cell.mode, cell.contrast, cell.size))
-                            .trailing(count_words(counts[at], cell.contrast))
-                    })
-                    .events;
-                for event in events {
-                    if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event {
-                        if let Some(cell) = keys.last().and_then(|key| cells.get(*key as usize)).filter(|cell| !cell.is(appearance, app)) {
-                            out.borrow_mut().appearance =
-                                Some(ShownAppearance { mode: cell.mode, contrast: cell.contrast, size: cell.size, app: cell.app.clone() });
-                        }
-                    }
-                }
-                FindingsSummary::new(&findings).show(ui);
-                let selected = cx.memory::<Session>().selected;
-                let failing = selected.and_then(|chosen| warnings.iter().find(|check| (check.fg, check.bg) == chosen));
-                let fix = Button::new(NEAREST_PASSING).enabled(failing.is_some() && read_only.is_none()).show(ui);
-                if let (true, Some(check)) = (clicked(&fix), failing) {
-                    out.borrow_mut().edits.push(nearest_passing(theme, explained, appearance, app, check));
-                }
-                if let Some(Help::Status(_, message)) = refusal_help(refused, &theme.id, |key| matches!(key, Key::Pin(..))) {
-                    Text::new(message).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                }
-            })
-            .show(ui, |ui, cx| {
-                let session = cx.memory::<Session>();
-                let at = session.selected.and_then(|chosen| warnings.iter().position(|check| (check.fg, check.bg) == chosen));
-                let mut selection = at.map_or_else(Selection::default, |at| Selection::single(at as u64));
-                let source = Findings::new(&findings);
-                let events = FindingsList::new("Contrast problems")
-                    .selection(Bind::bound(&mut selection))
-                    .show_items(ui, &source, &mut |key, icx| {
-                        let at = *key as usize;
-                        let row = findings[at].row(&icx.words::<FindingsWords>());
-                        match warnings.get(at) {
-                            Some(check) => row
-                                .thumb(ThumbSize::Small, pair(explained.resolved.tokens.color(check.fg), explained.resolved.tokens.color(check.bg))),
-                            None => row,
-                        }
-                    })
-                    .events;
-                for event in events {
-                    let key = match event {
-                        CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
-                        CollectionEvent::Activate(key) => Some(key),
+        Stack::new().fill().show(ui, |ui, cx| {
+            let counts: Vec<Option<usize>> = cells
+                .iter()
+                .map(|cell| {
+                    let (swept, app) = (Arc::clone(&**theme), cell.app.clone());
+                    let (mode, contrast, size) = (cell.mode, cell.contrast, cell.size);
+                    let key = MemoKey::of(&(theme, appearance_words(cell.app.as_ref(), mode, contrast, size)));
+                    match cx.pending(key, move || {
+                        Job::new(move |_, _| Ok::<_, ()>(Arc::new(appearance_report(&swept, app.as_ref(), mode, contrast, size).warnings.len())))
+                    }) {
+                        Pending::Ready(count) => Some(**count),
                         _ => None,
-                    };
-                    if let Some(check) = key.and_then(|key| warnings.get(key as usize)) {
-                        cx.memory::<Session>().selected = Some((check.fg, check.bg));
-                        out.borrow_mut().picked = Some(Pick::Token(check.fg));
+                    }
+                })
+                .collect();
+            let shown = cells.iter().position(|cell| cell.is(appearance, app));
+            let mut selection = shown.map_or_else(Selection::default, |at| Selection::single(at as u64));
+            let rows: Vec<u64> = (0..cells.len() as u64).collect();
+            let source = keyed(&rows, |at: &u64| *at);
+            let events = List::<u64>::new("Appearances")
+                .select(SelectMode::Single)
+                .selection(Bind::bound(&mut selection))
+                .show_items(ui, &source, &mut |key, _| {
+                    let at = *key as usize;
+                    let cell = &cells[at];
+                    ListRow::new(appearance_words(cell.app.as_ref(), cell.mode, cell.contrast, cell.size))
+                        .trailing(count_words(counts[at], cell.contrast))
+                })
+                .events;
+            for event in events {
+                if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event {
+                    if let Some(cell) = keys.last().and_then(|key| cells.get(*key as usize)).filter(|cell| !cell.is(appearance, app)) {
+                        out.borrow_mut().appearance =
+                            Some(ShownAppearance { mode: cell.mode, contrast: cell.contrast, size: cell.size, app: cell.app.clone() });
                     }
                 }
-            });
+            }
+            FindingsSummary::new(&findings).show(ui);
+            let selected = cx.memory::<Session>().selected;
+            let failing = selected.and_then(|chosen| warnings.iter().find(|check| (check.fg, check.bg) == chosen));
+            let fix = Button::new(NEAREST_PASSING).enabled(failing.is_some() && read_only.is_none()).show(ui);
+            if let (true, Some(check)) = (clicked(&fix), failing) {
+                out.borrow_mut().edits.push(nearest_passing(theme, explained, appearance, app, check));
+            }
+            if let Some(Help::Status(_, message)) = refusal_help(refused, &theme.id, |key| matches!(key, Key::Pin(..))) {
+                Text::new(message).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            }
+            let session = cx.memory::<Session>();
+            let at = session.selected.and_then(|chosen| warnings.iter().position(|check| (check.fg, check.bg) == chosen));
+            let mut selection = at.map_or_else(Selection::default, |at| Selection::single(at as u64));
+            let source = Findings::new(&findings);
+            let events = FindingsList::new("Contrast problems")
+                .selection(Bind::bound(&mut selection))
+                .show_items(ui, &source, &mut |key, icx| {
+                    let at = *key as usize;
+                    let row = findings[at].row(&icx.words::<FindingsWords>());
+                    match warnings.get(at) {
+                        Some(check) => {
+                            row.thumb(ThumbSize::Small, pair(explained.resolved.tokens.color(check.fg), explained.resolved.tokens.color(check.bg)))
+                        }
+                        None => row,
+                    }
+                })
+                .events;
+            for event in events {
+                let key = match event {
+                    CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
+                    CollectionEvent::Activate(key) => Some(key),
+                    _ => None,
+                };
+                if let Some(check) = key.and_then(|key| warnings.get(key as usize)) {
+                    cx.memory::<Session>().selected = Some((check.fg, check.bg));
+                    out.borrow_mut().picked = Some(Pick::Token(check.fg));
+                }
+            }
+        });
         out.into_inner()
     }
 }
