@@ -664,10 +664,12 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     let reveal = if state.reveal { position } else { None };
     let source = Lines(&built.lines);
     let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
+    // An app's own category with no commands of its own says so; a query or filter that left nothing says that instead.
+    let empty = if built.category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
     let mut table = ShortcutTable::new(words.commands.clone(), columns, &built.lines)
         .id_salt("table")
         .selection(Bind::bound(&mut selection))
-        .empty(words.no_matching_commands.clone())
+        .empty(empty)
         .rows_stamp(stamp)
         .deletable(editable);
     if let Some(at) = reveal {

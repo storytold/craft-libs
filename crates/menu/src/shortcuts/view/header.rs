@@ -9,6 +9,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSpec;
+use craft_ui::runtime::env::Label;
 use craft_ui::text::{NumberField, TextField};
 use egui::Ui;
 
@@ -70,7 +71,7 @@ fn holds(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
 fn area_tabs(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let titles: Vec<String> = state.areas.iter().map(|area| area.label.clone()).collect();
     let shown = state.areas.iter().position(|area| area.id == state.area).unwrap_or(0);
-    if let Some(i) = tab_strip(ui, "shortcuts.area", env.text.words().show.clone(), &titles, shown)
+    if let Some(i) = tab_strip(ui, "shortcuts.area", area_label(env), &titles, shown)
         && let Some(area) = state.areas.get(i)
     {
         let id = area.id.clone();
@@ -78,8 +79,17 @@ fn area_tabs(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     }
 }
 
+/// The Show label: [`Options::area_label`](crate::shortcuts::Options::area_label) when the app gives one, else the
+/// dialog's word.
+fn area_label(env: &Env<'_>) -> Label {
+    match &env.options.area_label {
+        Some(text) => Label::from(text.clone()),
+        None => env.text.words().show.clone(),
+    }
+}
+
 fn area_select(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
-    let label = env.text.words().show.clone();
+    let label = area_label(env);
     let entries: Vec<Entry<AreaId>> = state.areas.iter().map(|area| Entry::new(area.id.clone(), area.label.clone())).collect();
     let mut area = state.area.clone();
     Field::new(label.clone()).id_salt("shortcuts.area").sizing(Sizing::Content).show(ui, |ui, _| {
