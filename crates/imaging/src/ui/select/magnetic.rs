@@ -485,9 +485,8 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         if tool.outline.is_none()
             && let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx))
         {
-            // Cmd+Shift shows the scissors as Cmd does; what a press there does is unchanged.
-            let mods = if cx.mods.cmd && cx.mods.shift && !cx.mods.alt { Mods { shift: false, ..cx.mods } } else { cx.mods };
-            if let Some(over) = cursor_over(self.probe, place.doc(pointer.pos), mods, tool.bar, PressRule::Drags, None) {
+            // Only the cursor: what a press there does is unchanged.
+            if let Some(over) = cursor_over(self.probe, place.doc(pointer.pos), cx.mods, tool.bar, PressRule::Drags, None) {
                 return over;
             }
         }
