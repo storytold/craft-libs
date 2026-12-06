@@ -163,6 +163,7 @@ pub(super) struct Ruled<V> {
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
     pub(super) clamp_display: bool,
+    pub(super) numeric_only: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
     pub(super) names: Vec<(u32, String)>,
@@ -186,6 +187,7 @@ impl<V> Clone for Ruled<V> {
             decimals: self.decimals,
             whole_only: self.whole_only,
             clamp_display: self.clamp_display,
+            numeric_only: self.numeric_only,
             mixed: self.mixed,
             positive_only: self.positive_only,
             names: self.names.clone(),
@@ -312,16 +314,16 @@ impl<V: NumberValue> Codec for Ruled<V> {
     fn applies_as_typed(&self, text: &str) -> bool {
         let text = self.unwritten(text);
         // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
-        // negative number's `-` is; on a plain field a leading `+` stays the relative input `is_plain` refuses.
+        // negative number's `-` is. An opted-in absolute-plus reader follows the same rule; otherwise `+` stays relative.
         let plain = match text.trim_start().strip_prefix('+') {
-            Some(rest) if self.inner.writes_sign() => rest,
+            Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
         !self.snap && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
 
     fn filter(&self, c: char) -> bool {
-        self.inner.filter(c) || (!self.names.is_empty() && c.is_alphabetic())
+        self.inner.filter(c) || (!self.numeric_only && !self.names.is_empty() && c.is_alphabetic())
     }
 
     fn normalise(&self, text: &str, v: &V) -> String {

@@ -598,9 +598,6 @@ fn a_straighten_line_fits_when_armed_turns_in_place_when_held_and_always_spends_
     assert!(!host.tool.straighten_armed());
 }
 
-/// A Straighten line drawn inside a frame levels the frame on the line as drawn: its ends snap as points, never by the
-/// offset that would snap the frame if the press moved it. Moved by the line's (277, 30), the frame's left edge would
-/// land 3 units from the guide at x = 300.
 /// A turned frame pending when its document turns upright (its mode changes, same document) levels: the next pass
 /// shows it upright as one box step, and a commit before that pass crops the upright frame too.
 #[trial]
@@ -639,6 +636,9 @@ fn a_turned_frame_levels_when_its_document_turns_upright() {
     assert_eq!(host.tool.frame(), Some(frame));
 }
 
+/// A Straighten line drawn inside a frame levels the frame on the line as drawn: its ends snap as points, never by the
+/// offset that would snap the frame if the press moved it. Moved by the line's (277, 30), the frame's left edge would
+/// land 3 units from the guide at x = 300.
 #[trial]
 fn a_straighten_line_inside_the_frame_snaps_its_ends_as_points_not_as_a_frame_move() {
     use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};

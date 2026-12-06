@@ -1513,6 +1513,8 @@ pub struct HostedParamDialog {
     previews: bool,
     /// The Preview check box's value: bound to the dialog's `preview_on` prop, so it is known before the first pass.
     preview_on: bool,
+    /// An opt-in observer of the final live values, before they are discarded.
+    close_values: Option<CloseValues>,
     /// The preview picture the host last gave (`set_preview`).
     picture: Option<PreviewState>,
     /// The pager row under the preview pane the host last gave (`set_preview_pager`).
@@ -1549,6 +1551,8 @@ pub struct HostedParamDialog {
     /// The preset edits of the dialog's passes, until the host takes them.
     preset_events: Vec<NamedPresetEvent<String>>,
 }
+
+type CloseValues = Box<dyn FnOnce(&Context, &DialogFields, bool) + Send>;
 
 /// The presets a hosted dialog lists: the rows, the values each applies and the built-in names.
 struct HeldPresets {
@@ -1647,6 +1651,7 @@ impl HostedParamDialog {
             range_alert: None,
             previews,
             preview_on: true,
+            close_values: None,
             picture: None,
             pager: None,
             overlay: None,
@@ -1815,6 +1820,16 @@ impl HostedParamDialog {
         self
     }
 
+    /// Observe the final live fields and [`Self::is_previewing`] once when the dialog closes,
+    /// whether accepted or cancelled (including an external cancel or replacement). The observer
+    /// runs before draft retirement and disposal of the dialog; it does not accept the values or
+    /// change cancellation's normal cleanup. A held or refused OK does not close the dialog.
+    #[must_use]
+    pub fn on_close_values(mut self, observer: impl FnOnce(&Context, &DialogFields, bool) + Send + 'static) -> Self {
+        self.close_values = Some(Box::new(observer));
+        self
+    }
+
     /// The ids of the actions the custom rows requested since the last call (`CustomContext::request_action`).
     pub fn take_actions(&mut self) -> Vec<String> {
         self.requests.take_actions()
@@ -1918,6 +1933,13 @@ impl HostedParamDialog {
         self.retire_rows.clear();
         if let Some(scope) = self.scope {
             crate::contract::retire_drafts(ctx, scope, None);
+        }
+    }
+
+    fn observe_close_values(&mut self, ctx: &Context) {
+        let preview = self.is_previewing();
+        if let Some(observer) = self.close_values.take() {
+            observer(ctx, &self.fields, preview);
         }
     }
 
@@ -2220,6 +2242,9 @@ impl StackDialog for HostedParamDialog {
         }
         self.shown = ShownState { comparing: shown.comparing, centre: shown.preview_centre };
         self.preset_events.extend(shown.presets);
+        if !measuring && (shown.closed.is_some() || shown.result.is_some()) {
+            self.observe_close_values(ui.ctx());
+        }
         if !measuring && shown.closed.is_some() {
             self.retire_drafts(ui.ctx());
         }
@@ -2317,6 +2342,7 @@ impl StackDialog for HostedParamDialog {
             let mut result = self.result_of(fields);
             result.button = self.filed_button.take();
             result.tab = self.filed_tab;
+            self.observe_close_values(ctx);
             self.retire_drafts(ctx);
             return Some(result);
         }
@@ -2335,11 +2361,13 @@ impl StackDialog for HostedParamDialog {
             return None;
         }
         let fields = self.fields.clone();
+        self.observe_close_values(ctx);
         self.retire_drafts(ctx);
         Some(self.result_of(fields))
     }
 
     fn cancelled(&mut self, ctx: &Context) {
+        self.observe_close_values(ctx);
         self.retire_drafts(ctx);
     }
 

@@ -57,9 +57,14 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let spec = open.spec;
     let user_moves_dialog = spec.kind == WindowKind::Dialog && open.position.is_none() && !open.moved_by_app;
     let pos = if user_moves_dialog && !opened && base_shell(ctx).window_positions() {
-        let owner = viewports::current(ctx);
-        let owner_rect = owner.inner.or(owner.outer);
-        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.points_at(monitor.scale));
+        // The owner's facts as its begin hook recorded them, with the zoom its rects were measured at.
+        let owner_viewport = crate::runtime::egui::pass::current_viewport(ctx);
+        let owner = PerViewport::<Record>::with(ctx, owner_viewport, |record| record.facts).unwrap_or_else(|| viewports::current(ctx));
+        // The dialog's size is in points at the current interface zoom; the owner's rect and the display are taken there.
+        let zoom = ctx.zoom_factor().max(f32::EPSILON);
+        let to_current = owner.zoom.unwrap_or(zoom) / zoom;
+        let owner_rect = owner.inner.or(owner.outer).map(|rect| Rect::from_min_max(rect.min * to_current, rect.max * to_current));
+        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.points_at(monitor.scale * zoom));
         dialog_position(owner_rect, display, size, pos)
     } else {
         pos.or(open.position)
