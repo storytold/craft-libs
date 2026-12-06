@@ -48,11 +48,23 @@ default remains big-endian; only an explicit option changes it, and
 
 The public [Gimp.Precision API documentation (API 3.0)](https://developer.gimp.org/api/3.0/libgimp/enum.Precision.html)
 names perceptual integer, half, float and double representations. It does not
-establish the XCF numeric mapping used here: 175, 275, 375, 575, 675 and 775,
-or the version boundary used by `source_precision`. The existing synthetic
-tests encode this mapping but cannot independently establish its provenance.
-A public format reference or an owned, attributed original-file record is still
-needed for those facts. No such record was established by this follow-up.
+establish the XCF numeric mapping or its version boundary.
+
+The [PhotoCraft XCF corpus](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/README.md#gimp-gimp-xcf-oracles)
+attributes its original procedural assets to PhotoCraft contributors under
+MIT OR Apache-2.0. At that revision, reading the big-endian precision word
+at byte 26 of the XCF header gives:
+
+| GIMP 3.2.6 corpus fixtures | XCF version | Precision word |
+| --- | --- | --- |
+| `profile-original-rgb-perceptual.xcf`, `profile-original-gray-perceptual.xcf` | 12 | 675 |
+| `profile-original-rgb-linear.xcf`, `profile-original-gray-linear.xcf` | 12 | 600 |
+
+The corpus describes these as float samples and records native-byte checks
+before save and after reopen. This supports 675 for perceptual F32 in XCF 12.
+The other five codes (175, 275, 375, 575 and 775) and the earliest supported
+version remain unverified. The synthetic tests encode the broader mapping
+without independently establishing those facts.
 
 `SourceDrawable.precision` currently reports the image header's storage and
 transfer metadata for every drawable, including masks and channels. The visitor
