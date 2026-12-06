@@ -964,3 +964,22 @@ fn long_shape_names_are_cut_outside_a_surrogate_pair() {
     assert_eq!(sh.name, "n".repeat(1023), "the half pair at the limit is left out");
     assert_eq!(sh.descr, format!("{}\u{1F600}", "d".repeat(1022)));
 }
+
+#[test]
+fn bullets_the_format_cannot_hold_are_named() {
+    let bullet_of = |char: &str| {
+        let mut p = deck();
+        let tb = Arc::make_mut(&mut p.slides[0]).shapes.iter_mut().find(|sh| sh.id == ShapeId(1002)).unwrap();
+        tb.text.as_mut().unwrap().paragraphs[1].props.bullet = Some(Bullet::Char { char: char.into() });
+        let (bytes, lost) = crate::export_report(&p).unwrap();
+        let back = read(&bytes);
+        let t = find(&back.slides[0], |sh| sh.name == "Shape 1002").text.clone().unwrap();
+        (t.paragraphs[1].props.bullet.clone(), lost)
+    };
+    let (bullet, lost) = bullet_of("\u{1F600}");
+    assert_eq!(bullet, Some(Bullet::Char { char: "•".into() }));
+    assert!(lost.iter().any(|l| l.contains("past U+FFFF")), "{lost:?}");
+    let (bullet, lost) = bullet_of("»>");
+    assert_eq!(bullet, Some(Bullet::Char { char: "»".into() }));
+    assert!(lost.iter().any(|l| l.contains("more than one character")), "{lost:?}");
+}

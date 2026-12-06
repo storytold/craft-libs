@@ -186,7 +186,19 @@ pub(crate) fn pf(p: &ParaProps, cx: &mut TextCtx) -> Vec<u8> {
         Some(Bullet::Char { char }) => {
             mask |= 1;
             flags |= 1;
-            bullet_char = char.encode_utf16().next();
+            let mut chars = char.chars();
+            bullet_char = match chars.next() {
+                Some(c) if (c as u32) < 0x10000 => Some(c as u16),
+                // The format holds one UTF-16 unit.
+                Some(_) => {
+                    cx.lost.push("bullet characters past U+FFFF (written as round bullets)");
+                    Some(0x2022)
+                }
+                None => None,
+            };
+            if chars.next().is_some() {
+                cx.lost.push("bullets of more than one character (written as their first)");
+            }
         }
         // Numbering is a plain bullet here, with the scheme in the text's PowerPoint 2000 records.
         Some(Bullet::AutoNum { .. }) => {
