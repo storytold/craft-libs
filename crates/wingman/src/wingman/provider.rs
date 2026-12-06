@@ -18,3 +18,12 @@ pub use settings::set_config_dir;
 pub use settings::{Agent, load, open_config};
 pub use stream::{Reply, ToolCall};
 pub use transport::{Discovery, Event, Job, discover, start, summarize};
+
+#[cfg(test)]
+pub(super) fn fixture_agent() -> Agent {
+    settings::fixture_catalog(serde_json::json!({"language_models":{"openai_compatible":{"fixture":{
+        "api_url":"http://127.0.0.1:9/v1","available_models":[{"name":"fixture"}]
+    }}}}))
+    .declared
+    .remove(0)
+}

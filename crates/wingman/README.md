@@ -1,6 +1,6 @@
 # Wingman
 
-Editors with a workbook-specific panel can use the same provider, MCP client, tool snapshots, compactor and preview renderers without adopting the generic panel. The host supplies translated labels, its compaction instructions and its replay history. Cell commands, approval targets, document undo and file operations stay in the editor. Browser builds do not need this desktop dependency.
+The editors use one panel and turn runtime. [Editor integrations](../../integrations/wingman/) bind native tools, selection and undo in the application's own module scope. The application pins both layers together. Browser builds do not need the desktop panel.
 
 Native assistant panel for ArtCraft document editors. The host owns the document, the selection and undo. The panel owns the provider connection, thread, approvals and external tools. Transcripts draw Markdown tables, lists and inline styles with native widgets; copying a message preserves its original text. Custom editor panels can reuse `markdown::show` for the same presentation.
 

@@ -136,12 +136,18 @@ pub struct Work {
 /// The host supplies its current turn and the instructions appropriate to its document type.
 pub trait ContextTurn {
     const GUIDE: &'static str;
+    fn guide(&self) -> &'static str {
+        Self::GUIDE
+    }
     fn messages(&self) -> &[Value];
     fn agent(&self) -> &Agent;
     fn manual(&self) -> bool;
 }
 
-impl ContextTurn for super::Turn {
+impl<S> ContextTurn for super::Turn<S> {
+    fn guide(&self) -> &'static str {
+        self.guide
+    }
     const GUIDE: &'static str = GUIDE;
     fn messages(&self) -> &[Value] {
         &self.wire
@@ -159,7 +165,7 @@ impl Work {
         let manual = turn.manual();
         let mut work = Self::plan(thread, turn.messages(), fixed, budget(turn.agent()), manual, force)?;
         if let Some(w) = &mut work {
-            w.guide = T::GUIDE;
+            w.guide = turn.guide();
             w.start(turn.agent(), ctx)?;
         }
         Ok(work)

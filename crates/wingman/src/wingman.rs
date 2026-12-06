@@ -1,5 +1,7 @@
 pub mod compact;
 mod composer;
+mod context_meter;
+mod display;
 mod equation;
 #[cfg(test)]
 mod host_tests;
@@ -8,7 +10,10 @@ pub mod math_preview;
 pub mod mcp;
 pub mod mermaid;
 pub mod message_math;
+mod message_view;
 mod panel;
+pub use composer::{Completion, Composer};
+pub use display::dock_owns_focus;
 pub mod pixels;
 pub mod provider;
 mod references;
@@ -26,7 +31,7 @@ pub use transcript::{assistant_parts, message_parts};
 
 /// The app owns its edit dispatcher, undo stack and current document. No filesystem or
 /// desktop control is implicitly granted by implementing this interface.
-pub trait Host {
+pub trait Host<S: Default = ()>: Sized {
     fn app_name(&self) -> &'static str;
     /// Include document identity, revision and selection so previously offered actions
     /// cannot silently land on a different target while awaiting a model or approval.
@@ -35,6 +40,137 @@ pub trait Host {
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String>;
     fn reference(&self, name: &str) -> Option<Value>;
     fn references(&self) -> &'static [&'static str];
+    /// Additional host-specific context; the runtime still validates permission, offers and target identity.
+    fn begin(&self, _state: &mut S) -> Result<(), String> {
+        Ok(())
+    }
+    fn initial_scope(&self) -> (String, String) {
+        let target = self.target();
+        (target.clone(), target)
+    }
+    /// A cheap optional check while showing a physical confirmation. Native dispatch always
+    /// repeats both target and editor-modal checks before granting any operation.
+    fn approval_target_ready(&self, _state: &S, _target: &str, _name: &str, _external: bool) -> bool {
+        true
+    }
+    fn matches_target(&self, _state: &S, target: &str) -> bool {
+        self.target() == target
+    }
+    /// Rebind after a native call. A revision-only change need not invalidate a reviewed batch;
+    /// a different destination always cancels its remaining calls.
+    fn rebind(&self, _state: &mut S, target: &mut String, destination: &mut String) -> Result<bool, String> {
+        let (next, next_destination) = self.initial_scope();
+        let changed = *destination != next_destination;
+        *target = next;
+        *destination = next_destination;
+        Ok(changed)
+    }
+    fn dispatch_ready(&self, _name: &str, _external: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn physical_input(&self) -> bool {
+        true
+    }
+    fn shortcuts_available(&self) -> bool {
+        true
+    }
+    fn add_instructions(&self, _tools: bool, _system: &mut String) {}
+    fn summary_guide(&self) -> &'static str {
+        compact::GUIDE
+    }
+    fn help(&self) -> String {
+        format!(
+            "References: {}. Commands: /new, /clear, /compact, /settings, /mode chat|read|write|mcp. Ctrl+O expands tool results; Ctrl+T shows reasoning.",
+            self.references().iter().map(|r| format!("@{}", r.trim_start_matches('@'))).collect::<Vec<_>>().join(", ")
+        )
+    }
+    fn attachments(&self, text: &str) -> Result<Vec<Value>, String> {
+        session::mentions(text, self.references())
+            .into_iter()
+            .map(|r| {
+                self.reference(r.trim_start_matches('@'))
+                    .map(|data| json!({"reference":r,"data":data}))
+                    .ok_or_else(|| format!("No live context for {r}."))
+            })
+            .collect()
+    }
+    fn mention_spans(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        let mut spans = Vec::new();
+        references::matching(text, self.references(), |r, _| spans.push(r));
+        spans
+    }
+    fn completion(&self, text: &str, cursor: usize) -> Option<Completion> {
+        composer::query(text, cursor, self.references())
+    }
+    fn candidates(&self, query: &Completion) -> Vec<String> {
+        composer::choices(query, self.references())
+    }
+    fn hint(&self, _choice: &str) -> &str {
+        ""
+    }
+    /// Optional dynamic, domain-specific catalog. Returning Some also delegates tab dispatch to the host.
+    fn menu(&self, _state: &S, _mode: Mode) -> Option<Vec<Tool>> {
+        None
+    }
+    fn issued(&self, _state: &mut S, _names: &std::collections::BTreeSet<String>) {}
+    fn location(&self, _state: &S) -> Option<(&str, Option<&str>)> {
+        None
+    }
+    fn external_section(&self, _state: &S, section: &str) -> bool {
+        section == "External tools"
+    }
+    /// Returning None yields until the next UI tick without another provider round.
+    fn poll_call(&mut self, _state: &mut S, name: &str, args: &Value, _mode: Mode, _approved_write: bool) -> Result<Option<Value>, String> {
+        self.call(name, args).map(Some)
+    }
+    fn result_caption(&self, _state: &S, _name: &str, _data: &Value) -> Option<String> {
+        None
+    }
+    fn wrap_result(&self, data: Value) -> Value {
+        data
+    }
+    fn activity(&self, _state: &S) -> &str {
+        "Working…"
+    }
+    fn selection_label(&self) -> Option<String> {
+        None
+    }
+    fn review_note(&self, _name: &str) -> &str {
+        ""
+    }
+    fn guide(&self, _ui: &mut egui::Ui, _l: impl crate::Labels) -> bool {
+        false
+    }
+    /// Optional native syntax colors for host-specific source such as workbook formulas.
+    fn highlight(&self, _ui: &egui::Ui, _language: &str, _source: &str, _font: &egui::FontId, _width: f32) -> Option<egui::text::LayoutJob> {
+        None
+    }
+    fn code_colors(&self, ui: &egui::Ui) -> (egui::Color32, egui::Color32) {
+        (ui.visuals().extreme_bg_color, ui.visuals().selection.stroke.color)
+    }
+    fn visual_description(&self, _ctx: &egui::Context, args: &Value) -> Result<String, String> {
+        if session::asks_for_selection(self, args) {
+            Ok("Selected content".into())
+        } else if let Some(p) = args["page"].as_u64() {
+            Ok(format!("Page {p}"))
+        } else {
+            Ok("Current document".into())
+        }
+    }
+    /// Visuals are always individually approved and never retained in a replayable exchange.
+    fn poll_visual(&mut self, _state: &mut S, _ctx: &egui::Context, args: &Value, model: &str) -> Result<Option<Preview>, String>
+    where
+        Self: Sized,
+    {
+        let (message, tokens, mut receipt) = session::document_preview(model, session::render_visual(self, args)?)?;
+        if session::asks_for_selection(self, args) {
+            receipt["scope"] = json!("selection");
+            if let Some([x, y, width, height]) = self.visual_selection_bounds() {
+                receipt["sourceRect"] = json!({"x":x,"y":y,"width":width,"height":height});
+            }
+        }
+        Ok(Some(Preview { message, tokens, receipt }))
+    }
     /// Provide a bounded render of the native editing surface, only after explicit consent.
     fn supports_visual(&self) -> bool {
         false
@@ -63,6 +199,12 @@ pub trait Host {
     fn visual_selection_png(&self) -> Result<Vec<u8>, String> {
         Err("This editor has no selection preview.".into())
     }
+}
+
+pub struct Preview {
+    pub message: Value,
+    pub tokens: usize,
+    pub receipt: Value,
 }
 
 #[derive(Clone)]
@@ -95,7 +237,7 @@ impl Tool {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Mode {
+pub enum Mode {
     Chat,
     #[default]
     Read,
@@ -104,7 +246,7 @@ enum Mode {
 }
 
 impl Mode {
-    fn writes(self) -> bool {
+    pub fn writes(self) -> bool {
         matches!(self, Self::Edit | Self::Mcp)
     }
     fn initial(agent: Option<&Agent>) -> Self {
@@ -149,6 +291,16 @@ enum Approval {
 }
 
 impl Approval {
+    fn choose(&mut self, next: Self, pending: Option<&mut Self>) {
+        *self = next;
+        // An in-flight turn can lose standing consent, never acquire or regain it.
+        if next == Self::Ask
+            && let Some(turn) = pending
+        {
+            *turn = Self::Ask;
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Ask => "Ask every time",
@@ -175,36 +327,63 @@ struct Thread {
     owner: Option<AgentKey>,
 }
 struct Line {
+    view: message_view::MessageView,
     speaker: &'static str,
     text: String,
-    details: Option<String>,
+    references: Option<Vec<std::ops::Range<usize>>>,
+    detail: Option<ToolDetail>,
 }
+
+struct ToolDetail {
+    text: String,
+    expanded: Option<bool>,
+}
+
 impl Thread {
     fn line(&mut self, speaker: &'static str, text: impl Into<String>) {
-        self.record(Line { speaker, text: text.into(), details: None });
+        self.line_with_view(speaker, text.into(), Default::default());
     }
+
+    fn line_with_view(&mut self, speaker: &'static str, text: String, view: message_view::MessageView) {
+        let references = None;
+        self.record(Line { view, speaker, text, references, detail: None });
+    }
+
     fn tool(&mut self, speaker: &'static str, caption: impl Into<String>, details: String) {
-        self.record(Line { speaker, text: caption.into(), details: Some(details) });
+        self.record(Line {
+            view: Default::default(),
+            speaker,
+            text: caption.into(),
+            references: None,
+            detail: Some(ToolDetail { text: details, expanded: None }),
+        });
     }
+
     fn record(&mut self, line: Line) {
         self.log.push_back(line);
         while self.log.len() > 160
-            || (self.log.len() > 1 && self.log.iter().map(|l| l.text.len() + l.details.as_ref().map_or(0, String::len)).sum::<usize>() > 512 * 1024)
+            || (self.log.len() > 1
+                && self
+                    .log
+                    .iter()
+                    .map(|l| {
+                        l.text.len() + l.references.as_ref().map_or(0, |s| size_of_val(s.as_slice())) + l.detail.as_ref().map_or(0, |d| d.text.len())
+                    })
+                    .sum::<usize>()
+                    > 512 * 1024)
         {
             self.log.pop_front();
         }
     }
-    fn assistant(&mut self, thinking: &str, content: &str, finished: bool) {
-        let (why, answer) = transcript::assistant_parts(thinking, content, finished);
-        if !why.is_empty() {
-            self.line("Thinking", why);
-        }
-        if !answer.is_empty() {
-            self.line("Assistant", answer);
-        }
-    }
 }
-struct Turn {
+
+struct Turn<S> {
+    state: S,
+    guide: &'static str,
+    custom_menu: bool,
+    rendering: bool,
+    destination: String,
+    live_views: message_view::ReplyViews,
     agent: Agent,
     target: String,
     section: String,
@@ -229,7 +408,7 @@ struct Turn {
 }
 
 #[derive(Default)]
-pub struct Wingman {
+pub struct Wingman<S: Default = ()> {
     loaded: bool,
     mode: Mode,
     approval: Approval,
@@ -240,30 +419,32 @@ pub struct Wingman {
     mcp: mcp::Hub,
     thread: Thread,
     archives: VecDeque<Thread>,
-    turn: Option<Turn>,
-    draft: String,
-    composer_id: Option<egui::Id>,
-    picker: composer::CompletionPicker,
-    focus_draft: bool,
-    ime_active: bool,
+    turn: Option<Turn<S>>,
+    composer: Composer,
     guide_filter: String,
     note: String,
     show_tools: bool,
     show_thinking: bool,
 }
 
-impl Wingman {
+impl<S: Default> Wingman<S> {
     /// Hosts that dispatch editor shortcuts before painting must leave the draft's keys alone.
     pub fn composer_focused(&self, ctx: &egui::Context) -> bool {
-        [self.composer_id, self.picker.row].into_iter().flatten().any(|id| ctx.memory(|m| m.has_focus(id)))
+        self.composer.focused(ctx)
+    }
+    pub fn transcript_preferences(&self) -> (bool, bool) {
+        (self.show_tools, self.show_thinking)
+    }
+    pub fn composer(&self) -> &Composer {
+        &self.composer
+    }
+    pub fn focus_composer(&mut self) {
+        self.composer.request_focus();
     }
 
     /// Close transports and release one-turn permissions without undoing completed user edits.
     pub fn close(&mut self) {
-        self.composer_id = None;
-        self.picker = Default::default();
-        self.focus_draft = true;
-        self.ime_active = false;
+        self.composer.reset_focus();
         self.stop();
         self.approval = Approval::Ask;
         self.discovery = None;
@@ -275,7 +456,7 @@ impl Wingman {
             self.thread.line("Wingman", "Stopped. Previously applied edits remain in the document.");
         }
     }
-    fn recover(&mut self, turn: Turn, reason: &str) {
+    fn recover(&mut self, turn: Turn<S>, reason: &str) {
         let external = turn.external.map(|mut e| {
             let outcome = e.poll();
             if !matches!(&outcome, Some(Ok(_))) {
@@ -286,7 +467,7 @@ impl Wingman {
         if let Some(wire) = interrupted_history(turn.wire, external, turn.queue, reason) {
             self.thread.remember(wire);
         }
-        self.thread.assistant(&turn.thinking, &turn.partial, false);
+        self.thread.assistant_line("Assistant (partial)", &turn.thinking, &turn.partial, false, turn.live_views);
     }
     fn fresh(&mut self) {
         self.close();
@@ -295,7 +476,8 @@ impl Wingman {
             self.archives.truncate(8);
         }
         self.thread = Thread::default();
-        self.draft.clear();
+        self.composer = Composer::default();
+        self.composer.request_focus();
         self.note.clear();
     }
     fn catalog(&mut self, agents: Vec<Agent>) {

@@ -117,16 +117,6 @@ fn prepare(src: &str, bg: Color32) -> Result<MathList, &'static str> {
     Ok(list)
 }
 
-/// Display math occupies its own row, centred at the transcript's text scale.
-pub(super) fn show(ui: &mut Ui, src: &str) -> Result<(), &'static str> {
-    draw(ui, src, true, crate::i18n::Language)
-}
-
-/// A natural-width, read-only widget for an inline run in a horizontal wrapping layout.
-pub(super) fn inline(ui: &mut Ui, src: &str) -> Result<(), &'static str> {
-    draw(ui, src, false, crate::i18n::Language)
-}
-
 /// Draw a transcript equation with a keyboard-accessible, localized source popup.
 pub fn draw(ui: &mut Ui, src: &str, display: bool, labels: impl crate::Labels) -> Result<(), &'static str> {
     let bg = ui.visuals().panel_fill;

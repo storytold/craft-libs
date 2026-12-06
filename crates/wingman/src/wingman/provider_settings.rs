@@ -736,19 +736,19 @@ mod tests {
         let down = frame(&mut pane, vec![egui::Event::PointerMoved(pos), click(true)]);
         let up = frame(&mut pane, vec![click(false)]);
         assert!(
-            pane.draft.is_empty() && pane.thread.log.iter().any(|l| l.text.starts_with("References:")),
+            pane.composer.text.is_empty() && pane.thread.log.iter().any(|l| l.text.starts_with("References:")),
             "clicking Send must run /help; at {pos:?}, down {down:?}, up {up:?}, draft={}, note={}",
-            pane.draft,
+            pane.composer.text,
             pane.note
         );
-        pane.focus_draft = true;
+        pane.focus_composer();
         frame(&mut pane, vec![]);
         let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
         frame(&mut pane, vec![egui::Event::Text("@".into())]);
         frame(&mut pane, vec![key(egui::Key::ArrowDown, egui::Modifiers::NONE)]);
-        assert!(pane.picker.row.is_some_and(|row| ctx.memory(|m| m.has_focus(row))));
+        assert!(pane.composer.selected_row.is_some_and(|row| ctx.memory(|m| m.has_focus(row))));
         frame(&mut pane, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
-        assert_eq!(pane.draft, "@selection ", "Enter on a suggestion accepts it without sending a request");
+        assert_eq!(pane.composer.text, "@selection ", "Enter on a suggestion accepts it without sending a request");
         assert!(pane.composer_focused(&ctx) && pane.turn.is_none());
         frame(
             &mut pane,
@@ -756,9 +756,9 @@ mod tests {
         );
         frame(&mut pane, vec![key(egui::Key::A, egui::Modifiers::COMMAND)]);
         frame(&mut pane, vec![egui::Event::Text("Hello editor".into())]);
-        assert_eq!(pane.draft, "Hello editor");
+        assert_eq!(pane.composer.text, "Hello editor");
         frame(&mut pane, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
-        assert!(pane.draft.is_empty(), "Enter must send the typed draft");
+        assert!(pane.composer.text.is_empty(), "Enter must send the typed draft");
         while pane.turn.is_some() && Instant::now() < deadline {
             frame(&mut pane, vec![]);
             std::thread::sleep(Duration::from_millis(2));

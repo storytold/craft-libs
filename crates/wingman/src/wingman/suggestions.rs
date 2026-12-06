@@ -4,7 +4,7 @@ use serde_json::json;
 
 /// Dropping an unfinished request cancels its transport.
 pub struct Suggestions(provider::Job);
-impl Wingman {
+impl<S: Default> Wingman<S> {
     pub fn suggestions(&mut self, selected: &str, style: &str, ctx: &egui::Context) -> Result<Suggestions, String> {
         if selected.trim().is_empty() || selected.len() > 8192 {
             return Err("Select up to 8 KiB of text.".into());
