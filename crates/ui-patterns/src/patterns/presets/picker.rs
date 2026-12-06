@@ -123,6 +123,15 @@ pub struct PresetPickerOutput<K> {
     pub reset: bool,
 }
 
+impl<K> PresetPickerOutput<K> {
+    /// The output lifted to another key type: `edit` through `EditResponse::map`, `picked` through `and_then`, the
+    /// events through [`PresetEvent::map_keys`]. Events whose keys do not map are dropped; the other fields are copied.
+    pub fn map_keys<U>(self, f: impl Fn(K) -> Option<U>) -> PresetPickerOutput<U> {
+        let _ = f;
+        todo!("ct.C26")
+    }
+}
+
 impl<K: Value> Outcome for PresetPickerOutput<K> {
     type Value = Option<K>;
 
@@ -245,6 +254,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// picked preset's preview.
     #[prop]
     face_thumb: Option<FacePaint>,
+    /// Paints the card's picture when the bound value matches no listed item; without it such a value shows the
+    /// empty well.
+    #[prop]
+    value_face: Option<FacePaint>,
     /// The columns of the popover's grid: the popover is as wide as this many tiles, at least its field.
     #[prop]
     columns: u16,
@@ -302,6 +315,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             create_row: self.create_row.clone(),
             detach_row: self.detach_row.clone(),
             face_thumb: self.face_thumb.clone(),
+            value_face: self.value_face.clone(),
             columns: self.columns,
             resizable: self.resizable.clone(),
             caption_place: self.caption_place,
@@ -348,6 +362,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             create_row: None,
             detach_row: None,
             face_thumb: None,
+            value_face: None,
             columns: 6,
             resizable: None,
             caption_place: None,
@@ -442,6 +457,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             create_row,
             detach_row,
             face_thumb,
+            // P3(assets-w2): ct.C26
+            value_face: _,
             columns,
             resizable,
             // P3(assets-w2): as.F12

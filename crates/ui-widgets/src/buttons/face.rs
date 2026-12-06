@@ -415,8 +415,10 @@ pub(super) fn on_surface(cx: &StyleCx<'_>, off: &VariantParts, on: &VariantParts
 }
 
 /// The look of a button that shows only its icon: an icon button, or a toggle button that is `icon_only`.
-pub(crate) struct IconFace {
+pub struct IconFace {
+    /// The plate the icon sits on.
     pub surface: SurfaceLook,
+    /// The square the face measures.
     pub metrics: Metrics,
     /// The glyph at the side of the scope's glyph role, in the on look's text colour while on.
     pub glyph: IconLook,
@@ -426,7 +428,7 @@ pub(crate) struct IconFace {
 /// button of the old look (a capsule would round the on plate), showing the on look while on. The scope's glyph role
 /// sets the glyph's side and, in a rail, the quieter ink it rests in. An explicitly full-radius variant keeps its
 /// resolved maximal corners; the other variants use the control corners.
-pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
+pub fn icon_face(cx: &StyleCx<'_>) -> IconFace {
     let on = match cx.env::<ActiveLook>() {
         ActiveLook::Accent => on_parts(cx),
         ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed, cx.tokens.color.text.normal),

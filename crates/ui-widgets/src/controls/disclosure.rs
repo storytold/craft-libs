@@ -197,6 +197,18 @@ pub struct DisclosureStyle {
     glyph: IconLook,
 }
 
+/// How a [`Disclosure`] turns between closed and open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DisclosureTurn {
+    /// From pointing to the end of the line (closed) to pointing down (open).
+    #[default]
+    Down,
+    /// Along an axis: on `Axis::X` it points to the end edge while open and to the start edge while closed, mirrored in a
+    /// right-to-left interface; on `Axis::Y` it points down while open and up while closed.
+    Along(craft_behavior::Axis),
+}
+
 /// A button bound to an open state, with the expanded state. A face shown by a title row or a tree row has no node.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Disclosure<'a> {
@@ -206,12 +218,15 @@ pub struct Disclosure<'a> {
     /// Whether the disclosure is its own AccessKit node; a part of another component's node turns it off.
     #[prop]
     node: bool,
+    /// How the glyph turns between closed and open.
+    #[prop]
+    turn: DisclosureTurn,
 }
 
 impl<'a> Disclosure<'a> {
     /// A disclosure of `open`.
     pub fn new(open: Bind<'a, bool>) -> Self {
-        Disclosure { common: Common::new(), open, node: true }
+        Disclosure { common: Common::new(), open, node: true, turn: DisclosureTurn::default() }
     }
 }
 

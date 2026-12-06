@@ -74,9 +74,11 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> JumpTabs<'a, K> {
     }
 
     /// Shows the body of the section `key` in the panel's body, marked so the strip can find it; `estimate` is the
-    /// height to use while the section is out of view. `None` when the section is not shown this pass.
-    pub fn section<R>(ui: &mut Ui, key: &K, estimate: f32, body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-        let _ = (ui, key, estimate, body);
+    /// height to use while the section is out of view. `jumped` is the section the strip's tab click asked for in this
+    /// pass ([`JumpTabsOutput::jumped`]), which the host forwards so no state is carried. `None` when the section is
+    /// not shown this pass.
+    pub fn section<R>(ui: &mut Ui, key: &K, jumped: Option<&K>, estimate: f32, body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let _ = (ui, key, jumped, estimate, body);
         todo!("ct.C32")
     }
 }

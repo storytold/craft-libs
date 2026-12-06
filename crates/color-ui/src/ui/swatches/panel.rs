@@ -42,6 +42,8 @@ pub struct SwatchesPanelOutput {
     /// `Menu`, `DropAt`, `Dropped` and `Reorder`. `Reorder` is also in `edits`; a host runs one of the two.
     /// When enabled by [`SwatchesPanel::report_invalid_renames`], rejected inline renames appear here as `Rename`.
     pub events: Vec<PresetEvent<SwatchKey>>,
+    /// The target and command of each host row that ran this pass, in pass order.
+    pub menu: Vec<(SwatchKey, String)>,
 }
 
 impl Outcome for SwatchesPanelOutput {
@@ -413,7 +415,8 @@ impl<'a> SwatchesPanel<'a> {
             })
             .flatten()
             .unwrap_or_default();
-        SwatchesPanelOutput { response: shown.output, used, edits, events }
+        // P3(assets-w2): as.F9
+        SwatchesPanelOutput { response: shown.output, used, edits, events, menu: Vec::new() }
     }
 
     /// Carries out the host's answer to a file request of the panel menu: Import and Replace read the file into an

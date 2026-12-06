@@ -107,6 +107,10 @@ craft_ui::words! {
         row_menu: "layersPanel.rowMenu" = "Layer";
         label_color_menu: "layersPanel.labelColorMenu" = "Label Color";
         remove_row: "layersPanel.removeRow" = "Remove {row}";
+        content_thumb: "layersPanel.contentThumb" = "Select the layer content ({row})";
+        mask_thumb: "layersPanel.maskThumb" = "Select the mask (Alt+click: show it in the viewport, Shift+click: switch it on or off) ({row})";
+        mask_on: "layersPanel.maskOn" = "Mask on";
+        mask_off: "layersPanel.maskOff" = "Mask off";
     }
 }
 

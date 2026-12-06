@@ -57,6 +57,7 @@ pub use disc::{ColorDisc, ColorDiscOutput, ColorDiscStyle, ColorDiscWords, DiscH
 pub use droppers::{DropperButton, DropperButtonOutput, DropperKind, DropperMode, DropperTool};
 pub use eyedropper::{
     EyedropperBar, EyedropperBarOutput, EyedropperOptions, EyedropperPick, EyedropperRing, EyedropperTool, EyedropperWords, SampleSize, SampleSource,
+    eyedropper_cursor,
 };
 pub use harmony::{
     GuideCell, GuideCellAt, HarmonyCommand, HarmonyMenu, HarmonyMenuAction, HarmonyPanel, HarmonyPanelOutput, HarmonyPanelState, HarmonyPicked,

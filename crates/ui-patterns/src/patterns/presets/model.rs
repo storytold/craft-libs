@@ -165,6 +165,13 @@ pub enum PresetRowMenu {
     Off,
 }
 
+impl<K: crate::contract::MemoProps> crate::contract::MemoProps for PresetRow<K> {
+    fn key(&self, key: &mut crate::contract::MemoKey) {
+        let _ = key;
+        todo!("as.F7")
+    }
+}
+
 impl<K> PresetRow<K> {
     fn new(key: K, label: impl Into<String>, depth: usize, kind: PresetKind) -> Self {
         Self {

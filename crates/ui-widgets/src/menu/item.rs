@@ -309,6 +309,13 @@ pub struct MenuItem<'a> {
 }
 
 impl<'a> MenuItem<'a> {
+    /// Disables the row and sets its description and its tooltip's disabled text to `reason`.
+    #[must_use]
+    pub fn disabled_reason(self, reason: impl Into<Label>) -> Self {
+        let _ = reason;
+        todo!("as.F20")
+    }
+
     /// A row showing `label`, which is also its accessible name.
     pub fn new(label: impl Into<Label>) -> Self {
         MenuItem {

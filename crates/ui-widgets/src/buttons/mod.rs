@@ -16,7 +16,7 @@ use crate::runtime::env::EnvValue;
 
 pub use button::{Button, ButtonChord, ButtonOutput, ButtonStyle};
 pub use command_search::{CommandSearch, CommandSearchStyle};
-pub use face::Arrangement;
+pub use face::{Arrangement, IconFace, icon_face};
 pub use icon_button::{IconButton, IconButtonStyle, PopupMark, PressFocus};
 pub use link::{Link, LinkStyle};
 pub use split_button::{SplitButton, SplitButtonStyle, SplitMenu, SplitMenuEnablement, SplitOutput};

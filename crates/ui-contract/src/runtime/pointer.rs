@@ -580,6 +580,13 @@ pub fn held_in_any_window(ctx: &Context) -> Buttons {
     todo!("bk.F5")
 }
 
+/// True while any live viewport's pass record holds a pointer position: the OR of the per-viewport records
+/// [`held_in_any_window`] reads. Filled from the OS enter and leave events on every platform.
+pub fn over_any_window(ctx: &Context) -> bool {
+    let _ = ctx;
+    todo!("ct.C36a")
+}
+
 /// The press state of the running pass. A tracked input (`Input::Press`): a memoized view that reads it runs on a
 /// press or a release, and a pointer move leaves it alone. A view that needs the pointer's position reads [`frame`].
 pub fn press_state(ctx: &Context) -> PressState {

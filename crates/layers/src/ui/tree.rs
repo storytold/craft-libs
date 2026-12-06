@@ -283,6 +283,14 @@ impl LayerInfo {
         std::iter::once(first).chain(content).chain(self.masks.iter().map(|mask| mask.part))
     }
 
+    /// Whether `which` is the empty mask slot: `mask_slot` is set, no mask has `LayerPart::LayerMask`, and `which` is
+    /// the extra thumbnail after the masks.
+    #[allow(dead_code)] // P3(layers-w1): ly.F16
+    pub(crate) fn is_mask_slot(&self, which: ThumbTarget) -> bool {
+        let _ = which;
+        todo!("ly.F16")
+    }
+
     /// The part the layer row's thumbnail `which` shows; `None` past the last.
     pub(crate) fn thumb_shows(&self, which: ThumbTarget) -> Option<LayerPart> {
         let mut parts = self.thumb_parts();

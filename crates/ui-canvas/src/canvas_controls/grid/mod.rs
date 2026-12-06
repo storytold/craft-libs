@@ -217,7 +217,8 @@ impl CanvasGrid {
                 return crossings(space, &lines, key.color, key.crossing);
             }
         };
-        grid_lines_with(&key.look, &lines, &ink.stroke(stroke), key.pixels_per_point)
+        // P3(viewport-w1): vp.C4
+        grid_lines_with(&key.look, &lines, &ink.stroke(stroke), key.pixels_per_point, space.view.rect)
     }
 }
 

@@ -722,12 +722,12 @@ impl GridLook {
 
 /// The lines of `grid` as `ink` draws them: minor lines first, then the major ones, each running across
 /// the grid's extent and mapped through its view.
-pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
-    grid_lines_with(&GridLook::of(tokens), grid, ink, pixels_per_point)
+pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape> {
+    grid_lines_with(&GridLook::of(tokens), grid, ink, pixels_per_point, clip)
 }
 
-/// [`grid_lines`] from a look read earlier.
-pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
+/// [`grid_lines`] from a look read earlier. Dashed lines are dashed only where `clip` shows them.
+pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape> {
     let Some(extent) = grid.extent else { return Vec::new() };
     let (major, minor) = ink.colors(look);
     let screen = |x: f64, y: f64| match &grid.view {
@@ -742,8 +742,8 @@ pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_
             match ink.stroke {
                 GridStroke::Solid => shapes.extend(Rule::shapes(&RuleLook { color, width: look.width }, a, b, pixels_per_point)),
                 GridStroke::Dashed => {
-                    shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color, Rect::EVERYTHING))
-                } // P3(viewport-w1): vp.C4
+                    shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color, clip))
+                }
                 GridStroke::Dots => shapes.extend(Rule::dotted(&RuleLook { color, width: look.width }, a, b, look.gap, pixels_per_point)),
             }
         }
@@ -1047,7 +1047,7 @@ impl ContentPainterCx<'_> {
 
     /// Paints the lines of `grid` in `ink`; see [`grid_lines`].
     pub fn grid_lines(&self, grid: &GridLines, ink: &GridInk) {
-        self.painter.extend(grid_lines(self.tokens, grid, ink, self.ppp()));
+        self.painter.extend(grid_lines(self.tokens, grid, ink, self.ppp(), self.painter.clip_rect()));
     }
 
     /// Paints the checkerboard `checker` over `rect` with corners of `radius`. It shows through data, so it paints as

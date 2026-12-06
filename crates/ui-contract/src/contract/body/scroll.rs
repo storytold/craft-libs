@@ -24,6 +24,12 @@ impl crate::contract::cx::BodyCx<'_> {
         let _ = (self, keys);
         todo!("ct.C8")
     }
+
+    /// The offset of the container's own scroll area, with a queued jump included; a pure read.
+    pub fn scroll_position(&self) -> ScrollPos {
+        let _ = self;
+        todo!("ct.C8b")
+    }
 }
 
 const SCROLL_Y: PartKey = PartKey::new("body_scroll_y");

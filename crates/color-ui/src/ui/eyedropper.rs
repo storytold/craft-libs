@@ -272,6 +272,13 @@ pub struct EyedropperRing {
 
 /// The pipette icon's tip, in the icon's own 24-unit box.
 pub(super) const HOTSPOT: [f32; 2] = [2.0, 22.0];
+
+/// The one eyedropper tool cursor, with its hotspot: the eyedropper tool, the dropper and the armed screen picker show
+/// it.
+pub fn eyedropper_cursor() -> PaintedCursor {
+    todo!("ct.C36c")
+}
+
 /// The ring's outer radius in points.
 const RING_OUTER_RADIUS: f32 = 105.0;
 /// The width of each of the ring's two colour bands in points.

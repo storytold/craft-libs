@@ -827,6 +827,14 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// The AccessKit name and description of the thumbnail `target`: `name` is a whole pattern with `{row}` for the row's
+    /// label, as [`thumb_link`](Self::thumb_link) takes it. Without it a thumbnail has no name.
+    #[must_use]
+    pub fn thumb_name(self, target: ThumbTarget, name: impl Into<Label>, description: Option<Label>) -> Self {
+        let _ = (target, name, description);
+        todo!("ly.F28")
+    }
+
     /// A text at the trailing end, in the caption role and `text.muted`, as wide as it measures, that always shows.
     /// The first item added is the outermost.
     #[must_use]

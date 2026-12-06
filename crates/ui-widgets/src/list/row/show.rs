@@ -384,7 +384,7 @@ impl Component for ListRow<'_> {
                 self.event = Some(RowEvent::PartDrag(RowDragSpot::Thumb(target)));
             } else if let Some(source) = cx.part_activated(target.part()) {
                 let clicks = part_clicks(source, phase);
-                self.event = Some(RowEvent::ThumbClicked { target, mods: part_mods(cx, target.part(), source), clicks });
+                self.event = Some(RowEvent::ThumbClicked { target, mods: part_mods(cx, target.part(), source), clicks, rect: result.rect });
             }
         }
         for (at, cell) in self.statuses.iter().enumerate() {

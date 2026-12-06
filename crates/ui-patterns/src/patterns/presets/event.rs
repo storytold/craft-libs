@@ -91,6 +91,12 @@ pub enum PresetEvent<K> {
 }
 
 impl<K> PresetEvent<K> {
+    /// The event with its keys mapped through `f`; an event any of whose keys `f` does not map is dropped.
+    pub fn map_keys<U>(self, f: impl Fn(K) -> Option<U>) -> Option<PresetEvent<U>> {
+        let _ = f;
+        todo!("ct.C26")
+    }
+
     /// A click on `key` with `mods` held.
     pub fn select(key: K, mods: Mods) -> Self {
         PresetEvent::Select { key, mods }

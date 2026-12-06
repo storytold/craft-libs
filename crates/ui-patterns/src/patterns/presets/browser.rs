@@ -309,6 +309,16 @@ impl<'a> BrowserTools<'a> {
     }
 }
 
+/// The host's body below the last row, inside the browser's own scroll ([`PresetBrowser::after`]).
+pub struct BrowserAfter<'a>(#[allow(dead_code)] Box<dyn FnMut(&mut Ui) + 'a>); // P3(assets-w2): as.F21
+
+impl<'a> BrowserAfter<'a> {
+    /// The body that `show` draws.
+    pub fn new(show: impl FnMut(&mut Ui) + 'a) -> Self {
+        BrowserAfter(Box::new(show))
+    }
+}
+
 type BrowserBandFn<'a, K> = Box<dyn FnMut(&mut Ui) -> Vec<PresetEvent<K>> + 'a>;
 
 /// The host's content between the toolbar and the presets (a picker's row of recently used presets); the events it
@@ -405,6 +415,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// The host's content between the toolbar and the presets, whose events join the browser's.
     #[prop(func = "FnMut(&mut Ui) -> Vec<PresetEvent<K>>")]
     band: Option<BrowserBand<'a, K>>,
+    /// A body drawn below the last row inside the browser's own scroll, measured like a row, its version kept under
+    /// `host_version`.
+    #[prop(func = "FnMut(&mut Ui)")]
+    after: Option<BrowserAfter<'a>>,
     /// What a secondary click or the context-menu key opens: the standard row menu, the host's `row_items` alone, or
     /// nothing.
     #[prop]
@@ -511,6 +525,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             drop_zone: None,
             actions: Vec::new(),
             tip: None,
+            after: None,
             drops: Vec::new(),
             payloads: Vec::new(),
             host_version: None,
@@ -861,8 +876,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             mut band,
             row_menu,
             row_items,
-            // P3(assets-w2): as.F9, as.F6, as.F8
+            // P3(assets-w2): as.F9, as.F6, as.F8, as.F21
             row_body: _,
+            after: _,
             caption_place: _,
             current: _,
             drags,

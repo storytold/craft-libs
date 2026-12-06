@@ -43,6 +43,22 @@ impl ChannelColor {
         ChannelColor::Accent,
     ];
 
+    /// The channel's position in [`ALL`](Self::ALL), for arrays indexed by channel; a neutral channel is 0.
+    #[allow(dead_code)] // P3(controls-w1): ct.C39
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            ChannelColor::Channel(DataChannel::Red) => 1,
+            ChannelColor::Channel(DataChannel::Green) => 2,
+            ChannelColor::Channel(DataChannel::Blue) => 3,
+            ChannelColor::Channel(DataChannel::Cyan) => 4,
+            ChannelColor::Channel(DataChannel::Magenta) => 5,
+            ChannelColor::Channel(DataChannel::Yellow) => 6,
+            ChannelColor::Accent => 7,
+            // `DataChannel` is non-exhaustive: `Luma`, and any channel it adds, are neutral.
+            ChannelColor::Channel(_) => 0,
+        }
+    }
+
     /// The channel's data token: `data.luma` for a neutral channel.
     fn token(self, cx: &StyleCx<'_>) -> Rgba {
         let data = &cx.tokens.color.data;

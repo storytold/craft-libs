@@ -367,6 +367,12 @@ impl WindowHost {
         Some(WindowFacts { inner: facts.inner?, outer: facts.outer, scale: scale_of(&self.ctx, &facts), state: info.state, focused: facts.focused })
     }
 
+    /// True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet
+    /// counts as focused.
+    pub fn any_focused(&self) -> bool {
+        todo!("ct.C36b")
+    }
+
     /// The window that has the keys: the one the platform reports focused, else the main window. A key the platform
     /// takes from the windows (a native menu's key equivalent) belongs to it.
     pub fn key_window(&self) -> ViewportId {

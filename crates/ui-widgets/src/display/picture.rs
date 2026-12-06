@@ -66,7 +66,7 @@ type RenderPaint<'a> = Box<dyn Fn(&egui::Context, &ContentPainterCx, Rect, bool)
 /// Where a picture's content comes from.
 enum Source<'a> {
     /// Pixels the caller makes, stored as a texture under `key`.
-    Image { key: u64, image: &'a dyn Fn() -> ColorImage },
+    Image { key: u64, image: Box<dyn Fn() -> ColorImage + 'a> },
     /// A content painter that paints into the picture's rect.
     Painter(Paint<'a>),
     /// A picture rendered off the frame by a thumbnail source, shown pending until it arrives.
@@ -107,8 +107,8 @@ pub struct Picture<'a> {
 impl<'a> Picture<'a> {
     /// A picture of the image `image` makes, stored under `key`. `label` names it for a screen reader; an empty
     /// one leaves it decorative.
-    pub fn new(label: impl Into<Label>, key: u64, image: &'a dyn Fn() -> ColorImage) -> Self {
-        Picture::from_source(label, Source::Image { key, image })
+    pub fn new(label: impl Into<Label>, key: u64, image: impl Fn() -> ColorImage + 'a) -> Self {
+        Picture::from_source(label, Source::Image { key, image: Box::new(image) })
     }
 
     /// A picture of what `paint` paints into the picture's rect, whose width is `aspect` times its height. `label`
@@ -197,7 +197,7 @@ impl Component for Picture<'_> {
             // The texture is the measured content: its size is known only once the image is made, so it is made here
             // and `paint` finds it at this revision and makes nothing.
             let ctx = cx.ui.ctx();
-            let texture = store(ctx).get_or_put(ctx, (cx.resolved.id, *key), self.revision, *image);
+            let texture = store(ctx).get_or_put(ctx, (cx.resolved.id, *key), self.revision, &**image);
             return texture.size_vec2() / ctx.pixels_per_point();
         }
         if matches!(self.extent, PictureSize::Fill | PictureSize::Fit | PictureSize::FitCentred) {
@@ -251,7 +251,7 @@ impl Component for Picture<'_> {
         let rect = if self.extent == PictureSize::FitCentred { fit_rect(cx.content_rect, aspect) } else { cx.content_rect };
         match &self.source {
             Source::Image { key, image } => {
-                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, *key), self.revision, *image);
+                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, *key), self.revision, &**image);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);

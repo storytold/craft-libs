@@ -387,6 +387,9 @@ pub struct Options {
     /// `None`: no instructions. Otherwise this text, already translated, is shown under the table while no shortcut
     /// cell is being edited.
     pub instructions: Option<String>,
+    /// [`MAX_BINDINGS`](craft_keymap::keymap::MAX_BINDINGS): the most bindings one command may hold in the dialog; a
+    /// further one is refused by the dialog's too-many rule.
+    pub bindings_per_command: usize,
 }
 
 impl Default for Options {
@@ -418,6 +421,7 @@ impl Default for Options {
             cell_edit: CellEdit::Immediate,
             pending_note: None,
             instructions: None,
+            bindings_per_command: craft_keymap::keymap::MAX_BINDINGS,
         }
     }
 }
