@@ -188,7 +188,19 @@ fn hpgl_program() {
     j.operations.push(Operation { holder: 2, paths: square(), ..Operation::default() });
     j.origin_down_mm = 1.0;
     j.origin_right_mm = 2.0;
-    assert_eq!(lines(hpgl::encode(&j)), "IN; SP1; PU80,400; PD480,400,480,0,80,0,80,400; SP2; PU80,400; PD480,400,480,0,80,0,80,400; PU; SP0;");
+    assert_eq!(lines(hpgl::encode(&j)), "IN; SP1; PU80,440; PD480,440,480,40,80,40,80,440; SP2; PU80,440; PD480,440,480,40,80,40,80,440; PU; SP0;");
+}
+
+#[test]
+fn the_job_origin_places_the_cut_in_every_language() {
+    let mut j = job(square(), None, None);
+    j.origin_down_mm = 2.5;
+    // y-up languages: the lowest point sits origin_down_mm above the device origin.
+    assert_eq!(lines(hpgl::encode(&j)), "IN; SP1; PU0,500; PD400,500,400,100,0,100,0,500; PU; SP0;");
+    assert_eq!(lines(dmpl::encode(&j)), ";: EC1 U0,492 D394,492,394,98,0,98,0,492 U0,0 @");
+    // Feed-first languages: the cut moves down, and the park stays below its lowest point.
+    assert_eq!(lines(gpgl::encode(&j)), "M25,0 D25,100 D125,100 D125,0 D25,0 M125,0");
+    assert!(lines(silhouette::encode(&Setup::default(), &j)).ends_with(" M50,0 D50,200 D250,200 D250,0 D50,0 M250,0 SO0"));
 }
 
 #[test]
