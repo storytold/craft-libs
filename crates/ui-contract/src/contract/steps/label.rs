@@ -6,9 +6,8 @@ use crate::contract::{Component, Cx};
 use crate::runtime::access::scope;
 use crate::runtime::env::ScrubDrags;
 use crate::runtime::memory::sub;
-use crate::runtime::windows::WindowHost;
-use craft_behavior::{CancelReason, Cursor, CursorPriority, DragWarp, GesturePhase, PaintedCursor, ValueDrag};
-use egui::{Pos2, Vec2};
+use crate::runtime::pointer_hold::hold_pointer;
+use craft_behavior::{CancelReason, Cursor, CursorPriority, GesturePhase, ValueDrag};
 
 /// Which of a scrub's label and body sources the root's `ScrubDrags` leaves on, as `(label, field)`. A part's source
 /// is the component's own and is never gated.
@@ -46,34 +45,6 @@ fn side_label(core: &CxCore<'_>) -> Option<(craft_behavior::PressState, bool)> {
 /// The value a label scrub started from.
 #[derive(Clone, Default)]
 struct ScrubStart(f64);
-
-/// The pointer warps of the running label scrub.
-#[derive(Clone, Default)]
-struct ScrubWarp(DragWarp);
-
-/// The total warp of the running scrub. A scrub that warps moves the pointer to the other side of the window when
-/// it reaches an edge, once the pointer from the last warp has shown up at its new place; a platform that cannot
-/// warp leaves the drag as it is.
-fn scrub_warp(core: &mut CxCore<'_>, drag: &ValueDrag, pos: Pos2) -> Vec2 {
-    if !drag.warps() {
-        return Vec2::ZERO;
-    }
-    let id = sub(core.id, "scrub_warp");
-    let ctx = core.ctx.clone();
-    let warp = &mut core.memory.shown::<ScrubWarp>(id).0;
-    let shift = warp.shift(pos);
-    if warp.pending() {
-        return shift;
-    }
-    let Some(screen) = crate::runtime::pointer::frame_raw(&ctx).pos else { return shift };
-    let hosts = WindowHost::of(&ctx);
-    if let (Some(by), Some(desktop)) = (drag.warp_by(screen, ctx.content_rect()), hosts.desktop_pointer())
-        && hosts.warp_pointer(desktop + by)
-    {
-        warp.sent(pos, by);
-    }
-    shift
-}
 
 /// Step 9, before the component: a drag on a source of the component's `Component::scrub` (its side label, its body,
 /// a part) scrubs its value. A label scrub registers the control with its label scope so the label senses the drag
@@ -118,15 +89,17 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let start = v.scrub_start();
             let core = v.core();
             core.memory.shown::<ScrubStart>(start_id).0 = start;
-            *core.memory.shown::<ScrubWarp>(sub(core.id, "scrub_warp")) = ScrubWarp::default();
-            hide_scrub_cursor(core, &drag);
+            if drag.holds_pointer() {
+                hold_pointer(&core.ctx);
+            }
             v.begin();
         }
-        PressPhase::Drag { pos, .. } => {
-            hide_scrub_cursor(core, &drag);
+        PressPhase::Drag { .. } => {
+            if drag.holds_pointer() {
+                hold_pointer(&core.ctx);
+            }
             let start = core.memory.shown::<ScrubStart>(start_id).0;
-            let shift = scrub_warp(core, &drag, pos);
-            if let Some(next) = drag.value_shifted(start, &press, rtl, shift) {
+            if let Some(next) = drag.value(start, &press, rtl) {
                 v.scrub_to(next);
             }
         }
@@ -137,12 +110,5 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             _ => CancelReason::Blur,
         }),
         _ => {}
-    }
-}
-
-/// A scrub that hides the pointer asks for no cursor while it runs.
-fn hide_scrub_cursor(core: &CxCore<'_>, drag: &ValueDrag) {
-    if drag.hides_cursor() {
-        crate::runtime::cursor::request(&core.ctx, Cursor::Painted(PaintedCursor::Hidden), CursorPriority::Drag);
     }
 }

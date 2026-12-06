@@ -1,14 +1,43 @@
 //! A running primary press that holds the pointer: hidden, with endless motion, put back at the press point.
+//!
+//! The component asks on each pass of its press ([`hold_pointer`]). The end sweep of the pass ([`settle`]) takes the
+//! hold when the press first asks, keeps it while it asks, and lets go in the first shown pass that has no ask. While
+//! the hold runs, the frame's input hook ([`rewrite`]) turns the system pointer's moves into the moves of an endless
+//! pointer, so every press reads its usual positions and deltas and no window edge stops it.
+//!
+//! The hold is a fact about the OS pointer that spans frames (the grab, the press point, the put-back on its way), so
+//! it is kept in one context record, beside the input stage's other records, and dropped when the hold ends.
 
-use craft_host::target::ShellInfo;
-use egui::Context;
+use crate::runtime::egui::memory::Service;
+use crate::runtime::egui::{pass, repaint, viewports};
+use crate::runtime::{cursor, frame, measure, replay, windows};
+use craft_behavior::{Cursor, CursorPriority, PaintedCursor};
+use craft_host::target::{Backend, Os, Runtime, ShellInfo};
+use egui::{Context, CursorGrab, Event, Pos2, RawInput, ViewportCommand, ViewportId};
+use std::any::TypeId;
+
+/// Points from the press point within which a system pointer move is the put-back arriving: the system rounds it to
+/// whole pixels.
+const PUT_BACK_REACH: f32 = 1.0;
 
 /// Asks each pass of a running primary press to hold the pointer: hidden at the drag priority, with endless motion, and
 /// back at the press point. The request is applied once per frame by the frame's input stage and ends when no press asks
 /// for it.
 pub fn hold_pointer(ctx: &Context) {
-    let _ = ctx;
-    todo!("ct.C11")
+    if !measure::effect(ctx, "pointer_hold::hold_pointer") {
+        return;
+    }
+    let hold = PointerHold::of(&windows::base_shell(ctx));
+    if hold == PointerHold::Free {
+        return;
+    }
+    // A settled view's replay asks again, as its run did.
+    replay::journal_distinct(ctx, || (), |ctx, _: &()| hold_pointer(ctx));
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    Service::<Holds>::run(ctx, |holds| holds.asked = Some(Ask { viewport, pass_nr, hold }));
+    frame::register_end_sweep(ctx, TypeId::of::<Holds>(), settle);
+    cursor::request(ctx, Cursor::Painted(PaintedCursor::Hidden), CursorPriority::Drag);
 }
 
 /// How the platform holds the pointer during a hold.
@@ -26,9 +55,186 @@ pub enum PointerHold {
 }
 
 impl PointerHold {
-    /// The hold the platform of `shell` takes.
+    /// The hold the platform of `shell` takes. A browser cannot hold the pointer. macOS locks it and reports raw
+    /// motion, and so does Wayland, which lets no client move the pointer. X11 reports the put-back's own move among
+    /// the others; Windows folds its waiting moves into one, read from where it put the pointer.
     pub fn of(shell: &ShellInfo) -> PointerHold {
-        let _ = shell;
-        todo!("ct.C11")
+        if shell.runtime == Runtime::Web {
+            return PointerHold::Free;
+        }
+        match (shell.os, shell.backend) {
+            (Os::Mac, _) => PointerHold::Locked,
+            (Os::Windows, _) => PointerHold::PutBackFolded,
+            (_, Backend::Wayland) => PointerHold::Locked,
+            _ => PointerHold::PutBack,
+        }
+    }
+
+    /// Whether the hold puts the pointer back at the press point after each frame.
+    fn puts_back(self) -> bool {
+        matches!(self, PointerHold::PutBack | PointerHold::PutBackFolded)
+    }
+}
+
+/// The ask of the latest pass that asked.
+#[derive(Clone, Copy, Debug)]
+struct Ask {
+    viewport: ViewportId,
+    pass_nr: u64,
+    hold: PointerHold,
+}
+
+/// The running hold.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    /// The window whose input the hold rewrites.
+    viewport: ViewportId,
+    hold: PointerHold,
+    /// Where the press began: the pointer is kept there and comes back there.
+    anchor: Pos2,
+    /// Where the system's pointer is.
+    seen: Pos2,
+    /// Where the passes see the pointer: the anchor plus every move since, as far as it goes.
+    at: Pos2,
+    /// A put-back is on its way: the system pointer move that brings it back is no motion.
+    putting_back: bool,
+    /// The press let go: the next frame shows the pointer back at the anchor and drops the hold.
+    let_go: bool,
+}
+
+impl Held {
+    /// Puts the pointer back at the press point when it has moved off it and no put-back is on its way yet.
+    fn put_back(&mut self, commands: &mut Vec<ViewportCommand>) {
+        if !self.hold.puts_back() || self.putting_back || self.seen.distance(self.anchor) <= PUT_BACK_REACH {
+            return;
+        }
+        commands.push(ViewportCommand::CursorPosition(self.anchor));
+        // A folding system reads every later move from where it put the pointer, its own move folded in.
+        if self.hold == PointerHold::PutBackFolded {
+            self.seen = self.anchor;
+        } else {
+            self.putting_back = true;
+        }
+    }
+}
+
+/// The hold of the context: the last ask and the running hold.
+#[derive(Default)]
+struct Holds {
+    asked: Option<Ask>,
+    held: Option<Held>,
+}
+
+/// What a settle sends to the window.
+#[derive(Default)]
+struct Settled {
+    commands: Vec<ViewportCommand>,
+    repaint: bool,
+}
+
+impl Holds {
+    /// The end of a shown pass of `viewport`: a press that asked in it takes or keeps the hold; a hold nobody asked for
+    /// lets go, the pointer put back and its grab released. `pointer` is where the press began and where the pointer is.
+    /// A press whose pointer never left the press point sends no put-back: nothing moved, so nothing moves back.
+    fn settle(&mut self, viewport: ViewportId, pass_nr: u64, pointer: (Option<Pos2>, Option<Pos2>)) -> Settled {
+        let mut settled = Settled::default();
+        let ask = self.asked.filter(|ask| ask.viewport == viewport && ask.pass_nr == pass_nr);
+        let held = self.held.as_mut().filter(|held| held.viewport == viewport && !held.let_go);
+        match (ask, held) {
+            (Some(_), Some(held)) => held.put_back(&mut settled.commands),
+            (Some(ask), None) => {
+                let (origin, latest) = pointer;
+                let Some(seen) = latest else { return settled };
+                if ask.hold == PointerHold::Locked {
+                    settled.commands.push(ViewportCommand::CursorGrab(CursorGrab::Locked));
+                }
+                let mut held = Held {
+                    viewport,
+                    hold: ask.hold,
+                    anchor: origin.unwrap_or(seen),
+                    seen,
+                    at: seen,
+                    putting_back: false,
+                    let_go: false,
+                };
+                held.put_back(&mut settled.commands);
+                self.held = Some(held);
+            }
+            (None, Some(held)) => {
+                // Put back before the grab ends: Wayland moves only a locked pointer.
+                if !held.putting_back && held.seen.distance(held.anchor) > PUT_BACK_REACH {
+                    settled.commands.push(ViewportCommand::CursorPosition(held.anchor));
+                }
+                if held.hold == PointerHold::Locked {
+                    settled.commands.push(ViewportCommand::CursorGrab(CursorGrab::None));
+                }
+                held.let_go = true;
+                settled.repaint = true;
+            }
+            (None, None) => {}
+        }
+        settled
+    }
+
+    /// Rewrites the events of a pass of `viewport` for the running hold; `zoom` turns raw motion into points.
+    fn rewrite(&mut self, viewport: ViewportId, zoom: f32, events: &mut Vec<Event>) {
+        let Some(held) = self.held.as_mut().filter(|held| held.viewport == viewport) else { return };
+        if held.let_go {
+            events.insert(0, Event::PointerMoved(held.anchor));
+            self.held = None;
+            return;
+        }
+        for event in std::mem::take(events) {
+            match event {
+                Event::PointerMoved(to) => {
+                    let put_back = held.putting_back && to.distance(held.anchor) <= PUT_BACK_REACH;
+                    held.putting_back &= !put_back;
+                    if held.hold.puts_back() && !put_back {
+                        held.at += to - held.seen;
+                        events.push(Event::PointerMoved(held.at));
+                    }
+                    held.seen = to;
+                }
+                Event::MouseMoved(delta) => {
+                    if held.hold == PointerHold::Locked {
+                        held.at += delta / zoom;
+                        events.push(Event::PointerMoved(held.at));
+                    }
+                    events.push(event);
+                }
+                Event::PointerButton { button, pressed, modifiers, .. } => events.push(Event::PointerButton { pos: held.at, button, pressed, modifiers }),
+                // The held pointer never leaves the window: the press goes on.
+                Event::PointerGone => {}
+                other => events.push(other),
+            }
+        }
+    }
+}
+
+/// The frame's input hook stage: while a hold runs in `input`'s window, the system pointer's moves become moves of the
+/// endless pointer the passes see, and a press or release happens where that pointer is. A hold that let go shows the
+/// pointer back at the press point first. egui runs the hook for every pass, but a later pass of a frame carries no
+/// events, and a hold lets go only in a frame's last pass ([`settle`]), so each event is rewritten once.
+pub(crate) fn rewrite(ctx: &Context, input: &mut RawInput) {
+    let viewport = input.viewport_id;
+    let zoom = ctx.zoom_factor().max(f32::EPSILON);
+    Service::<Holds>::run(ctx, |holds| holds.rewrite(viewport, zoom, &mut input.events));
+}
+
+/// The end sweep of a pass: settles the hold ([`Holds::settle`]) once per shown frame. A pass egui runs again settles
+/// nothing; the pass that repeats it asks again and settles.
+fn settle(ctx: &Context) {
+    if frame::will_rerun(ctx) {
+        return;
+    }
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    let pointer = ctx.input(|input| (input.pointer.press_origin(), input.pointer.latest_pos()));
+    let settled = Service::<Holds>::run(ctx, |holds| holds.settle(viewport, pass_nr, pointer));
+    for command in settled.commands {
+        viewports::command(ctx, viewport, command);
+    }
+    if settled.repaint {
+        repaint::request_of(ctx, viewport);
     }
 }

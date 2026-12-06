@@ -1,10 +1,12 @@
 //! Buttons: the stacked arrangement's height, the hover report of a click the pointer stays on, the press a button
-//! reports as held, the compact group level, under which an inline button drops its label and keeps it as its name and
+//! reports as held (with its gesture, and the motion and wheel of a button that holds the pointer), the modifiers of an
+//! activation, the compact group level, under which an inline button drops its label and keeps it as its name and
 //! tooltip, the room a button keeps for its widest text, the chord a command button shows (also for a command whose keys
 //! the app runs itself), and a picture in the leading icon's place.
 
-use craft_behavior::{IconId, PartKey};
+use craft_behavior::{GesturePhase, IconId, PartKey};
 use craft_host::target::Os;
+use craft_keymap::Mods;
 use craft_theme::ControlSize;
 use craft_theme::Variant;
 use craft_ui::buttons::{
@@ -25,9 +27,9 @@ use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::pictures::sample_picture;
-use craft_ui::testing::pointer::{moved, press, release, window_blurred};
+use craft_ui::testing::pointer::{moved, press, release, wheel, window_blurred};
 use craft_ui::testing::{Fixture, Frames, trial};
-use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Response, Ui, pos2, vec2};
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -1347,13 +1349,26 @@ fn an_icons_accent_parts_on_a_panel_inside_a_brand_surface_keep_the_accent_colou
     assert_ne!(tints[ink], tints[accent], "on a panel inside a brand stack the accent parts keep the accent colour: {tints:?}");
 }
 
-/// Runs an icon button through idle frames, then one frame per step of `steps` (given the button's centre and a point
-/// far off it), and returns `ButtonOutput::held` of each of those frames.
-fn held_per_frame(steps: impl FnOnce(Pos2, Pos2) -> Vec<Vec<Event>>) -> Vec<bool> {
-    let (held, rect) = (Cell::new(false), Cell::new(Rect::NOTHING));
+/// What a button reported of its press in the first pass of one frame.
+#[derive(Clone, Copy, Debug)]
+struct Pressed {
+    held: bool,
+    gesture: Option<GesturePhase>,
+    drag_delta: Vec2,
+    wheel: Vec2,
+}
+
+/// Runs a button through idle frames, then one frame per step of `steps` (given the button's centre and a point far
+/// off it), and returns what the first pass of each of those frames reported; a frame's input reaches only that pass.
+/// `holds` makes it a button that holds the pointer.
+fn pressed_per_frame(holds: bool, steps: impl FnOnce(Pos2, Pos2) -> Vec<Vec<Event>>) -> Vec<Pressed> {
+    let (seen, rect) = (Cell::new(None::<Pressed>), Cell::new(Rect::NOTHING));
     let mut show = |ui: &mut Ui| {
-        let out = IconButton::new(IconSpec::svg(IconId::new("eyedropper"))).label("Hold").show(ui);
-        held.set(out.held);
+        let button = Button::new("Hold");
+        let out = (if holds { button.holds_pointer() } else { button }).show(ui);
+        if ui.ctx().current_pass_index() == 0 {
+            seen.set(Some(Pressed { held: out.held, gesture: out.gesture, drag_delta: out.drag_delta, wheel: out.wheel }));
+        }
         rect.set(out.rect);
     };
     let mut frames = Frames::new();
@@ -1362,11 +1377,17 @@ fn held_per_frame(steps: impl FnOnce(Pos2, Pos2) -> Vec<Vec<Event>>) -> Vec<bool
     let far = at + vec2(300.0, 300.0);
     steps(at, far)
         .into_iter()
-        .map(|events| {
+        .filter_map(|events| {
+            seen.set(None);
             frames.frame(events, &mut show);
-            held.get()
+            seen.get()
         })
         .collect()
+}
+
+/// `ButtonOutput::held` of each frame of `steps` for a button that does not hold the pointer.
+fn held_per_frame(steps: impl FnOnce(Pos2, Pos2) -> Vec<Vec<Event>>) -> Vec<bool> {
+    pressed_per_frame(false, steps).iter().map(|pressed| pressed.held).collect()
 }
 
 #[trial]
@@ -1395,6 +1416,87 @@ fn a_held_button_reports_its_press_until_the_release_or_a_cancel() {
     );
     let by_key = held_per_frame(|_, _| vec![vec![key_press(Key::Tab, Modifiers::NONE)], vec![key_press(Key::Space, Modifiers::NONE)], vec![]]);
     assert_eq!(by_key, [false, false, false], "a key activation never holds the button");
+
+    // The press as a gesture, and the motion of a button that holds the pointer.
+    let dragged = pressed_per_frame(true, |at, far| vec![vec![moved(at)], vec![press(at)], vec![moved(far)], vec![], vec![release(far)]]);
+    let gestures: Vec<_> = dragged.iter().map(|pressed| pressed.gesture).collect();
+    assert_eq!(
+        gestures,
+        [None, Some(GesturePhase::Begin), Some(GesturePhase::Update), Some(GesturePhase::Update), Some(GesturePhase::Commit)],
+        "the press begins in its pass, runs while held and commits at the release"
+    );
+    let moving: Vec<_> = dragged.iter().map(|pressed| pressed.drag_delta != Vec2::ZERO).collect();
+    assert_eq!(moving, [false, false, true, false, false], "a held button reports motion only in a pass the pointer moved in: {dragged:?}");
+    assert!(dragged[2].drag_delta.x > 0.0 && dragged[2].drag_delta.y > 0.0, "the motion runs the way the pointer went: {dragged:?}");
+    let plain = pressed_per_frame(false, |at, far| vec![vec![moved(at)], vec![press(at)], vec![moved(far)]]);
+    assert!(plain.iter().all(|pressed| pressed.drag_delta == Vec2::ZERO), "a button that does not hold the pointer reports no motion: {plain:?}");
+    for (cancel, how) in [(key_press(Key::Escape, Modifiers::NONE), "Escape"), (window_blurred(), "losing the window's focus")] {
+        let cancelled = pressed_per_frame(true, |at, _| vec![vec![moved(at)], vec![press(at)], vec![cancel]]);
+        assert_eq!(cancelled.last().and_then(|pressed| pressed.gesture), Some(GesturePhase::Cancel), "{how} cancels the gesture: {cancelled:?}");
+    }
+
+    // The wheel reaches a button that holds the pointer only while it is held, also once the pointer has left it.
+    let turned = pressed_per_frame(true, |at, far| {
+        vec![vec![moved(at)], vec![wheel(-40.0)], vec![press(at)], vec![wheel(-40.0)], vec![moved(far)], vec![wheel(-40.0)], vec![release(far)]]
+    });
+    let turning: Vec<_> = turned.iter().map(|pressed| pressed.wheel != Vec2::ZERO).collect();
+    assert_eq!(turning, [false, false, false, true, false, true, false], "every wheel turn during the press reaches the held button: {turned:?}");
+    let plain = pressed_per_frame(false, |at, _| vec![vec![moved(at)], vec![press(at)], vec![wheel(-40.0)]]);
+    assert!(plain.iter().all(|pressed| pressed.wheel == Vec2::ZERO), "a button that does not hold the pointer takes no wheel: {plain:?}");
+}
+
+/// A pad takes the wheel only while it is held: at rest, a wheel turn over it scrolls what is around it.
+#[trial]
+fn the_wheel_over_an_idle_hold_pad_goes_to_what_is_around_it() {
+    let around = Id::new("around the pad");
+    let (rect, scrolled) = (Cell::new(Rect::NOTHING), Cell::new(Vec2::ZERO));
+    let mut show = |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        craft_ui::testing::wheel::register(&ctx, craft_behavior::WheelTaker::new(around, ui.max_rect()).vertical(true));
+        if let Some(by) = craft_ui::testing::wheel::take(&ctx, around) {
+            scrolled.set(scrolled.get() + by);
+        }
+        rect.set(Button::new("Move").holds_pointer().show(ui).rect);
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let at = rect.get().center();
+    frames.frame(vec![moved(at)], &mut show);
+    frames.frame(vec![wheel(-40.0)], &mut show);
+    frames.idle(1, &mut show);
+    assert!(scrolled.get().y < 0.0, "the region around the idle pad takes the wheel: {:?}", scrolled.get());
+}
+
+/// Alt+click is the suite's second action on a button, so a toggle reports the modifiers of the click that activated
+/// it; a key activation without modifiers reports none.
+#[trial]
+fn an_alt_click_on_a_toggle_button_reports_alt_and_a_key_activation_reports_none() {
+    let mut frames = Frames::new();
+    let mut on = false;
+    let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(120.0, 30.0));
+    let mut frame = |events: Vec<Event>| {
+        let seen = Cell::new(None);
+        frames.frame(events, |ui| {
+            let out = ToggleButton::new("Bold", Bind::bound(&mut on)).show_at(ui, rect);
+            if ui.ctx().current_pass_index() == 0 {
+                seen.set(Some((out.clicks, out.mods)));
+            }
+        });
+        seen.get()
+    };
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    let at = rect.center();
+    let alt_button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::ALT };
+    frame(vec![moved(at)]);
+    frame(vec![alt_button(true)]);
+    let clicked = frame(vec![alt_button(false)]);
+    assert!(clicked.is_some_and(|(clicks, mods)| clicks > 0 && mods.alt), "an Alt+click activates with Alt: {clicked:?}");
+
+    frame(vec![key_press(Key::Tab, Modifiers::NONE)]);
+    let keyed = frame(vec![key_press(Key::Space, Modifiers::NONE)]);
+    assert_eq!(keyed, Some((1, Mods::NONE)), "Space activates once with no modifiers");
 }
 
 /// The catalog of the chord trial: one command with a default chord, one without.

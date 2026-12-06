@@ -354,12 +354,6 @@ impl WindowHost {
         PerViewport::<Record>::with(&self.ctx, ViewportId::ROOT, |record| record.native.clone())?.raw_handle()
     }
 
-    /// Moves the system pointer to `to` in desktop points; false where the platform cannot.
-    pub fn warp_pointer(&self, to: Pos2) -> bool {
-        let system = shared(&self.ctx, |shared| shared.system.clone());
-        system.is_some_and(|system| system.warp_pointer([to.x, to.y]))
-    }
-
     /// `viewport`'s window facts, once it has reported its inner rect.
     pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
@@ -370,7 +364,9 @@ impl WindowHost {
     /// True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet
     /// counts as focused.
     pub fn any_focused(&self) -> bool {
-        todo!("ct.C36b")
+        let live = crate::runtime::egui::pass::live_viewports(&self.ctx);
+        let reported = |viewport| PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.facts.map(|facts| facts.focused)).flatten();
+        live.is_empty() || live.into_iter().any(|viewport| reported(viewport) != Some(false))
     }
 
     /// The window that has the keys: the one the platform reports focused, else the main window. A key the platform

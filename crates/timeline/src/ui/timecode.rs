@@ -273,7 +273,7 @@ impl Component for TimecodeField<'_> {
     fn scrub(&self) -> Option<Scrub<Tick>> {
         let (rate, min) = (self.format.rate, self.min);
         let frames = rate.frame_at(min) as f64..=rate.frame_at(Tick::MAX) as f64;
-        let drag = ValueDrag::relative(1.0, frames).warp(true).hide_cursor(true).coarse(LARGE_STEPS);
+        let drag = ValueDrag::relative(1.0, frames).hold_pointer(true).coarse(LARGE_STEPS);
         let scrub = Scrub::new(drag, move |time: &Tick| rate.frame_at(*time) as f64, move |frames: f64| rate.tick_of(frames.round() as i64).max(min));
         Some(scrub.on_field().by_label())
     }

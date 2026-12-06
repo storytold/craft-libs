@@ -274,6 +274,8 @@ pub(crate) struct Shapes {
     tap_taken: bool,
     /// Parts holding a press at the start of this pass, before enclosing arenas process its release.
     pressed_parts: Vec<(Id, PartRef)>,
+    /// The component whose primary press is captured at the start of this pass.
+    primary_press_owner: Option<Id>,
     /// What lies under another point a press asked for in the pass, with its targets: every root asks for the same
     /// press.
     winner: Option<(Pos2, PressTargets, Under)>,
@@ -482,13 +484,22 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         shapes.hover_widgets = hover_widgets;
         shapes.captured = captured;
         shapes.pressed_parts.clear();
+        shapes.primary_press_owner = None;
     });
 }
 
-/// The parts holding a press at the start of the running pass: the press arenas set them from the begin hook
-/// (`frame::register_begin_hook`), before an enclosing arena processes a release.
-pub(crate) fn set_pressed_parts(ctx: &Context, parts: Vec<(Id, PartRef)>) {
-    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| shapes.pressed_parts = parts);
+/// The parts holding a press at the start of the running pass, and the component that holds the primary one: the press
+/// arenas set them from the begin hook (`frame::register_begin_hook`), before an enclosing arena processes a release.
+pub(crate) fn set_pressed_parts(ctx: &Context, parts: Vec<(Id, PartRef)>, primary_owner: Option<Id>) {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
+        shapes.pressed_parts = parts;
+        shapes.primary_press_owner = primary_owner;
+    });
+}
+
+/// The component whose primary press is captured as the running pass starts.
+pub(crate) fn primary_press_owner(ctx: &Context) -> Option<Id> {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| shapes.primary_press_owner)
 }
 
 /// The modifiers `held` with the app's `latched` ones added, field by field: `Mods` has no operator for it.

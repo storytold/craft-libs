@@ -316,6 +316,20 @@ fn button_stacked_picture(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
+/// A pad that holds the pointer while it is pressed: dragging it adds its motion to the readout beside it, on past the
+/// window's edge, with the pointer hidden until the release puts it back where the press began.
+#[story(Button<'static>, covers = [], drive = Drive::Never, group = "Press and hold", title = "Hold pad")]
+fn button_hold_pad(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let travel = data.value("travel", egui::Vec2::ZERO);
+    let shown = Row::new().show(ui, |ui, _| {
+        let image = || sample_picture(7, [64, 64]);
+        let pad = Button::new("Move").picture(ThumbAspect::SQUARE, Picture::new("", 7, &image)).holds_pointer().show(ui);
+        *travel += pad.drag_delta;
+        Text::new(format!("{:.0}, {:.0}", travel.x, travel.y)).show(ui);
+    });
+    shown.into()
+}
+
 /// The same inline buttons at full size and inside a compact group, where they drop their labels and keep them as
 /// their names and tooltips.
 #[story(Button<'static>, covers = [], drive = Drive::Never, title = "Compact in a group")]

@@ -147,10 +147,6 @@ pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn c
             self.system.command_held()
         }
 
-        fn warp_pointer(&self, to: [f32; 2]) -> bool {
-            self.system.warp_pointer(to)
-        }
-
         fn monitors(&self) -> Vec<Monitor> {
             self.monitors.clone()
         }

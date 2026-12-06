@@ -60,6 +60,9 @@ bitflags! {
         /// of a range). Every other wheel bit the shape senses waits for focus with it. A control that senses no wheel
         /// bit takes no wheel at all, so the wheel over it scrolls the region around it.
         const WHEEL_Y_FOCUSED = 262144;
+        /// The whole wheel, taken only while a primary press on the component is captured: at rest the wheel over the
+        /// shape goes to what is around it (a pad that scales what it drags).
+        const WHEEL_HELD = 524288;
     }
 }
 
@@ -73,7 +76,8 @@ impl Sense {
         .union(Sense::WHEEL_Y)
         .union(Sense::WHEEL_ZOOM)
         .union(Sense::WHEEL_ZOOMS_VIEW)
-        .union(Sense::WHEEL_Y_FOCUSED);
+        .union(Sense::WHEEL_Y_FOCUSED)
+        .union(Sense::WHEEL_HELD);
 
     /// Whether a press can start on a shape with this sense.
     pub const fn takes_press(self) -> bool {

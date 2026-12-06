@@ -821,6 +821,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     let viewport = input.viewport_id;
     // H0a: the next injected step joins the input and passes the stages below like real input.
     let injected = crate::runtime::egui::injected::input_hook(ctx, input);
+    // H0e: while a press holds the pointer, the system pointer's moves become the endless pointer's, before any stage
+    // reads a position; once per frame, as a later pass carries no input.
+    crate::runtime::pointer_hold::rewrite(ctx, input);
     // H0c: the legacy pinch fold, the text cap and the Control-click mapping, on injected and real input alike, before
     // the one-press rule sees a mapped press and before the IME and key stages read the text.
     raw_input::prepare(ctx, input);

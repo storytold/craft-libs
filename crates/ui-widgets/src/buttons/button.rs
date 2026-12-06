@@ -11,7 +11,7 @@ use crate::primitives::{HAlign, IconSpec, PaintShape, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::{Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
+use craft_behavior::{GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{
@@ -101,11 +101,15 @@ pub struct ButtonOutput {
     pub held: bool,
     /// The pointer's stay over the button: hovered, entered, left and clicked under the pointer.
     pub hover: Hover,
-    /// The press phase of a button that holds the pointer; `None` otherwise.
-    pub gesture: Option<craft_behavior::GesturePhase>,
-    /// This pass's pointer motion while the button is held; zero otherwise.
+    /// The primary press on the button as a gesture: `Begin` in the pass it goes down, `Update` while it is held,
+    /// `Commit` at its release and `Cancel` when it is cancelled; `None` with no primary press.
+    pub gesture: Option<GesturePhase>,
+    /// This pass's pointer motion while the button is held: from the press point in the pass the press becomes a drag,
+    /// the move of the pass after it; zero otherwise. The motions of a press sum to its travel. Only a button that
+    /// holds the pointer senses a drag, so only it reports motion.
     pub drag_delta: Vec2,
-    /// The wheel share this pass's input gave the button while it is held; zero otherwise.
+    /// The wheel share this pass's input gave a button that holds the pointer while it is held, in points; zero
+    /// otherwise. Taking it keeps the region behind from scrolling.
     pub wheel: Vec2,
 }
 
@@ -121,18 +125,27 @@ impl ButtonOutput {
             (true, Some(activation)) => activation.mods,
             _ => Mods::NONE,
         };
-        let held = cx.press().phase.button_down() && cx.press().phase.start().is_some_and(|start| start.button == PointerButton::Primary);
-        // P3(controls-w4): ct.C27
-        ButtonOutput {
-            response: cx.response.clone(),
-            clicks,
-            mods,
-            held,
-            hover: cx.hover(),
-            gesture: None,
-            drag_delta: Vec2::ZERO,
-            wheel: Vec2::ZERO,
-        }
+        let phase = cx.press().phase;
+        let primary = phase.start().is_some_and(|start| start.button == PointerButton::Primary);
+        let held = phase.button_down() && primary;
+        // A press reports `Down` once, in the pass it opens, so a button's press begins there; its drag start goes on
+        // with the press.
+        let gesture = match phase {
+            _ if !primary => None,
+            PressPhase::Down { .. } => Some(GesturePhase::Begin),
+            PressPhase::Held { .. } | PressPhase::DragStart { .. } | PressPhase::Drag { .. } => Some(GesturePhase::Update),
+            PressPhase::Release { .. } => Some(GesturePhase::Commit),
+            PressPhase::Cancel { .. } => Some(GesturePhase::Cancel),
+            _ => None,
+        };
+        // The pass that starts the drag has moved past slop from the press point: it reports that travel, so the motions
+        // of a press sum to the whole of it.
+        let drag_delta = match phase {
+            PressPhase::DragStart { start, pos, .. } if primary => pos - start.origin,
+            PressPhase::Drag { delta, .. } if primary => delta,
+            _ => Vec2::ZERO,
+        };
+        ButtonOutput { response: cx.response.clone(), clicks, mods, held, hover: cx.hover(), gesture, drag_delta, wheel: Vec2::ZERO }
     }
 
     /// Whether the button was clicked this pass, by pointer or by key, by the framework's click rule. It stands in
@@ -235,9 +248,10 @@ pub struct Button<'a> {
     #[style_key]
     #[prop(flag)]
     tight: bool,
-    /// The button holds the pointer while it is held, so a drag past the window edge keeps reporting motion.
+    /// The button holds the pointer while it is held (a pad that moves something as it is dragged): the pointer is
+    /// hidden, a drag past the window edge keeps reporting motion (`ButtonOutput::drag_delta`), the wheel turned during
+    /// the press reaches the button (`ButtonOutput::wheel`), and the pointer comes back where the press began.
     #[prop(flag)]
-    #[allow(dead_code)] // P3(controls-w4): ct.C27
     holds_pointer: bool,
 }
 
@@ -434,8 +448,13 @@ impl Component for Button<'_> {
         size
     }
 
+    /// A button that holds the pointer also senses the drag, whose motion it reports, and the wheel while held.
     fn sense(&self) -> Sense {
-        if self.loading { Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS }
+        match (self.loading, self.holds_pointer) {
+            (true, _) => Sense::FOCUS,
+            (false, false) => Sense::CLICK | Sense::FOCUS,
+            (false, true) => Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::WHEEL_HELD,
+        }
     }
 
     /// A loading button declares the slot of its spinner, which paints as the face of that part; any other button with
@@ -459,6 +478,10 @@ impl Component for Button<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         cx.join_roving();
+        let phase = cx.press().phase;
+        if self.holds_pointer && phase.button_down() && phase.start().is_some_and(|start| start.button == PointerButton::Primary) {
+            crate::runtime::pointer_hold::hold_pointer(&cx.ctx);
+        }
     }
 
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
@@ -508,7 +531,14 @@ impl Component for Button<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> ButtonOutput {
-        ButtonOutput::of(&cx, self.activated(&cx))
+    fn finish(self, mut cx: Cx<'_, Self>) -> ButtonOutput {
+        let mut output = ButtonOutput::of(&cx, self.activated(&cx));
+        if self.holds_pointer
+            && output.held
+            && let Some(wheel) = cx.take_wheel()
+        {
+            output.wheel = wheel.scroll;
+        }
+        output
     }
 }

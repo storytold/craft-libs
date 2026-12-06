@@ -404,6 +404,8 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let (zoom_lines, zoom_fine) = input::zoom_wheel_lines(ctx);
     let now = crate::runtime::frame::clock(ctx);
     let focused = focus::focused_stop(ctx).map(|(owner, _)| owner);
+    // A drag-and-drop session wheels what it is carried over, not the component its press began on.
+    let captured = pointer::primary_press_owner(ctx).filter(|_| !crate::runtime::drag::running(ctx));
     // A text field the app drew itself holds key focus: it reads its own wheel.
     let app_field = wheel_in.is_some() && focus::record(ctx, viewport).host_text;
     let hover = pass_pointer.hover.or(frame.as_ref().and_then(|frame| frame.pos));
@@ -523,13 +525,13 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     .touch_rotation(touch_rotation)
                     .touch_pan(touch_pan)
                     .at(at);
-                let focus = WheelFocus::new(focused).app_field(app_field).by_position(by_position);
+                let focus = WheelFocus::new(focused).app_field(app_field).by_position(by_position).captured(captured);
                 let held_mods = if state.gesture.runs(now) { pass_mods } else { wheel_mods };
                 let swipe = state.open_gesture(source, now);
                 // A point over a modal admits its own wheel takers, not a canvas below the modal.
                 // A point over a layer admits the takers of that layer, not those of a floating panel or the canvas
-                // below it. The focused field and the owner of the running gesture keep the wheel wherever the
-                // pointer is, as the split has it.
+                // below it. The captured press's owner, the focused field and the owner of the running gesture keep the
+                // wheel wherever the pointer is, as the split has it.
                 let layer_of = |taker: &WheelTaker<Id>| state.last_layers.get(&taker.owner).copied().flatten();
                 let running_owner = state.gesture.owner.filter(|_| state.gesture.runs(now));
                 let eligible: Vec<_> = state
@@ -539,7 +541,10 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     .filter(|taker| modal_family.as_ref().is_none_or(|family| layer_of(taker).is_some_and(|layer| family.contains(&layer))))
                     .filter(|taker| {
                         under.as_ref().is_none_or(|under| {
-                            under.holds(layer_of(taker)) || running_owner == Some(taker.owner) || (taker.field && focused == Some(taker.owner))
+                            under.holds(layer_of(taker))
+                                || captured == Some(taker.owner)
+                                || running_owner == Some(taker.owner)
+                                || (taker.field && focused == Some(taker.owner))
                         })
                     })
                     .collect();
