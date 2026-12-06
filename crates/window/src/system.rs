@@ -301,7 +301,9 @@ impl WindowSystem for ListingWindows {
         if listed.stored > number || (listing.is_none() && listed.stored != stored) {
             // A listing that started after this one stored its monitors while this one ran (or this one failed after
             // another caller's listing succeeded): those monitors are newer, so they stay.
-            if let Some((_, monitors)) = &listed.last {
+            // This attempt's time still counts when it is the later one.
+            if let Some((at, monitors)) = &mut listed.last {
+                *at = now.max(*at);
                 return monitors.clone();
             }
         }
@@ -762,6 +764,53 @@ mod tests {
             ));
             listing.set(Arc::downgrade(&system)).unwrap();
             assert_eq!(names(system.monitors()), ["A"]);
+            advance(&time, RELIST_AFTER / 2);
+            assert_eq!(names(system.monitors()), ["A"], "no listing starts at the older attempt's deadline");
+            assert_eq!(listings.load(Ordering::SeqCst), 2);
+        }
+
+        /// A newer attempt that fails after an older one has stored its monitors still records its own time, so the next
+        /// listing waits for the newer attempt's deadline.
+        #[test]
+        fn a_newer_failed_attempt_keeps_its_time_after_an_older_one_succeeds() {
+            let listings = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&listings);
+            let (time, now) = clock();
+            let (go_older, older_may_end) = std::sync::mpsc::channel::<()>();
+            let (older_started, wait_older_started) = std::sync::mpsc::channel::<()>();
+            let (older_ended, wait_older_ended) = std::sync::mpsc::channel::<()>();
+            let older_may_end = Mutex::new(older_may_end);
+            let wait_older_ended = Mutex::new(wait_older_ended);
+            let system = Arc::new(ListingWindows::timed(
+                move || match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        // The older attempt waits until the newer one has started.
+                        older_started.send(()).unwrap();
+                        older_may_end.lock().unwrap().recv().unwrap();
+                        Some(vec![monitor("A", [0, 0], [1920, 1080], 1.0)])
+                    }
+                    1 => {
+                        // The newer attempt lets the older one store its monitors, then fails.
+                        go_older.send(()).unwrap();
+                        wait_older_ended.lock().unwrap().recv().unwrap();
+                        None
+                    }
+                    _ => Some(vec![monitor("B", [0, 0], [2560, 1440], 1.0)]),
+                },
+                now,
+            ));
+            let older = {
+                let system = Arc::clone(&system);
+                std::thread::spawn(move || {
+                    let monitors = system.monitors();
+                    older_ended.send(()).unwrap();
+                    monitors
+                })
+            };
+            wait_older_started.recv().unwrap();
+            advance(&time, RELIST_AFTER / 2);
+            assert_eq!(names(system.monitors()), ["A"], "the failed attempt returns the older attempt's monitors");
+            assert_eq!(names(older.join().unwrap()), ["A"]);
             advance(&time, RELIST_AFTER / 2);
             assert_eq!(names(system.monitors()), ["A"], "no listing starts at the older attempt's deadline");
             assert_eq!(listings.load(Ordering::SeqCst), 2);
