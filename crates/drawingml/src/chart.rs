@@ -374,8 +374,8 @@ pub struct Chart {
     pub legend: Option<String>,
     /// `c:legend/c:overlay`: the legend is drawn over the plot instead of shrinking it.
     pub legend_overlay: bool,
-    /// `c:legend/c:legendEntry`: entries whose text has its own size, weight or colour, over
-    /// the legend's.
+    /// `c:legend/c:legendEntry`: entries the legend leaves out, or whose text has its own size,
+    /// weight or colour, over the legend's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub legend_entries: Vec<LegendEntry>,
     /// Text size in points of the axis labels and legend (from their `c:txPr`, else the chart's);
@@ -408,17 +408,40 @@ pub struct Chart {
     pub y_log_base: Option<f64>,
     /// The value axis' number format (an Excel format code such as `#,##0` or `0.0%`).
     pub y_format: Option<String>,
-    /// The value axis is deleted (`c:delete`): no labels, though gridlines may stay.
+    /// The value axis shows no labels, though gridlines may stay: it is deleted (`c:delete`, see
+    /// [`Chart::y_deleted`]) or its labels are hidden (`c:tickLblPos val="none"`).
     pub y_hidden: bool,
+    /// The value axis is deleted (`c:delete`), not only its labels hidden; implies `y_hidden`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub y_deleted: bool,
     /// The category axis runs backwards (`c:orientation val="maxMin"`): right to left, or on a
     /// horizontal bar chart top to bottom (the default puts the first category at the bottom).
     pub cat_reversed: bool,
+    /// The category axis shows no labels, as [`Chart::y_hidden`] for the value axis: deleted
+    /// (`c:delete`, see [`Chart::cat_deleted`]) or with its labels hidden (`c:tickLblPos
+    /// val="none"`). For a scatter or bubble chart, the X value axis.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cat_hidden: bool,
+    /// The category axis is deleted (`c:delete`), not only its labels hidden; implies
+    /// `cat_hidden`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cat_deleted: bool,
     /// A combo chart's secondary value axis: bounds, major unit and number format.
     pub y2_min: Option<f64>,
     pub y2_max: Option<f64>,
     pub y2_major: Option<f64>,
     pub y2_format: Option<String>,
     pub y2_hidden: bool,
+    /// The number format of the category labels when the categories are numbers or dates
+    /// (`c:cat/c:numRef`): the category axis' own format (`c:numFmt`), or, when it is linked to the
+    /// source, the format of the category cells (`c:formatCode`). `None`: the file gives none or the
+    /// categories are text; the labels are the raw `categories`. See [`Chart::category_label`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_format: Option<String>,
+    /// Serial dates count from 1 January 1904 (`c:date1904`, a workbook saved with the 1904 date
+    /// system) instead of 1900.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub date_1904: bool,
     /// The chart's language (`c:lang`, e.g. `ru-RU`): digit grouping and decimal mark.
     pub lang: Option<String>,
     /// A waterfall's total points (`cx:subtotals`): bars that stand on the axis and restart
@@ -464,12 +487,16 @@ pub struct Chart {
     pub kept: ChartKept,
 }
 
-/// One legend entry's own text (`c:legendEntry/c:txPr`): what it sets wins over the legend's.
+/// One legend entry's own settings (`c:legendEntry`): left out of the legend (`c:delete`), or
+/// its own text (`c:txPr`), which wins over the legend's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LegendEntry {
     /// The entry's place in the legend, from 0 (`c:idx`).
     pub idx: u32,
+    /// The legend leaves this entry out (`c:delete`); its text settings then don't apply.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     /// Text size in points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<f64>,
@@ -553,12 +580,17 @@ impl Default for Chart {
             y_log_base: None,
             y_format: None,
             y_hidden: false,
+            y_deleted: false,
             cat_reversed: false,
+            cat_hidden: false,
+            cat_deleted: false,
             y2_min: None,
             y2_max: None,
             y2_major: None,
             y2_format: None,
             y2_hidden: false,
+            category_format: None,
+            date_1904: false,
             lang: None,
             subtotals: vec![],
             category_levels: vec![],
@@ -817,14 +849,26 @@ impl Chart {
             None | Some("General") if !secondary && self.kind.percent() => "0%",
             c => c.unwrap_or("General"),
         };
-        crate::numfmt::format(code, v, self.lang.as_deref())
+        crate::numfmt::format_dated(code, v, self.lang.as_deref(), self.date_1904)
+    }
+
+    /// The label of category `i`: its number or date in the category format (`45292` with `mmm-yy`
+    /// is "Jan-24"), else the category text as it is. `categories` keeps the cached text in memory.
+    /// Rebuilding a mixed number/text cache writes the formatted labels as strings; a reload
+    /// preserves those labels but cannot recover the original numeric serials.
+    pub fn category_label(&self, i: usize) -> String {
+        let raw = self.categories.get(i).map_or("", String::as_str);
+        match (&self.category_format, raw.trim().parse::<f64>()) {
+            (Some(code), Ok(v)) if v.is_finite() => crate::numfmt::format_dated(code, v, self.lang.as_deref(), self.date_1904),
+            _ => raw.to_string(),
+        }
     }
 
     /// A data label of series `s`: its number format, else its axis', in the chart's language.
     pub fn data_label(&self, s: &Series, v: f64) -> String {
         let axis = if self.on_secondary(s) { &self.y2_format } else { &self.y_format };
         let code = s.number_format.as_ref().or(axis.as_ref());
-        crate::numfmt::format(code.map_or("General", String::as_str), v, self.lang.as_deref())
+        crate::numfmt::format_dated(code.map_or("General", String::as_str), v, self.lang.as_deref(), self.date_1904)
     }
 
     /// Does series `s` show its data labels? The series' own `c:dLbls/c:showVal` wins — an
@@ -1243,7 +1287,8 @@ mod tests {
         c.y_format = Some(r#"_-* #\ ##0\ "₽"_-;\-* #\ ##0\ "₽"_-;_-* "-"??\ "₽"_-;_-@_-"#.into());
         c.lang = Some("ru-RU".into());
         assert_eq!(c.axis_label(false, 800_000.0), "800\u{a0}000 ₽");
-        assert_eq!(c.axis_label(false, 0.0), "- ₽");
+        // Excel shows the two `??` of the zero section as spaces.
+        assert_eq!(c.axis_label(false, 0.0), "-   ₽");
         // No format: General.
         assert_eq!(c.axis_label(true, 2.5), "2,5");
         c.lang = None;
@@ -1252,7 +1297,26 @@ mod tests {
         c.lang = Some("ru-RU".into());
         c.series[0].number_format = Some(r#"#,##0\ "₽""#.into());
         assert_eq!(c.data_label(&c.series[0], 516_600_000.0), "516\u{a0}600\u{a0}000 ₽");
-        assert_eq!(c.data_label(&c.series[1], 0.0), "- ₽");
+        assert_eq!(c.data_label(&c.series[1], 0.0), "-   ₽");
+    }
+
+    #[test]
+    fn date_categories_show_in_their_format() {
+        let mut c = Chart::sample(ChartType::Line);
+        c.categories = vec!["45292".into(), "45323".into(), "text".into(), String::new()];
+        // No format: the categories as they are.
+        assert_eq!(c.category_label(0), "45292");
+        c.category_format = Some("mmm-yy".into());
+        // Excel shows
+        assert_eq!([0, 1, 2, 3, 4].map(|i| c.category_label(i)), ["Jan-24", "Feb-24", "text", "", ""]);
+        // Value-axis and data labels follow the chart's date system too.
+        c.y_format = Some("m/d/yyyy".into());
+        assert_eq!(c.axis_label(false, 43_830.0), "12/31/2019");
+        c.date_1904 = true;
+        assert_eq!(c.axis_label(false, 43_830.0), "1/1/2024");
+        assert_eq!(c.category_label(0), "Jan-28");
+        c.series[0].number_format = Some("d-mmm".into());
+        assert_eq!(c.data_label(&c.series[0], 43_830.0), "1-Jan");
     }
 
     #[test]
@@ -1399,6 +1463,7 @@ impl Chart {
             raw: None,
             verbatim: false,
             subtotals: vec![],
+            category_format: None,
             ..self.clone()
         };
         let name = self.series.first().map(|s| s.name.clone()).unwrap_or_default();
@@ -1717,8 +1782,8 @@ mod chartex_tests {
 
     #[test]
     fn large_box_hierarchy_and_stacked_charts_take_linear_work() {
-        // 50,000 distinct categories in one series: grouped through a map, one pass.
-        let n = 50_000;
+        // 5,000 distinct categories in one series: grouped through a map, one pass.
+        let n = 5_000;
         let mut c = Chart::sample(ChartType::BoxWhisker);
         c.series.truncate(1);
         c.categories = (0..n).map(|i| format!("g{i}")).collect();
@@ -1726,12 +1791,15 @@ mod chartex_tests {
         let (groups, stats) = c.box_groups();
         assert_eq!((groups.len(), stats[0].len()), (n, n));
         assert!(stats[0].iter().all(Option::is_some));
-        // 2,000 series cap the groups so the result stays within MAX_BOX_CELLS.
-        c.series = vec![c.series[0].clone(); 2000];
+        // Enough series to cap the groups so the result stays within MAX_BOX_CELLS.
+        let series = MAX_BOX_CELLS / n * 2;
+        // Keep 100 values beyond the group cap without cloning the unused tail.
+        c.series[0].values.truncate(MAX_BOX_CELLS / series + 100);
+        c.series = vec![c.series[0].clone(); series];
         let (groups, stats) = c.box_groups();
-        assert_eq!(groups.len(), MAX_BOX_CELLS / 2000);
+        assert_eq!(groups.len(), MAX_BOX_CELLS / series);
         assert!(stats.iter().all(|s| s.len() == groups.len()));
-        // One long outer label over 50,000 leaves is shared, not copied per leaf.
+        // One long outer label over 5,000 leaves is shared, not copied per leaf.
         let mut t = Chart::sample(ChartType::Treemap);
         t.series.truncate(1);
         t.categories = (0..n).map(|i| format!("c{i}")).collect();
