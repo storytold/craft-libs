@@ -131,7 +131,7 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
     }
 
     /// With an outline open, where a click closes it (near the first vertex) and while Cmd is held: the arrow with the
-    /// polygonal lasso icon and the close badge, also under the precise cursor. Otherwise the lassos' [`cursor`].
+    /// polygonal lasso icon and the close badge, also under the precise cursor. Otherwise the lassos' shared cursor.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
         if tool.draft.is_open()
