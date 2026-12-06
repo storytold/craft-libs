@@ -389,11 +389,17 @@ struct HudRig {
 
 impl HudRig {
     fn new(start: Srgba) -> Self {
+        Self::with_edge_crossing(start, false)
+    }
+
+    fn with_edge_crossing(start: Srgba, edge_crossing: bool) -> Self {
         let (held, color) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(start)));
         let (events, closed) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
         let (h, c, e, x) = (held.clone(), color.clone(), events.clone(), closed.clone());
         let mut fixture = Fixture::new(move |ui| {
-            let out = ColorHud::new("Color HUD", HUD_AT, Bind::given(c.get())).start(start).held(h.get()).show(ui);
+            let hud = ColorHud::new("Color HUD", HUD_AT, Bind::given(c.get())).start(start).held(h.get());
+            let hud = if edge_crossing { hud.with_edge_crossing() } else { hud };
+            let out = hud.show(ui);
             for event in out.events {
                 if let EditEvent::Update { value, .. } = &event {
                     c.set(*value);
@@ -422,6 +428,36 @@ impl HudRig {
     fn hsb(&self) -> [f32; 3] {
         let values = HsbModel.from_srgb(self.color.get()).values;
         [values[0], values[1], values[2]]
+    }
+}
+
+#[trial]
+fn color_hud_retires_only_unrepresentable_hue_on_pointer_loss_in_a_frame() {
+    let black = Srgba::rgb(0.0, 0.0, 0.0);
+    let black_hue = HsbModel.from_srgb(black).values[0];
+    for pointer_loss in [true, false] {
+        let mut rig = HudRig::with_edge_crossing(black, true);
+        let square = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect.center();
+        let strip = rig.fixture.by_label("Hue").expect("the strip").rect.center();
+        let boundary = || {
+            if pointer_loss {
+                Event::PointerGone
+            } else {
+                Event::PointerButton { pos: strip, button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE }
+            }
+        };
+        // Enter the strip without first crossing the square, so the first hue pick still represents black.
+        rig.fixture.frame(vec![Event::PointerGone]);
+        rig.fixture.frame(vec![Event::PointerMoved(strip), boundary(), Event::PointerMoved(square)]);
+        let [hue, saturation, brightness] = rig.hsb();
+        assert!(within(hue, black_hue), "the following square pick must use black's hue after pointer loss={pointer_loss}: {hue}");
+        assert!((saturation - 50.0).abs() < 3.0 && (brightness - 50.0).abs() < 3.0, "the square move still picks: {saturation}, {brightness}");
+
+        // The same strip point now picks a hue that the nonblack, saturated colour can represent.
+        rig.fixture.frame(vec![Event::PointerMoved(strip), boundary(), Event::PointerMoved(square)]);
+        let [hue, saturation, brightness] = rig.hsb();
+        assert!((hue - 180.0).abs() < 3.0, "the strip's representable hue survives pointer loss={pointer_loss}: {hue}");
+        assert!((saturation - 50.0).abs() < 3.0 && (brightness - 50.0).abs() < 3.0, "the following square still picks: {saturation}, {brightness}");
     }
 }
 
