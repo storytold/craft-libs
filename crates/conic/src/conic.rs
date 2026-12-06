@@ -147,10 +147,11 @@ impl Conic {
         if !(q.is_finite() && n > 0.0) {
             return None;
         }
-        // A definite quadratic part (b² − 4ac < 0, relative to the coefficients); whether the conic
-        // is a real ellipse, a point or empty is decided below by the signs of the squared axes.
+        // A definite quadratic part (b² − 4ac < 0): `den/n²` is about 4·ratio², so the cutoff only
+        // rejects what rounding can't tell from a parabola (ratio below about 3e-8). Whether the
+        // conic is a real ellipse, a point or empty is decided below by the squared axes' signs.
         let den = 4.0 * q.a * q.c - q.b * q.b;
-        if den <= n * n * 1e-12 {
+        if den <= n * n * 16.0 * f64::EPSILON {
             return None;
         }
         let center = Vec2::new((q.b * q.e - 2.0 * q.c * q.d) / den, (q.b * q.d - 2.0 * q.a * q.e) / den);
@@ -187,12 +188,21 @@ impl Frame {
     /// Frame of an ellipse; `None` when its axes are degenerate or not finite.
     fn of(el: &Ellipse) -> Option<Frame> {
         let (u, v) = (el.major, el.minor());
-        let (lu, lv) = (u.len2(), v.len2());
+        // Lengths by hypot and the inverse rows as (u/|u|)/|u|, so axes whose squares overflow
+        // (above about 1e154) still have a frame.
+        let (lu, lv) = (u.len(), v.len());
         let ok = el.center.is_finite() && u.is_finite() && v.is_finite() && el.ratio.is_finite();
-        if !ok || lu.sqrt() < EPS || lv.sqrt() < EPS || !(lu.is_normal() && lv.is_normal()) {
+        if !ok || !(lu >= EPS && lv >= EPS && lu.is_finite() && lv.is_finite()) {
             return None;
         }
-        Some(Frame { center: el.center, u, v, inv_u: u / lu, inv_v: v / lv })
+        let (inv_u, inv_v) = ((u / lu) / lu, (v / lv) / lv);
+        (inv_u.is_finite() && inv_v.is_finite() && inv_u != Vec2::ZERO && inv_v != Vec2::ZERO).then_some(Frame {
+            center: el.center,
+            u,
+            v,
+            inv_u,
+            inv_v,
+        })
     }
 
     /// World point to unit-circle coordinates.
@@ -310,9 +320,9 @@ pub fn ellipse_arcs(e1: &Ellipse, e2: &Ellipse) -> Vec<(Vec2, f64, f64)> {
     ellipse_ellipse(e1, e2).into_iter().filter(|(_, t1, t2)| on_ellipse_arc(e1, *t1) && on_ellipse_arc(e2, *t2)).collect()
 }
 
-/// True when parameter `t` lies on the elliptical arc (always true for a full ellipse).
+/// True when parameter `t` lies on the elliptical arc (on a full ellipse, any finite `t`).
 pub fn on_ellipse_arc(el: &Ellipse, t: f64) -> bool {
-    el.is_full() || angle_in_sweep(t, el.start, el.end)
+    t.is_finite() && (el.is_full() || angle_in_sweep(t, el.start, el.end))
 }
 
 /// Common points of the unit circle `x² + y² = 1` with a conic `q`, at most 4.
@@ -592,6 +602,12 @@ pub fn ellipse_closest_param(el: &Ellipse, p: Vec2) -> Option<f64> {
     let a = el.major.len();
     let b = a * el.ratio.abs();
     if !(a > EPS && b > EPS && a.is_finite() && b.is_finite() && p.is_finite() && el.center.is_finite()) {
+        return None;
+    }
+    // The root search squares the axis ratio: past f64 (ratio beyond about 1e154) there is no
+    // reliable answer, so none is given.
+    let spread = a.max(b) / a.min(b);
+    if !(spread * spread).is_finite() {
         return None;
     }
     let ux = el.major / a;

@@ -173,18 +173,26 @@ pub fn norm_angle(a: f64) -> f64 {
     if r >= TAU { 0.0 } else { r }
 }
 
-/// How far from a whole turn a sweep can be and still be one: the rounding of `start + 2π`.
+/// How far `end − start` can be from a non-zero multiple of 2π and still be a whole turn: the
+/// rounding of `start + 2π` (per turn).
 const FULL_TURN_SLACK: f64 = 8.0 * f64::EPSILON * TAU;
 
-/// Counter-clockwise sweep from `start` to `end`, in `(0, 2π]`. Equal ends, or ends a whole turn
-/// apart up to rounding, give a whole turn; every other sweep, however short or long, is kept.
-/// Non-finite ends give 0.
+/// Counter-clockwise sweep from `start` to `end`, in `(0, 2π]`. Equal ends, or ends a non-zero
+/// whole number of turns apart up to rounding, give a whole turn; every other sweep, however short
+/// or long, is kept, so an arc from 0 to 1e-14 stays an arc. Non-finite ends give 0.
 pub fn ccw_sweep(start: f64, end: f64) -> f64 {
     if !(start.is_finite() && end.is_finite()) {
         return 0.0;
     }
-    let s = norm_angle(end - start);
-    if s <= FULL_TURN_SLACK || s >= TAU - FULL_TURN_SLACK { TAU } else { s }
+    let d = end - start;
+    let turns = (d / TAU).round();
+    if d == 0.0 || (turns != 0.0 && (d - turns * TAU).abs() <= FULL_TURN_SLACK * turns.abs()) {
+        return TAU;
+    }
+    match norm_angle(d) {
+        s if s > 0.0 => s,
+        _ => TAU,
+    }
 }
 
 /// True when angle `a` lies on the counter-clockwise sweep from `start` to `end`, ends included.

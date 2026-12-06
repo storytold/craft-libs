@@ -208,3 +208,16 @@ fn nearly_coincident_circles_still_meet() {
     let hits = circle_ellipse(Vec2::new(2e-13, 0.0), 1.0, &Ellipse::full(Vec2::ZERO, Vec2::new(1.0, 0.0), 1.0));
     assert_points(points(hits), &[Vec2::new(1e-13, 1.0), Vec2::new(1e-13, -1.0)], 1e-9);
 }
+
+/// Ellipses whose axes square past f64 (about 1e155) still meet lines and each other.
+#[test]
+fn huge_ellipses_still_meet_lines_and_each_other() {
+    let k = 2.0 / 5f64.sqrt();
+    let s = 1e155;
+    let e1 = Ellipse::full(Vec2::ZERO, Vec2::new(2.0 * s, 0.0), 0.5);
+    let e2 = Ellipse::full(Vec2::ZERO, Vec2::new(0.0, 2.0 * s), 0.5);
+    let want: Vec<Vec2> = [(k, k), (k, -k), (-k, k), (-k, -k)].iter().map(|&(x, y)| Vec2::new(x, y) * s).collect();
+    assert_points(points(ellipse_ellipse(&e1, &e2)), &want, 1e-9 * s);
+    let hits = line_ellipse(Vec2::new(-s, 0.0), Vec2::new(s, 0.0), &e1);
+    assert_points(points(hits), &[Vec2::new(-2.0 * s, 0.0), Vec2::new(2.0 * s, 0.0)], 1e-9 * s);
+}

@@ -39,3 +39,11 @@ fn a_circle_keeps_its_radius_or_has_no_conic() {
     let small = Conic::from_circle(Vec2::ZERO, 1e-8).unwrap().to_ellipse().unwrap();
     assert!((small.major.len() - 1e-8).abs() < 1e-14, "{small:?}");
 }
+
+/// A very flat but real ellipse (ratio 1e-7) survives the round trip through its conic.
+#[test]
+fn a_very_flat_ellipse_survives_the_round_trip() {
+    let e = Ellipse::full(Vec2::ZERO, Vec2::new(1e7, 0.0), 1e-7);
+    let back = Conic::from_ellipse(&e).unwrap().to_ellipse().unwrap();
+    assert!((back.major.len() / e.major.len() - 1.0).abs() < 1e-6 && (back.ratio / e.ratio - 1.0).abs() < 1e-6, "{back:?}");
+}

@@ -129,3 +129,31 @@ fn an_arc_with_a_non_finite_end_has_no_points() {
         assert!(ellipse_closest_param(&e, Vec2::new(2.0, 0.0)).is_some());
     }
 }
+
+/// An ellipse so flat that its squared axis ratio overflows gives no closest point, rather than
+/// a wrong one (the major-axis vertex).
+#[test]
+fn an_overflowing_axis_ratio_gives_no_closest_point() {
+    let e = Ellipse::full(Vec2::ZERO, Vec2::new(1e150, 0.0), 1e-156);
+    assert!(ellipse_closest_param(&e, Vec2::new(1e149, 1.0)).is_none());
+}
+
+/// An arc of 1e-14 radians is still an arc, not a full turn.
+#[test]
+fn an_arc_of_1e_14_radians_is_still_an_arc() {
+    let mut e = Ellipse::full(Vec2::ZERO, Vec2::new(1.0, 0.0), 1.0);
+    e.end = 1e-14;
+    assert!(!e.is_full());
+    assert!(e.closest(Vec2::new(-2.0, 0.0)).unwrap().x > 0.99);
+    // Ends a whole turn apart up to rounding are still a full turn.
+    e.start = 0.1;
+    e.end = 0.1 + TAU;
+    assert!(e.is_full());
+}
+
+/// A non-finite parameter is never on an arc, even a full ellipse.
+#[test]
+fn a_non_finite_parameter_is_never_on_the_arc() {
+    let e = Ellipse::full(Vec2::ZERO, Vec2::new(1.0, 0.0), 1.0);
+    assert!(!on_ellipse_arc(&e, f64::NAN) && !on_ellipse_arc(&e, f64::INFINITY));
+}
