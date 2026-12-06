@@ -173,7 +173,7 @@ impl Stored {
             Stored::Rgb555 { alpha } => {
                 let v = u16::from_le_bytes([b(0), b(1)]);
                 // Scale each 5-bit channel across 0..=255, as other readers (Pillow) do. Repeating
-                // the top bits instead reads one lower for 15 of the 32 values.
+                // the top bits instead reads one higher for 15 of the 32 values.
                 let eight = |s: u16| (((v >> s) & 31) * 255 / 31) as u8;
                 let a = if !alpha || v & 0x8000 != 0 { 255 } else { 0 };
                 [eight(10), eight(5), eight(0), a]
