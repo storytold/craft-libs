@@ -2069,6 +2069,7 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "candle-transformers",
+ "craft-testkit",
  "craft-time",
  "rayon",
  "serde",

@@ -34,6 +34,7 @@ tokenizers = { version = "0.23", optional = true, default-features = false, feat
 ureq = { version = "3", optional = true }
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 tempfile = "3"
 
 [[example]]

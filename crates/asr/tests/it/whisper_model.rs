@@ -5,12 +5,17 @@
 //! the models folder of an app that downloaded one). Speech samples are
 //! `<repo>/target/fixtures/speech/<folder>/<name>.f32`, one folder deep (mono 16 kHz
 //! little-endian f32), with the
-//! reference text in `<name>.txt`; without either the test prints SKIPPED.
+//! reference text in `<name>.txt`. Without either the test skips with a `SKIPPED:` line, or fails
+//! when `CRAFT_ASR_SPEECH_REQUIRED=1` (set it on a runner that provides both).
 #![cfg(feature = "candle")]
 
 use std::path::{Path, PathBuf};
 
 use craft_asr::transcribe::{Options, Transcriber, models, word_error_rate};
+use craft_testkit::skip::skip;
+
+/// Set to `1` where the weights and speech samples are provided, so their absence fails the test.
+const REQUIRED_VAR: &str = "CRAFT_ASR_SPEECH_REQUIRED";
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -65,12 +70,12 @@ fn read_f32(p: &Path) -> Vec<f32> {
 #[test]
 fn tiny_model_transcribes_public_domain_speech() {
     let Some(dir) = model_dir("whisper-tiny") else {
-        eprintln!("SKIPPED: whisper-tiny weights not found (see the test's module docs)");
+        skip("whisper-tiny weights not found (see the test's module docs)", REQUIRED_VAR);
         return;
     };
     let samples = samples();
     if samples.is_empty() {
-        eprintln!("SKIPPED: no speech samples in target/fixtures/speech");
+        skip("no speech samples in target/fixtures/speech", REQUIRED_VAR);
         return;
     }
     let w = craft_asr::transcribe::whisper::Whisper::load(&dir, "whisper-tiny").unwrap();
@@ -88,7 +93,8 @@ fn tiny_model_transcribes_public_domain_speech() {
         t.check().unwrap();
         assert!(t.words.iter().all(|x| x.end <= end), "{}", p.display());
     }
-    let wer = errs / words.max(1) as f64;
+    assert!(words > 0, "the speech samples' reference texts have no words, so the WER would read 0%");
+    let wer = errs / words as f64;
     eprintln!("whisper-tiny WER {:.1}% over {words} words", wer * 100.0);
     assert!(wer < 0.25, "WER {wer}");
 }
