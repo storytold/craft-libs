@@ -892,3 +892,24 @@ fn presets_with_two_shape_types_are_written_as_the_one_they_name() {
         }
     }
 }
+
+#[test]
+fn unknown_presets_and_non_solid_lines_are_named() {
+    let mut p = deck();
+    let rect = Arc::make_mut(&mut p.slides[0]).shapes.iter_mut().find(|sh| sh.id == ShapeId(1003)).unwrap();
+    rect.geom = craft_pptx::Geom::Preset { name: "aPresetFromTheFuture".into(), adj: vec![] };
+    let mut line = Line::solid(ColorRef::rgb(Rgba::rgb(0, 0, 0)), 2.0);
+    let stop = |pos: f64, r: u8| craft_pptx::style::GradientStop { pos, color: ColorRef::rgb(Rgba::rgb(r, 0, 0)) };
+    line.fill = Some(Fill::Gradient(craft_pptx::style::Gradient {
+        stops: vec![stop(0.0, 255), stop(1.0, 0)],
+        shape: None,
+        flip: None,
+        rotate_with_shape: Some(true),
+        tile: [0.0; 4],
+    }));
+    rect.line = Some(line);
+    let (_, lost) = crate::export_report(&p).unwrap();
+    for want in ["preset shapes the format has no type for", "gradient, pattern and picture lines"] {
+        assert!(lost.iter().any(|l| l.contains(want)), "{want}: {lost:?}");
+    }
+}
