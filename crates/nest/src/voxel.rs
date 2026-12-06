@@ -15,7 +15,7 @@ pub struct Part<'a> {
 pub struct Packed {
     pub index: usize,
     pub deg: f64,
-    /// Top-left of the rotated piece's bounds, in millimetres from the area origin.
+    /// Top-left of the rotated piece's bounds, from the area origin, in the caller's units.
     pub x: f64,
     pub y: f64,
 }
@@ -55,7 +55,8 @@ struct Prepared {
     area: usize,
 }
 
-/// Packs `parts` into `area` with `cell`-sized voxels and `spacing` millimetres between solids.
+/// Packs `parts` into `area` with `cell`-sized voxels and `spacing` between solids (both in the
+/// caller's units).
 /// Returns `None` when the page/cell grid is too large to be useful; callers fall back to the
 /// bounding-box skyline.
 pub fn pack(

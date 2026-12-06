@@ -1,0 +1,49 @@
+//! The voxel skyline. The interlocking-L case is the one stencilcraft#199 tested through
+//! StencilCraft's page nesting.
+
+use craft_nest::Skyline;
+use craft_nest::voxel::{Part, pack};
+use kurbo::{BezPath, Rect, Shape};
+
+/// An L 60 × 60 with 20-wide arms: along the top and down the left side.
+fn l_piece() -> BezPath {
+    let mut l = BezPath::new();
+    l.move_to((0.0, 0.0));
+    l.line_to((60.0, 0.0));
+    l.line_to((60.0, 20.0));
+    l.line_to((20.0, 20.0));
+    l.line_to((20.0, 60.0));
+    l.line_to((0.0, 60.0));
+    l.close_path();
+    l
+}
+
+#[test]
+fn concave_pieces_share_a_gap_their_boxes_cannot() {
+    let paths = [l_piece()];
+    let bounds = paths[0].bounding_box();
+    let parts = [Part { paths: &paths, bounds }, Part { paths: &paths, bounds }];
+    let area = Rect::new(0.0, 0.0, 80.0, 100.0);
+
+    let mut sky = Skyline::new(area.width(), area.height());
+    let boxes_fit = (0..2).all(|_| sky.find(60.0, 60.0).map(|(x, y)| sky.place(x, y, 60.0, 60.0)).is_some());
+    assert!(!boxes_fit, "two 60 × 60 boxes do not fit 80 × 100");
+
+    let out = pack(&parts, &[0.0], area, 1.0, 0.0).expect("an 80 × 100 grid of 1 mm cells is within the limits");
+    assert!(out.unplaced.is_empty(), "both Ls are placed");
+    assert_eq!(out.placed.len(), 2);
+    for p in &out.placed {
+        assert!(p.x >= 0.0 && p.y >= 0.0, "{}, {}", p.x, p.y);
+        assert!(p.x + 60.0 <= area.width() + 1e-6 && p.y + 60.0 <= area.height() + 1e-6, "{}, {}", p.x, p.y);
+    }
+}
+
+#[test]
+fn a_grid_past_the_cell_limit_is_declined() {
+    let paths = [l_piece()];
+    let parts = [Part { paths: &paths, bounds: paths[0].bounding_box() }];
+    // 10 000 × 10 000 cells is far past the limit: the caller falls back instead of waiting.
+    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, 10_000.0, 10_000.0), 1.0, 0.0).is_none());
+    // So is a cell that is not a size.
+    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, 80.0, 100.0), 0.0, 0.0).is_none());
+}

@@ -356,8 +356,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   quoted-printable, character sets, address lists, dates, mbox files and the `multipart/related`
   lookups of MHT web archives. What a message means (body, attachments, flags) stays in each app.
 - [`craft-nest`](crates/nest/README.md): nesting, packing shapes onto a sheet or roll: the bottom-left
-  box skyline, and the voxel skyline for concave shapes. No I/O and no units of its own; which shapes, which rotations and what to do with one
-  that does not fit stay in the apps. From VectorCraft and StencilCraft.
+  box skyline, and the voxel skyline for concave shapes. No I/O and no units of its own; which
+  shapes, which rotations and what to do with one that does not fit stay in the apps. From
+  VectorCraft and StencilCraft.
 - [`craft-openpgp`](crates/openpgp/README.md): OpenPGP as mail carries it: PGP/MIME and cleartext
   Digital signatures checked, attached Public keys and `Autocrypt:` headers read, a secret key
   file inspected without using it. Built on rPGP; no I/O, and every size and count is capped.
