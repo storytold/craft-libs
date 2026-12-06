@@ -98,13 +98,21 @@ impl Lengths<'_> {
 
     /// As [`row`](Self::row), the field carrying the document `key` a host focuses it by.
     pub(crate) fn row_keyed(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
+        self.row_shown(ui, spec, key, false)
+    }
+
+    /// As [`row_keyed`](Self::row_keyed); with `auto` the field holds no number and reads "(Auto)" in place of the
+    /// value (an automatic leading over several font sizes). A number typed or stepped still reports as usual.
+    fn row_shown(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>, auto: bool) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
-        let points = value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value))));
+        let points = if auto { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
             let field = length_field(self.unit, label.clone(), points, range.clone())
                 .presets(presets)
                 .scrub_by_label()
                 .mixed_word(true)
+                .automatic(auto)
+                .derived(auto)
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field);
             let field = match key {
@@ -248,7 +256,8 @@ pub(crate) fn leading_menu(words: &CharacterWords, leading: Option<Leading>, siz
     [auto, Entry::separator()].into_iter().chain(sizes.iter().cloned()).collect()
 }
 
-/// The leading field: a number in points, or Auto, which shows the font size times the auto-leading.
+/// The leading field: a number in points, or Auto, which shows the font size times the auto-leading; Auto over a
+/// mixed size has no one number to show and reads "(Auto)" (the leading itself is not mixed).
 pub(crate) fn leading_row(
     lengths: &Lengths<'_>,
     ui: &mut Ui,
@@ -278,8 +287,9 @@ pub(crate) fn leading_row_keyed(
         Some(Leading::Auto) => size.map(|size| size * AUTO_LEADING),
         None => None,
     };
+    let auto_over_mixed_size = leading == Some(Leading::Auto) && size.is_none();
     let row = LengthRow { label: words.leading.clone(), side, value, range: LEADING_RANGE, presets, disabled: None };
-    let (event, picked) = lengths.row_keyed(ui, row, key);
+    let (event, picked) = lengths.row_shown(ui, row, key, auto_over_mixed_size);
     let mut edits: Vec<_> = number_change(event, |points| CharacterChange::Leading(Leading::Fixed(points))).into_iter().collect();
     if picked == Some(NumberPick::Choice(AUTO_ROW)) {
         edits.push(picked_event(CharacterChange::Leading(Leading::Auto), words.leading.as_str()));

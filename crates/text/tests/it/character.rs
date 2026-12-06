@@ -245,6 +245,57 @@ fn the_digits_select_reports_the_picked_tag() {
     assert_eq!(picked, vec![CharacterChange::Digits("devanagari".to_owned())]);
 }
 
+/// Several layers with auto leading and different sizes: the leading is Auto, not mixed, so the leading field reads
+/// "(Auto)" while the size field reads Mixed. One size keeps showing the worked-out leading (36 pt × 120 % = 43.2).
+#[trial]
+fn auto_leading_over_a_mixed_size_reads_auto() {
+    let shown_in = |size: Option<f32>| {
+        let values = CharacterValues { size, leading: Some(Leading::Auto), kerning: Some(Kerning::Metrics), ..CharacterValues::default() };
+        let mut fixture = Fixture::new(move |ui| {
+            CharacterControls::new("Character", &values, &[], &[]).show(ui);
+        });
+        fixture.room(vec2(402.0, 600.0)).settle();
+        let in_field = |label: &str| {
+            let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field is shown")).rect;
+            let texts = fixture.texts();
+            texts.iter().filter(|run| field.contains_rect(run.rect) && !run.text.is_empty()).map(|run| run.text.clone()).collect::<Vec<_>>()
+        };
+        (in_field("Font size"), in_field("Leading"))
+    };
+    let (size, leading) = shown_in(None);
+    assert!(size.iter().any(|text| text == "Mixed"), "the size reads Mixed: {size:?}");
+    assert!(leading.iter().any(|text| text == "(Auto)"), "the leading reads (Auto): {leading:?}");
+    assert!(!leading.iter().any(|text| text == "Mixed" || text == "pt"), "the leading reads no Mixed and no unit: {leading:?}");
+    let (_, leading) = shown_in(Some(36.0));
+    // The decimal separator is the locale's ("43,2" in German).
+    assert!(leading.iter().any(|text| text.replace(',', ".") == "43.2"), "one size shows its auto leading: {leading:?}");
+    assert!(!leading.iter().any(|text| text == "(Auto)"), "one size shows no (Auto): {leading:?}");
+}
+
+/// A number typed into the "(Auto)" leading field sets a fixed leading.
+#[trial]
+fn a_number_typed_over_auto_leading_sets_a_fixed_leading() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+
+    let values = CharacterValues { size: None, leading: Some(Leading::Auto), ..CharacterValues::default() };
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+        sink.borrow_mut().extend(out.edits);
+    });
+    fixture.room(vec2(402.0, 600.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field is shown");
+    fixture.click(&leading).settle();
+    fixture.type_text("30").key(Key::Enter, Modifiers::NONE).settle();
+    let changes: Vec<CharacterChange> = edits.borrow().iter().filter_map(|e| e.value().cloned()).collect();
+    assert!(changes.contains(&CharacterChange::Leading(Leading::Fixed(30.0))), "typing 30 sets a fixed leading: {changes:?}");
+}
+
 #[trial]
 fn character_scale_menus_apply_the_selected_percentage() {
     use craft_text::ui::character::CharacterChange;
