@@ -621,6 +621,7 @@ pub(crate) struct RowOptions {
     /// The radio option or Bool row this row stands under ([`Param::under_option`], [`Param::under_row`]).
     under_option: Option<String>,
     not_remembered: bool,
+    remember_text: bool,
     /// The lines a multi-line text row shows.
     lines: Option<usize>,
     /// The most characters a text row takes ([`Param::max_chars`]).
@@ -642,6 +643,8 @@ pub(crate) struct RowOptions {
     option_icons: Vec<(String, IconSpec<'static>)>,
     /// The row's select has a search field.
     searchable: bool,
+    /// A choice row leaves closed-field Enter to the enclosing form.
+    choice_submits_on_enter: bool,
     /// The indexes of the options a choice row draws a separator before ([`Param::separated_at`]).
     separated_at: Vec<usize>,
     /// The option of a choice row that picks a colour ([`Param::option_picks_color`]).
@@ -1026,6 +1029,15 @@ impl Param {
     #[must_use]
     pub fn searchable(mut self) -> Self {
         self.options.get_or_insert_default().searchable = true;
+        self
+    }
+
+    /// Leaves Enter on a closed `Choice` row to the enclosing form's default action. Off by
+    /// default: Enter opens the list. Space and Alt+Down still open it; Enter in the open popup
+    /// chooses its highlighted entry without submitting the form. Other row kinds are unchanged.
+    #[must_use]
+    pub fn choice_submits_on_enter(mut self, on: bool) -> Self {
+        self.options.get_or_insert_default().choice_submits_on_enter = on;
         self
     }
 
@@ -1542,6 +1554,18 @@ impl Param {
         self
     }
 
+    /// Includes a text row in this form's remembered values. Text is otherwise excluded, so document-specific
+    /// names and paths do not leak into unrelated openings. `not_remembered` still takes precedence.
+    #[must_use]
+    pub fn remember_text(mut self) -> Self {
+        self.options.get_or_insert_default().remember_text = true;
+        self
+    }
+
+    pub(crate) fn remembers_text(&self) -> bool {
+        self.option().remember_text && matches!(self.kind, ParamKind::Text { .. })
+    }
+
     /// Leaves the row out of the remembered values: a choice that refers to something in the document (a depth
     /// channel, a menu of open documents) opens from its default every time.
     #[must_use]
@@ -1786,6 +1810,11 @@ impl RowOptions {
     /// Whether a choice row's select has a search field.
     pub(crate) fn searchable(&self) -> bool {
         self.searchable
+    }
+
+    /// Whether closed-field Enter belongs to the enclosing form.
+    pub(crate) fn choice_submits_on_enter(&self) -> bool {
+        self.choice_submits_on_enter
     }
 
     /// Whether a choice row's list has a separator before the option at `index`.
