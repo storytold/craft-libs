@@ -227,12 +227,12 @@ impl Haptics {
     }
 
     /// Turns the app's pulses on or off (its preferences), whatever Windows' setting says. Turning
-    /// them off also stops what is playing.
+    /// them off also stops what is playing. Cheap to call every frame: only a change does anything.
     pub fn set_enabled(&self, on: bool) {
         #[cfg(target_os = "windows")]
         {
-            self.enabled.store(on, std::sync::atomic::Ordering::Relaxed);
-            if !on {
+            let was = self.enabled.swap(on, std::sync::atomic::Ordering::Relaxed);
+            if was && !on {
                 self.stop();
             }
         }
