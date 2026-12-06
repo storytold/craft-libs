@@ -287,8 +287,17 @@ fn no_color_is_white_with_a_red_diagonal() {
         egui::Shape::Path(path) => path.stroke.color == egui::epaint::ColorMode::Solid(egui::Color32::from_rgb(0xe0, 0x20, 0x20)),
         _ => false,
     });
+    let ends = shapes.iter().find_map(|shape| match shape {
+        egui::Shape::LineSegment { points, .. } => Some(*points),
+        egui::Shape::Path(path) => (path.points.len() >= 2).then(|| [path.points[0], *path.points.last().unwrap()]),
+        _ => None,
+    });
     assert!(white, "the No Color well is white");
     assert!(red, "the No Color diagonal is red");
+    let [from, to] = ends.expect("the No Color diagonal");
+    let middle = fill.center();
+    assert!(from.x < middle.x && from.y > middle.y, "the diagonal starts in the well's lower left: {from:?} in {fill:?}");
+    assert!(to.x > middle.x && to.y < middle.y, "the diagonal ends in the well's upper right: {to:?} in {fill:?}");
 }
 
 /// A pair in a column narrower than its wells (a one-column tool rail) draws smaller wells, still offset, and keeps
