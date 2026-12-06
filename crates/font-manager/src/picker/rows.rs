@@ -299,6 +299,10 @@ fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut b
         if similar != filters.similar.is_some() {
             filters.similar = similar.then(|| current.to_owned());
         }
+        // The similar view lists families like one, so its filter row says which one the list starts from.
+        if let Some(reference) = filters.similar.as_ref() {
+            Text::new(Label::from(words.similar_header.fill(&[("family", reference.as_str())]))).show(ui);
+        }
         if !scripts.is_empty() {
             let entries: Vec<Entry<Option<FontScript>>> = std::iter::once(Entry::new(None, words.all_scripts.clone()))
                 .chain(scripts.iter().map(|s| Entry::new(Some(*s), script_label(*s, words))))

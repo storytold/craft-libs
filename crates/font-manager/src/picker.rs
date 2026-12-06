@@ -147,6 +147,8 @@ craft_ui::words! {
         figures_oldstyle: "fontPicker.figuresOldstyle" = "Oldstyle";
         /// The similar-fonts chip, with `{family}` for the reference family.
         similar_to: template "fontPicker.similarTo" = "≈ {family}";
+        /// The `Toolbar` layout's name of the similar view, with `{family}` for the reference family.
+        similar_header: template "fontPicker.similarHeader" = "Similar to {family}...";
         clear_similar: "fontPicker.clearSimilar" = "Clear Similar Fonts";
         /// The name of a row's show-similar action, with `{row}` for the row's label.
         show_similar: template "fontPicker.showSimilar" = "Show fonts similar to {row}";
