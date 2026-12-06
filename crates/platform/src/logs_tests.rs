@@ -488,6 +488,67 @@ fn an_appended_file_counts_its_bytes_toward_the_cap() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A file capped by an earlier run gets no second cap note when a restart attaches it again, even
+// when one oversized line capped it well below the size cap; a file below the cap still appends.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_capped_file_stays_capped_after_a_restart() {
+    let dir = temp_dir("restart-capped");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let open = |path: &Path| File::options().create(true).read(true).append(true).open(path).expect("open");
+    let note = "log file reached 16 bytes; later records go to standard error only\n";
+
+    let full = dir.join("photocraft-1.log");
+    let mut first = Sink::new(16);
+    first.attach(open(&full));
+    first.write("12345678\n");
+    first.write("abcdefghij\n");
+    drop(first);
+    let capped = read(&full);
+    assert_eq!(capped, format!("12345678\n{note}"));
+    for _ in 0..3 {
+        let mut again = Sink::new(16);
+        again.write("kept before attaching\n");
+        again.attach(open(&full));
+        again.write("x\n");
+        drop(again);
+    }
+    assert_eq!(read(&full), capped, "one cap note and no growth");
+
+    let oversized = dir.join("photocraft-2.log");
+    let mut first = Sink::new(16);
+    first.attach(open(&oversized));
+    first.write("a line far longer than the cap\n");
+    drop(first);
+    assert_eq!(read(&oversized), note, "capped at 0 bytes of records");
+    let mut again = Sink::new(16);
+    again.attach(open(&oversized));
+    again.write("x\n");
+    drop(again);
+    assert_eq!(read(&oversized), note);
+
+    let below = dir.join("photocraft-3.log");
+    std::fs::write(&below, "1234\n").expect("write");
+    let mut again = Sink::new(16);
+    again.attach(open(&below));
+    again.write("5678\n");
+    drop(again);
+    assert_eq!(read(&below), "1234\n5678\n");
+
+    // A write-only handle at the end of the file keeps its position through the check.
+    let write_only = dir.join("photocraft-4.log");
+    let earlier = format!("{}\n", "1".repeat(99));
+    std::fs::write(&write_only, &earlier).expect("write");
+    let mut file = File::options().write(true).open(&write_only).expect("open");
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::End(0)).expect("seek");
+    let mut again = Sink::new(1000);
+    again.attach(file);
+    again.write("5678\n");
+    drop(again);
+    assert_eq!(read(&write_only), format!("{earlier}5678\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // A restart that fails to start the replacement takes the owner lock back, so the next start
 // writes its own pid log and leaves this run's live log in place.
 #[cfg(not(target_arch = "wasm32"))]

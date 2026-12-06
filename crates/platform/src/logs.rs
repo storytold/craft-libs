@@ -215,7 +215,12 @@ fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
         let path = dir.join(names.instance_log(pid));
         // Appended to, never truncated: on Unix a restart keeps its pid, and the run it replaces
         // wrote this file.
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        // Readable as well, so that attaching can see whether the earlier run capped the file.
+        // A file that allows writing but not reading is still appended to, without that check.
+        let file = match OpenOptions::new().create(true).read(true).append(true).open(&path) {
+            Ok(file) => file,
+            Err(_) => OpenOptions::new().create(true).append(true).open(&path)?,
+        };
         return Ok(LogFile { path, file, owner: held.then_some(lock) });
     }
     // This start holds the owner lock (or the file system has no locks).
@@ -260,6 +265,37 @@ fn prune_instance_logs(dir: &Path, names: LogNames) {
     }
 }
 
+/// The line that ends a file at its size cap.
+#[cfg(not(target_arch = "wasm32"))]
+fn cap_note(max_bytes: u64) -> String {
+    format!("log file reached {max_bytes} bytes; later records go to standard error only\n")
+}
+
+/// Whether `file` (`len` bytes long) ends with the line [`cap_note`]`(max_bytes)`, written when
+/// the bytes before it were at most `max_bytes`. A file that cannot be read counts as not capped.
+/// The file position is restored afterwards.
+#[cfg(not(target_arch = "wasm32"))]
+fn ends_with_cap_note(file: &File, len: u64, max_bytes: u64) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let note = cap_note(max_bytes);
+    let note_len = u64::try_from(note.len()).unwrap_or(u64::MAX);
+    let Some(before) = len.checked_sub(note_len) else { return false };
+    if before > max_bytes {
+        return false;
+    }
+    // The note and the byte before it, which must be a newline unless the note starts the file.
+    let start = before.saturating_sub(1);
+    let mut reader = file;
+    let Ok(position) = reader.stream_position() else { return false };
+    let mut tail = Vec::new();
+    let read = reader.seek(SeekFrom::Start(start)).is_ok() && reader.take(len - start).read_to_end(&mut tail).is_ok();
+    if reader.seek(SeekFrom::Start(position)).is_err() || !read {
+        return false;
+    }
+    let body = if before == 0 { &tail[..] } else { tail.strip_prefix(b"\n").unwrap_or(&[]) };
+    body == note.as_bytes()
+}
+
 impl Sink {
     #[cfg(not(target_arch = "wasm32"))]
     fn append(&mut self, line: &str) {
@@ -270,7 +306,7 @@ impl Sink {
         let len = u64::try_from(line.len()).unwrap_or(u64::MAX);
         let text = if self.written.saturating_add(len) > self.max_bytes {
             self.capped = true;
-            format!("log file reached {} bytes; later records go to standard error only\n", self.max_bytes)
+            cap_note(self.max_bytes)
         } else {
             self.written = self.written.saturating_add(len);
             line.to_owned()
@@ -388,12 +424,21 @@ impl Sink {
     /// `{n} earlier log lines were dropped before the log file was opened\n`. A line that would
     /// take the file past `max_bytes` is replaced by
     /// `log file reached {max_bytes} bytes; later records go to standard error only\n` and nothing
-    /// follows it. A write error drops the file and stops keeping lines (no file will come).
+    /// follows it. A file that already ends with that note gets nothing more, and the kept lines
+    /// are dropped. A write error drops the file and stops keeping lines (no file will come).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn attach(&mut self, file: File) {
         // pc: apps/photocraft/src/logging.rs:280
         // A file appended to (a restart's instance log) counts the bytes it already holds.
         self.written = file.metadata().map_or(0, |m| m.len());
+        // A file that already ends with the cap note was capped by the run before this one: write
+        // nothing more to it, so each restart does not add another note.
+        if ends_with_cap_note(&file, self.written, self.max_bytes) {
+            self.pending = Vec::new();
+            self.dropped = 0;
+            self.capped = true;
+            return;
+        }
         self.file = Some(file);
         for line in std::mem::take(&mut self.pending) {
             self.append(&line);
