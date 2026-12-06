@@ -362,7 +362,8 @@ impl<'a> LevelsEditor<'a> {
     }
 
     /// The kept range of `levels` in the bin positions of a plot of `bins` bins: its edges fall at the input thumbs'
-    /// fractions of the range, which the plot spans. `None` without [`transfer`](Self::transfer) or bins.
+    /// fractions of the range, which the plot spans. Thumbs less than a bin apart keep the bin from the black thumb on.
+    /// `None` without [`transfer`](Self::transfer) or bins.
     fn kept(&self, levels: &Levels, bins: usize) -> Option<LevelRange> {
         if !self.transfer || bins == 0 {
             return None;
@@ -370,7 +371,8 @@ impl<'a> LevelsEditor<'a> {
         let (start, end) = self.ends();
         let fraction = |v: f64| if end > start { ((v - start) / (end - start)).clamp(0.0, 1.0) as f32 } else { 0.0 };
         let n = bins as f32;
-        Some(LevelRange::new(fraction(levels.in_black) * n, fraction(levels.in_white) * n - 1.0))
+        let black = fraction(levels.in_black) * n;
+        Some(LevelRange::new(black, (fraction(levels.in_white) * n - 1.0).max(black)))
     }
 
     /// The input row showing `shown`: black and white ordered a gap apart, the gamma thumb placed by them.
@@ -675,5 +677,22 @@ impl Component for LevelsEditor<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> LevelsEditorOutput {
         LevelsEditorOutput { edit: cx.edit_response(), clipping: self.clip }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_ui::testing::trial;
+
+    #[trial]
+    fn kept_band_inside_one_bin_starts_at_the_black_thumb() {
+        // Black and white half a bin apart inside one bin of a 256-bin plot over 0..=255.
+        let bin = 255.0 / 256.0;
+        let levels = Levels::new(100.25 * bin, 1.0, 100.75 * bin, 0.0, 255.0);
+        let editor = LevelsEditor::new("Levels", Bind::given(levels)).transfer();
+        let Some(kept) = editor.kept(&levels, 256) else { panic!("a transfer editor with bins has a kept range") };
+        assert!((kept.start - 100.25).abs() < 1e-3, "the band starts at the black thumb, not before it: {kept:?}");
+        assert!(kept.end >= kept.start, "the band's end is not before its start: {kept:?}");
     }
 }

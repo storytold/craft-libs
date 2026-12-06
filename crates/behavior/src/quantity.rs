@@ -3,12 +3,10 @@
 
 use crate::codec::NotAValue;
 
-/// First code point of each supported digit block; each block has ten consecutive digits.
-const DIGIT_BLOCKS: [u32; 5] = [0x30, 0x660, 0x6F0, 0x966, 0xFF10];
-
-/// The value of a decimal digit of any supported script.
+/// The value of a decimal digit of any script ([`craft_i18n::decimal_digit`]: ASCII, Arabic-Indic, Persian,
+/// Devanagari, Bengali, Gujarati, Tamil, Thai, full-width and the rest).
 pub(crate) fn digit(c: char) -> Option<u32> {
-    DIGIT_BLOCKS.iter().find_map(|&zero| (zero..zero + 10).contains(&(c as u32)).then(|| c as u32 - zero))
+    craft_i18n::decimal_digit(c).map(|d| u32::from(d.value))
 }
 
 /// Whether `c` can be part of a unit spelling: a letter or a symbol that stands for a unit (`%`, `°`). `×` is the
@@ -40,7 +38,8 @@ struct Unit {
 /// Grammar: `expr = term (('+' | '-') term)*`, `term = factor (('*' | '/' | 'x' | 'X' | '×') factor)*`,
 /// `factor = ('-' | '+')? (number unit? | '(' expr ')')`. A factor after `*`, `/`, `x` or `×` may be a percentage
 /// (`3cm*50%` is 1.5 cm), whatever `%` means elsewhere. Text that starts with `+`, `*` or `/` is relative: it
-/// applies to the start value (`+5` adds 5, `*2` doubles). A leading `-` is a negative number. A unit is the longest
+/// applies to the start value (`+5` adds 5, `*2` doubles), unless [`Reader::leading_plus_absolute`] makes `+` a sign.
+/// A leading `-` is a negative number. A unit is the longest
 /// registered spelling at the start of the letters after a number, so `2inx3` is `2in` times 3 and `2px` stays a
 /// quantity when `px` is registered. A registered spelling that starts with `/` (`/in`) is a unit when the letters after
 /// the `/` start it, so `40/in` is 40 of it; any other `/` divides (`80/2`). A group separator counts only before
@@ -52,15 +51,29 @@ pub struct Reader {
     units: Vec<Unit>,
     /// The factor of a number with no unit ([`Reader::bare`]).
     bare: f64,
+    leading_plus_absolute: bool,
 }
 
 impl Default for Reader {
     fn default() -> Self {
-        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0 }
+        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false }
     }
 }
 
 impl Reader {
+    /// Treats a leading `+` as the number's sign instead of an addition to `start`. Off by default.
+    /// Expressions and leading `*` and `/` retain their ordinary grammar.
+    #[must_use]
+    pub fn leading_plus_absolute(mut self, on: bool) -> Self {
+        self.leading_plus_absolute = on;
+        self
+    }
+
+    /// Whether a leading `+` is an absolute sign.
+    pub fn leading_plus_is_absolute(&self) -> bool {
+        self.leading_plus_absolute
+    }
+
     /// A reader for plain numbers written with `.` as the decimal separator.
     pub fn new() -> Self {
         Self::default()
@@ -129,7 +142,8 @@ impl Reader {
         let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
         let mut parse = Parse { reader: self, chars: &chars, at: 0, tag: None };
         let value = match (chars.first(), start) {
-            (Some('+' | '*' | '/'), Some(start)) => parse.expr_from(start)?,
+            (Some('+'), Some(start)) if !self.leading_plus_absolute => parse.expr_from(start)?,
+            (Some('*' | '/'), Some(start)) => parse.expr_from(start)?,
             _ => parse.expr()?,
         };
         (parse.at == chars.len() && value.is_finite()).then_some((value, parse.tag)).ok_or(NotAValue)
@@ -252,9 +266,14 @@ impl Parse<'_> {
     fn number(&mut self) -> Result<f64, NotAValue> {
         let mut text = String::new();
         let mut seen_decimal = false;
+        // One number's digits come from one set: `1٢` is refused, as craft-i18n's `parse_number` refuses it.
+        let mut set = None;
         while let Some(c) = self.peek() {
-            if let Some(d) = digit(c) {
-                text.push(char::from_digit(d, 10).ok_or(NotAValue)?);
+            if let Some(d) = craft_i18n::decimal_digit(c) {
+                if *set.get_or_insert(d.set) != d.set {
+                    return Err(NotAValue);
+                }
+                text.push(d.ascii());
             } else if c == self.reader.decimal && !seen_decimal {
                 seen_decimal = true;
                 text.push('.');
@@ -328,6 +347,20 @@ mod tests {
     }
 
     #[test]
+    fn absolute_plus_is_opt_in_and_preserves_the_rest_of_the_grammar() {
+        let relative = Reader::new().unit("px", 1.0);
+        let absolute = relative.clone().leading_plus_absolute(true);
+        assert_eq!(relative.read("+4", Some(10.0)), Ok(14.0));
+        assert_eq!(absolute.read("+4", Some(10.0)), Ok(4.0));
+        assert_eq!(absolute.read(" + 4px ", Some(10.0)), Ok(4.0));
+        for (text, expected) in [("10+5", 15.0), ("2*3", 6.0), ("70-3", 67.0), ("100/4", 25.0), ("*2", 20.0), ("/2", 5.0)] {
+            assert_eq!(absolute.read(text, Some(10.0)), Ok(expected), "{text}");
+            assert_eq!(relative.read(text, Some(10.0)), Ok(expected), "{text}");
+        }
+        assert_eq!(absolute.leading_plus_absolute(false).read("+4", Some(10.0)), Ok(14.0));
+    }
+
+    #[test]
     fn times_signs_and_bare_numbers_read_through_the_grammar() {
         let near = |reader: &Reader, text: &str, want: f64| {
             let got = reader.read(text, None).unwrap_or(f64::NAN);
@@ -378,5 +411,21 @@ mod tests {
         for bad in ["1.2", "1.2345", "×3", "x3"] {
             assert_eq!(german.read(bad, None), Err(NotAValue), "{bad:?} is not a value");
         }
+    }
+
+    /// Gujarati, Bengali, Tamil and Thai digits read as ASCII digits do, in numbers, units and expressions; one number
+    /// mixing two digit sets is refused, while each number of an expression may use its own.
+    #[test]
+    fn every_scripts_digits_read_and_one_number_keeps_to_one_set() {
+        let reader = Reader::new().unit("mm", 2.0).split_unit("p", 12.0, 1.0, 0);
+        for (ascii, native) in [("12.5 mm", "૧૨.૫ mm"), ("12.5 mm", "১২.৫ mm"), ("45*2", "௪௫*௨"), ("(1+2)*3", "(๑+๒)*๓"), ("2p6", "૨p૬")]
+        {
+            assert!(reader.read(ascii, None).is_ok(), "{ascii:?}");
+            assert_eq!(reader.read(native, None), reader.read(ascii, None), "{native:?} vs {ascii:?}");
+        }
+        for mixed in ["1૨", "૧२", "१.5", "૧૨.५ mm", "٣4"] {
+            assert_eq!(reader.read(mixed, None), Err(NotAValue), "{mixed:?}");
+        }
+        assert_eq!(reader.read("૧૨+3", None), reader.read("12+3", None));
     }
 }
