@@ -342,10 +342,11 @@ fn saturation_above_white(image: &RawImage) -> Option<f32> {
     if !usable {
         return None;
     }
-    // coarse bins over the upper half of the range (down to the stated level when that is lower), so the bins under
-    // a plateau just over the stated level can still serve as its reference
-    let base = (black + 0.5 * (full - black)).min(white).floor() as usize;
+    // coarse bins over the upper half of the range, reaching `PLATEAU_REFERENCE` + 1 bins under the stated level when
+    // that is lower, so a plateau just over a low stated level has its full reference too
     let bin = ((ABOVE_BIN * (full - black)) as usize).max(1);
+    let under = ((PLATEAU_REFERENCE + 1) * bin) as f32;
+    let base = (black + 0.5 * (full - black)).min(white - under).max(black).floor() as usize;
     let top = full as usize;
     let bins = top.saturating_sub(base) / bin + 1;
     let mut hist = vec![[0u64; 3]; bins];
@@ -397,8 +398,9 @@ fn saturation_above_white(image: &RawImage) -> Option<f32> {
         })?;
         let peak = (top.saturating_sub(2).max(first)..=top).max_by_key(|&i| (count(i), i))?;
         let n = count(peak);
-        let reference =
-            (peak.saturating_sub(1 + PLATEAU_REFERENCE)..peak.saturating_sub(1)).map(count).sum::<u64>() as f64 / PLATEAU_REFERENCE as f64;
+        // the mean of the bins the reference range holds: fewer than `PLATEAU_REFERENCE` only next to black
+        let below = peak.saturating_sub(1 + PLATEAU_REFERENCE)..peak.saturating_sub(1);
+        let reference = below.clone().map(count).sum::<u64>() as f64 / below.len().max(1) as f64;
         let spike = PLATEAU_SPIKE * reference.max(1.0);
         let beyond: u64 = (peak + 3..bins).map(count).sum();
         if (n as f64) < spike || n < PLATEAU_MIN || beyond as f64 > PLATEAU_MAX_ABOVE * n as f64 {
@@ -1050,6 +1052,40 @@ mod tests {
         let mut r = mosaic(2048.0, 14558.0, |x, y| ramp(2048.0, 15800.0, x, y) as u16);
         assert!(!extend_white(&mut r));
         assert_eq!((r.white_at(0), r.color.baseline_exposure), (14558.0, 0.0));
+    }
+
+    /// A stated level of 8000, under the middle of the range: light spreads evenly over the 10 bins under it and the 4
+    /// over it, one column pair per bin, and ends in a fifth bin holding `top` pairs.
+    fn low_stated_level(top: usize) -> RawImage {
+        let b = bin(2048.0) as usize;
+        mosaic(2048.0, 8000.0, |x, _| {
+            let p = x / 2;
+            let v = match p {
+                0..4 => 8000 + p * b + 50,
+                _ if p < 4 + top => 8000 + 4 * b + 10 + (p - 4) * 90 / top,
+                _ if p < 14 + top => 8000 + 50 - (p - 3 - top) * b,
+                _ => 3000,
+            };
+            v as u16
+        })
+    }
+
+    /// A bin twice as full as the light under it is a shoulder, not a pile-up, also just over a low stated level, where
+    /// the reference bins used to run out at the stated level while their sum was still divided by 8 (review on #5229:
+    /// the level was raised to 8444).
+    #[test]
+    fn a_shoulder_just_over_a_low_stated_level_is_no_pile_up() {
+        let mut r = low_stated_level(2);
+        assert_eq!(saturation_above_white(&r), None);
+        assert!(!extend_white(&mut r));
+    }
+
+    /// The same light piling up four times as thick is found, its reference reaching under the stated level.
+    #[test]
+    fn a_pile_up_just_over_a_low_stated_level_is_found() {
+        let level = saturation_above_white(&low_stated_level(4)).expect("found");
+        let b = bin(2048.0).floor();
+        assert!((8000.0 + 3.0 * b..=8000.0 + 5.0 * b).contains(&level), "{level}");
     }
 
     #[test]
