@@ -701,20 +701,38 @@ fn the_new_document_fields_run_background_before_the_advanced_ones_and_save_sits
     assert!(!fixture.texts().iter().any(|run| run.text.starts_with("Save ")), "the save control is an icon, with no text");
 }
 
-/// The images of the textured meshes centred in `rect`, using each mesh's atlas UVs.
-/// Several icons share one texture, so the last upload for a texture is not necessarily the icon that mesh paints.
-fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<egui::ColorImage> {
+/// The images of the textured meshes centred in `rect`, as the recorded frames uploaded them; the font atlas is left out.
+/// Icons share atlas pages, so each image is the region of its page that the mesh's UVs cover, after every upload to that page.
+fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<egui::ColorImage>> {
     fn meshes(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<(egui::TextureId, egui::Rect)>) {
         for shape in shapes {
             match shape {
                 egui::Shape::Vec(inner) => meshes(inner, rect, out),
                 egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && rect.contains(mesh.calc_bounds().center()) => {
-                    let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|v| v.uv).collect::<Vec<_>>());
-                    out.push((mesh.texture_id, uv));
+                    let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>());
+                    out.push((mesh.texture_id, uv))
                 }
                 _ => {}
             }
         }
+    }
+    /// The page that `deltas` leave: a whole-texture upload replaces it, and a patch is copied in at its position.
+    fn page(deltas: &[egui::epaint::ImageDelta]) -> Option<egui::ColorImage> {
+        let mut page: Option<egui::ColorImage> = None;
+        for delta in deltas {
+            let egui::ImageData::Color(image) = &delta.image;
+            match (delta.pos, page.as_mut()) {
+                (None, _) => page = Some(egui::ColorImage::clone(image)),
+                (Some([x, y]), Some(page)) => {
+                    for row in 0..image.size[1] {
+                        let to = (y + row) * page.size[0] + x;
+                        page.pixels[to..to + image.size[0]].copy_from_slice(&image.pixels[row * image.size[0]..(row + 1) * image.size[0]]);
+                    }
+                }
+                (Some(_), None) => return None,
+            }
+        }
+        page
     }
     let paint = fixture.take_paint().expect("recorded paint");
     let mut textures = Vec::new();
@@ -723,23 +741,12 @@ fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<egui::ColorImage>
     }
     let images = textures
         .iter()
-        .map(|(texture, uv)| {
-            let deltas = paint.textures_delta.set.get(texture).expect("the texture was uploaded");
-            let full = deltas.iter().rfind(|delta| delta.pos.is_none()).expect("the texture page was allocated");
-            let egui::ImageData::Color(page) = &full.image;
-            let min = [(uv.min.x * page.size[0] as f32).round() as usize, (uv.min.y * page.size[1] as f32).round() as usize];
-            let max = [(uv.max.x * page.size[0] as f32).round() as usize, (uv.max.y * page.size[1] as f32).round() as usize];
-            // A packed icon is uploaded as one rectangular patch. Find its most recent upload, not a sibling's.
-            deltas
-                .iter()
-                .rev()
-                .find_map(|delta| {
-                    let [x, y] = delta.pos.unwrap_or([0, 0]);
-                    let egui::ImageData::Color(image) = &delta.image;
-                    (min[0] >= x && min[1] >= y && max[0] <= x + image.size[0] && max[1] <= y + image.size[1])
-                        .then(|| image.region_by_pixels([min[0] - x, min[1] - y], [max[0] - min[0], max[1] - min[1]]))
-                })
-                .expect("the mesh's atlas rectangle was uploaded")
+        .filter_map(|(texture, uv)| paint.textures_delta.set.get(texture).and_then(|deltas| page(deltas)).map(|page| (page, *uv)))
+        .map(|(page, uv)| {
+            let [width, height] = page.size.map(|side| side as f32);
+            let (x, y) = ((uv.min.x * width).round() as usize, (uv.min.y * height).round() as usize);
+            let (w, h) = ((uv.max.x * width).round() as usize - x, (uv.max.y * height).round() as usize - y);
+            std::sync::Arc::new(page.region_by_pixels([x, y], [w, h]))
         })
         .collect();
     paint.drop_without_applying_deltas();
@@ -747,7 +754,7 @@ fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<egui::ColorImage>
 }
 
 /// The image a lone icon button paints for the catalog icon `name`.
-fn lone_icon(name: &'static str) -> Vec<egui::ColorImage> {
+fn lone_icon(name: &'static str) -> Vec<std::sync::Arc<egui::ColorImage>> {
     let mut fixture = Fixture::new(move |ui| {
         let _ = IconButton::new(IconId::new(name)).label("Probe").show(ui);
     });
