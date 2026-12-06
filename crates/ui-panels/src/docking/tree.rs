@@ -29,6 +29,7 @@ pub struct FrameRules<'a, P> {
     dock_width: Option<&'a DockWidthFn<'a, P>>,
     stripless: Option<&'a dyn Fn(&P) -> bool>,
     dock_gap: Option<f32>,
+    docks_over: bool,
 }
 
 impl<P> Clone for FrameRules<'_, P> {
@@ -43,13 +44,21 @@ impl<'a, P> FrameRules<'a, P> {
     /// Rules with the panels' `limits`. A dock is as wide as its columns' stored widths (the dock column width for
     /// a column without one) until a `dock_width` says otherwise, and every panel has a strip.
     pub fn new(limits: &'a dyn Fn(&P) -> SizeLimits) -> Self {
-        FrameRules { limits, dock_width: None, stripless: None, dock_gap: None }
+        FrameRules { limits, dock_width: None, stripless: None, dock_gap: None, docks_over: false }
     }
 
     /// The room between a dock and the node beside it, in place of the dividers' gap (`DockSizes::dock_gap`).
     #[must_use]
     pub fn dock_gap(mut self, gap: f32) -> Self {
         self.dock_gap = Some(gap);
+        self
+    }
+
+    /// Docks lie over the node beside them instead of taking room from it: that node keeps the whole rect, as revealed
+    /// docks do over a body-only window's canvas.
+    #[must_use]
+    pub fn docks_over(mut self) -> Self {
+        self.docks_over = true;
         self
     }
 
@@ -368,6 +377,13 @@ impl<P> Sizer<'_, '_, P> {
         let gap = self.rules.dock_gap.unwrap_or(self.sizes.gap);
         let room = (rect.width() - gap - self.bounds(other).min.x).clamp(0.0, rect.width());
         let width = self.rules.dock_width_of(columns, self.sizes.column).clamp(0.0, room);
+        if self.rules.docks_over {
+            let dock = match edge {
+                DockEdge::End => Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.max),
+                _ => Rect::from_min_max(rect.min, pos2(rect.left() + width, rect.bottom())),
+            };
+            return (dock, rect);
+        }
         match edge {
             DockEdge::End => (
                 Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.max),
