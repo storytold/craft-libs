@@ -599,6 +599,8 @@ pub fn rpr(src: &mut dyn Source, r: &El) -> RunProps {
             "effectLst" => {
                 let fx = effects(e);
                 p.shadow = fx.outer_shadow;
+                // A run's own list replaces inherited effects, even when it is empty.
+                p.no_shadow = p.shadow.is_none();
                 p.inner_shadow = fx.inner_shadow;
                 p.glow = fx.glow;
                 p.reflection = fx.reflection;
