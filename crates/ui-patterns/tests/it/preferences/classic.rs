@@ -114,3 +114,25 @@ fn ok_applies_and_cancel_drops_the_draft() {
     press(&mut fixture, "OK");
     assert!(model.borrow().saved, "OK applies the edit");
 }
+
+#[trial]
+fn prev_and_next_clear_search_and_step_from_the_shown_page() {
+    for (selected, query, button, expected) in [
+        ("general", "Tips", "Next", "type"),
+        ("type", "Tips", "Prev", "general"),
+        ("tools", "Snap", "Next", "tools"),
+        ("tools", "Snap", "Prev", "type"),
+        ("general", "Font", "Next", "general"),
+    ] {
+        let (mut fixture, _, state) = classic(selected);
+        let search = fixture.by_label("Search settings").expect("the search field");
+        fixture.click(&search).type_text(query).settle();
+        assert_eq!(state.borrow().search, query);
+        press(&mut fixture, button);
+        assert!(state.borrow().search.is_empty(), "{button} clears {query}");
+        assert_eq!(state.borrow().selected, expected, "{button} starts at the page the search showed");
+        for page in ["General", "Tools", "Type"] {
+            assert!(fixture.by_label(page).is_some(), "{page} is listed after clearing the search");
+        }
+    }
+}
