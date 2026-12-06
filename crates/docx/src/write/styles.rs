@@ -301,18 +301,9 @@ fn write_level(w: &mut W, i: usize, l: &Level) {
     }
     w.val("w:lvlText", &l.text);
     w.val("w:lvlJc", props::align_val(l.align));
+    let ppr = ParaProps { indent_left: Some(l.indent), indent_first: Some(-l.hanging), ..l.para.clone() };
     w.open("w:pPr", &[]);
-    if let Some(t) = l.tab.filter(|t| t.is_finite()) {
-        w.open("w:tabs", &[]);
-        w.empty("w:tab", &[("w:val", "num"), ("w:pos", &crate::units::twips(t.clamp(-1584.0, 1584.0)))]);
-        w.close("w:tabs");
-    }
-    let ind = crate::units::twips(l.indent);
-    if l.hanging >= 0.0 {
-        w.empty("w:ind", &[("w:left", &ind), ("w:hanging", &crate::units::twips(l.hanging))]);
-    } else {
-        w.empty("w:ind", &[("w:left", &ind), ("w:firstLine", &crate::units::twips(-l.hanging))]);
-    }
+    props::ppr_inner_with_num_tab(w, &ppr, false, None, l.tab);
     w.close("w:pPr");
     props::rpr(w, &l.chr);
     w.close("w:lvl");
