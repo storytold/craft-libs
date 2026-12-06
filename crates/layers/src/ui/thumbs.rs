@@ -12,6 +12,7 @@
 //! | `VectorMask` | white where it reveals, grey 128 where it hides (128 + 127 v); disabled masks still show their shape | the canvas |
 //! | `SmartFilterMask` | as `Mask` | the canvas |
 //! | `FrameContent` | a frame's content (its placed layer), as `Pixels` shows a layer; `Blank` for an empty frame | `contents` |
+//! | `SubRow { group, index }` | the picture of a sub-row whose [`SubRow::picture`](super::tree::SubRow::picture) is set; `Blank` while none is ready (the row shows its icon) | the canvas |
 //!
 //! Groups, adjustments and type layers answer [`ThumbRender::Blank`](craft_ui::primitives::textures::ThumbRender::Blank)
 //! and the row paints their kind tile; solid and gradient fills answer a small `Ready` picture.
@@ -63,7 +64,7 @@ pub struct LayerThumb<L> {
     pub layer: L,
     /// Which picture.
     pub kind: LayerThumbKind,
-    /// The frame; always [`ThumbContents::EntireDocument`] for the mask kinds.
+    /// The frame; always [`ThumbContents::EntireDocument`] for the mask and sub-row kinds.
     pub contents: ThumbContents,
 }
 
@@ -93,10 +94,9 @@ impl<L> LayerThumb<L> {
         Self { layer, kind: LayerThumbKind::FrameContent, contents }
     }
 
-    /// The picture of the `index`-th item of `group` of `layer`.
+    /// The picture of the `index`-th item of `group` of `layer`, framed by the canvas.
     pub fn sub_row(layer: L, group: SubRowGroup, index: usize) -> Self {
-        let _ = (layer, group, index);
-        todo!("ly.F8")
+        Self { layer, kind: LayerThumbKind::SubRow { group, index }, contents: ThumbContents::EntireDocument }
     }
 
     /// The thumbnail of `part`: [`pixels`](Self::pixels) for [`LayerPart::Pixels`] and a frame's

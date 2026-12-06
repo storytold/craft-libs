@@ -108,6 +108,7 @@ craft_ui::words! {
         label_color_menu: "layersPanel.labelColorMenu" = "Label Color";
         remove_row: "layersPanel.removeRow" = "Remove {row}";
         content_thumb: "layersPanel.contentThumb" = "Select the layer content ({row})";
+        frame_thumb: "layersPanel.frameThumb" = "Select the frame shape ({row})";
         mask_thumb: "layersPanel.maskThumb" = "Select the mask (Alt+click: show it in the viewport, Shift+click: switch it on or off) ({row})";
         mask_on: "layersPanel.maskOn" = "Mask on";
         mask_off: "layersPanel.maskOff" = "Mask off";
@@ -122,8 +123,8 @@ pub(super) struct Session<Id> {
     produced: Vec<Id>,
     /// The menu the last context request chose.
     menu: Option<OpenMenu<Id>>,
-    /// The eye or lock sweep in progress, with the look its claims were made for.
-    sweeps: Option<(LayerRowLook, ToggleSweeps)>,
+    /// The eye or lock sweep in progress, with the look and the eye's Alt rule its claims were made for.
+    sweeps: Option<((LayerRowLook, EyeAlt), ToggleSweeps)>,
     /// The filter the panel keeps when the app gives none.
     filter: LayerFilter,
     /// Whether the previous rows pass had no matches, even while its search was unfocused.
@@ -137,26 +138,27 @@ impl<Id> Default for Session<Id> {
 }
 
 impl<Id> Session<Id> {
-    /// The sweep readers for `look`. A look's claims are added when its readers are made, so a new look starts new ones.
-    fn sweeps_for(&mut self, look: LayerRowLook) -> &mut ToggleSweeps {
-        if self.sweeps.as_ref().is_some_and(|(held, _)| *held != look) {
+    /// The sweep readers for `look` and `eye_alt`. Their claims are added when the readers are made, so an app that
+    /// changes either option starts new ones.
+    fn sweeps_for(&mut self, look: LayerRowLook, eye_alt: EyeAlt) -> &mut ToggleSweeps {
+        let options = (look, eye_alt);
+        if self.sweeps.as_ref().is_some_and(|(held, _)| *held != options) {
             self.sweeps = None;
         }
-        &mut self.sweeps.get_or_insert_with(|| (look, ToggleSweeps::for_look(look))).1
+        &mut self.sweeps.get_or_insert_with(|| (options, ToggleSweeps::for_look(look, eye_alt))).1
     }
 }
 
-/// The host's footer (`LayersPanel::footer`).
-type FooterFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
-
-/// What fills the panel's footer slot ([`LayersPanel::footer`]).
+/// What fills the panel's footer slot ([`LayersPanel::footer`]); the panel's own buttons by default.
+#[derive(Default)]
 #[non_exhaustive]
 pub enum LayersFooter<'a> {
     /// The panel's own buttons.
+    #[default]
     Own,
     /// The host's content: the panel reports no `Footer` or `FooterDrop` and never calls `LayerTree::footer`.
     Host(Box<dyn FnMut(&mut Ui) + 'a>),
-    /// No footer region at all.
+    /// No footer region at all: the rows reach the panel's bottom edge.
     Off,
 }
 
@@ -175,10 +177,11 @@ pub enum TrailingFit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum EyeAlt {
-    /// Show only that layer.
+    /// Show only that layer ([`LayersEvent::ShowOnly`]).
     #[default]
     ShowOnly,
-    /// Report `LayersEvent::CellClick` for the host to handle.
+    /// Report [`LayersEvent::CellClick`] for the host's own rule (TextureCraft's solo, Alt+Shift without the mask);
+    /// the press switches no eye.
     Host,
 }
 
@@ -233,12 +236,15 @@ pub struct LayersPanel<'a, T: LayerTree> {
     find_name: bool,
     row_menu: Option<Box<RowMenu<'a, T::Id>>>,
     trailing: Option<Box<dyn TrailingCell<T::Id> + 'a>>,
+    trailing_fit: TrailingFit,
+    eye_alt: EyeAlt,
+    label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
-    rename: Option<T::Id>,
+    rename: Option<LayerRowKey<T::Id>>,
     document: Option<u64>,
     look: LayerRowLook,
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
-    footer: Option<FooterFn<'a>>,
+    footer: LayersFooter<'a>,
     deletable: bool,
 }
 
@@ -277,7 +283,9 @@ pub struct LayersOutput<Id> {
     /// The layer whose row is under the pointer, for the app's canvas outline of it (PhotoCraft's Move tool); `None`
     /// over an effects or Smart Filter row and away from the rows.
     pub hovered: Option<Id>,
-    /// The rect the row menu the panel reported opened on, for the host's popover placement.
+    /// While the row menu shows, the rect it opened on, in the rows' layer space, for the host's popover placement:
+    /// the empty mask slot a click opened it from, which it hangs under, or the zero-size rect at the point a context
+    /// request opened it at. `None` while no row menu shows.
     pub menu_anchor: Option<Rect>,
     /// Key focus is in the rows this pass.
     pub focused: bool,
@@ -315,12 +323,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             find_name: false,
             row_menu: None,
             trailing: None,
+            trailing_fit: TrailingFit::default(),
+            eye_alt: EyeAlt::default(),
+            label_colors: None,
             reveal: None,
             rename: None,
             document: None,
             look: LayerRowLook::default(),
             drops: None,
-            footer: None,
+            footer: LayersFooter::default(),
             deletable: false,
         }
     }
@@ -409,33 +420,33 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
-    /// The host's footer, in the panel's footer slot in place of the panel's own buttons: the panel then reports no
-    /// `Footer` or `FooterDrop` and never calls `LayerTree::footer`.
+    /// What fills the panel's footer slot: the panel's own buttons ([`LayersFooter::Own`], the default), the host's
+    /// content, with which the panel reports no `Footer` or `FooterDrop` and never calls `LayerTree::footer`, or no
+    /// footer region at all.
     pub fn footer(mut self, footer: LayersFooter<'a>) -> Self {
-        // P3(layers-w1): ly.F12 (`Off` is not honoured yet)
-        self.footer = match footer {
-            LayersFooter::Host(footer) => Some(footer),
-            LayersFooter::Own | LayersFooter::Off => None,
-        };
+        self.footer = footer;
         self
     }
 
-    /// Whether the host cell of a row drops before the name gets narrower than its least width.
-    pub fn trailing_fit(self, fit: TrailingFit) -> Self {
-        let _ = fit;
-        todo!("ly.F10")
+    /// Whether the host's component ([`trailing`](Self::trailing)) stays as the name gets narrow, the default, or drops
+    /// before the name gets narrower than its least width.
+    pub fn trailing_fit(mut self, fit: TrailingFit) -> Self {
+        self.trailing_fit = fit;
+        self
     }
 
-    /// What Alt and Alt+Shift on an eye do.
-    pub fn eye_alt(self, alt: EyeAlt) -> Self {
-        let _ = alt;
-        todo!("ly.F11")
+    /// What Alt and Alt+Shift on an eye do: show only that layer, the default, or report a
+    /// [`LayersEvent::CellClick`] for the host's own rule.
+    pub fn eye_alt(mut self, alt: EyeAlt) -> Self {
+        self.eye_alt = alt;
+        self
     }
 
-    /// The label colours the row menu offers after "None"; `LabelColor::ALL` without it.
-    pub fn label_colors(self, colors: &'a [LabelColor]) -> Self {
-        let _ = colors;
-        todo!("ly.F13")
+    /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None", in this order;
+    /// `LabelColor::ALL` without it.
+    pub fn label_colors(mut self, colors: &'a [LabelColor]) -> Self {
+        self.label_colors = Some(colors);
+        self
     }
 
     /// Delete or Backspace in the rows reports [`LayersEvent::Delete`]; off by default.
@@ -452,9 +463,10 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
-    /// The host's component at each layer row's trailing end, after the indicators and never dropped for the name
-    /// (Illustrator's target circle, a selection square): `build` makes the layer's component and `output` gets what
-    /// it reports, with the layer, in the pass it is shown.
+    /// The host's component at the trailing end of each layer row and sub-row, after the indicators (Illustrator's
+    /// target circle, a selection square, TextureCraft's blend pair): `build` makes the row's component, or `None` for a
+    /// row without one, and `output` gets what it reports, with the row, in the pass it is shown. It stays as the name
+    /// gets narrow unless [`trailing_fit`](Self::trailing_fit) says otherwise.
     pub fn trailing<C: Show + 'a>(
         mut self,
         build: impl Fn(&LayerRowKey<T::Id>, &LayerInfo) -> Option<C> + 'a,
@@ -479,11 +491,11 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
-    /// Opens the rename field of `layer`'s row this pass, where the layer is renamable: the app calls
-    /// it in the pass it handles its Rename Layer command from the row menu.
+    /// Opens the rename field of `row` this pass, where it is a renamable layer row or a sub-row whose
+    /// [`SubRow::renamable`](super::tree::SubRow::renamable) is set: the app calls it in the pass it handles its Rename
+    /// command from the row menu, and again until [`LayersOutput::requests_taken`].
     pub fn start_rename(mut self, row: LayerRowKey<T::Id>) -> Self {
-        // P3(layers-w1): ly.F14 (a sub-row renames through its layer until the writer widens `rename`)
-        self.rename = Some(row.layer().clone());
+        self.rename = Some(row);
         self
     }
 
@@ -504,12 +516,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             find_name,
             row_menu,
             trailing,
+            trailing_fit,
+            eye_alt,
+            label_colors,
             reveal,
             rename,
             document,
             look,
             drops,
-            footer: mut host_footer,
+            mut footer,
             deletable,
         } = self;
         let tree: &T = tracked;
@@ -534,6 +549,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             lock_column,
             visibility_key,
             trailing: trailing.as_deref(),
+            trailing_fit,
+            eye_alt,
+            label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
             deletable,
@@ -544,7 +562,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         let filter_focused = Cell::new(false);
         let unlock_label = words.unlock_layer.clone();
 
-        let mut shown = Stack::new()
+        let mut stack = Stack::new()
             .fill()
             .command_scope(LayersPanelKeys::SCOPE)
             .header(|ui, stack| {
@@ -599,46 +617,49 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                     let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
                     events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
                 }
-            })
-            .footer(|ui, _| match host_footer.as_mut() {
-                Some(footer) => footer(ui),
-                None => {
+            });
+        // `Off` declares no footer region, so the rows reach the panel's bottom edge.
+        if !matches!(footer, LayersFooter::Off) {
+            stack = stack.footer(|ui, _| match &mut footer {
+                LayersFooter::Host(host) => host(ui),
+                LayersFooter::Own | LayersFooter::Off => {
                     let out = show_footer(ui, &cx, &words);
                     events.borrow_mut().extend(out);
                 }
-            })
-            .show(ui, |ui, stack| {
-                let filter = current.borrow().clone();
-                let plan = reveal_plan(tree, reveal.clone());
-                let rows = LayerRows::new(stack, tracked, &filter, &plan.opened());
-                let session = stack.memory::<Session<T::Id>>();
-                if let Some(layer) = rename.clone() {
-                    start_rename(ui, list, layer);
-                }
-                let body = show_body(
-                    ui,
-                    &cx,
-                    &rows,
-                    session,
-                    &plan,
-                    no_matches_message.as_ref().map(|message| (message, filter_focused.get())),
-                    &unlock_label,
-                );
-                let menus = show_row_menus(ui, &cx, &body.response, row_menu.as_deref(), session);
-                let focused = body.response.has_focus();
-                let mut reported = body.events;
-                reported.extend(menus);
-                while let Some((key, _)) = stack.take_command::<LayersPanelKeys>() {
-                    reported.extend(key.event(tree));
-                }
-                (reported, body.drop_preview, body.hovered, focused)
             });
+        }
+        let mut shown = stack.show(ui, |ui, stack| {
+            let filter = current.borrow().clone();
+            let plan = reveal_plan(tree, reveal.clone());
+            let rows = LayerRows::new(stack, tracked, &filter, &plan.opened());
+            let session = stack.memory::<Session<T::Id>>();
+            if let Some(row) = rename.as_ref() {
+                start_rename(ui, list, row);
+            }
+            let body = show_body(
+                ui,
+                &cx,
+                &rows,
+                session,
+                &plan,
+                no_matches_message.as_ref().map(|message| (message, filter_focused.get())),
+                &unlock_label,
+            );
+            let menus = show_row_menus(ui, &cx, &body.response, row_menu.as_deref(), session);
+            let focused = body.response.has_focus();
+            let mut reported = body.events;
+            reported.extend(menus.events);
+            while let Some((key, _)) = stack.take_command::<LayersPanelKeys>() {
+                reported.extend(key.event(tree));
+            }
+            (reported, body.drop_preview, body.hovered, focused, menus.anchor)
+        });
         let requests_taken = shown.settle(|_, _| ()).is_some();
         // Only the real run's result comes back, so the reveal's opens and the list's events are reported once.
         let mut events = events.into_inner();
-        let (body, drop_preview, hovered, focused) = shown.inner.unwrap_or_default();
+        let (body, drop_preview, hovered, focused, menu_anchor) = shown.inner.unwrap_or_default();
         events.extend(body);
-        LayersOutput { events, drop_preview, hovered, menu_anchor: None, focused, requests_taken, response: shown.output }
+        LayersOutput { events, drop_preview, hovered, menu_anchor, focused, requests_taken, response: shown.output }
     }
 }
 

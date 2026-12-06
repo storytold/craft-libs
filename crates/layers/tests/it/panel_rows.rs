@@ -1,5 +1,6 @@
 //! `LayersPanel` rows the app reads back: the hovered layer, a Smart Filter row selected on its own, its Blending
-//! Options button, and a frame's masks after its content thumbnail: linked and dragged by their own index.
+//! Options button, a frame's masks after its content thumbnail: linked and dragged by their own index, and a
+//! header-less mask-effects group.
 
 use craft_behavior::{EditEvent, Mixed, SelectionChange};
 use craft_layers::testing;
@@ -18,11 +19,13 @@ const PANEL: Vec2 = Vec2::new(420.0, 560.0);
 /// The smart object of [`tree`].
 const SMART: u32 = 2;
 
-/// The app around the panel: the tree it shows, what it reported and the layer it last called hovered.
+/// The app around the panel: the tree it shows, what it reported, the layer it last called hovered and the row it asks
+/// the panel to rename, kept until the panel takes the request.
 struct App {
     tree: Tracked<FakeLayers>,
     events: Vec<LayersEvent<u32>>,
     hovered: Option<u32>,
+    rename: Option<LayerRowKey<u32>>,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -42,7 +45,9 @@ fn tree() -> FakeLayers {
         row.options = true;
         row
     };
-    layer.smart_filters = Some(SubRows::new(SubRow::new("Smart Filters"), vec![filter("Gaussian Blur"), filter("Sharpen")]));
+    let mut filters = SubRows::new(SubRow::new("Smart Filters"), vec![filter("Gaussian Blur"), filter("Sharpen")]);
+    filters.reorderable = true;
+    layer.smart_filters = Some(filters);
     tree.add(None, LayerInfo::new("Background", LayerKind::Pixel), false);
     tree.selection = LayerSelection::new(vec![1], Some(1), LayerPart::Pixels);
     tree
@@ -59,12 +64,19 @@ fn apply(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
 }
 
 fn rig(tree: FakeLayers) -> (Fixture, Shared) {
-    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None }));
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None, rename: None }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shared.borrow_mut();
-        let App { tree, events, hovered } = &mut *app;
-        let out = LayersPanel::new(tree).show(ui);
+        let App { tree, events, hovered, rename } = &mut *app;
+        let mut panel = LayersPanel::new(tree);
+        if let Some(row) = rename.clone() {
+            panel = panel.start_rename(row);
+        }
+        let out = panel.show(ui);
+        if out.requests_taken {
+            *rename = None;
+        }
         for event in &out.events {
             apply(tree, event);
         }
@@ -399,7 +411,9 @@ fn long(count: usize) -> (FakeLayers, u32) {
     let id = tree.add(None, smart, false);
     let layer = tree.layer_mut(id);
     layer.effects_open = true;
-    layer.smart_filters = Some(SubRows::new(SubRow::new("Smart Filters"), vec![sub_row("Gaussian Blur"), sub_row("Sharpen")]));
+    let mut filters = SubRows::new(SubRow::new("Smart Filters"), vec![sub_row("Gaussian Blur"), sub_row("Sharpen")]);
+    filters.reorderable = true;
+    layer.smart_filters = Some(filters);
     tree.selection = LayerSelection::new(vec![1], Some(1), LayerPart::Pixels);
     (tree, id)
 }
@@ -445,4 +459,71 @@ fn a_long_layer_list_asks_only_for_the_rows_in_view() {
     }
     assert!(calls[0] > 0, "the rows in view are built");
     assert_eq!(calls[0], calls[1], "a settled frame builds as many rows for 2,000 layers as for 200");
+}
+
+/// "Rust" with its mask's effect stack open as a reorderable group with no header row, each item renamable and
+/// removable, above "Base"; returns the tree and "Rust".
+fn headless() -> (FakeLayers, u32) {
+    let mut tree = FakeLayers::default();
+    let id = tree.add(None, LayerInfo::new("Rust", LayerKind::Pixel), false);
+    tree.add(None, LayerInfo::new("Base", LayerKind::Pixel), false);
+    let item = |label: &str| {
+        let mut row = sub_row(label);
+        row.renamable = true;
+        row.removable = true;
+        row
+    };
+    let mut stack = SubRows::headless(vec![item("Edge Wear"), item("Noise"), item("Invert")]);
+    stack.reorderable = true;
+    let layer = tree.layer_mut(id);
+    layer.effects_open = true;
+    layer.mask_effects = Some(stack);
+    tree.selection = LayerSelection::new(vec![id], Some(id), LayerPart::Pixels);
+    (tree, id)
+}
+
+/// A mask-effects group with no header lists its items right under their layer, top first; a stacking key on a selected
+/// item moves it within the group counted from its first item; the keyed rename request opens an item's rename field
+/// and its commit names the item; and an item's remove part deletes that item though Delete is off for the rows.
+#[trial]
+fn a_headless_mask_effects_group_lists_its_items_reorders_top_first_and_renames_in_place() {
+    let (tree, rust) = headless();
+    let (mut fixture, app) = rig(tree);
+    take(&app);
+    let rows = ["Rust", "Edge Wear", "Noise", "Invert", "Base"].map(|label| node(&fixture, label).rect);
+    assert!(rows.windows(2).all(|pair| pair[0].top() < pair[1].top()), "the items follow their layer top first: {rows:?}");
+    assert!(rows[1].top() - rows[0].bottom() < rows[2].height() / 2.0, "no header row stands between the layer and its first item: {rows:?}");
+
+    fixture.click(&node(&fixture, "Edge Wear")).idle(2);
+    assert_eq!(picked_rows(&take(&app)), [Some(LayerRowKey::MaskEffects(rust, Some(0)))], "the click names the item");
+    fixture.key(Key::OpenBracket, Modifiers::COMMAND).idle(2);
+    let events = take(&app);
+    let moves: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::Drop(EditEvent::Set { after: LayerDrop::SubRows(mv), .. }) => Some((mv.layer, mv.group, mv.from, mv.to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moves, [(rust, SubRowGroup::MaskEffects, 0, 1)], "Send Backward moves the top item one down: {events:?}");
+
+    app.borrow_mut().rename = Some(LayerRowKey::MaskEffects(rust, Some(1)));
+    fixture.settle();
+    fixture.type_text("Grain");
+    fixture.settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let events = take(&app);
+    let renames: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::Rename { row, text, .. } => Some((row.clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(renames, [(LayerRowKey::MaskEffects(rust, Some(1)), String::from("Grain"))], "the item renames in place: {events:?}");
+
+    fixture.click(&node(&fixture, "Remove Invert")).idle(2);
+    let events = take(&app);
+    let deleted: Vec<_> = events.iter().filter_map(|event| if let LayersEvent::Delete(rows) = event { Some(rows.clone()) } else { None }).collect();
+    assert_eq!(deleted, [vec![LayerRowKey::MaskEffects(rust, Some(2))]], "the remove part deletes its own item: {events:?}");
 }

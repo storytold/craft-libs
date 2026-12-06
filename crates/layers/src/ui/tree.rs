@@ -59,14 +59,12 @@ pub trait LayerTree: PlainData {
     /// the document). Not called for layers without children.
     fn is_open(&self, id: &Self::Id) -> bool;
 
-    /// Whether a layer shows its effects and Smart Filter rows (one flag for both, PhotoCraft).
-    fn effects_open(&self, id: &Self::Id) -> bool;
-
-    /// Whether a group's sub-rows show; read by the display order, the `fx` disclosure and the effects-open event.
+    /// Whether a layer's sub-rows of `group` show; read by the display order, the `fx` disclosure and the
+    /// effects-open event. PhotoCraft answers one flag for every group.
     fn sub_rows_open(&self, id: &Self::Id, group: SubRowGroup) -> bool;
 
     /// A number that changes whenever an answer the display order is built from changes: [`children`](Self::children),
-    /// [`is_open`](Self::is_open), [`effects_open`](Self::effects_open) and the number of each layer's
+    /// [`is_open`](Self::is_open), [`sub_rows_open`](Self::sub_rows_open) and the number of each layer's
     /// [`sub_rows`](Self::sub_rows). With it, the panel builds the display order again only when this number, the filter
     /// or a reveal's opens change, and keeps it when only the selection, a name or a toggle changed. While the filter is
     /// [`active`](LayerFilter::active) the order also follows the tracked revision, as [`listed`](Self::listed) reads
@@ -91,7 +89,7 @@ pub trait LayerTree: PlainData {
     /// The selected layers, the active one and the part edits go to.
     fn selection(&self) -> LayerSelection<Self::Id>;
 
-    /// The effects or Smart Filter rows of a layer; `None` when it has none of that group.
+    /// The sub-rows of `group` of a layer (effects, Smart Filters, mask effects); `None` when it has none of that group.
     fn sub_rows(&self, id: &Self::Id, group: SubRowGroup) -> Option<SubRows>;
 
     /// The active layer's properties for the blend, opacity, lock and fill rows; `None` with no
@@ -275,20 +273,30 @@ impl LayerInfo {
     }
 
     /// The parts a layer row's thumbnails show, in the row's order: the layer's pixels (a frame's shape), a frame's
-    /// content, then the masks. A row at thumbnail size None, and an artboard's row without masks, shows none of them.
+    /// content, the masks, then the empty mask slot, which stands for the layer mask it adds. A row at thumbnail size
+    /// None, and an artboard's row without masks, shows none of them.
     fn thumb_parts(&self) -> impl Iterator<Item = LayerPart> {
         let frame = self.kind == LayerKind::Frame;
         let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
         let content = frame.then_some(LayerPart::FrameContent);
-        std::iter::once(first).chain(content).chain(self.masks.iter().map(|mask| mask.part))
+        let slot = self.shows_mask_slot().then_some(LayerPart::LayerMask);
+        std::iter::once(first).chain(content).chain(self.masks.iter().map(|mask| mask.part)).chain(slot)
     }
 
-    /// Whether `which` is the empty mask slot: `mask_slot` is set, no mask has `LayerPart::LayerMask`, and `which` is
-    /// the extra thumbnail after the masks.
-    #[allow(dead_code)] // P3(layers-w1): ly.F16
+    /// Whether the row shows the empty mask slot: `mask_slot` is set and no mask is a layer mask.
+    pub(crate) fn shows_mask_slot(&self) -> bool {
+        self.mask_slot && !self.masks.iter().any(|mask| mask.part == LayerPart::LayerMask)
+    }
+
+    /// The extra thumbnail the masks start at: after a frame's content, else right after the first thumbnail.
+    pub(crate) fn masks_from(&self) -> usize {
+        usize::from(self.kind == LayerKind::Frame)
+    }
+
+    /// Whether `which` is the empty mask slot: the row [`shows_mask_slot`](Self::shows_mask_slot) and `which` is the
+    /// extra thumbnail after the masks.
     pub(crate) fn is_mask_slot(&self, which: ThumbTarget) -> bool {
-        let _ = which;
-        todo!("ly.F16")
+        self.shows_mask_slot() && which == ThumbTarget::Extra(self.masks_from() + self.masks.len())
     }
 
     /// The part the layer row's thumbnail `which` shows; `None` past the last.
@@ -521,6 +529,36 @@ impl<Id> LayerRowKey<Id> {
     pub fn is_layer(&self) -> bool {
         matches!(self, LayerRowKey::Layer(_))
     }
+
+    /// The group of a sub-row's key and its index (`None`: the header); `None` for a layer row or a mask.
+    pub(crate) fn sub_row(&self) -> Option<(SubRowGroup, Option<usize>)> {
+        match self {
+            LayerRowKey::Effects(_, index) => Some((SubRowGroup::Effects, *index)),
+            LayerRowKey::Filters(_, index) => Some((SubRowGroup::SmartFilters, *index)),
+            LayerRowKey::MaskEffects(_, index) => Some((SubRowGroup::MaskEffects, *index)),
+            LayerRowKey::Layer(_) | LayerRowKey::Mask(..) => None,
+        }
+    }
+
+    /// The key of the row `index` of `layer`'s `group` (`None`: the header).
+    pub(crate) fn of_sub_row(layer: Id, group: SubRowGroup, index: Option<usize>) -> Self {
+        match group {
+            SubRowGroup::Effects => LayerRowKey::Effects(layer, index),
+            SubRowGroup::SmartFilters => LayerRowKey::Filters(layer, index),
+            SubRowGroup::MaskEffects => LayerRowKey::MaskEffects(layer, index),
+        }
+    }
+}
+
+/// The sub-row `key` names in `tree`: its group's header or an item; `None` for a layer row, a mask, and a row the
+/// group no longer has (a header-less group has no header row).
+pub(crate) fn sub_row_of<T: LayerTree>(tree: &T, key: &LayerRowKey<T::Id>) -> Option<SubRow> {
+    let (group, index) = key.sub_row()?;
+    let rows = tree.sub_rows(key.layer(), group)?;
+    match index {
+        None => rows.header,
+        Some(at) => rows.items.into_iter().nth(at),
+    }
 }
 
 /// Which sub-rows of a layer.
@@ -535,7 +573,7 @@ pub enum SubRowGroup {
     MaskEffects,
 }
 
-/// The effects or Smart Filter rows of a layer: a header row, then the items, top first.
+/// The sub-rows of one group of a layer: a header row (or none), then the items, top first.
 #[derive(Clone, Debug, PartialEq, PlainData)]
 #[non_exhaustive]
 pub struct SubRows {
@@ -544,7 +582,8 @@ pub struct SubRows {
     pub header: Option<SubRow>,
     /// One row per effect or filter, top first.
     pub items: Vec<SubRow>,
-    /// Whether the items drag within the group (`LayersEvent::SubRows`).
+    /// Whether the items drag within the group, which reports a
+    /// [`LayerDrop::SubRows`](super::panel::LayerDrop::SubRows); a host that wants it sets the field.
     pub reorderable: bool,
 }
 
@@ -556,8 +595,7 @@ impl SubRows {
 
     /// A group of `items` with no header row; not reorderable.
     pub fn headless(items: Vec<SubRow>) -> Self {
-        let _ = items;
-        todo!("ly.F4")
+        Self { header: None, items, reorderable: false }
     }
 }
 
@@ -581,7 +619,9 @@ pub struct SubRow {
     /// [`LayersEvent::Activate`](super::panel::LayersEvent::Activate) on
     /// [`ActivateOn::Options`](super::panel::ActivateOn::Options).
     pub options: bool,
-    /// Whether the row shows a picture thumbnail one size step below the panel's.
+    /// Whether an item row shows a picture thumbnail one size step below the panel's
+    /// ([`LayerThumbKind::SubRow`](super::thumbs::LayerThumbKind::SubRow)); its `icon` stands in until the picture is
+    /// ready. None at thumbnail size None.
     pub picture: bool,
     /// Whether the row's label renames in place.
     pub renamable: bool,
@@ -590,7 +630,8 @@ pub struct SubRow {
 }
 
 impl SubRow {
-    /// An "on" row with an eye, no icon, no mask thumbnail and no options button, reading `label`.
+    /// An "on" row with an eye, no icon, no mask thumbnail, no options button, no picture, no rename and no remove part,
+    /// reading `label`.
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),

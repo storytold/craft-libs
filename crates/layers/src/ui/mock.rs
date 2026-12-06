@@ -27,12 +27,14 @@ pub struct FakeLayer {
     pub info: LayerInfo,
     /// Whether a group shows its children.
     pub open: bool,
-    /// Whether the effects and Smart Filter rows show.
+    /// Whether the sub-rows of every group show (one flag for all, as PhotoCraft keeps it).
     pub effects_open: bool,
     /// The effects rows.
     pub effects: Option<SubRows>,
     /// The Smart Filter rows.
     pub smart_filters: Option<SubRows>,
+    /// The mask's effect rows.
+    pub mask_effects: Option<SubRows>,
 }
 
 /// A fake document's layers, kept in plain vectors: the tests' and stories' `LayerTree`. Ids are
@@ -76,11 +78,7 @@ impl FakeLayers {
         let mut smart = LayerInfo::new("Smart Object", LayerKind::SmartObject);
         smart.has_smart_filters = true;
         tree.push(6, None, smart, false);
-        tree.layers[5].smart_filters = Some(SubRows {
-            header: Some(SubRow { mask: true, ..SubRow::new("Smart Filters") }), // P3(layers-w1): ly.F4
-            items: vec![sub_row("Gaussian Blur"), sub_row("Sharpen")],
-            reorderable: false,
-        });
+        tree.layers[5].smart_filters = Some(smart_filters(vec![sub_row("Gaussian Blur"), sub_row("Sharpen")]));
         let mut styled = LayerInfo::new("Styled", LayerKind::Pixel);
         styled.has_effects = true;
         tree.push(7, None, styled, false);
@@ -152,11 +150,8 @@ impl FakeLayers {
             false,
         );
         tree.layer_mut(backdrop).effects_open = true;
-        tree.layer_mut(backdrop).smart_filters = Some(SubRows {
-            header: Some(SubRow { mask: true, ..SubRow::new("Smart Filters") }), // P3(layers-w1): ly.F4
-            items: vec![sub_row("Gaussian Blur"), SubRow { on: false, ..sub_row("Unsharp Mask") }, sub_row("Camera Raw Filter")],
-            reorderable: false,
-        });
+        tree.layer_mut(backdrop).smart_filters =
+            Some(smart_filters(vec![sub_row("Gaussian Blur"), SubRow { on: false, ..sub_row("Unsharp Mask") }, sub_row("Camera Raw Filter")]));
         let glow = tree.add(Some(photo), named("Glow", LayerKind::Pixel, |i| i.has_effects = true), false);
         tree.layer_mut(glow).effects_open = true;
         tree.layer_mut(glow).effects = Some(effects(&["Outer Glow", "Color Overlay"]));
@@ -285,8 +280,7 @@ impl FakeLayers {
         );
         tree.layer_mut(smart).effects_open = true;
         let filter = |label: &str| SubRow { options: true, ..sub_row(label) };
-        tree.layer_mut(smart).smart_filters =
-            Some(SubRows::new(SubRow { mask: true, ..SubRow::new("Smart Filters") }, vec![filter("Gaussian Blur"), filter("Add Noise")]));
+        tree.layer_mut(smart).smart_filters = Some(smart_filters(vec![filter("Gaussian Blur"), filter("Add Noise")]));
         let masked = tree.add(None, named("Artboard 2", LayerKind::Artboard, |i| i.masks.push(mask(LayerPart::LayerMask, true, true))), true);
         tree.add(Some(masked), named("Sky", LayerKind::Pixel, |_| {}), false);
         tree.add(
@@ -348,6 +342,39 @@ impl FakeLayers {
         tree.selection = LayerSelection::new(vec![sub], Some(sub), LayerPart::Pixels);
         tree
     }
+
+    /// TextureCraft's rows (stories `layers_panel_headless_stacks`, `layers_panel_mask_slot`,
+    /// `layers_panel_solo_marks`): "Rust" with an open, headless effect stack and a mask with its own stack, both
+    /// opened from disclosure badges on their thumbnails, its mask the view; "Scratches", soloed, with a detail line;
+    /// "Paint" with the empty add-mask slot; "Base" with a detail line. Every stack item has a picture, renames in
+    /// place and has a remove part; "Rust" is active.
+    pub fn stacks() -> Self {
+        let mut tree = Self::default();
+        let rust = tree.add(
+            None,
+            named("Rust", LayerKind::Pixel, |i| {
+                i.masks.push(MaskInfo { in_view: true, ..mask(LayerPart::LayerMask, true, true) });
+                i.stack_thumbs = vec![(LayerPart::Pixels, SubRowGroup::Effects), (LayerPart::LayerMask, SubRowGroup::MaskEffects)];
+                i.detail = Some(String::from("Metal · Material 1"));
+            }),
+            false,
+        );
+        tree.layer_mut(rust).effects_open = true;
+        tree.layer_mut(rust).effects = Some(stack(&["Levels", "Blur"]));
+        tree.layer_mut(rust).mask_effects = Some(stack(&["Edge Wear", "Noise", "Invert"]));
+        tree.add(
+            None,
+            named("Scratches", LayerKind::Pixel, |i| {
+                i.soloed = true;
+                i.detail = Some(String::from("Instance of Rust · Material 1"));
+            }),
+            false,
+        );
+        tree.add(None, named("Paint", LayerKind::Pixel, |i| i.mask_slot = true), false);
+        tree.add(None, named("Base", LayerKind::Pixel, |i| i.detail = Some(String::from("Fill"))), false);
+        tree.selection = LayerSelection::new(vec![rust], Some(rust), LayerPart::Pixels);
+        tree
+    }
 }
 
 impl FakeLayers {
@@ -365,7 +392,7 @@ impl FakeLayers {
     }
 
     fn push(&mut self, id: u32, parent: Option<u32>, info: LayerInfo, open: bool) {
-        self.layers.push(FakeLayer { id, parent, info, open, effects_open: false, effects: None, smart_filters: None });
+        self.layers.push(FakeLayer { id, parent, info, open, effects_open: false, effects: None, smart_filters: None, mask_effects: None });
     }
 
     fn layer(&self, id: &u32) -> Option<&FakeLayer> {
@@ -393,6 +420,17 @@ pub fn sub_row(label: &str) -> SubRow {
     SubRow::new(label)
 }
 
+/// A "Smart Filters" group sharing the filter mask, whose `items` reorder by dragging.
+fn smart_filters(items: Vec<SubRow>) -> SubRows {
+    SubRows { reorderable: true, ..SubRows::new(SubRow { mask: true, ..SubRow::new("Smart Filters") }, items) }
+}
+
+/// A headless, reorderable effect stack, top first, whose items show a picture, rename in place and remove.
+fn stack(names: &[&str]) -> SubRows {
+    let item = |name: &&str| SubRow { picture: true, renamable: true, removable: true, ..sub_row(name) };
+    SubRows { reorderable: true, ..SubRows::headless(names.iter().map(item).collect()) }
+}
+
 fn command(label: &str, command: &str) -> Entry<String> {
     Entry::new(command.to_owned(), label.to_owned())
 }
@@ -412,13 +450,9 @@ impl LayerTree for FakeLayers {
         self.layer(id).is_some_and(|layer| layer.open)
     }
 
-    fn effects_open(&self, id: &u32) -> bool {
-        self.layer(id).is_some_and(|layer| layer.effects_open)
-    }
-
-    // P3(layers-w1): ly.F1
+    /// [`FakeLayer::effects_open`] for every group.
     fn sub_rows_open(&self, id: &u32, _group: SubRowGroup) -> bool {
-        self.effects_open(id)
+        self.layer(id).is_some_and(|layer| layer.effects_open)
     }
 
     fn order_revision(&self) -> Option<u64> {
@@ -449,7 +483,7 @@ impl LayerTree for FakeLayers {
         match group {
             SubRowGroup::Effects => layer.effects.clone(),
             SubRowGroup::SmartFilters => layer.smart_filters.clone(),
-            SubRowGroup::MaskEffects => None, // P3(layers-w1): ly.F2
+            SubRowGroup::MaskEffects => layer.mask_effects.clone(),
         }
     }
 

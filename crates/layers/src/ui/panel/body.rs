@@ -23,10 +23,10 @@ use egui::Ui;
 
 use super::Session;
 use super::context::PanelContext;
-use super::drag::{LayersDrag, accepts_drop, accepts_part_drop, clip_cursor, host_drop_place, layer_drop};
+use super::drag::{LayersDrag, accepts_drop, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, reorderable};
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
-use crate::ui::tree::{LayerRowKey, LayerTree};
+use crate::ui::tree::{LayerRowKey, LayerTree, sub_row_of};
 
 /// What the rows' pass returns.
 pub(super) struct BodyOutput<Id> {
@@ -81,7 +81,10 @@ pub(super) fn show_body<T: LayerTree>(
         .rename_column(NAME)
         .columns(columns)
         .selection(Bind::bound(&mut selection))
-        .can_rename(|key| matches!(key, LayerRowKey::Layer(id) if tree.info(id).renamable))
+        .can_rename(|key| match key {
+            LayerRowKey::Layer(id) => tree.info(id).renamable,
+            sub => sub_row_of(tree, sub).is_some_and(|row| row.renamable),
+        })
         .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, _over, insert| {
             accepts_drop(tree, drag, order, insert, craft_ui::runtime::drag::drop_modifiers(&ctx))
         })
@@ -136,8 +139,9 @@ pub(super) fn show_body<T: LayerTree>(
     }
 
     let mut events: Vec<LayersEvent<T::Id>> = reveal.opens.iter().cloned().map(LayersEvent::Open).collect();
+    let reorders = reorderable(tree);
     let drop_preview = match &out.pending_drop {
-        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match layer_drop(mv, order, &parent_of, filtered) {
+        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match layer_drop(mv, order, &parent_of, &reorders, filtered) {
             Some(LayerDrop::Layers(layers)) => Some(layers),
             _ => None,
         },

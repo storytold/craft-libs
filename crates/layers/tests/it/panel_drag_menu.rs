@@ -1,13 +1,14 @@
 //! `LayersPanel` drags, menus and cursors: a mask thumbnail or the `fx` badge dropped on another layer, what a drag
-//! carries for the app's own drop targets, the row menu's Label Color submenu, the menu of the empty space and the
-//! load-selection cursor over a thumbnail.
+//! carries for the app's own drop targets, a host payload released below the rows, the row menu's Label Color submenu,
+//! the menu of the empty space and of the empty mask slot, a rename draft whose row leaves, and the load-selection
+//! cursor over a thumbnail.
 
 use craft_behavior::EditEvent;
 use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionChange};
 use craft_layers::testing;
-use craft_layers::ui::mock::FakeLayers;
+use craft_layers::ui::mock::{FakeLayers, sub_row};
 use craft_layers::ui::panel::{LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersPanel, MaskMove};
-use craft_layers::ui::tree::{LayerPart, LayerRowKey, LayerTree as _};
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree as _, SubRow, SubRows};
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, ListDrag, Tracked};
 use craft_ui::testing::layout::in_region;
@@ -303,4 +304,117 @@ fn alt_click_on_the_line_between_two_sibling_layers_clips_the_upper_one() {
     assert_eq!(alt_click(&mut fixture, clipped), [(2, true)], "Clipped is released");
     let group = line(&fixture, "Group 1");
     assert_eq!(alt_click(&mut fixture, group), [], "the line into an open group");
+}
+
+/// A host payload released in the empty space below the rows lands after the last top-level layer, not after the last
+/// row shown: here that row is an effect of a layer nested in the bottom group, so the drop lands after the group.
+#[trial]
+fn a_host_payload_released_below_the_rows_lands_after_the_last_top_level_layer() {
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new("Top", LayerKind::Pixel), false);
+    let group = tree.add(None, LayerInfo::new("Bottom Group", LayerKind::Group), true);
+    let mut inside = LayerInfo::new("Inside", LayerKind::Pixel);
+    inside.has_effects = true;
+    let nested = tree.add(Some(group), inside, false);
+    tree.layer_mut(nested).effects_open = true;
+    tree.layer_mut(nested).effects = Some(SubRows::new(SubRow::new("Effects"), vec![sub_row("Drop Shadow")]));
+    let seen: Seen = Rc::default();
+    let sink = Rc::clone(&seen);
+    let (target, source) = (Tracked::new(tree), Tracked::new(FakeLayers::flat(1)));
+    let mut fixture = Fixture::new(move |ui| {
+        let origin = ui.max_rect().min;
+        in_region(ui, Rect::from_min_size(origin, PANEL), |ui| {
+            let out = LayersPanel::new(&target).document(1).takes_drop(|_: &ListDrag<LayerRowKey<u32>>, _: &u32, _| true).show(ui);
+            sink.borrow_mut().extend(out.events);
+        });
+        in_region(ui, Rect::from_min_size(origin + Vec2::new(PANEL.x, 0.0), PANEL), |ui| {
+            let _ = LayersPanel::new(&source).document(2).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(PANEL.x * 2.0, PANEL.y));
+    fixture.settle();
+    let from = node(&fixture, "Layer 1").center();
+    let last = node(&fixture, "Drop Shadow").rect;
+    drag_to(&mut fixture, from, Pos2::new(last.center().x, last.bottom() + 20.0));
+    assert_eq!(host_drops(&seen), [(group, LayerPosition::After, false)], "after the bottom group, not after its nested layer");
+}
+
+/// The panel over `tree` with a row menu of one entry, the row menu's targets (the row and the part) and the anchor
+/// it last reported, the host keeping `rename` as its request until the panel takes it.
+struct Host {
+    tree: Tracked<FakeLayers>,
+    events: Vec<LayersEvent<u32>>,
+    asked: Vec<(Option<LayerRowKey<u32>>, Option<LayerPart>)>,
+    anchor: Option<Rect>,
+    rename: Option<LayerRowKey<u32>>,
+}
+
+fn host_rig(tree: FakeLayers) -> (Fixture, Rc<RefCell<Host>>) {
+    let host = Rc::new(RefCell::new(Host { tree: Tracked::new(tree), events: Vec::new(), asked: Vec::new(), anchor: None, rename: None }));
+    let shared = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shared.borrow_mut();
+        let Host { tree, events, asked, anchor, rename } = &mut *host;
+        let asked = RefCell::new(asked);
+        let mut panel = LayersPanel::new(tree).row_menu(|target| {
+            asked.borrow_mut().push((target.row.clone(), target.part));
+            vec![Entry::new(String::from("add_mask"), "Add Mask").into()]
+        });
+        if let Some(row) = rename.clone() {
+            panel = panel.start_rename(row);
+        }
+        let out = panel.show(ui);
+        if out.requests_taken {
+            *rename = None;
+        }
+        events.extend(out.events);
+        *anchor = out.menu_anchor;
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    (fixture, host)
+}
+
+/// A rename draft whose row leaves the list ends with no rename: the field was open on "Title" with a new name typed
+/// when the app removed the layer, and neither the passes that follow nor Enter commit it.
+#[trial]
+fn a_rename_draft_for_a_row_that_is_no_longer_listed_ends_without_committing() {
+    let mut tree = FakeLayers::default();
+    let title = tree.add(None, LayerInfo::new("Title", LayerKind::Text), false);
+    tree.add(None, LayerInfo::new("Background", LayerKind::Pixel), false);
+    let (mut fixture, host) = host_rig(tree);
+    host.borrow_mut().rename = Some(LayerRowKey::Layer(title));
+    fixture.settle();
+    fixture.type_text("Heading");
+    fixture.settle();
+    assert!(host.borrow().rename.is_none(), "the panel took the rename request");
+    host.borrow_mut().tree.layers.retain(|layer| layer.id != title);
+    fixture.settle();
+    fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+    let events = std::mem::take(&mut host.borrow_mut().events);
+    assert!(fixture.by_label("Title").is_none(), "the row is no longer listed");
+    assert!(!events.iter().any(|event| matches!(event, LayersEvent::Rename { .. })), "the draft commits nothing: {events:?}");
+}
+
+/// A click on the empty add-mask slot opens the row menu for the layer's mask and selects nothing; the panel reports
+/// the slot as the menu's anchor, not the whole list.
+#[trial]
+fn a_click_on_the_empty_mask_slot_opens_the_row_menu_at_the_mask_and_selects_nothing() {
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new("Title", LayerKind::Text), false);
+    let mut info = LayerInfo::new("Paint", LayerKind::Pixel);
+    info.mask_slot = true;
+    let paint = tree.add(None, info.clone(), false);
+    let (mut fixture, host) = host_rig(tree);
+    let row = node(&fixture, "Paint").node.into();
+    let slot = testing::thumb_rect(fixture.ctx(), row, &info, LayerPart::LayerMask).expect("the empty mask slot");
+    host.borrow_mut().events.clear();
+    fixture.click_at(slot.center()).idle(3);
+    let host = host.borrow();
+    assert!(!host.events.iter().any(|event| matches!(event, LayersEvent::Select(_))), "the slot selects nothing: {:?}", host.events);
+    assert_eq!(host.asked.last(), Some(&(Some(LayerRowKey::Layer(paint)), Some(LayerPart::LayerMask))), "the row menu is the mask's");
+    let anchor = host.anchor.expect("the open row menu reports its anchor");
+    assert!(slot.expand(0.5).contains_rect(anchor), "the anchor is the slot: {anchor:?} in {slot:?}");
+    let list = node(&fixture, "Layers").rect;
+    assert!(anchor.area() < list.area(), "the anchor is not the list: {anchor:?}");
 }
