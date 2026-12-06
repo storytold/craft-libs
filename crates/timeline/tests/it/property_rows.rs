@@ -88,6 +88,11 @@ impl Seen {
 /// Property rows (or a detail row) over `specs`, with `selected` keys selected; a detail row's list cell is
 /// `detail_height` tall.
 fn rows_in(specs: Vec<Spec>, selected: &[u64], detail_height: f32) -> (Fixture, Rc<RefCell<Seen>>) {
+    rows_with(specs, selected, detail_height, Rc::new(std::cell::Cell::new(None)))
+}
+
+/// `rows_in`, with the row keyed by `off` turned off while it holds one.
+fn rows_with(specs: Vec<Spec>, selected: &[u64], detail_height: f32, off: Rc<std::cell::Cell<Option<u64>>>) -> (Fixture, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::new(selected)));
     let shown = seen.clone();
     let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND)));
@@ -104,7 +109,9 @@ fn rows_in(specs: Vec<Spec>, selected: &[u64], detail_height: f32) -> (Fixture, 
             .zip(&marks)
             .map(|(spec, keys)| {
                 let kind = if spec.detail { RowKind::Detail } else { RowKind::property(Some(true), None, None, false) };
-                let row = PropertyRowInfo::new(RowKey::new(spec.key), kind, spec.label.to_owned()).keys(keys).enabled(spec.enabled);
+                let row = PropertyRowInfo::new(RowKey::new(spec.key), kind, spec.label.to_owned())
+                    .keys(keys)
+                    .enabled(spec.enabled && off.get() != Some(spec.key));
                 match spec.bounds {
                     Some((start, end)) => row.bounds(TimeRange::from_bounds(seconds(start), seconds(end))),
                     None => row,
@@ -622,4 +629,22 @@ fn a_keyed_rows_keys_are_keyed_under_the_row_by_their_hosts_tail() {
     }
     assert!(early.rect.center().x < late.rect.center().x && late.rect.center().x < untailed.rect.center().x, "keys in time order");
     assert!(fixture.tree().find_key("fx.motion.scale.lane.keyframe.96000").is_empty(), "no key composes from the lane's own key");
+}
+
+/// A key drag whose row turns off mid-drag still ends: the gesture closes as cancelled and no preview stays behind.
+#[trial]
+fn a_drag_on_a_row_turned_off_mid_drag_ends_cancelled() {
+    let off = Rc::new(std::cell::Cell::new(None));
+    let (mut fixture, seen) = rows_with(vec![spec(1, "Position", &[(11, 2.0)]), spec(2, "Scale", &[(21, 6.0)])], &[11], 0.0, off.clone());
+    let from = seen.borrow().key_at(1, 2.0);
+    fixture.drag_hold_at(from, vec2(80.0, 0.0));
+    assert_ne!(seen.borrow().key_drag, Tick::ZERO, "premise: the drag shows its delta while it runs");
+    off.set(Some(1));
+    fixture.frame(vec![pointer::moved(from + vec2(90.0, 0.0))]);
+    fixture.release_at(from + vec2(90.0, 0.0));
+    fixture.settle();
+    let seen = seen.borrow();
+    assert_eq!(seen.key_drag, Tick::ZERO, "no preview stays behind");
+    let ends: Vec<_> = seen.gesture.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect();
+    assert!(matches!(ends.as_slice(), [EditEvent::Cancel { .. }]), "the drag ends once, cancelled: {:?}", seen.gesture);
 }
