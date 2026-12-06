@@ -315,6 +315,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let header_held = self.header_step(cx);
         self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
         self.open_lead(comp);
+        self.requested_lead(comp);
         self.follow_lead_source(comp);
         // A lead set in place (from the selection, `open_lead`, a row that left) has not rested yet: a lead that comes
         // back to a row it rested on before reports the rest again.

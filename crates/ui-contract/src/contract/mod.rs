@@ -671,6 +671,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         None
     }
 
+    /// A one-shot request to move the lead to an item, taken before the pass's keys act on the lead. It does not scroll
+    /// and reports no lead move. A disabled item or a section header is not taken. The bound keyboard lead, when the
+    /// collection has one, takes precedence.
+    fn lead_to(&self) -> Option<&Self::Key> {
+        None
+    }
+
     /// The layout of `source` at `width`.
     fn item_layout(&self, source: &dyn ItemSource<Self::Key>, width: f32, cx: &StyleCx<'_>) -> Self::ItemLayout;
 
