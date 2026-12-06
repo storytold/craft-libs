@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use craft_cdr::model::{Color, Image, Mono, Object, Pixels, Pt};
+use craft_cdr::model::{Color, Image, LeftOut, Mono, Object, Pixels, Pt};
 use craft_cdr::synth::{self, Bitmap, V, chunk};
 use craft_cdr::{Limits, Warning, read};
 use proptest::prelude::*;
@@ -157,6 +157,7 @@ fn bitmaps_before_version_6_are_left_out_as_objects_not_read() {
     let d = read(&file, Limits::default()).unwrap();
     assert!(images(&d).is_empty());
     assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { bitmaps: 1, ..LeftOut::default() });
 }
 
 #[test]
@@ -225,11 +226,14 @@ fn hostile_bitmaps_are_left_out_with_a_warning() {
         ),
         ("cut short", good_chunk[..good_chunk.len() - 1].to_vec(), Warning::Damaged),
     ];
+    // Two objects show each bitmap. Each one counts as a bitmap left out, whether its bitmap is
+    // damaged or of a model or depth not read.
     for (what, bytes, warning) in cases {
-        let file = drawing(1300, vec![chunk(b"bmp ", bytes)], vec![object()]);
+        let file = drawing(1300, vec![chunk(b"bmp ", bytes)], vec![object(), object()]);
         let d = read(&file, Limits::default()).unwrap();
         assert!(images(&d).is_empty(), "{what}");
         assert_eq!(d.warnings, vec![warning], "{what}");
+        assert_eq!(d.left_out, LeftOut { bitmaps: 2, ..LeftOut::default() }, "{what}");
     }
     // An object naming a bitmap that isn't there, and one whose box is empty or whose argument is
     // short.
@@ -272,6 +276,36 @@ fn a_bitmap_no_object_shows_is_not_read() {
     }
 }
 
+/// A container whose clipped group holds only a bitmap the reader leaves out, however it fails (a
+/// bitmap that isn't there, one of a model not read, one past the limits), reads as a plain shape
+/// and is counted, with the bitmap; a readable bitmap keeps its container.
+#[test]
+fn a_container_clipping_only_an_unreadable_bitmap_is_counted() {
+    let v = V(1300);
+    let gray = bitmap(5, 8, vec![0; 3], vec![0; 3], vec![]);
+    let model_not_read = bitmap(7, 8, vec![0; 3], vec![0; 3], vec![]);
+    let file = |bitmaps: Vec<synth::Node>| {
+        let member = synth::bitmap_object(v, 1, (0.0, 2.0), (3.0, 0.0), None);
+        let container = synth::object(v, 1, &[(30, v.rect(40.0, 40.0, 0.0)), synth::container(0x77)], None);
+        let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, vec![member])])]);
+        let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "Art", vec![container])]);
+        synth::file_of(1300, vec![synth::list(b"bmpt", bitmaps), doc, page])
+    };
+    let cases = [
+        ("a missing bitmap", Limits::default(), vec![]),
+        ("a model not read", Limits::default(), vec![synth::bmp(v, 1, &model_not_read, None)]),
+        ("past the bitmap limits", Limits { image_bytes: 5, ..Limits::default() }, vec![synth::bmp(v, 1, &gray, None)]),
+    ];
+    for (what, limits, bitmaps) in cases {
+        let d = read(&file(bitmaps), limits).unwrap();
+        assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]), "{what}: {:?}", d.pages[0].layers[0].objects);
+        assert_eq!(d.left_out, LeftOut { bitmaps: 1, emptied_clips: 1, ..LeftOut::default() }, "{what}");
+    }
+    let d = read(&file(vec![synth::bmp(v, 1, &gray, None)]), Limits::default()).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Clip { .. }]));
+    assert_eq!(d.left_out, LeftOut::default());
+}
+
 #[test]
 fn a_bitmap_keeps_its_fill_and_outline_and_leaves_out_a_group_it_names() {
     let v = V(1300);
@@ -298,6 +332,91 @@ fn a_bitmap_keeps_its_fill_and_outline_and_leaves_out_a_group_it_names() {
     let d = read(&drawing(1300, vec![synth::bmp(v, 1, &mono, None)], vec![container]), Limits::default()).unwrap();
     assert_eq!(images(&d).len(), 1);
     assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+}
+
+/// A bitmap that names a group holding no objects loses nothing, so it is not counted; one that
+/// names a group holding objects is.
+#[test]
+fn a_bitmap_naming_an_empty_group_is_not_counted() {
+    let v = V(1300);
+    let mono = bitmap(6, 1, vec![0b1010_0000], vec![0b0110_0000], vec![]);
+    let file = |members: Vec<synth::Node>| {
+        let container = synth::bitmap_object_with(v, 1, (0.0, 2.0), (3.0, 0.0), None, &[synth::container(0x77)]);
+        let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, members)])]);
+        drawing(1300, vec![synth::bmp(v, 1, &mono, None), doc], vec![container])
+    };
+    for (what, members) in [("no objects", vec![]), ("an empty group", vec![synth::list(b"grp ", vec![])])] {
+        let d = read(&file(members), Limits::default()).unwrap();
+        assert_eq!(images(&d).len(), 1, "{what}");
+        assert_eq!((d.warnings.clone(), d.left_out), (vec![], LeftOut::default()), "{what}");
+    }
+    // Guidelines are not objects, so the bitmap does not count, but they are not read either.
+    let mut guide = vec![0; 12];
+    guide.extend((90_000_000i32).to_le_bytes());
+    guide.extend([v.coord(36.0), v.coord(0.0), v.coord(36.0), v.coord(100.0), v.coord(36.0), v.coord(0.0)].concat());
+    let guideline = || synth::object(v, 0x16, &[(16000, guide.clone())], None);
+    for (what, members) in [("a guideline", vec![guideline()]), ("a group holding a guideline", vec![synth::list(b"grp ", vec![guideline()])])] {
+        let d = read(&file(members), Limits::default()).unwrap();
+        assert_eq!(images(&d).len(), 1, "{what}");
+        assert_eq!((d.warnings.clone(), d.left_out), (vec![Warning::UnsupportedObjects], LeftOut::default()), "{what}");
+    }
+    // From version 16 the guideline's record is in a data stream, which is not read to tell it
+    // from an object, so the bitmap counts.
+    let v16 = V(1600);
+    let container = synth::bitmap_object_with(v16, 1, (0.0, 2.0), (3.0, 0.0), None, &[synth::container(0x77)]);
+    let member = synth::object(v16, 0x16, &[(16000, guide.clone())], None);
+    let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, vec![member])])]);
+    let d = read(&drawing(1600, vec![synth::bmp(v16, 1, &mono, None), doc], vec![container]), Limits::default()).unwrap();
+    assert_eq!(images(&d).len(), 1);
+    assert_eq!((d.warnings.clone(), d.left_out), (vec![Warning::UnsupportedObjects], LeftOut { emptied_clips: 1, ..LeftOut::default() }));
+    let member = synth::object(v, 1, &[(30, v.rect(4.0, 4.0, 0.0))], None);
+    let d = read(&file(vec![member]), Limits::default()).unwrap();
+    assert_eq!(images(&d).len(), 1);
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+    // A guideline whose `loda` record does not read, its argument table past the record's end, is
+    // a damaged object, and the bitmap still counts.
+    let damaged = [20u32, 0, 1000, 1000, 0x16].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let d = read(&file(vec![synth::list(b"obj ", vec![chunk(b"loda", damaged)])]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+    // So does a guideline without its line.
+    let d = read(&file(vec![synth::object(v, 0x16, &[], None)]), Limits::default()).unwrap();
+    assert_eq!((d.warnings.clone(), d.left_out), (vec![Warning::UnsupportedObjects], LeftOut { emptied_clips: 1, ..LeftOut::default() }));
+    // So does a guideline whose record reads with damage, its one argument past the record's end.
+    let damaged = [32u32, 1, 20, 28, 0x16, 20, 999, 16000].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let d = read(&file(vec![synth::list(b"obj ", vec![chunk(b"loda", damaged)])]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+}
+
+/// A bitmap object left out, however it fails (no bitmap, a model not read, past the limits), that
+/// names a group holding objects counts as a container that lost what it clips, beside the bitmap
+/// by kind, as one that is read does; one that names an empty group counts by kind only.
+#[test]
+fn a_bitmap_left_out_that_names_a_group_counts_the_group() {
+    let v = V(1300);
+    let gray = bitmap(5, 8, vec![0; 3], vec![0; 3], vec![]);
+    let model_not_read = bitmap(7, 8, vec![0; 3], vec![0; 3], vec![]);
+    let file = |bitmaps: Vec<synth::Node>, members: Vec<synth::Node>| {
+        let object = synth::bitmap_object_with(v, 1, (0.0, 2.0), (3.0, 0.0), None, &[synth::container(0x77)]);
+        let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, members)])]);
+        drawing(1300, bitmaps.into_iter().chain([doc]).collect(), vec![object])
+    };
+    let cases = [
+        ("a missing bitmap", Limits::default(), vec![]),
+        ("a model not read", Limits::default(), vec![synth::bmp(v, 1, &model_not_read, None)]),
+        ("past the bitmap limits", Limits { image_bytes: 5, ..Limits::default() }, vec![synth::bmp(v, 1, &gray, None)]),
+    ];
+    for (what, limits, bitmaps) in cases {
+        let member = synth::object(v, 1, &[(30, v.rect(4.0, 4.0, 0.0))], None);
+        let d = read(&file(bitmaps.clone(), vec![member]), limits).unwrap();
+        assert!(images(&d).is_empty(), "{what}");
+        assert_eq!(d.left_out, LeftOut { bitmaps: 1, emptied_clips: 1, ..LeftOut::default() }, "{what}");
+        let d = read(&file(bitmaps, vec![]), limits).unwrap();
+        assert_eq!(d.left_out, LeftOut { bitmaps: 1, ..LeftOut::default() }, "{what}: an empty group");
+    }
 }
 
 /// Fill 2 white and outline 3 red; fill id 0 is no fill.

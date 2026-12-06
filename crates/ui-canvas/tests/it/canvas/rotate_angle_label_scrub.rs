@@ -22,7 +22,7 @@ fn bar(start: f64, ppp: f32) -> (Fixture, Rc<Cell<CanvasView>>) {
 }
 
 fn caption(fixture: &Fixture) -> Pos2 {
-    fixture.texts().iter().find(|text| text.text == "Angle").expect("the visible Angle label").rect.center()
+    fixture.texts().iter().find(|text| text.text == "Rotation Angle").expect("the visible Rotation Angle label").rect.center()
 }
 
 #[trial]
@@ -67,11 +67,11 @@ fn rotation_label_stops_at_both_signed_endpoints_without_wrapping() {
 }
 
 #[trial]
-fn rotation_field_still_accepts_fractions_and_keeps_the_negative_endpoint() {
+fn rotation_field_preserves_main_commit_rules_and_signed_endpoints() {
     let (mut fixture, view) = bar(0.0, 1.0);
-    for (text, expected) in [("12.5", 12.5), ("-180", -180.0), ("180", 180.0)] {
-        let field = fixture.by_label("Angle").expect("the angle field");
+    for (text, expected) in [("12.5", 13.0), ("-12.5", -13.0), ("+20", 20.0), ("-180", -180.0), ("180", 180.0)] {
+        let field = fixture.by_label("Rotation Angle").expect("the angle field");
         fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
-        assert_eq!(view.get().rotation, expected, "{text}: no new whole-degree typing rule");
+        assert_eq!(view.get().rotation, expected, "{text}: label scrubbing preserves current main's commit rules");
     }
 }
