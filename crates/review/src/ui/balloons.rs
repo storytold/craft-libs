@@ -118,18 +118,35 @@ pub struct CommentBalloons<'a> {
     width: Option<f32>,
     now: Option<i64>,
     read_only: bool,
+    reply_to_resolved: bool,
 }
 
 impl<'a> CommentBalloons<'a> {
     /// Balloons named `label` for `items` on `pages`, with the card state in `state`.
     pub fn new(label: impl Into<Label>, pages: &'a [PlacedPage], items: &'a [BalloonItem<'a>], state: &'a mut CommentsPanelState) -> Self {
-        CommentBalloons { label: label.into(), pages, items, state, place: BalloonPlace::Column, width: None, now: None, read_only: false }
+        CommentBalloons {
+            label: label.into(),
+            pages,
+            items,
+            state,
+            place: BalloonPlace::Column,
+            width: None,
+            now: None,
+            read_only: false,
+            reply_to_resolved: true,
+        }
     }
 
     /// Whether the comments are read only (off by default): every card shows as a locked thread's does, its text
     /// taking no typing, as the comments panel's rows do while comments cannot change.
     pub fn read_only(mut self, on: bool) -> Self {
         self.read_only = on;
+        self
+    }
+
+    /// Whether resolved threads still offer reply controls (on by default). Reopen, editing and deletion stay available.
+    pub fn reply_to_resolved(mut self, on: bool) -> Self {
+        self.reply_to_resolved = on;
         self
     }
 
@@ -156,7 +173,7 @@ impl<'a> CommentBalloons<'a> {
     /// Every card is measured and placed first, so the leaders can be shown beneath the cards; the cards' events
     /// are applied once all are shown.
     pub fn show(self, ui: &mut Ui) -> CommentBalloonsOutput {
-        let CommentBalloons { label, pages, items, state, place, width, now, read_only } = self;
+        let CommentBalloons { label, pages, items, state, place, width, now, read_only, reply_to_resolved } = self;
         let room = ui.available_rect_before_wrap();
         let env = Env::of(ui);
         let words = env.words::<CommentsWords>();
@@ -205,7 +222,7 @@ impl<'a> CommentBalloons<'a> {
                     Some((placed, bottom)) if placed == page.page => bottom + gap,
                     _ => f32::NEG_INFINITY,
                 };
-                let (mut row, thread) = card(item, &words, &*state, now, read_only);
+                let (mut row, thread) = card(item, &words, &*state, now, read_only, reply_to_resolved);
                 let height = measure_item(ui, &mut row, SetPosition::new(at).of(count), Proposal::Width(width)).y;
                 let rect = Rect::from_min_size(Pos2::new(x_of(page), anchor.y.max(floor)), vec2(width, height));
                 stacked = Some((page.page, rect.bottom()));
@@ -259,6 +276,7 @@ fn card<'r, 't: 'r>(
     state: &'r CommentsPanelState,
     now: i64,
     read_only: bool,
+    reply_to_resolved: bool,
 ) -> (CommentRow<'r>, Option<&'t CommentThread>) {
     match item {
         BalloonItem::Thread { thread, .. } => {
@@ -270,6 +288,7 @@ fn card<'r, 't: 'r>(
                 .actions(CardActions::Buttons)
                 .body_rows(BODY_ROWS)
                 .state(selected, !read_only && !thread.locked, now)
+                .can_reply(reply_to_resolved || !thread.resolved)
                 .lead(selected)
                 .drafts(editing, if selected { state.reply.as_str() } else { "" });
             (row, Some(thread))
