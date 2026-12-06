@@ -1,4 +1,5 @@
-//! `craft_platform::watch`, inline (no worker thread).
+//! `craft_platform::watch`: an inline `FileWatch` (no worker thread) for most tests; the digest and
+//! comparison tests build a threaded one, which takes digests and compares on threads of its own.
 #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
 use std::path::PathBuf;
@@ -55,7 +56,8 @@ fn another_writer_is_a_change_and_an_own_save_is_not() {
 
 // A permission change (or a Finder tag, LaunchServices) moves only the Unix change time. With
 // the bytes the app saved still on disk that is no edit, so Save doesn't ask about a change
-// nobody made; different bytes, or none to compare, are still a difference.
+// nobody made; without the bytes, the digest known_now took stands in for them. Different bytes
+// are still a difference.
 #[cfg(unix)]
 #[test]
 fn a_stamp_that_differs_only_in_metadata_is_not_a_content_change() {
@@ -74,10 +76,152 @@ fn a_stamp_that_differs_only_in_metadata_is_not_a_content_change() {
 
     assert!(!watch.disk_differs(&1, &path, Some(b"saved")));
     assert!(watch.disk_differs(&1, &path, Some(b"other")));
-    assert!(watch.disk_differs(&1, &path, None), "nothing to compare with");
+    assert!(!watch.disk_differs(&1, &path, None), "the digest of the saved bytes");
 
     std::fs::write(&path, "edits").unwrap();
     assert!(watch.disk_differs(&1, &path, Some(b"saved")), "a content edit");
+    assert!(watch.disk_differs(&1, &path, None), "a content edit, against the digest");
+}
+
+/// Puts `content` at `path` as a new file (a new inode), as a cloud-sync client or a save through
+/// a temporary file does. Unix only: Windows may give the new file the old one's creation time.
+#[cfg(unix)]
+fn replace(path: &std::path::Path, content: &str) {
+    let temp = path.with_extension("new");
+    std::fs::write(&temp, content).unwrap();
+    std::fs::rename(&temp, path).unwrap();
+}
+
+// The same bytes put back as a new file change the stamp (a new inode) but not the length; the
+// comparison reads the file on a thread and finds no difference against the digest known_now
+// took on another. Other bytes of the same length, or the bytes of an older version, are a
+// difference.
+#[cfg(unix)]
+#[test]
+fn the_same_bytes_as_a_new_file_are_not_a_change_on_disk() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "saved");
+    let mut watch = FileWatch::<u32>::new(Wake::none());
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+    let before = FileStamp::at(&path).unwrap();
+    replace(&path, "saved");
+    assert_ne!(FileStamp::at(&path).unwrap(), before, "a new file has a new stamp");
+
+    assert!(!watch.check_disk(&1, &path, None).wait(), "same bytes as the digest");
+    assert!(!watch.check_disk(&1, &path, Some(std::sync::Arc::new(b"saved".to_vec()))).wait(), "same bytes as the app's");
+    assert!(watch.disk_differs(&1, &path, None), "disk_differs compares only after a metadata change");
+
+    replace(&path, "other");
+    assert!(watch.check_disk(&1, &path, None).wait(), "other bytes of the same length");
+
+    // A save records the new version: the old bytes are now the change.
+    replace(&path, "newer");
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+    replace(&path, "saved");
+    assert!(watch.check_disk(&1, &path, None).wait(), "the bytes of an older version");
+    replace(&path, "newer");
+    assert!(!watch.check_disk(&1, &path, None).wait());
+
+    // A closed document has no version to differ from.
+    watch.forget(&1);
+    replace(&path, "other");
+    assert!(!watch.check_disk(&1, &path, None).wait());
+}
+
+// A comparison on its thread wakes the app once it has the answer, so a save waiting for it
+// goes on without other input.
+#[cfg(unix)]
+#[test]
+fn a_comparison_wakes_the_app() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "saved");
+    let (woken, wakes) = std::sync::mpsc::channel();
+    let woken = std::sync::Mutex::new(woken);
+    let mut watch = FileWatch::<u32>::new(Wake::new(move || {
+        woken.lock().unwrap().send(()).ok();
+    }));
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+    replace(&path, "saved");
+    assert!(!watch.check_disk(&1, &path, None).wait());
+    // Once the watcher and the comparing threads are gone, the channel holds their wakes or is
+    // closed.
+    let mut next = watch.check_disk(&1, &path, None);
+    drop(watch);
+    for _ in 0..2 {
+        assert!(wakes.recv().is_ok(), "each comparison woke the app");
+    }
+
+    // The answer is in, but another writer changed the file since: that is a difference.
+    replace(&path, "other");
+    assert_eq!(next.answer(), Some(true), "changed after the comparison");
+}
+
+// A length that differs from the recorded version's is a difference without reading the file, and
+// a file that changed before its digest could be taken has no digest, so any change asks.
+#[cfg(unix)]
+#[test]
+fn a_check_answers_at_once_when_it_need_not_read() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "saved");
+    let mut watch = FileWatch::<u32>::new(Wake::none());
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+    let mut same = watch.check_disk(&1, &path, None);
+    assert_eq!(same.answer(), Some(false), "an unchanged stamp");
+    replace(&path, "longer bytes");
+    let mut longer = watch.check_disk(&1, &path, None);
+    assert_eq!(longer.answer(), Some(true), "another length");
+
+    // Recorded with a stamp the file no longer has: no digest.
+    let stale = FileStamp::at(&path).unwrap();
+    replace(&path, "longer bytez");
+    watch.known_as(2, &path, Some(stale));
+    assert!(!watch.wait_for_digest(&2), "the file changed before its digest");
+    replace(&path, "longer bytes");
+    let mut none = watch.check_disk(&2, &path, None);
+    assert_eq!(none.answer(), Some(true), "no digest to compare with");
+}
+
+// A version read without a stamp (the file was missing when its stamp was taken) drops the digest
+// of the version before it: the document no longer holds those bytes, so their return is a
+// difference.
+#[cfg(unix)]
+#[test]
+fn a_version_without_a_stamp_drops_the_earlier_digest() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "first");
+    let mut watch = FileWatch::<u32>::new(Wake::none());
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+
+    replace(&path, "other");
+    watch.known_as(1, &path, None);
+    assert!(!watch.wait_for_digest(&1), "the earlier digest is gone");
+    replace(&path, "first");
+    assert!(watch.check_disk(&1, &path, None).wait(), "the earlier bytes under a new stamp");
+}
+
+// A comparison compares with the digest of the version recorded when it started. A newer version
+// recorded while it runs, whose digest matches the file, does not make the file the same.
+#[cfg(unix)]
+#[test]
+fn a_comparison_keeps_the_digest_it_started_with() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "first");
+    let mut watch = FileWatch::<u32>::new(Wake::none());
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+    let started = watch.recorded_note(&1);
+    assert!(started.is_some());
+
+    replace(&path, "other");
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+    assert!(watch.same_bytes_as(&1, &path, None), "the newer version's digest");
+    assert!(!watch.same_bytes_as(&1, &path, started), "not the digest the comparison started with");
 }
 
 /// The changes the worker (not inline) found, waiting for its wake up to 20 s.
