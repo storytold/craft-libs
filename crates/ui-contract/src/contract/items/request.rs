@@ -16,7 +16,8 @@ impl<K> Default for RenameRequests<K> {
 
 /// Asks the collection `collection` (the id it is built with, `Props::id`) to start renaming the item `key`. At its
 /// next item step the lead moves to the item, the item is revealed and its rename field opens, as for the rename
-/// key. A request for a key the source lacks, or for a collection that cannot rename the item, is dropped. A second
+/// key. A request for a key the source lacks, for an item that is not shown (inside a closed group), or for a
+/// collection that cannot rename the item, is dropped and not retried; open the item's group first. A second
 /// request for the same collection replaces the first.
 pub fn request_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id, key: &K) {
     if !crate::runtime::measure::effect(ctx, "request_rename") {

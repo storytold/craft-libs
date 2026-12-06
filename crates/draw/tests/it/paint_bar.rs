@@ -276,3 +276,22 @@ fn the_pencil_has_the_smoothing_options_and_an_angle_field() {
     let (fixture, _) = harness(PaintTool::Brush, EraserMode::Brush, |_| {});
     assert!(fixture.by_label("Angle").is_none(), "the Brush's bar has no Angle");
 }
+
+#[trial]
+fn absolute_plus_in_opacity_is_opt_in_and_does_not_change_flow() {
+    for absolute in [false, true] {
+        let mut values = PaintValues::new(0u32);
+        values.opacity = 0.5;
+        values.flow = 0.5;
+        let model = Rc::new(RefCell::new(values));
+        let shown = Rc::clone(&model);
+        let mut fixture = Fixture::new(move |ui| {
+            PaintBar::new(PaintTool::Brush, &mut shown.borrow_mut()).opacity_leading_plus_absolute(absolute).show(ui);
+        });
+        fixture.in_room(Room::Window).settle();
+        type_into(&mut fixture, "Opacity", "+4");
+        assert!((model.borrow().opacity - if absolute { 0.04 } else { 0.54 }).abs() < 1e-9);
+        type_into(&mut fixture, "Flow", "+4");
+        assert!((model.borrow().flow - 0.54).abs() < 1e-9, "unmeasured Flow still adds to its start value");
+    }
+}

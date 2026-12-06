@@ -5,6 +5,7 @@
 //! them to document units with the canvas's view ([`ToolContext::space`]), so it holds no copy of the view.
 
 use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
+use crate::canvas_controls::Measure;
 use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
@@ -238,6 +239,7 @@ pub(crate) struct ToolRequests {
     pub(crate) view: Option<CanvasView>,
     pub(crate) ease: Option<ViewEase>,
     pub(crate) snapped: Vec<SnapLine>,
+    pub(crate) measures: Vec<Measure>,
     pub(crate) autoscroll_at: Option<Pos2>,
     /// The pan's scroll-all-windows choice, from [`ToolContext::pan_view`].
     pub(crate) pan: Option<bool>,
@@ -570,9 +572,24 @@ impl<'a> ToolContext<'a> {
         offset
     }
 
+    /// Adds the lines of the edges and centre of `rect` (document units) that already sit on a View > Snap To target
+    /// ([`Snap::aligned`]): a box the tool placed by its own snapping shows what it lines up with. Nothing when Control
+    /// suspends snapping or the canvas has no snap.
+    pub fn add_aligned(&mut self, rect: kurbo::Rect) {
+        if let Some(snap) = self.snap {
+            self.requests.snapped.extend(snap.aligned(rect, self.mods));
+        }
+    }
+
     /// Adds the snap lines a canvas control the tool shows snapped this pass, handed to the host in the same pass.
     pub fn add_snapped(&mut self, lines: impl IntoIterator<Item = SnapLine>) {
         self.requests.snapped.extend(lines);
+    }
+
+    /// Adds distances the tool shows this pass (the equal gaps of a move, [`Measure::gap`]): the host paints them with
+    /// the snapped lines, in the smart guide colour and only with Smart Guides on.
+    pub fn add_measures(&mut self, measures: impl IntoIterator<Item = Measure>) {
+        self.requests.measures.extend(measures);
     }
 
     /// Sets the view for a pan (as [`set_view`](Self::set_view)); the host reports it as [`ViewPan`](super::ViewPan).
@@ -665,17 +682,27 @@ impl<'a> ToolContext<'a> {
     }
 
     /// Hands `payload` to a drag session shown with `preview`: the content of the gesture the tool runs. The gesture
-    /// goes on; the tool keeps its `drag` calls until the release.
+    /// goes on; the tool keeps its `drag` calls until the gesture ends. When the app stops showing the canvas for a
+    /// pass, the tool's gesture ends with a `CancelReason::Removed` cancel once the canvas shows again, and the session
+    /// runs on past it, until its button is released. Escape, a blur, a disabled host, [`ToolHost::cancel`] and
+    /// `primitives::cancel_press_of` for the canvas end the session before that, also after a `Removed` cancel.
+    ///
+    /// [`ToolHost::cancel`]: super::tool_host::ToolHost::cancel
     pub fn start_drag<P: Clone + Send + Sync + 'static>(&mut self, payload: P, preview: DragPreview) {
         self.requests.drag = Some(DragRequest { payload: Arc::new(payload), also: None, preview });
     }
 
-    /// [`start_drag`](Self::start_drag) with `also`, extra content that some targets read beside the payload.
+    /// [`start_drag`](Self::start_drag) with `also`, extra content that some targets read beside the payload. The
+    /// session ends as `start_drag` describes.
     pub fn start_drag_also<P: Clone + Send + Sync + 'static>(&mut self, payload: P, also: Arc<dyn Any + Send + Sync>, preview: DragPreview) {
         self.requests.drag = Some(DragRequest { payload: Arc::new(payload), also: Some(also), preview });
     }
 
-    /// While a drag session this tool started runs, whether a target would take it at the pointer now.
+    /// Once the running gesture has asked for a drag session, whether a target would take the running session at the
+    /// pointer as of the last pass, also when that session is one another source started. The gesture's `release`
+    /// and the host's own cancel of it still read it; [`ToolHost::cancel`](super::ToolHost::cancel) does not. After a
+    /// `CancelReason::Removed` cancel ended the gesture, later passes read false while its session runs on, until
+    /// another gesture asks for a session.
     pub fn over_drop_target(&self) -> bool {
         self.over_drop_target
     }

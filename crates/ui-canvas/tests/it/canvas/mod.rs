@@ -12,6 +12,9 @@ pub(crate) mod modal_wheel;
 
 pub(crate) mod navigate;
 
+#[path = "../../../src/canvas/navigate/bar_scrubby_tooltip_tests.rs"]
+pub(crate) mod bar_scrubby_tooltip_tests;
+
 pub(crate) mod navigator;
 
 pub(crate) mod node_graph;
@@ -22,11 +25,15 @@ pub(crate) mod overscroll_off_limit;
 
 pub(crate) mod page_step_overlap;
 
+pub(crate) mod pan_whole_pixels;
+
 pub(crate) mod press_focus;
 
 pub(crate) mod pasteboard;
 
 pub(crate) mod raster;
+
+pub(crate) mod rotate_angle_field;
 
 pub(crate) mod rulers;
 

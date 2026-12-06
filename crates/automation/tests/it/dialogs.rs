@@ -3,9 +3,9 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse};
-use craft_automation::dialogs::{MAX_DIALOG_FIELDS, dialog_method, dialog_reply, inspect};
+use craft_automation::dialogs::{MAX_DIALOG_FIELDS, closing_over, dialog_id, dialog_method, dialog_reply, inspect, open_ids};
 use craft_ui::contract::{Bind, SaveKey};
-use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, PromptChoice, PromptKind, StackDialog, StandardPrompt};
+use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, HeldOk, PromptChoice, PromptKind, StackDialog, StandardPrompt};
 use craft_ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft_ui::runtime::env::{Label, Word};
 use craft_ui::testing::trial;
@@ -261,6 +261,115 @@ fn a_confirm_of_a_held_ok_replies_with_the_apps_answer() {
     let reply = confirm(&mut host, &mut control, id);
     assert_eq!(reply.try_recv(), Ok(json!({"ok": true, "result": null})), "a dialog without a held OK replies at once");
     assert_eq!(control.waiting(), 0);
+}
+
+/// A dialog whose held OK the app accepted is closing: `inspect` leaves it out with the dialogs opened over it, and the
+/// `ui.dialog.*` methods do not reach it, by id or as `"top"`, so a later confirm or cancel does not answer it again.
+/// The accepted answer stays for the host to close the dialog with.
+#[trial]
+fn a_dialog_whose_held_ok_was_accepted_is_not_open_to_automation() {
+    let ctx = Context::default();
+    let mut host = DialogHost::new();
+    let under = host.open(StandardPrompt::new(PromptKind::TrashMask));
+    let blur = host.open(
+        HostedParamDialog::new(&ctx, "blur", DialogFields::new(), |fields| {
+            ParamDialog::new("blur", "Blur", Param::parse_list(r#"{"radius":0.1..1000=1}"#)).values(Bind::bound(fields))
+        })
+        .held_ok(),
+    );
+    let listed = |host: &DialogHost| inspect(host).as_array().map(|list| list.iter().map(|d| d["id"].clone()).collect::<Vec<_>>());
+    let ids = |list: &[DialogId]| Some(list.iter().map(|id| json!(id.value().to_string())).collect::<Vec<_>>());
+
+    assert_eq!(call(&mut host, &ctx, "ui.dialog.confirm", json!({"dialog": "top"})), Ok(Value::Null));
+    assert!(held(&mut host, blur).take_ok().is_some(), "OK filed the answer for the app");
+    assert_eq!(listed(&host), ids(&[under, blur]), "a dialog whose OK waits for the app is listed");
+    held(&mut host, blur).answer_ok(Ok(()));
+    let over = host.open_child(StandardPrompt::confirm_delete(["Layer 1"], 1).instance("over"), blur);
+    assert_eq!(listed(&host), ids(&[under]), "the accepted dialog and the dialog over it are not listed");
+    assert_eq!(open_ids(&host), [under]);
+    for id in [blur, over] {
+        for method in ["ui.dialog.set", "ui.dialog.confirm", "ui.dialog.cancel"] {
+            let params = json!({"dialog": id.value(), "field": "choice", "value": "cancel"});
+            let params = if method == "ui.dialog.set" { params } else { json!({"dialog": id.value()}) };
+            assert_eq!(call(&mut host, &ctx, method, params), Err(format!("no dialog {}", id.value())), "{method}");
+        }
+    }
+    assert_eq!(call(&mut host, &ctx, "ui.dialog.set", json!({"dialog": "top", "field": "choice", "value": "cancel"})), Ok(Value::Null));
+    assert_eq!(inspect(&host)[0]["fields"]["choice"], "cancel", "`top` is the dialog under the accepted one");
+    assert!(host.cancel_by_id(&ctx, under));
+    assert!(call(&mut host, &ctx, "ui.dialog.confirm", json!({"dialog": "top"})).is_err_and(|e| e.contains("no hosted dialog is open")));
+
+    assert_eq!(host.held_state(blur), Some(HeldOk::Accepted), "the accepted answer stays");
+    assert!(host.cancel_by_id(&ctx, over));
+    assert!(host.confirm_by_id(&ctx, blur), "the accepted dialog closes with its answer");
+    assert!(matches!(host.take_keyed::<HostedParamDialog>(), Some((DialogResult::Ok(_), _))));
+}
+
+/// Inspection lists each id once in stack order, using the first matching dialog's fields, with `"top"` last
+/// when a held OK is accepted.
+#[trial]
+fn inspection_matches_top_with_a_shared_id_under_an_accepted_dialog() {
+    let ctx = Context::default();
+    let mut host = DialogHost::new();
+    let first = host.open(StandardPrompt::new(PromptKind::TrashMask).instance("first"));
+    let first_row = inspect(&host)[0].clone();
+    let second = host.open(StandardPrompt::confirm_delete(["Layer 1"], 1).instance("second"));
+    host.open(OtherDialog(first));
+    let blur = host.open(
+        HostedParamDialog::new(&ctx, "blur", DialogFields::new(), |fields| {
+            ParamDialog::new("blur", "Blur", Param::parse_list(r#"{"radius":0.1..1000=1}"#)).values(Bind::bound(fields))
+        })
+        .held_ok(),
+    );
+    assert_eq!(host.open_dialogs().len(), 4, "both dialogs with the shared id are open");
+    assert_eq!(call(&mut host, &ctx, "ui.dialog.confirm", json!({"dialog": "top"})), Ok(Value::Null));
+    assert!(held(&mut host, blur).take_ok().is_some(), "OK filed the answer for the app");
+    held(&mut host, blur).answer_ok(Ok(()));
+
+    let listed = inspect(&host);
+    let rows = listed.as_array().expect("the inspection list");
+    let ids: Vec<_> = rows.iter().map(|row| row["id"].clone()).collect();
+    assert_eq!(ids, [json!(first.value().to_string()), json!(second.value().to_string())]);
+    assert_eq!(rows[0], first_row, "the shared id lists the first matching dialog");
+    let top = dialog_id(&host, &json!({"dialog": "top"})).expect("the top dialog is open");
+    assert_eq!(rows.last().expect("an open dialog")["id"], top.value().to_string());
+    for row in rows {
+        assert_eq!(rows.iter().filter(|other| other["id"] == row["id"]).count(), 1, "each id is listed once");
+    }
+}
+
+/// A dialog under an accepted child is `"top"`, but a confirm or cancel of it is refused until the child closes: a
+/// cancel would close the child with Cancel in place of the answer the app accepted. Its fields can still be set.
+#[trial]
+fn a_dialog_under_an_accepted_child_is_not_answered_before_the_child_closes() {
+    let ctx = Context::default();
+    let mut host = DialogHost::new();
+    let parent = host.open(StandardPrompt::new(PromptKind::TrashMask));
+    let child = host.open_child(
+        HostedParamDialog::new(&ctx, "blur", DialogFields::new(), |fields| {
+            ParamDialog::new("blur", "Blur", Param::parse_list(r#"{"radius":0.1..1000=1}"#)).values(Bind::bound(fields))
+        })
+        .held_ok(),
+        parent,
+    );
+    assert_eq!(call(&mut host, &ctx, "ui.dialog.confirm", json!({"dialog": "top"})), Ok(Value::Null));
+    assert!(held(&mut host, child).take_ok().is_some(), "OK filed the answer for the app");
+    held(&mut host, child).answer_ok(Ok(()));
+    assert_eq!(open_ids(&host), [parent], "the parent is the top dialog automation reaches");
+    assert!(closing_over(&host, parent), "the accepted child is over the parent");
+    assert!(!closing_over(&host, child), "nothing closing is over the child");
+    for method in ["ui.dialog.cancel", "ui.dialog.confirm"] {
+        let refused = call(&mut host, &ctx, method, json!({"dialog": "top"}));
+        assert!(refused.as_ref().is_err_and(|e| e.contains("accepted answer")), "{method}: {refused:?}");
+    }
+    assert_eq!(host.held_state(child), Some(HeldOk::Accepted), "the child keeps the answer the app accepted");
+    assert_eq!(call(&mut host, &ctx, "ui.dialog.set", json!({"dialog": "top", "field": "choice", "value": "cancel"})), Ok(Value::Null));
+
+    assert!(host.confirm_by_id(&ctx, child), "the accepted child closes with its answer");
+    assert!(matches!(host.take_keyed::<HostedParamDialog>(), Some((DialogResult::Ok(_), _))));
+    assert!(!closing_over(&host, parent), "nothing closing is over the parent once the child closed");
+    assert_eq!(call(&mut host, &ctx, "ui.dialog.cancel", json!({"dialog": "top"})), Ok(Value::Null), "the parent answers once the child closed");
+    assert!(host.stack().is_empty());
 }
 
 /// A `fields` list sets every field or none: a refused field in the middle leaves the dialog as it was and gives that
