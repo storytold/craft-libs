@@ -33,6 +33,10 @@ pub struct PolygonLassoTool {
     operation: SelectionOperation,
     mods: Mods,
     inside: Option<InsideDrag>,
+    /// Alt was held at the click that began the open outline.
+    alt_start: bool,
+    /// The press now down added to an outline already open (not the click that began it).
+    adding: bool,
     report: Report,
     /// What a dragged selection snaps to.
     snap: SelectSnap,
@@ -54,6 +58,8 @@ impl PolygonLassoTool {
             operation: SelectionOperation::New,
             mods: Mods::NONE,
             inside: None,
+            alt_start: false,
+            adding: false,
             report: Report::default(),
             snap: SelectSnap::ALL,
         }
@@ -128,11 +134,14 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         button == PointerButton::Primary || (button == PointerButton::Secondary && self.tool.draft.is_open())
     }
 
+    /// While Alt and the button draw a freehand segment of an outline begun without Alt, the Lasso's icon with the
+    /// latched badge, as the reference application measured (photocraft#20371); otherwise the Polygonal Lasso's.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
         let rule = PressRule::Clicks { outline_open: tool.draft.is_open() };
+        let freehand = tool.draft.is_down() && tool.adding && !tool.alt_start && cx.mods.alt;
         let shown = LassoCursor {
-            icon: ToolIcon::PolygonalLasso,
+            icon: if freehand { ToolIcon::Lasso } else { ToolIcon::PolygonalLasso },
             draft: &tool.draft,
             operation: tool.operation,
             bar: tool.bar,
@@ -161,6 +170,10 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
             return ToolAction::Ignored;
         }
         let event = if open && pointer.clicks >= 2 { tool.draft.close() } else { tool.draft.press(sample(pointer, &place), probe.has_selection()) };
+        if !open {
+            tool.alt_start = pointer.mods.alt;
+        }
+        tool.adding = open;
         apply(event, tool.bar, probe.has_selection(), &mut tool.operation, &mut tool.report);
         ToolAction::Claimed
     }
