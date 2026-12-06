@@ -10,15 +10,26 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   the resulting positions.
   Subdivision preserves equal subnormal position, UV, and color components at edge midpoints.
   Midpoint normals and tangent directions are normalized before conversion to `f32`.
-- **Normals and tangents.** Smooth normals are area weighted. Tangents come from MikkTSpace, which
-  glTF 2.0 recommends for meshes without tangents
-  (<https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html>): `w` holds the bitangent sign.
+- **Normals and tangents.** Smooth normals are area weighted. `flat_normals` and
+  `Mesh::try_flat_normals` give every triangle corner its own vertex with the triangle's unit
+  normal, taken from the edge cross product in `f64`; glTF 2.0 asks clients to calculate flat
+  normals when a mesh has none. A triangle without area gets +Z, which is this crate's own rule.
+  `Mesh::try_flat_normals` carries UVs, colors, submeshes, materials and polygon diagonals over,
+  and computes the tangents again when the mesh had them, with MikkTSpace where it can and the
+  `f64` UV-gradient fallback described below otherwise. A mesh whose every triangle has
+  coincident corners gets +X made perpendicular to each normal instead. glTF 2.0 recommends MikkTSpace for meshes
+  without tangents (<https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html>). Tangents come
+  from MikkTSpace except when fallback conditions apply: `w` holds the bitangent sign.
+  The cases below are not exhaustive; see `Mesh::compute_tangents` for the full fallback conditions,
+  including the welding-work limit.
   `compute_tangents` keeps the indices and the vertex count; a vertex whose triangles have
   different tangent frames (mirrored UVs) takes the frame of its first corner.
   `compute_tangents_split` instead splits such a vertex into one copy per frame. Faces with coincident corners stay in the mesh and reuse shared vertex frames when
   available. MikkTSpace omits those faces. A mesh with more than 2,048 noncollapsed triangles around one vertex, or with non-finite
   positions or UVs, or whose largest absolute position or UV component is nonzero and outside 1e-6 to 1e6, gets per-corner tangents from f64 UV gradients instead of MikkTSpace.
-  An edge-connected region containing a face whose f32 UV gradients overflow or underflow uses that fallback.
+  An edge-connected region uses that fallback if it contains a face whose f32 UV gradients overflow
+  or underflow, or whose f32 UV orientation disagrees with the f64 orientation: it is reversed,
+  or its determinant is nonzero where the f64 determinant is zero.
   Both paths read the stored glTF UVs (v down) with v negated, so an unmirrored mapping gets
   `w = +1`. The generated corner frames of a triangle with usable UV gradients
   share one handedness sign. With `compute_tangents`, a vertex shared by mirrored triangles keeps
