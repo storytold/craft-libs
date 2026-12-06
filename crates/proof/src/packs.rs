@@ -539,6 +539,7 @@ fn hyphenation_locales(lang: ProofLang) -> Vec<String> {
         ProofLang::Ru => &["ru"],
         ProofLang::Cs => &["cs"],
         ProofLang::Id => &["id"],
+        ProofLang::Ro => &["ro"],
         ProofLang::Gu => &["gu-in", "gu"],
         ProofLang::Hi => &["hi-in", "hi"],
         ProofLang::Es => &["es-es", "es"],
