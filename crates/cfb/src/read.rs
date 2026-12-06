@@ -72,6 +72,8 @@ pub struct CompoundFile<'a> {
     /// Header CLSID (normally zero).
     pub header_clsid: [u8; 16],
     sector_size: usize,
+    /// The header's Mini Stream Cutoff Size; only a fallback, see `read_capped`.
+    header_cutoff: u64,
     fat: Vec<u32>,
     minifat: Vec<u32>,
     mini_stream: Vec<u8>,
@@ -150,6 +152,7 @@ impl<'a> CompoundFile<'a> {
             version,
             header_clsid: clsid_at(data, 8),
             sector_size,
+            header_cutoff: u32_at(data, 56) as u64,
             fat: Vec::new(),
             minifat: Vec::new(),
             mini_stream: Vec::new(),
@@ -522,15 +525,24 @@ impl<'a> CompoundFile<'a> {
             .ok_or_else(|| invalid(format!("stream {:?} is larger than the file", e.name)))?;
         // §2.2 fixes the mini stream cutoff at 4096, so the header's copy of it does not decide
         // where a stream lies: trusting a different value reads a regular-sector stream from the
-        // mini stream (or the reverse) and can return wrong bytes without an error.
-        if e.size < MINI_STREAM_CUTOFF as u64 {
-            return self.read_mini_chain(e.start, size);
+        // mini stream (or the reverse) and can return wrong bytes without an error. A writer that
+        // really laid its streams out by another value in that field is still read: when the
+        // 4096 placement fails and the field places the stream on the other side, that is tried.
+        let mini = e.size < MINI_STREAM_CUTOFF as u64;
+        let read = |mini: bool| {
+            if mini {
+                return self.read_mini_chain(e.start, size);
+            }
+            let out = self.read_chain(e.start, Some(size))?;
+            if out.len() < size {
+                return Err(invalid("stream is truncated"));
+            }
+            Ok(out)
+        };
+        match read(mini) {
+            Err(err) if (e.size < self.header_cutoff) != mini => read(!mini).map_err(|_| err),
+            r => r,
         }
-        let out = self.read_chain(e.start, Some(size))?;
-        if out.len() < size {
-            return Err(invalid("stream is truncated"));
-        }
-        Ok(out)
     }
 
     /// Contents of the stream at `path`.
@@ -603,5 +615,23 @@ mod tests {
             assert_eq!(cf.read_path("m").unwrap().as_slice(), &small[..], "cutoff {cutoff}");
             assert_eq!(cf.read_path("x").unwrap().as_slice(), &large[..], "cutoff {cutoff}");
         }
+    }
+
+    /// A file laid out by the cutoff its header states still reads: here the field says 0 and a
+    /// 100-byte stream sits in regular sectors with no mini stream, so the 4096 placement fails
+    /// and the header's is used.
+    #[test]
+    fn a_file_laid_out_by_its_own_header_cutoff_still_reads() {
+        let data: Vec<u8> = (0..4096u32).map(|i| i as u8).collect();
+        let mut file = write_streams(Version::V3, &[("x", &data)]).unwrap();
+        let name: Vec<u8> = [b'x', 0].into_iter().chain([0u8; 62]).chain([4, 0, 2]).collect();
+        let at = file.windows(name.len()).position(|w| w == name.as_slice()).unwrap();
+        file[at + 120..at + 128].copy_from_slice(&100u64.to_le_bytes());
+        file[56..60].copy_from_slice(&0u32.to_le_bytes());
+        let cf = CompoundFile::open(&file).unwrap();
+        assert_eq!(cf.read_path("x").unwrap().as_slice(), &data[..100]);
+        // With the field left at 4096 the stream is placed in the mini stream, which is absent.
+        file[56..60].copy_from_slice(&4096u32.to_le_bytes());
+        assert!(CompoundFile::open(&file).unwrap().read_path("x").is_err());
     }
 }
