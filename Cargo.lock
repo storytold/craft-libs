@@ -3861,6 +3861,7 @@ dependencies = [
  "craft-theme",
  "fmv-macos-events",
  "futures-lite",
+ "image",
  "js-sys",
  "log",
  "notify",
