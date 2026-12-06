@@ -6,7 +6,7 @@
 //! a restored record's key is adopted, so the next write replaces it.
 
 use crate::{Sessions, ThemeSession};
-use craft_host::Jobs;
+use craft_host::{Files, Jobs};
 use craft_platform::autosave::{Autosave, AutosaveDoc, RecoveryMeta, RecoveryStore};
 use craft_theme::ThemeId;
 use craft_theme::format;
@@ -84,15 +84,16 @@ impl Drafts {
         *self.docs.entry(id.clone()).or_insert(next)
     }
 
-    /// The sessions of the drafts earlier runs left, the newest record of each theme. Each record's key is adopted, so
-    /// the session's next write replaces it; an older record of the same theme is removed.
-    pub fn restore(&mut self) -> Vec<ThemeSession> {
+    /// The sessions of the drafts earlier runs left, read through `files`, the newest record of each theme. Each
+    /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed.
+    pub fn restore(&mut self, files: &dyn Files) -> Vec<ThemeSession> {
         let mut restored: Vec<ThemeSession> = Vec::new();
         for entry in self.store.leftovers() {
             if entry.meta.extension != EXTENSION {
                 continue;
             }
-            let session = std::fs::read(&entry.path).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()).and_then(|record| record.restore());
+            let session =
+                std::fs::read(&entry.path).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()).and_then(|record| record.restore());
             let Some(session) = session else { continue };
             if restored.iter().any(|kept| kept.id() == session.id()) {
                 let _ = self.store.remove(&entry);
@@ -127,9 +128,9 @@ impl Drafts {
             let Some((session, revision)) = editable.iter().zip(&docs).find(|(_, d)| d.id == doc).map(|(session, d)| (*session, d.revision)) else {
                 continue;
             };
-            let written = Record::of(session).ok_or_else(|| "the draft is not a valid theme".to_owned()).and_then(|record| {
-                serde_json::to_vec(&record).map_err(|error| error.to_string())
-            });
+            let written = Record::of(session)
+                .ok_or_else(|| "the draft is not a valid theme".to_owned())
+                .and_then(|record| serde_json::to_vec(&record).map_err(|error| error.to_string()));
             let bytes = match written {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -137,7 +138,8 @@ impl Drafts {
                     continue;
                 }
             };
-            let meta = RecoveryMeta { name: session.id().as_str().to_owned(), original: None, extension: EXTENSION.to_owned(), revision, protected: false };
+            let meta =
+                RecoveryMeta { name: session.id().as_str().to_owned(), original: None, extension: EXTENSION.to_owned(), revision, protected: false };
             let (store, sent) = (Arc::clone(&self.store), self.sent.clone());
             jobs.spawn(
                 "theme-draft",

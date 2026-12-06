@@ -39,8 +39,8 @@ impl<'a> ThemeSubject<'a> {
 }
 
 /// The id the explanation is derived under: one for every panel, so they share one build.
-pub(crate) fn explanation_id() -> Id {
-    Id::new("craft-theme-editor.explained")
+fn explanation_id() -> Id {
+    Id::NULL.with("craft-theme-editor.explained")
 }
 
 /// The explanation of `subject`: built once per subject and shared by every panel that asks for it in a frame.

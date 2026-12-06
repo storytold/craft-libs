@@ -1,11 +1,11 @@
 //! Draft records: written on the timer, read back by the next run with the source, stamp, base and draft they held.
 
-use crate::drafts::{Drafts, INTERVAL};
 use crate::fixtures::library_session;
-use crate::{SessionEdit, Sessions};
-use craft_host::ManualJobs;
+use craft_host::{ManualJobs, NoPickFiles};
 use craft_theme::edit::{Edit, PinSlot};
 use craft_theme::{ColorToken, Mode, Rgba};
+use craft_theme_editor::drafts::{Drafts, INTERVAL};
+use craft_theme_editor::{SessionEdit, Sessions};
 use craft_ui::testing::trial;
 use std::time::Instant;
 
@@ -15,7 +15,7 @@ fn a_draft_written_in_one_run_is_restored_in_the_next() {
     let mut sessions = Sessions::default();
     let session = sessions.open(library_session());
     let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
-    session.edit(SessionEdit::Set { edit: pin, label: "Panel colour".into() }).unwrap();
+    session.edit(SessionEdit::set(pin, "Panel colour")).unwrap();
     let (edited, saved, id, stamp) = ((***session.draft()).clone(), (**session.saved()).clone(), session.id().clone(), session.stamp());
     {
         let mut drafts = Drafts::open(dir.path()).unwrap();
@@ -28,7 +28,7 @@ fn a_draft_written_in_one_run_is_restored_in_the_next() {
         assert_eq!(drafts.take_note(), None, "the write succeeded");
     }
     let mut drafts = Drafts::open(dir.path()).unwrap();
-    let restored = drafts.restore();
+    let restored = drafts.restore(&NoPickFiles::default());
     assert_eq!(restored.len(), 1);
     let session = &restored[0];
     assert_eq!(session.id(), &id, "the source");

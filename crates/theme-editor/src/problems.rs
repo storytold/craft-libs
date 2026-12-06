@@ -94,10 +94,8 @@ impl<'a> Problems<'a> {
                         let at = *key as usize;
                         let row = findings[at].row(&icx.words::<FindingsWords>());
                         match warnings.get(at) {
-                            Some(check) => row.thumb(
-                                ThumbSize::Small,
-                                pair(explained.resolved.tokens.color(check.fg), explained.resolved.tokens.color(check.bg)),
-                            ),
+                            Some(check) => row
+                                .thumb(ThumbSize::Small, pair(explained.resolved.tokens.color(check.fg), explained.resolved.tokens.color(check.bg))),
                             None => row,
                         }
                     })

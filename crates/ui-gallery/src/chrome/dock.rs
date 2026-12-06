@@ -7,13 +7,13 @@ use super::variants::{VariantsEvent, VariantsIn};
 use crate::viewer::{Browser, GalleryCommands, PanelId, Preview};
 use craft_behavior::dock::Permissions;
 use craft_theme::variant::Tone;
+use craft_theme_editor::ThemePanels;
 use craft_ui::contract::Show as _;
 use craft_ui::contract::{BodyCx, Outbox, SizeLimits, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::docking::{DockHeights, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::menu::PanelRow;
 use craft_ui::notices::Notice;
-use craft_theme_editor::ThemePanels;
 use craft_window::policy::WindowKind;
 use egui::Ui;
 

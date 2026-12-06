@@ -1,0 +1,16 @@
+//! The integration binary of craft-theme-editor: the panels' stories and every trial.
+
+pub(crate) mod drafts;
+pub(crate) mod fixtures;
+pub(crate) mod panels;
+pub(crate) mod session;
+
+craft_ui::registry!();
+
+fn main() {
+    craft_ui::testing::run(
+        module_path!(),
+        env!("CARGO_PKG_NAME"),
+        &craft_ui::testing::Registry::of(&[register, craft_theme_editor::testing::register]),
+    );
+}

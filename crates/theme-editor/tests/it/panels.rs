@@ -2,14 +2,13 @@
 //! the contrast sweep, counted from the memo and derived logs.
 
 use crate::fixtures::library_session;
-use crate::subject::explanation_id;
-use crate::{SessionEdit, ThemePanel, ThemePanels, ThemeWorkspace, checking, summary};
 use craft_behavior::GestureId;
 use craft_behavior::edit_history::Step;
 use craft_host::{AppInfo, Host, ManualJobs};
 use craft_theme::edit::{Edit, PinSlot};
 use craft_theme::report::contrast_report;
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId};
+use craft_theme_editor::{SessionEdit, ThemePanel, ThemePanels, ThemeWorkspace, checking, summary};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::pending::finish_jobs;
@@ -90,9 +89,9 @@ impl Panels {
             .collect()
     }
 
-    /// The explanations built in the last frame.
+    /// The derived values built in the last frame: the panels derive only the explanation.
     fn builds(&self) -> u32 {
-        last_frame_derived_builds(self.fixture.ctx()).into_iter().filter(|(id, _)| *id == explanation_id()).map(|(_, n)| n).sum()
+        last_frame_derived_builds(self.fixture.ctx()).into_iter().map(|(_, n)| n).sum()
     }
 
     fn shows(&self, text: &str) -> bool {
@@ -116,14 +115,14 @@ fn an_idle_frame_runs_no_theme_panel_and_builds_nothing() {
 #[trial]
 fn a_drag_builds_once_at_its_commit_and_an_undo_once() {
     let mut panels = Panels::new();
-    panels.edit(SessionEdit::Begin { id: DRAG, label: "Text colour".into() });
+    panels.edit(SessionEdit::begin(DRAG, "Text colour"));
     panels.frame();
     for shade in [40, 44, 48] {
-        panels.edit(SessionEdit::Update { id: DRAG, edit: dim_text(shade) });
+        panels.edit(SessionEdit::update(DRAG, dim_text(shade)));
         panels.frame();
         assert_eq!(panels.builds(), 0, "an update builds no explanation");
     }
-    panels.edit(SessionEdit::Commit { id: DRAG });
+    panels.edit(SessionEdit::commit(DRAG));
     panels.frame();
     assert_eq!(panels.builds(), 1, "the commit builds one explanation");
     assert_eq!(panels.ran(), BTreeSet::from(["Tokens", "Detail", "Problems"]), "which every panel reads");
@@ -136,12 +135,13 @@ fn a_drag_builds_once_at_its_commit_and_an_undo_once() {
 #[trial]
 fn the_counts_read_checking_until_the_sweep_lands_while_the_list_is_current() {
     let mut panels = Panels::new();
-    panels.edit(SessionEdit::Set { edit: dim_text(40), label: "Text colour".into() });
+    panels.edit(SessionEdit::set(dim_text(40), "Text colour"));
     panels.frame();
     assert!(panels.shows(&checking(Mode::Dark)), "the count line waits for the sweep");
     assert!(panels.shows("text.normal on "), "the list shows the new failing pair at once");
     let draft = Arc::clone(&**panels.workspace.borrow().sessions.get(&panels.theme).expect("the session is open").draft());
-    let warnings = contrast_report(&draft).for_appearance(None, Mode::Dark, Contrast::Standard, Size::Compact).map_or(0, |found| found.warnings.len());
+    let warnings =
+        contrast_report(&draft).for_appearance(None, Mode::Dark, Contrast::Standard, Size::Compact).map_or(0, |found| found.warnings.len());
     panels.finish_sweep();
     assert!(panels.shows(&summary(Mode::Dark, Contrast::Standard, warnings)), "the count line reads the new sweep");
 }

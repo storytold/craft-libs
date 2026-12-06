@@ -21,6 +21,7 @@ pub enum ThemeSource {
     /// A library theme whose file has not arrived yet: shown read-only until it does.
     Unloaded,
     /// A library theme, as its file was when it was read.
+    #[non_exhaustive]
     Library {
         /// The file's stamp then; a save checks it.
         stamp: FileStamp,
@@ -33,6 +34,7 @@ pub enum ThemeSource {
 #[non_exhaustive]
 pub enum SessionEdit {
     /// A gesture began; `label` names its undo step.
+    #[non_exhaustive]
     Begin {
         /// The gesture.
         id: GestureId,
@@ -40,6 +42,7 @@ pub enum SessionEdit {
         label: Arc<str>,
     },
     /// The gesture proposes `edit`, applied to the draft as it was when the gesture began.
+    #[non_exhaustive]
     Update {
         /// The gesture.
         id: GestureId,
@@ -47,11 +50,13 @@ pub enum SessionEdit {
         edit: Edit,
     },
     /// The gesture ended with its last proposal: one undo step.
+    #[non_exhaustive]
     Commit {
         /// The gesture.
         id: GestureId,
     },
     /// The gesture ended without a commit: the draft stays as it was when it began.
+    #[non_exhaustive]
     Cancel {
         /// The gesture.
         id: GestureId,
@@ -59,6 +64,7 @@ pub enum SessionEdit {
         reason: CancelReason,
     },
     /// `edit` as one undo step.
+    #[non_exhaustive]
     Set {
         /// The edit.
         edit: Edit,
@@ -66,12 +72,45 @@ pub enum SessionEdit {
         label: Arc<str>,
     },
     /// `change` set back to the saved value, as one undo step.
+    #[non_exhaustive]
     Revert {
         /// The change to revert.
         change: Change,
         /// The undo step's name.
         label: Arc<str>,
     },
+}
+
+impl SessionEdit {
+    /// Gesture `id` began; `label` names its undo step.
+    pub fn begin(id: GestureId, label: impl Into<Arc<str>>) -> Self {
+        SessionEdit::Begin { id, label: label.into() }
+    }
+
+    /// Gesture `id` proposes `edit`.
+    pub fn update(id: GestureId, edit: Edit) -> Self {
+        SessionEdit::Update { id, edit }
+    }
+
+    /// Gesture `id` ended with its last proposal.
+    pub fn commit(id: GestureId) -> Self {
+        SessionEdit::Commit { id }
+    }
+
+    /// Gesture `id` ended without a commit, for `reason`.
+    pub fn cancel(id: GestureId, reason: CancelReason) -> Self {
+        SessionEdit::Cancel { id, reason }
+    }
+
+    /// `edit` as one undo step named `label`.
+    pub fn set(edit: Edit, label: impl Into<Arc<str>>) -> Self {
+        SessionEdit::Set { edit, label: label.into() }
+    }
+
+    /// `change` set back to the saved value, as one undo step named `label`.
+    pub fn revert(change: Change, label: impl Into<Arc<str>>) -> Self {
+        SessionEdit::Revert { change, label: label.into() }
+    }
 }
 
 /// Why a session refused an edit.

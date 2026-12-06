@@ -13,10 +13,10 @@ use craft_settings::Settings;
 use craft_theme::AppSizes;
 use craft_theme_editor::{ThemePanels, parse_sizes};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Tracked};
-use craft_ui::runtime::commands::Commands as _;
 use craft_ui::docking::DockConfig;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::popover::DropVeil;
+use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::commands::{CommandInput, CommandStates};
 use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::WindowKey;
@@ -84,10 +84,12 @@ impl Gallery {
     #[cfg(not(target_arch = "wasm32"))]
     fn with_drafts(mut self) -> Self {
         use craft_platform::autosave::{SettingsMode, recovery_dir};
-        let Some(dir) = recovery_dir(APP_ID, APP_ID, self.persisted.dir(), SettingsMode::Platform, |name| std::env::var_os(name)) else { return self };
+        let Some(dir) = recovery_dir(APP_ID, APP_ID, self.persisted.dir(), SettingsMode::Platform, |name| std::env::var_os(name)) else {
+            return self;
+        };
         match craft_theme_editor::Drafts::open(dir) {
             Ok(mut drafts) => {
-                for session in drafts.restore() {
+                for session in drafts.restore(self.host.files()) {
                     self.viewer.themes.sessions.open(session);
                 }
                 self.drafts = Some(drafts);

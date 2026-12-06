@@ -120,12 +120,15 @@ fn a_measuring_run_leaves_a_landed_result_for_the_next_real_pass() {
     assert_eq!(attempts.load(Ordering::Relaxed), 1, "submitted once");
 }
 
-/// The result of `"k"` under a stage the memoized view below owns.
-fn memo_poll(_: &mut (), ui: &mut egui::Ui) -> Pending<u32, String> {
+/// The result of `"k"` under a stage the memoized view below owns, once it is ready.
+fn memo_poll(_: &mut (), ui: &mut egui::Ui) -> Option<u32> {
     let mut stage = Stage::open(ui.ctx(), global("pending.trial", "memo"));
-    let result = stage.pending("k", || Job::new(|_, _| Ok::<u32, String>(7))).clone();
+    let ready = match stage.pending("k", || Job::new(|_, _| Ok::<u32, String>(7))) {
+        Pending::Ready(value) => Some(*value),
+        _ => None,
+    };
     stage.finish();
-    result
+    ready
 }
 
 // A memoized view that read a loading result runs in the pass after the job lands, takes the result, and replays from
@@ -136,7 +139,7 @@ fn a_memoized_view_runs_when_its_pending_result_lands() {
     use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs};
     use std::rc::Rc;
     let jobs = Arc::new(ManualJobs::new());
-    let seen: Rc<RefCell<Pending<u32, String>>> = Rc::default();
+    let seen: Rc<RefCell<Option<u32>>> = Rc::default();
     let shown = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
         if let Some(result) = MemoView::new("pending view", (), memo_poll).show(ui) {
@@ -145,16 +148,14 @@ fn a_memoized_view_runs_when_its_pending_result_lands() {
     });
     fixture.host(host_over(jobs.clone()));
     fixture.room(egui::Vec2::new(200.0, 100.0)).settle().idle(2);
-    assert!(matches!(*seen.borrow(), Pending::Loading { .. }), "loading until the job runs");
+    assert_eq!(*seen.borrow(), None, "loading until the job runs");
     assert_eq!(jobs.waiting(), 1, "submitted once");
-    let runs = |fixture: &Fixture, wanted: MemoRun| {
-        last_frame_memo_runs(fixture.ctx()).iter().filter(|(_, _, run)| *run == wanted).count()
-    };
+    let runs = |fixture: &Fixture, wanted: MemoRun| last_frame_memo_runs(fixture.ctx()).iter().filter(|(_, _, run)| *run == wanted).count();
     jobs.run_all();
     fixture.frame(Vec::new());
     assert!(runs(&fixture, MemoRun::Ran) > 0, "the landing runs the view");
-    assert_eq!(*seen.borrow(), Pending::Ready(7), "and it shows the result");
+    assert_eq!(*seen.borrow(), Some(7), "and it shows the result");
     fixture.idle(2);
     assert_eq!(runs(&fixture, MemoRun::Ran), 0, "a view showing a landed result replays");
-    assert_eq!(*seen.borrow(), Pending::Ready(7));
+    assert_eq!(*seen.borrow(), Some(7));
 }

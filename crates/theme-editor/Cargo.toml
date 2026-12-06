@@ -9,8 +9,14 @@ repository.workspace = true
 autotests = false
 
 [lib]
-# The lib's test target runs the stories registered by the crate.
+# Every test lives in the `it` integration binary, so `cargo test` builds the library once.
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 harness = false
+required-features = ["suite"]
 
 [features]
 suite = ["screen-testing", "craft-ui/suite"]

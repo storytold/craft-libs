@@ -1,8 +1,8 @@
 //! Themes the crate's trials edit: a library theme file with a key the format does not know, and its stamp from an
 //! in-memory library.
 
-use crate::ThemeSession;
 use craft_theme::format::{self, ThemeFile};
+use craft_theme_editor::ThemeSession;
 use craft_theme_store::{FileStamp, Store, StoreOptions, SuiteDir};
 
 /// A dark-only library theme with a member the format does not know.

@@ -39,18 +39,3 @@ pub mod testing {
     #[cfg(feature = "suite")]
     craft_ui::registry!();
 }
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod drafts_tests;
-#[cfg(test)]
-mod fixtures;
-#[cfg(test)]
-mod panels_tests;
-#[cfg(test)]
-mod session_tests;
-
-#[cfg(test)]
-fn main() {
-    craft_ui::registry!();
-    craft_ui::testing::run(module_path!(), env!("CARGO_PKG_NAME"), &craft_ui::testing::Registry::of(&[register]));
-}
