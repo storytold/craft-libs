@@ -174,7 +174,13 @@ struct Memo {
     opened: bool,
     /// The running gesture of a child and the colour when it began, for the `before` of its end.
     gesture: Option<(GestureId, PickedColor)>,
+    /// The last colour the picker's edits made, with its model values.
+    emitted: Option<PickedColor>,
 }
+
+/// How far apart, per channel, a host's colour may be from the one the picker emitted and still be that colour: a host
+/// that stores it in other units (linear light) gives it back a few float steps off.
+const SAME_AS_EMITTED: f32 = 1e-4;
 
 /// What the children of one pass reported.
 #[derive(Default)]
@@ -492,6 +498,14 @@ impl<'a> Run<'_, 'a> {
         let model = wanted.filter(|id| self.models.iter().any(|m| m.id() == *id)).or_else(|| self.models.first().map(|m| m.id()));
         let focus_hex = first_show && body.resolved.enabled;
         let held = self.value.read(&mut *body).and_then(|held| held.same().copied());
+        // A host that stores the colour alone gives back neither the model values (the hue of a grey) nor, through its
+        // own units, the exact colour the picker emitted; showing that instead would read to the children as the host
+        // changing the value under their gesture and cancel it. While the host holds what the picker emitted, the
+        // picker shows its own copy.
+        let held = held.map(|held| match memo.emitted {
+            Some(mine) if held.model.is_none() && same_color(mine.color, held.color) => mine,
+            _ => held,
+        });
         let first = if first_show { held } else { memo.first };
         {
             let memo = body.memory::<Memo>();
@@ -576,6 +590,7 @@ impl<'a> Run<'_, 'a> {
             EditEvent::Cancel { before: Some(Mixed::Same(start)), .. } => self.latest = *start,
             _ => {}
         }
+        body.memory::<Memo>().emitted = Some(self.latest);
         let _ = self.value.write(&mut *body, &event);
         self.empty = false;
         self.events.push(event);
@@ -598,4 +613,9 @@ impl<'a> Run<'_, 'a> {
             let _ = held.write(&mut *body, &event);
         }
     }
+}
+
+/// Whether `a` and `b` are the same colour but for the float steps a host's own units add.
+fn same_color(a: Srgba, b: Srgba) -> bool {
+    [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|step| step.abs() <= SAME_AS_EMITTED)
 }
