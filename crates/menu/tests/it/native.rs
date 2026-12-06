@@ -231,12 +231,20 @@ fn two_taps_of_a_key_in_one_frame_keep_their_own_releases() {
     let seen = through(&mut menu, &mut frames, vec![delivered.clone()]);
     assert_eq!(seen, [vec![key(Key::Z, true, cmd), delivered.clone()], tap(Key::Z).to_vec()].concat());
 
-    // ⌘Z, ⌘Z, ⌘S with key-ups of Z and S delivered: the second ⌘Z finds none and goes last, so ⌘S takes its key-up
-    // after it. Undo, Undo, Save, as they were pressed.
+    // ⌘Z, ⌘Z, ⌘S with key-ups of Z and S delivered: the second ⌘Z finds none and waits for ⌘S, going ahead of it.
+    // Undo, Undo, Save, as they were pressed.
     events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+S"))]);
     let s_up = key(Key::S, false, Modifiers::COMMAND);
     let seen = through(&mut menu, &mut frames, vec![delivered.clone(), s_up.clone()]);
-    assert_eq!(seen, [vec![key(Key::Z, true, cmd), delivered], tap(Key::Z).to_vec(), vec![key(Key::S, true, cmd), s_up]].concat());
+    assert_eq!(seen, [vec![key(Key::Z, true, cmd), delivered], tap(Key::Z).to_vec(), vec![key(Key::S, true, cmd), s_up.clone()]].concat());
+
+    // ⌘Z, ⌘S with S's key-up delivered and S pressed again after it: the key-up stays ahead of that press, so S is
+    // held at the end of the frame, as it is on the keyboard.
+    events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+S"))]);
+    let s_down = key(Key::S, true, Modifiers::NONE);
+    let seen = through(&mut menu, &mut frames, vec![s_up.clone(), egui::Event::ModifiersChanged(Modifiers::NONE), s_down.clone()]);
+    let after = [egui::Event::ModifiersChanged(Modifiers::NONE), s_down];
+    assert_eq!(seen, [tap(Key::Z).to_vec(), vec![key(Key::S, true, cmd), s_up], after.to_vec()].concat());
 }
 
 /// #3895: ⌘Z twice, each through the menu with no key-up of Z reaching egui, as AppKit and
