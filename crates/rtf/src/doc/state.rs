@@ -242,6 +242,9 @@ pub(super) struct St {
     pub(super) border_side: Option<char>,
     pub(super) sb: Option<i32>,
     pub(super) sa: Option<i32>,
+    /// `\sbauto`, `\saauto`: HTML's automatic space before and after the paragraph.
+    pub(super) sbauto: bool,
+    pub(super) saauto: bool,
     pub(super) sl: Option<i32>,
     pub(super) slmult: Option<bool>,
     pub(super) li: Option<i32>,
@@ -276,6 +279,8 @@ impl Default for St {
             border_side: None,
             sb: None,
             sa: None,
+            sbauto: false,
+            saauto: false,
             sl: None,
             slmult: None,
             li: None,

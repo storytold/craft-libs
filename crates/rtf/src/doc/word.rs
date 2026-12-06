@@ -225,6 +225,8 @@ impl Reader {
             "clcbpat" => self.def_cur.shading = self.colors.get(pv.max(0) as usize).copied().flatten(),
             "sb" => self.st.sb = Some(pv),
             "sa" => self.st.sa = Some(pv),
+            "sbauto" => self.st.sbauto = on,
+            "saauto" => self.st.saauto = on,
             "sl" => self.st.sl = Some(pv),
             "slmult" => self.st.slmult = Some(on),
             "li" | "lin" => self.st.li = Some(pv),
