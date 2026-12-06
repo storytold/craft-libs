@@ -8,7 +8,7 @@
 //! A tablet tool is a slave pointer device with an "Abs Pressure" valuator (xf86-input-wacom,
 //! xf86-input-libinput and Xwayland all label their axes with the standard atom names), normalised
 //! from its advertised `min..max`. Raw events only carry the valuators that changed, so the last
-//! pressure is kept per device.
+//! pressure is kept per device. [`crate::pen`] maps the other pen axes as well.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -134,9 +134,15 @@ impl Rediscovery {
 
     /// Installs a query's devices. A failed query leaves `state` as it was and the refresh pending.
     pub fn apply<E>(&mut self, state: &mut State, now: Instant, result: Result<Vec<Device>, E>) {
+        self.apply_with(now, result, |devices| state.set_devices(devices));
+    }
+
+    /// Like [`Rediscovery::apply`], for any device list: `install` runs with a successful query's
+    /// devices, and a failed query leaves the refresh pending.
+    pub fn apply_with<D, E>(&mut self, now: Instant, result: Result<Vec<D>, E>, install: impl FnOnce(Vec<D>)) {
         self.last_try = Some(now);
         if let Ok(devices) = result {
-            state.set_devices(devices);
+            install(devices);
             self.pending = false;
         }
     }
