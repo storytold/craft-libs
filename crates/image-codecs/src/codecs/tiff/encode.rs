@@ -710,10 +710,12 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "tiff")]
     use crate::{DecodeOptions, Format, TiffCompression};
 
     /// Deterministic samples in `sample`'s width for a `w` x `h` image of `layout`; the float
     /// images carry NaN, infinity and negative zero, whose bit patterns must survive.
+    #[cfg(feature = "tiff")]
     fn image(w: u32, h: u32, layout: ChannelLayout, sample: SampleType) -> Image {
         let n = w as usize * h as usize * layout.channels();
         let mut state = 0x9e37_79b9_u32;
@@ -742,7 +744,9 @@ mod tests {
 
     /// 16-bit and float TIFF export writes every sample of the frame it borrows: each layout,
     /// uncompressed and compressed, classic and BigTIFF, with and without a pyramid, decodes
-    /// back to the bytes it was given (NaN, infinity and negative zero included).
+    /// back to the bytes it was given (NaN, infinity and negative zero included). It goes through
+    /// `crate::encode`, which needs the `tiff` feature; the borrow test below needs none.
+    #[cfg(feature = "tiff")]
     #[test]
     fn exported_16_bit_and_float_frames_decode_back_to_their_samples() {
         use ChannelLayout as L;
