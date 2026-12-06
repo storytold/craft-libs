@@ -143,6 +143,8 @@ struct Leaf {
 struct Transcript {
     /// The inputs the run measured under.
     key: Box<dyn Any + Send + Sync>,
+    /// Whether two keys of the type `key` holds are equal (`same_key`).
+    same_key: fn(&(dyn Any + Send + Sync), &(dyn Any + Send + Sync)) -> bool,
     items: Vec<Item>,
     leaves: IdMap<Leaf>,
     /// The `Proposal::Min` answers of the leaves that measured inside a memoized view in the body (`note_least`).
@@ -150,6 +152,166 @@ struct Transcript {
     /// What the real run of the pass that measured found for the body's regions and its rows that run lazily: the
     /// backstop for content that allocates without a component.
     real: Mutex<Option<IdMap<Vec2>>>,
+}
+
+/// Whether `a` and `b` are both keys of type `K` and equal.
+fn same_key<K: PartialEq + 'static>(a: &(dyn Any + Send + Sync), b: &(dyn Any + Send + Sync)) -> bool {
+    matches!((a.downcast_ref::<K>(), b.downcast_ref::<K>()), (Some(a), Some(b)) if a == b)
+}
+
+impl PartialEq for Call {
+    fn eq(&self, other: &Call) -> bool {
+        self.proposal == other.proposal && self.room == other.room && self.inputs == other.inputs && self.took == other.took
+    }
+}
+
+impl PartialEq for Leaf {
+    fn eq(&self, other: &Leaf) -> bool {
+        self.fill == other.fill && self.calls == other.calls
+    }
+}
+
+impl PartialEq for Item {
+    /// Records by id and value, contributions by what they report (one that reports nothing equals only itself), and
+    /// nested bodies by id and transcript.
+    fn eq(&self, other: &Item) -> bool {
+        match (self, other) {
+            (Item::Record(a, at), Item::Record(b, bt)) => a == b && at == bt,
+            (Item::Contribute(a), Item::Contribute(b)) => Arc::ptr_eq(a, b) || a.report().is_some_and(|report| b.report() == Some(report)),
+            (Item::Body(a, at), Item::Body(b, bt)) => a == b && at == bt,
+            _ => false,
+        }
+    }
+}
+
+impl PartialEq for Transcript {
+    /// Two runs found the same: the same inputs, the same items in order, the same calls by component and the same
+    /// leasts. What a real run filled in (`real`) is not compared.
+    fn eq(&self, other: &Transcript) -> bool {
+        std::ptr::eq(self, other)
+            || ((self.same_key)(self.key.as_ref(), other.key.as_ref())
+                && self.items == other.items
+                && self.leaves == other.leaves
+                && self.least == other.least)
+    }
+}
+
+/// What the least widths a row's probe found for its body units (`Shrink::Least`) depend on: the row's room, the
+/// width its other children and gaps take, whether it runs unbounded and at its leasts by inheritance, the pixels per
+/// point, and each unit by id, ideal width and whether it is a body, with the transcript a body's measuring run left in
+/// the row's counting sweep.
+#[derive(Clone, PartialEq)]
+pub(crate) struct LeastKey {
+    room: f32,
+    fixed: f32,
+    inherited: (bool, bool),
+    pixels_per_point: f32,
+    units: Vec<(Id, f32, bool, Option<Arc<Transcript>>)>,
+}
+
+/// The transcripts a row's body units left in its least probe (`probe_seen`).
+pub(crate) struct ProbeSeen(Vec<Option<Arc<Transcript>>>);
+
+/// What a transcript and the ones nested in it hold, flattened: the ids of its records, bodies and components, each
+/// component's measure calls, and each record.
+#[derive(Default)]
+struct Flat<'a> {
+    ids: IdSet,
+    calls: IdMap<Vec<&'a Call>>,
+    records: IdMap<&'a Recorded>,
+}
+
+impl Transcript {
+    fn flatten<'a>(&'a self, into: &mut Flat<'a>) {
+        into.ids.extend(self.least.keys().copied());
+        for (id, leaf) in &self.leaves {
+            into.ids.insert(*id);
+            into.calls.entry(*id).or_default().extend(&leaf.calls);
+        }
+        for item in &self.items {
+            match item {
+                Item::Record(id, recorded) => {
+                    into.ids.insert(*id);
+                    into.records.insert(*id, recorded);
+                }
+                Item::Contribute(_) => {}
+                Item::Body(id, inner) => {
+                    into.ids.insert(*id);
+                    inner.flatten(into);
+                }
+            }
+        }
+    }
+}
+
+/// The id of the record of the least width a row's unit `leaf` reported in the row's counting sweep (`emit_unit_least`).
+fn unit_least_id(leaf: Id) -> Id {
+    leaf.with("unit least")
+}
+
+/// Records the `ideal` and `least` widths in no room the unit `leaf` of a row reported in the row's counting sweep:
+/// they join the transcript of the body around, so a row around that keeps the leasts its probe found (`kept_leasts`)
+/// probes again when they change, and a probe that asked the unit for them is covered by the key (`LeastKey::covers`).
+pub(crate) fn emit_unit_least(ctx: &Context, leaf: Id, ideal: f32, least: f32) {
+    emit_record(ctx, unit_least_id(leaf), Measured::new(Vec2::ZERO, Vec2::new(least, ideal)));
+}
+
+impl LeastKey {
+    /// Whether the transcripts the body units left in the counting sweep cover what the probe's `seen` hold: every
+    /// record, body and component, and every measure call, either made in the counting sweep with the same answer or
+    /// a `Proposal::Min` call whose width a row there recorded as its unit's least (`emit_unit_least`). Content the probe
+    /// reads beyond that is not part of the key, so the leasts it gave are not kept.
+    pub(crate) fn covers(&self, seen: &ProbeSeen) -> bool {
+        let counted: Vec<&Arc<Transcript>> = self.units.iter().filter_map(|unit| unit.3.as_ref()).collect();
+        if counted.len() != seen.0.len() {
+            return false;
+        }
+        counted.iter().zip(&seen.0).all(|(counted, probed)| {
+            let Some(probed) = probed else { return false };
+            let (mut have, mut need) = (Flat::default(), Flat::default());
+            counted.flatten(&mut have);
+            probed.flatten(&mut need);
+            // A row's unit recorded its widths in no room: its least as `took.x` and its ideal as `took.y`.
+            let unit = |id: &Id| match have.records.get(&unit_least_id(*id)) {
+                Some(Recorded::Measured(widths)) => Some(widths.took),
+                _ => None,
+            };
+            let made = |id: &Id, call: &Call| {
+                have.calls.get(id).is_some_and(|calls| calls.contains(&call))
+                    || (call.room.is_none()
+                        && call.inputs.is_empty()
+                        && unit(id).is_some_and(|widths| match call.proposal {
+                            Proposal::Min => widths.x == call.took.x,
+                            Proposal::Ideal => widths.y == call.took.x,
+                            _ => false,
+                        }))
+            };
+            need.ids.is_subset(&have.ids) && need.calls.iter().all(|(id, calls)| calls.iter().all(|call| made(id, call)))
+        })
+    }
+}
+
+/// What the body units `ids` of a row left in the probe running now, read before the probe is taken back.
+pub(crate) fn probe_seen(ctx: &Context, ids: &[Id]) -> ProbeSeen {
+    let moment = Moment::of(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    with(ctx, &moment, |memory| {
+        ProbeSeen(
+            ids.iter()
+                .map(|id| {
+                    let fresh = memory.measured.get(id).is_some_and(|found| found.pass == pass && found.kept.is_none());
+                    memory.kept.get(id).filter(|_| fresh).map(|kept| kept.transcript.clone())
+                })
+                .collect(),
+        )
+    })
+}
+
+/// The least widths a row's probe found, by body unit, and the key they were found under.
+struct KeptLeasts {
+    key: LeastKey,
+    leasts: IdMap<f32>,
+    touched: u64,
 }
 
 /// A record of this pass's runs.
@@ -266,6 +428,8 @@ pub(crate) struct Entries {
     typical: IdMap<Typical>,
     measured: IdMap<Found>,
     kept: IdMap<Kept>,
+    /// By row, the least widths its last probe found for its body units (`kept_leasts`).
+    leasts: IdMap<KeptLeasts>,
     /// The bodies whose records a kept transcript gave in this pass, with that transcript.
     served: IdMap<Arc<Transcript>>,
     measuring: Vec<Open>,
@@ -1270,7 +1434,7 @@ pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
     with(ctx, &moment, |memory| {
         let Some(at) = memory.measuring.iter().rposition(|open| matches!(open, Open::Body { id, .. } if *id == body)) else { return };
         let Open::Body { items, leaves, least, .. } = memory.measuring.remove(at) else { return };
-        let transcript = Arc::new(Transcript { key: Box::new(key), items, leaves, least, real: Mutex::new(None) });
+        let transcript = Arc::new(Transcript { key: Box::new(key), same_key: same_key::<K>, items, leaves, least, real: Mutex::new(None) });
         let served = memory.served.remove(&body);
         let last = memory.kept.remove(&body);
         let moved = last.as_ref().and_then(|last| last.moved);
@@ -1377,6 +1541,60 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
     true
 }
 
+/// The key a row's least widths are kept under (`LeastKey`), for its `room`, `fixed` width and `inherited` unbounded
+/// and least flags, and its `units` (id, ideal width, whether a body) as its counting sweep of this pass reported them.
+/// `None` inside a probe, and when a body unit left no transcript in this pass's counting sweep: its content is not
+/// known, so the row probes.
+pub(crate) fn least_key(ctx: &Context, (room, fixed): (f32, f32), inherited: (bool, bool), units: &[(Id, f32, bool)]) -> Option<LeastKey> {
+    let moment = Moment::of(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    let pixels_per_point = ctx.pixels_per_point();
+    with(ctx, &moment, |memory| {
+        if memory.probing() {
+            return None;
+        }
+        let mut keyed = Vec::with_capacity(units.len());
+        for &(id, ideal, body) in units {
+            let transcript = if body {
+                let fresh = memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none());
+                Some(memory.kept.get(&id).filter(|_| fresh)?.transcript.clone())
+            } else {
+                None
+            };
+            keyed.push((id, ideal, body, transcript));
+        }
+        Some(LeastKey { room, fixed, inherited, pixels_per_point, units: keyed })
+    })
+}
+
+/// The least widths the last probe of the row `row` found for its body units, when it ran under `key`.
+pub(crate) fn kept_leasts(ctx: &Context, row: Id, key: &LeastKey) -> Option<IdMap<f32>> {
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        let kept = memory.leasts.get_mut(&row).filter(|kept| kept.key == *key)?;
+        kept.touched = moment.frame;
+        Some(kept.leasts.clone())
+    })
+}
+
+/// Keeps the least widths the row `row` holds for the next frame: the row showed in this one. A replay of the records
+/// open around keeps them too (`keep`).
+pub(crate) fn touch_leasts(ctx: &Context, row: Id) {
+    let moment = Moment::of(ctx);
+    let held = with(ctx, &moment, |memory| memory.leasts.get_mut(&row).map(|kept| kept.touched = moment.frame).is_some());
+    if held {
+        crate::runtime::replay::note_layout_keep(ctx, row);
+    }
+}
+
+/// Keeps the least widths `leasts` a probe of the row `row` found under `key`, for later passes (`kept_leasts`).
+pub(crate) fn keep_leasts(ctx: &Context, row: Id, key: LeastKey, leasts: IdMap<f32>) {
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        memory.leasts.insert(row, KeptLeasts { key, leasts, touched: moment.frame });
+    });
+}
+
 /// Opens a content scope of the real run: `body`'s content, or (`None`) content the enclosing body's measure does not
 /// count component by component. `boundary`: a change found inside does not reach the bodies outside.
 pub(crate) fn open_content(ctx: &Context, body: Option<Id>, boundary: bool) {
@@ -1463,6 +1681,7 @@ pub fn forget_kept(ctx: &Context) {
     let moment = Moment::of(ctx);
     with(ctx, &moment, |memory| {
         memory.kept.clear();
+        memory.leasts.clear();
         memory.served.clear();
     });
 }
@@ -1528,6 +1747,9 @@ pub(crate) fn keep(ctx: &Context, ids: &[Id]) {
             if let Some(kept) = memory.kept.get_mut(id) {
                 kept.touched = moment.frame;
             }
+            if let Some(kept) = memory.leasts.get_mut(id) {
+                kept.touched = moment.frame;
+            }
         }
     });
 }
@@ -1550,6 +1772,7 @@ pub(crate) fn end_hook(ctx: &Context) {
             }
         }
         memory.kept.retain(|_, kept| kept.touched + 1 >= moment.frame);
+        memory.leasts.retain(|_, kept| kept.touched + 1 >= moment.frame);
         memory.measured.clear();
         memory.served.clear();
         memory.measuring.clear();
