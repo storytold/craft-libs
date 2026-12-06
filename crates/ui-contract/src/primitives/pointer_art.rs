@@ -100,6 +100,13 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
         PaintedCursor::PreciseCrosshair => precise_crosshair(&pen, edge, if monochrome { pen.fill } else { ink }),
+        PaintedCursor::FourDots => {
+            for axis in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+                let centre = axis * PaintedCursor::CENTRE_ARM;
+                pen.disc(centre, pen.thin, pen.halo);
+                pen.disc(centre, pen.thin * 0.5, pen.fill);
+            }
+        }
         PaintedCursor::Hand => hand(&pen, closed),
         PaintedCursor::Grabbing => hand(&pen, true),
         PaintedCursor::Move => double_arrows(&pen, &[Vec2::X, Vec2::Y]),
