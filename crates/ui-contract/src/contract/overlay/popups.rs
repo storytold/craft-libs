@@ -358,12 +358,17 @@ impl PopupHandle {
     /// Queues a close; step 15 writes the slot, so this pass still shows the popup open.
     pub fn close<C: Component>(self, cx: &mut Cx<'_, C>) {
         debug_assert!(C::OVERLAYS, "`{}` hosts a popup but sets `OVERLAYS = false`", std::any::type_name::<C>());
-        // Closing an open popup changes what a memoized view around the component shows: one more pass runs that view
-        // instead of replaying the open layer, also when no pointer, press or focus would run it (a release away).
+        self.close_in(cx.core);
+    }
+
+    /// Queues a close like [`close`](Self::close); when the popup is open, the memoized view around the component also
+    /// runs once more. For a close no pointer, press or focus on the view follows (a release away from the view and the
+    /// popup), whose next passes would otherwise replay the run that showed the popup open.
+    pub fn close_and_refresh<C: Component>(self, cx: &mut Cx<'_, C>) {
         if self.is_open_in(cx.core) {
             frame::request_repaint(&cx.core.ctx);
         }
-        self.close_in(cx.core);
+        self.close(cx);
     }
 
     pub(super) fn close_in(self, core: &CxCore<'_>) {
