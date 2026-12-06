@@ -75,7 +75,7 @@ first frame header to label the stream.
 ### Where we follow ffmpeg rather than the letter of the standard
 
 ffmpeg's decoder is the reference everyone interoperates with (and the oracle of our tests). In
-three places it differs from the text of ST 2019-1:2016; black-box probes ([`ffmpeg_probe.rs`](./ffmpeg_probe.rs):
+two places it differs from the text of ST 2019-1:2016, and until ffmpeg 9.1 it did in a third; black-box probes ([`ffmpeg_probe.rs`](./ffmpeg_probe.rs):
 streams with a single coefficient, decoded by ffmpeg, measured with a forward DCT) pinned down
 its behaviour, and we match it by default:
 
@@ -84,15 +84,20 @@ its behaviour, and we match it by default:
    steps for every CID family and step size). The decoder does the same;
    `DecodeOptions::spec_dequant` selects equation 8.1 instead. The encoder picks the amplitude
    nearest to the `(A + ¾)` reconstruction.
-2. **CID 1271 (DNxHR HQX) weights.** Table C.2 assigns Table D.1 to CID 1271. ffmpeg's decoder and
-   encoder use Table D.4 (the CID 1241 weights) — fitted RMS error 0.65 against D.4, > 2.6
-   against every other table. We use D.4.
-3. **4:4:4 signalling.** By default, `ColorInterpretation::FfmpegCompatible` follows ffmpeg:
+2. **4:4:4 signalling.** **4:4:4 signalling.** By default, `ColorInterpretation::FfmpegCompatible` follows ffmpeg:
    RGB DNxHR 444 uses `CLF = 0`, and Y′CbCr 444 uses `CLF = 1` plus `ACF = 1` on every
    macroblock; its channel order is G, B, R (Ch1 = G). Set `ColorInterpretation::Standard` to
    interpret `CLF` as specified (`1` = RGB, `0` = Y′CbCr). Within RGB-signalled streams, `ACF = 1`
    marks Y′CbCr macroblocks; all-Y′CbCr streams remain Y′CbCr, and mixed streams are converted
    macroblock by macroblock as §8.1.1 describes.
+
+**CID 1271 (DNxHR HQX) weights.** Table C.2 assigns Table D.1 to CID 1271, and we use it. ffmpeg's
+decoder and encoder used Table D.4 (the CID 1241 weights) until 9.1 — fitted RMS error 0.65 against
+D.4, > 2.6 against every other table — and this crate followed it. ffmpeg 9.1 and later 9.0
+releases use D.1 ("fix incorrect luma and chroma weight table usage for CID 1271"). A stream does
+not say which table wrote it, so HQX from an older ffmpeg, or from this crate's encoder while it
+used D.4, decodes with the wrong weights by default (about 42 dB against its source instead of 66 dB
+on the mandelbrot fixture); `DecodeOptions::hqx_table_d4` reads such a file as it was written.
 
 Also noted: the RLE alpha pseudo code (Figure 50) tests the header bit the opposite way from
 the prose of §7.3.1.2; we follow the prose (normative text takes precedence).
@@ -122,10 +127,16 @@ decoder evaluates the exact IDCT of equation 8.3, so decode is **not bit-exact, 
 precision** of ffmpeg. (ffmpeg wraps rather than clips 10-bit reconstructions that overflow
 1023, so the noise fixtures keep their samples inside 24…231 before encoding.)
 
+Both tests ask the ffmpeg they run with which table it reads HQX with (it and our decoder read one
+small HQX frame, and exactly one of the two tables may agree), and hold an ffmpeg that states its
+version to the table of that version. Against an ffmpeg that uses D.4, the HQX fixtures are decoded
+with `hqx_table_d4`, and the frames our encoder writes are compared with ffmpeg's reading of them
+through the same option.
+
 [`oracle_encode.rs`](../../tests/it/dnx/oracle_encode.rs) encodes 1920×1080 frames with every profile and writes them into a
 minimal test-only MOV. ffmpeg decodes them with `-xerror`, without errors, and agrees with our
 decoder within ±2 (90–99% identical). Luma PSNR against the source: HQ 58.8 dB (mandelbrot) and
-66.3 dB (testsrc2), SQ 57.5 dB, LB 56.1 dB, HQX 10-bit 67.5 dB, HQX 12-bit 80.2 dB, 444 10-bit
+66.3 dB (testsrc2), SQ 57.5 dB, LB 56.1 dB, HQX 10-bit 67.9 dB, HQX 12-bit 80.6 dB, 444 10-bit
 79.7 dB — all above the 45 dB HQ target.
 
 ## Performance

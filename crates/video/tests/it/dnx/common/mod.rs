@@ -2,7 +2,7 @@
 //! reference decoder (never linked).
 #![allow(dead_code)]
 
-use craft_video::dnx::{Frame, probe};
+use craft_video::dnx::{DecodeOptions, Frame, decode_frame_with, probe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -95,6 +95,52 @@ pub fn reference(ff: &Path, mov: &Path, pix_fmt: &str) -> Vec<u16> {
     } else {
         out.stdout.iter().map(|&b| b as u16).collect()
     }
+}
+
+/// The compression ID of DNxHR HQX.
+pub const HQX_CID: u32 = 1271;
+
+/// Whether this ffmpeg reads DNxHR HQX with the Table D.4 weights, as ffmpeg did before 9.1, and
+/// not with the standard's Table D.1. It and our decoder read one small HQX frame: our decode
+/// agrees with ffmpeg's under exactly one of the two tables. An ffmpeg that states its version
+/// must use the table of that version, so our default cannot pass as the other one.
+pub fn oracle_reads_hqx_with_table_d4(ff: &Path) -> bool {
+    static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANSWER.get_or_init(|| {
+        let pix = "yuv422p10le";
+        let spec = Spec::new("hqx_table_probe", "mandelbrot=s=256x128:r=25", 1, &["-profile:v", "dnxhr_hqx", "-pix_fmt", pix], pix);
+        let mov = make(ff, &spec);
+        let raw = reference(ff, &mov, pix);
+        let packet = &packets(ff, &mov)[0];
+        assert_eq!(probe(packet).unwrap().cid, HQX_CID);
+        let agrees = |hqx_table_d4: bool| {
+            let frame = decode_frame_with(packet, &DecodeOptions { hqx_table_d4, ..Default::default() }).unwrap();
+            let mut stats = Stats::default();
+            stats.add(&planes(&frame, pix), &raw);
+            stats.max <= 2
+        };
+        let (d1, d4) = (agrees(false), agrees(true));
+        assert!(d1 != d4, "this ffmpeg reads HQX with neither table, or the probe cannot tell them apart (D.1 {d1}, D.4 {d4})");
+        match ffmpeg_version(ff) {
+            Some(version) if version >= (9, 1) => assert!(d1, "ffmpeg {version:?} reads HQX with Table D.1, and our default does not agree with it"),
+            Some(version) if version < (9, 0) => {
+                assert!(d4, "ffmpeg {version:?} reads HQX with Table D.4, and `hqx_table_d4` does not agree with it")
+            }
+            // 9.0 changed tables in one of its point releases, and a git build does not say what it is.
+            _ => {}
+        }
+        d4
+    })
+}
+
+/// The major and minor version of this ffmpeg, or `None` for one that does not say (a git build).
+fn ffmpeg_version(ff: &Path) -> Option<(u32, u32)> {
+    let out = Command::new(ff).arg("-version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let version = text.strip_prefix("ffmpeg version ")?.trim_start_matches('n');
+    let mut numbers = version.split(|c: char| !c.is_ascii_digit());
+    let major = numbers.next()?.parse().ok()?;
+    Some((major, numbers.next().and_then(|minor| minor.parse().ok()).unwrap_or(0)))
 }
 
 #[derive(Default, Clone, Copy, Debug)]

@@ -68,6 +68,28 @@ fn roundtrip_all_profiles() {
 
 /// filmcraft #4101: scan-line offsets that repeat or do not increase let one coded row stand in
 /// for every row, so a small payload could fill a whole raster.
+/// `hqx_table_d4` changes how HQX is read, and nothing else: an HQX frame, written with Table D.1,
+/// is nearer its source by default than with Table D.4, and an HQ frame reads the same either way.
+#[test]
+fn the_table_d4_option_changes_hqx_only() {
+    let d4 = DecodeOptions { hqx_table_d4: true, ..Default::default() };
+    let (w, h) = (640, 368);
+
+    let mut cfg = EncoderConfig::new(Profile::Hqx, w, h);
+    cfg.bit_depth = 10;
+    let src = picture(w, h, cfg.chroma(), 10, 0);
+    let data = Encoder::with_config(cfg).unwrap().encode(&src).unwrap();
+    let (as_written, as_d4) = (decode_frame(&data).unwrap(), decode_frame_with(&data, &d4).unwrap());
+    assert_ne!(as_written, as_d4);
+    let (near, far) = (psnr(&src.y, &as_written.y, 1023.0), psnr(&src.y, &as_d4.y, 1023.0));
+    assert!(near > far + 1.0, "luma PSNR {near:.2} dB as written, {far:.2} dB with Table D.4");
+
+    let cfg = EncoderConfig::new(Profile::Hq, w, h);
+    let src = picture(w, h, cfg.chroma(), 8, 0);
+    let data = Encoder::with_config(cfg).unwrap().encode(&src).unwrap();
+    assert_eq!(decode_frame(&data).unwrap(), decode_frame_with(&data, &d4).unwrap());
+}
+
 #[test]
 fn repeated_or_decreasing_scan_line_offsets_are_refused() {
     let mut enc = Encoder::new(Profile::Hq, 256, 128).unwrap();
