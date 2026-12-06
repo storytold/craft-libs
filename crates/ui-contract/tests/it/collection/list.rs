@@ -640,60 +640,6 @@ fn cmd_click_toggles_one_row_in_and_out_of_a_multi_selection() {
     assert_eq!(sorted(), vec![3], "Cmd on a selected row takes only that row out");
 }
 
-/// Select All on a focused multi-select list sets the selection to every shown row in display order, in one change;
-/// the children of a closed group are not shown and stay out. With a text field focused the field has the keys, so the
-/// list's selection is left alone.
-#[trial]
-fn select_all_takes_every_listed_row_with_focus_and_leaves_a_text_field_alone() {
-    use craft_behavior::Input;
-    use craft_ui::runtime::focus::KeyUse;
-    use craft_ui::testing::focus::{Stop, named_id, register_stop, widget};
-    // Row 0 is a closed group holding rows 1 and 2.
-    let words = Words {
-        words: labels(),
-        tree: vec![(0, true), (1, false), (1, false), (0, false), (0, false), (0, false)],
-        open: RefCell::new(vec![false; labels().len()]),
-        sections: Vec::new(),
-    };
-    let shown = vec![0_usize, 3, 4, 5];
-    let field = named_id("select_all_field");
-    let seen = Seen::default();
-    let selection = RefCell::new(Selection::<usize>::default());
-    let mut frames = Frames::new();
-    let mut show = |ui: &mut Ui| {
-        let mut held = selection.borrow().clone();
-        show_words(ui, List::new(SelectMode::Multi).tree().selection(Bind::bound(&mut held)), &words, &seen);
-        *selection.borrow_mut() = held;
-        in_region(ui, Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), Vec2::new(120.0, ROW_H)), |ui| {
-            widget(ui, field);
-            register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)));
-        });
-    };
-    let sorted = || {
-        let mut items = selection.borrow().items.clone();
-        items.sort_unstable();
-        items
-    };
-    frames.idle(2, &mut show);
-    focus_list(&mut frames, &seen, &mut show);
-    seen.events.borrow_mut().clear();
-    press(&mut frames, Key::A, Modifiers::COMMAND, &mut show);
-    let changes = seen.selections();
-    assert!(
-        matches!(changes.as_slice(), [SelectionChange::Set(keys)] if *keys == shown),
-        "one change sets every shown row in display order: {changes:?}"
-    );
-    assert_eq!(sorted(), shown, "the selection holds the shown rows and no hidden child");
-
-    *selection.borrow_mut() = Selection::single(3);
-    request(&frames.ctx, FocusTarget::Id(field));
-    frames.idle(2, &mut show);
-    seen.events.borrow_mut().clear();
-    press(&mut frames, Key::A, Modifiers::COMMAND, &mut show);
-    assert!(seen.selections().is_empty(), "with the text field focused the list reports no selection change");
-    assert_eq!(sorted(), vec![3], "and its selection is unchanged");
-}
-
 /// The context-menu key and Shift+F10 ask for the menu of the lead row, which need not be selected, and leave the
 /// selection as it is.
 #[trial]

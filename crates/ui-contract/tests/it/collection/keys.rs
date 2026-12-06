@@ -2,10 +2,10 @@
 //! flag, the lead's source and the first sort order.
 
 use super::kit::{Count, Dismissed, ROW_H, Row, Words};
-use craft_behavior::{ItemLayout, ItemSource, NavShape, ScrollPos, Selection};
+use craft_behavior::{ItemLayout, ItemSource, NavShape, ScrollPos, Selection, SelectionChange};
 use craft_ui::contract::{
-    Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Focus as _, LeadSource, Props as _,
-    Role, SelectMode, ShowCollection as _,
+    Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Focus as _, LeadSource,
+    Props as _, Role, SelectMode, ShowCollection as _,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
@@ -50,6 +50,14 @@ impl Seen {
 
     fn lead_keys(&self) -> Vec<usize> {
         self.leads().into_iter().map(|(key, _)| key).collect()
+    }
+
+    fn selections(&self) -> Vec<SelectionChange<usize>> {
+        self.events
+            .borrow()
+            .iter()
+            .filter_map(|event| if let CollectionEvent::Selection { change, .. } = event { Some(change.clone()) } else { None })
+            .collect()
     }
 
     fn id(&self) -> Id {
@@ -128,7 +136,7 @@ impl ItemLayout for Ragged {
     }
 }
 
-/// A collection over `Ragged`, handing the digits it receives to the trial.
+/// A collection over `Ragged`, handing the digits it receives to the trial, with the selection the trial gives.
 #[derive(craft_ui::contract::Component)]
 #[component(collection)]
 struct Probe<'a> {
@@ -139,11 +147,24 @@ struct Probe<'a> {
     items: CollectionProps,
     layout: Ragged,
     digits: &'a RefCell<Vec<u8>>,
+    selection: Option<Bind<'a, Selection<usize>>>,
 }
 
 impl<'a> Probe<'a> {
     fn new(items: CollectionProps, layout: Ragged, digits: &'a RefCell<Vec<u8>>) -> Self {
-        Probe { common: Common::new(), props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill), items, layout, digits }
+        Probe {
+            common: Common::new(),
+            props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
+            items,
+            layout,
+            digits,
+            selection: None,
+        }
+    }
+
+    fn selection(mut self, selection: Bind<'a, Selection<usize>>) -> Self {
+        self.selection = Some(selection);
+        self
     }
 }
 
@@ -176,6 +197,10 @@ impl Collection for Probe<'_> {
 
     fn items(&self) -> &CollectionProps {
         &self.items
+    }
+
+    fn selection(&mut self) -> Option<BindMut<'_, Selection<usize>>> {
+        self.selection.as_mut().map(Bind::reborrow)
     }
 
     fn item_layout(&self, _: &dyn ItemSource<usize>, _: f32, _: &StyleCx<'_>) -> Ragged {
@@ -330,4 +355,61 @@ fn a_focused_control_keeps_the_moves_it_uses_before_the_fallback() {
     frames.idle(2, &mut show);
     assert_eq!(taken.get(), 1);
     assert!(seen.lead_keys().is_empty(), "a move used by the control never reaches the fallback");
+}
+
+/// Select All on a focused multi-select collection sets the selection to every shown item in display order, in one
+/// change; the items of a closed group are hidden and stay out. With a text field focused the field has the keys, so
+/// the collection's selection is left alone.
+#[trial]
+fn select_all_takes_every_listed_row_with_focus_and_leaves_a_text_field_alone() {
+    use craft_behavior::Input;
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, key_release, named_id, register_stop, widget};
+    // Items 4 and 5 are a closed group's.
+    let (seen, layout) = (Seen::default(), Ragged { rows: vec![3, 1, 2], hidden_from: 4 });
+    let source = Count(6);
+    let shown = vec![0_usize, 1, 2, 3];
+    let field = named_id("select_all_field");
+    let selection = RefCell::new(Selection::<usize>::default());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let probe =
+                Probe::new(CollectionProps::new().select(SelectMode::Multi), layout.clone(), &seen.digits).selection(Bind::bound(&mut held));
+            seen.take(probe.id_salt("probe").show_items(ui, &source, &mut |_, _| Row::new()));
+        });
+        *selection.borrow_mut() = held;
+        in_region(ui, Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), Vec2::new(120.0, ROW_H)), |ui| {
+            widget(ui, field);
+            register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)));
+        });
+    };
+    let select_all = |frames: &mut Frames, show: &mut dyn FnMut(&mut Ui)| {
+        frames.frame(vec![input::key_press(Key::A, Modifiers::COMMAND)], &mut *show);
+        frames.frame(vec![key_release(Key::A, Modifiers::COMMAND)], &mut *show);
+    };
+    let sorted = || {
+        let mut items = selection.borrow().items.clone();
+        items.sort_unstable();
+        items
+    };
+    frames.idle(3, &mut show);
+    focus(&mut frames, &seen, &mut show);
+    seen.events.borrow_mut().clear();
+    select_all(&mut frames, &mut show);
+    let changes = seen.selections();
+    assert!(
+        matches!(changes.as_slice(), [SelectionChange::Set(keys)] if *keys == shown),
+        "one change sets every shown item in display order: {changes:?}"
+    );
+    assert_eq!(sorted(), shown, "the selection holds the shown items and none of the closed group's");
+
+    *selection.borrow_mut() = Selection::single(3);
+    request(&frames.ctx, FocusTarget::Id(field));
+    frames.idle(2, &mut show);
+    seen.events.borrow_mut().clear();
+    select_all(&mut frames, &mut show);
+    assert!(seen.selections().is_empty(), "with the text field focused the collection reports no selection change");
+    assert_eq!(sorted(), vec![3], "and its selection is unchanged");
 }
