@@ -14,7 +14,7 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::patterns::form_dialogs::{Param, ParamDialog, ParamKind};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Env;
-use egui::Pos2;
+use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 use super::perspective_crop::{PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveQuad, grid_color, grid_lines, grid_step, is_valid, ordered};
 use super::session::{CropDocKey, DocOwner};
@@ -25,6 +25,10 @@ const PERSPECTIVE_TO_KEY: &str = "draw.crop.perspectiveTo";
 
 /// The keys of the form's four corner rows, clockwise from the top left.
 const CORNER_KEYS: [&str; 4] = ["topLeft", "topRight", "bottomRight", "bottomLeft"];
+
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "perspective_click_handles_tests.rs"]
+pub(crate) mod click_handles_tests;
 
 /// What the Perspective Crop tool reports, from [`PerspectiveCropTool::take_events`].
 #[derive(Clone, Debug, PartialEq)]
@@ -300,10 +304,11 @@ impl CanvasTool for PerspectiveCropPass<'_> {
         } else if clicks.len() > 1 {
             draw.stroke(&PaintShape::Path(clicks.iter().map(|c| view.to_screen(*c)).collect()), StrokeWidth::Medium, line);
         }
-        for click in clicks {
-            let shape = PaintShape::Circle(view.to_screen(*click), handle.side / 2.0);
+        // The preview's final corner is the pointer, even when the two-click preview repeats it.
+        for corner in clicks.iter().copied().chain(preview.map(|quad| quad[3])) {
+            let shape = PaintShape::Rect(Rect::from_center_size(view.to_screen(corner), Vec2::splat(handle.side)), CornerRadius::ZERO);
             draw.fill(&shape, handle.fill.off.rest);
-            draw.stroke(&shape, StrokeWidth::Thin, line);
+            draw.stroke(&shape, StrokeWidth::Thin, handle.stroke);
         }
     }
 
