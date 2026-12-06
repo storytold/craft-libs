@@ -600,6 +600,9 @@ pub struct FontPickerOutput {
     /// of the open list (Photoshop previews on hover). It ends when the pointer leaves the rows, the list closes
     /// (Escape, a press outside) or a row is picked. The field's value and text stay.
     pub preview: Preview<String>,
+    /// The style the live preview shows while the lead is on a style row of an expanded family; `None` while it
+    /// shows a family row, which previews the family's own style. Set in the pass that reports `preview`.
+    pub preview_style: Option<String>,
     /// The index of the action row picked, in the `actions` the host gave.
     pub action: Option<usize>,
     /// The key of the host face or action row run in this pass; a host pick does not write the `family` binding.
@@ -710,6 +713,8 @@ struct Typing {
     watch: PreviewWatch,
     draft: Option<String>,
     lead: Option<String>,
+    /// The style of the style row the lead previews; `None` on a family row.
+    lead_style: Option<String>,
     /// The lead's family was proposed by the pointer, so it ends when the pointer leaves the rows.
     lead_by_pointer: bool,
     /// The pointer was over the open list's rows in the last pass.
@@ -719,6 +724,11 @@ struct Typing {
     rested: Vec<String>,
     focused: bool,
 }
+
+/// The list was open when the last `update` ended. While it is, the text part holds its draft: a press in the list (a
+/// row's disclosure or star, a filter) keeps the field's focus and the typed query that filters the list.
+#[derive(Clone, Copy, Default)]
+struct ListOpen(bool);
 
 /// The interface language code of the host, English without one.
 fn ui_language(env: &EnvView<'_>) -> String {
@@ -793,6 +803,7 @@ pub struct FontPicker<'a> {
     picked_style: Option<String>,
     rested: Option<String>,
     preview: Preview<String>,
+    preview_style: Option<String>,
     /// The preview banner's text and every row's sample (the sample word when not given).
     #[prop]
     preview_text: Option<&'a str>,
@@ -872,6 +883,7 @@ impl<'a> FontPicker<'a> {
             picked_style: None,
             rested: None,
             preview: Preview::Unchanged,
+            preview_style: None,
             preview_text: None,
             sample_texts: &[],
             served: &[],
@@ -1080,6 +1092,8 @@ impl Component for FontPicker<'_> {
         options.select_on_focus = true;
         // A selection of several families shows an empty field, as the reference applications do.
         options.mixed = cx.value().is_none();
+        options.holds_drafts = cx.recall::<ListOpen>().0;
+        options.holds_as_typed = true;
         if !self.catalog.is_ready() {
             // The first scan runs on a background thread; the field asks again until it ends.
             self.catalog.scan_in_background();
@@ -1133,7 +1147,9 @@ impl Component for FontPicker<'_> {
                 list.open(cx);
             }
         }
-        if list.is_open(cx) {
+        let open = list.is_open(cx);
+        cx.memory::<ListOpen>().0 = open;
+        if open {
             return;
         }
         // The one place the picker forgets what belongs to an open list.
@@ -1253,6 +1269,7 @@ impl Component for FontPicker<'_> {
             edit,
             picked,
             preview: self.preview,
+            preview_style: self.preview_style,
             picked_style: self.picked_style,
             rested: self.rested,
             action: self.action,
