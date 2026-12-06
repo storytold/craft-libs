@@ -23,6 +23,11 @@ pub struct WriterOptions {
     pub brand: Brand,
     /// Movie timescale (`mvhd`); default 1000.
     pub movie_timescale: u32,
+    /// Creation and modification time of the movie and its tracks (`mvhd`, `tkhd`, `mdhd`), in
+    /// seconds since 1904-01-01 00:00 UTC: Unix time plus
+    /// [`SECONDS_FROM_1904_TO_1970`](crate::isobmff::SECONDS_FROM_1904_TO_1970). `None` writes 0,
+    /// for unknown.
+    pub creation_time: Option<u64>,
     /// Text metadata written to `moov/udta` (keys like `©nam`, `©ART`, `©cmt`, `©too`).
     pub metadata: Vec<(String, String)>,
     /// Chapter marks (starts in `movie_timescale`). [`Mp4Writer`] writes them both as a QuickTime
@@ -36,7 +41,7 @@ pub struct WriterOptions {
 impl WriterOptions {
     /// Options for `brand` with a 1000 ticks-per-second movie timescale and no metadata.
     pub fn new(brand: Brand) -> Self {
-        WriterOptions { brand, movie_timescale: 1000, metadata: Vec::new(), chapters: Vec::new(), compatible_brands: Vec::new() }
+        WriterOptions { brand, movie_timescale: 1000, creation_time: None, metadata: Vec::new(), chapters: Vec::new(), compatible_brands: Vec::new() }
     }
 }
 
@@ -382,6 +387,30 @@ mod tests {
         let sbgp = [&28u32.to_be_bytes()[..], b"sbgp", &[0, 0, 0, 0], b"roll", &[0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 1]].concat();
         let both = [sgpd, sbgp].concat();
         assert!(out.windows(both.len()).any(|w| w == both));
+    }
+
+    /// Both writers store the creation time in the movie and every track, past 2040 in the 64-bit
+    /// header fields, and the fields after it still read back.
+    #[test]
+    fn the_creation_time_reads_back_from_the_movie_and_its_tracks() {
+        for created in [None, Some(1), Some(u64::from(u32::MAX)), Some(u64::from(u32::MAX) + 1)] {
+            let mut opts = WriterOptions::new(Brand::Mp4);
+            opts.creation_time = created;
+            let config = TrackConfig::new(avc_entry(), 12800);
+            let sample = WriteSample { data: &[1], duration: 512, composition_offset: 0, is_sync: true };
+            let mut whole = Mp4Writer::new(Cursor::new(Vec::new()), opts.clone()).unwrap();
+            whole.add_track(config.clone()).unwrap();
+            whole.write_sample(0, sample).unwrap();
+            let mut fragmented = FragmentedWriter::new(Vec::new(), opts);
+            fragmented.add_track(config).unwrap();
+            fragmented.write_sample(0, sample).unwrap();
+            for out in [whole.finish().unwrap().into_inner(), fragmented.finish().unwrap()] {
+                let f = crate::isobmff::open(out.as_slice()).unwrap();
+                let t = &f.tracks[0];
+                assert_eq!((f.creation_time, t.creation_time), (created, created));
+                assert_eq!((f.timescale, t.id, t.timescale, t.duration, t.width), (1000, 1, 12800, 512, 64));
+            }
+        }
     }
 
     /// A writer positioned where the header's end would pass `u64::MAX` is refused, not overflowed.
