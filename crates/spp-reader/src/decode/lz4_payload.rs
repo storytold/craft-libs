@@ -91,8 +91,8 @@ pub(super) fn take_payload<'a>(record: &'static str, data: &'a [u8], start: usiz
     }
 }
 
-/// Pixel bytes padded to the declared size, and how many bytes at the end the stored block did not cover.
-/// The reference app occasionally writes an LZ4 block that is slightly short (seen once in the corpus: an 8K image
+/// Pixel bytes padded to the declared size, and how many of them no stored data covered: the end of a short LZ4 block,
+/// or the pixels no JPEG 2000 tile covers. The reference app occasionally writes an LZ4 block that is slightly short (seen once in the corpus: an 8K image
 /// 22,725 bytes short); importers can accept that with a warning instead of failing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decompressed {

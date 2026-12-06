@@ -6,6 +6,7 @@
 //! Each record starts at a multiple of 8 from the first.
 
 use super::DecodeError;
+use super::Decompressed;
 use super::image::PixelFormat;
 use crate::container::bytes::ByteReader;
 use hayro_jpeg2000::{DecodeSettings, DecoderContext, Image};
@@ -68,7 +69,8 @@ fn decode_tile(jp2: &[u8], w: usize, h: usize) -> Result<(u32, u32, Vec<Vec<f32>
     .unwrap_or_else(|_| Err(invalid("JPEG 2000 decoder failed")))
 }
 
-/// Decodes all tiles into tightly packed rows of `raw_size` bytes, little endian.
+/// Decodes all tiles into tightly packed rows of `raw_size` bytes, little endian, and counts the bytes of pixels no
+/// tile covers. Those stay zero, so a caller can repair the image with a warning or refuse it.
 pub(super) fn decode(
     payload: &[u8],
     tiles: usize,
@@ -76,7 +78,7 @@ pub(super) fn decode(
     height: usize,
     format: &PixelFormat,
     raw_size: usize,
-) -> Result<Vec<u8>, DecodeError> {
+) -> Result<Decompressed, DecodeError> {
     let Some((channels, sample)) = layout(format) else {
         return Err(invalid(format!("JPEG 2000 tiles in format {}", format.name())));
     };
@@ -86,6 +88,7 @@ pub(super) fn decode(
     }
     let max = ((1u32 << (sample * 8)) - 1) as f32;
     let mut out = vec![0u8; raw_size];
+    let mut covered = vec![false; width * height];
     let mut r = ByteReader::new(payload);
     for _ in 0..tiles {
         r.seek(r.pos().next_multiple_of(RECORD_ALIGN)).map_err(DecodeError::truncated(RECORD))?;
@@ -102,6 +105,12 @@ pub(super) fn decode(
         let opaque_only = channels == 4 && components.len() == 3;
         if components.len() != channels && !opaque_only {
             return Err(invalid(format!("tile holds {} components for {} channels", components.len(), channels)));
+        }
+        for row in y0..y1 {
+            let Some(span) = covered.get_mut(row * width + x0..row * width + x1) else {
+                return Err(invalid("tile row outside the image"));
+            };
+            span.fill(true);
         }
         for row in 0..h as usize {
             let Some(line) = out.get_mut((y0 + row) * pitch..(y0 + row + 1) * pitch) else {
@@ -125,7 +134,8 @@ pub(super) fn decode(
             }
         }
     }
-    Ok(out)
+    let missing = covered.iter().filter(|c| !**c).count() * channels * sample;
+    Ok(Decompressed { bytes: out, missing })
 }
 
 #[cfg(test)]
@@ -162,13 +172,28 @@ mod tests {
         assert_eq!(payload.len() % 8, 0);
         payload.extend(tile(0, 0, 2, 2, &grey));
         let raw = decode(&payload, 2, 4, 2, &PixelFormat::Lum16, 16).unwrap();
-        assert_eq!(u16s(&raw), [0, 1000, 0, 1000, 40000, 65535, 40000, 65535]);
+        assert_eq!(raw.missing, 0);
+        assert_eq!(u16s(&raw.bytes), [0, 1000, 0, 1000, 40000, 65535, 40000, 65535]);
     }
 
     #[test]
     fn opaque_tiles_get_alpha() {
         let raw = decode(&tile(0, 0, 2, 2, &hex(RGB_8)), 1, 2, 2, &PixelFormat::Rgba8, 16).unwrap();
-        assert_eq!(raw, [10, 20, 30, 255, 50, 60, 70, 255, 90, 100, 110, 255, 130, 140, 150, 255]);
+        assert_eq!(raw.missing, 0);
+        assert_eq!(raw.bytes, [10, 20, 30, 255, 50, 60, 70, 255, 90, 100, 110, 255, 130, 140, 150, 255]);
+    }
+
+    #[test]
+    fn pixels_no_tile_covers_are_counted_as_missing() {
+        let grey = hex(GREY_16);
+        let none = decode(&[], 0, 2, 2, &PixelFormat::Lum16, 8).unwrap();
+        assert_eq!((none.missing, none.bytes), (8, vec![0; 8]));
+        // The right half of a 4x2 image, and the same tile twice: overlaps do not count twice.
+        let mut payload = tile(2, 0, 4, 2, &grey);
+        payload.extend(tile(2, 0, 4, 2, &grey));
+        let half = decode(&payload, 2, 4, 2, &PixelFormat::Lum16, 16).unwrap();
+        assert_eq!(half.missing, 8);
+        assert_eq!(u16s(&half.bytes), [0, 0, 0, 1000, 0, 0, 40000, 65535]);
     }
 
     #[test]

@@ -190,7 +190,7 @@ impl<'a> ImageResource<'a> {
         }
     }
 
-    fn decode_tiles(&self) -> Result<Vec<u8>, DecodeError> {
+    fn decode_tiles(&self) -> Result<Decompressed, DecodeError> {
         let (w, h) = (self.width as usize, self.height as usize);
         super::jp2_tiles::decode(self.payload, self.tiles, w, h, &self.format, self.raw_size)
     }
@@ -203,7 +203,11 @@ impl<'a> ImageResource<'a> {
     /// The uncompressed pixel bytes, checked against the size the header declares.
     pub fn decompress(&self) -> Result<Vec<u8>, DecodeError> {
         if self.compression == Compression::Jp2 {
-            return self.decode_tiles();
+            let d = self.decode_tiles()?;
+            if d.missing > 0 {
+                return Err(DecodeError::invalid(RECORD, format!("JPEG 2000 tiles leave {} of {} bytes uncovered", d.missing, self.raw_size)));
+            }
+            return Ok(d.bytes);
         }
         lz4_payload::decompress(RECORD, self.compression, self.raw_size, self.payload)
     }
@@ -211,7 +215,7 @@ impl<'a> ImageResource<'a> {
     /// The pixel bytes, zero-padded if the stored block is short (see [`Decompressed`]). For importing.
     pub fn decompress_padded(&self) -> Result<Decompressed, DecodeError> {
         if self.compression == Compression::Jp2 {
-            return Ok(Decompressed { bytes: self.decode_tiles()?, missing: 0 });
+            return self.decode_tiles();
         }
         lz4_payload::decompress_padded(RECORD, self.compression, self.raw_size, self.payload)
     }
@@ -254,6 +258,26 @@ mod tests {
             assert_eq!(image.decompress().unwrap(), pixels);
             assert_eq!(image.header(), ImageHeader::parse(&data).unwrap());
         }
+    }
+
+    #[test]
+    fn a_jpeg_2000_record_without_tiles_is_refused_or_reported_missing() {
+        let fields = [
+            ("width", W::encode(|w| w.uint(2))),
+            ("pitch", W::encode(|w| w.long_long(4))),
+            ("height", W::encode(|w| w.uint(2))),
+            ("format", W::encode(|w| w.string("LUM16"))),
+            ("dataSizeRaw", W::encode(|w| w.ulong_long(8))),
+            ("compression", W::encode(|w| w.string("jp2"))),
+            ("tilesCount", W::encode(|w| w.uint(0))),
+        ];
+        let mut w = W::new();
+        w.raw_map(&fields);
+        let data = w.finish();
+        let image = ImageResource::parse(&data).unwrap();
+        assert_eq!(image.compression, Compression::Jp2);
+        assert!(image.decompress().is_err());
+        assert_eq!(image.decompress_padded().unwrap(), Decompressed { bytes: vec![0; 8], missing: 8 });
     }
 
     #[test]
