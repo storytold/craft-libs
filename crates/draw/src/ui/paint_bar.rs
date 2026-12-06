@@ -214,18 +214,19 @@ pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 struct Percents {
     range: RangeInclusive<f64>,
     enabled: bool,
+    pointer_caret: bool,
 }
 
 impl Percents {
     /// 0 to 100 %.
     fn any(enabled: bool) -> Self {
-        Percents { range: 0.0..=100.0, enabled }
+        Percents { range: 0.0..=100.0, enabled, pointer_caret: false }
     }
 
     /// 1 to 100 %, for Opacity and Flow: a stroke at 0 % paints nothing, so a typed 0 is out of range like 150, and
     /// the range alert names 1 %.
-    fn from_one(enabled: bool) -> Self {
-        Percents { range: 1.0..=100.0, enabled }
+    fn from_one(enabled: bool, pointer_caret: bool) -> Self {
+        Percents { range: 1.0..=100.0, enabled, pointer_caret }
     }
 }
 
@@ -312,10 +313,11 @@ impl<'a, M: Value> PaintBar<'a, M> {
             } else {
                 pass.mode(ui, &words.mode, modes);
             }
-            pass.percent(ui, "opacity", &words.opacity, Percents::from_one(sized), pass.values.opacity, |v, x| v.opacity = x);
+            let brush = tool == PaintTool::Brush;
+            pass.percent(ui, "opacity", &words.opacity, Percents::from_one(sized, brush), pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
-                pass.percent(ui, "flow", &words.flow, Percents::from_one(sized && soft), pass.values.flow, |v, x| v.flow = x);
+                pass.percent(ui, "flow", &words.flow, Percents::from_one(sized && soft, brush), pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
             pass.percent(ui, "smoothing", &words.smoothing, Percents::any(true), pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
@@ -392,7 +394,7 @@ impl<M: Value> Pass<'_, M> {
 
     /// A percent field over a fraction 0..1, holding `percents`.
     fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
-        let Percents { range, enabled } = percents;
+        let Percents { range, enabled, pointer_caret } = percents;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alert are collected.
         let collected: RefCell<(EditEvents<Option<f64>>, Option<RangeAlert>)> = RefCell::new((EditEvents::new(), None));
@@ -401,6 +403,7 @@ impl<M: Value> Pass<'_, M> {
                 .unit_kind(UnitKind::Percent)
                 .range(range.clone())
                 .commit_decimals(0)
+                .pointer_caret_on_focus(pointer_caret)
                 .scrub_by_label()
                 .show(ui);
             let mut sink = collected.borrow_mut();
