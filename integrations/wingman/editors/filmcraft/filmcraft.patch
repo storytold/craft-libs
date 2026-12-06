@@ -1,0 +1,328 @@
+diff --git a/crates/engine/src/settings/prefs.rs b/crates/engine/src/settings/prefs.rs
+index abfbd9305abff3ebc7c15a30b221f05b23a1579b..454e4ac510ffd4e00083171cc7e66d8915b696d5 100644
+--- a/crates/engine/src/settings/prefs.rs
++++ b/crates/engine/src/settings/prefs.rs
+@@ -22,6 +22,7 @@ pub struct GeneralPrefs {
+     /// Projects ▸ Double-click / + Opt.
+     pub projects_double_click: String,
+     pub projects_opt_double_click: String,
++    pub show_wingman_pane: bool,
+     pub show_event_indicator: bool,
+     pub show_tool_tips: bool,
+     pub show_rich_tool_tips: bool,
+@@ -45,6 +46,7 @@ impl Default for GeneralPrefs {
+             bins_opt_double_click: "openNewWindow".into(),
+             projects_double_click: "openNewTab".into(),
+             projects_opt_double_click: "openNewWindow".into(),
++            show_wingman_pane: false,
+             show_event_indicator: true,
+             show_tool_tips: true,
+             show_rich_tool_tips: true,
+diff --git a/crates/engine/src/settings/schema.rs b/crates/engine/src/settings/schema.rs
+index 8194ba288e8884f71edd48ad81559bbbac59cc82..2a8a7892009a2eb543ff357418f0fefe3c90ad17 100644
+--- a/crates/engine/src/settings/schema.rs
++++ b/crates/engine/src/settings/schema.rs
+@@ -260,6 +260,8 @@ pub(super) static CATEGORIES: &[Category] = &[
+                     f("general.projectsOptDoubleClick", "+ Opt", Kind::Choice(PROJECT_OPEN), false),
+                 ],
+             ),
++            #[cfg(not(target_arch = "wasm32"))]
++            b("general.showWingmanPane", "Show Wingman pane", true),
+             b("general.showEventIndicator", "Show Event Indicator", false),
+             b("general.showToolTips", "Show Tool Tips", true),
+             sub("general.showRichToolTips", "Show Rich Tool Tips", Kind::Bool, "general.showToolTips", false),
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 3ba1c2ea39bfec96b9916804b63dcd2af02a055a..2b30101878a7753953be59d5331ca17f56f43b04 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -33,6 +33,8 @@ impl FilmcraftApp {
+         let ime_document_epoch = session.document_epoch;
+         let ime_active_sequence = session.state.active_sequence;
+         Self {
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman: wingman::Pane::new(session.prefs_path.as_deref()),
+             session,
+             script_practice: None,
+             ui: UiState { language, ..UiState::default() },
+@@ -343,6 +345,8 @@ impl FilmcraftApp {
+         self.logic_background(ctx, now);
+         self.logic_session_events();
+         self.logic_command_inbox(ctx);
++        #[cfg(not(target_arch = "wasm32"))]
++        crate::wingman::follow_document(self);
+         self.advance_playback(ctx);
+         if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
+             self.advance_source_playback(ctx);
+diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
+index fddf4644af3c09a171d81de74b54895a13de6bc8..4f6f6e826c8d14055420d01be1e8d056b10182dd 100644
+--- a/crates/ui-egui/src/app/frame.rs
++++ b/crates/ui-egui/src/app/frame.rs
+@@ -66,10 +66,22 @@ impl FilmcraftApp {
+         }
+         let status_h = if self.ui.show_status_bar { 20.0 } else { 0.0 };
+         let body = egui::Rect::from_min_max(egui::pos2(full.min.x + 1.0, header.max.y + 1.0), egui::pos2(full.max.x - 1.0, full.max.y - status_h - 2.0));
+-        match self.ui.mode {
+-            state::Mode::Edit => self.dock_area(ui, body),
+-            state::Mode::Import => panels::import_mode::show(self, ui, body),
+-            state::Mode::Export => panels::export_mode::show(self, ui, body),
++        #[cfg(not(target_arch = "wasm32"))]
++        let body = crate::wingman::show(self, ui, body);
++        {
++            #[cfg(not(target_arch = "wasm32"))]
++            let mut workspace = self.wingman.open.then(|| {
++                let mut view = ui.new_child(egui::UiBuilder::new().id_salt("wingman-workspace").max_rect(body));
++                view.shrink_clip_rect(body);
++                view
++            });
++            #[cfg(not(target_arch = "wasm32"))]
++            let ui = workspace.as_mut().unwrap_or(ui);
++            match self.ui.mode {
++                state::Mode::Edit => self.dock_area(ui, body),
++                state::Mode::Import => panels::import_mode::show(self, ui, body),
++                state::Mode::Export => panels::export_mode::show(self, ui, body),
++            }
+         }
+         // the Timeline has had its chance to place a file drop this frame; anything left stays a bin import
+         self.pending_timeline_drop = None;
+diff --git a/crates/ui-egui/src/app/keys.rs b/crates/ui-egui/src/app/keys.rs
+index 80edda9815557898f4bff06d7c6af79bd661e7d9..2cf48b4ed61fffa556d3d4fdd6cb81d32793b3ec 100644
+--- a/crates/ui-egui/src/app/keys.rs
++++ b/crates/ui-egui/src/app/keys.rs
+@@ -25,6 +25,10 @@ impl FilmcraftApp {
+         if self.ui.clip_dialog.is_some() {
+             return;
+         }
++        #[cfg(not(target_arch = "wasm32"))]
++        if self.wingman.composer_focused(ctx) {
++            return;
++        }
+         if self.ui.focused == PanelKind::Script
+             && panels::script::has_text_paste_undo(self)
+             && ctx.text_edit_focused()
+diff --git a/crates/ui-egui/src/header.rs b/crates/ui-egui/src/header.rs
+index f9d732f514521b49f9242526b8d1ffd893f9646b..e5e4abe75f7aae79616ea5e98a6e665f713bd523 100644
+--- a/crates/ui-egui/src/header.rs
++++ b/crates/ui-egui/src/header.rs
+@@ -21,6 +21,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+     let p = ui.painter().clone();
+     p.rect_filled(rect, 0.0, t.header_bg);
+     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, Color32::BLACK));
++    #[cfg(not(target_arch = "wasm32"))]
++    let rect = crate::wingman::header(app, ui, rect);
+     let drag = ui.interact(rect, egui::Id::unique("header-drag"), Sense::click_and_drag());
+     if drag.drag_started_by(egui::PointerButton::Primary) {
+         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+diff --git a/crates/ui-egui/src/i18n/bs.tsv b/crates/ui-egui/src/i18n/bs.tsv
+index d36784ccee1c204e4bdde61e0d6da5bda590f8f1..f859535059f360d2d7c1aad553c07e5c4ee58609 100644
+--- a/crates/ui-egui/src/i18n/bs.tsv
++++ b/crates/ui-egui/src/i18n/bs.tsv
+@@ -2390,6 +2390,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	Prikaži "Projekat:" i "Korpa:" na kartici panela projekta
+ 	Show Clip Mismatch Warning dialog	Prikaži dijalog upozorenja o neusklađenosti klipa
+ 	Show Event Indicator	Prikaži indikator događaja
++	Show Wingman pane	Prikaži panel Wingman
+ 	Show Focus Area	Prikaži područje fokusa
+ 	Show Home	Prikaži početnu
+ 	Show Mask Tracker Preview	Prikaži pregled praćenja maske
+diff --git a/crates/ui-egui/src/i18n/cs.tsv b/crates/ui-egui/src/i18n/cs.tsv
+index 8ea647d04fab333396aa2ca0cc51ac3242fd91d6..3449d5dbfcaf7ce32b6774f1d7326e60272652dc 100644
+--- a/crates/ui-egui/src/i18n/cs.tsv
++++ b/crates/ui-egui/src/i18n/cs.tsv
+@@ -2376,6 +2376,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	Zobrazit „Projekt:“ a „Přihrádka:“ na kartě panelu projektu
+ 	Show Clip Mismatch Warning dialog	Zobrazit dialog varování při neshodě klipu
+ 	Show Event Indicator	Zobrazit indikátor událostí
++	Show Wingman pane	Zobrazit panel Wingman
+ 	Show Focus Area	Zobrazit oblast zaostření
+ 	Show Home	Zobrazit úvodní obrazovku
+ 	Show Mask Tracker Preview	Zobrazit náhled sledování masky
+diff --git a/crates/ui-egui/src/i18n/de.tsv b/crates/ui-egui/src/i18n/de.tsv
+index c3ea57e3dc88637cd2c8ed1ce9bd9cee555960eb..62f52b7a20c3359ac51859f33c0b160c15854cc2 100644
+--- a/crates/ui-egui/src/i18n/de.tsv
++++ b/crates/ui-egui/src/i18n/de.tsv
+@@ -2412,6 +2412,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	„Projekt:“ und „Ablage:“ im Reiter des Projekt-Bedienfelds anzeigen
+ 	Show Clip Mismatch Warning dialog	Warnung bei nicht passendem Clip anzeigen
+ 	Show Event Indicator	Ereignisanzeige anzeigen
++	Show Wingman pane	Wingman-Bereich anzeigen
+ 	Show Focus Area	Fokusbereich anzeigen
+ 	Show Home	Startseite anzeigen
+ 	Show Mask Tracker Preview	Vorschau der Maskenverfolgung anzeigen
+diff --git a/crates/ui-egui/src/i18n/es.tsv b/crates/ui-egui/src/i18n/es.tsv
+index 2c10789fd0545d02a9ebb2d908427a5aa6991424..04a1fb1bd3dbee223e0e17c2f7203c82f6911d28 100644
+--- a/crates/ui-egui/src/i18n/es.tsv
++++ b/crates/ui-egui/src/i18n/es.tsv
+@@ -2402,6 +2402,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	Mostrar "Proyecto:" y "Bandeja:" en la pestaña del panel Proyecto
+ 	Show Clip Mismatch Warning dialog	Mostrar el aviso de discrepancia de clip
+ 	Show Event Indicator	Mostrar el indicador de eventos
++	Show Wingman pane	Mostrar el panel de Wingman
+ 	Show Focus Area	Mostrar zona de enfoque
+ 	Show Home	Mostrar Inicio
+ 	Show Mask Tracker Preview	Mostrar la previsualización del seguimiento de máscara
+diff --git a/crates/ui-egui/src/i18n/fr.tsv b/crates/ui-egui/src/i18n/fr.tsv
+index 61b5d3f8e2e024b5a50012ed8f54e433ade13be4..aff08b550c8cfab70911c5d2637d4f157c05b09b 100644
+--- a/crates/ui-egui/src/i18n/fr.tsv
++++ b/crates/ui-egui/src/i18n/fr.tsv
+@@ -2391,6 +2391,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	Afficher « Projet : » et « Chutier : » dans l'onglet du panneau Projet
+ 	Show Clip Mismatch Warning dialog	Afficher l'avertissement de non-concordance de clip
+ 	Show Event Indicator	Afficher l'indicateur d'événement
++	Show Wingman pane	Afficher le panneau Wingman
+ 	Show Focus Area	Afficher la zone de mise au point
+ 	Show Home	Afficher l'accueil
+ 	Show Mask Tracker Preview	Afficher l'aperçu du suivi de masque
+diff --git a/crates/ui-egui/src/i18n/id.tsv b/crates/ui-egui/src/i18n/id.tsv
+index 9a44f218904587cfba8bacf98c3580e4dee8e0f6..7159e287a4dda0e84a077fea4639ef562365f0eb 100644
+--- a/crates/ui-egui/src/i18n/id.tsv
++++ b/crates/ui-egui/src/i18n/id.tsv
+@@ -2396,6 +2396,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	Tampilkan "Proyek:" dan "Bin:" di tab panel Proyek
+ 	Show Clip Mismatch Warning dialog	Tampilkan dialog Peringatan Ketidakcocokan Klip
+ 	Show Event Indicator	Tampilkan Indikator Peristiwa
++	Show Wingman pane	Tampilkan panel Wingman
+ 	Show Focus Area	Tampilkan Area Fokus
+ 	Show Home	Tampilkan Beranda
+ 	Show Mask Tracker Preview	Tampilkan Pratinjau Pelacak Masker
+diff --git a/crates/ui-egui/src/i18n/it.tsv b/crates/ui-egui/src/i18n/it.tsv
+index e4f5095777168e87b3c63014325ebc36603acb22..3338588b3a582521062ec6c0f2a1c9650ec36b1b 100644
+--- a/crates/ui-egui/src/i18n/it.tsv
++++ b/crates/ui-egui/src/i18n/it.tsv
+@@ -2388,6 +2388,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	Mostra "Progetto:" e "Raccoglitore:" nella scheda del pannello Progetto
+ 	Show Clip Mismatch Warning dialog	Mostra la finestra di avviso di mancata corrispondenza della clip
+ 	Show Event Indicator	Mostra indicatore eventi
++	Show Wingman pane	Mostra il pannello Wingman
+ 	Show Focus Area	Mostra area di messa a fuoco
+ 	Show Home	Mostra Home
+ 	Show Mask Tracker Preview	Mostra anteprima del tracciamento maschera
+diff --git a/crates/ui-egui/src/i18n/ja.tsv b/crates/ui-egui/src/i18n/ja.tsv
+index 684b5f4f370c3802cbc266cd6f09a9dfd57e5095..1a9e6b1ee7dc509e1b42278c0ef625d95ee80e07 100644
+--- a/crates/ui-egui/src/i18n/ja.tsv
++++ b/crates/ui-egui/src/i18n/ja.tsv
+@@ -2393,6 +2393,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	プロジェクトパネルのタブに「プロジェクト:」と「ビン:」を表示
+ 	Show Clip Mismatch Warning dialog	クリップの不一致警告ダイアログを表示
+ 	Show Event Indicator	イベントインジケーターを表示
++	Show Wingman pane	Wingman パネルを表示
+ 	Show Focus Area	フォーカス範囲を表示
+ 	Show Home	ホームを表示
+ 	Show Mask Tracker Preview	マスクトラッカーのプレビューを表示
+diff --git a/crates/ui-egui/src/i18n/ko.tsv b/crates/ui-egui/src/i18n/ko.tsv
+index c96b2980b1c7bfd1f79925322a8414f4aa0052b3..51c1491386bb50cf5b95a5c61f72f37ef00927fd 100644
+--- a/crates/ui-egui/src/i18n/ko.tsv
++++ b/crates/ui-egui/src/i18n/ko.tsv
+@@ -2835,6 +2835,7 @@
+ 	Show Dot	점 표시
+ 	Show durations	길이 표시
+ 	Show Event Indicator	이벤트 표시기 표시
++	Show Wingman pane	Wingman 패널 표시
+ 	Show finished jobs	완료된 작업 표시
+ 	Show Focus Area	초점 영역 표시
+ 	Show graphs	그래프 표시
+diff --git a/crates/ui-egui/src/i18n/pl.tsv b/crates/ui-egui/src/i18n/pl.tsv
+index f2a3c0bf5dc8350432dac6fb1f3c901d9b000ff0..094cdd2ad7eb0d7e1583971c62475e71e2e0b6df 100644
+--- a/crates/ui-egui/src/i18n/pl.tsv
++++ b/crates/ui-egui/src/i18n/pl.tsv
+@@ -2375,6 +2375,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	Pokazuj „Projekt:” i „Kosz:” na karcie panelu Projekt
+ 	Show Clip Mismatch Warning dialog	Pokazuj okno ostrzeżenia o niezgodności klipu
+ 	Show Event Indicator	Pokaż wskaźnik zdarzeń
++	Show Wingman pane	Pokaż panel Wingman
+ 	Show Focus Area	Pokaż obszar ostrości
+ 	Show Home	Pokaż stronę główną
+ 	Show Mask Tracker Preview	Pokaż podgląd śledzenia maski
+diff --git a/crates/ui-egui/src/i18n/pt-br.tsv b/crates/ui-egui/src/i18n/pt-br.tsv
+index a465e631e5cb4e44c7aa039be18ecbb6bc1b7a63..a95b5e83b4f1cb7f0e6afb4834ecc3df9c88ac04 100644
+--- a/crates/ui-egui/src/i18n/pt-br.tsv
++++ b/crates/ui-egui/src/i18n/pt-br.tsv
+@@ -2393,6 +2393,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	Mostrar "Projeto:" e "Pasta:" na guia do painel Projeto
+ 	Show Clip Mismatch Warning dialog	Mostrar o aviso de incompatibilidade de clipe
+ 	Show Event Indicator	Mostrar o indicador de eventos
++	Show Wingman pane	Mostrar painel Wingman
+ 	Show Focus Area	Mostrar área de foco
+ 	Show Home	Mostrar Início
+ 	Show Mask Tracker Preview	Mostrar a pré-visualização do rastreamento de máscara
+diff --git a/crates/ui-egui/src/i18n/ru.tsv b/crates/ui-egui/src/i18n/ru.tsv
+index 9c8057bf6df07c49bd509cf7cbb57e7c263f6770..b024efca41af50b523f613591a461fbcb9bcce5f 100644
+--- a/crates/ui-egui/src/i18n/ru.tsv
++++ b/crates/ui-egui/src/i18n/ru.tsv
+@@ -2377,6 +2377,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	Показывать «Проект:» и «Корзина:» на вкладке панели проекта
+ 	Show Clip Mismatch Warning dialog	Показывать предупреждение о несоответствии клипа
+ 	Show Event Indicator	Показывать индикатор событий
++	Show Wingman pane	Показывать панель Wingman
+ 	Show Focus Area	Показывать зону фокуса
+ 	Show Home	Показывать «Главную»
+ 	Show Mask Tracker Preview	Показывать предпросмотр отслеживания маски
+diff --git a/crates/ui-egui/src/i18n/sv.tsv b/crates/ui-egui/src/i18n/sv.tsv
+index 8d1a5c9e76d1d215044f0e2e5a33a9c9cb0cf8f7..60969df08e52a9d430b4e9033894f20166158ab0 100644
+--- a/crates/ui-egui/src/i18n/sv.tsv
++++ b/crates/ui-egui/src/i18n/sv.tsv
+@@ -2381,6 +2381,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	Visa "Projekt:" och "Bin:" på projektpanelens flik
+ 	Show Clip Mismatch Warning dialog	Visa varningsdialog vid klippavvikelse
+ 	Show Event Indicator	Visa händelseindikator
++	Show Wingman pane	Visa Wingman-panelen
+ 	Show Focus Area	Visa fokusområde
+ 	Show Home	Visa Start
+ 	Show Mask Tracker Preview	Visa förhandsgranskning av maskspårning
+diff --git a/crates/ui-egui/src/i18n/tr.tsv b/crates/ui-egui/src/i18n/tr.tsv
+index 573a7327b52170ce5aee0b4dee0e44f23a7c3b8c..e5d81e5a972fc55881e343cd3ead88d1992cafb9 100644
+--- a/crates/ui-egui/src/i18n/tr.tsv
++++ b/crates/ui-egui/src/i18n/tr.tsv
+@@ -2378,6 +2378,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	Proje paneli sekmesinde "Proje:" ve "Klasör:" göster
+ 	Show Clip Mismatch Warning dialog	Klip Uyuşmazlığı Uyarısı iletişim kutusunu göster
+ 	Show Event Indicator	Olay Göstergesini Göster
++	Show Wingman pane	Wingman panelini göster
+ 	Show Focus Area	Odak Alanını Göster
+ 	Show Home	Ana Sayfayı Göster
+ 	Show Mask Tracker Preview	Maske İzleyici Önizlemesini Göster
+diff --git a/crates/ui-egui/src/i18n/uk.tsv b/crates/ui-egui/src/i18n/uk.tsv
+index 3b51fd67bcedfeb72eef0f561cb999addac31372..82d71f20b6233fe1cdc364940a56cb1c41b519d3 100644
+--- a/crates/ui-egui/src/i18n/uk.tsv
++++ b/crates/ui-egui/src/i18n/uk.tsv
+@@ -5,6 +5,7 @@
+ # Core menu coverage; other interface strings fall back to English.
+ 
+ 	About FilmCraft	Про FilmCraft
++	Show Wingman pane	Показувати панель Wingman
+ 	Add Audio Submix Track	Додати доріжку підміксу аудіо
+ 	Add Caption at Playhead	Додати субтитр у позиції курсора відтворення
+ 	Add Chapter Marker…	Додати маркер розділу…
+diff --git a/crates/ui-egui/src/i18n/zh-cn.tsv b/crates/ui-egui/src/i18n/zh-cn.tsv
+index d09258fdedff4c4a9fa948ce2cffbb15e9b85b26..8f2efb431a7be867f91bd14943cf3d3bfce130d9 100644
+--- a/crates/ui-egui/src/i18n/zh-cn.tsv
++++ b/crates/ui-egui/src/i18n/zh-cn.tsv
+@@ -2382,6 +2382,7 @@
+ 	Show "Project:" and "Bin:" in Project panel tab	在项目面板标签中显示“项目：”和“素材箱：”
+ 	Show Clip Mismatch Warning dialog	显示剪辑不匹配警告对话框
+ 	Show Event Indicator	显示事件指示器
++	Show Wingman pane	显示 Wingman 面板
+ 	Show Focus Area	显示焦点区域
+ 	Show Home	显示主页
+ 	Show Mask Tracker Preview	显示遮罩跟踪器预览
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 65912ba7b8778cb1aabf8c572cb265ab263a7051..29d643a8da5a854b0e32c7b808761b0c7312bbba 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -52,6 +52,8 @@ pub mod dock;
+ mod dock_ui;
+ pub mod exit_hook;
+ mod legacy_dropdown;
++#[cfg(not(target_arch = "wasm32"))]
++craft_wingman::bind!(filmcraft);
+ /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
+ const MAX_THUMB_TEXTURES: usize = 512;
+ 
+@@ -212,6 +214,8 @@ struct NativeTimelineDrop {
+ }
+ 
+ pub struct FilmcraftApp {
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman: wingman::Pane,
+     pub session: Session,
+     pub(crate) script_practice: Option<panels::script::Practice>,
+     pub ui: UiState,

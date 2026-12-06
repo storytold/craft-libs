@@ -1,0 +1,5 @@
+# These are hashed native build inputs. A single-space diff context line is intentional.
+*/*.patch -text -whitespace
+# Embedded reference text, sample and resource must match their published source blobs.
+soundcraft/examples/windowlight.muz -text
+soundcraft/docs/muz-profile.md -text

@@ -1,0 +1,374 @@
+diff --git a/crates/engine/src/cmd/animation.rs b/crates/engine/src/cmd/animation.rs
+index 4aa52961734ac635960231b5e937c6abbcead5ef..7448d5da126c0d4a1563d7dfeccdae5059cea799 100644
+--- a/crates/engine/src/cmd/animation.rs
++++ b/crates/engine/src/cmd/animation.rs
+@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
+             "Timing",
+             ["Animations", "Timing"],
+             None,
+-            "{index? (else selected shapes), start?: onClick|withPrevious|afterPrevious, duration?: ms, delay?: ms, repeat?: n, rewind?: bool, trigger?: shape id | null, smoothStart?: number (0–1), smoothEnd?: number (0–1), bounceEnd?: number (0–1)}",
++            "{index? (else selected shapes), start?: onClick|withPrevious|afterPrevious, duration?: ms, delay?: ms, repeat?: n, rewind?: bool, trigger?: shape id|null, smoothStart?: number (0–1), smoothEnd?: number (0–1), bounceEnd?: number (0–1)}",
+             has_slide,
+             timing
+         ),
+@@ -403,7 +403,15 @@ fn timing(s: &mut Session, p: &Value) -> Result<Value> {
+     let delay = p.get("delay").and_then(Value::as_u64).map(|v| v.min(600_000) as u32);
+     let repeat = p.get("repeat").and_then(Value::as_u64).map(|v| v.min(u32::MAX as u64) as u32);
+     let rewind = bool_param(p, "rewind");
+-    let trigger = p.get("trigger").map(|v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(deckcraft_model::ShapeId));
++    let trigger = match p.get("trigger") {
++        None => None,
++        Some(Value::Null) => Some(None),
++        Some(v) => {
++            let id =
++                v.as_u64().and_then(|x| u32::try_from(x).ok()).ok_or_else(|| bad("animation.timing", "expected a shape ID or null for trigger"))?;
++            Some(Some(deckcraft_model::ShapeId(id)))
++        }
++    };
+     let smooth_start = easing_fraction(p, "smoothStart", "animation.timing")?;
+     let smooth_end = easing_fraction(p, "smoothEnd", "animation.timing")?;
+     let bounce_end = easing_fraction(p, "bounceEnd", "animation.timing")?;
+@@ -744,6 +752,20 @@ mod tests {
+     }
+ 
+     #[test]
++    fn trigger_is_cleared_only_by_explicit_null() {
++        let (mut s, [a, b, _, _]) = setup_triggers();
++        s.execute("animation.add", &json!({"effect":"fade","ids":[a]})).unwrap();
++        s.execute("animation.timing", &json!({"index":0,"trigger":b})).unwrap();
++        for invalid in [json!(true), json!(-1), json!(4294967296_u64)] {
++            assert!(s.execute("animation.timing", &json!({"index":0,"trigger":invalid})).is_err());
++        }
++        s.execute("animation.timing", &json!({"index":0,"rewind":true})).unwrap();
++        assert_eq!(triggers(&s), vec![Some(deckcraft_model::ShapeId(b as u32))]);
++        s.execute("animation.timing", &json!({"index":0,"trigger":null})).unwrap();
++        assert_eq!(triggers(&s), vec![None]);
++    }
++
++    #[test]
+     fn deleting_a_trigger_shape_clears_the_trigger() {
+         let (mut s, [a, b, c, d]) = setup_triggers();
+         let id = |v: u64| Some(deckcraft_model::ShapeId(v as u32));
+diff --git a/crates/engine/src/cmd/transition.rs b/crates/engine/src/cmd/transition.rs
+index 6bd33956325ac0467a083d36d3d663a687645df8..b8f768d85a7de4b99c8e46a58efb97ffd91d8548 100644
+--- a/crates/engine/src/cmd/transition.rs
++++ b/crates/engine/src/cmd/transition.rs
+@@ -26,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
+             "Timing",
+             ["Transitions", "Timing"],
+             None,
+-            "{duration?: ms, onClick?: bool, after?: ms | null, index?}",
++            "{duration?: ms, onClick?: bool, after?: ms|null, index?}",
+             has_slide,
+             timing
+         ),
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index c0533cbf5aea346b2d7f5315b2cd46bae5336964..1ec8b33138a7ee080cfaf12eacf38a61946229a0 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -114,6 +114,7 @@ impl SlideApp {
+                 &options.probe,
+             );
+             if let Some(dir) = resolved.dir {
++                craft_wingman::set_config_dir(dir.clone());
+                 options.location = craft::settings::Location::Dir(dir.clone());
+                 options.legacy = crate::settings::legacy(&dir);
+             } else {
+@@ -139,6 +140,14 @@ impl SlideApp {
+         // PLAN: assumed OpeningJobs::new(Arc<dyn Jobs>, Wake) -> OpeningJobs (shell-w3)
+         let opening_jobs = crate::opening::OpeningJobs::new(host.jobs_shared().clone(), wake);
+         let mut app = Self {
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman: Default::default(),
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_open: false,
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_picture: Default::default(),
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_pick: None,
+             host,
+             control,
+             control_roots: None,
+@@ -398,6 +407,8 @@ impl SlideApp {
+             #[cfg(not(target_arch = "wasm32"))]
+             updates_ui::tick(self, ctx);
+             self.take_file_answers();
++            #[cfg(not(target_arch = "wasm32"))]
++            self.take_wingman_picture();
+         }
+         // AutoRecover writes the app's own folder, also while an agent's input is handled.
+         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
+@@ -452,6 +463,11 @@ impl SlideApp {
+         };
+         let page_scope = if show_page { show::SHOW_SCOPE } else { craft::menu::ribbon::BackstageCommands::SCOPE };
+         let editor = !show_page && self.backstage.is_none() && self.session.active().is_some();
++        #[cfg(not(target_arch = "wasm32"))]
++        if self.wingman_open && (!self.ui.show_wingman || show_page || self.session.active().is_none()) {
++            self.wingman.close();
++            self.wingman_open = false;
++        }
+         AppShell::new(WindowKey::main())
+             .title_bar(|_| None, |ui, cx, app| ribbon::title_bar(app, ui, cx))
+             .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |_| None, |ui, _, app| ribbon::show(app, ui))
+@@ -472,6 +488,8 @@ impl SlideApp {
+             .page_kind(page_kind)
+             .body(|ui, _, app| {
+                 if app.session.active().is_some() {
++                    #[cfg(not(target_arch = "wasm32"))]
++                    app.wingman_pane(ui);
+                     match app.ui.view {
+                         ViewMode::Sorter => sorter::show(app, ui),
+                         ViewMode::NotesPage => sorter::notes_page(app, ui),
+diff --git a/crates/ui-egui/src/dialogs/preferences.rs b/crates/ui-egui/src/dialogs/preferences.rs
+index 4985bc54c29c5e5399e1cba3889adf06b4fbf799..f43515583811b7459ba1392b94b3e6a0b820fe44 100644
+--- a/crates/ui-egui/src/dialogs/preferences.rs
++++ b/crates/ui-egui/src/dialogs/preferences.rs
+@@ -13,6 +13,7 @@ use craft::ui::patterns::preferences::{
+     Closed, GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesMode, PreferencesModel, PreferencesState,
+     PreferencesWindow, RowKind, RowSpec,
+ };
++use craft::ui::runtime::env::UnitKind;
+ use craft::ui::table::Table;
+ use craft::ui::text::TextField;
+ use deckcraft_geom::Unit;
+@@ -28,6 +29,8 @@ use crate::state::Brightness;
+ #[serde(rename_all = "camelCase")]
+ pub(crate) struct PrefDraft {
+     dark: bool,
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman: bool,
+     ui_scale: f64,
+     /// The unit shared with the automation preferences writer.
+     pub(crate) units: Unit,
+@@ -82,6 +85,8 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
+     let prefs = &app.session.prefs;
+     PrefDraft {
+         dark: app.ui.brightness == Brightness::Dark,
++        #[cfg(not(target_arch = "wasm32"))]
++        wingman: app.ui.show_wingman,
+         ui_scale: f64::from(app.ui.ui_scale),
+         units: prefs.units,
+         smart_guides: prefs.smart_guides,
+@@ -102,6 +107,10 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
+ 
+ /// Applies the shared preferences value; persistence belongs to the shell's settings store.
+ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        app.ui.show_wingman = draft.wingman;
++    }
+     if draft.dark != (app.ui.brightness == Brightness::Dark)
+         && let Err(error) = app.run("view.dark", json!({ "on": draft.dark }))
+     {
+@@ -265,7 +274,8 @@ struct PreferencesDialog {
+     draft: PrefDraft,
+     saved: PrefDraft,
+     applied: Option<PrefDraft>,
+-    scale_shown: f64,
++    // The control edits whole percentages, while settings and automation keep the scale ratio.
++    scale_percent: f64,
+     autocorrect: Option<AutoCorrectForm>,
+     actions: Vec<Value>,
+     /// The AI Integrations page, where agents may use the window.
+@@ -285,6 +295,8 @@ impl PreferencesModel for PreferencesDialog {
+             Some(tl!("General")),
+             vec![
+                 RowSpec::new("dark", tl!("Dark appearance"), RowKind::Bool(d.dark)),
++                #[cfg(not(target_arch = "wasm32"))]
++                RowSpec::new("wingman", tl!("Show Wingman pane"), RowKind::Bool(d.wingman)),
+                 RowSpec::new("uiScale", tl!("Interface size"), RowKind::Custom),
+                 RowSpec::new("language", tl!("Interface language"), RowKind::choice(language, languages)),
+                 RowSpec::new(
+@@ -333,21 +345,24 @@ impl PreferencesModel for PreferencesDialog {
+             _ => return,
+         };
+         if set_serde_field(&mut self.draft, key, json).is_ok() && key == "uiScale" {
+-            self.scale_shown = self.draft.ui_scale;
++            self.scale_percent = self.draft.ui_scale * 100.0;
+         }
+     }
+ 
+     fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
+         match key {
+             "uiScale" => {
+-                let response = SliderField::new(tl!("Interface size"), Bind::bound(&mut self.scale_shown), 0.75..=1.75)
++                let response = SliderField::new(tl!("Interface size"), Bind::bound(&mut self.scale_percent), 75.0..=175.0)
+                     .layout(SliderFieldLayout::Inline)
+-                    .field_decimals(FieldDecimals::Fixed(2))
++                    .unit_kind(UnitKind::Percent)
++                    .step(1.0)
++                    .field_decimals(FieldDecimals::Fixed(0))
+                     .show(ui);
+                 // Applying Update would resize the track under the pointer.
+                 if let Some(value) = response.events.committed() {
+-                    let changed = self.draft.ui_scale != *value;
+-                    self.draft.ui_scale = *value;
++                    let scale = value / 100.0;
++                    let changed = self.draft.ui_scale != scale;
++                    self.draft.ui_scale = scale;
+                     changed
+                 } else {
+                     false
+@@ -420,7 +435,7 @@ impl PreferencesDraft for PreferencesDialog {
+ 
+     fn cancel(&mut self) {
+         self.draft = self.saved.clone();
+-        self.scale_shown = self.draft.ui_scale;
++        self.scale_percent = self.draft.ui_scale * 100.0;
+         #[cfg(not(target_arch = "wasm32"))]
+         if let Some(agents) = self.agents.as_mut() {
+             agents.reset();
+@@ -505,12 +520,15 @@ impl StackDialog for PreferencesDialog {
+         let value = if field == "language" {
+             let code = value.as_str().and_then(crate::i18n::normalize_pref).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+             json!(code)
++        } else if field == "uiScale" {
++            let scale = value.as_f64().filter(|v| (0.5..=3.0).contains(v)).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
++            json!(scale)
+         } else {
+             value
+         };
+         set_serde_field(&mut self.draft, field, value)?;
+         if field == "uiScale" {
+-            self.scale_shown = self.draft.ui_scale;
++            self.scale_percent = self.draft.ui_scale * 100.0;
+         }
+         // A setting set through automation applies live, as one changed in the window does.
+         self.apply()
+@@ -527,7 +545,7 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _pa
+             state: PreferencesState::default(),
+             saved: draft.clone(),
+             applied: None,
+-            scale_shown: draft.ui_scale,
++            scale_percent: draft.ui_scale * 100.0,
+             draft,
+             autocorrect: None,
+             actions: Vec::new(),
+diff --git a/crates/ui-egui/src/dialogs/preferences_tests.rs b/crates/ui-egui/src/dialogs/preferences_tests.rs
+index 6a0f94d597ccc8d87e728e19f8101beb4a5cdbb0..096b8033968b9c5184c1e86c401df42fc6ffe494 100644
+--- a/crates/ui-egui/src/dialogs/preferences_tests.rs
++++ b/crates/ui-egui/src/dialogs/preferences_tests.rs
+@@ -109,7 +109,7 @@ fn options_cancel_puts_the_appearance_and_scale_back() {
+         set(&mut h, "uiScale", json!(scale_edited));
+         assert!((h.state().ui.ui_scale - scale_edited).abs() < f32::EPSILON, "scale applies with the dialog open");
+         assert_ne!(h.state().ui.ui_scale, scale_before);
+-        interface_size(&h).set_value_accesskit(f64::from(scale_committed));
++        interface_size(&h).set_value_accesskit((f64::from(scale_committed) * 100.0).round());
+         h.run_steps(1);
+         assert!((h.state().ui.ui_scale - scale_committed).abs() < f32::EPSILON, "the slider's Set commits across a second pass");
+ 
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index e1f64b8da4a884e9d55db65714cd1d2d3edb6d5a..9a2876a1bf91d3cb166dc9c6e6fbcf77cfa72b43 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -54,6 +54,8 @@ pub mod theme;
+ pub mod thumb_source;
+ pub mod toast;
+ pub mod uifonts;
++#[cfg(not(target_arch = "wasm32"))]
++craft_wingman::bind!(deckcraft);
+ 
+ mod app;
+ mod icon_sheet;
+@@ -140,6 +142,14 @@ struct InputTarget {
+ 
+ /// Presentation sessions and the transient state of their window.
+ pub struct SlideApp {
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman: craft_wingman::Wingman,
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman_open: bool,
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman_picture: craft_wingman::attachments::Slot<u64, wingman::Picture>,
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman_pick: Option<(u64, craft::host::PickId)>,
+     /// Shared services also installed on the window context.
+     pub(crate) host: craft::host::Host,
+     control: Option<craft::automation::control::ControlChannel>,
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index 884254f55ebee33545e58b8c63ef5235c4fc7ca8..b3d669a718d2b2d3c3f60d15810056002b79f31d 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -187,6 +187,22 @@ fn qat_menu(ui: &mut Ui, request: &RibbonMenuRequest, _cx: &mut BodyCx<'_>, item
+ 
+ /// Tab row and the ribbon card.
+ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
++    #[cfg(not(target_arch = "wasm32"))]
++    if app.ui.show_wingman && ui.available_width() >= 128.0 {
++        let area = ui.available_rect_before_wrap();
++        let compact = app.ui.ribbon_collapsed;
++        let boundary = area.right() - if compact { 88.0 } else { 74.0 };
++        let ribbon = egui::Rect::from_min_max(area.min, egui::pos2(boundary - 6.0, area.bottom()));
++        let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(ribbon), |ui| show_ribbon(app, ui));
++        let height = shown.response.rect.height();
++        let tile = egui::Rect::from_min_max(egui::pos2(boundary, area.top()), egui::pos2(area.right(), area.top() + height));
++        app.wingman_tile(ui, tile, compact);
++        return;
++    }
++    show_ribbon(app, ui);
++}
++
++fn show_ribbon(app: &mut SlideApp, ui: &mut Ui) {
+     let current = current_key(app);
+     if let TabKey::Tab(id) = current
+         && app.ui.tab != id
+diff --git a/crates/ui-egui/src/settings.rs b/crates/ui-egui/src/settings.rs
+index e1bf2a4dcf185d1e32049a4758a843cc0abbf593..8c658c478a156dde71c2373003eaf1afc1367841 100644
+--- a/crates/ui-egui/src/settings.rs
++++ b/crates/ui-egui/src/settings.rs
+@@ -97,6 +97,35 @@ mod tests {
+     }
+ 
+     #[test]
++    fn interface_percent_survives_a_window_restart() -> TestResult {
++        use egui_kittest::kittest::Queryable;
++        let path = dir("interface-percent")?;
++        let window = || {
++            crate::test_harness::harness_with(
++                deckcraft_engine::Session::with_new(),
++                crate::Services::default(),
++                egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)),
++                |platform| platform.settings = Location::Dir(path.clone()),
++            )
++        };
++        let mut h = window();
++        h.state_mut().open_dialog("preferences", serde_json::json!({}));
++        h.run_steps(3);
++        h.get_by_role_and_label(egui::accesskit::Role::Slider, "Interface size").set_value_accesskit(125.0);
++        h.run_steps(2);
++        h.get_by_role_and_label(egui::accesskit::Role::Button, "OK").click_accesskit();
++        h.run_steps(2);
++        h.state_mut().leave();
++        drop(h);
++        let mut reopened = window();
++        reopened.run_steps(2);
++        assert_eq!(reopened.state().ui.ui_scale, 1.25, "125% reopens as a scale ratio, not a percent");
++        drop(reopened);
++        std::fs::remove_dir_all(path)?;
++        Ok(())
++    }
++
++    #[test]
+     fn out_of_range_values_are_brought_into_range() -> TestResult {
+         let recent: Vec<String> = (0..5000).map(|i| format!("/tmp/deck{i}.pptx")).collect();
+         let ui = serde_json::json!({
+diff --git a/crates/ui-egui/src/state.rs b/crates/ui-egui/src/state.rs
+index 42e4f81a788e7156de8207098cc70b5b5d584a7e..8aecdc108fe0ef18b6fe048e8c35eebf29103b3c 100644
+--- a/crates/ui-egui/src/state.rs
++++ b/crates/ui-egui/src/state.rs
+@@ -53,6 +53,7 @@ pub struct UiState {
+     pub brightness: Brightness,
+     pub tab: String,
+     pub ribbon_collapsed: bool,
++    pub show_wingman: bool,
+     pub view: ViewMode,
+     pub notes: bool,
+     pub notes_height: f32,
+@@ -96,6 +97,7 @@ impl Default for UiState {
+             brightness: Brightness::Light,
+             tab: "Home".into(),
+             ribbon_collapsed: false,
++            show_wingman: false,
+             view: ViewMode::Normal,
+             notes: true,
+             // Two lines of notes with the pane's padding: the height the pane stood at, and saved, in 0.19.

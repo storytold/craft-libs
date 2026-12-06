@@ -1,0 +1,535 @@
+diff --git a/apps/wordcraft/src/main.rs b/apps/wordcraft/src/main.rs
+index 7b1a6cf1894ea917237e2f0d932fd4a0986036a1..036ea159d416543a0597793a2ce1424021ade899 100644
+--- a/apps/wordcraft/src/main.rs
++++ b/apps/wordcraft/src/main.rs
+@@ -648,6 +648,9 @@ fn main() -> eframe::Result {
+     }
+     let nightly = launch_profile::current().is_nightly();
+     let settings_dir = wordcraft_control_key::settings_dir();
++    if let Some(dir) = settings_dir.as_ref().filter(|_| prefs::enabled()) {
++        wordcraft_ui_egui::set_wingman_config_dir(dir.clone());
++    }
+     // The log file lives in the settings directory, next to the preferences; opened after the
+     // arguments, so `--version` leaves no file behind. Records logged until now are written to it
+     // first. Runs without preferences (agents' test runs) log to standard error only, so they
+diff --git a/crates/engine/src/cmd.rs b/crates/engine/src/cmd.rs
+index 494a49733ffd57542fe51b5e8a9b942c1f89bdc7..727386956ff3f8d5afe897576c0e80504738475a 100644
+--- a/crates/engine/src/cmd.rs
++++ b/crates/engine/src/cmd.rs
+@@ -128,9 +128,12 @@ pub fn parse_pos(v: &Value) -> Option<Pos> {
+     if let Ok(p) = serde_json::from_value::<Pos>(v.clone()) {
+         return Some(p);
+     }
+-    let block = v.get("block")?.as_u64()? as usize;
+-    let off = v.get("off").and_then(Value::as_u64).unwrap_or(0) as usize;
+-    Some(Pos::body(block, off))
++    let block = u32::try_from(v.get("block")?.as_u64()?).ok()?;
++    let off = match v.get("off") {
++        Some(value) => usize::try_from(value.as_u64()?).ok()?,
++        None => 0,
++    };
++    Some(Pos::body(block as usize, off))
+ }
+ 
+ pub fn pos_json(p: &Pos) -> Value {
+diff --git a/crates/engine/src/cmd/design.rs b/crates/engine/src/cmd/design.rs
+index c0b4ab3f1c83982e8f8873f79fb382fe3a76ce54..d67cdf04305fa0435a3067029447d743a6febfae 100644
+--- a/crates/engine/src/cmd/design.rs
++++ b/crates/engine/src/cmd/design.rs
+@@ -48,6 +48,27 @@ pub const THEMES: &[(&str, &str, &str, [Rgb; 6])] = &[
+     ),
+ ];
+ 
++fn page_picture(s: &mut Session, v: &Value) -> CmdResult {
++    let data = p::req_str(v, "data")?;
++    if data.len() > 24 * 1024 * 1024 {
++        return Err(CmdError::Params("Background picture is too large".into()));
++    }
++    let bytes = super::insert::base64_decode(data).ok_or_else(|| CmdError::Params("Invalid picture data".into()))?;
++    let probe = wordcraft_geom::picture::probe(&bytes).map_err(|_| CmdError::Params("Invalid picture".into()))?;
++    if u64::from(probe.width) * u64::from(probe.height) > 32_000_000 {
++        return Err(CmdError::Params("Background exceeds 32 megapixels".into()));
++    }
++    let fill = match p::str(v, "fill").unwrap_or("frame") {
++        "tile" => "tile",
++        "frame" => "frame",
++        _ => return Err(CmdError::Params("Use tile or frame".into())),
++    };
++    let ext = super::insert::image_ext(&bytes);
++    let media = s.doc.add_media(bytes, ext);
++    s.doc.settings.page_picture = Some(wordcraft_doc::PagePicture { media, fill_type: fill.into(), title: String::new() });
++    sel_result(s)
++}
++
+ pub fn specs() -> Vec<CommandSpec> {
+     vec![
+         CommandSpec::new("design.theme", "Themes", "Design › Document Formatting", theme).params(r#"{"name": string}"#),
+@@ -73,6 +94,7 @@ pub fn specs() -> Vec<CommandSpec> {
+             .params(r#"{"delta": pt (-1638..1638, not 0) | "percent": number (-99..1000, not 0; 10 = +10%)} (exactly one)"#),
+         CommandSpec::new("design.watermark", "Watermark", "Design › Page Background", watermark)
+             .params(r#"{"text"?: string, "remove"?: bool, "diagonal"?: bool, "color"?: "RRGGBB"}"#),
++        CommandSpec::new("design.pagePicture","Page Picture","Design › Page Background", page_picture).params(r#"{"data":base64, "fill"?: "tile|frame"}"#),
+         CommandSpec::new("design.pageColor", "Page Color", "Design › Page Background", |s, v| {
+             s.doc.settings.page_color = p::str(v, "color").and_then(Rgb::parse);
+             s.doc.settings.page_picture = None;
+diff --git a/crates/engine/src/cmd/para.rs b/crates/engine/src/cmd/para.rs
+index 8d8125c68bba335d206774944caf5fda8c4bf8cc..935aaec1693f827f70a3ecb6474152f1459ed3e2 100644
+--- a/crates/engine/src/cmd/para.rs
++++ b/crates/engine/src/cmd/para.rs
+@@ -33,6 +33,18 @@ use tools::{
+     trim_leading,
+ };
+ 
++/// The document's named styles, without dispatching an editing command.
++pub fn style_list(s: &Session) -> Value {
++    Value::Array(
++        s.doc
++            .styles
++            .styles
++            .iter()
++            .map(|st| json!({"id": st.id, "name": st.name, "kind": st.kind, "quick": st.quick, "basedOn": st.based_on}))
++            .collect(),
++    )
++}
++
+ pub fn specs() -> Vec<CommandSpec> {
+     vec![
+         CommandSpec::new("para.alignLeft", "Align Left", "Home › Paragraph", |s, _| align(s, Align::Left)).key("Mod+L"),
+@@ -255,12 +267,7 @@ pub fn specs() -> Vec<CommandSpec> {
+         .pure(),
+         CommandSpec::new("styles.setVisibility", "Show or Hide Style", "Home › Styles", set_visibility)
+             .params(r#"{"style": string, "gallery"?: bool (Styles gallery, w:qFormat), "hidden"?: bool (hidden from style lists, w:semiHidden)}"#),
+-        CommandSpec::new("styles.list", "Styles", "Home › Styles", |s, _| {
+-            Ok(Value::Array(
+-                s.doc.styles.styles.iter().map(|st| json!({"id": st.id, "name": st.name, "kind": st.kind, "quick": st.quick, "basedOn": st.based_on})).collect(),
+-            ))
+-        })
+-        .pure(),
++        CommandSpec::new("styles.list", "Styles", "Home › Styles", |s, _| Ok(style_list(s))).pure(),
+         CommandSpec::new("styles.pane", "Styles Pane", "Home › Styles", |s, _| {
+             s.view.styles_pane = !s.view.styles_pane;
+             sel_result(s)
+diff --git a/crates/engine/src/cmd/review.rs b/crates/engine/src/cmd/review.rs
+index e8059087d4a152044414ac8b981b0fd74af65293..8bff8b880b37085f952183f9fa6217e067e7e07b 100644
+--- a/crates/engine/src/cmd/review.rs
++++ b/crates/engine/src/cmd/review.rs
+@@ -21,6 +21,7 @@ pub use changes::{
+ use changes::{list_changes, nav_change, resolve_all_then, resolve_sel_then, tracking_options};
+ pub use comments::{comment_list, comment_range_at_caret};
+ use comments::{comments_change, delete_comment, edit_comment, list_comments, nav_comment, new_comment, reply, resolve_comment};
++pub use proofing::word_count_snapshot;
+ use proofing::{all_issues, issue_at, next_issue, suggestions, thesaurus, word_count};
+ 
+ pub fn specs() -> Vec<CommandSpec> {
+diff --git a/crates/engine/src/cmd/review/proofing.rs b/crates/engine/src/cmd/review/proofing.rs
+index 99023775b49fb7227cee11202ef300f2875e42b1..464ee91eb92ade65719c62ef0e1609012b7155fd 100644
+--- a/crates/engine/src/cmd/review/proofing.rs
++++ b/crates/engine/src/cmd/review/proofing.rs
+@@ -4,6 +4,11 @@ pub(super) fn word_count(s: &mut Session, v: &Value) -> CmdResult {
+     if let Some(b) = p::bool(v, "includeTextBoxes") {
+         s.prefs.count_notes = b;
+     }
++    Ok(word_count_snapshot(s))
++}
++
++/// Read the Word Count dialog's figures without changing its saved counting scope.
++pub fn word_count_snapshot(s: &mut Session) -> Value {
+     let stories = s.counted_stories();
+     // A selected picture, shape or text box isn't a text selection: count the document.
+     let text = if s.sel.is_collapsed() || crate::cmd::objects::object_selection(s).is_some() { s.counted_text() } else { s.selected_text() };
+@@ -32,10 +37,10 @@ pub(super) fn word_count(s: &mut Session, v: &Value) -> CmdResult {
+             .sum()
+     };
+     let pages = s.layout().pages.len();
+-    Ok(json!({
++    json!({
+         "pages": pages, "words": words, "characters": chars_no_spaces, "charactersWithSpaces": chars, "paragraphs": paragraphs, "lines": lines,
+         "includeTextBoxes": s.prefs.count_notes,
+-    }))
++    })
+ }
+ 
+ /// Issues (spelling + grammar) in one paragraph as positions, each in its run's language and
+diff --git a/crates/engine/src/cmd/text.rs b/crates/engine/src/cmd/text.rs
+index c2125cc56c296f31760ffa85cf4e222dff1338ab..f79cbb07bfce8ef28ebe440ad4bc22546d28831c 100644
+--- a/crates/engine/src/cmd/text.rs
++++ b/crates/engine/src/cmd/text.rs
+@@ -21,10 +21,13 @@ use enter_tab::{back_tab, new_paragraph, tab};
+ use unicode::{ins_char, insert_break, insert_code, toggle_unicode};
+ pub use unicode::{oem_code_page, system_code_pages, system_oem_code_page};
+ 
++craft_wingman::bind!(wordcraft_position);
++
+ /// The text-entry commands: typing, Enter, breaks, Tab, deleting and typed symbols.
+ pub fn specs() -> Vec<CommandSpec> {
+     vec![
+         CommandSpec::new("text.insert", "Type Text", "Editing", insert).params(r#"{"text": string, "raw"?: bool, "paragraphs"?: bool} (paragraphs: each line a paragraph, one undo step, at most 10000 lines)"#),
++        CommandSpec::new("text.insertAtPosition", "Insert at Position", "Editing", insert_at_position).when(position_disabled).params(r#"{"at": Pos, "end"?: Pos, "text": string, "raw"?: bool, "paragraphs"?: bool}"#),
+         CommandSpec::new("text.newParagraph", "New Paragraph", "Editing", new_paragraph).key("Enter"),
+         CommandSpec::new("text.lineBreak", "Line Break", "Editing", |s, _| insert_break(s, '\n')).key("Shift+Enter"),
+         CommandSpec::new("text.pageBreak", "Page Break", "Insert › Pages", |s, _| insert_break(s, PAGE_BREAK)).key("Mod+Enter"),
+diff --git a/crates/engine/src/cmd/text/autoformat.rs b/crates/engine/src/cmd/text/autoformat.rs
+index 3b7606860010aee75e886950f50bf1a56266f338..1d04913b3255da7eb4c00849845881d2dadedbc6 100644
+--- a/crates/engine/src/cmd/text/autoformat.rs
++++ b/crates/engine/src/cmd/text/autoformat.rs
+@@ -67,12 +67,24 @@ pub(super) fn typing_options(s: &mut Session, text: &str) {
+ /// trigger character records the IME outcome, and list, AutoCorrect, dash and double-space
+ /// AutoFormat run as a separate undo step when they rewrite the paragraph.
+ pub(super) fn insert(s: &mut Session, v: &Value) -> CmdResult {
++    insert_with_target(s, v, true)
++}
++
++/// The caller already set an exact range. Overtype and keyboard selection preferences
++/// must not widen or collapse it.
++pub(super) fn insert_at_target(s: &mut Session, v: &Value) -> CmdResult {
++    insert_with_target(s, v, false)
++}
++
++fn insert_with_target(s: &mut Session, v: &Value, keyboard: bool) -> CmdResult {
+     let text = p::req_str(v, "text")?;
+     let raw = p::bool(v, "raw").unwrap_or(false);
+     if p::bool(v, "paragraphs").unwrap_or(false) {
+-        return insert_paragraphs(s, text);
++        return insert_paragraphs(s, text, keyboard, raw);
++    }
++    if keyboard {
++        typing_options(s, text);
+     }
+-    typing_options(s, text);
+     let smart_quote = if raw { None } else { autoformat(s, text) };
+     let was_collapsed = s.sel.is_collapsed();
+     let effect = type_text_effect(s, smart_quote.as_deref().unwrap_or(text))?;
+diff --git a/crates/engine/src/cmd/text/enter_tab.rs b/crates/engine/src/cmd/text/enter_tab.rs
+index a2152902f89ff87b9d4e426885c982a1afe2e538..e6949f9a757368187e58c7275a5f7c716d628e1c 100644
+--- a/crates/engine/src/cmd/text/enter_tab.rs
++++ b/crates/engine/src/cmd/text/enter_tab.rs
+@@ -77,20 +77,34 @@ pub const MAX_TYPED_PARAGRAPHS: usize = 10_000;
+ /// one undo step instead of a command and a whole-document snapshot per line (#3692). Where
+ /// Enter would do nothing (a one-line control, a check box, a list) the text is refused and,
+ /// like any failed command, nothing of it stays. More than [`MAX_TYPED_PARAGRAPHS`] lines are
+-/// refused before anything is typed.
+-pub(super) fn insert_paragraphs(s: &mut Session, text: &str) -> CmdResult {
++/// refused before anything is typed. For positioned raw input, separators are literal breaks,
++/// not keystrokes that can replace the surrounding text with AutoFormat or sample text.
++pub(super) fn insert_paragraphs(s: &mut Session, text: &str, keyboard: bool, raw: bool) -> CmdResult {
+     let text = text.replace("\r\n", "\n");
+     let lines = text.split(['\n', '\r', '\u{2029}']).count();
+     if lines > MAX_TYPED_PARAGRAPHS {
+         return Err(CmdError::Params(format!("text.insert: `text` has {lines} lines; type at most {MAX_TYPED_PARAGRAPHS} paragraphs per call")));
+     }
+-    typing_options(s, &text);
++    if keyboard {
++        typing_options(s, &text);
++    } else if text.is_empty() && !s.sel.is_collapsed() {
++        type_text(s, "")?;
++        return sel_result(s);
++    }
+     for (i, line) in text.split(['\n', '\r', '\u{2029}']).enumerate() {
+         if i > 0 {
+             if crate::cmd::controls::refuses_paragraph(s) {
+                 return Err(CmdError::Disabled("text.insert: this content control takes no paragraph breaks".into()));
+             }
+-            enter(s, false)?;
++            if !keyboard && raw {
++                crate::cmd::controls::prepare_edit(s)?;
++                let at = delete_selection(s)?;
++                let next = crate::cmd::split_para_as(s, &at, false)?;
++                s.sel = Selection::caret(next);
++                s.goal_x = None;
++            } else {
++                enter(s, false)?;
++            }
+         }
+         if !line.is_empty() {
+             type_text(s, line)?;
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index f37330fbe5faacb6f6190df82772d9181c0ebd32..e74c97c4904147c96586b087a5b23e66bc20a5ce 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -52,6 +52,12 @@ impl WordApp {
+         }
+         // What the window shows starts as a new window's.
+         let window_ui::WindowUi {
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman,
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_open,
++            #[cfg(not(target_arch = "wasm32"))]
++            writing,
+             canvas,
+             restrict,
+             spelling_review,
+@@ -94,6 +100,12 @@ impl WordApp {
+             nav_collapsed,
+         } = window_ui::WindowUi::new(session.document_id());
+         WordApp {
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman,
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_open,
++            #[cfg(not(target_arch = "wasm32"))]
++            writing,
+             session,
+             ui: super::prefs::Prefs { tab, backstage, backstage_page, nav_collapsed, ..super::prefs::Prefs::default() },
+             services,
+diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
+index 57dc7aae233c978026c47018e1044fcdbf4d6cc9..b45040602ccff7155b1fafa3a373017a0b39ec76 100644
+--- a/crates/ui-egui/src/app/frame.rs
++++ b/crates/ui-egui/src/app/frame.rs
+@@ -76,6 +76,11 @@ impl WordApp {
+     /// shell's regions; a window another command swapped in mid-draw returns none.
+     pub(super) fn paint_window(&mut self, ui: &mut egui::Ui) -> ShellRegions {
+         crate::announce::expose(self, ui.ctx());
++        #[cfg(not(target_arch = "wasm32"))]
++        if self.wingman_open && (!self.ui.show_wingman || !self.has_document()) {
++            self.wingman.close();
++            self.wingman_open = false;
++        }
+         let window = self.windows.shown();
+         let stale = |app: &WordApp| app.windows.shown() != window;
+         let mode = self.screen_mode();
+@@ -126,6 +131,8 @@ impl WordApp {
+                     crate::canvas::empty_state(app, ui);
+                     return;
+                 }
++                #[cfg(not(target_arch = "wasm32"))]
++                app.wingman_pane(ui);
+                 panes::show(app, ui, |ui, _cx, app| {
+                     if app.session.md_source.is_some() {
+                         crate::md_source::show(app, ui);
+diff --git a/crates/ui-egui/src/canvas/context_menu.rs b/crates/ui-egui/src/canvas/context_menu.rs
+index d37aedfdb6d4796ae410799aaa1583ef66ffeebf..d870abb3896d1c2619af009e8c83ba28ace207fc 100644
+--- a/crates/ui-egui/src/canvas/context_menu.rs
++++ b/crates/ui-egui/src/canvas/context_menu.rs
+@@ -147,6 +147,8 @@ fn rule(ui: &mut Ui) {
+ 
+ /// The text menu's rows.
+ fn rows(app: &mut WordApp, ui: &mut Ui) {
++    #[cfg(not(target_arch = "wasm32"))]
++    app.rewrite_menu(ui);
+     if let Some(issue) = app.canvas.context_issue.clone() {
+         let sugg: Vec<String> = issue
+             .get("suggestions")
+diff --git a/crates/ui-egui/src/file_dialogs.rs b/crates/ui-egui/src/file_dialogs.rs
+index 470257a33e8853f73d1ddf57ac1c1de0229ad975..9a3f7eac67be7d8c7771f99ce6745a44bd0dc13c 100644
+--- a/crates/ui-egui/src/file_dialogs.rs
++++ b/crates/ui-egui/src/file_dialogs.rs
+@@ -60,6 +60,8 @@ pub(crate) enum AfterPick {
+     OpenDocument { document: u64 },
+     /// Insert the picked picture, or replace the pending Change Picture target.
+     Picture,
++    #[cfg(not(target_arch = "wasm32"))]
++    WingmanPicture(u64),
+     /// Save the document there, then carry on.
+     SaveAs { after: AfterSave, document: u64 },
+     /// Save a copy there in this format (`pdf`, `docx`, `png`…).
+@@ -208,6 +210,11 @@ impl WordApp {
+             return self.finish_pick(after, None);
+         }
+         match after {
++            #[cfg(not(target_arch = "wasm32"))]
++            AfterPick::WingmanPicture(uid) => {
++                let (name, bytes) = files.swap_remove(0);
++                self.store_word_image(uid, &name, bytes)
++            }
+             AfterPick::Font => {
+                 let fonts = files.into_iter().map(|(name, bytes)| (name.clone(), json!({"name": name, "data": base64_encode(&bytes)}))).collect();
+                 self.add_fonts(fonts)
+@@ -277,6 +284,11 @@ impl WordApp {
+                 self.ui.backstage = false;
+                 r
+             }
++            #[cfg(not(target_arch = "wasm32"))]
++            AfterPick::WingmanPicture(uid) => match picked {
++                Some(path) => self.store_word_image_path(uid, &path),
++                None => Ok(json!({"cancelled":true})),
++            },
+             AfterPick::Picture => {
+                 let Some(path) = picked else {
+                     self.change_picture_target = None;
+@@ -523,6 +535,11 @@ impl WordApp {
+         let _ = self.ask_file(req, AfterPick::OpenDocument { document: self.session.document_id() });
+     }
+ 
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) fn pick_wingman_picture(&mut self) {
++        let req = with_open_filters(PickRequest::open("picture"), "picture");
++        let _ = self.ask_file(req, AfterPick::WingmanPicture(self.session.document_id()));
++    }
+     pub(crate) fn pick_picture(&mut self) {
+         let req = with_open_filters(PickRequest::open("picture"), "picture");
+         let _ = self.ask_file(req, AfterPick::Picture);
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 8a8dfbbc9c856052e5644ac5eb29b09bbad3c8aa..0f5c71807988818f3a7c739b1d56085c53db513b 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -36,6 +36,10 @@ pub mod chrome;
+ pub mod colors;
+ pub mod content_controls;
+ pub mod control;
++#[cfg(not(target_arch = "wasm32"))]
++craft_wingman::bind!(wordcraft);
++#[cfg(not(target_arch = "wasm32"))]
++pub use craft_wingman::set_config_dir as set_wingman_config_dir;
+ pub mod credits;
+ pub mod crop;
+ pub mod dialogs;
+@@ -382,6 +386,12 @@ pub(crate) fn migrate_units(v: &mut Value) {
+ 
+ /// The application.
+ pub struct WordApp {
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman: craft_wingman::Wingman,
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman_open: bool,
++    #[cfg(not(target_arch = "wasm32"))]
++    writing: crate::wingman::Writing,
+     pub session: Session,
+     pub ui: prefs::Prefs,
+     pub services: Services,
+diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
+index 5129ac620a5d994af8972f49a5d835914a98db8b..9b596c26a5ab832f612d14826add7317a6568d16 100644
+--- a/crates/ui-egui/src/options.rs
++++ b/crates/ui-egui/src/options.rs
+@@ -249,6 +249,8 @@ impl<'a> OptionsModel<'a> {
+         let size = ui.interface_size.percent().map_or_else(|| "auto".to_string(), |p| p.to_string());
+         match page {
+             "general" => vec![
++                #[cfg(not(target_arch = "wasm32"))]
++                ("general.wingman", Bool(ui.show_wingman)),
+                 ("general.theme", Choice(ui.theme.code().to_string())),
+                 ("general.interfaceSize", Choice(size)),
+                 ("general.paperColor", Choice(id_of(&prefs.paper_color))),
+@@ -333,6 +335,8 @@ impl PreferencesModel for OptionsModel<'_> {
+                 GroupSpec::new(
+                     Some(tl!("Interface")),
+                     vec![
++                        #[cfg(not(target_arch = "wasm32"))]
++                        b("general.wingman", tl!("Show Wingman pane"), app.ui.show_wingman),
+                         RowSpec::new(
+                             "general.theme",
+                             tl!("Interface theme:"),
+@@ -638,6 +642,8 @@ impl PreferencesModel for OptionsModel<'_> {
+     fn set(&mut self, key: &str, value: PrefValue) {
+         use PrefValue::{Bool, Choice, Float, Int, Text};
+         match (key, value) {
++            #[cfg(not(target_arch = "wasm32"))]
++            ("general.wingman", Bool(on)) => self.app.ui.show_wingman = on,
+             ("general.theme", Choice(c)) => self.run("ui.theme", json!({"value": c})),
+             ("general.interfaceSize", Choice(c)) => match c.parse::<u16>() {
+                 Ok(percent) => self.run("ui.interfaceSize", json!({"percent": percent})),
+diff --git a/crates/ui-egui/src/prefs.rs b/crates/ui-egui/src/prefs.rs
+index 94e53b42cfa403495e71b1eb1aa67a4766da1a1a..c41b4be227113465bd98a8843fa2b8842280db41 100644
+--- a/crates/ui-egui/src/prefs.rs
++++ b/crates/ui-egui/src/prefs.rs
+@@ -36,6 +36,7 @@ pub struct Prefs {
+     #[serde(skip)]
+     pub print: print_page::PrintSettings,
+     pub ribbon_collapsed: bool,
++    pub show_wingman: bool,
+     /// The Quick Access Toolbar shows in the title bar (#1945). Its menu's Hide Quick Access
+     /// Toolbar takes it away; Show Quick Access Toolbar (the ribbon's right-click menu, Customize
+     /// Ribbon › Quick Access Toolbar) brings it back. Kept between runs.
+@@ -182,6 +183,7 @@ impl Default for Prefs {
+             backstage_page: "home".into(),
+             print: print_page::PrintSettings::default(),
+             ribbon_collapsed: false,
++            show_wingman: false,
+             quick_access_toolbar: true,
+             recent: Vec::new(),
+             recent_symbols: Vec::new(),
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index 7e3b6de272a4bc3fd7f37e4caaac1c436d281c9b..fa4cff4963eb640c2bcf3c668ed71a52bfd84623 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -86,6 +86,26 @@ pub(crate) const RIBBON_LOOK: RibbonLook = RibbonLook::new(36, 17).arrow(10).row
+ /// Outlining tabs and showing the available tab strip. The output carries the record of the ribbon's
+ /// controls for the keytips.
+ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
++    #[cfg(not(target_arch = "wasm32"))]
++    if app.ui.show_wingman && app.has_document() && ui.available_width() >= 128.0 {
++        let compact = app.ui.ribbon_collapsed || app.session.view.read_mode;
++        let band = ui.available_rect_before_wrap();
++        let tile_left = band.right() - if compact { 88.0 } else { 74.0 };
++        let content = egui::Rect::from_min_max(band.min, egui::pos2(tile_left - 6.0, band.bottom()));
++        let mut ribbon = ui.new_child(egui::UiBuilder::new().max_rect(content));
++        ribbon.set_clip_rect(ui.clip_rect().intersect(content));
++        let out = show_ribbon(app, &mut ribbon);
++        let used = ribbon.min_rect();
++        let top = if compact { used.top() } else { out.tabs.map_or(used.top(), |tabs| tabs.bottom()) };
++        let tile = egui::Rect::from_min_max(egui::pos2(tile_left, top), egui::pos2(band.right(), used.bottom()));
++        app.wingman_tile(ui, tile, compact);
++        ui.advance_cursor_after_rect(egui::Rect::from_min_max(used.min, egui::pos2(band.right(), used.bottom())));
++        return out;
++    }
++    show_ribbon(app, ui)
++}
++
++fn show_ribbon(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
+     if app.session.view.read_mode {
+         reading_toolbar(app, ui);
+         return no_ribbon();
+diff --git a/crates/ui-egui/src/window_ui.rs b/crates/ui-egui/src/window_ui.rs
+index bfc6719226be205406801b934f530427ec514de2..62a5032e9e69f88d04f2634bfa50f77b827429ce 100644
+--- a/crates/ui-egui/src/window_ui.rs
++++ b/crates/ui-egui/src/window_ui.rs
+@@ -18,6 +18,12 @@ use crate::{Status, WordApp, backstage, canvas, chrome, colors, dialogs, file_di
+ /// A window's state while another window is drawn. Fields mirror their namesakes in [`WordApp`]
+ /// and, for the ribbon tab and Backstage, in [`Prefs`].
+ pub(crate) struct WindowUi {
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) wingman: craft_wingman::Wingman,
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) wingman_open: bool,
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) writing: crate::wingman::Writing,
+     pub(crate) canvas: canvas::CanvasState,
+     pub(crate) restrict: crate::restrict_pane::RestrictPane,
+     pub(crate) spelling_review: Option<crate::proofing_pane::SpellingForm>,
+@@ -73,6 +79,12 @@ impl WindowUi {
+     pub(crate) fn new(document: u64) -> WindowUi {
+         let Prefs { tab, backstage, backstage_page, nav_collapsed, .. } = Prefs::default();
+         WindowUi {
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman: Default::default(),
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_open: false,
++            #[cfg(not(target_arch = "wasm32"))]
++            writing: Default::default(),
+             canvas: Default::default(),
+             restrict: Default::default(),
+             spelling_review: None,
+@@ -196,6 +208,12 @@ impl WordApp {
+             read_from: _,
+             parked: _,
+             // Per window.
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman,
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_open,
++            #[cfg(not(target_arch = "wasm32"))]
++            writing,
+             ui,
+             canvas,
+             restrict,
+@@ -238,6 +256,7 @@ impl WordApp {
+             // App-wide: preferences, recent lists, and the settings the session owns while
+             // running.
+             ribbon_collapsed: _,
++            show_wingman: _,
+             quick_access_toolbar: _,
+             recent: _,
+             recent_symbols: _,
+@@ -297,6 +316,12 @@ impl WordApp {
+             nav_collapsed,
+         } = ui;
+         swap_fields!(w:
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman,
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_open,
++            #[cfg(not(target_arch = "wasm32"))]
++            writing,
+             canvas,
+             restrict,
+             spelling_review,

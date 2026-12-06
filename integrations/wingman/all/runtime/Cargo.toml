@@ -1,0 +1,40 @@
+[package]
+name = "craft-wingman"
+description = "Native, document-scoped Wingman agent panel for ArtCraft editors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["panel"]
+panel = [
+    "dep:pulldown-cmark", "dep:ratex-parser", "dep:ratex-layout", "dep:ratex-types", "dep:ratex-font", "dep:egui",
+    "dep:egui_extras", "dep:serde", "dep:serde_json", "dep:base64", "dep:image", "dep:sha2", "dep:futures-util",
+    "dep:open", "dep:reqwest", "dep:rmcp", "dep:tokio",
+]
+
+[dependencies]
+craft-wingman-hosts.workspace = true
+craft-wingman-source.workspace = true
+pulldown-cmark = { optional = true, version = "0.13", default-features = false }
+ratex-parser = { optional = true, version = "=0.1.14" }
+ratex-layout = { optional = true, version = "=0.1.14" }
+ratex-types = { optional = true, version = "=0.1.14" }
+ratex-font = { optional = true, version = "=0.1.14" }
+egui = { optional = true, workspace = true, features = ["default_fonts"] }
+egui_extras = { optional = true, version = "0.37", default-features = false, features = ["image"] }
+serde = { optional = true, workspace = true, features = ["derive"] }
+serde_json = { workspace = true, optional = true }
+base64 = { optional = true, version = "0.22" }
+image = { optional = true, version = "0.25", default-features = false, features = ["png"] }
+sha2 = { optional = true, version = "0.11", default-features = false }
+futures-util = { optional = true, version = "0.3", default-features = false, features = ["std"] }
+open = { optional = true, version = "5" }
+reqwest = { optional = true, version = "0.13", default-features = false, features = ["rustls", "json"] }
+rmcp = { optional = true, version = "=3.12.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+tokio = { optional = true, version = "1", features = ["rt", "time", "net"] }

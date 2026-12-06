@@ -15,8 +15,8 @@ craft-audio = { workspace = true, features = ["lossless-encode", "peaks"] }
 craft-midi = { workspace = true, features = ["serde"] }
 craft-time.workspace = true
 craft-zip.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror.workspace = true
 
 [dev-dependencies]

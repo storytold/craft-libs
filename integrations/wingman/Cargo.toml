@@ -1,0 +1,11 @@
+[package]
+name = "craft-wingman-hosts"
+description = "Pinned editor integrations for Wingman"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
