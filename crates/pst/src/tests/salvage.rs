@@ -191,6 +191,7 @@ fn a_walk_of_the_nodes_that_reaches_a_cap_says_so() {
 struct Flaky<'a> {
     inner: Cursor<&'a [u8]>,
     reads: usize,
+    charged: u64,
     fail: usize,
     short: bool,
 }
@@ -201,7 +202,13 @@ impl std::io::Read for Flaky<'_> {
         if self.reads == self.fail {
             return if self.short { Ok(0) } else { Err(std::io::Error::other("the disk")) };
         }
-        self.inner.read(buf)
+        let n = self.inner.read(buf)?;
+        if self.fail == 0 {
+            // Source charges each requested length. The clean Cursor serves it in one read.
+            assert_eq!(n, buf.len());
+            self.charged += n as u64;
+        }
+        Ok(n)
     }
 }
 
@@ -234,12 +241,14 @@ fn a_reader_that_fails_or_runs_out_ends_the_call() {
     assert!(items.len() >= 3);
     let whole = answers(&mut pst, &folders, &items);
     assert!(whole.iter().all(Result::is_ok));
-    let mut flaky = Flaky { inner: Cursor::new(&bytes[..]), reads: 0, fail: 0, short: false };
+    let mut flaky = Flaky { inner: Cursor::new(&bytes[..]), reads: 0, charged: 0, fail: 0, short: false };
     let mut fresh = Pst::open(&mut flaky).unwrap();
-    answers(&mut fresh, &folders, &items);
+    assert_eq!(answers(&mut fresh, &folders, &items), whole);
     drop(fresh);
     let reads = flaky.reads;
+    let charged = flaky.charged;
     let check = |got: Vec<Result<String, Error>>, expected: fn(&Error) -> bool, at: &str| {
+        assert_eq!(got.len(), whole.len(), "{at}");
         for (n, (got, whole)) in got.iter().zip(&whole).enumerate() {
             match got {
                 Ok(s) => assert_eq!(Some(s), whole.as_ref().ok(), "call {n} {at}"),
@@ -251,7 +260,7 @@ fn a_reader_that_fails_or_runs_out_ends_the_call() {
     // The gate fails every divisor-th read; nightly fails each one.
     let step = craft_testkit::hostile::divisor();
     for (fail, short) in (1..=reads).step_by(step).flat_map(|n| [(n, false), (n, true)]) {
-        let Ok(mut pst) = Pst::open(Flaky { inner: Cursor::new(&bytes[..]), reads: 0, fail, short }) else { continue };
+        let Ok(mut pst) = Pst::open(Flaky { inner: Cursor::new(&bytes[..]), reads: 0, charged: 0, fail, short }) else { continue };
         let got = answers(&mut pst, &folders, &items);
         failed += got.iter().filter(|r| r.is_err()).count();
         check(got, |e| matches!(e, Error::Io(_)), &format!("failing read {fail}, short {short}"));
@@ -259,14 +268,36 @@ fn a_reader_that_fails_or_runs_out_ends_the_call() {
     }
     assert!(failed > 0);
     let mut capped = 0;
+    let mut first_success = None;
     for floor in (0..bytes.len() as u64 * 4).step_by(256 * step) {
         let limits = Limits { read_multiple: 0, read_floor: floor, ..Default::default() };
         let Ok(mut pst) = Pst::open_with(Cursor::new(&bytes[..]), limits) else { continue };
         let got = answers(&mut pst, &folders, &items);
+        let complete = got.iter().all(Result::is_ok);
         capped += got.iter().filter(|r| r.is_err()).count();
         check(got, |e| *e == Error::Cap(crate::Cap::TotalRead), &format!("allowed {floor}"));
+        // After a complete matching answer, a larger allowance cannot change any read.
+        // Keep the first success and every insufficient allowance, not its duplicate successes.
+        if complete {
+            first_success = Some(floor);
+            break;
+        }
     }
     assert!(capped > 0);
+    let stride = (256 * step) as u64;
+    assert_eq!(first_success, Some(charged.div_ceil(stride) * stride), "the original sweep's first complete allowance");
+    // Pin the actual byte boundary even when the gate's stride skips across it.
+    for floor in [charged - 1, charged] {
+        let limits = Limits { read_multiple: 0, read_floor: floor, ..Default::default() };
+        let mut pst = Pst::open_with(Cursor::new(&bytes[..]), limits).unwrap();
+        let got = answers(&mut pst, &folders, &items);
+        if floor == charged {
+            assert_eq!(got, whole, "the exact read allowance must suffice");
+        } else {
+            assert!(got.iter().any(Result::is_err), "one byte less must stop a call");
+            check(got, |e| *e == Error::Cap(crate::Cap::TotalRead), "one byte below the read allowance");
+        }
+    }
 }
 
 #[test]

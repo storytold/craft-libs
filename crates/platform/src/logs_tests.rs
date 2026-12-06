@@ -340,6 +340,60 @@ fn attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging() {
     std::fs::remove_file(blocked).expect("remove the blocked path");
 }
 
+// A clock far past chrono's year range keeps its full year through the 400-year cycle, never a
+// reset to the epoch. Windows' SystemTime holds only up to about year 30828, so the test runs on
+// the other native targets.
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
+#[test]
+fn timestamps_far_past_year_9999_keep_their_full_year() {
+    use std::time::Duration;
+    // `u64::MAX / 2` seconds is `i64::MAX` seconds.
+    let at = |secs: u64| web_time::UNIX_EPOCH.checked_add(Duration::from_secs(secs)).expect("representable on this target");
+    assert_eq!(timestamp(at(u64::MAX / 2)), "292277026596-12-04T15:30:07.000Z");
+    assert_eq!(timestamp(at(10_000_000_000_000)), "318857-05-20T17:46:40.000Z");
+}
+
+// A line carries the time, the padded level, the thread, the target and the message; a message's
+// own trailing newline is dropped and its inner lines stay.
+#[test]
+fn a_line_carries_time_level_thread_target_and_message() {
+    assert_eq!(
+        format_line("2026-10-08T07:59:17.728Z", log::Level::Info, "main", "photocraft", "rendering with Mesa (Vulkan, IntegratedGpu)"),
+        "2026-10-08T07:59:17.728Z INFO  [main] photocraft: rendering with Mesa (Vulkan, IntegratedGpu)\n"
+    );
+    assert!(format_line("t", log::Level::Error, "w", "x", "a\nb\n").ends_with("x: a\nb\n"));
+}
+
+// The logger applies its filter before anything is kept: a record logged before the directory is
+// known reaches the file first, a filtered-out record never does, and later records follow.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_logger_filters_records_and_writes_them_to_the_attached_file() {
+    use log::Log;
+    let dir = temp_dir("logger");
+    let logger = AppLogger::new(NAMES, Filter::parse(&NAMES.default_filter()), false);
+    let record = |level, target: &'static str, msg: &'static str| {
+        logger.log(&log::Record::builder().level(level).target(target).args(format_args!("{msg}")).build());
+    };
+    record(log::Level::Info, "photocraft", "before the settings directory");
+    record(log::Level::Info, "wgpu_core::device", "too chatty");
+    let path = logger.attach_dir(&dir).expect("attach");
+    assert_eq!(path, dir.join(NAMES.file()));
+    record(log::Level::Warn, "wgpu_hal::vulkan", "a real warning");
+    record(log::Level::Error, "photocraft_gpu::guard", "recovered from a panic: boom");
+    record(log::Level::Debug, "photocraft", "below info");
+    let text = read(&path);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines[0].contains(" INFO  [") && lines[0].ends_with("photocraft: before the settings directory"), "{text}");
+    assert!(lines[1].ends_with("wgpu_hal::vulkan: a real warning"), "{text}");
+    assert!(lines[2].contains(" ERROR [") && lines[2].ends_with("photocraft_gpu::guard: recovered from a panic: boom"), "{text}");
+    assert!(logger.enabled(&log::Metadata::builder().level(log::Level::Info).target("photocraft_ui").build()));
+    assert!(!logger.enabled(&log::Metadata::builder().level(log::Level::Info).target("naga").build()));
+    drop(logger);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_poisoned_sink_still_logs() {
     use log::Log;

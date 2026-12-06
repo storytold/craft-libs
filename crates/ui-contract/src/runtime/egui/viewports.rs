@@ -43,6 +43,8 @@ pub(crate) struct Spec<'a> {
     pub active: bool,
     /// Whether pointer input passes through the window.
     pub passes_pointer: bool,
+    /// Whether the window is transparent where its content draws nothing.
+    pub transparent: bool,
     /// The app id the OS window carries (dock icon, Wayland compositor rules); empty carries none.
     pub app_id: &'a str,
     /// The X11 window type (`_NET_WM_WINDOW_TYPE`) the window carries; other platforms ignore it.
@@ -66,6 +68,8 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     if spec.passes_pointer {
         builder = builder.with_mouse_passthrough(true);
     }
+    // Always set, so a window that stops being transparent becomes opaque again.
+    builder = builder.with_transparent(spec.transparent);
     if !spec.app_id.is_empty() {
         builder = builder.with_app_id(spec.app_id);
     }
@@ -120,6 +124,8 @@ pub struct Facts {
     pub outer: Option<Rect>,
     /// Physical pixels per point of the monitor, without interface zoom.
     pub native_scale: Option<f32>,
+    /// The interface zoom `inner` and `outer` were recorded at; `None` where the current zoom applies.
+    pub zoom: Option<f32>,
     /// The window is drawn: false while minimized or fully covered, when only the app's logic runs.
     pub visible: bool,
     /// The OS asked the window to close.
@@ -137,6 +143,7 @@ pub(crate) fn facts_of(info: &ViewportInfo) -> Facts {
         inner: info.inner_rect,
         outer: info.outer_rect,
         native_scale: info.native_pixels_per_point,
+        zoom: None,
         visible: info.visible() != Some(false),
         close_requested: info.close_requested(),
     }
