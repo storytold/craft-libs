@@ -55,8 +55,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the transparency of the window's surface, and a document window that is recreated gets a surface at its restored
   size. Closing a window after the GPU device was lost no longer panics on a device that egui creates. A direct
   `wgpu::Device::set_device_lost_callback` call, `DeviceHealth::watch` included, replaces egui's callback and turns
-  this fix off; an app registers its own callback with `RenderState::set_device_lost_callback` instead. Apps that
-  patch egui set `rev` to that full revision.
+  this fix off; an app registers its own callback with `RenderState::set_device_lost_callback` instead. An app that
+  also keeps a `DeviceHealth` for the device calls `DeviceHealth::record_device_loss` with the loss detail from that
+  callback, so `DeviceHealth::device_status` still reports the loss. Apps that patch egui set `rev` to that full
+  revision.
 
 ### craft-platform file watching
 
