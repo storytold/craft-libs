@@ -359,7 +359,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     }
 
     /// Find Layers (PhotoCraft's Select › Find Layers): this pass the filter bar switches to Name and its field takes
-    /// the focus with its text selected, so typing replaces it. A hidden filter bar stays hidden and takes no focus.
+    /// the focus with its text selected, so typing replaces it. A hidden or greyed ([`Self::filter_enabled`]) filter bar
+    /// stays as it is and takes no focus.
     pub fn focus_filter_name(mut self) -> Self {
         self.find_name = true;
         self
@@ -505,7 +506,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                             let out = LayerFilterBar::new(bind.reborrowed())
                                 .filter_types(filter_types.as_slice())
                                 .blend_modes(&modes)
-                                .focus_name(find_name)
+                                .focus_name(find_name && filter_enabled)
                                 .show(ui);
                             filter_focused.set(out.search_focused);
                             edited = out.edit.is_some();
@@ -516,7 +517,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                             let out = LayerFilterBar::new(Bind::bound(own))
                                 .filter_types(filter_types.as_slice())
                                 .blend_modes(&modes)
-                                .focus_name(find_name)
+                                .focus_name(find_name && filter_enabled)
                                 .show(ui);
                             filter_focused.set(out.search_focused);
                             edited = out.changed;

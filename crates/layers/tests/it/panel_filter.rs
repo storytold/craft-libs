@@ -581,7 +581,7 @@ fn an_unfocused_or_default_absent_empty_filter_does_not_announce_on_refocus() {
 
 /// A greyed filter bar ([`LayersPanel::filter_enabled`] off) keeps its place, so the rows sit where they sit with the
 /// bar enabled, and Find Layers' typing reaches no field: the filter stays as it was.
-#[test]
+#[trial]
 fn a_greyed_filter_bar_keeps_the_rows_in_place_and_takes_no_edit() {
     let shown_with = |enabled: bool| {
         let tree = Rc::new(RefCell::new(Tracked::new(FakeLayers::boards())));
