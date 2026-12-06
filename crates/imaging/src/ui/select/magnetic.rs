@@ -454,15 +454,19 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
     }
 
     /// The button went up or the gesture was cancelled: an ⌥-drag ends. With `alt` held (a release, not a cancel) an
-    /// ⌥-click or ⌥-drag goes into straight-segment mode from where it stopped; a plain drag that got ⌥ mid-drag goes
-    /// back to the edges.
-    fn end_gesture(&mut self, alt: bool) {
+    /// ⌥-click or ⌥-drag goes into straight-segment mode from where it stopped, its line running to the release point
+    /// `at`; a plain drag that got ⌥ mid-drag goes back to the edges.
+    fn end_gesture(&mut self, alt: bool, at: Option<Point>) {
         if let Some(o) = self.outline.as_mut() {
             o.down = false;
             let straight = o.freehand && o.alt_press && alt;
             o.end_freehand();
             if straight {
                 o.straight = true;
+                // The release's pass hands the tool no drag for a move it brought: the release point is the newest.
+                if let Some(at) = at {
+                    o.pointer = at;
+                }
                 // The straight line starts at once, also when the drag's last sample was too close to add.
                 o.live = o.path.last().map_or_else(Vec::new, |&last| vec![last, o.pointer]);
                 o.trail = vec![o.pointer];
@@ -601,8 +605,9 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
     }
 
     /// Ends an Alt drag: where it stopped fastens.
-    fn release(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
-        self.tool.end_gesture(pointer.mods.alt);
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let at = Place::of(cx).map(|place| place.doc(pointer.pos));
+        self.tool.end_gesture(pointer.mods.alt, at);
     }
 
     /// Button-up moves follow the edges too.
@@ -619,7 +624,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
     /// `ToolHost::cancel` for another reason ends an Alt drag as `release` would and keeps the outline (the app calls
     /// [`reset`](MagneticLassoTool::reset) to drop it).
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
-        self.tool.end_gesture(false);
+        self.tool.end_gesture(false, None);
         if reason == CancelReason::Escape {
             self.tool.outline = None;
         }
