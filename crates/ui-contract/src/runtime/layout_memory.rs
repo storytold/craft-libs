@@ -1306,21 +1306,16 @@ pub(crate) fn begin_measure(ctx: &Context, body: Id) {
 }
 
 /// Notes what `note` notes for every body whose run is open now, behind boundaries too: in each body's measuring run
-/// open, or, in a real run, in the frame's live record of each body whose content scope is open.
+/// open, and in the frame's live record of each body whose content scope is open in a real run, since a rerun that
+/// takes that real run's kept transcript does not run a measurement nested in it again.
 fn note_open_reads(ctx: &Context, note: impl Fn(&mut Read)) {
     let moment = Moment::of(ctx);
     let measuring = crate::runtime::measure::active(ctx);
     with(ctx, &moment, |memory| {
-        // A measure a real run makes outside every body's measuring run belongs to the real run.
-        let mut noted = false;
         for open in memory.measuring.iter_mut().filter(|_| measuring) {
             if let Open::Body { read, .. } = open {
                 note(read);
-                noted = true;
             }
-        }
-        if noted {
-            return;
         }
         let Entries { scopes, live, .. } = memory;
         for body in scopes.iter().filter_map(|scope| scope.body) {

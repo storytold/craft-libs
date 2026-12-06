@@ -280,6 +280,34 @@ fn an_app_rerun_or_a_rerun_after_an_unmediated_edit_measures_every_body_again() 
     }
 }
 
+/// An egui plugin that asks for a discard in its end hook, once, after the runtime's end hook has run.
+struct LateDiscard(Arc<AtomicUsize>);
+
+impl egui::Plugin for LateDiscard {
+    fn debug_name(&self) -> &'static str {
+        "late discard"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+            ui.ctx().request_discard("a plugin changed state");
+        }
+    }
+}
+
+/// A plugin registered after the runtime that asks for a discard in the same pass as an edit can show state no read
+/// record holds, so the rerun measures every body again.
+#[trial]
+fn an_edit_rerun_with_a_late_plugin_discard_measures_every_body_again() {
+    let seen: [RefCell<Seen>; SCENE_LEAVES] = Default::default();
+    let mut frames = Frames::new();
+    frames.idle(6, |ui| nested_scene(ui, &seen));
+    frames.ctx.add_plugin(LateDiscard(Arc::new(AtomicUsize::new(0))));
+    let (passes, runs) = rerun_frame(&mut frames, Asker::Edit, vec![], |ui| nested_scene(ui, &seen));
+    assert_eq!(passes, 2, "the edit and the plugin rerun the pass");
+    assert!(runs.len() >= 6, "the rerun after the plugin's discard measures every body: {runs:?}");
+}
+
 /// An edit rerun in frames that carry pointer input keeps the layout a fresh measurement gives, wherever the pointer
 /// is.
 #[trial]
