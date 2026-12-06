@@ -374,21 +374,14 @@ impl<'a, 'r> Reader<'a, 'r> {
     fn count_triangles(&mut self, triangles: usize) -> Result<()> {
         self.triangles = self.triangles.saturating_add(triangles);
         if self.triangles > self.limits.max_triangles {
-            return Err(too_many_triangles(self.limits));
+            return Err(too_large(KIND, format!("more than {} triangles", self.limits.max_triangles)));
         }
         Ok(())
     }
 
-    /// The part the next faces go to, with their triangles counted as their lines count them:
-    /// `first` for the first face before its part is chosen, then `rest` for the others.
-    fn part_for(&mut self, first: usize, rest: usize) -> Result<Option<&mut Part>> {
-        self.count_triangles(first)?;
-        if rest > 0 {
-            if self.part()?.is_none() {
-                return Ok(None);
-            }
-            self.count_triangles(rest)?;
-        }
+    /// The part the next faces go to, after counting their triangles.
+    fn part_for(&mut self, triangles: usize) -> Result<Option<&mut Part>> {
+        self.count_triangles(triangles)?;
         self.part()
     }
 
@@ -396,7 +389,9 @@ impl<'a, 'r> Reader<'a, 'r> {
         match event {
             Event::Change(change) => self.change(change.map(String::as_str)),
             Event::Faces(run) => {
-                if let Some(part) = self.part_for(run.first, run.rest)? {
+                // `plan` reads a file in stretches only when all its faces fit the triangle limit,
+                // so this count does not trip here; it stays as a safety net.
+                if let Some(part) = self.part_for(run.triangles)? {
                     add_run(part, run);
                 }
                 Ok(())
@@ -405,12 +400,12 @@ impl<'a, 'r> Reader<'a, 'r> {
     }
 
     /// Each object as a mesh holding only the vertices it uses.
-    fn finish(mut self, mut lines: Lines<'_>) -> Result<Scene> {
+    fn finish(mut self, lines: Lines<'_>) -> Result<Scene> {
         if self.options.strict && lines.bad_lines > 0 {
             return Err(malformed(KIND, "invalid vertex or face line"));
         }
+        // Vertices after the last coloured one are white.
         let colored = !lines.colors.is_empty();
-        lines.colors.resize(lines.v.len(), [1.0; 4]);
         let mut meshes = Vec::new();
         for object in std::mem::take(&mut self.objects) {
             if object.parts.is_empty() {
@@ -454,7 +449,7 @@ impl<'a, 'r> Reader<'a, 'r> {
 
 impl Sink for Reader<'_, '_> {
     fn face(&mut self, corners: &[Corner]) -> Result<()> {
-        if let Some(part) = self.part_for(corners.len() - 2, 0)? {
+        if let Some(part) = self.part_for(corners.len() - 2)? {
             add_face(&mut part.corners, &mut part.face_sizes, corners);
         }
         Ok(())
@@ -529,9 +524,7 @@ fn add_face(corners: &mut Vec<Corner>, face_sizes: &mut Vec<u32>, face: &[Corner
 struct Run {
     corners: Vec<Corner>,
     face_sizes: Vec<u32>,
-    /// The triangles of the first face, and of the others.
-    first: usize,
-    rest: usize,
+    triangles: usize,
 }
 
 /// Adds the faces of a run to a part, as [`add_face`] would one by one.
@@ -561,28 +554,20 @@ enum Event {
 }
 
 /// The faces and changes of one stretch of the file, in order.
-struct Recorder<'a> {
-    limits: &'a Limits,
+struct Recorder {
     events: Vec<Event>,
-    triangles: usize,
 }
 
-impl Sink for Recorder<'_> {
+impl Sink for Recorder {
     fn face(&mut self, corners: &[Corner]) -> Result<()> {
         let triangles = corners.len() - 2;
-        // Earlier stretches only add to this count, so reading the whole file stops at this face
-        // or before it, with the same error.
-        self.triangles = self.triangles.saturating_add(triangles);
-        if self.triangles > self.limits.max_triangles {
-            return Err(too_many_triangles(self.limits));
-        }
         match self.events.last_mut() {
             Some(Event::Faces(run)) => {
-                run.rest = run.rest.saturating_add(triangles);
+                run.triangles = run.triangles.saturating_add(triangles);
                 add_face(&mut run.corners, &mut run.face_sizes, corners);
             }
             _ => {
-                let mut run = Run { first: triangles, ..Run::default() };
+                let mut run = Run { triangles, ..Run::default() };
                 add_face(&mut run.corners, &mut run.face_sizes, corners);
                 self.events.push(Event::Faces(run));
             }
@@ -596,10 +581,6 @@ impl Sink for Recorder<'_> {
     }
 }
 
-fn too_many_triangles(limits: &Limits) -> Error {
-    too_large(KIND, format!("more than {} triangles", limits.max_triangles))
-}
-
 /// The vertex data of the file, or of one stretch of it, and the reading of its lines.
 struct Lines<'a> {
     limits: &'a Limits,
@@ -611,8 +592,9 @@ struct Lines<'a> {
     colors: Vec<[f32; 4]>,
     vt: Vec<[f32; 2]>,
     vn: Vec<[f64; 3]>,
-    /// Some entry here has a first value that is not finite, so a face that uses it is left out.
-    /// A face in a later stretch cannot see that (see [`read_stretches`]).
+    /// Some entry here has a first value that is not finite: a face that uses such a vertex is left
+    /// out, and a corner that uses such a texture coordinate or normal goes without it. A face in
+    /// a later stretch cannot see that (see [`read_stretches`]).
     unusable: bool,
     bad_lines: usize,
     /// The corners of the face line being read, kept between lines so no line allocates.
@@ -783,8 +765,8 @@ impl<'a> Lines<'a> {
     }
 }
 
-/// The part of a line before its comment, without the `\` that continues it on the next line,
-/// or `None` when it does not continue.
+/// A line without the `\` that continues it on the next, or `None` when it does not continue.
+/// The caller cuts the comment off first.
 fn continued(line: &str) -> Option<&str> {
     line.trim_end().strip_suffix('\\')
 }
@@ -908,53 +890,87 @@ fn each<T: Send>(stretches: &[&str], f: impl Fn(usize, &str) -> T + Sync) -> Vec
     }
 }
 
-/// How many vertex, texture coordinate and normal lines `text` holds, and how many face lines
-/// and object or group lines.
-fn count_lines(text: &str, first: bool, limits: &Limits) -> ([usize; 3], [usize; 2]) {
-    let (mut pools, mut others) = ([0usize; 3], [0usize; 2]);
+/// What the counting pass finds in one stretch.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Counts {
+    /// Vertex, texture coordinate and normal lines.
+    pools: [usize; 3],
+    faces: usize,
+    /// The most triangles the face lines can give: each line's references less two.
+    triangles: usize,
+    /// Object and group lines.
+    objects: usize,
+}
+
+impl Counts {
+    fn and(self, other: &Counts) -> Counts {
+        Counts {
+            pools: std::array::from_fn(|k| self.pools[k].saturating_add(other.pools[k])),
+            faces: self.faces.saturating_add(other.faces),
+            triangles: self.triangles.saturating_add(other.triangles),
+            objects: self.objects.saturating_add(other.objects),
+        }
+    }
+}
+
+fn count_lines(text: &str, first: bool, limits: &Limits) -> Counts {
+    let mut counts = Counts::default();
     // A line over the limit ends the count; the read stops at the same line.
     let _ = logical_lines(text, first, limits, |line| {
-        match line.split_whitespace().next() {
-            Some("v") => pools[0] += 1,
-            Some("vt") => pools[1] += 1,
-            Some("vn") => pools[2] += 1,
-            Some("f") => others[0] += 1,
-            Some("o" | "g") => others[1] += 1,
+        let mut words = line.split_whitespace();
+        match words.next() {
+            Some("v") => counts.pools[0] += 1,
+            Some("vt") => counts.pools[1] += 1,
+            Some("vn") => counts.pools[2] += 1,
+            Some("f") => {
+                counts.faces += 1;
+                counts.triangles = counts.triangles.saturating_add(words.count().saturating_sub(2));
+            }
+            Some("o" | "g") => counts.objects += 1,
             _ => {}
         }
         Ok(())
     });
-    (pools, others)
+    counts
+}
+
+/// The stretches of `text` and what each holds, or `None` when the file is better read in one
+/// pass. Every stretch keeps its faces until they are joined, so a file whose faces may give more
+/// triangles than the limit is read in one pass, which stops where the limit trips. Objects of a
+/// face or two (an object or group line for every two faces) are also read in one pass: joining
+/// them costs more than it saves.
+pub(crate) fn plan<'t>(text: &'t str, size: usize, limits: &Limits) -> Option<(Vec<&'t str>, Vec<Counts>)> {
+    let stretches = split(text, size);
+    if stretches.len() < 2 {
+        return None;
+    }
+    let counts = each(&stretches, |i, s| count_lines(s, i == 0, limits));
+    let total = counts.iter().fold(Counts::default(), Counts::and);
+    let one_pass = total.triangles > limits.max_triangles || total.objects.saturating_mul(2) > total.faces;
+    (!one_pass).then_some((stretches, counts))
 }
 
 /// Reads stretches of the file on several threads, then puts their entries, faces and changes
 /// together in file order on this one.
 fn read_stretches(text: &str, size: usize, limits: &Limits, resolve: Resolver, options: &ReadOptions) -> Result<Scene> {
-    let stretches = split(text, size);
-    if stretches.len() < 2 {
+    let Some((stretches, counts)) = plan(text, size, limits) else {
         return read_whole(text, limits, resolve, options);
-    }
+    };
     // Where each stretch's entries start in the file's numbering, which negative and
     // out-of-range references need.
-    let (counts, others): (Vec<[usize; 3]>, Vec<[usize; 2]>) = each(&stretches, |i, s| count_lines(s, i == 0, limits)).into_iter().unzip();
-    // Objects of a face or two each: joining the stretches would take longer than reading the
-    // file in one pass.
-    let [faces, objects] = others.iter().fold([0usize; 2], |[f, o], [nf, no]| [f.saturating_add(*nf), o.saturating_add(*no)]);
-    if objects.saturating_mul(2) > faces {
-        return read_whole(text, limits, resolve, options);
-    }
     let mut bases = Vec::with_capacity(counts.len());
     let mut total = [0usize; 3];
     for count in &counts {
         bases.push(total);
-        for (t, n) in total.iter_mut().zip(count) {
-            *t = t.saturating_add(*n);
+        for (t, n) in total.iter_mut().zip(count.pools) {
+            *t = t.saturating_add(n);
         }
     }
     let read = each(&stretches, |i, s| {
-        let at = |of: &[[usize; 3]]| of.get(i).copied().unwrap_or_default();
-        let mut lines = Lines::new(limits, *options, at(&bases), at(&counts));
-        let mut recorder = Recorder { limits, events: Vec::new(), triangles: 0 };
+        let base = bases.get(i).copied().unwrap_or_default();
+        let room = counts.get(i).map_or([0; 3], |c| c.pools);
+        let mut lines = Lines::new(limits, *options, base, room);
+        let mut recorder = Recorder { events: Vec::new() };
         let end = lines.read(s, i == 0, &mut recorder);
         (lines, recorder.events, end)
     });

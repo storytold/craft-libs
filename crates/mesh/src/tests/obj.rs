@@ -506,8 +506,9 @@ fn each_object_keeps_the_pool_entries_it_uses_in_file_order() {
 /// every face reference form with 1-based and negative references across the whole pools,
 /// object, group, material and smoothing lines between faces, and a last line without a line
 /// end. `bad_faces` adds face lines that cannot be read (a token that is no reference, too few
-/// corners, references out of range). `unusable` adds a vertex and a texture coordinate that
-/// cannot be used, referenced from later objects. Six objects of 8 new entries per pool each.
+/// corners, references out of range). `unusable` adds two vertices and a texture coordinate that
+/// cannot be used (`nan`, a missing number, too large for an `f32`), referenced from later
+/// objects. Six objects of 8 new entries per pool each.
 fn stretch_sample(bad_faces: bool, unusable: bool) -> String {
     use std::fmt::Write as _;
     let mut rng = Lcg(11);
@@ -589,9 +590,6 @@ fn a_file_read_in_stretches_matches_one_pass() {
         Limits::default(),
         Limits { max_vertices: 47, ..Limits::default() },
         Limits { max_vertices: 24, ..Limits::default() },
-        Limits { max_triangles: 60, ..Limits::default() },
-        // Less than one long stretch holds on its own.
-        Limits { max_triangles: 20, ..Limits::default() },
         Limits { max_face_corners: 4, ..Limits::default() },
         Limits { max_parts: 9, ..Limits::default() },
         // The third object is refused before the 33rd vertex, and the 17th vertex before the
@@ -603,14 +601,17 @@ fn a_file_read_in_stretches_matches_one_pass() {
     let first = |l: &Limits| read(&plain, l, &ReadOptions::default(), None).0;
     let triangles = first(&limits[0]).map(|s| s.meshes.iter().map(Mesh::triangle_count).sum::<usize>()).unwrap();
     assert!(first(&limits[0]).is_ok_and(|s| s.meshes.len() == 6 && s.warnings.len() == 1));
-    assert!(matches!(first(&limits[7]), Err(Error::TooLarge(m)) if m.contains("objects")));
-    assert!(matches!(first(&limits[8]), Err(Error::TooLarge(m)) if m.contains("vertices")));
+    assert!(matches!(first(&limits[5]), Err(Error::TooLarge(m)) if m.contains("objects")));
+    assert!(matches!(first(&limits[6]), Err(Error::TooLarge(m)) if m.contains("vertices")));
     // Stretches of `plain.len() + 1` bytes put these lines alone in the last stretch.
     let tail = format!("{plain}\nv nan 0 0\nvt 1e39 0\nf -1 1 2\nf 1/-1 2 3\n");
     // Every triangle of `plain` in the first stretch, exactly at the limit, and none after it.
     let exact = format!("{plain}\ng end\n");
     limits.push(Limits { max_triangles: triangles, ..Limits::default() });
-    for text in [plain.clone(), stretch_sample(true, false), stretch_sample(true, true), tail, exact] {
+    let texts = [plain.clone(), stretch_sample(true, false), stretch_sample(true, true), tail, exact];
+    // The samples are read in stretches, not in one pass.
+    assert!(texts.iter().all(|text| crate::obj::plan(text, 64, &Limits::default()).is_some()));
+    for text in texts {
         for options in [ReadOptions::default(), texture_craft] {
             for l in &limits {
                 let whole = read(&text, l, &options, None);
@@ -620,13 +621,6 @@ fn a_file_read_in_stretches_matches_one_pass() {
             }
         }
     }
-    // The first face of a run is refused for its part before the run passes the triangle limit.
-    let head = "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n";
-    let text = format!("{head}usemtl b\nf 1 2 3\nf 1 2 3\nf 1 2 3\n");
-    let l = Limits { max_parts: 1, max_triangles: 2, ..Limits::default() };
-    let whole = read(&text, &l, &ReadOptions::default(), None);
-    assert!(matches!(&whole.0, Err(Error::TooLarge(m)) if m.contains("groups")));
-    assert_eq!(read(&text, &l, &ReadOptions::default(), Some(head.len())), whole);
     // A file of a size that is read in stretches by default.
     let mut rng = Lcg(3);
     let (n, mut big) = (100, String::new());
@@ -657,4 +651,25 @@ fn a_file_read_in_stretches_matches_one_pass() {
         assert_eq!(read(&big, &Limits::default(), &options, Some(64 * 1024)), whole);
         assert_eq!(crate::obj::read_with_options(big.as_bytes(), &Limits::default(), &mut no_external, &options), whole.0);
     }
+}
+
+/// Stretches keep their faces until they are joined, so a file whose faces may give more triangles
+/// than the limit is read in one pass, which stops where the limit trips. So is a file of objects
+/// of a face or two. Objects of a few faces each, and a material for every face, are read in
+/// stretches.
+#[test]
+fn files_over_the_triangle_limit_or_of_tiny_objects_read_in_one_pass() {
+    use crate::obj::plan;
+    let head = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n";
+    // Eight quads, sixteen triangles.
+    let quads = format!("{head}{}", "f 1 2 3 4\n".repeat(8));
+    let at_most = |max_triangles| Limits { max_triangles, ..Limits::default() };
+    assert!(plan(&quads, 8, &at_most(16)).is_some());
+    assert!(plan(&quads, 8, &at_most(15)).is_none());
+    assert!(plan(&format!("{head}{}", "usemtl a\nf 1 2 3\n".repeat(8)), 8, &Limits::default()).is_some());
+    // An object and a material for every 2.6 faces.
+    let objects: String = [3, 3, 3, 2, 2].iter().map(|faces| format!("o part\nusemtl a\n{}", "f 1 2 3\n".repeat(*faces))).collect();
+    assert!(plan(&format!("{head}{objects}"), 8, &Limits::default()).is_some());
+    // Two object lines for every three faces.
+    assert!(plan(&format!("{head}{}", "o a\ng b\nf 1 2 3\nf 1 2 3\nf 1 2 3\n".repeat(4)), 8, &Limits::default()).is_none());
 }
