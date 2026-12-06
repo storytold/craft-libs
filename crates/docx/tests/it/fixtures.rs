@@ -1208,6 +1208,213 @@ fn unbalanced_fields_and_markers() {
     assert_eq!(p[2].plain_text(), "after");
 }
 
+mod field_paragraphs {
+    //! Fields whose cached result runs over a paragraph mark (ECMA-376 Part 1 §17.16.18: a
+    //! complex field ends at its end character).
+    use craft_wordmodel::{InlineObject, Path, StoryRef};
+
+    fn start(instr: &str) -> String {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin" w:fldLock="true" w:dirty="true"/></w:r><w:r><w:instrText>{instr}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#
+        )
+    }
+    const END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    fn read_body(body: &str) -> craft_wordmodel::Document {
+        let xml =
+            format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#);
+        craft_docx::read(&super::zip(&[("word/document.xml", xml.as_bytes())])).unwrap()
+    }
+
+    #[test]
+    fn field_results_spanning_paragraphs_keep_their_boundaries_and_links() {
+        for instr in ["QUOTE x", r#"HYPERLINK \l "target""#] {
+            let body = format!(
+                r#"<w:p><w:r><w:t>Before.</w:t></w:r>{}<w:r><w:t>One</w:t></w:r><w:fldSimple w:instr="PAGE"><w:r><w:t>7</w:t></w:r></w:fldSimple></w:p><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Two</w:t></w:r>{END}<w:r><w:t>After.</w:t></w:r></w:p><w:p><w:r><w:t>Outside.</w:t></w:r></w:p>"#,
+                start(instr)
+            );
+            let mut doc = read_body(&body);
+            for cycle in 0..=2 {
+                let first = doc.body[0].as_para().unwrap();
+                let second = doc.body[1].as_para().unwrap();
+                assert_eq!(first.plain_text(), "Before.One7");
+                assert_eq!(second.plain_text(), "TwoAfter.");
+                assert!(first.objects.iter().any(|o| matches!(o, InlineObject::Field { instr, result, .. } if instr == "PAGE" && result == "7")));
+                assert_eq!(second.props_of_char(second.text.find('T').unwrap()).bold, Some(true));
+                if instr.starts_with("HYPERLINK") {
+                    for (p, c) in [(first, 'O'), (second, 'T')] {
+                        assert_eq!(p.props_of_char(p.text.find(c).unwrap()).link.as_deref(), Some("#target"), "save {cycle}");
+                    }
+                    assert!(first.props_of_char(0).link.is_none());
+                    assert!(second.props_of_char(second.text.find('A').unwrap()).link.is_none());
+                } else {
+                    let ranges = doc.field_ranges(StoryRef::Body);
+                    assert_eq!(ranges.len(), 1, "save {cycle}");
+                    assert_eq!(ranges[0].instr, instr);
+                    assert!(ranges[0].locked);
+                    assert!(first.objects.iter().any(|o| matches!(o, InlineObject::FieldStart { dirty: true, .. })));
+                    assert_eq!(ranges[0].start.path, Path::top(0));
+                    assert_eq!(ranges[0].start.off, "Before.".len());
+                    assert_eq!(ranges[0].end.path, Path::top(1));
+                    assert_eq!(ranges[0].end.off, "Two".len());
+                }
+                if cycle < 2 {
+                    doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap().insert_text(0, "Edit. ", &Default::default()).unwrap();
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_inner_link_keeps_its_target_inside_a_link_across_paragraphs() {
+        let body = format!(
+            r#"<w:p>{}<w:r><w:t>A</w:t></w:r></w:p><w:p>{}<w:r><w:t>B</w:t></w:r>{END}<w:r><w:t>C</w:t></w:r>{END}<w:r><w:t>D</w:t></w:r></w:p>"#,
+            start(r#"HYPERLINK \l "outer""#),
+            start(r#"HYPERLINK \l "inner""#)
+        );
+        let mut doc = read_body(&body);
+        for _ in 0..2 {
+            let first = doc.body[0].as_para().unwrap();
+            assert_eq!(first.props_of_char(first.text.find('A').unwrap()).link.as_deref(), Some("#outer"));
+            let second = doc.body[1].as_para().unwrap();
+            for (c, target) in [('B', Some("#inner")), ('C', Some("#outer")), ('D', None)] {
+                assert_eq!(second.props_of_char(second.text.find(c).unwrap()).link.as_deref(), target);
+            }
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_paragraph_left_empty_by_a_links_start_or_end_keeps_its_own_mark() {
+        // The link begins in a paragraph of its own and ends at the start of another: with its
+        // start and end gone, both paragraphs are empty, and their marks keep their formatting.
+        let bold = "<w:rPr><w:b/></w:rPr>";
+        let body = format!(
+            r#"<w:p><w:pPr><w:rPr><w:i/></w:rPr></w:pPr><w:r>{bold}<w:fldChar w:fldCharType="begin"/></w:r><w:r>{bold}<w:instrText>HYPERLINK \l "target"</w:instrText></w:r><w:r>{bold}<w:fldChar w:fldCharType="separate"/></w:r></w:p><w:p><w:r><w:t>Linked.</w:t></w:r></w:p><w:p><w:pPr><w:rPr><w:i/></w:rPr></w:pPr><w:r>{bold}<w:fldChar w:fldCharType="end"/></w:r></w:p><w:p><w:r><w:t>After.</w:t></w:r></w:p>"#
+        );
+        let mut doc = read_body(&body);
+        for _ in 0..2 {
+            let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+            assert_eq!(paras[1].props_of_char(0).link.as_deref(), Some("#target"));
+            for p in [paras[0], paras[2]] {
+                assert!(p.text.is_empty());
+                assert_eq!((p.mark.italic, p.mark.bold, p.mark.link.as_deref()), (Some(true), None, None));
+            }
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn content_controls_in_or_beside_a_link_across_paragraphs_read_back_the_same() {
+        // A control's start and end take their formatting from the text beside them when read,
+        // and a link is written inside a control, never round its start: each document reads
+        // back from a save as it was first read, with the link on exactly the field's result.
+        let link = start(r#"HYPERLINK \l "target""#);
+        let sdt = |content: &str| format!(r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#);
+        let t = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let cases = [
+            // Block-level controls: one beginning with the link, one ending where it begins, one
+            // beginning where it ends, and one ending with it.
+            (format!("{}<w:p>{END}{}</w:p>", sdt(&format!("<w:p>{link}{}</w:p>", t("In"))), t("After")), "In"),
+            (format!("{}<w:p>{}{END}{}</w:p>", sdt(&format!("<w:p>{}{link}</w:p>", t("Before"))), t("Linked"), t("After")), "Linked"),
+            (format!("<w:p>{link}{}</w:p>{}", t("Linked"), sdt(&format!("<w:p>{END}{}</w:p>", t("After")))), "Linked"),
+            (format!("<w:p>{link}{}</w:p>{}<w:p>{}</w:p>", t("One"), sdt(&format!("<w:p>{}{END}</w:p>", t("Two"))), t("After")), "OneTwo"),
+            // A control round an empty paragraph holding the link's start, and round one inside
+            // the link; a control round a paragraph inside the link.
+            (format!("{}<w:p>{}{END}</w:p>", sdt(&format!("<w:p>{link}</w:p>")), t("One")), "One"),
+            (format!("<w:p>{link}{}</w:p>{}<w:p>{}{END}</w:p>", t("One"), sdt("<w:p/>"), t("Two")), "OneTwo"),
+            (format!("<w:p>{link}{}</w:p>{}<w:p>{}{END}</w:p>", t("One"), sdt(&format!("<w:p>{}</w:p>", t("Mid"))), t("Two")), "OneMidTwo"),
+            // Inline controls inside the link, holding text and empty.
+            (format!("<w:p>{link}{}</w:p><w:p>{}{}{END}</w:p>", t("One"), sdt(&t("In")), t("Two")), "OneInTwo"),
+            (format!("<w:p>{link}{}</w:p><w:p>{}{}{END}</w:p>", t("One"), t("Two"), sdt("")), "OneTwo"),
+        ];
+        for (body, linked) in &cases {
+            let doc = read_body(body);
+            let mut text = String::new();
+            for p in doc.body.iter().filter_map(|b| b.as_para()) {
+                let chars = p
+                    .text
+                    .char_indices()
+                    .filter(|(at, c)| *c != craft_wordmodel::para::OBJ && p.props_of_char(*at).link.as_deref() == Some("#target"));
+                text.extend(chars.map(|(_, c)| c));
+            }
+            assert_eq!(text, *linked, "{body}");
+            let again = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            assert_eq!(doc.body, again.body, "{body}");
+        }
+    }
+
+    #[test]
+    fn an_unclosed_hyperlink_leaves_its_result_and_later_paragraphs_unlinked() {
+        let body = format!(
+            r#"<w:p>{}<w:r><w:t>First.</w:t></w:r></w:p><w:p><w:r><w:t>Second.</w:t></w:r></w:p><w:p><w:r><w:t>Third.</w:t></w:r></w:p>"#,
+            start("HYPERLINK https://example.org/")
+        );
+        let mut doc = read_body(&body);
+        for _ in 0..3 {
+            assert_eq!(doc.plain_text(StoryRef::Body), "First.\nSecond.\nThird.");
+            assert!(doc.body.iter().filter_map(|b| b.as_para()).flat_map(|p| &p.runs).all(|r| r.props.link.is_none()));
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn hyperlink_ranges_do_not_cross_table_cell_boundaries() {
+        let body = format!(
+            r#"<w:tbl><w:tr><w:tc><w:p>{}<w:r><w:t>First.</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Second.</w:t></w:r>{END}</w:p></w:tc></w:tr></w:tbl>"#,
+            start("HYPERLINK https://example.org/")
+        );
+        let mut doc = read_body(&body);
+        for _ in 0..2 {
+            let table = doc.body[0].as_table().unwrap();
+            for cell in &table.rows[0].cells {
+                assert!(cell.blocks[0].as_para().unwrap().runs.iter().all(|r| r.props.link.is_none()));
+            }
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn header_hyperlinks_are_applied_only_after_a_matching_end() {
+        for closed in [true, false] {
+            let header = format!(
+                r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr></w:pPr>{}<w:r><w:t>First.</w:t></w:r></w:p><w:p><w:r><w:t>Second.</w:t></w:r>{}</w:p></w:hdr>"#,
+                start("HYPERLINK https://example.org/"),
+                if closed { END } else { "" }
+            );
+            let body = r#"<w:p/><w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr>"#;
+            let mut doc = craft_docx::read(&super::docx(body, &[("header", "header", "header.xml")], &[("word/header.xml", &header)])).unwrap();
+            for _ in 0..2 {
+                let id = doc.last_section.headers.default.unwrap();
+                assert_eq!(doc.parts[&id].blocks[0].as_para().unwrap().mark.style.as_deref(), Some("Hyperlink"));
+                for block in &doc.parts[&id].blocks {
+                    let p = block.as_para().unwrap();
+                    let at = p.text.find(['F', 'S']).unwrap();
+                    assert_eq!(p.props_of_char(at).link.as_deref(), closed.then_some("https://example.org/"));
+                }
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn nested_fields_open_across_a_paragraph_keep_balanced_ranges() {
+        let body = format!(
+            r#"<w:p>{}<w:r><w:t>A</w:t></w:r>{}<w:r><w:t>B</w:t></w:r></w:p><w:p><w:r><w:t>C</w:t></w:r>{END}<w:r><w:t>D</w:t></w:r>{END}</w:p>"#,
+            start("QUOTE outer"),
+            start("QUOTE inner")
+        );
+        let mut doc = read_body(&body);
+        for _ in 0..2 {
+            assert_eq!(doc.field_ranges(StoryRef::Body).len(), 2);
+            assert!(!doc.has_unbalanced_field_ranges());
+            assert_eq!(doc.body[0].as_para().unwrap().plain_text(), "AB");
+            assert_eq!(doc.body[1].as_para().unwrap().plain_text(), "CD");
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
+}
+
 #[test]
 fn field_code_spans_paragraphs() {
     let body = r#"
