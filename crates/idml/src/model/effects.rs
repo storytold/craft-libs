@@ -222,9 +222,10 @@ pub struct InnerGlowValues {
     pub opacity: Option<f64>,
     /// `Softer` or `Precise`.
     pub technique: Option<String>,
-    pub choke_amount: Option<f64>,
+    /// InDesign's "Choke" for Inner Glow is written as `Spread` in IDML.
+    pub spread: Option<f64>,
     pub size: Option<f64>,
-    /// `EdgeSource` or `CenterSource`.
+    /// `EdgeSourced` or `CenterSourced`.
     pub source: Option<String>,
 }
 
@@ -235,7 +236,7 @@ impl InnerGlowValues {
             &mut element,
             [("BlendMode", &self.blend_mode), ("EffectColor", &self.color), ("Technique", &self.technique), ("Source", &self.source)],
         );
-        set_nums(&mut element, [("Opacity", self.opacity), ("ChokeAmount", self.choke_amount), ("Size", self.size)]);
+        set_nums(&mut element, [("Opacity", self.opacity), ("Spread", self.spread), ("Size", self.size)]);
         element
     }
 
@@ -246,7 +247,7 @@ impl InnerGlowValues {
             color: values.prop("EffectColor"),
             opacity: values.num("Opacity"),
             technique: values.prop("Technique"),
-            choke_amount: values.num("ChokeAmount"),
+            spread: values.num("Spread"),
             size: values.num("Size"),
             source: values.prop("Source"),
         }
