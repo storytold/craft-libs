@@ -443,6 +443,8 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         if release {
             raw_input::push_release(input, primary, record.last_pos.unwrap_or(Pos2::ZERO));
             record.synthesized_releases.push(primary);
+            // The press a contact held ends here, so the contact holds nothing past it.
+            record.touches_down.clear();
         }
         raw_input::follow_buttons(&input.events, &mut record.buttons_down, &mut record.last_pos);
         (release || !lost.is_empty(), handed_off)
