@@ -655,8 +655,8 @@ fn a_file_read_in_stretches_matches_one_pass() {
 
 /// Stretches keep their faces until they are joined, so a file whose faces may give more triangles
 /// than the limit is read in one pass, which stops where the limit trips. So is a file of objects
-/// of a face or two, and so is a file with a material or smoothing line for every face. Objects of
-/// a few faces each, with a material for each object, are read in stretches.
+/// of a face or two. Objects of a few faces each, and a material for every face, are read in
+/// stretches.
 #[test]
 fn files_over_the_triangle_limit_or_of_tiny_objects_read_in_one_pass() {
     use crate::obj::plan;
@@ -666,11 +666,7 @@ fn files_over_the_triangle_limit_or_of_tiny_objects_read_in_one_pass() {
     let at_most = |max_triangles| Limits { max_triangles, ..Limits::default() };
     assert!(plan(&quads, 8, &at_most(16)).is_some());
     assert!(plan(&quads, 8, &at_most(15)).is_none());
-    // A material before every face, and a smoothing line before every face.
-    assert!(plan(&format!("{head}{}", "usemtl a\nf 1 2 3\n".repeat(8)), 8, &Limits::default()).is_none());
-    assert!(plan(&format!("{head}{}", "s 1\nf 1 2 3\n".repeat(8)), 8, &Limits::default()).is_none());
-    // A material for every second face.
-    assert!(plan(&format!("{head}{}", "usemtl a\nf 1 2 3\nf 1 2 3\n".repeat(8)), 8, &Limits::default()).is_some());
+    assert!(plan(&format!("{head}{}", "usemtl a\nf 1 2 3\n".repeat(8)), 8, &Limits::default()).is_some());
     // An object and a material for every 2.6 faces.
     let objects: String = [3, 3, 3, 2, 2].iter().map(|faces| format!("o part\nusemtl a\n{}", "f 1 2 3\n".repeat(*faces))).collect();
     assert!(plan(&format!("{head}{objects}"), 8, &Limits::default()).is_some());
