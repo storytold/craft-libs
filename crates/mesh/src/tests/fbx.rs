@@ -416,11 +416,17 @@ fn binary_arrays(arrays: &[(u8, usize)]) -> Vec<u8> {
         props.extend(((len * size) as u32).to_le_bytes());
         props.extend(std::iter::repeat_n(1u8, len * size));
     }
+    binary_record(&props, arrays.len())
+}
+
+/// A version-7400 binary FBX holding one top-level record `A` with `count` properties, written
+/// as `props`.
+fn binary_record(props: &[u8], count: usize) -> Vec<u8> {
     let mut out = BINARY_MAGIC.to_vec();
     out.extend(7400u32.to_le_bytes());
     let end = out.len() + 13 + 1 + props.len();
     out.extend((end as u32).to_le_bytes());
-    out.extend((arrays.len() as u32).to_le_bytes());
+    out.extend((count as u32).to_le_bytes());
     out.extend((props.len() as u32).to_le_bytes());
     out.push(1);
     out.push(b'A');
@@ -503,6 +509,23 @@ fn a_failed_array_inflate_reports_only_its_status() {
     bin[at] = 0xff;
     let Err(Error::Malformed(e)) = read_document(&bin, &Limits::default()) else { panic!("read a broken array") };
     assert!(e.contains("array zlib") && e.len() < 80, "{e}");
+}
+
+#[test]
+fn an_empty_array_whose_stream_holds_a_byte_is_an_error() {
+    // A compressed f64 array of no elements whose zlib stream holds `raw`; its placeholder until
+    // it is inflated is `Prop::Ints`.
+    let empty_array = |raw: &[u8]| {
+        let stream = miniz_oxide::deflate::compress_to_vec_zlib(raw, 6);
+        let mut prop = vec![b'd'];
+        prop.extend(0u32.to_le_bytes());
+        prop.extend(1u32.to_le_bytes());
+        prop.extend((stream.len() as u32).to_le_bytes());
+        prop.extend(stream);
+        read_document(&binary_record(&prop, 1), &Limits::default())
+    };
+    assert_eq!(empty_array(&[]).unwrap().records[0].props, [Prop::Floats(vec![])]);
+    assert!(matches!(empty_array(&[1]), Err(Error::Malformed(e)) if e.contains("array zlib")));
 }
 
 /// `bin` read with its compressed arrays inflated on threads (`0`) or one after another.

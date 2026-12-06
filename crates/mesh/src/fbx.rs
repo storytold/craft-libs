@@ -71,7 +71,8 @@ pub const MAX_DEPTH: usize = 64;
 /// Largest decoded array accepted, in bytes as the file stores it.
 pub const MAX_ARRAY_BYTES: usize = 1 << 30;
 /// Compressed bytes in the arrays of one top-level record from which they are inflated on
-/// several threads; below it the threads cost more than they save.
+/// several threads, when the record has two or more compressed arrays; below it the threads cost
+/// more than they save.
 const PARALLEL_INFLATE_BYTES: usize = 1 << 16;
 
 /// What is left of the memory one file may keep.
@@ -336,8 +337,13 @@ impl Packed<'_> {
     fn inflate(&self) -> Result<Prop> {
         // A stream with more than `want` bytes fails (`BufError`). Deflate expands at most 1032
         // times, so a short stream declaring a large array does not reserve its declared size.
-        let mut inflated = vec![0u8; self.want.min(self.data.len().saturating_mul(1032))];
-        let (raw, status) = zlib_rs::decompress_slice(&mut inflated, self.data, zlib_rs::InflateConfig::default());
+        // An empty array still gets one byte of room: given no room, zlib-rs inflates into a
+        // one-byte scratch buffer and returns Ok and nothing for a stream of one byte.
+        let mut inflated = vec![0u8; self.want.min(self.data.len().saturating_mul(1032)).max(1)];
+        let (raw, mut status) = zlib_rs::decompress_slice(&mut inflated, self.data, zlib_rs::InflateConfig::default());
+        if raw.len() > self.want {
+            status = zlib_rs::ReturnCode::BufError;
+        }
         if status != zlib_rs::ReturnCode::Ok {
             return Err(malformed(KIND, format!("array zlib: {status:?}")));
         }
@@ -357,8 +363,9 @@ fn array(t: u8, raw: &[u8]) -> Prop {
     }
 }
 
-/// Inflate every array, on several threads when they are `parallel_from` compressed bytes or
-/// more. The results keep the arrays' order.
+/// Inflate every array, on several threads when there are two or more and they are
+/// `parallel_from` compressed bytes or more; a single array is inflated on this thread. The
+/// results keep the arrays' order.
 fn inflate_all(arrays: &[Packed<'_>], parallel_from: usize) -> Vec<Result<Prop>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
