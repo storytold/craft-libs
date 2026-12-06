@@ -16,6 +16,14 @@
 //!   `StandardPrompt::changed_on_disk` and answers with [`SaveFlow::replace`] (Replace),
 //!   [`SaveFlow::save_elsewhere`] (Save As, keeps both) or [`SaveFlow::cancel`]. Only when
 //!   confirming the document's own file (storytold/photocraft#6596, storytold/pdfcraft#2166).
+//!   A file whose stamp changed but whose bytes are the ones the document came from (a cloud-sync
+//!   client set attributes on it, or put the same bytes back as a new file) does not ask. The
+//!   comparison runs on a thread ([`FileWatch::check_disk`]); meanwhile the step is
+//!   [`SaveStep::Picking`] and [`SaveFlow::take_pick`] gives the next one.
+//!   The thread calls the [`FileWatch`]'s `Wake` when it is done; an app whose watcher was made
+//!   with `Wake::none` gets no frame from it, so the save goes on only at its next pass (an input
+//!   event), unless it calls [`SaveFlow::wait_check`]. Such an app passes a real `Wake` to
+//!   [`FileWatch::new`].
 //!
 //! It is egui-free: the questions are steps the app answers, as with craft-quit's `CloseGuard`,
 //! which hands its `GuardStep::Save(doc)` to [`SaveFlow::start`] and hears back through
@@ -27,7 +35,7 @@ use std::sync::Arc;
 
 use craft_host::{FileFilter, Files, PickId, PickRequest, Picked};
 use craft_platform::PlatformText;
-use craft_platform::watch::FileWatch;
+use craft_platform::watch::{DiskCheck, FileWatch};
 
 /// Where a save writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,8 +65,9 @@ pub struct SaveDocument<D> {
     /// The picker's remembered-folder purpose (`"document"`).
     pub purpose: String,
     /// The bytes the app last wrote or read for the document's file (PdfCraft's `saved_bytes`).
-    /// When only the file's change time differs (Finder tags, LaunchServices), equal bytes are no
-    /// change on disk, so Save doesn't ask. `None` asks on any difference.
+    /// When the file's stamp changed but it still holds these bytes, Save doesn't ask. `None`
+    /// compares with the digest the watcher took when the app recorded that version
+    /// ([`FileWatch::known_now`]).
     pub saved: Option<Arc<Vec<u8>>>,
     /// The folder the picker starts in; `None` keeps [`save_dialog_folder`]'s rule.
     pub directory: Option<PathBuf>,
@@ -68,8 +77,10 @@ pub struct SaveDocument<D> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use = "a save step needs its answer"]
 pub enum SaveStep<D> {
-    /// The save picker is open; [`SaveFlow::take_pick`] gives the next step once the user has
-    /// answered it (the native panel answers after the pass that opened it).
+    /// The save picker is open, or the document's own file is being compared with the version it
+    /// came from; [`SaveFlow::take_pick`] gives the next step once the user has answered the
+    /// picker (the native panel answers after the pass that opened it) or the comparison has
+    /// finished.
     Picking,
     /// `path` is the document's own file and another app changed it: ask, then answer with
     /// [`SaveFlow::replace`], [`SaveFlow::save_elsewhere`] or [`SaveFlow::cancel`].
@@ -98,18 +109,26 @@ pub enum SaveStep<D> {
         /// The document whose save was cancelled.
         key: D,
     },
-    /// Another save of this flow is still running (a picker, a question or a write); nothing
+    /// Another save of this flow is still running (a picker, a comparison, a question or a write); nothing
     /// started. The app shows [`SAVE_IN_PROGRESS`].
     Busy,
 }
 
 /// The state of one save.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum Pending<D> {
     Picking {
         document: SaveDocument<D>,
         target: SaveTarget,
         ticket: PickId,
+    },
+    /// The comparison of `path`, the document's own file, with the version it came from.
+    Checking {
+        document: SaveDocument<D>,
+        target: SaveTarget,
+        path: PathBuf,
+        file_type: Option<usize>,
+        check: DiskCheck,
     },
     /// The changed-on-disk question, with the file type the save panel picked for the path, if any.
     Asking {
@@ -157,7 +176,10 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     }
 
     /// Starts a save. [`SaveTarget::InPlace`] of a document with a file (not a mail temporary
-    /// copy) goes straight to the changed-on-disk check, then [`SaveStep::Write`]; anything else
+    /// copy) goes straight to the changed-on-disk check: [`SaveStep::Write`] or
+    /// [`SaveStep::AskChangedOnDisk`] when it answers at once, else [`SaveStep::Picking`] while
+    /// the comparison runs (see
+    /// [`take_pick`](Self::take_pick)); anything else
     /// opens the save picker in [`save_dialog_folder`] with `name` (its extension made
     /// `extension`) suggested.
     // pdfcraft: crates/ui-egui/src/editing/save.rs:41 save_then, :125 save_doc_to_then
@@ -175,12 +197,22 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     /// The picker's answer, once it has come ([`Files::take_answer`] of the flow's own ticket;
     /// other features' answers stay where they are): the changed-on-disk check when the picked
     /// path is the document's own file, else [`SaveStep::Write`]; a cancelled pick is
-    /// [`SaveStep::Cancelled`]. `None` while the picker is still open or when no pick is pending.
-    /// Call it every pass while [`is_busy`](Self::is_busy).
+    /// [`SaveStep::Cancelled`]. Also the comparison's answer once it has finished: the question
+    /// when the file's bytes changed, else [`SaveStep::Write`]. `None` while the picker is still
+    /// open or the comparison still runs, or when neither is pending; [`SaveStep::Picking`] when
+    /// a pick of the document's own file starts a comparison. Call it every pass while
+    /// [`is_busy`](Self::is_busy).
     // pc: crates/ui-egui/src/app/files.rs:205 pick_save continuation
     pub fn take_pick(&mut self, files: &dyn Files, watch: &FileWatch<D>) -> Option<SaveStep<D>> {
-        let Some(Pending::Picking { ticket, .. }) = &self.pending else { return None };
-        let picked = files.take_answer(*ticket)?;
+        let ticket = match &mut self.pending {
+            Some(Pending::Picking { ticket, .. }) => *ticket,
+            Some(Pending::Checking { check, .. }) => {
+                let differs = check.answer()?;
+                return self.checked(differs);
+            }
+            _ => return None,
+        };
+        let picked = files.take_answer(ticket)?;
         let Some(Pending::Picking { document, target, .. }) = self.pending.take() else { return None };
         let Picked::Saved { path, file_type } = picked else { return Some(SaveStep::Cancelled { key: document.key }) };
         if document.path.as_deref() == Some(path.as_path()) {
@@ -218,10 +250,22 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
                 files.forget(ticket);
                 document.key
             }
-            Pending::Asking { document, .. } => document.key,
+            Pending::Asking { document, .. } | Pending::Checking { document, .. } => document.key,
             Pending::Writing { key, .. } => key,
         };
         Some(SaveStep::Cancelled { key })
+    }
+
+    /// Waits for the comparison of the document's own file to finish and gives the step that
+    /// follows, as [`take_pick`](Self::take_pick) would once it has finished. For callers that
+    /// must finish a save before returning, such as automation. `None` when no comparison runs.
+    pub fn wait_check(&mut self) -> Option<SaveStep<D>> {
+        if !matches!(self.pending, Some(Pending::Checking { .. })) {
+            return None;
+        }
+        let Some(Pending::Checking { document, target, path, file_type, check }) = self.pending.take() else { return None };
+        let differs = check.wait();
+        Some(self.decide(document, target, path, file_type, differs))
     }
 
     /// The write the last [`SaveStep::Write`] asked for succeeded: the flow is free again (only for
@@ -251,14 +295,16 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         }
     }
 
-    /// A save is running: a picker, a question or a write.
+    /// A save is running: a picker, a comparison of the file on disk, a question or a write.
     pub fn is_busy(&self) -> bool {
         self.pending.is_some()
     }
 }
 
 impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
-    /// Writes `path`, the document's own file, as `file_type` (the save panel's pick), unless another app changed it.
+    /// Writes `path`, the document's own file, as `file_type` (the save panel's pick), unless another app changed it:
+    /// at once when the comparison answers without reading the file, else after
+    /// [`take_pick`](Self::take_pick) or [`wait_check`](Self::wait_check) has its answer.
     fn confirm(
         &mut self,
         watch: &FileWatch<D>,
@@ -267,7 +313,25 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         path: PathBuf,
         file_type: Option<usize>,
     ) -> SaveStep<D> {
-        if watch.disk_differs(&document.key, &path, document.saved.as_deref().map(Vec::as_slice)) {
+        let mut check = watch.check_disk(&document.key, &path, document.saved.clone());
+        match check.answer() {
+            Some(differs) => self.decide(document, target, path, file_type, differs),
+            None => {
+                self.pending = Some(Pending::Checking { document, target, path, file_type, check });
+                SaveStep::Picking
+            }
+        }
+    }
+
+    /// The comparison that was running has answered `differs`.
+    fn checked(&mut self, differs: bool) -> Option<SaveStep<D>> {
+        let Some(Pending::Checking { document, target, path, file_type, .. }) = self.pending.take() else { return None };
+        Some(self.decide(document, target, path, file_type, differs))
+    }
+
+    /// Asks about `path` when it `differs` from the version the document came from, else writes it.
+    fn decide(&mut self, document: SaveDocument<D>, target: SaveTarget, path: PathBuf, file_type: Option<usize>, differs: bool) -> SaveStep<D> {
+        if differs {
             let key = document.key.clone();
             self.pending = Some(Pending::Asking { document, target, path: path.clone(), file_type });
             return SaveStep::AskChangedOnDisk { key, path };

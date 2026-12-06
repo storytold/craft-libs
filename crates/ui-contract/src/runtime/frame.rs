@@ -841,6 +841,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| raw_input::hold_back_presses(&mut events, frame, &mut record.held));
+    // H4's touch contact is followed here when a modal layer in another viewport drops the touch events.
+    if overlay::modal_elsewhere(ctx, viewport) {
+        windows::follow_contact_under_modal(ctx, viewport, &events);
+    }
     // H3: the key stage strips what the runtime owns; egui decides on a repaint from the events left. The events sent
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
