@@ -70,6 +70,22 @@ pub enum EmptyStateLook {
     Feature,
 }
 
+/// How an app draws its card notices (`NoticeLayout::Card`): the decision cards of a toast stack among them. An app sets
+/// it at its root (`RootEnv::values`); every card notice reads it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum NoticeCardLook {
+    /// The title in the strong body type right over the message, the regular padding, and the actions in the faces
+    /// the card asks for.
+    #[default]
+    Standard,
+    /// A small window: the control padding, the title in the body type an item gap over the message, the stack and
+    /// inline gaps over the actions, the stack gap between them, and button actions in the field's box (the well and
+    /// its edge, `ButtonFrame::Dropdown`). FilmCraft's, as production drew its safe graphics notice.
+    Window,
+}
+
 /// How many large icons wide the picture of a centred notice (an empty state) is.
 const EMPTY_ICON_IN_LARGE: f32 = 1.5;
 /// How many large icons wide the picture of a feature empty state ([`EmptyStateLook::Feature`]) is.
@@ -206,6 +222,12 @@ pub struct NoticeStyle {
     stack: f32,
     /// Above a centered notice's actions, below its message.
     lead: f32,
+    /// Between a row notice's title and its message.
+    title_gap: f32,
+    /// The least gap above a row notice's actions that stand under its text.
+    action_lead: f32,
+    /// A card's button actions draw the field's box (`ButtonFrame::Dropdown`) in place of the push face.
+    field_actions: bool,
     /// The message's role and colour.
     #[style(text)]
     message: TextLook,
@@ -470,9 +492,10 @@ impl<'a> Notice<'a> {
     /// (`button_actions`) are all plain push buttons, alike, as a decision offers its choices side by side. A plain
     /// button asks for no variant, so it takes the app's push button look (`PushButtonLook`) as the app's other buttons
     /// do.
-    fn button(&self, at: usize, label: Label) -> Button<'static> {
+    fn button(&self, at: usize, label: Label, field: bool) -> Button<'static> {
         let primary = at == 0 && self.layout != NoticeLayout::Card;
         let button = Button::new(label);
+        let button = if field && self.layout == NoticeLayout::Card { button.frame(crate::buttons::ButtonFrame::Dropdown) } else { button };
         if primary { button.variant(Variant::PRIMARY) } else { button }
     }
 
@@ -497,7 +520,8 @@ impl<'a> Notice<'a> {
         if self.links() {
             return labels.iter().map(|action| cx.face(self.link(cx.style.message.role, action.label.clone()))).collect();
         }
-        let sizes: Vec<Vec2> = labels.iter().enumerate().map(|(at, action)| cx.face(self.button(at, action.label.clone()))).collect();
+        let sizes: Vec<Vec2> =
+            labels.iter().enumerate().map(|(at, action)| cx.face(self.button(at, action.label.clone(), cx.style.field_actions))).collect();
         if self.row() {
             return sizes;
         }
@@ -569,9 +593,12 @@ impl<'a> Notice<'a> {
         let line = icon.unwrap_or(0.0).max(dismiss.map_or(0.0, |size| size.y)).max(first).max(action_line);
         let text_offset = (line - first) / 2.0;
         // The head includes the complete wrapped message; details and stacked actions follow it.
-        let head = (text_offset + title.map_or(0.0, |size| size.y) + message.y).max(line);
-        let with_actions =
-            head + lines_height + leaves_height + if actions.is_empty() || inline_actions { 0.0 } else { stack.max(gap) + actions_height };
+        let title_gap = if title.is_some() && message.y > 0.0 { cx.style.title_gap } else { 0.0 };
+        let head = (text_offset + title.map_or(0.0, |size| size.y) + title_gap + message.y).max(line);
+        let with_actions = head
+            + lines_height
+            + leaves_height
+            + if actions.is_empty() || inline_actions { 0.0 } else { stack.max(gap).max(cx.style.action_lead) + actions_height };
         let (needs, height) = if row {
             ((icon_width + text_width + dismiss_width + action_width).max(lines_width), with_actions)
         } else {
@@ -606,7 +633,15 @@ impl<'a> Notice<'a> {
 
 impl Notice<'_> {
     /// Places the inline notice's text, actions and hosted content around its head line.
-    fn place_row_parts(&self, plan: &Plan, texts: &Texts<'_>, rect: Rect, rtl: bool, (gap, stack): (f32, f32), placed: &mut Placed) {
+    fn place_row_parts(
+        &self,
+        plan: &Plan,
+        texts: &Texts<'_>,
+        rect: Rect,
+        rtl: bool,
+        (gap, stack, title_gap, action_lead): (f32, f32, f32, f32),
+        placed: &mut Placed,
+    ) {
         // Each item of the head line is centred on it.
         let on_line = |height: f32| rect.top() + (plan.line - height) / 2.0;
         let mut flow = Flow::new(rect, rtl);
@@ -633,6 +668,9 @@ impl Notice<'_> {
         if let Some(size) = plan.title {
             placed.title = Some(Rect::from_min_size(Pos2::new(column.left(), y), Vec2::new(column.width(), size.y)));
             y += size.y;
+            if !texts.message.is_empty() {
+                y += title_gap;
+            }
         }
         if !texts.message.is_empty() {
             placed.message = Some(Rect::from_min_size(Pos2::new(column.left(), y), Vec2::new(column.width(), plan.message.y)));
@@ -657,7 +695,7 @@ impl Notice<'_> {
             y += size.y;
         }
         if !plan.action_rows.is_empty() {
-            place_action_rows(plan, rect, y + stack.max(gap), rtl, gap, &mut placed.actions);
+            place_action_rows(plan, rect, y + stack.max(gap).max(action_lead), rtl, gap, &mut placed.actions);
         }
     }
 }
@@ -678,6 +716,7 @@ impl Component for Notice<'_> {
         let control = cx.control();
         let faint = cx.color(text.faint);
         let feature = key.layout == NoticeLayout::Centred && cx.env::<EmptyStateLook>() == EmptyStateLook::Feature;
+        let window = key.layout == NoticeLayout::Card && cx.env::<NoticeCardLook>() == NoticeCardLook::Window;
         let (title, message, detail, surface, padding, stack) = match key.layout {
             NoticeLayout::Inline => (
                 TextLook::new(TypeRole::BodyStrong, stateful(tone)),
@@ -723,11 +762,11 @@ impl Component for Notice<'_> {
                     if toast { normal } else { tone }
                 };
                 (
-                    TextLook::new(TypeRole::BodyStrong, stateful(title)),
+                    TextLook::new(if window { TypeRole::Body } else { TypeRole::BodyStrong }, stateful(title)),
                     TextLook::new(TypeRole::Body, stateful(normal)),
                     TextLook::new(TypeRole::Body, stateful(normal)),
                     surface,
-                    Insets::uniform(cx.tokens.space.pad.regular),
+                    Insets::uniform(if window { cx.tokens.space.pad.control } else { cx.tokens.space.pad.regular }),
                     cx.tokens.space.gap.stack,
                 )
             }
@@ -748,7 +787,7 @@ impl Component for Notice<'_> {
         let more = TextLook::new(message.role, bar_ink.unwrap_or_else(|| stateful(faint)));
         NoticeStyle {
             surface,
-            metrics: Metrics::new().padding(padding).gap(control.gap),
+            metrics: Metrics::new().padding(padding).gap(if window { cx.tokens.space.gap.stack } else { control.gap }),
             focus: cx.focus_look(),
             title,
             brand,
@@ -756,6 +795,9 @@ impl Component for Notice<'_> {
             byline_lift: cx.tokens.space.gap.stack,
             stack,
             lead,
+            title_gap: if window { cx.tokens.space.gap.item } else { 0.0 },
+            action_lead: if window { cx.tokens.space.gap.stack + cx.tokens.space.gap.inline } else { 0.0 },
+            field_actions: window,
             message,
             detail,
             line,
@@ -815,7 +857,7 @@ impl Component for Notice<'_> {
         let plan = self.plan(cx, &texts, &labels, rect.width());
         let mut placed = Placed { labels, ..Placed::default() };
         if self.row() {
-            self.place_row_parts(&plan, &texts, rect, rtl, (gap, cx.style.stack), &mut placed);
+            self.place_row_parts(&plan, &texts, rect, rtl, (gap, cx.style.stack, cx.style.title_gap, cx.style.action_lead), &mut placed);
         } else {
             let (step, lead) = column_gaps(cx.style, gap);
             let mut y = rect.top() + ((rect.height() - plan.height) / 2.0).max(0.0);
@@ -979,7 +1021,7 @@ impl Component for Notice<'_> {
             if self.links() {
                 ui.face(part, self.link(cx.style.message.role, action.label.clone()).enabled(action.shown));
             } else {
-                ui.face(part, self.button(at, action.label.clone()).enabled(action.shown));
+                ui.face(part, self.button(at, action.label.clone(), cx.style.field_actions).enabled(action.shown));
             }
         }
         if placed.dismiss.is_some() {
