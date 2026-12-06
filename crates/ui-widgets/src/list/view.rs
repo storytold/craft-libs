@@ -7,8 +7,8 @@ use super::predicate::{DropTest, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowState,
-    SelectMode, Show as _, Sizing,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, ReorderFilter,
+    ReorderMove, Role, RowState, SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
 use crate::primitives::HAlign;
@@ -100,6 +100,7 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// dragged rows would go. A refused spot shows no drop mark.
     #[prop(func = "Fn(&ListDrag<K>, Option<&K>, usize) -> bool")]
     accepts: Option<DropTest<'a, K>>,
+    reorder_filter: Option<Box<ReorderFilter<'a, K>>>,
     /// The list is a listbox of options: the popup of a value picker.
     #[prop(flag)]
     listbox: bool,
@@ -158,6 +159,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             drops: Vec::new(),
             edge_press: None,
             accepts: None,
+            reorder_filter: None,
             listbox: false,
             row_menu: false,
             filter: None,
@@ -221,6 +223,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
     #[must_use]
     pub fn scroll_anchor(mut self, anchor: crate::contract::ScrollAnchor) -> Self {
         self.items.scroll_anchor = anchor;
+        self
+    }
+
+    /// Accepts a resolved reorder, after tree nesting and the dragged rows' final positions are known.
+    #[must_use]
+    pub fn filter_reorder(mut self, test: impl Fn(&ReorderMove<K>) -> bool + 'a) -> Self {
+        self.reorder_filter = Some(Box::new(test));
         self
     }
 
@@ -397,6 +406,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn accepts(&self, drag: &ListDrag<K>, over: Option<&K>, insert: usize) -> bool {
         self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
+    }
+
+    fn reorder_filter(&self) -> Option<&ReorderFilter<'_, K>> {
+        self.reorder_filter.as_deref()
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {

@@ -190,24 +190,22 @@ pub(super) fn accepted_layer_drop<T: LayerTree>(
     }
 }
 
-/// Whether the dragged rows may land before position `insert` of the display order, with the
-/// modifiers held during the hover (Alt copies, as the list's reorder rule does).
+/// Whether the resolved row reorder is allowed by the host.
 pub(super) fn accepts_drop<T: LayerTree>(
     tree: &T,
-    drag: &ListDrag<LayerRowKey<T::Id>>,
+    mv: &ReorderMove<LayerRowKey<T::Id>>,
     order: &[LayerRowKey<T::Id>],
-    insert: usize,
+    filtered: bool,
     mods: Mods,
 ) -> bool {
-    let moved_before = order[..insert.min(order.len())].iter().filter(|key| drag.keys.contains(key)).count();
-    let mv = ReorderMove::new(drag.grabbed.clone(), drag.keys.clone(), insert.saturating_sub(moved_before), mods.alt);
-    match accepted_layer_drop(tree, &mv, order, true) {
+    match accepted_layer_drop(tree, mv, order, filtered) {
         Some(LayerDrop::Layers(layers)) => {
             let parent = match layers.position {
                 LayerPosition::Into => Some(layers.target.clone()),
                 LayerPosition::Before | LayerPosition::After => tree.parent(&layers.target),
             };
-            tree.accepts_drop(&mv.in_group(parent.map(LayerRowKey::Layer)), mods)
+            let parent = parent.map(LayerRowKey::Layer);
+            if mv.parent == parent { tree.accepts_drop(mv, mods) } else { tree.accepts_drop(&mv.clone().in_group(parent), mods) }
         }
         // Smart Filters go only onto a smart object; Photoshop takes no others.
         Some(LayerDrop::Transfer(transfer)) => {

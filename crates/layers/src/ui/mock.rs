@@ -49,6 +49,8 @@ pub struct FakeLayers {
     pub hovered: Option<u32>,
     /// Refuse a move below a Background row.
     pub keep_background_at_bottom: bool,
+    /// Refuse one named layer destination, independently of the displayed row slot.
+    pub refused_layer_move: Option<(u32, LayerPosition)>,
     /// The layers with no visible pixels, which only the app knows: the Attribute filter's Empty.
     pub empty: Vec<u32>,
     /// The linked smart objects whose file is not there, which only the app knows: the Smart Object
@@ -402,7 +404,8 @@ impl LayerTree for FakeLayers {
     type Id = u32;
 
     fn accepts_layer_move(&self, movement: &LayerMove<u32>) -> bool {
-        !self.keep_background_at_bottom || movement.position != LayerPosition::After || !self.info(&movement.target).background
+        self.refused_layer_move != Some((movement.target, movement.position))
+            && (!self.keep_background_at_bottom || movement.position != LayerPosition::After || !self.info(&movement.target).background)
     }
 
     fn children(&self, parent: Option<&u32>) -> Vec<u32> {
