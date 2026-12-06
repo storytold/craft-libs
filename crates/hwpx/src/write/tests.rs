@@ -675,3 +675,51 @@ fn a_drawn_border_of_width_zero_is_written() {
     let none = craft_wordmodel::props::Border { style: craft_wordmodel::props::BorderStyle::None, width: 1.0, ..Default::default() };
     assert_eq!(super::new::side(Some(none)).0, "NONE");
 }
+
+/// A page number keeps the format its field asks for (`PAGE \* roman`): Hancom shows digits for
+/// an automatic number written as digits.
+#[test]
+fn new_hwpx_page_numbers_keep_their_format() {
+    let mut doc = craft_wordmodel::Document::from_text("본문");
+    if let Some(craft_wordmodel::Block::Para(p)) = doc.body.first_mut().map(std::sync::Arc::make_mut) {
+        for instr in ["PAGE \\* roman", "PAGE \\* ALPHABETIC", "PAGE"] {
+            let field = craft_wordmodel::InlineObject::Field {
+                instr: instr.into(),
+                result: "1".into(),
+                locked: false,
+                dirty: false,
+                code: false,
+                form: String::new(),
+            };
+            p.push_object(field, &craft_wordmodel::CharProps::default());
+        }
+    }
+    let (bytes, _) = new_hwpx(&doc).unwrap();
+    let section = zip_part(&bytes, "Contents/section0.xml");
+    let formats: Vec<&str> = section.split("numType=\"PAGE\"><hp:autoNumFormat type=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+    assert_eq!(formats, ["ROMAN_SMALL", "LATIN_CAPITAL", "DIGIT"], "{section}");
+}
+
+/// A least line height that a percentage of the font size can hold is written as that percentage
+/// (the reader makes one of a percentage in a paragraph holding objects), not as HWP's least
+/// kind, which Hancom drew far wider.
+#[test]
+fn new_hwpx_least_line_heights_are_written_as_percentages() {
+    let mut doc = craft_wordmodel::Document::from_text("본문");
+    if let Some(craft_wordmodel::Block::Para(p)) = doc.body.first_mut().map(std::sync::Arc::make_mut) {
+        for r in &mut p.runs {
+            r.props.size = Some(12.0);
+        }
+        p.props.line_spacing = Some(craft_wordmodel::props::LineSpacing::AtLeast(16.56));
+    }
+    let (bytes, _) = new_hwpx(&doc).unwrap();
+    let head = zip_part(&bytes, "Contents/header.xml");
+    assert!(!head.contains("type=\"AT_LEAST\""), "{head}");
+    let back = crate::read(&bytes).unwrap();
+    let p = back.body.iter().find_map(|b| b.as_para()).unwrap();
+    let line = match p.props.line_spacing {
+        Some(craft_wordmodel::props::LineSpacing::Exactly(v) | craft_wordmodel::props::LineSpacing::AtLeast(v)) => v,
+        other => panic!("{other:?}"),
+    };
+    assert!((line - 16.56).abs() < 0.2, "{line}");
+}

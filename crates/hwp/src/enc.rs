@@ -1395,6 +1395,11 @@ fn place_object(ctrl: &mut [u8], el: &Element, kind: u32) {
     put_bits(ctrl, 4, 5, 3, pos_in(&["TOP", "CENTER", "BOTTOM", "INSIDE", "OUTSIDE"], a("vertAlign")));
     put_bits(ctrl, 4, 8, 2, pos_in(&["PAPER", "PAGE", "COLUMN", "PARA"], a("horzRelTo")));
     put_bits(ctrl, 4, 10, 3, pos_in(&["LEFT", "CENTER", "RIGHT", "INSIDE", "OUTSIDE"], a("horzAlign")));
+    // kept in the page or cell with its paragraph, and allowed to overlap others (Hancom's files
+    // set the first on objects placed from their paragraph; without it a picture in a table cell
+    // was not drawn in the viewer)
+    put_bits(ctrl, 4, 13, 1, u32::from(a("flowWithText") == "1"));
+    put_bits(ctrl, 4, 14, 1, u32::from(a("allowOverlap") == "1"));
     put_bits(ctrl, 4, 21, 3, pos_in(&["SQUARE", "TOP_AND_BOTTOM", "BEHIND_TEXT", "IN_FRONT_OF_TEXT"], el.get("textWrap").unwrap_or("")));
     put_bits(ctrl, 4, 24, 2, pos_in(&["BOTH_SIDES", "LEFT_ONLY", "RIGHT_ONLY", "LARGEST_ONLY"], el.get("textFlow").unwrap_or("")));
     // sizes are absolute (width 4, height 2: not relative to the paper), as in Hancom's files
