@@ -902,3 +902,25 @@ fn the_check_gets_the_target_with_folder_links_resolved() {
     assert!(seen.iter().take(2).all(|s| Some(s) == want.as_ref()), "{seen:?}");
     assert!(seen.iter().skip(2).all(|s| Some(s) == want_new.as_ref()), "{seen:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_check_gets_a_file_name_that_is_not_utf8_unchanged() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let d = TempDir::new("checked_bytes_name");
+    let name = OsStr::from_bytes(b"doc\xff.craft");
+    let new_name = OsStr::from_bytes(b"new\xff.craft");
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |target: &Path| {
+        seen.borrow_mut().push(target.file_name().map(OsStr::to_os_string));
+        Ok(())
+    };
+    assert!(atomic_write_checked(&d.0.join(name), |f| f.write_all(b"new"), check).is_ok());
+    assert!(write_new_checked(&d.0.join(new_name), |f| f.write_all(b"new"), check).is_ok());
+    let seen = seen.into_inner();
+    assert!(seen.len() >= 4);
+    assert!(seen.iter().take(2).all(|s| s.as_deref() == Some(name)), "{seen:?}");
+    assert!(seen.iter().skip(2).all(|s| s.as_deref() == Some(new_name)), "{seen:?}");
+}

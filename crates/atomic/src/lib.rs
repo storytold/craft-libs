@@ -359,7 +359,7 @@ fn replace_with_options(
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
-    run_check(check, &dir, &name)?;
+    run_check(check, &dir, &target)?;
     let existing = std::fs::metadata(&target).ok();
     let existed = existing.is_some();
     if existing.as_ref().is_some_and(|m| m.is_file()) {
@@ -369,7 +369,7 @@ fn replace_with_options(
     let tmp = stage(fs, &dir, &name, path, existing.as_ref().map(|m| (target.as_path(), m)), new_permissions, fill)?;
     // Checked before every rename attempt, retries included; a refusal is never retried.
     let refused = std::cell::Cell::new(None);
-    let renamed = retry_rename(retry, || match run_check(check, &dir, &name) {
+    let renamed = retry_rename(retry, || match run_check(check, &dir, &target) {
         Ok(()) => fs.rename(&tmp, &target),
         Err(e) => {
             refused.set(Some(e));
@@ -422,11 +422,13 @@ fn split(target: &Path, path: &Path) -> io::Result<(PathBuf, String)> {
 type Check<'a> = &'a dyn Fn(&Path) -> io::Result<()>;
 
 /// Calls a caller's check, when there is one, with the target in its folder with the folder's
-/// links resolved at the time of the call. A folder that cannot be resolved is an error.
-fn run_check(check: Option<Check<'_>>, dir: &Path, name: &str) -> io::Result<()> {
-    match check {
-        Some(check) => check(&std::fs::canonicalize(dir)?.join(name)),
-        None => Ok(()),
+/// links resolved at the time of the call. The target's file name is passed as it is, never in
+/// its lossy UTF-8 form. A folder that cannot be resolved is an error.
+fn run_check(check: Option<Check<'_>>, dir: &Path, target: &Path) -> io::Result<()> {
+    match (check, target.file_name()) {
+        (Some(check), Some(name)) => check(&std::fs::canonicalize(dir)?.join(name)),
+        (Some(_), None) => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display()))),
+        (None, _) => Ok(()),
     }
 }
 
@@ -732,13 +734,13 @@ fn create_with_options(
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
-    run_check(check, &dir, &name)?;
+    run_check(check, &dir, &target)?;
     if target.exists() {
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
     }
 
     let tmp = stage(fs, &dir, &name, path, None, new_permissions, fill)?;
-    if let Err(e) = run_check(check, &dir, &name) {
+    if let Err(e) = run_check(check, &dir, &target) {
         let _ = fs.remove(&tmp);
         return Err(e);
     }
@@ -746,7 +748,7 @@ fn create_with_options(
     // Where hard links fail, the copy creates the file: checked again right before it.
     let mut refused = None;
     let placed = match fs.hard_link(&tmp, &target) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &name) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target) {
             Ok(()) => copy_new(fs, &tmp, &target, new_permissions),
             Err(e) => {
                 refused = Some(e);
