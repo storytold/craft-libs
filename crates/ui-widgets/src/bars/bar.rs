@@ -311,11 +311,11 @@ impl<'a> Bar<'a> {
         self
     }
 
-    /// Places an existing end group after the body when it fits. Call after
-    /// [`commit_cancel`](Self::commit_cancel) or [`trailing`](Self::trailing).
+    /// Places an existing end group after the body when it fits, with `gap` between the
+    /// two groups. Call after [`commit_cancel`](Self::commit_cancel) or [`trailing`](Self::trailing).
     #[must_use]
-    pub fn end_after_body(mut self) -> Self {
-        self.props.end = self.props.end.map(|end| end.after_body(true));
+    pub fn end_after_body(mut self, gap: Gap) -> Self {
+        self.props.end = self.props.end.map(|end| end.after_body(true).gap(gap));
         self
     }
 }

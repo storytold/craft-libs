@@ -113,7 +113,10 @@ fn transform_bar_adjacent_actions_stay_next_to_the_fields_on_wide_windows() {
         let left = wide.by_label(cancel).expect("cancel button").rect;
         let right = wide.by_label(commit).expect("commit button").rect;
         assert!(field.right() <= left.left() && left.right() <= right.left());
-        assert!(left.left() - field.right() < 2.0 * left.width(), "Cancel is detached from the fields: {field:?}, {left:?}");
+        let group_gap = left.left() - field.right();
+        let button_gap = right.left() - left.right();
+        assert!(group_gap > button_gap, "leave more space between groups than between the action buttons");
+        assert!(group_gap < 2.0 * left.width(), "Cancel is detached from the fields: {field:?}, {left:?}");
         assert!(wider.by_label(cancel).unwrap().rect.left() < left.left() + left.width());
         assert!(pinned.by_label(cancel).unwrap().rect.left() > right.right() + right.width(), "the default bar still pins the buttons");
     }

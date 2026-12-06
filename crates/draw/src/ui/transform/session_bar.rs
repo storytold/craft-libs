@@ -10,7 +10,7 @@ use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::IconButton;
 use craft_ui::canvas::RulerText;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, BodyCx, Entry, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, BodyCx, Entry, Gap, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Divider;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use egui::{Response, Ui};
@@ -204,7 +204,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             }
         };
         let bar = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).trailing(trailing);
-        let bar = if actions_after_fields { bar.end_after_body() } else { bar };
+        let bar = if actions_after_fields { bar.end_after_body(Gap::Section) } else { bar };
         let shown = bar.show(ui, |ui, cx| {
             let current = match settings.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
