@@ -276,3 +276,74 @@ fn the_pencil_has_the_smoothing_options_and_an_angle_field() {
     let (fixture, _) = harness(PaintTool::Brush, EraserMode::Brush, |_| {});
     assert!(fixture.by_label("Angle").is_none(), "the Brush's bar has no Angle");
 }
+
+/// The bar of `tool` over `opacity`, with Opacity and Flow taking only digits, `-` and `%` as typed when `whole` is set.
+fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture, Rc<RefCell<Host>>) {
+    let mut values = PaintValues::new(0u32);
+    values.opacity = opacity;
+    values.flow = opacity;
+    let host = Rc::new(RefCell::new(Host { values, eraser: EraserMode::Brush, edits: Vec::new(), cleans: 0, alerts: Vec::new() }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { values, alerts, .. } = &mut *host;
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let out = PaintBar::new(tool, &mut *values).whole_percent_typing(whole).show(ui);
+            alerts.extend(out.out_of_range);
+        });
+    });
+    fixture.in_room(Room::Window).settle();
+    (fixture, host)
+}
+
+/// With whole-percent typing on (photocraft#17610), a letter or a decimal separator typed into Opacity or Flow never
+/// reaches the field, while digits, `-` and `%` still go in: "a7b" commits 7 and "5.5" commits 55, where the bar
+/// without it reads something else; "-1.5%" reads as -15 and reports the range alert, and "abc" leaves the text and
+/// the value as they were with no alert. A rejected key leaves focus free to move on with Tab.
+#[trial]
+fn whole_percent_typing_drops_letters_and_the_separator_from_opacity_and_flow() {
+    let typed_value = |label: &str, whole: bool, start: f64, typed: &str| {
+        let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, whole, start);
+        type_into(&mut fixture, label, typed);
+        let host = host.borrow();
+        let value = if label == "Opacity" { host.values.opacity } else { host.values.flow };
+        (value, host.alerts.len())
+    };
+    for label in ["Opacity", "Flow"] {
+        for (start, typed, kept, alerts, filter_matters) in
+            [(0.01, "a7b", 0.07, 0, true), (0.07, "5.5", 0.55, 0, true), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
+        {
+            let (value, reported) = typed_value(label, true, start, typed);
+            assert!((value - kept).abs() < 1e-9, "{label} {typed}: {value} != {kept}");
+            assert_eq!(reported, alerts, "{label} {typed}: alerts");
+            if filter_matters {
+                let (unfiltered, _) = typed_value(label, false, start, typed);
+                assert!((unfiltered - kept).abs() > 1e-9, "{label} {typed}: the bar without the filter reads it otherwise");
+            }
+        }
+    }
+
+    let (mut fixture, _) = whole_typing_harness(PaintTool::Brush, true, 0.42);
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("x.");
+    fixture.settle();
+    let typing = fixture.focused();
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    assert!(fixture.tree().value_of(field.node).is_some_and(|text| text.contains("42")), "rejected keys leave the text");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert_ne!(fixture.focused(), typing, "Tab still leaves the field");
+}
+
+/// Smoothing and the Mixer Brush's fields keep taking any text with whole-percent typing on: a typed "5.5" in
+/// Smoothing still reads as 5.5 %, rounded to the 6 % the bar commits, not 55 %.
+#[trial]
+fn whole_percent_typing_leaves_smoothing_as_it_was() {
+    let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.5);
+    page_to_end(&mut fixture);
+    type_into(&mut fixture, "Smoothing", "5.5");
+    let amount = host.borrow().values.smoothing.amount;
+    assert!(amount < 0.1, "Smoothing reads the separator: {amount}");
+}

@@ -833,6 +833,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             rect: decl.rect,
             shown: &decl.shown,
             options: &decl.options,
+            filter: &*decl.filter,
             keys,
             read_only,
             enabled,

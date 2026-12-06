@@ -164,6 +164,8 @@ pub(crate) struct AdapterIn<'a> {
     pub rect: Rect,
     pub shown: &'a str,
     pub options: &'a TextOptions,
+    /// The codec's filter: whether the part takes a character as typed (`TextOptions::refuse_keys`).
+    pub filter: &'a dyn Fn(char) -> bool,
     pub keys: KeyUse,
     pub read_only: bool,
     pub enabled: bool,
@@ -545,6 +547,14 @@ pub(crate) fn clear_history(ctx: &Context, id: Id) {
     text_edit::clear_history(ctx, id);
 }
 
+/// Takes the typed characters the codec refuses out of this pass's input before the widget sees them, when the part
+/// asks for it (`TextOptions::refuse_keys`), and refuses the pass if it took any. A composition keeps its text.
+fn refuse_keys(ctx: &Context, input: &AdapterIn<'_>, composing: bool) {
+    if input.focused && !input.read_only && input.options.refuse_keys && !composing && egui_input::take_refused(ctx, input.filter) {
+        crate::runtime::frame::refuse(ctx);
+    }
+}
+
 /// `TextOptions::arrows_from_end`: before the widget reads a plain Left or Right, a selection of the whole text
 /// collapses to its end.
 fn arrows_from_end(ctx: &Context, widget: Id, len: usize) {
@@ -671,6 +681,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         arrows_from_end(ctx, widget, base.chars().count());
     }
     let separated = input.focused && !input.read_only && state.preedit.is_none() && egui_input::take_separator(ctx, input.options.commit_on);
+    refuse_keys(ctx, &input, state.preedit.is_some());
     // The part keeps Tab (`keys_of`), so the focus service left it here; it is taken before the widget would insert it.
     // Shift+Tab is `Some(false)` from the take itself, never read from held modifiers. The take reads the frame's
     // events, which only its first pass carries, so a second pass takes no Tab.

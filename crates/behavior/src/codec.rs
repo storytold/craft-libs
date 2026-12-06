@@ -175,6 +175,8 @@ pub struct NumberCodec {
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// Typing takes only digits, `-` and `%` ([`NumberCodec::whole_percent_typing`]).
+    whole_percent: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -188,6 +190,7 @@ impl fmt::Debug for NumberCodec {
             .field("signed_zoom", &self.signed_zoom)
             .field("round_trip_f32", &self.round_trip_f32)
             .field("plus", &self.plus)
+            .field("whole_percent", &self.whole_percent)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .finish()
@@ -214,6 +217,7 @@ impl PartialEq for NumberCodec {
             && self.signed_zoom == other.signed_zoom
             && self.round_trip_f32 == other.round_trip_f32
             && self.plus == other.plus
+            && self.whole_percent == other.whole_percent
             && same_custom
             && same_primary
     }
@@ -260,6 +264,7 @@ impl NumberCodec {
             signed_zoom: false,
             round_trip_f32: false,
             plus: false,
+            whole_percent: false,
         }
     }
 
@@ -291,6 +296,13 @@ impl NumberCodec {
     /// percentage `a ÷ b × 100`, and a second separator cutting the text.
     pub fn zoom_typing(mut self) -> Self {
         self.zoom = true;
+        self
+    }
+
+    /// The same codec with the typing rules of a whole-percent field: only digits, `-` and `%` go in as typed, so a
+    /// letter or a decimal separator never reaches the text ("a7b" types as "7", "5.5" as "55"). Reading is unchanged.
+    pub fn whole_percent_typing(mut self) -> Self {
+        self.whole_percent = true;
         self
     }
 
@@ -485,8 +497,11 @@ impl Codec for NumberCodec {
     }
 
     /// Zoom typing takes digits of any script the reader reads, `/` and the decimal separator, with an optional minus;
-    /// other fields take every character.
+    /// whole-percent typing takes those digits, `-` and `%`; other fields take every character.
     fn filter(&self, c: char) -> bool {
+        if self.whole_percent {
+            return crate::quantity::digit(c).is_some() || c == '-' || c == '%';
+        }
         !self.zoom || crate::quantity::digit(c).is_some() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
     }
 
