@@ -2,7 +2,8 @@
 //! body and the properties dialog's list of tabs.
 
 use crate::contract::{
-    ActivateOn, Bind, CollectionEvent, Gap, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    ActivateOn, Bind, CollectionEvent, Gap, Pad, Props as _, RowHeight, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing,
 };
 use crate::display::Divider;
 use crate::layout_components::{Row, Stack};
@@ -82,7 +83,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
         }
         columns.show(ui, |ui, _| {
             let mut list = |ui: &mut Ui| {
+                // A list of sections to go to, as a tree's rows, takes the tree row height (`size.row.tree`, which
+                // follows `size.row.item` unless the app sets it).
                 let mut sections = List::<K>::new(label.clone())
+                    .row_height(RowHeight::Tree)
                     .select(SelectMode::Single)
                     .activate(ActivateOn::Click)
                     .allow_empty(false)

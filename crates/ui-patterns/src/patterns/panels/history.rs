@@ -2,7 +2,7 @@
 
 use super::words::PanelWords;
 use crate::contract::{
-    Bind, CollectionEvent, ColumnSpec, ListDrag, NoValue, Outcome, Pattern, Props as _, ScrollAnchor, SelectMode, Show as _, ShowCollection as _,
+    Bind, CollectionEvent, ColumnSpec, ListDrag, NoValue, Outcome, Pattern, Props as _, RowHeight, ScrollAnchor, SelectMode, Show as _, ShowCollection as _,
     ShowContainer as _, Sizing, ToggleColumn, request_rename,
 };
 use crate::layout_components::Stack;
@@ -342,8 +342,11 @@ impl<'a> HistoryPanel<'a> {
             let removable = |key: &HistoryKey| enabled && deletable.contains(key);
             let mut held = current.map_or_else(Selection::default, Selection::single);
             let set = Arc::clone(&deletable);
+            // The steps, as a tree's rows, take the tree row height (`size.row.tree`, which follows `size.row.item`
+            // unless the app sets it).
             let mut list = List::<HistoryKey>::new(words.history_list.clone())
                 .id(list_id)
+                .row_height(RowHeight::Tree)
                 .select(SelectMode::Single)
                 .rename(true)
                 .can_rename(|key: &HistoryKey| matches!(key, HistoryKey::Snapshot(_)))

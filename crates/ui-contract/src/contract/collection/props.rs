@@ -211,7 +211,8 @@ pub enum RowHeight {
     Control,
     /// One text line and a tight gap: `size.row.text`.
     Text,
-    /// A row of a tree (a tree `List` takes it in place of `Control`): `size.row.tree` at the collection's medium size,
+    /// A row of a tree (a tree `List` takes it in place of `Control`) or of a list that opts in to stand as compact as
+    /// one (a list of sections, a history's steps): `size.row.tree` at the collection's medium size,
     /// which is `size.row.item` unless the app sets it; a small collection's rows stand a small control high.
     Tree,
 }

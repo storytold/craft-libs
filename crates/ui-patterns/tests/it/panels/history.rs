@@ -67,3 +67,21 @@ fn history_source_cell_sets_the_source_without_selecting() {
     fixture.click(&label).settle();
     assert!(seen.borrow().contains(&HistoryEvent::Select(HistoryKey::State(3))), "{:?}", seen.borrow());
 }
+
+/// The height of a history row under app sizes `sizes`.
+fn step_height(sizes: &[u8]) -> f32 {
+    let (mut fixture, _) = rig(None, false);
+    let mut root = craft_ui::runtime::env::RootEnv::new();
+    root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("valid app sizes"));
+    fixture.root(root).settle();
+    fixture.by_label("Fill").expect("the Fill row").rect.height()
+}
+
+/// The history's steps stand as compact as a tree's rows: they take `size.row.tree`, which follows `size.row.item`
+/// unless the app sets it.
+#[trial]
+fn a_history_step_takes_the_tree_row_height() {
+    let tree = step_height(br#"{ "all": { "size.row.item": 36, "size.row.tree": 22 } }"#);
+    let item = step_height(br#"{ "all": { "size.row.item": 36 } }"#);
+    assert!(tree < item - 0.5, "a step takes the shorter tree height: {tree} against {item}");
+}
