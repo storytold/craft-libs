@@ -411,6 +411,7 @@ impl Series {
                 slot.fill = fill_colour(sp, theme);
                 slot.no_fill = sp.child("a:noFill").is_some();
                 slot.line = sp.child("a:ln").and_then(|l| fill_colour(l, theme));
+                slot.line_w = sp.child("a:ln").and_then(|l| l.attr("w")).and_then(|v| measure(v, 12_700.0)).map(|w| w.clamp(0.0, 20.0));
                 // The point's own `a:ln`, even `a:noFill`, replaces the series line (bubble
                 // outlines); without one the point has the series line.
                 *own_outline = sp.child("a:ln").map_or(outline, |l| fill_colour(l, theme));
