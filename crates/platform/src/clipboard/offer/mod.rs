@@ -228,6 +228,9 @@ pub(super) fn formats(offer: &mut Offer) -> Vec<String> {
 pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     let mut offered = None;
     mimes.iter().any(|&mime| {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let encoded = platform::probe_holds_encoded(&mut offer.state, mime);
+        #[cfg(any(windows, target_os = "macos"))]
         let encoded = platform::holds_encoded(&mut offer.state, mime);
         #[cfg(all(unix, not(target_os = "macos")))]
         let formats = || platform::probe_formats(&mut offer.state);

@@ -331,10 +331,19 @@ pub(super) fn probe_formats(state: &mut State) -> Vec<String> {
 /// lists, so that list answers for it. A list of copied files on X11 is looked up as [`file_list`]
 /// reads it, so one past the targets [`formats`] lists still counts.
 pub(super) fn holds_encoded(state: &mut State, mime: &str) -> Option<bool> {
+    holds_encoded_for(state, mime, Asker::User)
+}
+
+/// [`holds_encoded`] for the paste probe, which retries a failed X11 connection after the growing wait.
+pub(super) fn probe_holds_encoded(state: &mut State, mime: &str) -> Option<bool> {
+    holds_encoded_for(state, mime, Asker::Probe)
+}
+
+fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool> {
     if mime != URI_LIST || wayland_types().is_some() {
         return None;
     }
-    let (offered, cut) = state.targets().map(x11::Targets::offered_and_cut).unwrap_or_default();
+    let (offered, cut) = state.targets_for(asker).map(x11::Targets::offered_and_cut).unwrap_or_default();
     Some(x11_may_hold_file_list(&offered, cut))
 }
 
