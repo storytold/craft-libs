@@ -36,7 +36,8 @@ pub enum Constraint {
     /// Sized by the drag; ⇧ makes it square.
     #[default]
     Free,
-    /// Width and height keep the ratio `(w, h)`; the larger drag extent wins.
+    /// Width and height keep the ratio `(w, h)`: the largest box of the ratio that fits inside the
+    /// drag, so the smaller drag extent wins.
     Ratio(f64, f64),
     /// A fixed size `(w, h)` in document units: the drag positions it. The marquee begins at
     /// the press and follows the pointer, and a click places it there.
@@ -58,7 +59,7 @@ impl Constraint {
         let (sx, sy) = (if dx < 0.0 { -1.0 } else { 1.0 }, if dy < 0.0 { -1.0 } else { 1.0 });
         let e = match self {
             Constraint::Ratio(w, h) if w > 0.0 && h > 0.0 => {
-                let k = (dx.abs() / w).max(dy.abs() / h);
+                let k = (dx.abs() / w).min(dy.abs() / h);
                 Point::new(start.x + sx * k * w, start.y + sy * k * h)
             }
             _ if square => {
