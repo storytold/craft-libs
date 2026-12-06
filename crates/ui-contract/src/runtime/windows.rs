@@ -166,6 +166,9 @@ pub(crate) struct Record {
     buttons_down: Vec<egui::PointerButton>,
     /// The buttons whose releases the input hook added to the pass's events because the platform sent none.
     synthesized_releases: Vec<egui::PointerButton>,
+    /// The touch contact egui turns into the pointer and its primary press, while it is down. The system's mouse
+    /// button state does not show that press.
+    touch: Option<egui::TouchId>,
     /// Whether the user can resize the window; unknown for a window not opened by `show_viewport`.
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
@@ -354,6 +357,34 @@ fn held_of(button: egui::PointerButton) -> HeldButtons {
     }
 }
 
+/// Follows in `contact` the touch contact that egui turns into the pointer, from `events`: egui makes the contact that
+/// starts while no other one is the pointer into the pointer, and the pointer contact ends when that contact ends or
+/// is canceled, or when the primary press is released. Returns whether the pointer contact is down.
+fn follow_touch<'a>(events: impl IntoIterator<Item = &'a egui::Event>, contact: &mut Option<egui::TouchId>) -> bool {
+    for event in events {
+        match event {
+            egui::Event::Touch { id, phase, .. } => match phase {
+                egui::TouchPhase::Start if contact.is_none() => *contact = Some(*id),
+                egui::TouchPhase::End | egui::TouchPhase::Cancel if *contact == Some(*id) => *contact = None,
+                _ => {}
+            },
+            // The release of the contact's press ends the contact where its end did not arrive, before a mouse press
+            // later in the same input.
+            egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } => *contact = None,
+            _ => {}
+        }
+    }
+    contact.is_some()
+}
+
+/// Follows the pointer touch contact of `viewport` through `events`, in the input hook before the key stage while a
+/// modal layer in another viewport blocks `viewport`: the modal drops the touch events there, and a contact that
+/// started before the modal opened would otherwise keep the primary press from being released (H4). A contact that
+/// starts under the modal is kept only when the canvas the modal leaves open admits its press ([`input_hook`]).
+pub(crate) fn follow_contact_under_modal(ctx: &Context, viewport: ViewportId, events: &[crate::runtime::egui::input::Arrived]) {
+    PerViewport::<Record>::with(ctx, viewport, |record| follow_touch(events.iter().map(|arrived| &arrived.event), &mut record.touch));
+}
+
 /// The least change of an inner size, in points, that counts as a resize: far under one physical pixel at any scale
 /// (a quarter point at 400 %), far over the float rounding of a size the platform reports again in points from its
 /// pixels as the window moves (290.4 coming back as 290.40002 at 125 %).
@@ -375,9 +406,10 @@ fn size_changed(before: egui::Vec2, now: egui::Vec2) -> bool {
 /// alone. A wheel turn with no pointer egui knows of is placed at the system pointer ([`locate_wheel`]). A button the
 /// system reports up that egui still holds, in a frame with no button event and with no injected step holding it, is
 /// released once, at the pointer's last position in the frame: the window never received its release, and a release at
-/// the press position would be a click. Where the system tells nothing, nothing is released. Reads only the raw input,
-/// the system's pointer, button and modifier state, the injected holds and the viewport's record. Returns whether it
-/// added an event.
+/// the press position would be a click. Where the system tells nothing, nothing is released. The primary press of a
+/// touch contact, which egui makes from a touch or a pen on a touch screen or a pen tablet, is not released while the
+/// contact is down: the system's mouse button state does not include it. Reads only the raw input, the system's
+/// pointer, button and modifier state, the injected holds and the viewport's record. Returns whether it added an event.
 pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     let viewport = input.viewport_id;
     replay_caption_events(ctx, viewport, input);
@@ -398,10 +430,18 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         let modifiers = egui::Modifiers { command, mac_cmd: command && mac, ctrl: command && !mac, ..egui::Modifiers::NONE };
         input.events.push(egui::Event::ModifiersChanged(modifiers));
     }
+    // Under a modal in another viewport the contact was followed before the key stage, on every event of the input.
+    let modal_elsewhere = overlay::modal_elsewhere(ctx, viewport);
+    let touching = PerViewport::<Record>::with(ctx, viewport, |record| {
+        if modal_elsewhere { record.touch.is_some() } else { follow_touch(&input.events, &mut record.touch) }
+    });
     let lost: Vec<egui::PointerButton> = match buttons {
         Some(held) if no_button_event => {
             let down = PerViewport::<Record>::with(ctx, viewport, |record| record.buttons_down.clone());
-            down.into_iter().filter(|button| !held.contains(held_of(*button)) && !injected::held_button(ctx, viewport, *button)).collect()
+            down.into_iter()
+                .filter(|button| !held.contains(held_of(*button)) && !injected::held_button(ctx, viewport, *button))
+                .filter(|button| !(touching && *button == egui::PointerButton::Primary))
+                .collect()
         }
         _ => Vec::new(),
     };
@@ -438,6 +478,11 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
             record.synthesized_releases.push(primary);
         }
         raw_input::follow_buttons(&input.events, &mut record.buttons_down, &mut record.last_pos);
+        // The pointer contact holds only a primary press that reached the window: a release of the press ends the
+        // contact where its end did not arrive, and a contact whose press a menu or a modal took is not followed.
+        if !record.buttons_down.contains(&primary) {
+            record.touch = None;
+        }
         (release || !lost.is_empty(), handed_off)
     });
     if handed_off && tracked == Some(viewport) {
