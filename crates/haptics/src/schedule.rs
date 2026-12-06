@@ -30,15 +30,23 @@ enum Flow {
 pub(crate) fn run(rx: &Receiver<Command>, sink: &mut impl Sink) {
     let Ok(mut command) = rx.recv() else { return };
     loop {
-        let flow = match latest(command, rx) {
+        let (newest, stop_skipped) = latest(command, rx);
+        let flow = match newest {
             Command::Stop => {
                 sink.stop();
                 Flow::Idle
             }
-            Command::Play(pulse) => match sink.start(&pulse) {
-                Some((repeats, period)) => repeat(rx, sink, &pulse, repeats, period),
-                None => Flow::Idle,
-            },
+            Command::Play(pulse) => {
+                // The pulse may not play (a waveform the mouse doesn't list, haptics turned off),
+                // so a stop it overtook still goes first.
+                if stop_skipped {
+                    sink.stop();
+                }
+                match sink.start(&pulse) {
+                    Some((repeats, period)) => repeat(rx, sink, &pulse, repeats, period),
+                    None => Flow::Idle,
+                }
+            }
         };
         command = match flow {
             Flow::Next(next) => next,
@@ -51,12 +59,15 @@ pub(crate) fn run(rx: &Receiver<Command>, sink: &mut impl Sink) {
     }
 }
 
-/// The newest of the commands waiting, so a burst of pulses never plays late.
-fn latest(mut command: Command, rx: &Receiver<Command>) -> Command {
+/// The newest of the commands waiting, so a burst of pulses never plays late, and whether a stop
+/// was passed over on the way.
+fn latest(mut command: Command, rx: &Receiver<Command>) -> (Command, bool) {
+    let mut stop_skipped = false;
     while let Ok(newer) = rx.try_recv() {
+        stop_skipped |= matches!(command, Command::Stop);
         command = newer;
     }
-    command
+    (command, stop_skipped)
 }
 
 /// Triggers `pulse` again `repeats` times after the first trigger has gone out, one `period`
@@ -134,6 +145,12 @@ mod tests {
     fn a_burst_plays_only_its_newest_pulse() {
         let events = run_queued(vec![Command::Play(Waveform::Step.into()), Command::Play(Waveform::Error.into())]);
         assert_eq!(events, vec![Event::Start(Waveform::Error)]);
+    }
+
+    #[test]
+    fn a_stop_overtaken_by_a_newer_pulse_is_still_sent() {
+        let events = run_queued(vec![Command::Play(Waveform::Step.into()), Command::Stop, Command::Play(Waveform::Error.into())]);
+        assert_eq!(events, vec![Event::Stop, Event::Start(Waveform::Error)]);
     }
 
     #[test]

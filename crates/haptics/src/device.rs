@@ -85,8 +85,14 @@ impl Device {
             })
             .collect();
         let max_repeats = if self.repeats_by_itself() { u32::try_from(self.layout.repeat_max).unwrap_or(u32::MAX) } else { 0 };
-        let max_period =
-            self.layout.retrigger.and_then(|_| u64::try_from(self.layout.retrigger_max).ok()).filter(|ms| *ms > 0).map(Duration::from_millis);
+        // A period limit only means something for repeats the mouse plays by itself.
+        let max_period = self
+            .layout
+            .retrigger
+            .filter(|_| self.repeats_by_itself())
+            .and_then(|_| u64::try_from(self.layout.retrigger_max).ok())
+            .filter(|ms| *ms > 0)
+            .map(Duration::from_millis);
         let intensity_levels = if self.layout.intensity.is_some() { u32::try_from(self.layout.intensity_max).unwrap_or(0) } else { 0 };
         Capabilities { waveforms, max_repeats, max_period, intensity_levels }
     }
