@@ -35,6 +35,7 @@ pub mod named;
 mod normalize;
 pub mod palette;
 pub mod pipeline;
+pub mod press_generic;
 pub mod profile;
 pub mod sony_lut;
 pub mod spi1d;
