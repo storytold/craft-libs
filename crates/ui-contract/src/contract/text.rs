@@ -1052,6 +1052,7 @@ pub(crate) fn refresh_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, ste
     if !target_changed(cx.core, step) {
         return false;
     }
+    cx.block_wheel_run();
     cx.cancel(CancelReason::HostChanged);
     // Step 4 may already have canceled the gesture. Keep its reason, but never restore the old target's value.
     for event in &mut cx.events {

@@ -1397,6 +1397,50 @@ fn changing_a_number_fields_edit_target_blocks_a_held_text_preset_click() {
     assert!(fixture.by_label("12").is_none(), "the old text press's release cannot open presets on the new target");
 }
 
+/// A wheel gesture that began on the old target edits nothing on the new target; the next gesture does.
+#[trial]
+fn changing_a_number_fields_edit_target_ignores_the_rest_of_a_running_wheel_gesture() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let steps: Rc<RefCell<Vec<(i32, &'static str)>>> = Rc::default();
+    let (shown_target, seen) = (target.clone(), steps.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let value = if shown_target.get() == 0 { START } else { 50.0 };
+        let out = NumberField::new("Size", Bind::given(Some(value))).id_salt("size").range(0.0..=100.0).edit_target(shown_target.get()).show(ui);
+        for event in &out.edit.events {
+            seen.borrow_mut().push((shown_target.get(), step_name(event)));
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the field");
+    fixture.click(&field).settle();
+    fixture.frame(vec![moved(field.rect.center())]);
+    steps.borrow_mut().clear();
+    fixture.frame(vec![wheel_lines(1.0)]);
+    fixture.frame(vec![wheel_lines(1.0)]);
+    target.set(1);
+    fixture.frame(Vec::new());
+    for _ in 0..3 {
+        fixture.frame(vec![wheel_lines(1.0)]);
+    }
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    let new_target: Vec<&str> = steps.borrow().iter().filter(|(target, _)| *target == 1).map(|(_, step)| *step).collect();
+    assert!(
+        !new_target.iter().any(|step| matches!(*step, "begin" | "update" | "commit" | "set")),
+        "the old wheel gesture edits nothing on the new target: {:?}",
+        steps.borrow()
+    );
+    steps.borrow_mut().clear();
+    fixture.frame(vec![wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    let fresh: Vec<&str> = steps.borrow().iter().map(|(_, step)| *step).filter(|step| matches!(*step, "begin" | "commit")).collect();
+    assert_eq!(fresh, ["begin", "commit"], "a fresh wheel gesture edits the new target: {:?}", steps.borrow());
+}
+
 /// A fresh text press can open presets even when it shares a frame with an old target's release.
 #[trial]
 fn changing_a_number_fields_edit_target_allows_a_text_press_after_a_release_in_the_same_frame() {
