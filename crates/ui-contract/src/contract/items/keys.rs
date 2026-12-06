@@ -281,8 +281,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The stacking keys move the selection (or the lead's row); the rename command starts an edit of its name.
-    pub(super) fn reorder_and_rename(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, lead_at: Option<usize>) {
+    /// The stacking keys move the selection (or the lead's row); the rename command starts an edit of its name while
+    /// the lead's row is shown, since a row in a closed group has no editor.
+    pub(super) fn reorder_and_rename(
+        &mut self,
+        comp: &C,
+        cx: &mut Cx<'_, C>,
+        (props, layout): (&CollectionProps, &C::ItemLayout),
+        lead_at: Option<usize>,
+    ) {
         if let Some(mv) = crate::contract::reorder::take_move_item(&mut cx.core.intents)
             && props.reorder.is_some()
             && let Some(at) = lead_at
@@ -292,6 +299,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.key_reorder(comp, cx, props, at, mv);
         }
         if let Some(at) = lead_at
+            && layout.shown(at)
             && self.can_rename_at(comp, at)
             && cx.core.intents.take(Intent::Rename)
         {

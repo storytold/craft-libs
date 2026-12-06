@@ -380,7 +380,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.delete_key(cx, &props, lead_at);
         self.toggle_by_access(cx, &layout, at);
         self.node_by_access(comp, cx, &props, &layout, at);
-        self.reorder_and_rename(comp, cx, &props, lead_at);
+        self.reorder_and_rename(comp, cx, (&props, &layout), lead_at);
         self.requested_rename(comp, cx, &layout);
         self.requested_reveal(comp, &layout);
         self.type_ahead(comp, cx, &layout, lead_at);
