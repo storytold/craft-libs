@@ -202,11 +202,20 @@ impl From<craft_pdf::write::WriteError> for Error {
 /// the PDF path reader; PostScript-family files use the EPS/PostScript interpreter.
 pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
     use craft_file_formats::Format as F;
-    // Stitch files have no entry in the shared detector; their signature or extension names them.
-    if craft_embroidery::Format::detect(name, bytes).is_some() {
+    // Stitch files have no entry in the shared detector. PES has a signature; DST, EXP and JEF
+    // are named by their extension unless the content has another format's signature. EXP data
+    // may start with the bytes "BM", so a BMP must also have its reserved zeros and a DIB size.
+    let stitch = craft_embroidery::Format::detect(name, bytes);
+    if stitch == Some(craft_embroidery::Format::Pes) {
         return Some(ImportFormat::Embroidery);
     }
-    match craft_file_formats::detect(name, bytes)? {
+    let detected = craft_file_formats::detect(name, bytes);
+    let bmp_header =
+        || matches!(bytes.get(6..10), Some([0, 0, 0, 0])) && matches!(bytes.get(14..18), Some(&[12 | 40 | 52 | 56 | 64 | 108 | 124, 0, 0, 0]));
+    if stitch.is_some() && detected.is_none_or(|format| format == F::Bmp && !bmp_header()) {
+        return Some(ImportFormat::Embroidery);
+    }
+    match detected? {
         F::Svg => Some(ImportFormat::Svg),
         F::Svgz => Some(ImportFormat::Svgz),
         F::Dxf => Some(ImportFormat::Dxf),
@@ -519,6 +528,18 @@ mod format_tests {
         let mut empty = vec![b' '; 512];
         empty.extend_from_slice(&[0, 0, 0xF3]);
         assert!(matches!(import("empty.dst", &empty, Limits::default()), Err(Error::Decode(_))));
+    }
+
+    #[test]
+    fn stitch_extensions_do_not_take_files_with_other_signatures() {
+        // A JPEG-LS start (SOI, then SOF55) named like an EXP file stays a raster image.
+        assert_eq!(format_for("scan.exp", &[0xFF, 0xD8, 0xFF, 0xF7, 0, 0]), Some(ImportFormat::Raster));
+        // EXP stitch data whose first stitch is (0x42, 0x4D), "BM", is still a stitch file.
+        assert_eq!(format_for("rose.exp", &[b'B', b'M', 10, 0, 10, 0]), Some(ImportFormat::Embroidery));
+        let mut bmp = b"BM".to_vec();
+        bmp.resize(14, 0);
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        assert_eq!(format_for("scan.exp", &bmp), Some(ImportFormat::Raster));
     }
 
     #[test]

@@ -175,9 +175,11 @@ fn read_dst(bytes: &[u8]) -> Result<Design, Error> {
     const NAME: &str = "DST";
     let body = bytes.get(512..).ok_or(Error::Truncated(NAME))?;
     let mut b = Builder::new(true);
-    for &[b0, b1, b2] in body.as_chunks::<3>().0 {
+    let (records, partial) = body.as_chunks::<3>();
+    for &[b0, b1, b2] in records {
         if b2 == 0xF3 {
-            break;
+            // Padding after the end marker is allowed.
+            return Ok(b.finish());
         }
         let bit = |byte: u8, mask: u8, value: i64| if byte & mask != 0 { value } else { 0 };
         let dx = bit(b0, 0x01, 1) - bit(b0, 0x02, 1) + bit(b0, 0x04, 9) - bit(b0, 0x08, 9) + bit(b1, 0x01, 3) - bit(b1, 0x02, 3) + bit(b1, 0x04, 27)
@@ -197,6 +199,9 @@ fn read_dst(bytes: &[u8]) -> Result<Design, Error> {
         };
         b.apply(dx, dy, kind)?;
     }
+    if !partial.is_empty() {
+        return Err(Error::Truncated(NAME));
+    }
     Ok(b.finish())
 }
 
@@ -214,7 +219,7 @@ fn read_byte_pairs(name: &'static str, data: &[u8], exp: bool) -> Result<Design,
             continue;
         }
         if y == 0x10 || (y == 0x80 && !exp) {
-            break;
+            return Ok(b.finish());
         }
         let kind = match y {
             0x01 => Some(Move::ColourChange),
@@ -233,6 +238,10 @@ fn read_byte_pairs(name: &'static str, data: &[u8], exp: bool) -> Result<Design,
             None => b.end_run(),
         }
     }
+    // The data ran out with half a record left.
+    if i < data.len() {
+        return Err(Error::Truncated(name));
+    }
     Ok(b.finish())
 }
 
@@ -250,7 +259,8 @@ fn read_jef(bytes: &[u8]) -> Result<Design, Error> {
 }
 
 /// Brother PES: "#PES", a version, then the PEC block's offset; the PEC block's stitches start
-/// 532 bytes in. Each coordinate is 7 bits (one byte) or, with the high bit set, 12 bits (two
+/// 528 bytes in. Writers that store an origin put it there as a first 12-bit jump (bytes
+/// 528-531), so reading from 528 takes both layouts. Each coordinate is 7 bits (one byte) or, with the high bit set, 12 bits (two
 /// bytes, 0x10 marking a jump and 0x20 a trim); 0xFE 0xB0 and a byte change colour; 0xFF ends.
 fn read_pes(bytes: &[u8]) -> Result<Design, Error> {
     const NAME: &str = "PES";
@@ -258,7 +268,7 @@ fn read_pes(bytes: &[u8]) -> Result<Design, Error> {
         return Err(Error::Invalid(NAME, "no #PES signature".into()));
     }
     let pec = bytes.get(8..12).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).ok_or(Error::Truncated(NAME))?;
-    let start = usize::try_from(pec).ok().and_then(|p| p.checked_add(532)).ok_or(Error::Truncated(NAME))?;
+    let start = usize::try_from(pec).ok().and_then(|p| p.checked_add(528)).ok_or(Error::Truncated(NAME))?;
     let data = bytes.get(start..).ok_or(Error::Truncated(NAME))?;
     let mut b = Builder::new(false);
     let mut i = 0usize;
@@ -281,6 +291,9 @@ fn read_pes(bytes: &[u8]) -> Result<Design, Error> {
             break;
         }
         if lead == 0xFE && data.get(i + 1) == Some(&0xB0) {
+            if data.get(i + 2).is_none() {
+                return Err(Error::Truncated(NAME));
+            }
             i += 3;
             b.apply(0, 0, Move::ColourChange)?;
             continue;
@@ -394,19 +407,46 @@ mod tests {
     fn pes_reads_its_pec_stitches() {
         let mut pes = b"#PES0001".to_vec();
         pes.extend_from_slice(&12u32.to_le_bytes());
-        pes.resize(12 + 532, 0);
-        // A 7-bit stitch (+10, −5), a 12-bit stitch (+300, 0), a colour change, a 12-bit jump,
-        // a stitch, the end.
-        pes.extend_from_slice(&[10, 0x7B]);
-        pes.extend_from_slice(&[0x81, 0x2C, 0x00]);
-        pes.extend_from_slice(&[0xFE, 0xB0, 0x01]);
-        pes.extend_from_slice(&[0x90, 0x10, 0x00, 4, 4]);
-        pes.extend_from_slice(&[0xFF, 0x00]);
-        let d = read(Format::Pes, &pes).unwrap();
-        assert_eq!(d.runs.len(), 2, "{d:?}");
-        assert_eq!(d.runs[0].points, [Point::new(0.0, 0.0), Point::new(1.0, -0.5), Point::new(31.0, -0.5)]);
-        assert_eq!(d.runs[1].colour, 1);
-        assert_eq!(Format::detect("x.bin", &pes), Some(Format::Pes));
+        pes.resize(12 + 528, 0);
+        let compact = pes.clone();
+        // The other layout: an origin stored as a 12-bit jump of (0, 0) before the stitches.
+        pes.extend_from_slice(&[0x90, 0x00, 0x90, 0x00]);
+        for mut pes in [pes, compact] {
+            // A 7-bit stitch (+10, −5), a 12-bit stitch (+300, 0), a colour change, a 12-bit
+            // jump, a stitch, the end.
+            pes.extend_from_slice(&[10, 0x7B]);
+            pes.extend_from_slice(&[0x81, 0x2C, 0x00]);
+            pes.extend_from_slice(&[0xFE, 0xB0, 0x01]);
+            pes.extend_from_slice(&[0x90, 0x10, 0x00, 4, 4]);
+            pes.extend_from_slice(&[0xFF, 0x00]);
+            let d = read(Format::Pes, &pes).unwrap();
+            assert_eq!(d.runs.len(), 2, "{d:?}");
+            assert_eq!(d.runs[0].points, [Point::new(0.0, 0.0), Point::new(1.0, -0.5), Point::new(31.0, -0.5)]);
+            assert_eq!(d.runs[1].colour, 1);
+            assert_eq!(Format::detect("x.bin", &pes), Some(Format::Pes));
+        }
+    }
+
+    #[test]
+    fn partial_records_are_truncation() {
+        // DST: a stitch and one byte of the next record, no end marker.
+        let mut bytes = dst(&[dst_record(1, 0, 0)]);
+        bytes.truncate(bytes.len() - 3);
+        bytes.push(0x01);
+        assert_eq!(read(Format::Dst, &bytes), Err(Error::Truncated("DST")));
+        // Padding after the end marker is fine.
+        let mut padded = dst(&[dst_record(1, 0, 0), dst_record(1, 0, 0)]);
+        padded.push(0);
+        assert!(read(Format::Dst, &padded).is_ok());
+        // EXP and JEF: a stitch and a lone byte.
+        assert_eq!(read(Format::Exp, &[10, 0, 20]), Err(Error::Truncated("EXP")));
+        assert_eq!(read(Format::Jef, &[4, 0, 0, 0, 10, 0, 20]), Err(Error::Truncated("JEF")));
+        // PEC: a colour change without its operand byte.
+        let mut pes = b"#PES0001".to_vec();
+        pes.extend_from_slice(&12u32.to_le_bytes());
+        pes.resize(12 + 528, 0);
+        pes.extend_from_slice(&[10, 0, 0xFE, 0xB0]);
+        assert_eq!(read(Format::Pes, &pes), Err(Error::Truncated("PES")));
     }
 
     #[test]
