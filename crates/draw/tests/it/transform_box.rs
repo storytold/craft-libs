@@ -7,8 +7,8 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapSuspend, SnapTarget, S
 use craft_behavior::kurbo::{Affine, Point, Rect};
 use craft_behavior::{CanvasView, EditEvent, GesturePhase, RulerUnits, Ticks};
 use craft_draw::ui::transform::{
-    BoxLook, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach,
-    TransformSession, TransformSettings,
+    BoundsReach, BoxLook, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay,
+    TransformReach, TransformSession, TransformSettings,
 };
 use craft_keymap::{Mods, Platform};
 use craft_ui::canvas::{Canvas, RulerText, Snap};
@@ -41,6 +41,8 @@ enum Seen {
 struct Config {
     rules: BoxRules,
     zone: RotateZone,
+    /// Where the rotate pointer shows over the outside.
+    pointer_reach: Option<BoundsReach>,
     inside_moves: bool,
     reference_point: bool,
     pixel_grid: bool,
@@ -107,6 +109,7 @@ fn defaults() -> Config {
     Config {
         rules: BoxRules::default(),
         zone: RotateZone::Outside,
+        pointer_reach: None,
         inside_moves: true,
         reference_point: true,
         pixel_grid: false,
@@ -222,6 +225,9 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
             }
             if let Some(line) = config.line {
                 control = control.line(line);
+            }
+            if let Some(reach) = config.pointer_reach {
+                control = control.rotate_pointer_reach(reach);
             }
             if let Some(side) = config.handle_side {
                 control = control.handle_side(side);
@@ -930,6 +936,50 @@ fn a_border_zone_rotates_only_within_its_reach_of_the_sides() {
     frame(&mut far, vec![pointer::release(start)]);
     frame(&mut far, Vec::new());
     assert_eq!(far.host.borrow().applied, 0, "a click past the reach applies nothing");
+}
+
+/// A rotate pointer reach measures the outside from the box's upright screen bounds along each axis, for a level box
+/// and a turned one alike: the rotate pointer within the reach, the arrow beyond it, and the rotate pointer at any
+/// distance while Ctrl or Shift is held, the arrow again once the key is let go (photocraft#19616).
+#[trial]
+fn a_rotate_pointer_reach_measures_from_the_upright_bounds_and_ctrl_or_shift_extend_it() {
+    use craft_behavior::{Cursor, CursorIcon, PaintedCursor};
+    let cursor_at = |h: &mut Harness, at: Pos2, mods: Modifiers| {
+        h.fixture.hold(mods);
+        frame(h, vec![pointer::moved(at)]);
+        frame(h, Vec::new());
+        craft_ui::runtime::cursor::current(h.fixture.ctx())
+    };
+    let turns = |cursor: &Option<Cursor>| matches!(cursor, Some(Cursor::Painted(PaintedCursor::Turn { .. })));
+    let arrow = Some(Cursor::from(CursorIcon::Default));
+    let level = BoxState::from_rect(RECT);
+    for state in [level, level.turned_about_pivot(18.4f64.to_radians())] {
+        let mut h = harness(state, |config| config.pointer_reach = Some(BoundsReach::new(200.0)));
+        h.fixture.room(Vec2::new(1200.0, 1000.0));
+        frame(&mut h, Vec::new());
+        let corners = state.quad.map(|corner| h.screen(corner));
+        let right = corners.iter().map(|c| c.x).fold(f32::MIN, f32::max);
+        let bottom = corners.iter().map(|c| c.y).fold(f32::MIN, f32::max);
+        let middle = corners.iter().map(|c| c.y).sum::<f32>() / 4.0;
+        let (near, far) = (Pos2::new(right + 150.0, middle), Pos2::new(right + 250.0, middle));
+
+        assert!(turns(&cursor_at(&mut h, near, Modifiers::NONE)), "150 right of the bounds of {:?} turns", state.quad);
+        assert_eq!(cursor_at(&mut h, far, Modifiers::NONE), arrow, "250 right of the bounds of {:?} is the arrow", state.quad);
+        // Beyond the bounds' corner on both axes, more than the reach from the box in a straight line, but within it
+        // along each axis.
+        let diagonal = Pos2::new(right + 150.0, bottom + 150.0);
+        assert!(turns(&cursor_at(&mut h, diagonal, Modifiers::NONE)), "within the reach along x and y of {:?} turns", state.quad);
+        assert_eq!(cursor_at(&mut h, Pos2::new(right + 210.0, bottom + 100.0), Modifiers::NONE), arrow, "past the reach along x");
+
+        for key in [Modifiers::COMMAND, Modifiers::SHIFT] {
+            assert!(turns(&cursor_at(&mut h, far, key)), "{key:?} held, 250 right of {:?} turns", state.quad);
+            // The key let go with the pointer still: the arrow again.
+            h.fixture.hold(Modifiers::NONE);
+            frame(&mut h, Vec::new());
+            frame(&mut h, Vec::new());
+            assert_eq!(craft_ui::runtime::cursor::current(h.fixture.ctx()), arrow, "{key:?} let go");
+        }
+    }
 }
 
 /// A level line's ends stand for the side handles they point to.

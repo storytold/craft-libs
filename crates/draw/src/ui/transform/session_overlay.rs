@@ -17,8 +17,8 @@ use craft_ui::runtime::env::{Env, Label};
 use egui::{AsIdSalt, Id, IdSalt, Rect, Ui};
 
 use super::{
-    ApplyBy, RotateZone, TransformBox, TransformChoice, TransformEdit, TransformMenuWords, TransformPhase, TransformReach, TransformSession,
-    TransformSettings, TransformWarp,
+    ApplyBy, BoundsReach, RotateZone, TransformBox, TransformChoice, TransformEdit, TransformMenuWords, TransformPhase, TransformReach,
+    TransformSession, TransformSettings, TransformWarp,
 };
 
 /// What the overlay reported this pass.
@@ -69,6 +69,7 @@ pub struct TransformOverlay<'a, W> {
     menu_rows: &'a [Entry<String>],
     reach: TransformReach,
     rotate_zone: RotateZone,
+    rotate_pointer_reach: Option<BoundsReach>,
     id: IdSource,
 }
 
@@ -84,6 +85,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             menu_rows: &[],
             reach: TransformReach::Box,
             rotate_zone: RotateZone::Outside,
+            rotate_pointer_reach: None,
             id: IdSource::Auto,
         }
     }
@@ -128,6 +130,15 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         self
     }
 
+    /// Where the rotate pointer shows over the outside in [`RotateZone::Outside`]
+    /// ([`TransformBox::rotate_pointer_reach`]): within `reach` of the box's upright screen bounds, or anywhere with ⌘
+    /// (Ctrl off macOS) or Shift held, and the arrow beyond. `None` (the default): near the corners only.
+    #[must_use]
+    pub fn rotate_pointer_reach(mut self, reach: Option<BoundsReach>) -> Self {
+        self.rotate_pointer_reach = reach;
+        self
+    }
+
     /// The app's own box rules in place of [`TransformSession::box_rules`]: a 45° rotate step, a Move tool's rules.
     /// The session's mode and what it allows still win.
     #[must_use]
@@ -164,6 +175,9 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             .id_source(self.id);
         if let Some(mods) = self.mods {
             tbox = tbox.mods(mods);
+        }
+        if let Some(reach) = self.rotate_pointer_reach {
+            tbox = tbox.rotate_pointer_reach(reach);
         }
         let shown = tbox.show_at(ui, rect);
         out.edits.extend(shown.edit.events.iter().cloned().map(TransformEdit::Box));
