@@ -7,6 +7,7 @@ use craft_drawingml::chart::write::sidecar_part;
 
 pub(crate) use craft_drawingml::chart::read::MAX_PRESENTATION_CHART_POINTS;
 
+use super::objects::safe_rel;
 use crate::chart::Chart;
 
 /// The chart a graphic frame points at. A chart that would cross the presentation's point or
@@ -51,8 +52,8 @@ pub(crate) fn frame_chart(imp: &mut super::Imp, part: &super::Part, rid: &str, u
     Some(c)
 }
 
-const MAX_KEPT_PARTS: usize = 256;
-const MAX_KEPT_DEPTH: usize = 8;
+pub(super) const MAX_KEPT_PARTS: usize = 256;
+pub(super) const MAX_KEPT_DEPTH: usize = 8;
 pub const MAX_KEPT_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 
 /// Relationships and parts a chart points at, so a later save can write them back.
@@ -105,10 +106,6 @@ pub(crate) fn capture_kept(imp: &mut super::Imp, chart_part: &str) -> crate::cha
     imp.kept_sidecar_bytes += rel_total;
     imp.kept_charts.insert(key, kept.clone());
     kept
-}
-
-fn safe_rel(id: &str, ty: &str, target: &str) -> bool {
-    [id, ty, target].iter().all(|s| !s.is_empty() && s.len() <= 4096 && !s.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '\'')))
 }
 
 /// `true` when `part` is stored (now or from an earlier relationship).
