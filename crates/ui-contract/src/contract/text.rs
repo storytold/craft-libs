@@ -821,18 +821,8 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         .map(|press| press.origin)
         .filter(|at| core.visible.contains(*at));
     let by_pointer = by_pointer || (decl.options.pointer_caret_on_focus && press.is_some());
-    // A field that scrubs takes the focus when the click is released, a pass after the press, so the press is gone
-    // here: a click that brought the focus to a `pointer_caret_on_focus` part puts its caret where the pointer is, as a
-    // press on the text of a field that does not scrub does.
-    let clicked_in = decl.options.pointer_caret_on_focus
-        && scrubs
-        && arrived_before
-        && !access_selected
-        && !select_all
-        && crate::runtime::focus::focused_rec(&ctx)
-            .and_then(|rec| crate::runtime::focus::origin(&ctx, &rec))
-            .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Press);
-    let caret_at = frame.pos.filter(|at| clicked_in && core.visible.contains(*at));
+    let caret_at =
+        (scrubs && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
     let by_pointer = by_pointer || caret_at.is_some();
     if arrived_before && !access_selected {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
@@ -901,6 +891,17 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         }
     }
     PreparedText { widget, out, read_only, list_open, caret_visible, commit_now, was_focused, window_blur, menu_open: held, left_for_part }
+}
+
+/// Where a click that brought the focus to a `pointer_caret_on_focus` part of a scrubbing field puts its caret: the
+/// pointer, inside the part's `visible` rect. Such a field takes the focus when the click is released, a pass after the
+/// press, so the press is gone; the caret goes where the pointer is, as a press on the text of a field that does not
+/// scrub puts it.
+fn clicked_caret(ctx: &egui::Context, decl: &TextPart, pointer: Option<egui::Pos2>, visible: egui::Rect) -> Option<egui::Pos2> {
+    let by_press = crate::runtime::focus::focused_rec(ctx)
+        .and_then(|rec| crate::runtime::focus::origin(ctx, &rec))
+        .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Press);
+    pointer.filter(|at| decl.options.pointer_caret_on_focus && by_press && visible.contains(*at))
 }
 
 /// Places the caret of the text part's widget `widget` as focus arrives on the part: where the codec puts it, or over

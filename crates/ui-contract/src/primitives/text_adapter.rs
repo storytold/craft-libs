@@ -589,6 +589,16 @@ fn keep_focus_and_place_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, 
     }
 }
 
+/// Puts the caret of a focused part at `input.caret_at`, the click that brought the focus to a part that keeps a clicked
+/// caret (`TextOptions::pointer_caret_on_focus`) while the press itself went to its component.
+fn place_clicked_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: &text_edit::Shown) {
+    if let Some(at) = input.caret_at.filter(|_| shown.focused) {
+        let near = at.clamp(input.rect.min, input.rect.max);
+        let caret = shown.galley.cursor_from_pos(near - shown.galley_pos).index.0;
+        select(ctx, widget, caret, caret);
+    }
+}
+
 pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {
     let (ctx, widget) = (input.ctx, text_id(input.id, input.key));
     let focused_before = input.focused;
@@ -754,11 +764,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
-    if let Some(at) = input.caret_at.filter(|_| shown.focused) {
-        let near = at.clamp(input.rect.min, input.rect.max);
-        let caret = shown.galley.cursor_from_pos(near - shown.galley_pos).index.0;
-        select(ctx, widget, caret, caret);
-    }
+    place_clicked_caret(ctx, widget, &input, &shown);
     if let Some((caret, anchor)) = kept
         && selection(ctx, widget).is_some_and(|(at, _)| (caret.min(anchor)..=caret.max(anchor)).contains(&at))
     {

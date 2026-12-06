@@ -435,7 +435,12 @@ pub struct ListRow<'a> {
     #[prop(name = "thumb_height")]
     pub(super) thumb: ThumbSize,
     pub(super) thumb_aspect: ThumbAspect,
-    /// The first thumbnail's picture shape when the thumbnails fit into the size's square box (`thumb_fit`).
+    /// The thumbnails' pictures keep their own shape: each fits into the square box of the row's thumbnail size
+    /// (`size.thumb.fit`), its longer side the box's side, the given aspect the first one's shape, and the frame hugs it. The
+    /// row stands as tall as its tallest picture and the room around it (a Layers panel's layer pictures), and a
+    /// clipped row's thumbnail moves right by half its box. Works with [`thumb`](Self::thumb) and
+    /// [`thumb_height`](Self::thumb_height), in either order.
+    #[prop(name = "thumb_fit")]
     pub(super) fit: Option<ThumbAspect>,
     /// Fitted thumbnails stand the row as tall as their box, not their tallest picture (`thumb_box_high`).
     pub(super) fit_box_high: bool,
@@ -770,17 +775,6 @@ impl<'a> ListRow<'a> {
     pub fn thumb_aspect(mut self, size: ThumbSize, aspect: ThumbAspect, paint: impl FnOnce(&ContentPainterCx, Rect) + 'a) -> Self {
         self = self.thumb(size, paint);
         self.thumb_aspect = aspect;
-        self
-    }
-
-    /// The thumbnails' pictures keep their own shape: each fits into the square box of the row's thumbnail size
-    /// (`size.thumb.fit`), its longer side the box's side, `aspect` the first one's shape, and the frame hugs it. The
-    /// row stands as tall as its tallest picture and the room around it (a Layers panel's layer pictures), and a
-    /// clipped row's thumbnail moves right by half its box. Works with [`thumb`](Self::thumb) and
-    /// [`thumb_height`](Self::thumb_height), in either order.
-    #[must_use]
-    pub fn thumb_fit(mut self, aspect: ThumbAspect) -> Self {
-        self.fit = Some(aspect);
         self
     }
 

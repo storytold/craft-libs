@@ -68,7 +68,7 @@ fn layer_picture() -> PicturePaint {
 /// A frame's shape cell with no picture yet: the mid grey of the document outside the frame, the same in every theme.
 const FRAME_SHAPE_GREY: Color32 = Color32::from_gray(128);
 /// An empty frame's content cell: a plain white placeholder, the same in every theme.
-const FRAME_PLACEHOLDER: Color32 = Color32::WHITE;
+const FRAME_PLACEHOLDER: Color32 = Color32::from_gray(255);
 
 /// A data colour as the painter takes it.
 pub(super) fn paint_color(color: Rgba) -> Color32 {
