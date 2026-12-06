@@ -141,6 +141,9 @@ pub struct ClassFile {
     pub annotations: Vec<String>,
     /// Bootstrap method handle and static arguments, indexed by dynamic pool constants.
     pub bootstrap_methods: Vec<(u16, Vec<u16>)>,
+    pub deprecated: bool,
+    /// The `Synthetic` attribute (separate from the access flag).
+    pub synthetic_attr: bool,
     pub pool: Vec<Const>,
     pub warnings: Vec<String>,
 }
@@ -470,6 +473,8 @@ pub fn parse(data: &[u8]) -> Result<ClassFile, FormatError> {
     let mut inner_classes = Vec::new();
     let mut annotations = Vec::new();
     let mut bootstrap_methods = Vec::new();
+    let mut deprecated = false;
+    let mut synthetic_attr = false;
     for a in &attrs {
         match a.name {
             "SourceFile" => {
@@ -489,6 +494,8 @@ pub fn parse(data: &[u8]) -> Result<ClassFile, FormatError> {
             "InnerClasses" => inner_classes = parse_inner_classes(a.info, &mut names),
             "RuntimeVisibleAnnotations" => annotations.extend(parse_annotation_types(a.info, &mut names, "runtime")),
             "RuntimeInvisibleAnnotations" => annotations.extend(parse_annotation_types(a.info, &mut names, "class")),
+            "Deprecated" => deprecated = true,
+            "Synthetic" => synthetic_attr = true,
             _ => {}
         }
     }
@@ -508,6 +515,8 @@ pub fn parse(data: &[u8]) -> Result<ClassFile, FormatError> {
         inner_classes,
         annotations,
         bootstrap_methods,
+        deprecated,
+        synthetic_attr,
         pool,
         warnings,
     })
