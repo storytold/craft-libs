@@ -4,6 +4,29 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: one unsaved-changes dialog
+
+- `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
+  changes", standing Don't Save, Cancel, Save from the start edge on Windows, macOS and Linux. Other dialogs keep the
+  platform's order. Save is the default; Don't Save never has the focus first.
+- Revert asks Cancel, then Revert in the danger look. Cancel has the focus first and Enter answers nothing; Escape
+  answers Cancel. A programmatic OK still answers Revert (`CloseAnswer::DontSave`).
+- Shown without an `opened` binding, the question opens every time it is shown, so the next question after an answer
+  opens without an id of its own.
+- Removed the style knobs `document_wording`, `title`, `message`, `note`, `icon` and `dont_save_label`, and the words
+  `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
+  `craft_ui::dialog`.
+
+### craft-cdr
+
+- Text of versions 7 to 15 reads as `Object::Text`, with its paragraphs, runs, fonts, sizes and colors. A match on
+  `Object` that lists every variant needs a `Object::Text` arm.
+- `Limits::text` caps the paragraphs, characters and character styles of all text in a read. A text in a clipped group
+  is charged again for each container that names the group, together with the frames of its record. A `Limits`
+  written as a struct literal adds `text`, or ends with `..Limits::default()`.
+- `Drawing::left_out` (`LeftOut`) counts the objects left out by kind (text, bitmaps, linked groups, other) and the clipping containers
+  that lost what they clip. A `Drawing` written as a struct literal adds `left_out: LeftOut::default()`.
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
@@ -16,6 +39,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
   and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
 
+### craft-platform file watching
+
+- `watch::FileWatch` hears of changes from the system instead of polling: with the new
+  `watch-events` feature, on by default, its worker watches each watched file's folder through
+  `notify` (ReadDirectoryChangesW, inotify, FSEvents, kqueue) and looks at the files when
+  something there changes, plus every 2 s for network drives and dropped events. A folder it
+  can't watch is polled every 250 ms as before. An app that turns the feature off (no default
+  features on `craft-platform`) polls as before.
+
 ### StencilCraft document model
 
 - Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs
@@ -24,6 +56,62 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The native header now uses format version 2. This pre-release format supersedes the earlier
   schema: readers reject version 1 and other unsupported versions. Builds predating this change
   cannot open version 2 files.
+
+### mesh-ops
+
+- `Mesh::append` now returns `Result<()>`, and callers must handle or propagate it. It returns
+  `GeomError::Invalid` for a mesh it previously appended without checks, such as one with a
+  partial triangle or a nonempty UV array shorter than its vertex array, or a result with more than
+  `MAX_TRIANGLES` (20,000,000) triangles, and `GeomError::OutOfMemory` when reserving the
+  receiving mesh's buffers or a temporary copy fails. A returned error leaves the mesh's contents
+  unchanged.
+- New `Mesh::append_all(parts)` appends each part of any iterable of `Mesh` or `&Mesh` in order, as
+  `Mesh::append` does, and checks the receiving mesh's indices and submeshes once, before the first
+  part, instead of once per part. Before, merging many parts meant calling `Mesh::append` in a loop.
+  Now every plain `Mesh::append` call checks every index and submesh of both meshes, so repeated
+  calls rescan the receiver each time and the cost of a loop grows with the receiver's size. Callers
+  that append many parts in a loop should call `Mesh::append_all` once instead. If a part fails, the
+  parts before it stay appended and the failing part leaves the mesh as it was before it.
+- When both meshes have vertices and only one has UVs, normals or tangents, `Mesh::append` fills
+  or computes the missing attribute for the other side instead of concatenating the arrays as
+  supplied. A side that has tangents but no normals gets computed normals and rebuilt tangents,
+  so supply normals with custom tangents to keep them. When either side has tangents, the result
+  gets zero-filled UVs even if neither input had UVs. None of this runs when either mesh has no
+  vertices.
+- When a mesh with submeshes has no material list and the other mesh contributes materials or
+  submeshes, `Mesh::append` gives it an unnamed material entry, so each side's submeshes keep
+  their own material. Material indices of the appended mesh shift by the receiving mesh's entry
+  count, including that unnamed entry.
+- `primitives::udim_plane`, `primitives::material_ball` and `primitives::crate_scene` now return
+  `Result<Mesh>` instead of `Mesh`, and callers must handle or propagate it.
+  `primitives::builtin` still returns `Option<Mesh>` and returns `None` when one of them fails;
+  call the constructor directly to read the error.
+- `Mesh::map_material_uvs` and `Mesh::map_material_uvs_with` now return `Result<()>` instead of
+  `()`, and callers must handle or propagate it; ignoring it is an `unused_must_use` warning.
+  Before, they never failed: an invalid mesh, a material that shares triangles with another material
+  or a map that returned a NaN UV was remapped anyway and could leave the mesh broken. Now they run
+  a relaxed check, `Mesh::validate` except that absent normals or tangents are allowed and stay
+  absent, and return `GeomError::Invalid` and leave the mesh unchanged when it fails, `m` is not a
+  material of the mesh, a submesh starts or ends inside a triangle, another material also lists one
+  of the material's triangles, the remap could push a vertex index past `u32`, or the map returns a
+  non-finite UV. A mesh without normals or tangents is remapped but still fails `Mesh::validate`
+  afterwards. To migrate, add `?` (or handle the error) at each call; no crate in this repository
+  outside mesh-ops calls either function.
+- After a remap, the tangents of the material's vertices are computed again from the new UVs, so
+  a map that turns or mirrors the UVs no longer leaves tangents along the old U axis. A map that
+  leaves every UV as it was keeps the stored tangents, and other materials keep theirs. Where the
+  new tangent frames differ between the corners of one vertex (a mirrored UV, for example), the
+  vertex is split and the copy is appended to the mesh, so the vertex count can grow
+  by more than the shared vertices the remap already duplicated. Callers that keep per-vertex
+  data beside the mesh must expect appended vertices and re-indexed triangles of the material.
+- `Mesh::uv_tiles` returns no tiles for a mesh without one UV per vertex, or with normals, tangents
+  or colors that are present but not one per vertex. Before, it listed tiles from the UVs it could
+  read. `Mesh::map_material_uvs` and `map_material_uvs_with` also return an error for such a mesh.
+  A mesh without normals, tangents or colors still lists its tiles, and a remap accepts it: copies
+  leave the absent arrays absent, and a mesh without tangents has none recomputed.
+- `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
+  `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
+  overflowing. The remaps rely on this check.
 
 ## v0.1.0 — 2026-10-12
 
