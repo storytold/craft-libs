@@ -277,3 +277,22 @@ fn og_joins_two_names() {
     assert_eq!(aa_og("Jeg traff Petra å Petter i går.", nb()), [("å".to_string(), "og".to_string())]);
     assert!(aa_og("Prøv å Google det.", nb()).is_empty());
 }
+
+#[test]
+fn a_missing_aa_before_an_infinitive() {
+    for (text, lang, covered, fix) in [
+        ("Hun foretrekker lese romaner.", nb(), "lese", "å lese"),
+        ("Vi begynte danse.", nb(), "danse", "å danse"),
+        ("Han pleier skrive om kvelden.", nb(), "skrive", "å skrive"),
+        ("Ho likar snakka.", nn(), "snakka", "å snakka"),
+    ] {
+        let found = aa_og(text, lang);
+        assert!(found.iter().any(|(c, f)| c == covered && f == fix), "{text}: {found:?}");
+    }
+    // Noun objects: `kaffe` has no verb forms, `hage` a plural in `-r` but no past tense.
+    // Verbs that take a bare infinitive are no trigger.
+    for text in ["Jeg liker kaffe.", "Jeg liker hage.", "Hun kan lese.", "Vi lar dem danse."] {
+        assert!(aa_og(text, nb()).is_empty(), "{text}: {:?}", aa_og(text, nb()));
+    }
+    assert!(check_in_with("Vi begynte danse.", nb(), &AffixDict::default()).is_empty());
+}

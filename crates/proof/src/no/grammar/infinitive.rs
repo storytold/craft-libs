@@ -11,6 +11,12 @@
 //! - **The infinitive after `å`** (`begynte å leser` → `å lese`, `å tenkte` → `å tenke`), when the
 //!   dictionary knows both forms. An adverb between `å` and the verb (`å heller lese`) and the noun
 //!   `å` (a stream: `den lille å renner`) stay quiet. Off without a dictionary.
+//! - **A missing `å`** after a verb that takes one (`foretrekker lese` → `foretrekker å lese`).
+//!   Only when the dictionary shows the next word is a verb: it knows a present tense (`leser`)
+//!   and a past tense (`leste`, `danset`, `prøvde`) for it, or it is a common strong verb. A noun
+//!   object (`liker kaffe`, `liker hage`, with `hager` but no `haget`) stays quiet, and so do the
+//!   verbs that take a bare infinitive (`kan lese`, `ser dem danse`, `lar ham gå`), which are no
+//!   trigger. Off without a dictionary.
 
 use super::{FUNCTION_WORDS, PHRASE_ADJECTIVES, Variety, initial_capital, issue, may_start_sentence, say};
 use crate::Issue;
@@ -280,6 +286,54 @@ fn infinitive_after_aa(text: &str, ws: &[(usize, usize)], v: Variety, lang: Proo
     }
 }
 
+/// Common strong verbs, whose past tense isn't built with `-te`, `-de` or `-et` (`skrive`,
+/// `skrev`), Bokmål and Nynorsk. Short ones (`gå`, `se`) have no `-e` to test and are left out.
+const STRONG_INFINITIVES: &[&str] = &[
+    "skrive", "drikke", "synge", "finne", "sitte", "ligge", "komme", "springe", "hjelpe", "bite", "gripe", "rive", "skyte", "flyte", "fryse",
+    "bryte", "sove", "vinne", "binde", "spinne", "stjele", "bære", "skjære", "treffe", "falle", "holde", "henge", "gråte", "vite", "drive", "klyve",
+    "nyte", "svømme", "sitje", "liggje", "drikka", "synga", "finna", "koma", "hjelpa", "vinna", "falla", "halda",
+];
+
+/// Is `w`, not after `å`, an infinitive by what `d` knows: a present tense and a past tense of it,
+/// a strong verb whose present tense it knows, or a Nynorsk `a`-verb with its present in `-ar`? A noun ending in `-e` has a plural in `-r`
+/// (`hager`) but no past tense, and a bare noun object (`kaffe`) usually neither.
+fn is_verb_infinitive(w: &str, v: Variety, d: &AffixDict) -> bool {
+    if d.is_empty() || !w.chars().all(char::is_lowercase) || w.chars().count() < 3 || !d.check(w) {
+        return false;
+    }
+    let stem = match v {
+        Variety::Bokmal => w.strip_suffix('e'),
+        Variety::Nynorsk => w.strip_suffix('e').or_else(|| w.strip_suffix('a')),
+    };
+    let Some(stem) = stem.filter(|s| s.chars().count() >= 2) else { return false };
+    if FUNCTION_WORDS.contains(&w) || PHRASE_ADJECTIVES.contains(&w) {
+        return false;
+    }
+    let present = d.check(&format!("{w}r")) || (v == Variety::Nynorsk && [format!("{stem}ar"), format!("{stem}er")].iter().any(|p| d.check(p)));
+    // A Nynorsk `a`-verb's past tense is its infinitive (`snakka`): its present in `-ar`
+    // (`snakkar`) is the evidence, which nouns in `-a` don't have (`sofaer`).
+    let a_verb = v == Variety::Nynorsk && w.ends_with('a') && d.check(&format!("{w}r"));
+    let past = a_verb || STRONG_INFINITIVES.contains(&w) || ["te", "de", "et"].iter().any(|e| d.check(&format!("{stem}{e}")));
+    present && past
+}
+
+/// `foretrekker lese` → `foretrekker å lese`.
+fn missing_aa(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &AffixDict, out: &mut Vec<Issue>) {
+    if d.is_empty() {
+        return;
+    }
+    for pair in ws.windows(2) {
+        let [(a0, b0), (a1, b1)] = pair else { continue };
+        let (Some(w0), Some(gap), Some(w1)) = (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1)) else { continue };
+        if gap != " " || !TAKES_INFINITIVE.contains(&w0.to_lowercase().as_str()) || !is_verb_infinitive(w1, v, d) {
+            continue;
+        }
+        let fixed = format!("å {w1}");
+        let message = say(v, &format!("Infinitiv etter «{w0}» tar «å»: «{w0} {fixed}»"), &format!("Infinitiv etter «{w0}» tek «å»: «{w0} {fixed}»"));
+        out.push(issue(*a1, *b1, message, vec![fixed], lang));
+    }
+}
+
 /// `Petra å Petter` → `Petra og Petter`: `å` never stands between two names.
 fn og_between_names(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
     for (k, t) in ws.windows(3).enumerate() {
@@ -308,4 +362,5 @@ pub(super) fn check(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
     og_between_names(text, ws, v, lang, out);
     aa_before_infinitive(text, ws, v, lang, d, out);
     infinitive_after_aa(text, ws, v, lang, d, out);
+    missing_aa(text, ws, v, lang, d, out);
 }
