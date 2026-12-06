@@ -100,6 +100,12 @@ impl ChildStarts {
 /// along each axis the area scrolls, never below zero. `WhenScrolling` adds it only where the content alone overflows
 /// the view, as `overflow_inset` reads it; with no child noted there is no room.
 pub(super) fn past_end_room(scroll: Scroll, extent: Vec2, view: Vec2, last_start: Option<Vec2>) -> Vec2 {
+    if scroll.past_end != PastEnd::None {
+        eprintln!(
+            "DIAG room_past_the_end_lets_the_last_child_reach_the_view_start_and_none_past_a_tall_one: past_end_room {:?} content {extent:?} view {view:?} last start {last_start:?}",
+            scroll.past_end
+        );
+    }
     let Some(last) = last_start else { return Vec2::ZERO };
     let room = |on: bool, extent: f32, view: f32, last: f32| {
         let adds = match scroll.past_end {

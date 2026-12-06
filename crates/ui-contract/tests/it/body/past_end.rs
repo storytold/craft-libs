@@ -42,6 +42,15 @@ impl Column {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             Slab::new(ContainerProps::new().scroll(Scroll::vertical().past_end(self.past_end))).id_salt("column").show(ui, |ui, cx| {
                 self.view.set(cx.rect);
+                if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+                    eprintln!(
+                        "DIAG room_past_the_end_lets_the_last_child_reach_the_view_start_and_none_past_a_tall_one: real run of {:?} in pass {}, view {:?}, heading to {:?}",
+                        self.past_end,
+                        ui.ctx().cumulative_pass_nr(),
+                        cx.rect,
+                        cx.scroll_position()
+                    );
+                }
                 for (at, &height) in self.heights.iter().enumerate() {
                     Lazy::new(at, height).reveal(self.reveal.get() == Some(at)).show(ui, |ui| {
                         let start = ui.max_rect().min.y;
