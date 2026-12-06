@@ -3485,7 +3485,9 @@ dependencies = [
  "craft-xml",
  "craft-zip",
  "miniz_oxide 0.9.1",
+ "rayon",
  "serde_json",
+ "zlib-rs",
 ]
 
 [[package]]
