@@ -15,10 +15,10 @@ use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionPr
 /// The drawing rules are [`OutlineDraft`]'s with [`DraftKind::Polygonal`]: Shift (without Alt) puts the new vertex in
 /// the nearest of eight directions from the last vertex (not the first vertex), an Alt drag draws freehand. The first
 /// click latches the operation (Alt with nothing selected is New). The outline closes on a click near the first
-/// vertex (3 or more; within 3 screen points of it on both axes, a 7 x 7 square), on a click at the last, on Enter or
-/// a double-click. Backspace, Delete or a secondary click
-/// retract the last vertex (the last one cancels): the tool takes the secondary button while an outline is open, so
-/// the app calls nothing and shows no context menu then. Escape cancels, between clicks and during a press alike; a
+/// vertex (3 or more; within 3 screen points of it on both axes, a 7 x 7 square, smaller for an outline under 12
+/// points across so its corners stay vertices), on a click at the last, on Enter or a double-click. Backspace, Delete
+/// or a secondary click retract the last vertex (the last one cancels): the tool takes the secondary button while an
+/// outline is open, so the app calls nothing and shows no context menu then. Escape cancels, between clicks and during a press alike; a
 /// document change or [`reset`](Self::reset) drops it. While an outline is open, hovering near the canvas edge
 /// scrolls the view toward it (`CanvasTool::autoscrolls_on_hover`).
 ///

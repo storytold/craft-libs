@@ -64,7 +64,9 @@ impl DraftReach {
     }
 
     /// The same reach with the first vertex's zone a square: a press up to `close` screen points
-    /// off it on both axes closes.
+    /// off it on both axes closes. As the round zone, the square shrinks to a quarter of the
+    /// outline's narrower side on screen when that is smaller, so a small outline's corners stay
+    /// vertices.
     pub const fn square(self) -> Self {
         Self { square: true, ..self }
     }
