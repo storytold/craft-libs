@@ -44,5 +44,5 @@ fn hex_field_hash(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 /// `field` in a row named `label` with the `#` side label the scope's hex fields take before them.
 fn in_row(ui: &mut Ui, label: &'static str, mut field: impl FnMut(&mut Ui) -> StoryOutput) -> StoryOutput {
-    Field::new(label).side(HexField::hash_label(ui)).show(ui, |ui, _| field(ui)).inner.unwrap_or_default()
+    Field::new(label).side(HexField::hash_label_in(ui)).show(ui, |ui, _| field(ui)).inner.unwrap_or_default()
 }
