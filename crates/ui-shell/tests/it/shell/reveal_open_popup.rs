@@ -5,13 +5,14 @@
 use craft_behavior::MotionMode;
 use craft_ui::contract::{Bind, Entry, Show as _};
 use craft_ui::pickers::Select;
-use craft_ui::runtime::env::{RootEnv, WindowKey};
+use craft_ui::runtime::env::{RevealEdge, RootEnv, WindowKey};
 use craft_ui::runtime::focus::{KeyUse, host_canvas};
+use craft_ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
 use craft_ui::runtime::overlay::{OpenFilter, any_open};
 use craft_ui::shell::{AppShell, ScreenMode, Slot};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
-use egui::{Event, Pos2, Rect, Sense, pos2, vec2};
+use egui::{Event, Pos2, Rect, Sense, ViewportId, pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -160,6 +161,22 @@ fn an_open_list_closes_when_the_edge_reveal_is_turned_off() {
     window.frame(vec![moved(edge)]);
     assert_eq!(window.after(1.0), ["panels"], "turned on again, the end edge reveals the dock");
     assert!(!window.list_open(), "the list stays closed when the dock shows again");
+}
+
+/// A reveal request for the start edge moves the reveal away from the end dock before the pass tracks it; the list
+/// opened in the end dock closes all the same.
+#[trial]
+fn an_open_list_closes_when_a_request_reveals_the_other_edge() {
+    let mut window = Window::new(false);
+    window.open_list();
+    request_chrome_toggle(&window.frames.ctx, ViewportId::ROOT, ChromeToggle::Reveal(Some(RevealEdge::Start)));
+    assert!(window.after(0.0).is_empty(), "the end dock hides; the window has nothing at the start edge");
+    assert!(!window.list_open(), "the list closed with the dock");
+    let edge = window.end_strip();
+    window.frame(vec![moved(edge)]);
+    assert_eq!(window.after(1.0), ["panels"], "the end edge reveals the dock again");
+    assert!(!window.list_open(), "the list stays closed when the dock shows again");
+    assert_eq!(window.value.get(), 0, "nothing was chosen");
 }
 
 #[trial]
