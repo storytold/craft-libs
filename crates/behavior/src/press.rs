@@ -102,6 +102,9 @@ pub struct PointerSample {
     /// Whether this reading includes a valid rotation axis: `Some(true)` includes a measured
     /// zero, `Some(false)` means no reading, and `None` means the producer cannot establish it.
     /// Numeric zero alone says nothing about a device's capabilities.
+    /// A runtime may interpolate the numeric rotation between producer readings while taking
+    /// availability from its target reading; availability does not certify each intermediate
+    /// angle as a direct measurement.
     pub rotation_available: Option<bool>,
     /// The eraser end of a pen.
     pub eraser: bool,

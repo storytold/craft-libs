@@ -155,6 +155,9 @@ impl PenPass {
     /// one reading each and the last move takes the latest. A move between two readings takes the pressure and tilt
     /// between them, the rotation between them the short way round, and the nearer one's end. A pass with no new
     /// reading repeats the current one.
+    /// Rotation availability belongs to the target reading, not to the interpolated angle. The
+    /// legacy interpolation also blends an absent or unknown endpoint's numeric placeholder;
+    /// only a move paired exactly to a reading has that reading's measured angle.
     pub(crate) fn paired(&self, nr: usize, moves: usize) -> Option<PointerSample> {
         let Some(&first) = self.samples.first() else { return self.current };
         let start = self.before.unwrap_or(first);
