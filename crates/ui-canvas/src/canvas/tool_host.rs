@@ -119,6 +119,7 @@ use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Variant;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportId};
 use std::cell::RefCell;
+use std::ops::Range;
 
 /// A pointer event or held key from automation, handed to the window host's injected input with
 /// [`ToolHost::inject`] and delivered one step per pass in the order injected, as the pointer and the keyboard would
@@ -424,31 +425,52 @@ struct HostState {
     /// The tip the tool's last hover asked for: the tool answers again only when the pointer moves, so it stands
     /// while the pointer rests, until a press, a gesture or the pointer leaving drops it.
     tip: Option<Tooltip>,
-    /// The box the running gesture's last press or drag asked for (its hud, its readout): a pass with neither, where
-    /// the pointer rested or something else repainted, shows it again, so the box does not blink out between moves.
+    /// The box the running gesture's last press or drag asked for (its hud, its readout) and the lines and measures
+    /// it marked: a pass with neither, where the pointer rested or something else repainted, shows them again, so they
+    /// do not blink out between moves.
     gesture_box: Option<GestureBox>,
     /// A press ran since the last hover: the next resting pass hovers at the pointer even when it did not move, so the
     /// tool answers again for where the pointer rests and the tip the press dropped comes back.
     rehover: bool,
+    /// A `Removed` cancel ended the gesture while its drag session ran on, with the count of sessions started on the
+    /// context then: [`ToolHost::cancel`] ends that session while no later one has started.
+    detached_session: Option<u64>,
 }
 
-/// The rows a gesture's press or drag asked to show beside the pointer.
+/// The rows a gesture's press or drag asked to show beside the pointer, and the snap lines and measures it marked.
 #[derive(Clone, Debug, Default)]
 struct GestureBox {
     hud: Option<Vec<(Label, String)>>,
     readout: Option<Vec<(Label, String)>>,
+    snapped: Vec<SnapLine>,
+    measures: Vec<Measure>,
 }
 
 /// The gesture's box stands between its moves: a pass whose press or drag `answered` keeps what it asked for, one with
-/// neither shows the last box again. The box ends with the gesture.
-fn keep_gesture_box(state: &mut HostState, requests: &mut ToolRequests, answered: bool) {
+/// neither shows the last box again. The lines and measures in `lines` (the last press or drag call's, see
+/// [`Run::mark_gesture_lines`]) stand the same way. All of it ends with the gesture.
+fn keep_gesture_box(state: &mut HostState, requests: &mut ToolRequests, answered: bool, lines: Option<GestureLines>) {
     if state.gesture.is_none() {
         state.gesture_box = None;
-    } else if answered || requests.hud.is_some() || requests.readout.is_some() {
-        state.gesture_box = Some(GestureBox { hud: requests.hud.clone(), readout: requests.readout.clone() });
-    } else if let Some(shown) = state.gesture_box.clone() {
-        requests.hud = shown.hud;
-        requests.readout = shown.readout;
+        return;
+    }
+    let shown = state.gesture_box.get_or_insert_default();
+    if answered || requests.hud.is_some() || requests.readout.is_some() {
+        shown.hud.clone_from(&requests.hud);
+        shown.readout.clone_from(&requests.readout);
+    } else {
+        requests.hud.clone_from(&shown.hud);
+        requests.readout.clone_from(&shown.readout);
+    }
+    match lines {
+        Some(GestureLines { snapped, measures }) => {
+            shown.snapped = requests.snapped.get(snapped).unwrap_or_default().to_vec();
+            shown.measures = requests.measures.get(measures).unwrap_or_default().to_vec();
+        }
+        None => {
+            requests.snapped.extend_from_slice(&shown.snapped);
+            requests.measures.extend_from_slice(&shown.measures);
+        }
     }
 }
 
@@ -546,8 +568,9 @@ impl<'m> ToolHost<'m> {
         ToolHost::default()
     }
 
-    /// Whether the host runs the tool. A disabled host cancels a running gesture and delivers nothing; the press it
-    /// was disabled during stays spent, so enabling the host mid-press starts no gesture.
+    /// Whether the host runs the tool. A disabled host cancels a running gesture and delivers nothing, and ends the
+    /// drag session a `CancelReason::Removed` cancel left running on its canvas, with no gesture running too; the press
+    /// it was disabled during stays spent, so enabling the host mid-press starts no gesture.
     #[must_use]
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.disabled = !enabled;
@@ -695,6 +718,7 @@ impl<'m> ToolHost<'m> {
             ended_session: false,
             hovered: false,
             answered: false,
+            gesture_lines: None,
         };
         run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
         run.hover_scrolls = run.pick_as(None).autoscrolls_on_hover();
@@ -718,8 +742,8 @@ impl<'m> ToolHost<'m> {
             run.keys(&ctx, pass.id, env.direction.is_rtl());
             run.menu_key();
         }
-        let Run { mut response, mut requests, momentary: momentary_tool, hovered, answered, .. } = run;
-        keep_gesture_box(&mut state, &mut requests, answered);
+        let Run { mut response, mut requests, momentary: momentary_tool, hovered, answered, gesture_lines, .. } = run;
+        keep_gesture_box(&mut state, &mut requests, answered, gesture_lines);
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
             let step = frame_step(input.time - state.time.unwrap_or(input.time));
@@ -866,18 +890,31 @@ impl<'m> ToolHost<'m> {
     /// momentary tool the press latched, else `selected`). Call it before the app replaces its tools; it runs against
     /// the canvas of the last pass. Returns whether a gesture was cancelled and its ordered URL requests.
     /// The caller opens each returned URL once through `Cx::open_url` or `BodyCx::open_url`.
+    ///
+    /// It also ends the drag session a `CancelReason::Removed` cancel left running on this canvas, with no gesture
+    /// running too, while the host still records that session; one it no longer records is left to its release. The
+    /// response then reports no cancelled gesture. Only a session the canvas started ends, and no
+    /// press with it. When the gesture asked for a session while another source's session was running, that session
+    /// and its press run on.
     pub fn cancel(self, ctx: &Context, canvas: Id, selected: &mut dyn CanvasTool, reason: CancelReason) -> ToolHostResponse {
         let ToolHost { mut momentary, command_stand_in, alt_stand_in, .. } = self;
         // The press is still held: its later moves and release are not the next gesture's.
-        let taken = with_session(ctx, state_id(canvas), |slot: &mut HostState| {
+        let (taken, detached) = with_session(ctx, state_id(canvas), |slot: &mut HostState| {
             let taken = slot.gesture.take().map(|active| (active, slot.rect, slot.space));
             slot.spent |= taken.is_some();
             // A cancelled press of the momentary Hand is no click: its release opens no menu.
             if taken.is_some() {
                 slot.secondary = None;
             }
-            taken
+            (taken, std::mem::take(&mut slot.detached_session))
         });
+        // The session a `Removed` cancel left running ends with the host's cancel too, also when a press of another
+        // button began a gesture meanwhile; a gesture that runs a session itself ends it below.
+        let taken_started = taken.as_ref().is_some_and(|(active, _, _)| active.started);
+        // Only the canvas's own session ends, and no press: the press that began it ended with the `Removed` cancel.
+        if !taken_started && let Some(started) = detached {
+            drag::end_detached(ctx, canvas, started);
+        }
         let Some((active, rect, space)) = taken else { return ToolHostResponse::default() };
         // A press that latched a stand-in ran without the momentary set, so the stand-in comes first.
         let stand_in = match active.stand_in {
@@ -898,9 +935,10 @@ impl<'m> ToolHost<'m> {
             .down(&down)
             .caps_lock(lock_keys::caps_lock(ctx));
         tool.cancel(reason, &mut cx);
-        // The runtime ends a session only on its button's release, Escape or blur: a cancel made here ends it too.
+        // The runtime ends a session only on its button's release, Escape or blur: a cancel made here ends it too. A
+        // session another source ran when the tool asked for one is not the gesture's, and runs on.
         if active.started {
-            drag::cancel(ctx, reason);
+            drag::cancel_from(ctx, canvas, reason);
         }
         let requests = cx.take_requests();
         if let Some(view) = requests.view {
@@ -1147,6 +1185,22 @@ struct Run<'a, 't> {
     ended_session: bool,
     /// The tool had a press or a drag call this pass: what it asked to show beside the pointer replaces the gesture's box.
     answered: bool,
+    /// Where the snap lines and measures of the pass's last press or drag call sit in `requests`.
+    gesture_lines: Option<GestureLines>,
+}
+
+/// Removes `range` from `items`; a range that no longer fits (nothing else removes from them) removes nothing.
+fn cut<T>(items: &mut Vec<T>, range: Range<usize>) {
+    if range.start <= range.end && range.end <= items.len() {
+        items.drain(range);
+    }
+}
+
+/// The snap lines and measures one press or drag call added, as ranges of the pass's `requests`.
+#[derive(Clone, Debug)]
+struct GestureLines {
+    snapped: Range<usize>,
+    measures: Range<usize>,
 }
 
 impl<'a, 't: 'a> Run<'a, 't> {
@@ -1325,14 +1379,19 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.ending = Some(id);
         self.pending_drag = None;
         self.answered = true;
+        self.mark_gesture_lines();
         let mut action = self.call_as(who, Some(pointer), |tool, cx| tool.press(&pointer, cx));
+        self.close_gesture_lines();
         if action == ToolAction::Ignored
             && who.is_none()
             && let Some(key) = self.stand_for(&pointer)
         {
             who = Some(key);
             self.pending_drag = None;
+            // What the tool that ignored the press marked goes with it.
+            self.mark_gesture_lines();
             action = self.call_as(who, Some(pointer), |tool, cx| tool.press(&pointer, cx));
+            self.close_gesture_lines();
         }
         self.ending = None;
         let pending = self.pending_drag.take();
@@ -1367,7 +1426,9 @@ impl<'a, 't: 'a> Run<'a, 't> {
         active.last = pointer;
         active.dragged = true;
         self.answered = true;
+        self.mark_gesture_lines();
         self.call(Some(pointer), |tool, cx| tool.drag(&pointer, cx));
+        self.close_gesture_lines();
         self.report(GesturePhase::Update);
         let who = self.state.gesture.and_then(|active| active.stand_in);
         if self.pick_as(who).autoscrolls() {
@@ -1457,6 +1518,27 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
     }
 
+    /// Before a press or drag call: the lines and measures an earlier press or drag call of the pass marked for an
+    /// earlier pointer sample go, so only the latest sample's show (a tool that takes every move gets several drag calls
+    /// in one pass). What other calls marked, `each_pass` among them, stays.
+    fn mark_gesture_lines(&mut self) {
+        if let Some(GestureLines { snapped, measures }) = self.gesture_lines.take() {
+            cut(&mut self.requests.snapped, snapped);
+            cut(&mut self.requests.measures, measures);
+        }
+        let (snapped, measures) = (self.requests.snapped.len(), self.requests.measures.len());
+        self.gesture_lines = Some(GestureLines { snapped: snapped..snapped, measures: measures..measures });
+    }
+
+    /// After a press or drag call: its lines and measures end here, so what a later call of the pass marks (a key) is
+    /// shown in this pass only.
+    fn close_gesture_lines(&mut self) {
+        if let Some(lines) = self.gesture_lines.as_mut() {
+            lines.snapped.end = self.requests.snapped.len();
+            lines.measures.end = self.requests.measures.len();
+        }
+    }
+
     fn end(&mut self, pointer: ToolPointer) {
         if let Some(active) = self.state.gesture.take() {
             self.ending = Some(active.id);
@@ -1475,6 +1557,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
     }
 
     fn cancel(&mut self, reason: CancelReason) {
+        // Any other cancel (a disabled host) ends the session an earlier `Removed` cancel left running, also when a
+        // press of another button began a gesture meanwhile, so its release over a drop target delivers nothing. A
+        // session started since then is not that one, and the gesture that started it ends it below. Only the canvas's
+        // own session ends, and no press: the press that began it ended with the `Removed` cancel.
+        if reason != CancelReason::Removed
+            && let Some(started) = self.state.detached_session.take()
+        {
+            drag::end_detached(self.ctx, self.canvas, started);
+        }
         if let Some(active) = self.state.gesture.take() {
             self.ending = Some(active.id);
             self.ended_session = active.started;
@@ -1482,9 +1573,16 @@ impl<'a, 't: 'a> Run<'a, 't> {
             self.ending = None;
             self.ended_session = false;
             // The runtime ends a session only on its button's release, Escape or blur; a cancel made here ends it too.
-            // It returns at once when the runtime ended the session already.
-            if active.started {
-                drag::cancel(self.ctx, reason);
+            // It returns at once when the runtime ended the session already. A canvas shown again after a pass away
+            // (`Removed`) leaves the session running: the button still holds it, and its release drops it.
+            // A session another source ran when the tool asked for one is not the gesture's, and runs on.
+            if active.started && reason != CancelReason::Removed {
+                drag::cancel_from(self.ctx, self.canvas, reason);
+            }
+            // [`ToolHost::cancel`] ends that session if it comes before the release.
+            // A gesture without a session of its own keeps the record of one an earlier cancel left running.
+            if active.started && reason == CancelReason::Removed {
+                self.state.detached_session = Some(drag::started(self.ctx));
             }
             self.requests.readout = None;
             self.report(GesturePhase::Cancel);
@@ -1515,6 +1613,11 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
         if press.phase.is_press() {
             self.state.rehover = true;
+        }
+        // Free buttons mean the session a `Removed` cancel left running ended: its button came up. A press of another
+        // button while that one is held keeps the record, so the host's cancel still ends the session.
+        if frame.buttons.is_empty() {
+            self.state.detached_session = None;
         }
         match press.phase {
             PressPhase::Idle => self.state.spent = false,

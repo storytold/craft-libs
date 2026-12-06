@@ -165,8 +165,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             },
             None => stage.session::<Scrolled>(sub(id, "scroll")).clone(),
         };
-        (self.offset, self.offset_x) = if self.scrolls { (scrolled.y, scrolled.x) } else { (0.0, 0.0) };
-        self.anchor = scrolled.anchor.filter(|_| self.scrolls);
+        // A collection in a view's body (a canvas's node graph) never scrolls: the view pans what it shows, and the
+        // body it paints at its own origin (wires, captions) could not follow an offset.
+        let scrolls = self.scrolls && !self.in_view;
+        (self.offset, self.offset_x) = if scrolls { (scrolled.y, scrolled.x) } else { (0.0, 0.0) };
+        self.anchor = scrolled.anchor.filter(|_| scrolls);
         self.anchor_at_read = self.anchor;
         self.offset_at_read = self.offset;
         self.offset_x_at_read = self.offset_x;
@@ -259,7 +262,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.edge_parts(comp, pcx);
         self.row_parts(pcx);
         self.notch = comp.items().wheel_notch(pcx.tokens.typography.body.line_height);
-        if !self.scrolls {
+        if !self.scrolls || self.in_view {
             return;
         }
         let view = self.below_header(pcx.content_rect);
@@ -310,7 +313,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let swallowed = self.scrolls && self.middle_scroll(comp, cx);
         self.offset = self.offset.clamp(0.0, self.max_offset(view));
         let header_held = self.header_step(cx);
-        self.offset_x = self.offset_x.clamp(0.0, f64::from((self.content.x - rect.width()).max(0.0)));
+        self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
         self.open_lead(comp);
         self.follow_lead_source(comp);
         // A lead set in place (from the selection, `open_lead`, a row that left) has not rested yet: a lead that comes
@@ -391,7 +394,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             });
         }
         if let Some(at) = self.page_reveal.take().filter(|&at| layout.shown(at)) {
-            cx.core.reveal = Some(self.screen(&layout, rect, at, ScrollPos::default(), rtl));
+            // A row shown through a view's transform reveals where it shows.
+            let row = self.screen(&layout, rect, at, ScrollPos::default(), rtl);
+            cx.core.reveal = Some(self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max))));
         }
     }
 
@@ -520,7 +525,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let members_ui = C::MEMBERS.then(|| {
                 let builder = UiBuilder::new().max_rect(rows_rect).layout(child::column_layout(rtl)).scope_id(sub(id, "members"));
                 let members_ui = alloc::child(ui, builder);
-                let installed = Env::install_for(&members_ui, base_env.clone());
+                let installed = Env::install_for(&members_ui, base_env.derive_local(|_| {}));
                 (members_ui, installed)
             });
             let mut members = Vec::new();
@@ -646,6 +651,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 };
                 // The height of the leaf of a row with a detail body; the slot is the leaf and the body.
                 let mut leaf_height: Option<f32> = None;
+                // A member measured here is the item its scope shows, as in the pass's own measure, so it ignores
+                // `Component::inert` while the components it measures read it.
+                let member_facts = members_ui.as_ref().map(|(members_ui, _)| install_member_facts(members_ui, item_id, flags, position));
                 // A row is a run or a member, so one of the two is there.
                 if let Some((measure_ui, _)) = row_ui.as_ref().or(members_ui.as_ref()) {
                     // A row this pass measured is placed by that measure. A row it did not measure (one the reveal's
@@ -690,6 +698,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         fit_widest = fit_widest.max(cell_width(&ctx, &mut item, measure_ui, column).unwrap_or_default());
                     }
                 }
+                member_facts.into_iter().for_each(|installed| Env::restore(&ctx, installed));
                 let leaf = leaf_height.map_or(row, |height| Rect::from_min_size(row.min, Vec2::new(row.width(), height)));
                 // A member has no node of its own: it reports as a sub-node of the collection's.
                 let row_node = if C::MEMBERS { super::members::shown_item_node(&ctx, id, &key) } else { item_id };
@@ -901,7 +910,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             && self.scrolls
             && let Some(by) = self.header.reveal_x(part, cx.core.flow.is_rtl())
         {
-            let max = f64::from((self.content.x - self.rows_rect(cx).width()).max(0.0));
+            let max = self.max_offset_x(self.rows_rect(cx).width());
             self.offset_x = (self.offset_x + by).clamp(0.0, max);
             crate::runtime::egui::repaint::request(&cx.core.ctx);
         }
@@ -1227,6 +1236,23 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
         }
     }
     (offset.clamp(0.0, maximum), unpaged)
+}
+
+/// Installs on `members_ui` the facts of the member `item` while the item step measures it there.
+fn install_member_facts(members_ui: &Ui, item: Id, flags: crate::style::Flags, position: access::SetPosition) -> crate::runtime::env::Installed {
+    let facts = ItemFacts {
+        item,
+        flags,
+        position,
+        columns: Vec::new(),
+        toggles: Vec::new(),
+        toggle_keys: Vec::new(),
+        closed_toggles: Vec::new(),
+        aligns: Vec::new(),
+        pressed: None,
+        menu_open: false,
+    };
+    Env::install_for(members_ui, Env::of(members_ui).derive_local(|scoped| scoped.item_facts = Some(Arc::new(facts))))
 }
 
 /// Record the scrolled rows and their header at the same horizontal offset.
