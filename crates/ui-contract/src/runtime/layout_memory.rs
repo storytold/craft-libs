@@ -286,7 +286,12 @@ impl LeastKey {
                             _ => false,
                         }))
             };
-            need.ids.is_subset(&have.ids) && need.calls.iter().all(|(id, calls)| calls.iter().all(|call| made(id, call)))
+            need.ids.is_subset(&have.ids)
+                && need.ids.iter().all(|id| {
+                    let least = unit_least_id(*id);
+                    need.records.get(&least).is_none_or(|record| have.records.get(&least) == Some(record))
+                })
+                && need.calls.iter().all(|(id, calls)| calls.iter().all(|call| made(id, call)))
         })
     }
 }

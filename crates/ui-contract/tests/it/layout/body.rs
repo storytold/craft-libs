@@ -260,6 +260,22 @@ fn kept_leasts_follow_content_that_shows_only_with_no_room() {
     assert_eq!(kept, *rects.borrow(), "the kept leasts give the rects a fresh probe gives");
 }
 
+#[trial]
+fn kept_leasts_follow_content_that_starts_showing_only_with_no_room() {
+    let (below, unbounded) = (Rc::new(Cell::new(LINE)), Rc::new(Cell::new(0.0)));
+    let (mut fixture, rects) = nested_short_rows(Rc::new(Cell::new((100.0, 10.0))), Rc::clone(&below), Rc::clone(&unbounded));
+    fixture.room(Vec2::new(ROOM, 300.0)).settle();
+    unbounded.set(50.0);
+    below.set(2.0 * LINE);
+    fixture.idle(1).settle();
+    let kept = rects.borrow().clone();
+    craft_ui::testing::forget_measurements(fixture.ctx());
+    fixture.idle(1).settle();
+    let [_, _, block] = kept[..] else { panic!("three rects: {kept:?}") };
+    assert!(block.max.x <= ROOM + SLACK, "the row narrows the middle row to fit: {kept:?}");
+    assert_eq!(kept, *rects.borrow(), "the kept leasts give the rects a fresh probe gives");
+}
+
 /// How many ideal measures a `Wrap` answered in measuring runs, without a room and in one.
 #[derive(Default)]
 struct Measures {
