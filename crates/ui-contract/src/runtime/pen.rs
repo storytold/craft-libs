@@ -1,7 +1,7 @@
 //! `PenSource`: the tablet's readings, which the runtime's one pointer feed pairs with each pointer move.
 
 use crate::runtime::pass_state;
-use craft_behavior::PointerSample;
+use craft_behavior::{PointerKind, PointerSample};
 use egui::Context;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -13,6 +13,8 @@ const MOST_QUEUED: usize = 4096;
 struct Readings {
     queued: Vec<PointerSample>,
     current: Option<PointerSample>,
+    // Outer None: no producer event yet; inner None: unknown or conflicting events in this batch.
+    verified_kind: Option<Option<PointerKind>>,
     /// The last reading of the last batch drained: the first move of the next batch starts from it.
     before: Option<PointerSample>,
     barrel: bool,
@@ -36,8 +38,18 @@ impl PenSource {
 
     /// Queues one tablet reading in order; `None` says the pen left the tablet.
     pub fn set(&self, sample: Option<PointerSample>) {
+        self.set_with_verified_kind(sample, sample.map(|_| PointerKind::Pen));
+    }
+
+    /// Records a pen reading and the device origin of the same platform event atomically.
+    ///
+    /// A missing reading never establishes Mouse. Use `Some(Mouse)` only for a positively
+    /// identified mouse event; unknown and mixed origins make the batch unknown. A supplied
+    /// pen reading establishes Pen independently of its pressure or orientation values.
+    pub fn set_with_verified_kind(&self, sample: Option<PointerSample>, kind: Option<PointerKind>) {
         let mut readings = self.lock();
         let sample = sample.map(PointerSample::sanitized);
+        let kind = if sample.is_some() { Some(PointerKind::Pen) } else { kind };
         if let Some(sample) = sample {
             if readings.queued.len() >= MOST_QUEUED {
                 readings.queued.remove(0);
@@ -45,6 +57,15 @@ impl PenSource {
             readings.queued.push(sample);
         }
         readings.current = sample;
+        readings.verified_kind = Some(match readings.verified_kind {
+            None => kind,
+            Some(previous) if previous == kind => previous,
+            _ => None,
+        });
+    }
+
+    pub(crate) fn take_verified_kind(&self) -> Option<PointerKind> {
+        self.lock().verified_kind.take().flatten()
     }
 
     /// Sets whether the barrel button is down.
@@ -106,6 +127,7 @@ pub(crate) fn source(ctx: &Context) -> Option<PenSource> {
 
 /// What one pass reads of the pen: the readings since the last drain, the current one and the barrel button.
 pub(crate) struct PenPass {
+    pub verified_kind: Option<PointerKind>,
     /// The last reading before the pass's own.
     before: Option<PointerSample>,
     samples: Vec<PointerSample>,
@@ -129,20 +151,34 @@ impl PenPass {
             Some(contact) if latest.is_none_or(|latest| latest.pressure <= 0.0) => Some(contact),
             _ => latest,
         };
-        PenPass { before, samples, current, barrel: source.barrel(), barrel_press: source.barrel_press() }
+        PenPass { before, samples, current, verified_kind: source.take_verified_kind(), barrel: source.barrel(), barrel_press: source.barrel_press() }
     }
 
     /// The live state of `source` with no readings, for a pass with no pointer event: the queue stays for the pass
     /// that carries the moves.
     pub(crate) fn live(source: &PenSource) -> Self {
-        PenPass { before: None, samples: Vec::new(), current: source.current(), barrel: source.barrel(), barrel_press: source.barrel_press() }
+        PenPass {
+            before: None,
+            samples: Vec::new(),
+            current: source.current(),
+            verified_kind: None,
+            barrel: source.barrel(),
+            barrel_press: source.barrel_press(),
+        }
     }
 
     /// The pass of an injected step that carries the pen's reading `sample`: the one reading of the pass, on the
     /// tablet, with the barrel button up.
     pub(crate) fn injected(sample: PointerSample) -> Self {
         let sample = sample.sanitized();
-        PenPass { before: None, samples: vec![sample], current: Some(sample), barrel: false, barrel_press: false }
+        PenPass {
+            before: None,
+            samples: vec![sample],
+            current: Some(sample),
+            verified_kind: Some(PointerKind::Pen),
+            barrel: false,
+            barrel_press: false,
+        }
     }
 
     /// Whether the pen reported in the pass or is on the tablet: the pointer is the pen.

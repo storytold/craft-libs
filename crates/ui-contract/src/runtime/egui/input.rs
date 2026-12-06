@@ -397,6 +397,7 @@ pub(crate) struct PointerRead {
     /// The pass's time in seconds.
     pub time: f64,
     pub kind: PointerKind,
+    pub verified_kind: Option<PointerKind>,
     pub sample: Option<PointerSample>,
     /// The window lost focus in this pass.
     pub focus_lost: bool,
@@ -441,6 +442,16 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
     }
 }
 
+/// The verified origin of the pass, independently of the legacy fallback pointer kind.
+fn verified_pointer_kind(tablet: Option<&PenPass>, injected_step: bool, injected_pen: Option<PointerSample>, touched: bool) -> Option<PointerKind> {
+    match tablet {
+        _ if injected_step => injected_pen.map(|_| PointerKind::Pen),
+        _ if touched => Some(PointerKind::Touch),
+        Some(tablet) => tablet.verified_kind,
+        None => None,
+    }
+}
+
 /// Converts the running pass's pointer input. The pen's readings since the last drain pair with the pass's pointer
 /// moves (`PenPass::paired`); a touch's force pairs with its moves instead. A pen tip pressed with the barrel button
 /// held is the secondary button until it lifts.
@@ -453,6 +464,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let os = crate::runtime::windows::os_of(ctx);
     let synthesized = crate::runtime::windows::synthesized_releases(ctx);
     let injected_pen = super::injected::pen(ctx);
+    let injected_step = super::injected::in_pass(ctx);
     let pen = crate::runtime::pen::source(ctx).filter(|_| injected_pen.is_none());
     let pointed = ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. })));
     let (zoom_modifier, line, zoom_speed) = ctx
@@ -580,6 +592,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             Some(tablet) if pen_active => (PointerKind::Pen, tablet.current),
             _ => (PointerKind::Mouse, None),
         };
+        // Mouse is the legacy fallback kind, including when a tablet hook is unavailable.
+        // Only an explicit platform fact establishes a mouse for device-specific behavior.
+        let verified_kind = verified_pointer_kind(tablet.as_ref(), injected_step, injected_pen, touched);
         for (nr, &at) in moves.iter().enumerate() {
             let paired = match &tablet {
                 _ if touched => touch_sample,
@@ -615,6 +630,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             press_mods,
             time: input.time,
             kind,
+            verified_kind,
             sample,
             focus_lost,
             stirred: stirred || keys_stirred,
