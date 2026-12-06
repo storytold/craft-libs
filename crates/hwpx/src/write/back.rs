@@ -1584,7 +1584,7 @@ fn new_start_tag(tag: &str) -> String {
         let boundary = tag.get(..i).and_then(|b| b.chars().next_back()).is_none_or(|c| !word_char(c));
         if boundary {
             // attributes only the readers add (paragraph number, source record) don't carry over
-            if let Some(name) = [crate::xml::ORDINAL].iter().find(|n| rest.starts_with(&format!("{n}=\""))) {
+            if let Some(name) = [crate::xml::ORDINAL, crate::owpml::SOURCE_RECORD].iter().find(|n| rest.starts_with(&format!("{n}=\""))) {
                 let v = rest.get(name.len() + 2..).unwrap_or("");
                 let close = v.find('"').map_or(v.len(), |c| c + 1);
                 i += name.len() + 2 + close;

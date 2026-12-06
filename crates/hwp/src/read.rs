@@ -584,7 +584,7 @@ pub(crate) fn section(data: &[u8]) -> Element {
 }
 
 /// The attribute naming the PARA_HEADER record a paragraph came from (for writing edits back).
-pub(crate) const HWP_REC: &str = "hwprec";
+pub(crate) const HWP_REC: &str = craft_hwpx::owpml::SOURCE_RECORD;
 
 // ==== DocInfo -> hh:head ====================================================================
 

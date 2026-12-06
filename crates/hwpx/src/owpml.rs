@@ -44,6 +44,11 @@ pub fn parse(xml: &[u8], number_paragraphs: bool) -> Result<Element, HwpxError> 
 /// cell of a table written on its own, as for another format).
 pub const NUMBERED_CELL: &str = crate::write::new::NUMBERED_CELL;
 
+/// The attribute a reader of another format puts on the paragraphs of the trees it passes to
+/// [`plan`], naming where each came from in its file. A paragraph [`plan`] makes as a copy of
+/// another doesn't keep it, so new paragraphs are told from the ones read.
+pub const SOURCE_RECORD: &str = "hwprec";
+
 /// An HWPX package as element trees: its header, its sections in reading order, and the binary
 /// items (pictures) its manifest lists, for another format to be made from it (`craft-hwp` makes
 /// an HWP 5.0 file of a new package so).

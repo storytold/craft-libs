@@ -259,6 +259,25 @@ fn local_samples_read() {
 /// Formatting goes back into the file read: a paragraph made bold reads back bold, its new
 /// character shape added to DocInfo as a copy of the one it had, and the other paragraphs keep
 /// theirs. The file is one this crate wrote, so its DocInfo has the shapes to copy.
+/// A paragraph added after the last one is saved back as a new paragraph: the one it was added
+/// next to keeps its text, and the file reads with both.
+#[test]
+fn a_paragraph_added_at_the_end_is_saved_back() {
+    let mut seed = craft_hwp::read(&hwp(&doc_info(), &section(), false)).unwrap();
+    seed.passthrough.remove(craft_hwp::FILE_KEY);
+    let file = craft_hwp::write(&seed).unwrap();
+    let mut doc = craft_hwp::read(&file).unwrap();
+    let texts = |d: &craft_wordmodel::Document| -> Vec<String> {
+        d.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.to_string()).filter(|t| !t.is_empty()).collect()
+    };
+    let before = texts(&doc);
+    doc.body.extend(craft_wordmodel::Document::from_text("새 문단").body.iter().cloned());
+    let (out, report) = craft_hwp::write_reported(&doc, &craft_hwp::WriteOptions::default()).unwrap();
+    assert!(report.skipped.is_empty(), "{report:?}");
+    let after = texts(&craft_hwp::read(&out).unwrap());
+    assert_eq!(after.split_last(), Some((&"새 문단".to_string(), before.as_slice())), "{after:?}");
+}
+
 #[test]
 fn a_paragraph_made_bold_is_saved_back_bold() {
     let mut seed = craft_hwp::read(&hwp(&doc_info(), &section(), false)).unwrap();
