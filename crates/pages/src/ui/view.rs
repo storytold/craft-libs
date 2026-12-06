@@ -1215,13 +1215,17 @@ fn run_pass(
         let (thumbs, details) = page_stores(&ctx, cx.id, picture_options(&ctx));
         thumbs.hold(pointer_zoom);
         let ppp = ctx.pixels_per_point();
-        let ask = |page: usize, side: f32, priority: Priority| thumbs.state(&ctx, source, &page, &ThumbRequest::for_cell(side, ppp), priority);
+        // At the page's exact size in pixels, so `PagePictures` can show the picture texel for texel.
+        let ask = |page: usize, side: f32, priority: Priority| thumbs.state(&ctx, source, &page, &ThumbRequest::exact(side, ppp), priority);
         let pages: Vec<PlacedPage> = rows
             .iter()
             .map(|&page| {
                 let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
                 let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
-                let picture = ask(page, rect.width().max(rect.height()), Priority::VISIBLE);
+                // The side from the page's unsnapped size: gapless pages snap both edges, so their size in pixels
+                // changes by one as the view scrolls, and each change would ask for a new picture.
+                let unsnapped = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, None, state.page_gaps).size();
+                let picture = ask(page, unsnapped.x.max(unsnapped.y), Priority::VISIBLE);
                 let picture_revision = matches!(picture, TextureState::Ready(_)).then(|| source.page_revision(page)).flatten();
                 let mut placed = PlacedPage::new(page, rect, drawn.scale * ratio, band).showing(picture);
                 placed.picture_revision = picture_revision;
@@ -1320,8 +1324,10 @@ fn run_pass(
         let bar_shapes = slot.take_after(&ctx);
 
         // The part in view waits while the view zooms or moves.
-        let pictures =
-            PagePictures::new(source, &pages, cx.id, paper).label(words.text.clone()).hold_detail(pointer_zoom || travel != 0.0 || bar_drag);
+        let pictures = PagePictures::new(source, &pages, cx.id, paper)
+            .label(words.text.clone())
+            .hold_detail(pointer_zoom || travel != 0.0 || bar_drag)
+            .gapless(!state.page_gaps);
         match describer {
             Some(describer) => pictures.describer(describer).show_at(ui, cx.rect),
             None => pictures.show_at(ui, cx.rect),

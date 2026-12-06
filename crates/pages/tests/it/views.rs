@@ -157,6 +157,45 @@ fn raster_page_placement_aligns_its_origin_and_hit_geometry_to_device_pixels() {
 }
 
 #[trial]
+fn a_page_picture_maps_texel_for_texel_onto_device_pixels() {
+    // A zoom whose page side is not a whole multiple of 16 pixels at any of these scales (storytold/pdfcraft#8820).
+    for ppp in [1.0, 1.25, 2.0] {
+        let pages = DemoPages::new(1);
+        let mut state = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 0.873;
+        });
+        let mut fixture = Fixture::new(move |ui| {
+            PageView::new("Pages", &pages, &mut state, PAPER).show(ui, |_, _| ());
+        });
+        fixture.pixels_per_point(ppp).room(vec2(907.0, 631.0)).idle(4);
+        let shapes = fixture.frame_shapes();
+        let textures = fixture.ctx().tex_manager();
+        let textures = textures.read();
+        // The page picture: the one textured mesh not drawn from the font atlas.
+        let (drawn, texels) = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                    let size = textures.meta(mesh.texture_id)?.size;
+                    let span = |pick: fn(&egui::epaint::Vertex) -> egui::Pos2| {
+                        mesh.vertices.iter().fold(egui::Rect::NOTHING, |r, v| r.union(egui::Rect::from_pos(pick(v))))
+                    };
+                    let uv = span(|v| v.uv);
+                    Some((span(|v| v.pos), vec2(uv.width() * size[0] as f32, uv.height() * size[1] as f32)))
+                }
+                _ => None,
+            })
+            .expect("the page picture is painted");
+        let pixels = drawn.size() * ppp;
+        assert!((pixels - texels).length() < 0.01, "at {ppp}x the picture's {texels:?} texels are drawn over {pixels:?} pixels");
+        for edge in [drawn.left(), drawn.top()] {
+            assert!((edge * ppp - (edge * ppp).round()).abs() < 0.01, "at {ppp}x the picture starts between pixels");
+        }
+    }
+}
+
+#[trial]
 fn gapless_raster_pages_meet_on_device_pixels() {
     for ppp in [1.0, 1.25, 1.5, 2.0] {
         let pages = DemoPages::new(3);
@@ -180,6 +219,94 @@ fn gapless_raster_pages_meet_on_device_pixels() {
             assert_eq!(pair[0].bottom(), pair[1].top());
         }
     }
+}
+
+#[trial]
+fn gapless_page_pictures_cover_their_shared_edges() {
+    // In gapless TwoUp with pixel-aligned pages, a page's snapped width can be 1 device pixel wider than its
+    // aspect-preserving texture; the painted picture must still reach every shared edge with its neighbor, while
+    // matching gapless pages stay texel for texel.
+    let mut saw_short_texture = false;
+    let mut saw_exact_match = false;
+    for ppp in [1.0, 1.25, 1.5, 2.0] {
+        for zoom in [0.43, 0.501, 0.537] {
+            let pages = DemoPages::new(4);
+            let mut state = state_with(|s| {
+                s.display = PageDisplay::TwoUp;
+                s.fit = Fit::None;
+                s.zoom = zoom;
+                s.page_gaps = false;
+                s.continuous = true;
+            });
+            let placed = Rc::new(RefCell::new(Vec::new()));
+            let out_rects = Rc::clone(&placed);
+            let mut fixture = Fixture::new(move |ui| {
+                let out = PageView::new("Pages", &pages, &mut state, PAPER).pixel_aligned_pages().show(ui, |_, _| {});
+                *out_rects.borrow_mut() = out.pages.iter().map(|p| p.rect).collect();
+            });
+            fixture.pixels_per_point(ppp).room(vec2(907.0, 831.0)).idle(4);
+            let placed = placed.borrow().clone();
+            assert!(placed.len() >= 2);
+            let shapes = fixture.frame_shapes();
+            let textures = fixture.ctx().tex_manager();
+            let textures = textures.read();
+            let drawn: Vec<(egui::Rect, egui::Vec2)> = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                        let size = textures.meta(mesh.texture_id)?.size;
+                        let span = |pick: fn(&egui::epaint::Vertex) -> egui::Pos2| {
+                            mesh.vertices.iter().fold(egui::Rect::NOTHING, |r, v| r.union(egui::Rect::from_pos(pick(v))))
+                        };
+                        let uv = span(|v| v.uv);
+                        Some((span(|v| v.pos), vec2(uv.width() * size[0] as f32, uv.height() * size[1] as f32)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(drawn.len(), placed.len());
+            for (place, &(paint, texels)) in placed.iter().zip(&drawn) {
+                let min_px = vec2((place.min.x * ppp).round(), (place.min.y * ppp).round());
+                let max_px = vec2((place.max.x * ppp).round(), (place.max.y * ppp).round());
+                if min_px.x + texels.x < max_px.x || min_px.y + texels.y < max_px.y {
+                    saw_short_texture = true;
+                } else if (min_px + texels - max_px).length() < 0.01 {
+                    saw_exact_match = true;
+                    let pixels = paint.size() * ppp;
+                    assert!(
+                        (pixels - texels).length() < 0.01,
+                        "at {ppp}x zoom {zoom}, matching gapless page drew {texels:?} texels over {pixels:?} pixels"
+                    );
+                }
+                assert!(
+                    paint.left() * ppp <= min_px.x + 0.01
+                        && paint.top() * ppp <= min_px.y + 0.01
+                        && paint.right() * ppp >= max_px.x - 0.01
+                        && paint.bottom() * ppp >= max_px.y - 0.01,
+                    "at {ppp}x zoom {zoom}, painted {paint:?} did not cover placed {place:?} (texels {texels:?})"
+                );
+            }
+            // The two pages in the first row meet horizontally with no uncovered strip between their painted pictures.
+            assert_eq!(placed[0].right(), placed[1].left(), "placed rects should meet at {ppp}x zoom {zoom}: {placed:?}");
+            assert!(
+                drawn[0].0.right() >= drawn[1].0.left() - 0.01 / ppp,
+                "at {ppp}x zoom {zoom}, left picture {:?} stops short of right picture {:?} (placed {:?})",
+                drawn[0].0,
+                drawn[1].0,
+                &placed[..2]
+            );
+            if drawn.len() >= 4 {
+                assert!(
+                    drawn[0].0.bottom() >= drawn[2].0.top() - 0.01 / ppp,
+                    "at {ppp}x zoom {zoom}, top picture {:?} stops short of bottom picture {:?}",
+                    drawn[0].0,
+                    drawn[2].0
+                );
+            }
+        }
+    }
+    assert!(saw_short_texture, "test should exercise a gapless page whose texture is narrower than its snapped rect");
+    assert!(saw_exact_match, "test should also exercise a gapless page whose texture matches its snapped rect");
 }
 
 #[trial]
