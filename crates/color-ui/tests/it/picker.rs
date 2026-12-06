@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_behavior::Mixed;
 use craft_color_ui::ui::{
     ChannelRow, ChannelRowOutput, ChannelRule, ColorPicker, ColorPickerDialog, ColorPickerDialogLayout, ColorPickerLayout, ColorPickerTab,
-    ColorPopover, ColorReadout, ColorWarning, PickedColor, PickedSwatch, PickerLibrary, PickerSwatches,
+    ColorPickerWords, ColorPopover, ColorReadout, ColorWarning, PickedColor, PickedSwatch, PickerLibrary, PickerSwatches, ShownSpace,
 };
 use craft_host::{AppInfo, Host};
 use craft_theme::{ColorModel, HsbModel, LabModel, ModelValues, OklchModel, RgbModel, Rgba, Size, Srgba, ThemeId};
@@ -15,7 +15,7 @@ use craft_ui::dialog::{DialogHost, DialogResult, StackDialog, dialog_id};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::Label;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
@@ -1285,9 +1285,19 @@ fn compact_field_number(values: [f32; 3], channel: &str) -> String {
     });
     fixture.room(vec2(600.0, 700.0));
     fixture.settle();
+    channel_number(&fixture, channel)
+}
+
+/// The number field of the Compact picker's channel row named `channel`.
+fn channel_field(fixture: &Fixture, channel: &str) -> Target {
     let tree = fixture.tree();
     let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|t| tree.name_of(t.node) == Some(channel));
-    let field = field.unwrap_or_else(|| panic!("the picker shows a {channel} field")).rect;
+    field.unwrap_or_else(|| panic!("the picker shows a {channel} field"))
+}
+
+/// The number the channel field named `channel` paints.
+fn channel_number(fixture: &Fixture, channel: &str) -> String {
+    let field = channel_field(fixture, channel).rect;
     let texts = fixture.texts();
     let number = texts.iter().find(|run| field.contains(run.rect.center()) && run.text.starts_with(|c: char| c.is_ascii_digit()));
     number
@@ -1303,4 +1313,91 @@ fn compact_field_number(values: [f32; 3], channel: &str) -> String {
 fn the_compact_pickers_percent_channels_show_the_decimals_they_declare() {
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Saturation"), "67");
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Hue"), "210", "a degree channel keeps its whole degrees");
+}
+
+/// What the space trial's host holds: the colour, the space and the model it binds, the spaces the picker reported
+/// switching to, and whether each frame runs a second pass.
+struct SpaceHost {
+    color: PickedColor,
+    space: ShownSpace,
+    model: Option<&'static str>,
+    reported: Vec<ShownSpace>,
+    rerun: bool,
+}
+
+/// Types `text` into the channel field named `channel` and commits it with Enter.
+fn type_into_channel(fixture: &mut Fixture, channel: &str, text: &str) {
+    let field = channel_field(fixture, channel);
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text(text);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+}
+
+/// A Compact picker with its space bound: under Linear its RGB rows show the linear triplet and a value typed there
+/// lands encoded and reads back as typed; a black keeps its hue and saturation through a switch of space made with the
+/// space choice, which the host's binding takes and the output reports once, also when the frame of the switch runs a
+/// second pass.
+#[trial]
+fn a_linear_space_edits_linear_values_round_trips_and_a_black_keeps_its_hue() {
+    let grey = Srgba::rgb(0.5, 0.5, 0.5);
+    let host = Rc::new(RefCell::new(SpaceHost {
+        color: PickedColor::rgb(grey),
+        space: ShownSpace::Linear,
+        model: Some(RgbModel.id()),
+        reported: Vec::new(),
+        rerun: false,
+    }));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let SpaceHost { color, space, model, reported, rerun } = &mut *host;
+        let models: [&dyn ColorModel; 2] = [&RgbModel, &HsbModel];
+        let out =
+            ColorPicker::new("Color", Bind::bound(color)).models(models).space(Bind::bound(space)).shown_model(Bind::bound(model)).show(ui);
+        reported.extend(out.space);
+        if *rerun && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the frame runs a second pass");
+        }
+    });
+    fixture.room(vec2(600.0, 800.0));
+    fixture.settle();
+
+    let shown_red: u32 = channel_number(&fixture, "Red").parse().expect("the Red field shows a whole number");
+    let encoded_red = (grey.r * 255.0).round() as u32;
+    assert!(shown_red < encoded_red, "a 50 % grey reads darker in linear light: Red shows {shown_red}");
+
+    type_into_channel(&mut fixture, "Red", "128");
+    let held = host.borrow().color.color;
+    let typed = Srgba::from_linear_rgb([128.0 / 255.0, 0.0, 0.0]).r;
+    assert!((held.r - typed).abs() < 1e-3, "the typed linear red is held encoded: {held:?}");
+    for other in [held.g, held.b] {
+        assert!((other - grey.g).abs() < 0.01, "the channels not typed keep the grey: {held:?}");
+    }
+    assert_eq!(channel_number(&fixture, "Red"), "128", "the typed value reads back as typed");
+    assert!(host.borrow().reported.is_empty(), "an edit of a channel reports no switch of space");
+
+    {
+        let mut host = host.borrow_mut();
+        host.color = PickedColor::in_model(Srgba::BLACK, ModelValues::new(HsbModel.id(), &[200.0, 60.0, 0.0]));
+        host.space = ShownSpace::Encoded;
+        host.model = Some(HsbModel.id());
+    }
+    fixture.settle();
+    assert_eq!(channel_number(&fixture, "Hue"), "200", "the black shows the hue it was picked with");
+    let words = ColorPickerWords::default();
+    let choice = fixture.by_label(words.space.as_str()).expect("the space choice");
+    fixture.click(&choice).settle();
+    let linear = fixture.by_label(words.linear.as_str()).expect("the open space choice offers Linear");
+    host.borrow_mut().rerun = true;
+    fixture.click(&linear);
+    host.borrow_mut().rerun = false;
+    fixture.settle();
+    let host = host.borrow();
+    assert_eq!(host.space, ShownSpace::Linear, "the choice writes the host's space");
+    assert_eq!(host.reported, [ShownSpace::Linear], "the switch is reported once, in the pass that made it");
+    assert_eq!(host.color.color, Srgba::BLACK, "a switch of space edits no colour");
+    assert_eq!(channel_number(&fixture, "Hue"), "200", "a black keeps its hue through the switch");
+    assert_eq!(channel_number(&fixture, "Saturation"), "60", "and its saturation");
 }

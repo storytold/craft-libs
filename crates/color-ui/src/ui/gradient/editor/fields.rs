@@ -4,7 +4,7 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use crate::ui::{ColorPicker, ColorPopover, PickedColor, ScreenPickGesture};
+use crate::ui::{ColorPicker, ColorPopover, PickedColor, ScreenPickGesture, ShownSpace};
 use craft_behavior::{EditEvent, GestureId, IconId, Mixed};
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, IconButton};
@@ -66,6 +66,10 @@ pub(super) struct Report {
     /// The colour stop whose colour the host is asked to edit, and the rect of what asked.
     pub color_requested: Option<(usize, Rect)>,
     pub screen_pick: Option<ScreenPickGesture>,
+    /// The space the user switched the popover's picker to in this pass.
+    pub space: Option<ShownSpace>,
+    /// The model the user switched the popover's picker to in this pass.
+    pub model: Option<&'static str>,
 }
 
 /// What the row reads from the editor.
@@ -374,6 +378,8 @@ impl Row<'_, '_> {
             .show(ui);
         cx.memory::<PopoverOpen>().0 = open && shown.open;
         report.screen_pick = shown.screen_pick;
+        report.space = shown.space;
+        report.model = shown.model;
         for event in shown.events {
             report.events.push(event.map(|picked| with_color(now, rows, i, picked.color)));
         }

@@ -1,13 +1,15 @@
 //! `ColorPopover`: a colour well that opens a Compact colour picker in a popover.
 
 use craft_behavior::EditEvents;
+use craft_behavior::overlay::{Align, Side};
 use craft_theme::Srgba;
 use craft_ui::choice::Swatch;
-use craft_ui::contract::overlay::Dismiss;
+use craft_ui::contract::overlay::{Anchor, Dismiss, DragBounds, Place};
 use craft_ui::contract::{Bind, Outcome, Pattern, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Label;
+use craft_ui::sections::{HeaderAction, HeaderStrength, TitleRow};
 use egui::{Response, Ui};
 
 use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PickedColor, ScreenPickGesture, ShownSpace};
@@ -35,7 +37,11 @@ struct Session {
 ///   another control.
 /// - Edits are the picker's: one step per gesture, so the popover edits live.
 /// - A caller that draws its own opener (a gradient stop) hands it over with [`anchor`](ColorPopover::anchor); the
-///   caller closes the popover by writing `false` to the binding it gave.
+///   caller closes the popover by writing `false` to the binding it gave. That binding, else the well's own state, is
+///   the one open state of either kind.
+/// - [`ColorPopoverKind::Window`]: a window beside the panel the well stands in (beside the well when no panel holds
+///   it), moved by its title, resized at its edges to a size kept under [`remember`](ColorPopover::remember), and
+///   closed by its Close button.
 #[must_use = "show the popover with `show`"]
 #[derive(Pattern)]
 pub struct ColorPopover<'a> {
@@ -44,6 +50,10 @@ pub struct ColorPopover<'a> {
     setup: Option<Setup<'a>>,
     anchor: Option<(Response, Bind<'a, bool>)>,
     wide: bool,
+    kind: ColorPopoverKind,
+    dismiss: Option<Dismiss>,
+    remember: Option<SaveKey>,
+    below: Option<Box<dyn FnMut(&mut Ui) + 'a>>,
 }
 
 /// What [`ColorPopover::show`] reports.
@@ -96,7 +106,17 @@ impl Outcome for ColorPopoverOutput {
 impl<'a> ColorPopover<'a> {
     /// A well named `label` (its accessible name, translated: "Fill colour") over `value`, opening a picker.
     pub fn new(label: impl Into<Label>, value: Bind<'a, PickedColor>) -> Self {
-        ColorPopover { label: label.into(), value, setup: None, anchor: None, wide: false }
+        ColorPopover {
+            label: label.into(),
+            value,
+            setup: None,
+            anchor: None,
+            wide: false,
+            kind: ColorPopoverKind::Hanging,
+            dismiss: None,
+            remember: None,
+            below: None,
+        }
     }
 
     /// Sets up the picker in the popover (alpha, eyedropper, constraint, models): `setup` gets the Compact picker the
@@ -120,48 +140,37 @@ impl<'a> ColorPopover<'a> {
     }
 
     /// Chooses how the picker opens: hanging from the well (the default) or as a titled, movable, resizable window.
-    #[allow(dead_code)] // P3(controls-w6): ct.C35
-    pub fn kind(self, kind: ColorPopoverKind) -> Self {
-        let _ = kind;
-        todo!("ct.C35")
+    pub fn kind(mut self, kind: ColorPopoverKind) -> Self {
+        self.kind = kind;
+        self
     }
 
-    /// Sets what dismisses the popover; an Alt-press outside can keep a window open.
-    #[allow(dead_code)] // P3(controls-w6): ct.C35
-    pub fn dismiss(self, dismiss: Dismiss) -> Self {
-        let _ = dismiss;
-        todo!("ct.C35")
+    /// Sets what dismisses the popover; with `Outside::Keep` a press outside leaves it open and is reported on
+    /// [`ColorPopoverOutput::pressed_outside`], so the caller can keep a window open on an Alt-press.
+    pub fn dismiss(mut self, dismiss: Dismiss) -> Self {
+        self.dismiss = Some(dismiss);
+        self
     }
 
-    /// Remembers the window's size and place under `key`; one key shared by several wells shares one size.
-    #[allow(dead_code)] // P3(controls-w6): ct.C35
-    pub fn remember(self, key: SaveKey) -> Self {
-        let _ = key;
-        todo!("ct.C35")
+    /// Remembers the window's size under `key`; one key shared by several wells shares one size.
+    pub fn remember(mut self, key: SaveKey) -> Self {
+        self.remember = Some(key);
+        self
     }
 
-    /// Runs `below` after the picker, in the same popover or window.
-    #[allow(dead_code)] // P3(controls-w6): ct.C35
-    pub fn below(self, below: impl FnMut(&mut Ui) + 'a) -> Self {
-        let _ = below;
-        todo!("ct.C35")
+    /// Runs `below` after the picker, in the same popover or window. It runs in every run of the body, the measuring
+    /// one included, so the popover is sized with its rows.
+    pub fn below(mut self, below: impl FnMut(&mut Ui) + 'a) -> Self {
+        self.below = Some(Box::new(below));
+        self
     }
 
     /// Shows the well and, while open, the popover.
     pub fn show(self, ui: &mut Ui) -> ColorPopoverOutput {
-        let ColorPopover { label, mut value, setup, anchor, wide } = self;
+        let ColorPopover { label, mut value, setup, anchor, wide, kind, dismiss, remember, mut below } = self;
         if let Some((opener, mut open)) = anchor {
-            let (events, screen_pick, shown) = popover(ui, &label, &mut value, setup.as_ref(), &opener, open.reborrowed());
-            return ColorPopoverOutput {
-                response: opener,
-                events,
-                screen_pick,
-                open: shown,
-                pressed_outside: false,
-                restored: false,
-                space: None,
-                model: None,
-            };
+            let opens = Opens { kind, dismiss, remember, below: below.as_deref_mut() };
+            return popover(ui, &label, &mut value, setup.as_ref(), &opener, open.reborrowed(), opens);
         }
         let stack = if wide { Stack::new().fill_width() } else { Stack::new() };
         let shown = stack.show(ui, |ui, cx| {
@@ -172,17 +181,8 @@ impl<'a> ColorPopover<'a> {
             if well.clicked {
                 state.open = !state.open;
             }
-            let (events, screen_pick, open) = popover(ui, &label, &mut value, setup.as_ref(), &well.response, Bind::bound(&mut state.open));
-            ColorPopoverOutput {
-                response: well.response,
-                events,
-                screen_pick,
-                open,
-                pressed_outside: false,
-                restored: false,
-                space: None,
-                model: None,
-            }
+            let opens = Opens { kind, dismiss, remember: remember.clone(), below: below.as_deref_mut() };
+            popover(ui, &label, &mut value, setup.as_ref(), &well.response, Bind::bound(&mut state.open), opens)
         });
         match shown.inner {
             Some(output) => output,
@@ -200,7 +200,16 @@ impl<'a> ColorPopover<'a> {
     }
 }
 
-/// The popover under `opener` while `open` is true: its picker's edit and screen pick, and whether it stays open.
+/// How the picker opens, as the builder set it.
+struct Opens<'p, 'a> {
+    kind: ColorPopoverKind,
+    dismiss: Option<Dismiss>,
+    remember: Option<SaveKey>,
+    below: Option<&'p mut (dyn FnMut(&mut Ui) + 'a)>,
+}
+
+/// The popover from `opener` while `open` is true, hanging from it or, as a [`ColorPopoverKind::Window`], beside the
+/// opener's panel: what its picker reported, and whether it stays open.
 fn popover(
     ui: &mut Ui,
     label: &Label,
@@ -208,18 +217,56 @@ fn popover(
     setup: Option<&Setup<'_>>,
     opener: &Response,
     open: Bind<'_, bool>,
-) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool) {
-    let shown = Popover::new(label.clone(), open).opened_by(opener).show(ui, |ui, _| {
+    opens: Opens<'_, '_>,
+) -> ColorPopoverOutput {
+    let Opens { kind, dismiss, remember, mut below } = opens;
+    let mut shell = Popover::new(label.clone(), open).opened_by(opener);
+    if kind == ColorPopoverKind::Window {
+        let title = label.clone();
+        shell = shell
+            .header(move |ui, cx| {
+                let shown = TitleRow::new(title.clone()).strength(HeaderStrength::Bar).actions([HeaderAction::Close]).show(ui);
+                if shown.action == Some(HeaderAction::Close) {
+                    cx.request_close();
+                }
+            })
+            // The hex field takes the first Escape (its draft); the next one closes the window.
+            .escape(true)
+            .overlay(|overlay| overlay.place(Place::anchored(Anchor::Panel, Side::Start, Align::Start)).drag_bounds(DragBounds::TitleVisible))
+            .resizable(true);
+    }
+    if let Some(dismiss) = dismiss {
+        shell = shell.dismiss(dismiss);
+    }
+    if let Some(key) = remember {
+        shell = shell.remember(key);
+    }
+    let shown = shell.show(ui, |ui, _| {
         let mut picker = compact_picker(label.clone(), value.reborrowed(), None);
         if let Some(setup) = setup {
             picker = setup(picker);
         }
-        picker.show(ui)
+        let shown = picker.show(ui);
+        if let Some(below) = below.as_deref_mut() {
+            below(ui);
+        }
+        shown
     });
-    let open = shown.output.open;
+    let (open, pressed_outside) = (shown.output.open, shown.output.pressed_outside);
     match shown.inner {
-        Some(ColorPickerOutput { events, screen_pick, .. }) => (events, screen_pick, open),
-        None => (EditEvents::new(), None, open),
+        Some(ColorPickerOutput { events, screen_pick, restored, space, model, .. }) => {
+            ColorPopoverOutput { response: opener.clone(), events, screen_pick, open, pressed_outside, restored, space, model }
+        }
+        None => ColorPopoverOutput {
+            response: opener.clone(),
+            events: EditEvents::new(),
+            screen_pick: None,
+            open,
+            pressed_outside,
+            restored: false,
+            space: None,
+            model: None,
+        },
     }
 }
 

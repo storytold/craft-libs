@@ -4,8 +4,29 @@ use std::rc::Rc;
 
 use craft_theme::{ChannelPrecision, ColorModel, ModelValues, Rgba, Srgba};
 
-use super::PickedColor;
+use super::{PickedColor, ShownSpace};
 use crate::ui::channels::{WEB_LEVELS, snapped};
+
+impl ShownSpace {
+    /// `color` as the rows show it: under `Linear`, its linear triplet handed to the children as an encoded colour.
+    pub(super) fn shown(self, color: Srgba) -> Srgba {
+        match self {
+            ShownSpace::Encoded => color,
+            ShownSpace::Linear => {
+                let [r, g, b] = color.to_linear_rgb();
+                Srgba::new(r, g, b, color.a)
+            }
+        }
+    }
+
+    /// The colour held for `shown`, a colour as the rows show it: the inverse of [`shown`](ShownSpace::shown).
+    pub(super) fn held(self, shown: Srgba) -> Srgba {
+        match self {
+            ShownSpace::Encoded => shown,
+            ShownSpace::Linear => Srgba::from_linear_rgb([shown.r, shown.g, shown.b]).with_alpha(shown.a),
+        }
+    }
+}
 
 /// The host's constraint on every colour the picker reports.
 #[derive(Clone)]
@@ -18,12 +39,15 @@ impl<'a> ColorConstraint<'a> {
     }
 }
 
-/// What every colour an edit makes goes through: Only Web Colors' snap, then the host's constraint.
+/// What every colour an edit makes goes through: the space the children showed it in, converted back to the held
+/// encoding, then Only Web Colors' snap, then the host's constraint.
 #[derive(Clone)]
 pub(super) struct Rules<'a> {
     pub web: bool,
     pub constrain: Option<ColorConstraint<'a>>,
     pub exact_rgb: Option<&'a dyn ColorModel>,
+    /// The space the children show and edit the colour in; the snap and the constraint act on the held colour.
+    pub space: ShownSpace,
 }
 
 impl Rules<'_> {
@@ -56,19 +80,30 @@ impl PickedColor {
         }
     }
 
+    /// This colour as the children of a pass in `space` see it. The kept model values belong to the shown colour, so a
+    /// black keeps its hue and saturation across a change of space.
+    pub(super) fn in_space(&self, space: ShownSpace) -> PickedColor {
+        PickedColor { color: space.shown(self.color), model: self.model }
+    }
+
+    /// The values of the colour in `model`, as the rules' space shows it.
+    pub(super) fn shown_values(&self, model: &dyn ColorModel, rules: &Rules<'_>) -> ModelValues {
+        self.in_space(rules.space).values_in(model)
+    }
+
     /// Area/strip RGB uses its own units, even when the working RGB model shares its id.
     pub(super) fn area_values(&self, model: &dyn ColorModel, rules: &Rules<'_>) -> ModelValues {
         if rules.exact_rgb.is_some_and(|rgb| rgb.id() == model.id() && rgb.channel_precision() != model.channel_precision()) {
-            model.from_srgb(self.color)
+            model.from_srgb(rules.space.shown(self.color))
         } else {
-            self.values_in(model)
+            self.shown_values(model, rules)
         }
     }
 
-    /// The colour `values` of `model` give, with this alpha, through the rules. The values stay with the colour while
-    /// the rules left it alone.
+    /// The colour `values` of `model` give in the rules' space, with this alpha, through the rules. The values stay
+    /// with the colour while the rules left it alone.
     pub(super) fn with_values(&self, values: &ModelValues, model: &dyn ColorModel, rules: &Rules<'_>) -> PickedColor {
-        let made = model.to_srgb(&values.values).with_alpha(self.color.a);
+        let made = rules.space.held(model.to_srgb(&values.values).with_alpha(self.color.a));
         if rules.exact_rgb.is_some() && ![made.r, made.g, made.b, made.a].iter().all(|v| v.is_finite()) {
             return *self;
         }
@@ -82,21 +117,21 @@ impl PickedColor {
         if rules.exact_rgb.is_some_and(|rgb| rgb.id() == model.id() && rgb.channel_precision() != model.channel_precision()) {
             let before = self.area_values(model, rules);
             let converted = model.to_srgb(&values.values).to_rgb_array();
-            let mut rgb = self.color.to_rgb_array();
+            let mut rgb = rules.space.shown(self.color).to_rgb_array();
             for &channel in edited {
                 if values.values[channel] != before.values[channel] {
                     rgb[channel] = converted[channel];
                 }
             }
-            self.with_color(Srgba::rgb(rgb[0], rgb[1], rgb[2]).with_alpha(self.color.a), rules)
+            self.with_color(rules.space.held(Srgba::rgb(rgb[0], rgb[1], rgb[2]).with_alpha(self.color.a)), rules)
         } else {
             self.with_values(values, model, rules)
         }
     }
 
-    /// Channel `channel` of `model` set to `value`.
+    /// Channel `channel` of `model`, in the rules' space, set to `value`.
     pub(super) fn with_channel(&self, model: &dyn ColorModel, channel: usize, value: f64, rules: &Rules<'_>) -> PickedColor {
-        let mut values = self.values_in(model);
+        let mut values = self.shown_values(model, rules);
         let value = value as f32;
         if model.channel_precision() == ChannelPrecision::Float32 && !value.is_finite() {
             return *self;
@@ -127,13 +162,18 @@ impl PickedColor {
         PickedColor { color: rules.apply(color), model: None }
     }
 
-    /// The hex field's colour; this value itself while the field shows it.
+    /// The hex field's colour, a code of the rules' space; this value itself while the field shows it.
     pub(super) fn with_hex(&self, rgba: Rgba, rules: &Rules<'_>) -> PickedColor {
-        if rules.exact_rgb.is_none() && rgba == self.color.to_rgba() {
+        if rules.exact_rgb.is_none() && rgba == self.hex(rules) {
             return *self;
         }
-        let color = Srgba::from(rgba);
+        let color = rules.space.held(Srgba::from(rgba));
         self.with_color(if rules.exact_rgb.is_some() { color.with_alpha(self.color.a) } else { color }, rules)
+    }
+
+    /// The code the hex field shows: the colour in the rules' space.
+    pub(super) fn hex(&self, rules: &Rules<'_>) -> Rgba {
+        rules.space.shown(self.color).to_rgba()
     }
 
     /// The alpha in percent.
@@ -151,7 +191,7 @@ pub(crate) mod tests {
     #[trial]
     fn exact_rgb_identity_reset_and_explicit_sdr_edits_use_actual_components() {
         let model = FloatRgbModel::raw();
-        let rules = Rules { web: false, constrain: None, exact_rgb: Some(&model) };
+        let rules = Rules { web: false, constrain: None, exact_rgb: Some(&model), space: ShownSpace::Encoded };
         let color = Srgba::rgb(2.0, 0.1234567, -0.25).with_alpha(0.37);
         let stale = ModelValues::new("rgb", &[3.0, 0.1234567, -0.25]);
         let picked = PickedColor { color, model: Some(stale) };
@@ -173,7 +213,7 @@ pub(crate) mod tests {
         assert_ne!(web.color, web_source.color);
         assert!(web.model.is_none(), "a Web clamp invalidates raw metadata even at an equal projection");
         let bounded = FloatRgbModel::bounded();
-        let bounded_rules = Rules { web: false, constrain: None, exact_rgb: Some(&bounded) };
+        let bounded_rules = Rules { web: false, constrain: None, exact_rgb: Some(&bounded), space: ShownSpace::Encoded };
         assert_eq!(picked.through(&bounded_rules).color, Srgba::rgb(1.0, 0.1234567, 0.0).with_alpha(0.37));
     }
 }
@@ -187,7 +227,7 @@ pub(crate) mod exact_review_tests {
     #[trial]
     fn raw_rgb_metadata_is_converted_before_an_sdr_strip_edit() {
         let rgb = FloatRgbModel::raw();
-        let rules = Rules { web: false, constrain: None, exact_rgb: Some(&rgb) };
+        let rules = Rules { web: false, constrain: None, exact_rgb: Some(&rgb), space: ShownSpace::Encoded };
         let color = Srgba::rgb(-255.0, -255.0, -255.0).with_alpha(0.37);
         let picked = PickedColor { color, model: Some(rgb.from_srgb(color)) };
         let mut values = picked.area_values(&RgbModel, &rules);
@@ -233,7 +273,7 @@ pub(crate) mod exact_review_tests {
     fn alpha_edits_keep_metadata_only_while_rgb_is_unchanged_by_rules() {
         let rgb = FloatRgbModel::raw();
         let picked = PickedColor { color: Srgba::rgb(2.0, 0.0, -0.25), model: Some(ModelValues::new("rgb", &[2.0, 0.0, -0.25])) };
-        let rules = Rules { web: false, constrain: None, exact_rgb: Some(&rgb) };
+        let rules = Rules { web: false, constrain: None, exact_rgb: Some(&rgb), space: ShownSpace::Encoded };
         let alpha = picked.with_alpha(50.0, &rules);
         assert_eq!(alpha.color.to_rgb_array(), picked.color.to_rgb_array());
         assert_eq!(alpha.model, picked.model);

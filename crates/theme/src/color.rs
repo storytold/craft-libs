@@ -297,13 +297,13 @@ impl Srgba {
 
     /// An opaque colour from linear-light channels, encoded through the sRGB curve; alpha 1, not clamped.
     pub fn from_linear_rgb(rgb: [f32; 3]) -> Srgba {
-        let _ = rgb;
-        todo!("ct.C15")
+        let [r, g, b] = rgb.map(|c| linear_to_srgb(f64::from(c)) as f32);
+        Srgba::rgb(r, g, b)
     }
 
     /// The colour's channels decoded to linear light, alpha dropped; not clamped.
     pub fn to_linear_rgb(self) -> [f32; 3] {
-        todo!("ct.C15")
+        [self.r, self.g, self.b].map(|c| srgb_decode(f64::from(c)) as f32)
     }
 
     /// An opaque colour from encoded channels.
@@ -435,7 +435,9 @@ impl Srgba {
     /// not given. `None` for anything else.
     // pc: crates/ui-egui/src/dialogs/color_picker_ui.rs:64 `parse_hex`, plus `Rgba::from_hex`.
     pub fn from_hex(text: &str) -> Option<Srgba> {
-        let h = text.trim().trim_start_matches('#');
+        // At most one `#`: a second one makes the text no code.
+        let h = text.trim();
+        let h = h.strip_prefix('#').unwrap_or(h);
         // `from_str_radix` accepts a leading '+', so require plain hex digits first.
         if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;

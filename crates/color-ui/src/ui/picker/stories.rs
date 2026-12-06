@@ -12,7 +12,7 @@ use egui::Ui;
 
 use super::channel::{ChannelRow, ChannelRule, ChannelUnit, TrackRamp};
 use super::screen_pick::ScreenPickButton;
-use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PickedColor};
+use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PickedColor, ShownSpace};
 use crate::ui::{AreaMode, ColorPickerDialog, ColorPickerDialogLayout, ColorPickerTab, ColorWarning, PickerLibrary, PickerSwatches};
 
 type StandardColors = (Vec<(Label, Srgba)>, Vec<(Label, Srgba)>);
@@ -136,6 +136,23 @@ fn color_picker_web_colors(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut web = web;
     let (color, color_at) = data.value_at("color", start());
     let shown = ColorPicker::new("Foreground color", color_at.bind(color)).web_colors(Bind::bound(&mut web)).show(ui);
+    with_readout(data, shown)
+}
+
+/// The compact picker with a working space the host holds: the space choice over the area switches the rows between
+/// the encoded and the linear values, and the working-values line under them shows the linear ones.
+#[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn color_picker_working_space(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ((color, color_at), (space, space_at)) = data.pair_at(("color", start()), ("space", ShownSpace::default()));
+    let shown = ColorPicker::new("Foreground color", color_at.bind(color)).space(space_at.bind(space)).show(ui);
+    with_readout(data, shown)
+}
+
+/// The compact picker with the "More" menu at the hex row's end, which copies the colour's RGB values or hex code.
+#[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn color_picker_copy_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (color, color_at) = data.value_at("color", start());
+    let shown = ColorPicker::new("Foreground color", color_at.bind(color)).eyedropper(true).copy(true).show(ui);
     with_readout(data, shown)
 }
 

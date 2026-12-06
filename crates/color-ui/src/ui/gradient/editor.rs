@@ -319,6 +319,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             let mut now_selected = bar.select.unwrap_or(held);
             let mut color_requested = bar.color_requested;
             let mut screen_pick = None;
+            let (mut space, mut model) = (None, None);
             if let Some(now) = stops.reborrow().read(cx).and_then(|stops| stops.same().cloned()) {
                 let mut row = Row {
                     words: &words,
@@ -338,6 +339,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                 let report = row.show(ui, cx, &now, now_selected, &edit.response);
                 color_requested = report.color_requested;
                 screen_pick = report.screen_pick;
+                (space, model) = (report.space, report.model);
                 if let Some(select) = report.select {
                     now_selected = select;
                 }
@@ -360,11 +362,11 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                     None => cx.memory::<Selection>().0 = now_selected,
                 }
             }
-            (edit, bar.dropped, screen_pick, now_selected)
+            (edit, bar.dropped, screen_pick, now_selected, space, model)
         });
         match shown.inner {
-            Some((edit, dropped, screen_pick, selected)) => {
-                GradientEditorOutput { edit, color_requested: output, dropped, screen_pick, selected, space: None, model: None }
+            Some((edit, dropped, screen_pick, selected, space, model)) => {
+                GradientEditorOutput { edit, color_requested: output, dropped, screen_pick, selected, space, model }
             }
             None => GradientEditorOutput {
                 edit: EditResponse::lifted(shown.output, EditEvents::new(), None),
