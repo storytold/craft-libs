@@ -66,6 +66,22 @@ fn a_level_a_list_defines_itself_counts_on_with_its_abstract_list() {
     }
 }
 
+/// A start override beside a level that gives no start restarts at the override's (Word: G. H. for
+/// 7), and a save, which writes the level's start, keeps it.
+#[test]
+fn a_start_override_beside_a_level_with_no_start_keeps_its_value_through_a_save() {
+    let no_start = r#"<w:lvl w:ilvl="0"><w:numFmt w:val="upperLetter"/><w:lvlText w:val="%1."/></w:lvl>"#;
+    let d = craft_docx::read(&docx(&format!(r#"<w:startOverride w:val="7"/>{no_start}"#))).unwrap();
+    let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    for d in [&d, &again] {
+        assert_eq!(d.numbering.nums[1].start_overrides, [(0, 7)]);
+        assert_eq!(d.numbering.nums[1].level_overrides[0].1.start, 7);
+        let mut c = Counters::default();
+        let labels: Vec<String> = [2, 2].iter().map(|n| c.next_label(&d.numbering, *n, 0).unwrap().0).collect();
+        assert_eq!(labels, ["G.", "H."]);
+    }
+}
+
 #[test]
 fn a_start_override_beside_a_level_restarts_at_the_level_s_start() {
     // Word: 5. C. D. 5. F. — restarted at the level's 3, not the override's 1, then counting on.
