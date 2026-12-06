@@ -403,10 +403,13 @@ fn adopt_group(fs: &dyn AtomicFs, file: &File, stage_gid: u32, replaced_gid: u32
     Ok(narrowed)
 }
 
+mod acl;
+
 /// Create a temporary file in `dir`, fill it with `fill`, give it the permissions and group of
-/// the file it replaces (`replaced`: its resolved path and `metadata`, Unix), keep that file's
-/// other attributes ([`keep_attributes`]) and flush it. Permission restoration is skipped when
-/// the mode already matches after `fill`; the group bits are dropped when the file cannot be put
+/// the file it replaces (`replaced`: its resolved path and `metadata`, Unix), install its Linux
+/// access ACL before restoring its mode, keep its other attributes ([`keep_attributes`]) and
+/// flush it. Permission restoration is skipped when the mode already matches after `fill`; the
+/// group bits are dropped when the file cannot be put
 /// in the replaced file's group, so they never open the file to a group that was not granted
 /// them. A name something already has (a leftover file, a link, a folder) is skipped, never
 /// opened, so nothing planted there receives or redirects the write. When any step fails, the
@@ -437,31 +440,32 @@ fn stage(
         };
         let written = fill(&mut file)
             .map_err(|e| write_error(e, path, dir, existed))
+            .and_then(|()| acl::drop_inherited_acl(&file, existed).map_err(|e| attributes_error(e, path)))
             .and_then(|()| {
-                perms
-                    .map_or(Ok(()), |p| {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            // GVfs/SMB and document portals can expose a fixed mode but reject
-                            // chmod, even when the requested mode is already in effect. Check
-                            // after fill: a streaming callback may have changed the stage's mode.
-                            // Compare permission and special bits, not file-type bits.
-                            if (file.metadata()?.permissions().mode() & 0o7777) == (p.mode() & 0o7777) {
-                                return Ok(());
-                            }
-                            // The group bits belong to the replaced file's group, which a new
-                            // inode need not be in (setgid directory, another primary group).
-                            if let Some((_, replaced)) = replaced {
-                                let stage_gid = std::os::unix::fs::MetadataExt::gid(&file.metadata()?);
-                                let replaced_gid = std::os::unix::fs::MetadataExt::gid(replaced);
-                                let perms = adopt_group(fs, &file, stage_gid, replaced_gid, p)?;
-                                return fs.set_permissions(&file, perms);
-                            }
+                perms.map_or(Ok(()), |p| {
+                    #[cfg(unix)]
+                    let p = if let Some((_, replaced)) = replaced {
+                        let stage_gid = std::os::unix::fs::MetadataExt::gid(&file.metadata().map_err(|e| permissions_error(e, path))?);
+                        let replaced_gid = std::os::unix::fs::MetadataExt::gid(replaced);
+                        adopt_group(fs, &file, stage_gid, replaced_gid, p).map_err(|e| permissions_error(e, path))?
+                    } else {
+                        p
+                    };
+                    acl::keep_access_acl(&file, replaced.filter(|(_, m)| m.is_file())).map_err(|e| attributes_error(e, path))?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        // GVfs/SMB and document portals can expose a fixed mode but reject
+                        // chmod, even when the requested mode is already in effect. Check
+                        // after fill: a streaming callback may have changed the stage's mode.
+                        // Compare permission and special bits, not file-type bits.
+                        let current = file.metadata().map_err(|e| permissions_error(e, path))?;
+                        if (current.permissions().mode() & 0o7777) == (p.mode() & 0o7777) {
+                            return Ok(());
                         }
-                        fs.set_permissions(&file, p)
-                    })
-                    .map_err(|e| permissions_error(e, path))
+                    }
+                    fs.set_permissions(&file, p).map_err(|e| permissions_error(e, path))
+                })
             })
             .and_then(|()| keep_attributes(&file, replaced.filter(|(_, m)| m.is_file())).map_err(|e| attributes_error(e, path)))
             .and_then(|()| fs.sync(&file).map_err(|e| write_error(e, path, dir, existed)));

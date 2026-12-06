@@ -1,0 +1,216 @@
+//! Linux POSIX access ACLs: a replaced file's ACL is kept on its replacement.
+
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+/// The extended attribute that holds a file's access ACL.
+#[cfg(target_os = "linux")]
+const ACCESS_ACL: &str = "system.posix_acl_access";
+/// The largest access ACL read from a replaced file.
+#[cfg(target_os = "linux")]
+const MAX_ACL_BYTES: usize = 64 * 1024;
+
+/// ACL entry tags whose permissions belong to the file's group: its owning group and the mask.
+#[cfg(target_os = "linux")]
+const GROUP_OBJ: u16 = 0x04;
+#[cfg(target_os = "linux")]
+const MASK: u16 = 0x10;
+
+/// Drop the access ACL a stage that replaces a file (`replaces`) inherited from its folder's
+/// default ACL, before the stage gets its final mode: that mode's group bits become the ACL's mask
+/// and would let in the people the default ACL names. [`keep_access_acl`] gives the stage the
+/// replaced file's own ACL afterward. A new file keeps the ACL it inherited, as any new file does.
+#[cfg(target_os = "linux")]
+pub(crate) fn drop_inherited_acl(stage: &File, replaces: bool) -> io::Result<()> {
+    use rustix::io::Errno;
+    if !replaces {
+        return Ok(());
+    }
+    match rustix::fs::fremovexattr(stage, ACCESS_ACL) {
+        Err(e) if e != Errno::NODATA && e != Errno::NOTSUP => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Give the stage, once its group is set and before its mode is restored, the access ACL of the
+/// regular file it replaces (`replaced`: its resolved path and metadata). Setting the ACL also
+/// sets the stage's mode from it, so the two come from the same reading. When the stage could not be put in the
+/// replaced file's group, the ACL's group and mask entries are cleared first: the owning group
+/// gets nothing, and the named entries keep only what they deny. The ACL is read from the file
+/// whose metadata the save took; a file put at the path meanwhile refuses the save. An ACL that
+/// can't be read or set refuses the save too, leaving the old file in place. A volume without ACLs
+/// (`ENOTSUP`) has nothing to keep.
+#[cfg(target_os = "linux")]
+pub(crate) fn keep_access_acl(stage: &File, replaced: Option<(&Path, &std::fs::Metadata)>) -> io::Result<()> {
+    use rustix::fs::XattrFlags;
+    use std::os::unix::fs::MetadataExt;
+
+    let Some((target, meta)) = replaced else { return Ok(()) };
+    let Some(mut acl) = read_access_acl(target, meta)? else { return Ok(()) };
+    if stage.metadata()?.gid() != meta.gid() {
+        // Entries follow a 4-byte header: a 2-byte tag, 2-byte permissions and a 4-byte id each.
+        for [t0, t1, p0, p1, ..] in acl.get_mut(4..).unwrap_or_default().as_chunks_mut::<8>().0 {
+            let tag = u16::from_le_bytes([*t0, *t1]);
+            if tag == GROUP_OBJ || tag == MASK {
+                *p0 = 0;
+                *p1 = 0;
+            }
+        }
+    }
+    rustix::fs::fsetxattr(stage, ACCESS_ACL, &acl, XattrFlags::empty())?;
+    Ok(())
+}
+
+/// The access ACL of the file at `target`, which must still be the file `meta` describes; `None`
+/// when it has none or its volume keeps none. The ACL is read through the `/proc` link of an
+/// `O_PATH` descriptor, which needs no read permission on the file. Without `/proc` (a chroot) it
+/// is read by path, and the path is checked again afterward.
+#[cfg(target_os = "linux")]
+fn read_access_acl(target: &Path, meta: &std::fs::Metadata) -> io::Result<Option<Vec<u8>>> {
+    use rustix::fs::{Mode, OFlags, fstat, getxattr, lgetxattr, open};
+    use rustix::io::Errno;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let same = |dev: u64, ino: u64| dev == meta.dev() && ino == meta.ino();
+    let replaced = || io::Error::other(format!("{} was replaced while saving", target.display()));
+    let source = open(target, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+    let st = fstat(&source)?;
+    if !same(st.st_dev, st.st_ino) {
+        return Err(replaced());
+    }
+    let mut buf = vec![0u8; MAX_ACL_BYTES];
+    let named = format!("/proc/self/fd/{}", source.as_raw_fd());
+    let read = match getxattr(named.as_str(), ACCESS_ACL, &mut buf[..]) {
+        Err(e) if e == Errno::NOENT => {
+            let read = lgetxattr(target, ACCESS_ACL, &mut buf[..]);
+            let now = std::fs::symlink_metadata(target)?;
+            if !same(now.dev(), now.ino()) {
+                return Err(replaced());
+            }
+            read
+        }
+        read => read,
+    };
+    match read {
+        Ok(n) => {
+            buf.truncate(n);
+            Ok(Some(buf))
+        }
+        Err(e) if e == Errno::NODATA || e == Errno::NOTSUP => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Other systems keep no POSIX access ACL apart from the file's mode.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn drop_inherited_acl(_: &File, _: bool) -> io::Result<()> {
+    Ok(())
+}
+
+/// Other systems keep no POSIX access ACL apart from the file's mode.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn keep_access_acl(_: &File, _: Option<(&Path, &std::fs::Metadata)>) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use crate::atomic_write;
+    use rustix::fs::{XattrFlags, getxattr, setxattr};
+    use rustix::io::Errno;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const ACCESS: &str = "system.posix_acl_access";
+    const DEFAULT: &str = "system.posix_acl_default";
+    const NO_ID: u32 = u32::MAX;
+    /// The `nobody` user.
+    const NOBODY: u32 = 65534;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new() -> std::io::Result<Self> {
+            static N: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!("craft-acl-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            std::fs::create_dir(&path)?;
+            Ok(Self(path))
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// An ACL in the kernel's extended attribute form: version 2, then tag, permissions and id per
+    /// entry.
+    fn acl(entries: &[(u16, u16, u32)]) -> Vec<u8> {
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for &(tag, perm, id) in entries {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(perm.to_le_bytes());
+            acl.extend(id.to_le_bytes());
+        }
+        acl
+    }
+
+    /// Set the ACL attribute `name` on `path`; `false` when its file system keeps no ACLs.
+    fn set_acl(path: &Path, name: &str, value: &[u8]) -> Result<bool, Errno> {
+        match setxattr(path, name, value, XattrFlags::empty()) {
+            Ok(()) => Ok(true),
+            Err(e) if e == Errno::NOTSUP => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn read(path: &Path, name: &str) -> Result<Vec<u8>, Errno> {
+        let mut buf = vec![0u8; 4096];
+        let n = getxattr(path, name, &mut buf[..])?;
+        buf.truncate(n);
+        Ok(buf)
+    }
+
+    /// A replaced file that lets `nobody` read it keeps that entry. (Skipped on a file system
+    /// without ACLs.)
+    #[test]
+    fn a_replacement_keeps_the_old_files_access_acl() {
+        let d = TempDir::new().unwrap();
+        let f = d.0.join("doc.txt");
+        std::fs::write(&f, b"old").unwrap();
+        let kept = acl(&[(0x01, 6, NO_ID), (0x02, 4, NOBODY), (0x04, 4, NO_ID), (0x10, 4, NO_ID), (0x20, 0, NO_ID)]);
+        if !set_acl(&f, ACCESS, &kept).unwrap() {
+            return;
+        }
+        atomic_write(&f, b"new").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+        assert_eq!(read(&f, ACCESS), Ok(kept), "the access ACL is kept");
+    }
+
+    /// A replaced file that had no access ACL gets none from the folder's default ACL, whose named
+    /// user the old file's group bits (the ACL's mask) would let in. (Skipped on a file system
+    /// without ACLs.)
+    #[test]
+    fn a_replacement_takes_no_inherited_acl_the_old_file_lacked() {
+        let d = TempDir::new().unwrap();
+        let f = d.0.join("doc.txt");
+        std::fs::write(&f, b"old").unwrap();
+        match rustix::fs::removexattr(&f, ACCESS) {
+            Ok(()) => {}
+            Err(e) if e == Errno::NODATA || e == Errno::NOTSUP => {}
+            Err(e) => panic!("cannot clear the old file's access ACL: {e}"),
+        }
+        assert!(matches!(read(&f, ACCESS), Err(Errno::NODATA | Errno::NOTSUP)), "the old file starts without an access ACL");
+        let default = acl(&[(0x01, 6, NO_ID), (0x02, 6, NOBODY), (0x04, 4, NO_ID), (0x10, 6, NO_ID), (0x20, 4, NO_ID)]);
+        if !set_acl(&d.0, DEFAULT, &default).unwrap() {
+            return;
+        }
+        let probe = d.0.join("probe");
+        std::fs::write(&probe, b"").unwrap();
+        assert!(read(&probe, ACCESS).is_ok(), "a new file takes the default ACL");
+        atomic_write(&f, b"new").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+        assert_eq!(read(&f, ACCESS), Err(Errno::NODATA), "no ACL the old file lacked");
+    }
+}
