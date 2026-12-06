@@ -100,11 +100,23 @@ fn read_access_acl(target: &Path, meta: &std::fs::Metadata) -> io::Result<Option
 /// changes it. Neither check opens anything at the path, and neither needs read permission.
 #[cfg(target_os = "linux")]
 fn read_by_path(target: &Path, source: &rustix::fd::OwnedFd, buf: &mut [u8]) -> io::Result<rustix::io::Result<usize>> {
-    use rustix::fs::{fstat, lgetxattr, lstat};
+    read_by_path_with(target, source, buf, |target, buf| rustix::fs::lgetxattr(target, ACCESS_ACL, buf))
+}
+
+/// [`read_by_path`] with the attribute read supplied by the caller, so a test can change the file
+/// during the read.
+#[cfg(target_os = "linux")]
+fn read_by_path_with(
+    target: &Path,
+    source: &rustix::fd::OwnedFd,
+    buf: &mut [u8],
+    read_xattr: impl FnOnce(&Path, &mut [u8]) -> rustix::io::Result<usize>,
+) -> io::Result<rustix::io::Result<usize>> {
+    use rustix::fs::{fstat, lstat};
 
     let replaced = || io::Error::other(format!("{} was replaced while saving", target.display()));
     let before = fstat(source)?;
-    let read = lgetxattr(target, ACCESS_ACL, buf);
+    let read = read_xattr(target, buf);
     let now = lstat(target)?;
     let after = fstat(source)?;
     if (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino) || (after.st_ctime, after.st_ctime_nsec) != (before.st_ctime, before.st_ctime_nsec)
@@ -253,6 +265,42 @@ mod tests {
         std::fs::write(&other, b"other").unwrap();
         std::fs::rename(&other, &f).unwrap();
         assert!(super::read_by_path(&f, &source, &mut buf).is_err(), "another file at the path is refused");
+    }
+
+    /// A file moved away during the read and moved back keeps its device and inode at the path,
+    /// and the read is refused because its change time moved. (Skipped on a file system without
+    /// ACLs.)
+    #[test]
+    fn a_file_moved_away_and_back_during_the_read_is_refused() {
+        use std::os::unix::fs::MetadataExt;
+        let d = TempDir::new().unwrap();
+        let f = d.0.join("doc.txt");
+        std::fs::write(&f, b"old").unwrap();
+        let kept = acl(&[(0x01, 6, NO_ID), (0x02, 4, NOBODY), (0x04, 4, NO_ID), (0x10, 4, NO_ID), (0x20, 0, NO_ID)]);
+        if !set_acl(&f, ACCESS, &kept).unwrap() {
+            return;
+        }
+        let meta = std::fs::metadata(&f).unwrap();
+        let source = super::open_verified(&f, &meta).unwrap();
+        let away = d.0.join("away.txt");
+        let mut buf = vec![0u8; 4096];
+        let result = super::read_by_path_with(&f, &source, &mut buf, |target, buf| {
+            // A file system may give every move within one clock tick the same change time, so
+            // the move repeats until the change time is seen to differ.
+            let ctime = |m: &std::fs::Metadata| (m.ctime(), m.ctime_nsec());
+            let start = ctime(&std::fs::symlink_metadata(target).unwrap());
+            loop {
+                std::fs::rename(target, &away).unwrap();
+                std::fs::rename(&away, target).unwrap();
+                if ctime(&std::fs::symlink_metadata(target).unwrap()) != start {
+                    break;
+                }
+            }
+            rustix::fs::lgetxattr(target, ACCESS, buf)
+        });
+        let now = std::fs::metadata(&f).unwrap();
+        assert_eq!((now.dev(), now.ino()), (meta.dev(), meta.ino()), "the same file is back at the path");
+        assert!(result.is_err(), "a change time that moved during the read is refused");
     }
 
     /// A replaced file that had no access ACL gets none from the folder's default ACL, whose named
