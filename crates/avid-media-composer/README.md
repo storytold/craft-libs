@@ -1,6 +1,6 @@
 # craft-avid-media-composer
 
-Reads Media Composer files. The [`bin`] module indexes a bin (`.avb`) and decodes its supported objects. It does not turn a bin into a project: that is the application's policy.
+Reads Media Composer files. The [`bin`](src/bin.rs) module indexes a bin (`.avb`) and decodes its supported objects. It does not turn a bin into a project: that is the application's policy.
 
 Moved unchanged from FilmCraft's Avid bin import (storytold/filmcraft#1056). Project (`.avp`) and settings (`.avs`) files belong in this crate too, but are not implemented yet (storytold/craft-libs#4724).
 
