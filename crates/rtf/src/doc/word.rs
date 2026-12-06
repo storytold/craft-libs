@@ -79,9 +79,20 @@ impl Reader {
         match w {
             "par" => self.end_para_mark(),
             "sect" => self.end_section(),
-            "cell" => self.end_cell(),
-            "nestcell" => self.end_para(true),
-            "row" => self.end_row(),
+            "cell" => {
+                self.st.itap = 1;
+                self.end_cell();
+            }
+            "nestcell" => {
+                self.st.itap = self.st.itap.max(2);
+                self.end_cell();
+            }
+            "row" => {
+                self.set_table_level(1);
+                self.st.itap = self.st.itap.min(1);
+                self.end_row();
+            }
+            "nestrow" => self.end_nested_row(),
             "line" | "softline" => self.ch('\n'),
             "tab" => self.ch('\t'),
             "chpgn" => self.page_number_symbol(),
@@ -201,28 +212,32 @@ impl Reader {
             "outlinelevel" => self.st.outline = Some(pv.clamp(0, 9) as u8),
             "pagebb" => self.st.pagebb = on,
             "intbl" => self.st.intbl = true,
+            "itap" => self.st.itap = (pv.max(0) as usize).min(model::MAX_DEPTH),
             "ls" => self.st.ls = Some(pv),
             "ilvl" => self.st.ilvl = pv.clamp(0, 8) as u8,
-            "brdrb" | "brdrt" | "brdrl" | "brdrr" if self.cell_side.is_none() => {
+            "brdrb" | "brdrt" | "brdrl" | "brdrr" if self.tables.cell_side.is_none() => {
                 if w == "brdrb" && self.st.dest == Dest::Body {
                     self.rule_pending = true;
                 }
                 self.st.border_side = w.chars().last();
             }
             "trowd" => {
-                self.defs.clear();
-                self.def_cur = CellDef::default();
-                self.row_header = false;
+                if self.st.itap > 0 && self.st.itap < self.table_level() {
+                    self.set_table_level(self.st.itap);
+                }
+                self.tables.defs.clear();
+                self.tables.def_cur = CellDef::default();
+                self.tables.row_header = false;
             }
-            "trhdr" => self.row_header = true,
-            "clvmgf" => self.def_cur.vmerge = 1,
-            "clvmrg" => self.def_cur.vmerge = 2,
-            "clmgf" => self.def_cur.hmerge = 1,
-            "clmrg" => self.def_cur.hmerge = 2,
-            "clvertalt" => self.def_cur.valign = Some(VAlign::Top),
-            "clvertalc" => self.def_cur.valign = Some(VAlign::Center),
-            "clvertalb" => self.def_cur.valign = Some(VAlign::Bottom),
-            "clcbpat" => self.def_cur.shading = self.colors.get(pv.max(0) as usize).copied().flatten(),
+            "trhdr" => self.tables.row_header = true,
+            "clvmgf" => self.tables.def_cur.vmerge = 1,
+            "clvmrg" => self.tables.def_cur.vmerge = 2,
+            "clmgf" => self.tables.def_cur.hmerge = 1,
+            "clmrg" => self.tables.def_cur.hmerge = 2,
+            "clvertalt" => self.tables.def_cur.valign = Some(VAlign::Top),
+            "clvertalc" => self.tables.def_cur.valign = Some(VAlign::Center),
+            "clvertalb" => self.tables.def_cur.valign = Some(VAlign::Bottom),
+            "clcbpat" => self.tables.def_cur.shading = self.colors.get(pv.max(0) as usize).copied().flatten(),
             "sb" => self.st.sb = Some(pv),
             "sa" => self.st.sa = Some(pv),
             "sl" => self.st.sl = Some(pv),
@@ -230,14 +245,14 @@ impl Reader {
             "li" | "lin" => self.st.li = Some(pv),
             "ri" | "rin" => self.st.ri = Some(pv),
             "fi" => self.st.fi = Some(pv),
-            "clbrdrt" => self.cell_side = Some('t'),
-            "clbrdrl" => self.cell_side = Some('l'),
-            "clbrdrb" => self.cell_side = Some('b'),
-            "clbrdrr" => self.cell_side = Some('r'),
+            "clbrdrt" => self.tables.cell_side = Some('t'),
+            "clbrdrl" => self.tables.cell_side = Some('l'),
+            "clbrdrb" => self.tables.cell_side = Some('b'),
+            "clbrdrr" => self.tables.cell_side = Some('r'),
             "brdrs" | "brdrth" | "brdrsh" | "brdrdb" | "brdrdot" | "brdrdash" | "brdrdashsm" | "brdrdashd" | "brdrdashdd" | "brdrhair"
             | "brdrtriple" | "brdrthtnsg" | "brdrtnthsg" | "brdrtnthtnsg" | "brdrthtnmg" | "brdrtnthmg" | "brdrtnthtnmg" | "brdrthtnlg"
             | "brdrtnthlg" | "brdrtnthtnlg" | "brdrwavy" | "brdrwavydb" | "brdrnone" | "brdrnil" | "brdrtbl"
-                if self.cell_side.is_some() || self.st.border_side.is_some() =>
+                if self.tables.cell_side.is_some() || self.st.border_side.is_some() =>
             {
                 use craft_wordmodel::props::{Border, BorderStyle};
                 let style = match w {
@@ -265,13 +280,13 @@ impl Reader {
                     *slot = b;
                 }
             }
-            "brdrw" if self.cell_side.is_some() || self.st.border_side.is_some() => {
+            "brdrw" if self.tables.cell_side.is_some() || self.st.border_side.is_some() => {
                 let width = (pv as f32 / 20.0).clamp(0.25, 6.0);
                 if let Some(Some(b)) = self.cell_border_slot() {
                     b.width = width;
                 }
             }
-            "brdrcf" if self.cell_side.is_some() || self.st.border_side.is_some() => {
+            "brdrcf" if self.tables.cell_side.is_some() || self.st.border_side.is_some() => {
                 let color = self.colors.get(pv.max(0) as usize).copied().flatten();
                 if let Some(Some(b)) = self.cell_border_slot() {
                     b.color = color;
@@ -286,11 +301,11 @@ impl Reader {
             "landscape" => self.page.landscape = on,
             _ if self.section_word(w, p) => {}
             "cellx" => {
-                self.cell_side = None;
-                let mut d = std::mem::take(&mut self.def_cur);
+                self.tables.cell_side = None;
+                let mut d = std::mem::take(&mut self.tables.def_cur);
                 d.right = pv;
-                if self.defs.len() < 63 {
-                    self.defs.push(d);
+                if self.tables.defs.len() < 63 {
+                    self.tables.defs.push(d);
                 }
             }
             "field" => {
@@ -396,7 +411,21 @@ impl Reader {
     }
 
     fn skip_ignorable_destination(&mut self, word: &str, starred: bool, first_in_group: bool) -> bool {
-        if !starred || !first_in_group || matches!(word, "fldinst" | "bkmkstart") {
+        if !first_in_group {
+            return false;
+        }
+        // `nonesttables` is fallback text for older readers. The starred properties
+        // destination belongs to the nested row that just supplied its cells.
+        let skip = match word {
+            "nonesttables" => true,
+            "nesttableprops" if self.table_level() > 1 && self.st.dest == Dest::Body => {
+                self.st.itap = self.table_level();
+                false
+            }
+            "fldinst" | "bkmkstart" => false,
+            _ => starred,
+        };
+        if !skip {
             return false;
         }
         self.st.dest = Dest::Skip;
@@ -488,7 +517,7 @@ impl Reader {
             }
             Dest::OldProps(_) if !is_format_word(word) => true,
             Dest::OldProps(false) if word == "pard" => true,
-            Dest::OldProps(_) if self.cell_side.is_some() && word.starts_with("brdr") => true,
+            Dest::OldProps(_) if self.tables.cell_side.is_some() && word.starts_with("brdr") => true,
             Dest::OldProps(false) => {
                 if is_char_format_word(word) && self.st.old_words.len() < MAX_OLD_WORDS {
                     self.st.old_words.push((word.to_string(), param));

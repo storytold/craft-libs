@@ -192,14 +192,21 @@ pub(super) struct Output {
     pub(super) body: Vec<FBlock>,
     pub(super) para: Para,
     pub(super) para_has: bool,
+    pub(super) tables: TableRead,
+    pub(super) parents: Vec<TableRead>,
+    pub(super) rule_pending: bool,
+}
+
+#[derive(Default)]
+pub(super) struct TableRead {
     pub(super) table: Vec<Vec<Cell>>,
     pub(super) row: Vec<Cell>,
     pub(super) cell: Vec<FBlock>,
     pub(super) defs: Vec<CellDef>,
     pub(super) def_cur: CellDef,
     pub(super) row_header: bool,
-    pub(super) rule_pending: bool,
     pub(super) table_rights: Vec<Vec<i32>>,
+    pub(super) cell_side: Option<char>,
 }
 
 #[derive(Clone, Debug)]
@@ -225,6 +232,7 @@ pub(super) struct St {
     pub(super) rtldir: Option<bool>,
     pub(super) style: i32,
     pub(super) intbl: bool,
+    pub(super) itap: usize,
     pub(super) ls: Option<i32>,
     pub(super) ilvl: u8,
     pub(super) outline: Option<u8>,
@@ -265,6 +273,7 @@ impl Default for St {
             rtldir: None,
             style: 0,
             intbl: false,
+            itap: 0,
             ls: None,
             ilvl: 0,
             outline: None,

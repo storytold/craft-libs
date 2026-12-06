@@ -62,6 +62,19 @@ fn a_text_box_is_read_with_its_text_fill_and_wrapping() {
 }
 
 #[test]
+fn a_text_box_in_a_table_starts_with_its_own_paragraph_state() {
+    let rtf = TEXT_BOX
+        .replace(r"Before\par", r"\trowd\cellx5000\pard\intbl\itap1 Before")
+        .replace(r"\shptxt \pard\plain", r"\shptxt")
+        .replace(r"After\par", r"After\cell\row");
+    let doc = import(rtf.as_bytes()).unwrap();
+    assert!(doc.parts.values().any(|part| {
+        matches!(part.kind, craft_wordmodel::PartKind::TextBox)
+            && part.blocks.iter().any(|block| block.as_para().is_some_and(|p| p.text.to_string() == "Boxed note"))
+    }));
+}
+
+#[test]
 fn an_arrow_in_a_shape_field_is_read_in_line() {
     // Word writes a shape in line with text as a SHAPE field whose result is the shape, then a
     // picture of it for readers without shapes.
