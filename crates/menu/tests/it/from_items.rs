@@ -11,11 +11,7 @@ fn reference(tops: &[&str], rows: &[Row]) -> MenuBar {
         let mut shown: Vec<&str> = Vec::new();
         for it in rows {
             if it.path.len() == depth {
-                out.push(if it.label == "---" {
-                    Node::Separator
-                } else {
-                    Node::Item(Box::new(craft_menu::Item::new(it.command.clone(), it.label.clone())))
-                });
+                out.push(if it.label == "---" { Node::Separator } else { Node::Item(craft_menu::Item::new(it.command.clone(), it.label.clone())) });
             } else if let Some(name) = it.path.get(depth) {
                 let name = name.as_str();
                 if shown.contains(&name) {
@@ -97,11 +93,11 @@ fn tidy_drops_edge_and_repeated_separators_and_empty_submenus_in_place() {
     let mut nodes = vec![
         Node::Separator,
         Node::Separator,
-        Node::Item(Box::new(craft_menu::Item::new("a", "A"))),
+        Node::Item(craft_menu::Item::new("a", "A")),
         Node::submenu("Empty", vec![Node::Separator]),
         Node::Separator,
         Node::Separator,
-        Node::submenu("Kept", vec![Node::Separator, Node::Item(Box::new(craft_menu::Item::new("b", "B"))), Node::Separator]),
+        Node::submenu("Kept", vec![Node::Separator, Node::Item(craft_menu::Item::new("b", "B")), Node::Separator]),
         Node::Separator,
     ];
     tidy(&mut nodes);
@@ -117,4 +113,18 @@ fn tidy_drops_edge_and_repeated_separators_and_empty_submenus_in_place() {
         })
         .collect();
     assert_eq!(labels, ["A", "-", "Kept"]);
+}
+
+/// An item node holds its `Item` by value: an app builds `Node::Item(Item::new(..))`, matches `Node::Item(item)` and
+/// collects the items it takes out into a `Vec<Item>`.
+#[trial]
+fn an_item_node_holds_its_item_by_value() {
+    let nodes = vec![
+        Node::Item(craft_menu::Item::new(CommandRef::new("file.open"), "Open…")),
+        Node::Separator,
+        craft_menu::Item::new(CommandRef::new("file.save"), "Save").into(),
+    ];
+    let items: Vec<craft_menu::Item> = nodes.into_iter().filter_map(|node| if let Node::Item(item) = node { Some(item) } else { None }).collect();
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(labels, ["Open…", "Save"]);
 }

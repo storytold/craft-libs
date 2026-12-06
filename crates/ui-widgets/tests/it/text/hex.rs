@@ -113,6 +113,23 @@ fn a_pasted_colour_replaces_the_digits_with_or_without_its_hash() {
     assert_eq!(*value.borrow(), start, "and the colour stays");
 }
 
+/// `hash_label()`, taking no ui, is the `#` glyph before the field, as `hash_label_in` gives it under the default
+/// prefix: a row built with either shows one `#` before the digits.
+#[trial]
+fn the_hash_label_without_a_ui_is_the_glyph_before_the_field() {
+    for scoped in [false, true] {
+        let value = Rc::new(RefCell::new(Rgba::rgb(0xff, 0x88, 0x00)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let side = if scoped { HexField::hash_label_in(ui) } else { HexField::hash_label() };
+            Field::new("Hex color").side(side).show(ui, |ui, _| HexField::hex("Hex color", Bind::bound(&mut *shown.borrow_mut())).show(ui));
+        });
+        fixture.settle();
+        assert_eq!(text(&fixture), "FF8800", "the digits alone in the field (scoped: {scoped})");
+        assert_eq!(fixture.texts().iter().filter(|run| run.text == HexField::HASH).count(), 1, "one # before the field (scoped: {scoped})");
+    }
+}
+
 /// In a scope whose hex fields write the `#` (`HexPrefix::Hash`) the field's text starts with it, a typed colour still
 /// applies with or without it, and the field's row shows no `#` of its own before the field: the text holds the only
 /// one.
@@ -121,7 +138,7 @@ fn under_the_hash_prefix_the_field_writes_the_only_hash() {
     let value = Rc::new(RefCell::new(Rgba::rgb(0xff, 0x88, 0x00)));
     let shown = value.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let side = HexField::hash_label(ui);
+        let side = HexField::hash_label_in(ui);
         Field::new("Hex color").side(side).show(ui, |ui, _| HexField::hex("Hex color", Bind::bound(&mut *shown.borrow_mut())).show(ui));
     });
     fixture.root_value(HexPrefix::Hash);

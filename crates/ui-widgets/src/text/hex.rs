@@ -178,12 +178,19 @@ impl<'a> TextField<'a, HexCodec> {
     /// The text before a hex field's digits.
     pub const HASH: &'static str = "#";
 
-    /// The `#` before a hex field: the glyph side label of the `Field` that holds it, in every place a hex field shows,
-    /// while the scope's [`HexPrefix`] leaves it out of the text; under [`HexPrefix::Hash`] the field writes it, and
-    /// the row shows no label before the field.
-    pub fn hash_label(ui: &Ui) -> SideLabel {
+    /// The `#` before a hex field: the glyph side label of the `Field` that holds it, in every place a hex field shows.
+    /// It is right under the default [`HexPrefix::None`]; a scope that may set [`HexPrefix::Hash`] takes
+    /// [`hash_label_in`](Self::hash_label_in).
+    pub fn hash_label() -> SideLabel {
+        SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(Self::HASH)))
+    }
+
+    /// The side label before a hex field in `ui`'s scope: [`hash_label`](Self::hash_label) while the scope's
+    /// [`HexPrefix`] leaves the `#` out of the text; under [`HexPrefix::Hash`] the field writes it, and the row shows no
+    /// label before the field.
+    pub fn hash_label_in(ui: &Ui) -> SideLabel {
         match Env::of(ui).get::<HexPrefix>() {
-            HexPrefix::None => SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(Self::HASH))),
+            HexPrefix::None => Self::hash_label(),
             HexPrefix::Hash => SideLabel::new().kind(LabelKind::Hidden),
         }
     }

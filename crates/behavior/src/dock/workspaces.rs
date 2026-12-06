@@ -376,11 +376,25 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         Ok(id)
     }
 
+    /// Delete a saved workspace other than the current one; the current one can't be deleted (Photoshop greys it),
+    /// whatever [`WorkspaceDeletes`] says. [`delete_live`](Self::delete_live) follows [`WorkspaceDeletes::Current`].
+    pub fn delete(&mut self, id: &str) -> Result<(), WorkspaceError> {
+        let Some(i) = self.saved.iter().position(|w| w.id == id) else {
+            return Err(WorkspaceError::UnknownId);
+        };
+        if self.current == id {
+            return Err(WorkspaceError::CurrentCannotBeDeleted);
+        }
+        self.saved.remove(i);
+        self.edited.remove(id);
+        Ok(())
+    }
+
     /// Delete a saved workspace. Under [`WorkspaceDeletes::NotCurrent`] (the default) the current one can't be deleted
-    /// (Photoshop greys it) and `live` is left alone; under [`WorkspaceDeletes::Current`] deleting the current one first
-    /// makes the first built-in current and shows its layout in `live`; with no built-in, `current` is left empty and
-    /// `live` alone.
-    pub fn delete(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
+    /// (Photoshop greys it) and `live` is left alone, as [`delete`](Self::delete); under [`WorkspaceDeletes::Current`]
+    /// deleting the current one first makes the first built-in current and shows its layout in `live`; with no
+    /// built-in, `current` is left empty and `live` alone.
+    pub fn delete_live(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
         let Some(i) = self.saved.iter().position(|w| w.id == id) else {
             return Err(WorkspaceError::UnknownId);
         };

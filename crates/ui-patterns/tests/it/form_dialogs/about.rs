@@ -64,17 +64,18 @@ fn each_built_in_tab_is_keyed_by_its_name_and_opens_by_its_key() {
 
 #[trial]
 fn a_click_on_a_name_in_the_grab_bag_reports_its_profile() {
+    let links = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&links);
     let mut fixture = Fixture::new(move |ui| {
-        let _ = AboutDialog::new(&INFO, &CREDITS).tab(Bind::given(AboutTab::Contributors)).show(ui);
+        let shown = AboutDialog::new(&INFO, &CREDITS).tab(Bind::given(AboutTab::Contributors)).show(ui);
+        seen.borrow_mut().extend(shown.link);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     assert!(fixture.by_role(Role::TABLE).is_empty(), "the tab opens on the grab bag");
     let bob = fixture.by_label("@bob").expect("the grab bag lists bob");
     fixture.click(&bob).idle(4);
-    assert!(
-        matches!(fixture.opened(), [craft_ui::runtime::open::OpenRequest::Url { url, .. }] if url == "https://github.com/bob"),
-        "one click opens bob's profile"
-    );
+    assert_eq!(links.borrow().as_slice(), ["https://github.com/bob".to_owned()], "one click reports bob's profile");
+    assert!(fixture.opened().is_empty(), "the dialog opens nothing itself: the app opens the link");
     let table = fixture.by_label("Table").expect("the View control offers Table");
     fixture.click(&table).idle(10);
     assert!(!fixture.by_role(Role::TABLE).is_empty(), "Table shows the contributors as a table");
@@ -88,8 +89,11 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
         .community(AboutLink::new("Chat", "https://chat.example"))
         .links([AboutLink::new("Website", "https://example.org"), AboutLink::new("Source", "https://example.org/source")])
         .built_with("MIT");
+    let links = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&links);
     let mut fixture = Fixture::new(move |ui| {
-        let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Listed).show(ui);
+        let shown = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Listed).show(ui);
+        seen.borrow_mut().extend(shown.link);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     assert!(fixture.by_label("OK").is_none(), "no OK button");
@@ -103,7 +107,26 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
     assert!(source.bottom() <= painted("MIT").top(), "the built-with line comes last");
     let website = fixture.by_label("Website").expect("the website link");
     fixture.click(&website).idle(4);
-    assert!(matches!(fixture.opened(), [craft_ui::runtime::open::OpenRequest::Url { url, .. }] if url == "https://example.org"));
+    assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()]);
+}
+
+/// With `open_links` the dialog opens an activated link itself, and still reports it.
+#[trial]
+fn with_open_links_the_dialog_opens_a_link_and_reports_it() {
+    let links = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&links);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AboutDialog::new(&INFO, &CREDITS).tab(Bind::given(AboutTab::Contributors)).open_links(true).show(ui);
+        seen.borrow_mut().extend(shown.link);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let bob = fixture.by_label("@bob").expect("the grab bag lists bob");
+    fixture.click(&bob).idle(4);
+    assert!(
+        matches!(fixture.opened(), [craft_ui::runtime::open::OpenRequest::Url { url, .. }] if url == "https://github.com/bob"),
+        "one click opens bob's profile"
+    );
+    assert_eq!(links.borrow().as_slice(), ["https://github.com/bob".to_owned()], "and reports it");
 }
 
 // In every layout the tab strip stands apart from the first line of the About tab by more than the gap between two
@@ -135,8 +158,11 @@ fn the_listed_about_sets_its_blocks_apart() {
     let info = AboutInfo::new("PhotoCraft", "An image editor.", "1.0")
         .links([AboutLink::new("Website", "https://example.org"), AboutLink::new("Source", "https://example.org/source")])
         .built_with("MIT");
+    let links = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&links);
     let mut fixture = Fixture::new(move |ui| {
-        let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Listed).show(ui);
+        let shown = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Listed).show(ui);
+        seen.borrow_mut().extend(shown.link);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     // The links' own rects (a link's padding is its own) against the painted lines of text around them; the gap

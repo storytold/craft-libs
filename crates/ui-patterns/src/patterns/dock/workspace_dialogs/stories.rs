@@ -50,7 +50,7 @@ fn edit_workspaces_as(ui: &mut Ui, data: &mut StoryData, start: fn() -> Workspac
     // A refused action (a name another workspace has) leaves the set as it was; the dialog stays open either way.
     let _ = match &shown.action {
         Some(EditWorkspacesAction::Rename { id, name }) => set.rename(id, name),
-        Some(EditWorkspacesAction::Delete(id)) => set.delete(id, live),
+        Some(EditWorkspacesAction::Delete(id)) => set.delete_live(id, live),
         Some(EditWorkspacesAction::RestoreOriginal(id)) => set.restore_original(id, live),
         None => Ok(()),
     };

@@ -681,7 +681,7 @@ impl<K> ItemSource<BrowserKey> for Shown<'_, K> {
 }
 
 /// The positions of the rows to show: without a search, the rows outside closed groups; with one, the presets whose
-/// label or one of its `keywords` matches and their groups.
+/// label, `search_name` or one of its `keywords` matches and their groups.
 fn shown_rows<K>(rows: &[PresetRow<K>], open: &[bool], matcher: Option<&Matcher>) -> Vec<usize> {
     if let Some(matcher) = matcher {
         let found = |text: &str| matcher.score(text).is_some();
@@ -689,7 +689,8 @@ fn shown_rows<K>(rows: &[PresetRow<K>], open: &[bool], matcher: Option<&Matcher>
         let mut path: Vec<usize> = Vec::new();
         for (at, row) in rows.iter().enumerate() {
             path.truncate(row.depth);
-            if !row.is_group() && (found(&row.label) || row.keywords.iter().any(|word| found(word))) {
+            if !row.is_group() && (found(&row.label) || row.search_name.as_deref().is_some_and(found) || row.keywords.iter().any(|word| found(word)))
+            {
                 keep[at] = true;
                 for &ancestor in &path {
                     keep[ancestor] = true;

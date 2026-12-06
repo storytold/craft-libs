@@ -24,7 +24,7 @@ use crate::runtime::words::CommonWords;
 use crate::sections::GroupBox;
 use crate::style::TypeRole;
 use crate::text::TextField;
-use craft_behavior::dock::{WorkspaceError, WorkspaceKeeps, WorkspaceSet};
+use craft_behavior::dock::{WorkspaceDeletes, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
 use std::hash::Hash;
@@ -172,10 +172,14 @@ impl Outcome for DeleteWorkspaceDialogOutput {
 
 /// Window › Workspace › Delete Workspace…: one of the saved workspaces.
 ///
-/// - The list holds the saved workspaces, the current one too. The pick starts on the first saved workspace.
+/// - The list holds the saved workspaces. Under the set's default [`WorkspaceDeletes::NotCurrent`] the current one
+///   shows disabled with its reason, since `WorkspaceSet::delete` refuses it, and the pick starts on the first saved
+///   workspace that is not current; under [`WorkspaceDeletes::Current`] it can be picked too, and the pick starts on
+///   the first saved workspace.
 /// - OK is refused while nothing deletable is picked. Enter is OK and Escape cancels.
-/// - The host deletes the answer with `WorkspaceSet::delete`, passing its live workspace, which switches to the first
-///   built-in when the answer is the current workspace.
+/// - The host deletes the answer with `WorkspaceSet::delete_live`, passing its live workspace, which switches to the
+///   first built-in when the answer is the current workspace (`WorkspaceSet::delete` where the current one is never
+///   offered).
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 #[pattern(probe(DeleteWorkspaceDialog<'static, u32>))]
@@ -199,7 +203,14 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
     pub fn show(self, ui: &mut Ui) -> DeleteWorkspaceDialogOutput {
         let DeleteWorkspaceDialog { set, open, bound } = self;
         let words = Env::of(ui).words::<WorkspaceDialogWords>();
-        let entries: Vec<Entry<String>> = set.saved.iter().map(|w| Entry::new(w.id.clone(), w.name.clone())).collect();
+        let entries: Vec<Entry<String>> = set
+            .saved
+            .iter()
+            .map(|w| {
+                let entry = Entry::new(w.id.clone(), w.name.clone());
+                if can_delete(set, &w.id) { entry } else { entry.enabled(false).disabled_reason(words.current.clone()) }
+            })
+            .collect();
         // A host that binds the value seeds it; only the dialog's own value starts on the first deletable workspace.
         let owns = bound.is_none();
         let mut form = match bound {
@@ -246,10 +257,11 @@ fn first_deletable<P>(set: &WorkspaceSet<P>) -> Option<&String> {
     set.saved.iter().map(|w| &w.id).find(|id| can_delete(set, id))
 }
 
-/// Whether `id` names a saved workspace, the current one included: what `WorkspaceSet::delete` accepts. Delete
-/// Workspace, its hosted form and Edit Workspaces offer Delete by this one rule.
+/// Whether `id` names a saved workspace the set lets go: the current one only under [`WorkspaceDeletes::Current`]. What
+/// `WorkspaceSet::delete_live` accepts. Delete Workspace, its hosted form and Edit Workspaces offer Delete by this one
+/// rule.
 fn can_delete<P>(set: &WorkspaceSet<P>, id: &str) -> bool {
-    set.saved.iter().any(|w| w.id == id)
+    (set.deletes == WorkspaceDeletes::Current || id != set.current) && set.saved.iter().any(|w| w.id == id)
 }
 
 /// The `Rejects` message of `field` for `value`.
@@ -396,7 +408,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
         Some(DELETE_KEY)
     }
 
-    /// The answer OK gives: the picked id while it is a saved workspace.
+    /// The answer OK gives: the picked id while it is a saved workspace the set lets go.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
         can_delete(&self.set, &self.value).then(|| self.value.clone())
     }
@@ -494,12 +506,13 @@ impl Outcome for EditWorkspacesOutput {
 
 /// Edit Workspaces…: the workspaces of the set in a list manager with Rename, Close, Delete and Restore Original.
 ///
-/// - A saved workspace offers Rename and Delete (the current one too, by the rule [`DeleteWorkspaceDialog`] uses);
+/// - A saved workspace offers Rename and Delete, the current one too (the host's `WorkspaceSet::delete_live` refuses
+///   it under [`WorkspaceDeletes::NotCurrent`], so a host that keeps the default reports that refusal);
 ///   a built-in workspace offers neither, and Restore Original while the set holds an override for it. Delete and
 ///   Restore Original are two buttons, or one that switches by the selected workspace ([`WorkspaceRemoval`]).
 /// - Rename (also Enter or a double click on a saved row) starts the row's in-place rename; its commit is the action.
 /// - The dialog stays open after an action and reports it in [`EditWorkspacesOutput::action`] for that pass; the
-///   host runs it on the set (`WorkspaceSet::rename`, `delete` and `restore_original` with its live workspace) and
+///   host runs it on the set (`WorkspaceSet::rename`, `delete_live` and `restore_original` with its live workspace) and
 ///   shows the dialog over the changed set from the next pass. Close or Escape ends it.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
@@ -559,13 +572,13 @@ const OVERRIDDEN: u32 = 2;
 /// The id of the Restore Original action.
 const RESTORE: &str = "restoreOriginal";
 
-/// The rows of Edit Workspaces: every workspace in the set's order, each with its kind. A saved row is one
-/// [`can_delete`] accepts, so Delete follows the one delete rule.
+/// The rows of Edit Workspaces: every workspace in the set's order, each with its kind. Every saved row offers Rename and
+/// Delete; under [`WorkspaceDeletes::NotCurrent`] the host's `WorkspaceSet::delete_live` refuses the current one.
 fn edit_entries<P>(set: &WorkspaceSet<P>) -> Vec<ListManagerEntry> {
     set.listed()
         .into_iter()
         .map(|w| {
-            let kind = if can_delete(set, &w.id) {
+            let kind = if set.saved.iter().any(|saved| saved.id == w.id) {
                 SAVED
             } else if set.overrides.contains_key(&w.id) {
                 OVERRIDDEN
