@@ -568,11 +568,14 @@ pub(super) fn monitors(ctx: &Context) -> Vec<Monitor> {
 /// that scale is inside the monitor: the window's points are its physical pixels over its own scale. On macOS, or with
 /// no scale reported, a corner is on a monitor when its pixel position at that monitor's scale is inside the monitor.
 /// A monitor's right and bottom edges are outside it, so a corner on the seam of two monitors is on the one it starts.
+/// At the window's own scale the corner is rounded to whole pixels first, since the window's points are whole pixels
+/// divided by a fractional scale.
 pub(super) fn monitor_of(ctx: &Context, facts: &viewports::Facts) -> Option<Monitor> {
     let corner = facts.outer.or(facts.inner)?.min * facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
     let own = facts.native_scale.filter(|scale| scale.is_finite() && *scale > 0.0 && super::shell::os_of(ctx) != craft_host::target::Os::Mac);
     let inside = |rect: Rect, point: Pos2| rect.min.x <= point.x && point.x < rect.max.x && rect.min.y <= point.y && point.y < rect.max.y;
-    monitors(ctx).into_iter().find(|monitor| inside(monitor.rect_px(), corner * own.unwrap_or(monitor.scale)))
+    let pixel = |monitor: &Monitor| own.map_or(corner * monitor.scale, |scale| (corner * scale).round());
+    monitors(ctx).into_iter().find(|monitor| inside(monitor.rect_px(), pixel(monitor)))
 }
 
 /// The scale of a window with `facts`: the platform's report, else the scale of its monitor ([`monitor_of`]).

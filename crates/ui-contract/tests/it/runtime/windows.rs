@@ -1734,6 +1734,11 @@ fn a_window_with_its_own_scale_reports_the_monitor_under_it_on_a_mixed_scale_des
     let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [3840, 0], [1920, 1080], 1.0);
     let found = monitor_at(Os::Windows, vec![first, second], Pos2::new(3840.0, 50.0), 1.0, 1.0);
     assert_eq!(found.as_deref(), Some("second"), "Windows: a window at the seam is on the monitor it starts");
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.25);
+    let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1920, 0], [1920, 1080], 1.25);
+    let corner = Pos2::new(1920.0 / (1.25 * 0.9), 50.0);
+    let found = monitor_at(Os::Windows, vec![first, second], corner, 1.25, 0.9);
+    assert_eq!(found.as_deref(), Some("second"), "Windows at scale 1.25 and zoom 0.9: a window at the seam is on the monitor it starts");
 }
 
 /// The monitor of the main window asked in its own pass while the interface zoom changes from 1 to 2. The window's
