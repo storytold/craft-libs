@@ -2,6 +2,7 @@
 
 mod fonts;
 mod guards;
+mod oracle;
 #[cfg(feature = "prop")]
 mod prop;
 mod source_limits;

@@ -432,6 +432,9 @@ struct HostState {
     /// A press ran since the last hover: the next resting pass hovers at the pointer even when it did not move, so the
     /// tool answers again for where the pointer rests and the tip the press dropped comes back.
     rehover: bool,
+    /// A `Removed` cancel ended the gesture while its drag session ran on, with the count of sessions started on the
+    /// context then: [`ToolHost::cancel`] ends that session while no later one has started.
+    detached_session: Option<u64>,
 }
 
 /// The rows a gesture's press or drag asked to show beside the pointer, and the snap lines and measures it marked.
@@ -565,8 +568,9 @@ impl<'m> ToolHost<'m> {
         ToolHost::default()
     }
 
-    /// Whether the host runs the tool. A disabled host cancels a running gesture and delivers nothing; the press it
-    /// was disabled during stays spent, so enabling the host mid-press starts no gesture.
+    /// Whether the host runs the tool. A disabled host cancels a running gesture and delivers nothing, and ends the
+    /// drag session a `CancelReason::Removed` cancel left running on its canvas, with no gesture running too; the press
+    /// it was disabled during stays spent, so enabling the host mid-press starts no gesture.
     #[must_use]
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.disabled = !enabled;
@@ -886,18 +890,31 @@ impl<'m> ToolHost<'m> {
     /// momentary tool the press latched, else `selected`). Call it before the app replaces its tools; it runs against
     /// the canvas of the last pass. Returns whether a gesture was cancelled and its ordered URL requests.
     /// The caller opens each returned URL once through `Cx::open_url` or `BodyCx::open_url`.
+    ///
+    /// It also ends the drag session a `CancelReason::Removed` cancel left running on this canvas, with no gesture
+    /// running too, while the host still records that session; one it no longer records is left to its release. The
+    /// response then reports no cancelled gesture. Only a session the canvas started ends, and no
+    /// press with it. When the gesture asked for a session while another source's session was running, that session
+    /// and its press run on.
     pub fn cancel(self, ctx: &Context, canvas: Id, selected: &mut dyn CanvasTool, reason: CancelReason) -> ToolHostResponse {
         let ToolHost { mut momentary, command_stand_in, alt_stand_in, .. } = self;
         // The press is still held: its later moves and release are not the next gesture's.
-        let taken = with_session(ctx, state_id(canvas), |slot: &mut HostState| {
+        let (taken, detached) = with_session(ctx, state_id(canvas), |slot: &mut HostState| {
             let taken = slot.gesture.take().map(|active| (active, slot.rect, slot.space));
             slot.spent |= taken.is_some();
             // A cancelled press of the momentary Hand is no click: its release opens no menu.
             if taken.is_some() {
                 slot.secondary = None;
             }
-            taken
+            (taken, std::mem::take(&mut slot.detached_session))
         });
+        // The session a `Removed` cancel left running ends with the host's cancel too, also when a press of another
+        // button began a gesture meanwhile; a gesture that runs a session itself ends it below.
+        let taken_started = taken.as_ref().is_some_and(|(active, _, _)| active.started);
+        // Only the canvas's own session ends, and no press: the press that began it ended with the `Removed` cancel.
+        if !taken_started && let Some(started) = detached {
+            drag::end_detached(ctx, canvas, started);
+        }
         let Some((active, rect, space)) = taken else { return ToolHostResponse::default() };
         // A press that latched a stand-in ran without the momentary set, so the stand-in comes first.
         let stand_in = match active.stand_in {
@@ -918,9 +935,10 @@ impl<'m> ToolHost<'m> {
             .down(&down)
             .caps_lock(lock_keys::caps_lock(ctx));
         tool.cancel(reason, &mut cx);
-        // The runtime ends a session only on its button's release, Escape or blur: a cancel made here ends it too.
+        // The runtime ends a session only on its button's release, Escape or blur: a cancel made here ends it too. A
+        // session another source ran when the tool asked for one is not the gesture's, and runs on.
         if active.started {
-            drag::cancel(ctx, reason);
+            drag::cancel_from(ctx, canvas, reason);
         }
         let requests = cx.take_requests();
         if let Some(view) = requests.view {
@@ -1539,6 +1557,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
     }
 
     fn cancel(&mut self, reason: CancelReason) {
+        // Any other cancel (a disabled host) ends the session an earlier `Removed` cancel left running, also when a
+        // press of another button began a gesture meanwhile, so its release over a drop target delivers nothing. A
+        // session started since then is not that one, and the gesture that started it ends it below. Only the canvas's
+        // own session ends, and no press: the press that began it ended with the `Removed` cancel.
+        if reason != CancelReason::Removed
+            && let Some(started) = self.state.detached_session.take()
+        {
+            drag::end_detached(self.ctx, self.canvas, started);
+        }
         if let Some(active) = self.state.gesture.take() {
             self.ending = Some(active.id);
             self.ended_session = active.started;
@@ -1546,9 +1573,16 @@ impl<'a, 't: 'a> Run<'a, 't> {
             self.ending = None;
             self.ended_session = false;
             // The runtime ends a session only on its button's release, Escape or blur; a cancel made here ends it too.
-            // It returns at once when the runtime ended the session already.
-            if active.started {
-                drag::cancel(self.ctx, reason);
+            // It returns at once when the runtime ended the session already. A canvas shown again after a pass away
+            // (`Removed`) leaves the session running: the button still holds it, and its release drops it.
+            // A session another source ran when the tool asked for one is not the gesture's, and runs on.
+            if active.started && reason != CancelReason::Removed {
+                drag::cancel_from(self.ctx, self.canvas, reason);
+            }
+            // [`ToolHost::cancel`] ends that session if it comes before the release.
+            // A gesture without a session of its own keeps the record of one an earlier cancel left running.
+            if active.started && reason == CancelReason::Removed {
+                self.state.detached_session = Some(drag::started(self.ctx));
             }
             self.requests.readout = None;
             self.report(GesturePhase::Cancel);
@@ -1579,6 +1613,11 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
         if press.phase.is_press() {
             self.state.rehover = true;
+        }
+        // Free buttons mean the session a `Removed` cancel left running ended: its button came up. A press of another
+        // button while that one is held keeps the record, so the host's cancel still ends the session.
+        if frame.buttons.is_empty() {
+            self.state.detached_session = None;
         }
         match press.phase {
             PressPhase::Idle => self.state.spent = false,
