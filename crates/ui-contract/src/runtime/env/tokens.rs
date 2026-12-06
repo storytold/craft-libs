@@ -113,7 +113,8 @@ fn resolve_inputs(inputs: &TokenInputs) -> Arc<UiTokens> {
             .unwrap_or(&themes[0]),
     };
     let accented = inputs.accent.map(|seeds| theme.with_accents(seeds));
-    Arc::new(UiTokens::of_theme(accented.as_ref().unwrap_or(theme), appearance, inputs.app.as_ref(), &inputs.sizes))
+    let tokens = UiTokens::of_theme(accented.as_ref().unwrap_or(theme), appearance, inputs.app.as_ref(), &inputs.sizes);
+    Arc::new(if inputs.message { tokens.message_box() } else { tokens })
 }
 
 /// What the resolved root tokens depend on. The sizes are compared by identity, as `set_input` does.
@@ -130,6 +131,8 @@ pub(crate) struct TokenInputs {
     pub(super) text_size: TextSize,
     /// The app whose `[apps.<id>]` theme pins apply over the chosen theme.
     pub(super) app: Option<AppId>,
+    /// The set is a message box's (`ThemeScope::message_box`).
+    pub(super) message: bool,
 }
 
 impl TokenInputs {
@@ -145,6 +148,7 @@ impl TokenInputs {
             density: root.density,
             text_size: root.text_size,
             app,
+            message: false,
         }
     }
 
@@ -160,6 +164,7 @@ impl TokenInputs {
             && self.density == other.density
             && self.text_size == other.text_size
             && self.app == other.app
+            && self.message == other.message
     }
 
     fn same(&self, other: &TokenInputs) -> bool {
@@ -172,6 +177,7 @@ impl TokenInputs {
             && self.density == other.density
             && self.text_size == other.text_size
             && self.app == other.app
+            && self.message == other.message
     }
 }
 

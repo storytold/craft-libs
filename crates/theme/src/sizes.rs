@@ -164,6 +164,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.dialog.button" Num 24.0..=240.0 => s.dialog.button;
         "base.size.dialog.side_button" Num 24.0..=240.0 => s.dialog.side_button;
         "base.size.dialog.button_height" Num 16.0..=64.0 => s.dialog.button_height;
+        "base.size.dialog.message_button" Num 16.0..=64.0 => s.dialog.message_button;
         "base.size.page.column" Num 240.0..=2048.0 => s.page.column;
         "base.size.page.margin" Num 0.0..=240.0 => s.page.margin;
         "base.size.page.action" Num 16.0..=96.0 => s.page.action;
@@ -198,6 +199,8 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.space.pad.roomy" Num 0.0..=32.0 => sp.pad.roomy;
         "base.space.pad.chip" Num 0.0..=32.0 => sp.pad.chip;
         "base.space.pad.segment" Num 0.0..=32.0 => sp.pad.segment;
+        "base.space.pad.message_x" Num 0.0..=48.0 => sp.pad.message_x;
+        "base.space.pad.message_y" Num 0.0..=48.0 => sp.pad.message_y;
         "base.space.inset.screen" Num 0.0..=64.0 => sp.inset.screen;
         "base.space.inset.page_side" Num 0.0..=160.0 => sp.inset.page_side;
         "base.space.inset.page_margin" Num 0.0..=160.0 => sp.inset.page_margin;
@@ -259,6 +262,12 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.typography.page_title.size" Num 8.0..=48.0 => t.page_title.size;
         "base.typography.page_title.line_height" Num 8.0..=64.0 => t.page_title.line_height;
         "base.typography.page_title.font" Font 0.0..=0.0 => t.page_title.font;
+        "base.typography.message_title.size" Num 8.0..=48.0 => t.message_title.size;
+        "base.typography.message_title.line_height" Num 8.0..=64.0 => t.message_title.line_height;
+        "base.typography.message_title.font" Font 0.0..=0.0 => t.message_title.font;
+        "base.typography.message_body.size" Num 8.0..=32.0 => t.message_body.size;
+        "base.typography.message_body.line_height" Num 8.0..=48.0 => t.message_body.line_height;
+        "base.typography.message_body.font" Font 0.0..=0.0 => t.message_body.font;
     }
     out
 }

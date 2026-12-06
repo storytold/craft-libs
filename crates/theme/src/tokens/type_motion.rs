@@ -56,6 +56,12 @@ pub enum TypeRole {
     /// Document tab titles in the semibold look: the label's size and line height, in the condensed face
     /// ([`FontSlot::UiCondensed`]).
     TabTitle,
+    /// A message box's title (`PromptLook::Message`): the heading's size in the regular face unless the app sets its own
+    /// (`typography.message_title`).
+    MessageTitle,
+    /// A message box's text (`PromptLook::Message`): the body's style unless the app sets its own
+    /// (`typography.message_body`).
+    MessageBody,
 }
 
 /// How a type role sets its letters.
@@ -101,6 +107,10 @@ pub struct TypeTokens {
     pub display: TypeStyle,
     /// A start page's own title; the heading's style unless the app sets its own.
     pub page_title: TypeStyle,
+    /// A message box's title; the heading's size in the regular face unless the app sets its own.
+    pub message_title: TypeStyle,
+    /// A message box's text; the body's style unless the app sets its own.
+    pub message_body: TypeStyle,
 }
 
 impl TypeTokens {
@@ -118,6 +128,8 @@ impl TypeTokens {
             TypeRole::Display => self.display,
             TypeRole::PageTitle => self.page_title,
             TypeRole::TabTitle => TypeStyle { font: FontSlot::UiCondensed, ..self.label },
+            TypeRole::MessageTitle => self.message_title,
+            TypeRole::MessageBody => self.message_body,
         }
     }
 
@@ -136,6 +148,8 @@ impl TypeTokens {
             mono: s(self.mono),
             display: s(self.display),
             page_title: s(self.page_title),
+            message_title: s(self.message_title),
+            message_body: s(self.message_body),
         }
     }
 }

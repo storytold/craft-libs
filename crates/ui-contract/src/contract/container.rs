@@ -149,6 +149,9 @@ pub enum Pad {
     /// `space.inset.page_margin`: a start page of the app's own standing off its room as a page column does
     /// (`GreetingInset::PageMargin`).
     PageMargin,
+    /// `space.pad.message_x` beside and `space.pad.message_y` above and under: a message box's margins (FilmCraft's
+    /// 28 by 24).
+    Message,
 }
 
 /// The edges a container's padding tier applies to.
