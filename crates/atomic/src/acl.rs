@@ -65,34 +65,25 @@ pub(crate) fn keep_access_acl(stage: &File, replaced: Option<(&Path, &std::fs::M
 /// The access ACL of the file at `target`, which must still be the file `meta` describes; `None`
 /// when it has none or its volume keeps none. The ACL is read through the `/proc` link of an
 /// `O_PATH` descriptor, which needs no read permission on the file. Without `/proc` (a chroot) it
-/// is read by path, and the path is checked again afterward.
+/// is read by path ([`read_by_path`]). Once the ACL is read, the file's mode is compared with
+/// `meta`'s, which the stage gets: a mode that changed since the save took `meta` refuses the save.
 #[cfg(target_os = "linux")]
 fn read_access_acl(target: &Path, meta: &std::fs::Metadata) -> io::Result<Option<Vec<u8>>> {
-    use rustix::fs::{Mode, OFlags, fstat, getxattr, lgetxattr, open};
+    use rustix::fs::{fstat, getxattr};
     use rustix::io::Errno;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
 
-    let same = |dev: u64, ino: u64| dev == meta.dev() && ino == meta.ino();
-    let replaced = || io::Error::other(format!("{} was replaced while saving", target.display()));
-    let source = open(target, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
-    let st = fstat(&source)?;
-    if !same(st.st_dev, st.st_ino) {
-        return Err(replaced());
-    }
+    let source = open_verified(target, meta)?;
     let mut buf = vec![0u8; MAX_ACL_BYTES];
     let named = format!("/proc/self/fd/{}", source.as_raw_fd());
     let read = match getxattr(named.as_str(), ACCESS_ACL, &mut buf[..]) {
-        Err(e) if e == Errno::NOENT => {
-            let read = lgetxattr(target, ACCESS_ACL, &mut buf[..]);
-            let now = std::fs::symlink_metadata(target)?;
-            if !same(now.dev(), now.ino()) {
-                return Err(replaced());
-            }
-            read
-        }
+        Err(e) if e == Errno::NOENT => read_by_path(target, &source, &mut buf)?,
         read => read,
     };
+    if fstat(&source)?.st_mode & 0o7777 != meta.mode() & 0o7777 {
+        return Err(io::Error::other(format!("the permissions of {} changed while saving", target.display())));
+    }
     match read {
         Ok(n) => {
             buf.truncate(n);
@@ -101,6 +92,41 @@ fn read_access_acl(target: &Path, meta: &std::fs::Metadata) -> io::Result<Option
         Err(e) if e == Errno::NODATA || e == Errno::NOTSUP => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Read the access ACL of `target` into `buf` by path, for a system without `/proc`, and check
+/// that it came from the file `source` holds open. The path must name that file after the read,
+/// and the file's change time must not move during the read: moving the file away and back
+/// changes it. Neither check opens anything at the path, and neither needs read permission.
+#[cfg(target_os = "linux")]
+fn read_by_path(target: &Path, source: &rustix::fd::OwnedFd, buf: &mut [u8]) -> io::Result<rustix::io::Result<usize>> {
+    use rustix::fs::{fstat, lgetxattr, lstat};
+
+    let replaced = || io::Error::other(format!("{} was replaced while saving", target.display()));
+    let before = fstat(source)?;
+    let read = lgetxattr(target, ACCESS_ACL, buf);
+    let now = lstat(target)?;
+    let after = fstat(source)?;
+    if (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino) || (after.st_ctime, after.st_ctime_nsec) != (before.st_ctime, before.st_ctime_nsec)
+    {
+        return Err(replaced());
+    }
+    Ok(read)
+}
+
+/// Open `target` as an `O_PATH` descriptor, without following a symlink, and check that it is
+/// still the file `meta` describes.
+#[cfg(target_os = "linux")]
+fn open_verified(target: &Path, meta: &std::fs::Metadata) -> io::Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags, fstat, open};
+    use std::os::unix::fs::MetadataExt;
+
+    let fd = open(target, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+    let st = fstat(&fd)?;
+    if st.st_dev != meta.dev() || st.st_ino != meta.ino() {
+        return Err(io::Error::other(format!("{} was replaced while saving", target.display())));
+    }
+    Ok(fd)
 }
 
 /// Other systems keep no POSIX access ACL apart from the file's mode.
@@ -186,6 +212,47 @@ mod tests {
         atomic_write(&f, b"new").unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), b"new");
         assert_eq!(read(&f, ACCESS), Ok(kept), "the access ACL is kept");
+    }
+
+    /// An ACL read after the replaced file's mode changed is refused, since the stage would get
+    /// the older mode with the newer ACL. (Skipped on a file system without ACLs.)
+    #[test]
+    fn an_acl_read_after_the_mode_changed_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TempDir::new().unwrap();
+        let f = d.0.join("doc.txt");
+        std::fs::write(&f, b"old").unwrap();
+        let kept = acl(&[(0x01, 6, NO_ID), (0x02, 4, NOBODY), (0x04, 4, NO_ID), (0x10, 4, NO_ID), (0x20, 0, NO_ID)]);
+        if !set_acl(&f, ACCESS, &kept).unwrap() {
+            return;
+        }
+        let meta = std::fs::metadata(&f).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(super::read_access_acl(&f, &meta).is_err(), "a changed mode refuses the save");
+        let now = std::fs::metadata(&f).unwrap();
+        assert!(super::read_access_acl(&f, &now).is_ok(), "an unchanged mode reads the ACL");
+    }
+
+    /// Without `/proc`, the ACL is read by path from the replaced file, and a different file at
+    /// the path is refused. (Skipped on a file system without ACLs.)
+    #[test]
+    fn the_read_without_proc_comes_from_the_replaced_file() {
+        let d = TempDir::new().unwrap();
+        let f = d.0.join("doc.txt");
+        std::fs::write(&f, b"old").unwrap();
+        let kept = acl(&[(0x01, 6, NO_ID), (0x02, 4, NOBODY), (0x04, 4, NO_ID), (0x10, 4, NO_ID), (0x20, 0, NO_ID)]);
+        if !set_acl(&f, ACCESS, &kept).unwrap() {
+            return;
+        }
+        let meta = std::fs::metadata(&f).unwrap();
+        let source = super::open_verified(&f, &meta).unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = super::read_by_path(&f, &source, &mut buf).unwrap().unwrap();
+        assert_eq!(buf[..n], kept[..]);
+        let other = d.0.join("other.txt");
+        std::fs::write(&other, b"other").unwrap();
+        std::fs::rename(&other, &f).unwrap();
+        assert!(super::read_by_path(&f, &source, &mut buf).is_err(), "another file at the path is refused");
     }
 
     /// A replaced file that had no access ACL gets none from the folder's default ACL, whose named
