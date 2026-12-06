@@ -333,6 +333,60 @@ impl Reader<'_> {
         t
     }
 
+    /// Give styles whose list names no level theirs (`props::unset_level`), now that the lists are
+    /// read. Based-on styles go first, so a style inherits the level its based-on style resolved to.
+    pub(super) fn resolve_style_list_levels(&mut self) {
+        let is_unset = |n: Option<craft_wordmodel::props::NumRef>| n.is_some_and(|n| n.level == props::LEVEL_UNSET);
+        let styles = &self.doc.styles;
+        let is_pending = |i: usize| {
+            let s = &styles.styles[i];
+            is_unset(s.para.numbering) || is_unset(s.para_change.as_ref().and_then(|c| c.old.numbering))
+        };
+        let pending: Vec<usize> = (0..styles.styles.len()).filter(|&i| is_pending(i)).collect();
+        if pending.is_empty() && !is_unset(styles.default_para.numbering) {
+            return;
+        }
+        // Each style after the based-on styles it reaches; a style already visited ends the walk,
+        // which also stops a cycle.
+        let mut index = std::collections::HashMap::new();
+        for (i, s) in styles.styles.iter().enumerate() {
+            index.entry(s.id.as_str()).or_insert(i);
+        }
+        let mut is_visited = vec![false; styles.styles.len()];
+        let mut order = Vec::with_capacity(pending.len());
+        for i in pending {
+            let mut path = Vec::new();
+            let mut cur = Some(i);
+            while let Some(j) = cur.filter(|&j| !is_visited[j]) {
+                is_visited[j] = true;
+                path.push(j);
+                cur = styles.styles[j].based_on.as_deref().and_then(|b| index.get(b).copied());
+            }
+            order.extend(path.into_iter().rev().filter(|&j| is_pending(j)));
+        }
+        let numbering = &self.doc.numbering;
+        let sheet = Arc::make_mut(&mut self.doc.styles);
+        for i in order {
+            let s = &sheet.styles[i];
+            let level = |n: Option<craft_wordmodel::props::NumRef>| {
+                n.filter(|n| n.level == props::LEVEL_UNSET).map(|n| props::unset_level(sheet, numbering, n.num, &s.id, false))
+            };
+            let own = level(s.para.numbering);
+            let old = level(s.para_change.as_ref().and_then(|c| c.old.numbering));
+            let s = &mut sheet.styles[i];
+            if let (Some(n), Some(level)) = (&mut s.para.numbering, own) {
+                n.level = level;
+            }
+            if let (Some(n), Some(level)) = (s.para_change.as_mut().and_then(|c| c.old.numbering.as_mut()), old) {
+                n.level = level;
+            }
+        }
+        if let Some(n) = sheet.default_para.numbering.filter(|n| n.level == props::LEVEL_UNSET) {
+            let level = props::unset_level(sheet, numbering, n.num, "", false);
+            sheet.default_para.numbering = Some(craft_wordmodel::props::NumRef { level, ..n });
+        }
+    }
+
     pub(super) fn read_numbering(&mut self, path: &str) -> Result<(), DocxError> {
         let Some(root) = self.xml(path)? else { return Ok(()) };
         let mut abstracts = Vec::new();
