@@ -2927,8 +2927,8 @@ fn a_thumbnail_click_reports_its_rect_and_only_a_named_thumbnail_has_a_node() {
     assert!(reported.width() < row.width(), "the rect is the thumbnail's, not the row's: {reported:?} in {row:?}");
 }
 
-/// A trailing part is a stop the keys reach with the pointer nowhere near its row: into the list, onto the row's part,
-/// and Space reports the part's press.
+/// A trailing part is a stop the keys reach with the pointer nowhere near its row: into the list (which has no lead
+/// while nothing is selected), onto the first row, onto the row's part, and Space reports the part's press.
 #[trial]
 fn a_trailing_part_is_a_tab_stop_without_hover_and_space_activates_it() {
     use craft_ui::list::{TrailingFace, TrailingPart};
@@ -2937,7 +2937,17 @@ fn a_trailing_part_is_a_tab_stop_without_hover_and_space_activates_it() {
     let row = |key: usize| ListRow::new(NAMES[key]).trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), REMOVES[key]);
     let (mut fixture, seen) = rows_rig(Vec2::new(320.0, 200.0), row);
     let remove = fixture.by_label(REMOVES[0]).expect("the part has a node");
-    fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowRight, Modifiers::NONE).settle();
+    let first = fixture.by_label(NAMES[0]).expect("the first row has a node");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    eprintln!("DIAG a_trailing_part_is_a_tab_stop_without_hover_and_space_activates_it: after Tab focused {:?}", craft_ui::testing::access::focused_key(fixture.tree()));
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    eprintln!(
+        "DIAG a_trailing_part_is_a_tab_stop_without_hover_and_space_activates_it: after Down focused {:?}, row {:?}, part {:?}",
+        craft_ui::testing::access::focused_key(fixture.tree()),
+        first.node,
+        remove.node
+    );
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
     assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), remove.node, "the keys reach the part");
     seen.borrow_mut().clear();
     fixture.key(Key::Space, Modifiers::NONE).settle();
