@@ -343,7 +343,8 @@ impl Host {
         crate::note_dirty(&self.0.dirty, dirty, || self.post(Outgoing::Dirty, &[("dirty", dirty.into())], None).is_ok());
     }
 
-    /// Hand the host a file the app would otherwise download: Save, Save As, Export. With an
+    /// Hand the host a file the app would otherwise download: Save or Save As (an export or copy goes through
+    /// [`Host::post_save_kind`] with [`SaveKind::Export`]). With an
     /// `id`, the host answers [`Message::Saved`] once it is stored; without one the save is done
     /// once it is posted. The bytes go as a transferred `ArrayBuffer`.
     pub fn post_save(&self, name: &str, bytes: &[u8], id: Option<&str>, save_as: bool) -> Result<(), String> {

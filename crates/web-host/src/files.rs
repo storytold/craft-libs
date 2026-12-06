@@ -25,14 +25,15 @@ pub fn save_kind(intent: WriteIntent) -> SaveKind {
     match intent {
         WriteIntent::SaveAs => SaveKind::SaveAs,
         WriteIntent::Copy => SaveKind::Export,
-        // `WriteIntent` is non-exhaustive: an intent not known yet is a plain Save.
-        _ => SaveKind::Save,
+        WriteIntent::Save => SaveKind::Save,
+        // `WriteIntent` is non-exhaustive: an intent not known yet leaves the document's file alone.
+        _ => SaveKind::Export,
     }
 }
 
 /// The [`Files`] service of a web build, kept for apps written against it: a thin wrapper over
 /// [`craft_platform::browser_files::BrowserFiles`], which holds the picks and saves (one store).
-/// Its writes go to the hosting page when one is connected ([`PlatformFiles::page_saves`]), and
+/// Its writes go to the hosting page when one is connected ([`PlatformFiles::page_saves_for`]), and
 /// download otherwise.
 #[deprecated(note = "use craft_platform::browser_files::BrowserFiles; host-page saves go through Files::save")]
 pub struct BrowserFiles {

@@ -81,7 +81,8 @@ fn a_write_goes_to_the_embedding_page_and_downloads_only_without_one() {
     assert_eq!(downloads, 2, "without a page each write downloads once");
 }
 
-/// The page is told which of Save, Save As and Copy a write is, and the old bool hook still reads a copy as no Save As.
+/// The page is told which of Save, Save As and Copy a write is, and the old bool hook reads a copy as a new file,
+/// never as the document's own.
 #[wasm_bindgen_test]
 fn a_write_tells_the_page_its_intent() {
     use std::path::Path;
@@ -111,7 +112,7 @@ fn a_write_tells_the_page_its_intent() {
     for intent in [WriteIntent::Save, WriteIntent::SaveAs, WriteIntent::Copy] {
         assert_eq!(old.write(Path::new("a.pdf"), b"pdf", intent), Ok(true));
     }
-    assert_eq!(*flags.lock().unwrap_or_else(std::sync::PoisonError::into_inner), [false, true, false], "a copy is not a Save As");
+    assert_eq!(*flags.lock().unwrap_or_else(std::sync::PoisonError::into_inner), [false, true, true], "a copy never writes the document's file");
 }
 
 /// A page save must finish inside the gesture and record its file before any picker or download starts.

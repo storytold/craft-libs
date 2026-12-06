@@ -110,10 +110,11 @@ impl BrowserFiles {
     /// The service whose [`Files::save`] and [`Files::write`] go first to the page embedding the app,
     /// which keeps the document's file. When `save` answers `None`, the browser picker or download handles the save.
     /// Installing this callback makes [`Files::saves_to_page`] true.
-    /// `save` is told only whether the user asked for Save As; a [`WriteIntent::Copy`] reaches it as `false`. Use
-    /// [`BrowserFiles::page_saves_for`] to tell a copy from a Save.
+    /// `save` is told only whether the write goes to a new file: Save As and a [`WriteIntent::Copy`] reach it as
+    /// `true`, so a copy never writes over the document's own file. Use [`BrowserFiles::page_saves_for`] to tell a
+    /// copy from a Save As.
     pub fn page_saves(self, save: impl Fn(&str, &[u8], bool) -> Option<Result<(), String>> + Send + Sync + 'static) -> Self {
-        self.page_saves_for(move |name, bytes, intent| save(name, bytes, intent == WriteIntent::SaveAs))
+        self.page_saves_for(move |name, bytes, intent| save(name, bytes, intent != WriteIntent::Save))
     }
 
     /// [`BrowserFiles::page_saves`] with the write's intent in place of the Save As flag, so the page can tell a Save,

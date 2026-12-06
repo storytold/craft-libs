@@ -5,8 +5,8 @@ The host messages between a Craft app's web build and the page that hosts it, as
 The crate has three parts:
 
 - **The contract** (all targets): the message kinds and their `<app>:<kind>` types, the contract version, how the hosting mode is read from the URL and the canvas, and the clean-up of file names a host passes in. Pure, tested natively.
-- **The bridge** (`web`, wasm32 only): `Host::connect(app, canvas)` finds the host, `listen` hears its messages, and `post_ready`, `post_save`, `post_dirty`, `post_failed` and `post_handoff` answer it. Only the same-origin parent window is heard and answered; with a parent on another origin the app runs as if unframed.
-- **The file service** (`files`, wasm32 only, deprecated): `BrowserFiles::new(wake, max_read)` wraps `craft_platform::browser_files::BrowserFiles`, which holds its picks and saves (`Files::save`). It installs `page_saves` so saves and writes post the bytes through the connection `Host::connect` made; when no page takes a save, the browser picker or download handles it. New code uses the platform service directly.
+- **The bridge** (`web`, wasm32 only): `Host::connect(app, canvas)` finds the host, `listen` hears its messages, and `post_ready`, `post_save`, `post_save_kind`, `post_dirty`, `post_failed` and `post_handoff` answer it. Only the same-origin parent window is heard and answered; with a parent on another origin the app runs as if unframed.
+- **The file service** (`files`, wasm32 only, deprecated): `BrowserFiles::new(wake, max_read)` wraps `craft_platform::browser_files::BrowserFiles`, which holds its picks and saves (`Files::save`). It installs `page_saves_for` so saves and writes post the bytes through the connection `Host::connect` made; when no page takes a save, the browser picker or download handles it. New code uses the platform service directly.
 
 ## Messages
 
@@ -31,7 +31,7 @@ The crate has three parts:
 | Save As | `true` | `false` | stores a new file; the document is that file from now on, so its next Save writes there |
 | Save a Copy, Export | `false` | `true` | stores a separate file; the document keeps its own, so its next Save writes the original |
 
-`SaveKind` (`Save`, `SaveAs`, `Export`) sets the pair; `Host::post_save_kind` posts it. `Host::post_save(.., save_as)` stays and posts `Save` or `SaveAs`. In an app's file service, `craft_host::WriteIntent::Copy` reaches the host as `Export` when the page hook is installed with `BrowserFiles::page_saves_for` (`craft_web_host::files::page_save_for` posts it); the older `page_saves` hook gets a bool and reads a copy as `false`.
+`SaveKind` (`Save`, `SaveAs`, `Export`) sets the pair; `Host::post_save_kind` posts it. `Host::post_save(.., save_as)` stays and posts `Save` or `SaveAs`. In an app's file service, `craft_host::WriteIntent::Copy` reaches the host as `Export` when the page hook is installed with `BrowserFiles::page_saves_for` (`craft_web_host::files::page_save_for` posts it); the older `page_saves` hook gets a bool and reads a copy as `true` (a new file), so a copy never writes over the document.
 
 `fonts` (RFC-0034, storytold/craft-libs#2331) hands an app indexes in craft-font-index format; the app fetches a face from one only when type in a document uses it. `indexes` holds 1 to 16 entries, each either `{bytes}` (an `ArrayBuffer` or `Uint8Array`, JSON or gzipped JSON, 1 byte to 32 MiB) or `{url, sha256}`. `undefined` and `null` count as an absent field. The bridge catches honest mistakes only, as it does for `open`, and refuses the whole list when any part is wrong, with one `FontsProblem` for the first fault:
 
@@ -67,7 +67,7 @@ if let Some(host) = craft_web_host::web::Host::connect("pdfcraft", &canvas) {
         _ => {}
     });
     let _ = host.post_ready(env!("CARGO_PKG_VERSION"), false);
-    // Saves: host.post_save(name, &bytes, None, save_as); unsaved state: host.post_dirty(dirty).
+    // Saves: host.post_save(name, &bytes, None, save_as); exports and copies: host.post_save_kind(name, &bytes, None, SaveKind::Export); unsaved state: host.post_dirty(dirty).
 }
 ```
 

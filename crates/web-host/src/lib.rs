@@ -322,6 +322,7 @@ pub(crate) fn note_dirty(dirty: &Cell<Option<bool>>, next: bool, post: impl FnOn
 /// | `SaveAs` | `true` | `false` | stores a new file; the document is that file from now on |
 /// | `Export` | `false` | `true` | stores a separate file; the document keeps its own |
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SaveKind {
     /// Save to the file the document already has.
     Save,
