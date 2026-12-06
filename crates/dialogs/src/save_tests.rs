@@ -1,4 +1,4 @@
-//! `craft_dialogs::save`, with a scripted `Files` and an inline `FileWatch`.
+//! `craft_dialogs::save`, with a scripted `Files` and a `FileWatch` that takes digests and compares on threads (no `Wake`).
 
 use craft_ui::testing::trial;
 use std::collections::HashMap;
@@ -141,6 +141,70 @@ fn a_file_changed_on_disk_is_asked_about_once() {
     assert_eq!(flow.start(&files, &watch, named, SaveTarget::As), SaveStep::Picking);
     assert_eq!(files.last_request().directory, Some(dir.join("exports")), "the document's directory starts the picker");
     assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// Puts `bytes` at `path` as a new file (a new inode), as a cloud-sync client does.
+#[cfg(unix)]
+fn replace(path: &Path, bytes: &[u8]) {
+    let temp = path.with_extension("new");
+    std::fs::write(&temp, bytes).unwrap();
+    std::fs::rename(&temp, path).unwrap();
+}
+
+/// The step after `step`: the comparison's answer when the flow is still comparing.
+#[cfg(unix)]
+fn after_check(flow: &mut SaveFlow<u32>, step: SaveStep<u32>) -> SaveStep<u32> {
+    match step {
+        SaveStep::Picking => flow.wait_check().expect("a comparison was running"),
+        step => step,
+    }
+}
+
+// The same bytes put back as a new file (a cloud-sync client) save without asking, whether the
+// app holds the bytes it saved or the watcher's digest stands in for them; other bytes of the
+// same length still ask.
+#[cfg(unix)]
+#[trial]
+fn the_same_bytes_as_a_new_file_save_without_asking() {
+    let dir = scratch("same-bytes");
+    let file = dir.join("a.pdf");
+    std::fs::write(&file, b"saved").unwrap();
+    let write = SaveStep::Write { key: 7, path: file.clone(), target: SaveTarget::InPlace, file_type: None };
+    let ask = SaveStep::AskChangedOnDisk { key: 7, path: file.clone() };
+
+    // The watcher's digest, taken and compared on the caller's thread.
+    let (files, mut inline, mut flow) = (ScriptedFiles::default(), FileWatch::new(craft_host::Wake::none()).inline(), SaveFlow::new());
+    inline.known_now(7, &file);
+    replace(&file, b"saved");
+    assert_eq!(flow.start(&files, &inline, document(Some(&file), "a.pdf"), SaveTarget::InPlace), write);
+    flow.failed(&7);
+    replace(&file, b"other");
+    assert_eq!(flow.start(&files, &inline, document(Some(&file), "a.pdf"), SaveTarget::InPlace), ask);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+
+    // The app's bytes, compared on a thread.
+    let mut watch = watch();
+    let mut saved = document(Some(&file), "a.pdf");
+    saved.saved = Some(std::sync::Arc::new(b"other".to_vec()));
+    watch.known_now(7, &file);
+    replace(&file, b"other");
+    let step = flow.start(&files, &watch, saved.clone(), SaveTarget::InPlace);
+    assert_eq!(after_check(&mut flow, step), write);
+    flow.written(&mut watch, 7, &file);
+    replace(&file, b"third");
+    let step = flow.start(&files, &watch, saved, SaveTarget::InPlace);
+    assert_eq!(after_check(&mut flow, step), ask);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    assert!(flow.wait_check().is_none(), "nothing is being compared");
+
+    // Waiting while the picker is open leaves the picker's save in place.
+    assert_eq!(flow.start(&files, &watch, document(Some(&file), "a.pdf"), SaveTarget::As), SaveStep::Picking);
+    assert!(flow.wait_check().is_none());
+    assert!(flow.is_busy(), "the pick is still pending");
+    let elsewhere = dir.join("b.pdf");
+    files.answer(files.last_ticket(), Picked::Saved { path: elsewhere.clone(), file_type: None });
+    assert_eq!(flow.take_pick(&files, &watch), Some(SaveStep::Write { key: 7, path: elsewhere, target: SaveTarget::As, file_type: None }));
     std::fs::remove_dir_all(dir).ok();
 }
 
