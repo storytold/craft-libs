@@ -12,7 +12,7 @@
 //! - `bink` (feature `bink`): a clean-room Bink 1 (BIK) demuxer.
 //! - `mxf` (feature `mxf`, enables `chrono`): a clean-room MXF demuxer and writer (OP1a, OP-Atom).
 //! - `mpegts` (feature `mpegts`): a clean-room MPEG-2 Systems demuxer (transport streams and
-//!   program streams) and transport stream writer.
+//!   program streams), and transport stream and program stream writers.
 //! - `vmd` (feature `vmd`): a clean-room Sierra VMD (Video and Music Data) demuxer.
 //! - `interleave` (no feature): a bounded interleaver that merges live streams' packets into
 //!   the time order muxers take.
