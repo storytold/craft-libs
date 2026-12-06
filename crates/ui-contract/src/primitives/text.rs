@@ -441,6 +441,7 @@ impl LayoutQuery<'_> {
                 italic: span.italic,
                 tabular: span.tabular,
                 mono: span.mono,
+                role_size: span.role_size,
                 muted: span.muted,
                 shortcut: span.shortcut,
                 highlight: span.highlight,
