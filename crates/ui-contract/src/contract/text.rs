@@ -158,6 +158,8 @@ pub(crate) struct TextPart {
     pub options: TextOptions,
     caret: Caret,
     filter: Box<dyn Fn(char) -> bool>,
+    /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
+    takes_key: Box<dyn Fn(char) -> bool>,
 }
 
 /// The shown copy of a component's value, type-erased.
@@ -360,6 +362,7 @@ impl<C: Component> PartsCx<'_, C> {
         let shown = if options.mixed { String::new() } else { codec.format(value) };
         let reads = codec.clone();
         let filters = codec.clone();
+        let keys = codec.clone();
         let declared = TextOptions { whole_paste: Some(Arc::new(move |pasted: &str| reads.whole_paste(pasted))), ..options.clone() };
         let resolve = Box::new(resolver(codec.clone(), &declared, rect, value.clone()));
         self.text.decl = Some(TextDecl {
@@ -370,6 +373,7 @@ impl<C: Component> PartsCx<'_, C> {
                 shown,
                 options: declared,
                 filter: Box::new(move |c| filters.filter(c)),
+                takes_key: Box::new(move |c| keys.takes_key(c)),
             },
             resolve: Some(resolve),
             values: ValueOps::of::<K::Value>(),
@@ -833,6 +837,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             rect: decl.rect,
             shown: &decl.shown,
             options: &decl.options,
+            takes_key: &*decl.takes_key,
             keys,
             read_only,
             enabled,

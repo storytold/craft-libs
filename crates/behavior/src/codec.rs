@@ -62,6 +62,19 @@ pub trait Codec {
         true
     }
 
+    /// The rule a typed key meets on top of [`filter`](Self::filter) in a part that refuses keys
+    /// (`TextOptions::refuse_keys`); pasted and composed text never meets it. The default takes every key.
+    fn key_rule(&self, _c: char) -> bool {
+        true
+    }
+
+    /// Whether a key typed into a part that refuses keys (`TextOptions::refuse_keys`) reaches its text: it passes
+    /// [`filter`](Self::filter) and [`key_rule`](Self::key_rule), so a typed key is never taken that the draft would
+    /// then drop. Codecs implement those two, not this.
+    fn takes_key(&self, c: char) -> bool {
+        self.filter(c) && self.key_rule(c)
+    }
+
     /// Whether a paste the codec reads whole replaces the field's text, wherever the caret is.
     fn whole_paste(&self, _pasted: &str) -> bool {
         false
@@ -106,6 +119,10 @@ impl<C: Codec + ?Sized> Codec for &C {
 
     fn filter(&self, c: char) -> bool {
         (**self).filter(c)
+    }
+
+    fn key_rule(&self, c: char) -> bool {
+        (**self).key_rule(c)
     }
 
     fn whole_paste(&self, pasted: &str) -> bool {
@@ -175,6 +192,8 @@ pub struct NumberCodec {
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// Typed keys take only digits, `-` and `%` ([`NumberCodec::whole_percent_typing`]).
+    whole_percent: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -188,6 +207,7 @@ impl fmt::Debug for NumberCodec {
             .field("signed_zoom", &self.signed_zoom)
             .field("round_trip_f32", &self.round_trip_f32)
             .field("plus", &self.plus)
+            .field("whole_percent", &self.whole_percent)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .finish()
@@ -214,6 +234,7 @@ impl PartialEq for NumberCodec {
             && self.signed_zoom == other.signed_zoom
             && self.round_trip_f32 == other.round_trip_f32
             && self.plus == other.plus
+            && self.whole_percent == other.whole_percent
             && same_custom
             && same_primary
     }
@@ -260,6 +281,7 @@ impl NumberCodec {
             signed_zoom: false,
             round_trip_f32: false,
             plus: false,
+            whole_percent: false,
         }
     }
 
@@ -291,6 +313,14 @@ impl NumberCodec {
     /// percentage `a ÷ b × 100`, and a second separator cutting the text.
     pub fn zoom_typing(mut self) -> Self {
         self.zoom = true;
+        self
+    }
+
+    /// The same codec with the typing rules of a whole-percent field: only digits, `-` and `%` go in as typed keys, so
+    /// a typed letter or decimal separator never reaches the text ("a7b" types as "7", "5.5" as "55"). Pasted and
+    /// composed text and reading are unchanged ([`Codec::takes_key`]).
+    pub fn whole_percent_typing(mut self) -> Self {
+        self.whole_percent = true;
         self
     }
 
@@ -488,6 +518,12 @@ impl Codec for NumberCodec {
     /// other fields take every character.
     fn filter(&self, c: char) -> bool {
         !self.zoom || crate::quantity::digit(c).is_some() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
+    }
+
+    /// A whole-percent field takes typed digits of any script the reader reads, `-` and `%`, of what
+    /// [`filter`](Codec::filter) takes; a pasted or composed decimal keeps its separator and reads as on any field.
+    fn key_rule(&self, c: char) -> bool {
+        !self.whole_percent || crate::quantity::digit(c).is_some() || c == '-' || c == '%'
     }
 
     fn sample(&self, _current: &Option<f64>) -> Cow<'_, str> {
