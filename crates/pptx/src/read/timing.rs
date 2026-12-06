@@ -71,8 +71,11 @@ struct At {
     offset: u32,
 }
 
+/// How deep effects are looked for: a `.ppt` timeline's 64 time node levels, three elements each.
+const MAX_EFFECT_DEPTH: usize = 200;
+
 fn collect<'a>(e: &'a El, at: At, groups: &mut usize, out: &mut Vec<Found<'a>>, depth: usize) {
-    if depth > 64 || out.len() > 10_000 {
+    if depth > MAX_EFFECT_DEPTH || out.len() > 10_000 {
         return;
     }
     for c in e.elements() {
@@ -129,9 +132,9 @@ fn flat_starts(anims: &[&Animation]) -> Vec<u32> {
 /// PowerPoint places each effect at the delays of all its enclosing time nodes, so a file may list
 /// effects out of time order (a countdown written first, then effects at 5 s placed only by their
 /// parent's delay). The flat list only knows "after/with previous" plus the effect's own delay, so
-/// a click group listed out of time order, whose flat reading disagrees with the file, is sorted by
-/// start time and its starts and delays rewritten to land every effect where PowerPoint plays it.
-/// Every other group is left untouched.
+/// a click group whose flat reading disagrees with the file (listed out of time order, or held back
+/// by delays on the nodes around its effects) is sorted by start time and its starts and delays
+/// rewritten to land every effect where PowerPoint plays it. Every other group is left untouched.
 fn place_by_parent_delays(out: &mut [(Animation, u32, String, bool)], at: &[(Option<u32>, usize, u32)]) {
     let mut groups: Vec<Vec<usize>> = vec![];
     let mut slot: std::collections::HashMap<(Option<u32>, usize), usize> = std::collections::HashMap::new();
@@ -148,19 +151,7 @@ fn place_by_parent_delays(out: &mut [(Animation, u32, String, bool)], at: &[(Opt
             continue;
         }
         let abs: Vec<u32> = idx.iter().map(|&i| at[i].2.saturating_add(out[i].0.delay_ms)).collect();
-        // Only a file that lists effects out of time order needs this: files PowerPoint or DeckCraft
-        // save are in order, and their reading stays exactly as before.
-        if abs.is_sorted() {
-            // A delay on the nodes around the group's first effect still holds it back, and the
-            // effects starting with it, which count from the click too.
-            for (n, &i) in idx.iter().enumerate() {
-                if n > 0 && out[i].0.start != AnimStart::WithPrevious {
-                    break;
-                }
-                out[i].0.delay_ms = abs[n];
-            }
-            continue;
-        }
+        // Files PowerPoint or DeckCraft save read the same flat: their reading stays as before.
         let flat = flat_starts(&idx.iter().map(|&i| &out[i].0).collect::<Vec<_>>());
         if flat == abs {
             continue;

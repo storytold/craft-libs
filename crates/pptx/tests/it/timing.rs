@@ -119,3 +119,36 @@ fn effects_starting_together_under_a_delayed_node_stay_together() {
     assert_eq!(anims[1].start, AnimStart::WithPrevious);
     assert_eq!(anims[0].delay_ms, anims[1].delay_ms, "{anims:?}");
 }
+
+/// A delay around a click's first effect holds it back without moving an After Previous effect
+/// placed by its own node to start earlier than that effect ends: both play where the file says.
+#[test]
+fn a_delayed_first_effect_leaves_the_next_where_its_node_places_it() {
+    let shapes = [Shape { id: ShapeId(4), ..Default::default() }, Shape { id: ShapeId(5), ..Default::default() }];
+    let effect = |id: u32, delay: u32, node: &str, spid: u32| {
+        format!(
+            r#"<p:par><p:cTn id="{id}"><p:stCondLst><p:cond delay="{delay}"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="{}" presetID="10" presetClass="entr" nodeType="{node}"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="{}" dur="500"/><p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>"#,
+            id + 10,
+            id + 20
+        )
+    };
+    let xml = format!(
+        r#"<p:timing xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:tnLst><p:par><p:cTn id="1" nodeType="tmRoot"><p:childTnLst><p:seq><p:cTn id="2" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst>{}{}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#,
+        effect(5, 100, "clickEffect", 4),
+        effect(6, 400, "afterEffect", 5)
+    );
+    let anims = craft_pptx::anim::animations_from_timing(xml.as_bytes(), &|id| Some(ShapeId(id)), &shapes);
+    assert_eq!(anims.len(), 2, "{anims:?}");
+    // Where each plays after the click, the flat way: after the previous end, or with its begin.
+    let (mut begin, mut end, mut starts) = (0, 0, vec![]);
+    for a in &anims {
+        if a.start == AnimStart::AfterPrevious {
+            begin = end;
+        }
+        starts.push(begin + a.delay_ms);
+        end = end.max(begin + a.delay_ms + a.duration_ms);
+    }
+    assert!(starts[0] > 0, "the first is held back: {anims:?}");
+    assert!(starts[1] < starts[0] + anims[0].duration_ms, "the second starts before the first ends: {anims:?}");
+    assert_eq!(starts[1] - starts[0], 400 - 100, "as far apart as their nodes' delays: {anims:?}");
+}
