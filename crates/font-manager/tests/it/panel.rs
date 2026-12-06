@@ -186,6 +186,12 @@ impl Rig {
             .unwrap_or_else(|| panic!("no {role:?} named `{name}` on screen"))
     }
 
+    /// Whether the button named `name` is turned off.
+    fn off(&self, name: &str) -> bool {
+        let button = self.named(Role::BUTTON, name);
+        self.fx.tree().is_disabled_key(button.node)
+    }
+
     /// Presses the notice action named `name`: a link beside the message, a button when the actions stack.
     fn click_notice_action(&mut self, name: &str) {
         let target = [Role::LINK, Role::BUTTON]
@@ -318,6 +324,130 @@ fn queued_installs_run_one_runner_in_request_order() {
     assert!(rig.store.calls().is_empty(), "nothing runs before the runner does");
     spawned.remove(0)();
     assert_eq!(rig.store.calls(), [Call::Install("Amiri".into()), Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+}
+
+/// Takes the install runners among `deferred`'s jobs.
+fn runners(deferred: &Deferred) -> Vec<Task> {
+    let jobs = std::mem::take(&mut *deferred.0.lock().unwrap_or_else(PoisonError::into_inner));
+    jobs.into_iter().filter(|(name, _)| name != FACE_JOBS).map(|(_, job)| job).collect()
+}
+
+/// The question comes even with downloads allowed, and Cancel downloads nothing.
+#[trial]
+fn install_all_shown_asks_first() {
+    let mut rig = setup("batch-ask");
+    rig.allow();
+    rig.click("Install all shown");
+    assert!(rig.present("Install 3 families?"), "Ubuntu is installed, so it isn't asked about");
+    rig.click("Cancel");
+    assert!(!rig.present("Install 3 families?"));
+    assert!(rig.store.calls().is_empty());
+}
+
+/// Accepting turns downloads on, and installs only what the list shows and isn't installed.
+#[trial]
+fn install_all_shown_keeps_to_the_list() {
+    let mut rig = setup("batch-shown");
+    rig.type_into("Search", "Hack");
+    rig.click("Install all shown");
+    rig.key(Key::Enter);
+    assert!(rig.panel.borrow().downloads_allowed());
+    assert_eq!(rig.store.calls(), [Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+    assert!(rig.present("1 family installed."));
+}
+
+/// A family that fails doesn't end the others; its card offers Retry and the result counts it.
+#[trial]
+fn install_all_shown_goes_on_after_a_failure() {
+    let mut rig = setup("batch-failure");
+    rig.click("Install all shown");
+    rig.key(Key::Enter);
+    assert!(rig.has_installed("Hack"));
+    assert!(rig.present("Retry"));
+    assert!(rig.present("1 family installed. 2 families couldn't be installed."));
+}
+
+/// Stop leaves out the families still waiting: their jobs never reach the store.
+#[trial]
+fn stopping_install_all_shown_leaves_out_the_waiting_families() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("batch-stop", Arc::new(MemorySections::default()), deferred.clone());
+    rig.click("Install all shown");
+    rig.key(Key::Enter);
+    assert!(rig.present("0 of 3 families done."));
+    rig.click("Stop installing");
+    for runner in runners(&deferred) {
+        runner();
+    }
+    rig.fx.settle();
+    assert!(rig.store.calls().is_empty());
+    assert!(rig.present("3 families left out."));
+    assert!(rig.present("Install all shown"));
+}
+
+/// After Stop, the family already under way still belongs to the batch: no new one starts until it ends, so its result
+/// is counted and shown.
+#[trial]
+fn install_all_shown_waits_for_a_stopped_batch_to_end() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("batch-stopped", Arc::new(MemorySections::default()), deferred.clone());
+    rig.click("Install all shown");
+    rig.key(Key::Enter);
+    rig.store.hold();
+    let runner = std::thread::spawn({
+        let runners = runners(&deferred);
+        move || runners.into_iter().for_each(|runner| runner())
+    });
+    let started = std::time::Instant::now();
+    while !rig.store.calls().contains(&Call::Install("Amiri".into())) {
+        assert!(started.elapsed() < HANG, "the first install never started");
+        std::thread::yield_now();
+    }
+    rig.click("Stop installing");
+    assert!(rig.off("Install all shown"), "offered while Amiri is still installing");
+    rig.store.release();
+    runner.join().unwrap();
+    rig.fx.settle();
+    assert!(rig.present("1 family couldn't be installed. 2 families left out."));
+    assert!(!rig.off("Install all shown"));
+}
+
+/// Until the installed fonts have been read, the list can't tell what is installed, so nothing is offered.
+#[trial]
+fn install_all_shown_waits_for_the_installed_fonts() {
+    let root = root("batch-scan");
+    let system = root.join("usr/share/fonts");
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::write(system.join("Ubuntu-Light.ttf"), epaint_default_fonts::UBUNTU_LIGHT).unwrap();
+    let env = FontEnv { os: Os::Unix, root: root.clone(), font_store: Some(root.join("store")), ..FontEnv::default() };
+    let catalog = Arc::new(Catalog::new(env).with_font_service(false));
+    let store = Arc::new(FakeStore::new(root.join("store"), HashMap::new()));
+    let panel = FontsPanel::new(Options::new(Arc::clone(&catalog), store.clone(), Ok(index())));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    assert!(rig.off("Install all shown"), "offered before the scan");
+    catalog.rescan();
+    rig.fx.settle();
+    assert!(!rig.off("Install all shown"));
+    rig.click("Install all shown");
+    assert!(rig.present("Install 3 families?"), "Ubuntu is installed, so it isn't asked about");
+}
+
+/// When the button a key pressed turns off, the focus goes to the cards, not back to the top of the window.
+#[trial]
+fn install_all_shown_hands_the_focus_to_the_cards() {
+    let mut rig = setup("batch-focus");
+    rig.type_into("Search", "Hack");
+    let button = rig.named(Role::BUTTON, "Install all shown");
+    rig.fx.access(AccessActionKind::Focus, &button);
+    rig.fx.settle();
+    let before = rig.fx.focused();
+    rig.key(Key::Enter);
+    rig.key(Key::Enter);
+    assert!(rig.has_installed("Hack"));
+    assert!(rig.fx.focused().is_some_and(|id| Some(id) != before));
+    rig.key(Key::ArrowDown);
+    rig.key(Key::Enter);
+    assert!(rig.present("Remove all"), "the cards have the keys");
 }
 
 impl Rig {
