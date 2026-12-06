@@ -540,6 +540,33 @@ fn arrays_inflated_on_threads_fail_at_the_first_broken_one() {
 }
 
 #[test]
+fn a_broken_array_in_a_skipped_tail_leaves_the_budget_as_it_was_there() {
+    // `unknown_last`: the last array gets an unknown encoding, an error found while reading.
+    let read = |props: Vec<Prop>, unknown_last: bool| {
+        let n = props.len();
+        let tail = Record { name: "Tail".into(), props, children: vec![] };
+        let mut bin = write_binary(&[Record { name: "Objects".into(), ..Record::default() }, tail], 7400, true);
+        // Each array: type, count, encoding, length, stream.
+        let mut at = bin.windows(4).position(|w| w == b"Tail").unwrap() + 4;
+        // The first array's zlib header; the damaged tail after `Objects` is skipped.
+        bin[at + 13] = 0xff;
+        if unknown_last {
+            for _ in 1..n {
+                at += 13 + u32::from_le_bytes(bin[at + 9..at + 13].try_into().unwrap()) as usize;
+            }
+            bin[at + 5..at + 9].copy_from_slice(&7u32.to_le_bytes());
+        }
+        read_inflating(&bin, true).unwrap()
+    };
+    let broken = Prop::Ints(vec![1; 100]);
+    let doc = read(vec![broken.clone(), Prop::Ints(vec![2; 100])], false);
+    assert_eq!(doc.records.len(), 1);
+    // The arrays after the broken one are not charged, also when reading the record fails later.
+    assert_eq!(doc, read(vec![broken.clone()], false));
+    assert_eq!(doc, read(vec![broken, Prop::Ints(vec![2; 100]), Prop::Ints(vec![3; 100])], true));
+}
+
+#[test]
 fn every_limit_is_kept() {
     let text = instanced_scene();
     let refused = |limits: Limits| matches!(read(text.as_bytes(), &limits, &mut no_external), Err(Error::TooLarge(_)));
