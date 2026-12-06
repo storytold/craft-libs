@@ -34,7 +34,7 @@ use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, Sam
 use craft_host::target::WindowChrome;
 use craft_theme::TypeRole;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
-use craft_ui::contract::{Bind, Pattern, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Pattern, Remember as _, Scroll, Show as _, ShowContainer as _};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
@@ -564,7 +564,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let original = w.original.clone();
                 let (before, floating_now) = (w.before, w.floating);
                 let (at, has_selection) = (w.hover, source.has_selection());
-                FullWindowSide::new(words.settings.clone()).fill_rest().show(ui, |ui, _| {
+                FullWindowSide::new(words.settings.clone()).headerless().unscrolled().fill_rest().show(ui, |ui, _| {
                     let mut floating = floating_now;
                     if let Some(state) = w.scope.as_mut()
                         && !floating_now
@@ -587,18 +587,23 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         });
                         actions.borrow_mut().extend(strip.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
                     }
-                    let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
-                    if let Some(demosaic) = demosaic {
-                        panel = panel.demosaic(demosaic);
-                    }
-                    let out = panel.show(ui);
-                    let mut queued = actions.borrow_mut();
-                    queued.extend(out.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
-                    if out.auto {
-                        queued.push(Action::Auto);
-                    }
-                    if let Some(next) = out.demosaic {
-                        w.demosaic = Some(next);
+                    // Scroll only the controls so the docked histogram stays in view.
+                    let controls = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                        let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
+                        if let Some(demosaic) = demosaic {
+                            panel = panel.demosaic(demosaic);
+                        }
+                        panel.show(ui)
+                    });
+                    if let Some(out) = controls.inner {
+                        let mut queued = actions.borrow_mut();
+                        queued.extend(out.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
+                        if out.auto {
+                            queued.push(Action::Auto);
+                        }
+                        if let Some(next) = out.demosaic {
+                            w.demosaic = Some(next);
+                        }
                     }
                     w.floating = floating;
                 });
