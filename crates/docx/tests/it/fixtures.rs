@@ -511,6 +511,19 @@ fn a_sym_character_round_trips_as_w_sym() {
 }
 
 #[test]
+fn a_symbol_at_a_hyphen_code_keeps_its_font_through_a_save() {
+    for code in ["2011", "00AD"] {
+        let body = format!(r#"<w:p><w:r><w:t>a</w:t></w:r><w:r><w:sym w:font="Synthetic Symbols" w:char="{code}"/></w:r></w:p>"#);
+        let d = craft_docx::read(&docx(&body, &[], &[])).unwrap();
+        let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+        let (p, q) = (paras(&d)[0], paras(&again)[0]);
+        assert_eq!(q.plain_text(), p.plain_text(), "{code}");
+        assert!(p.props_of_char(1).sym_font.is_some(), "{code}");
+        assert_eq!(q.props_of_char(1).sym_font, p.props_of_char(1).sym_font, "{code}");
+    }
+}
+
+#[test]
 fn a_tracked_formatting_change_on_a_sym_character_keeps_the_symbol_in_the_formatting_before_it() {
     // A symbol's font is its `w:sym` element's own (ECMA-376 Part 1 §17.3.3.30): run content,
     // which the formatting before a tracked change (`w:rPrChange`, §17.13.5.31) has no place
