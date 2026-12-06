@@ -185,14 +185,19 @@ impl MagneticOutline {
         }
     }
 
-    /// `p` is within `radius` on both axes (a square) of the first point or of the press that placed it, and the
-    /// outline is long enough to close. The first point snaps to the edge, a few points from that press, and a press
-    /// back where the outline began closes it too.
-    fn near_start(&self, p: Point, radius: f64) -> bool {
-        // A hair over the radius, so an offset of exactly the reach counts after the screen-to-document round trip.
-        let reach = radius * (1.0 + 1e-9);
-        let within = |q: Point| (q.x - p.x).abs() <= reach && (q.y - p.y).abs() <= reach;
-        (self.path.first().is_some_and(|&first| within(first)) || within(self.began)) && length(&self.path) + length(&self.live) > 2.0 * radius
+    /// Screen position `pointer` is within [`CLOSE_REACH`] screen points on both axes (an upright square, also on a
+    /// rotated or mirrored view) of the first point or of the press that placed it, and the outline is long enough to
+    /// close. The first point snaps to the edge, a few points from that press, and a press back where the outline began
+    /// closes it too.
+    fn near_start(&self, pointer: Pos2, place: &Place) -> bool {
+        // A hair over the reach, so an offset of exactly the reach counts after the screen-to-document round trip.
+        let reach = CLOSE_REACH + 1e-3;
+        let within = |q: Point| {
+            let d = place.screen(q) - pointer;
+            f64::from(d.x.abs()) <= reach && f64::from(d.y.abs()) <= reach
+        };
+        (self.path.first().is_some_and(|&first| within(first)) || within(self.began))
+            && length(&self.path) + length(&self.live) > 2.0 * close_radius(place)
     }
 }
 
@@ -490,7 +495,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         let tool = &*self.tool;
         if let Some(o) = &tool.outline
             && let Some(place) = Place::of(cx)
-            && (cx.mods.cmd || cx.pointer.is_some_and(|pointer| o.near_start(place.doc(pointer.pos), close_radius(&place))))
+            && (cx.mods.cmd || cx.pointer.is_some_and(|pointer| o.near_start(pointer.pos, &place)))
         {
             // Where a click closes the outline, and while Cmd is held: the close badge, also under the precise cursor.
             return PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, ToolIcon::MagneticLasso.icon(), Some(CursorBadge::Close)).into();
@@ -537,7 +542,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
             });
             return ToolAction::Claimed;
         };
-        if pointer.clicks >= 2 || o.near_start(p, close_radius(&place)) {
+        if pointer.clicks >= 2 || o.near_start(pointer.pos, &place) {
             tool.close(pointer.mods.alt);
             return ToolAction::Claimed;
         }
