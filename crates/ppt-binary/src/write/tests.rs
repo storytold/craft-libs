@@ -983,3 +983,12 @@ fn bullets_the_format_cannot_hold_are_named() {
     assert_eq!(bullet, Some(Bullet::Char { char: "»".into() }));
     assert!(lost.iter().any(|l| l.contains("more than one character")), "{lost:?}");
 }
+
+#[test]
+fn a_slide_show_set_to_a_missing_custom_show_is_named() {
+    let mut p = deck();
+    p.show.custom_show = Some("Gone".into());
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("custom show the presentation lacks")), "{lost:?}");
+    assert_eq!(read(&bytes).show.custom_show, None);
+}
