@@ -60,9 +60,12 @@ pub fn is_correct_with(d: &AffixDict, word: &str) -> bool {
     check(d, word, &crate::Options::default())
 }
 
-/// [`is_correct_with_options`] against a given dictionary.
+/// [`is_correct_with_options`] against a given dictionary. A word with a vowel letter typed in
+/// parts (`અ` + `ા` for `આ`) is looked up as it should be typed: the grammar check reports the
+/// parts ([`crate::vowel_letters`]), so the word is not marked twice.
 fn check(d: &AffixDict, word: &str, opts: &crate::Options) -> bool {
-    crate::script_checks::is_correct(&SCRIPT, d, word, opts)
+    let fixed = crate::vowel_letters::compose(word, crate::vowel_letters::GUJARATI);
+    crate::script_checks::is_correct(&SCRIPT, d, fixed.as_deref().unwrap_or(word), opts)
 }
 
 /// Gujarati for the shared checks: the whole block is kept in words, its letters are everything
@@ -162,6 +165,26 @@ mod tests {
     fn forbidden_words_are_rejected() {
         test_dict::install();
         assert!(!is_correct("zqપ્રતિબંધિત"));
+    }
+
+    /// A vowel letter typed in parts (`ઓ` as `અ` + `ો`) is one grammar issue whose suggestion is
+    /// the word typed right, and no spelling mark when that word is spelled right. A word still
+    /// misspelled once its letter is fixed keeps its spelling mark too.
+    #[test]
+    fn vowel_letters_typed_in_parts_are_reported_once() {
+        crate::hold_dictionary_tests();
+        test_dict::install();
+        let text = "ઘરઅો ગામ";
+        let word = "ઘરઅો";
+        let issues = crate::check_text(text, &[(0..text.len(), crate::ProofLang::Gu)]);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].kind, crate::IssueKind::Grammar);
+        assert_eq!(&text[issues[0].start..issues[0].end], word);
+        assert_eq!(issues[0].suggestions, ["ઘરઓ"]);
+        let text = "ઘરરઅો";
+        let issues = crate::check_text(text, &[(0..text.len(), crate::ProofLang::Gu)]);
+        assert!(issues.iter().any(|i| i.kind == crate::IssueKind::Spelling), "{issues:?}");
+        assert!(issues.iter().any(|i| i.kind == crate::IssueKind::Grammar && i.suggestions == ["ઘરરઓ"]), "{issues:?}");
     }
 
     #[test]
