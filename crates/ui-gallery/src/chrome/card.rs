@@ -391,6 +391,7 @@ impl StoryBody<'_> {
         // open would paint otherwise. The next frame's first pass runs it.
         let runs = state.dialog.painted || craft_ui::runtime::frame::discardable(ui.ctx());
         let mut reported = Vec::new();
+        let id = host.id;
         let props = StoryProps {
             show,
             data: &mut state.data,
@@ -401,7 +402,7 @@ impl StoryBody<'_> {
             value_key: self.value_key(),
             reported: Outbox::new(&mut reported),
         };
-        let surface = MemoView::new((host.id, "story"), props, story_view).show(ui);
+        let surface = MemoView::new((id, "story"), props, story_view).show(ui);
         // What a real run of the story in this pass reported; `None` when it did not run for real.
         let run = reported.pop();
         // Whether a dialog of the story showed in that run.

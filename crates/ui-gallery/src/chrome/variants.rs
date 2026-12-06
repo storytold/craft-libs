@@ -5,7 +5,6 @@ use super::card::Look;
 use super::overview::{Centre, Spec, SpecStory, apply, grid, on_background};
 use super::panels::{selected_of, target_story};
 use crate::viewer::{DENSITIES, DIRECTIONS, MODES, SETS, VariantAxis, entry_of};
-use craft_i18n::Direction;
 use craft_theme::variant::Tone;
 use craft_theme::{Contrast, ControlSize, Mode, ModeChoice};
 use craft_theme_editor::ThemeList;

@@ -75,7 +75,13 @@ impl GalleryDock<'_> {
 fn in_scope(ui: &mut Ui, scope: Option<ThemeScope>, add: impl FnOnce(&mut Ui)) {
     match scope {
         Some(scope) => {
-            Stack::new().fill().theme(scope).show(ui, |ui, _| add(ui));
+            // The container's body is an `FnMut` that runs once here.
+            let mut add = Some(add);
+            Stack::new().fill().theme(scope).show(ui, |ui, _| {
+                if let Some(add) = add.take() {
+                    add(ui);
+                }
+            });
         }
         None => add(ui),
     }
