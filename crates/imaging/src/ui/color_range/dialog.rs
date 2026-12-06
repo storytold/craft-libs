@@ -301,7 +301,8 @@ impl<'a> ColorRangeDialog<'a> {
                             Entry::new(SampleTool::Subtract, words.subtract_from_sample.clone()).icon(IconSpec::mark(CursorBadge::Subtract)),
                         ];
                         picked_tool = Segmented::new(words.sample_tools.clone(), Bind::given(tool), &tools).show(ui).value().copied();
-                        let (added, removed) = (now.samples.add.len(), now.samples.subtract.len());
+                        let added = now.samples.add.len().saturating_add(now.samples.recorded_color_count());
+                        let removed = now.samples.subtract.len();
                         let count = |n: usize| {
                             let n_text = n.to_string();
                             if n == 1 { words.one_sample.fill(&[("n", n_text.as_str())]) } else { words.many_samples.fill(&[("n", n_text.as_str())]) }
@@ -315,7 +316,7 @@ impl<'a> ColorRangeDialog<'a> {
                             }
                         };
                         Text::new(text).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                        if added + removed > 0 && clicked(&Button::new(words.clear_samples.clone()).show(ui)) {
+                        if (added > 0 || removed > 0) && clicked(&Button::new(words.clear_samples.clone()).show(ui)) {
                             let mut next = pass.current.clone();
                             next.samples.clear();
                             pass.set(&words.clear_samples, next);
