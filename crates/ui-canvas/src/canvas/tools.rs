@@ -6,18 +6,18 @@
 //! the app copies it into its own view (through a [`ZoomAnimation`](super::ZoomAnimation) when the response says the
 //! change eases).
 
-use super::navigate::{FlickPan, NavigationOptions, pan};
+use super::navigate::{BirdsEyeView, FlickPan, NavigationOptions, PanRest, pan, whole_device_pixels};
 use super::readout::angle_row;
 use super::rotate::ViewTurn;
 use super::zoom_motion::{HoldZoom, ZoomDrag};
 use super::{CanvasTool, CanvasWords, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
-use crate::primitives::Draw;
+use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
-use craft_behavior::PointerButton;
 use craft_behavior::canvas::zoom;
 use craft_behavior::geometry::crop::normalized_angle;
 use craft_behavior::kurbo::{Rect, Size, Vec2};
 use craft_behavior::{CancelReason, CanvasView, Cursor, PaintedCursor, ZoomScheme};
+use craft_behavior::{PointerButton, PointerKind};
 use craft_keymap::{Key, Mods};
 use egui::Pos2;
 
@@ -53,9 +53,12 @@ pub enum ViewFit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScrollBounds {
-    /// Up to the document's edges, as Photoshop's.
+    /// Up to the document's edges.
     #[default]
     Document,
+    /// Image pasteboard bounds: an upright image larger on both axes may move until 100 screen points remain visible.
+    /// Fitting and single-axis images retain document-edge bounds. Select the same policy on the scroll bars.
+    Image,
     /// Up to the room editor fitting leaves past each edge, as a slide or page editor's, so a zoomed-in document's
     /// edge can still show with that room beside it, and a zoom out about a point near an edge keeps the point.
     /// [`ViewFit::EdgeToEdge`] leaves no room.
@@ -406,16 +409,33 @@ pub struct HandTool {
     /// The pointer at the previous drag pass: a drag step is the flick's input.
     last: Pos2,
     flick: FlickPan,
+    birds_eye: Option<BirdsEyeView>,
     /// Lent by the momentary set: a secondary press pans too.
     lent: bool,
     /// The press's scroll-all-windows choice, reported with every pan of the gesture and of its glide.
     scroll_all: bool,
+    /// The part of a device pixel the glide's steps have not moved yet.
+    rest: PanRest,
 }
 
 impl HandTool {
     /// A Hand tool under `options`.
     pub fn new(options: NavigationOptions) -> Self {
-        Self { options, start: None, last: Pos2::ZERO, flick: FlickPan::default(), lent: false, scroll_all: false }
+        Self {
+            options,
+            start: None,
+            last: Pos2::ZERO,
+            flick: FlickPan::default(),
+            birds_eye: None,
+            lent: false,
+            scroll_all: false,
+            rest: PanRest::default(),
+        }
+    }
+
+    /// The captured overview while H was held before the primary mouse press.
+    pub fn birds_eye_view(&self) -> Option<BirdsEyeView> {
+        self.birds_eye
     }
 
     /// This tool as the momentary set lends it: a secondary press pans as well.
@@ -436,12 +456,19 @@ impl HandTool {
         self.flick.gliding()
     }
 
-    /// The view after this pass's step of a glide at `now` from `view`.
-    fn glide(&mut self, view: &CanvasView, now: f64) -> Option<CanvasView> {
+    /// The view after this pass's step of a glide at `now` from `view`, moved by whole device pixels at
+    /// `pixels_per_point`.
+    fn glide(&mut self, view: &CanvasView, now: f64, pixels_per_point: f32) -> Option<CanvasView> {
         let step = self.flick.advance(now)?;
         let mut next = *view;
-        pan(&mut next, step);
+        self.rest.pan(&mut next, step, pixels_per_point);
         Some(next)
+    }
+
+    /// The drag's `offset` from its press, in whole device pixels of the canvas's space: the picture moves by whole
+    /// device pixels and stays within half a pixel of the pointer.
+    fn drag_offset(offset: egui::Vec2, cx: &ToolContext<'_>) -> egui::Vec2 {
+        cx.space().map_or(offset, |space| whole_device_pixels(offset, space.pixels_per_point))
     }
 }
 
@@ -459,8 +486,8 @@ impl CanvasTool for HandTool {
             return;
         }
         let Some(space) = cx.space() else { return };
-        // The glide steps from the view it set, not the shown one, so steps under half a device pixel add up.
-        if let Some(view) = self.glide(&space.target(), cx.time) {
+        // The glide steps from the view it set, not the shown one, so the parts of a device pixel it keeps add up.
+        if let Some(view) = self.glide(&space.target(), cx.time, space.pixels_per_point) {
             cx.pan_view(view, self.scroll_all);
         }
         if self.flick.gliding() {
@@ -472,17 +499,36 @@ impl CanvasTool for HandTool {
         self.flick.stop();
         self.start = cx.space().map(|space| (space.view, pointer.pos));
         self.last = pointer.pos;
+        self.birds_eye = if pointer.button == PointerButton::Primary && pointer.kind == PointerKind::Mouse && cx.held(Key::H) {
+            cx.space().zip(cx.fit_view()).and_then(|(space, fitted)| BirdsEyeView::new(space.target(), fitted, pointer.pos))
+        } else {
+            None
+        };
+        if let Some(overview) = self.birds_eye {
+            cx.set_view(overview.fitted());
+        }
         // Chosen here so a Shift released during the drag or the glide does not change where the pan goes.
         self.scroll_all = self.options.scroll_all_windows || pointer.mods.shift;
         ToolAction::Claimed
     }
 
+    fn claims(&self) -> super::ToolClaims {
+        let mut claims = super::ToolClaims::NONE;
+        claims.freeze_wheel = self.birds_eye.is_some();
+        claims
+    }
+
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(overview) = self.birds_eye.as_mut() {
+            overview.move_to(pointer.pos);
+            cx.request_repaint();
+            return;
+        }
         let Some((view, from)) = self.start else { return };
         let delta = pointer.pos - self.last;
         self.last = pointer.pos;
         let mut next = view;
-        pan(&mut next, pointer.pos - from);
+        pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
         cx.pan_view(next, self.scroll_all);
         self.flick.drag(pointer.time, delta);
         if delta != egui::Vec2::ZERO {
@@ -491,12 +537,19 @@ impl CanvasTool for HandTool {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(mut overview) = self.birds_eye.take() {
+            overview.move_to(pointer.pos);
+            self.start = None;
+            cx.set_view(overview.restored());
+            return;
+        }
         let Some((view, from)) = self.start.take() else { return };
         let mut next = view;
-        pan(&mut next, pointer.pos - from);
+        pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
         // Letting go while the pointer still moves starts the glide, whose first step is this pass's.
         self.flick.release(pointer.time, self.options.flick_panning);
-        if let Some(view) = self.glide(&next, pointer.time) {
+        let pixels_per_point = cx.space().map_or(0.0, |space| space.pixels_per_point);
+        if let Some(view) = self.glide(&next, pointer.time, pixels_per_point) {
             next = view;
         }
         if self.flick.gliding() {
@@ -505,7 +558,12 @@ impl CanvasTool for HandTool {
         cx.pan_view(next, self.scroll_all);
     }
 
-    fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        if let Some(overview) = self.birds_eye.take() {
+            self.start = None;
+            // Escape accepts the temporary Fit; host/focus cancellation restores the pre-gesture view.
+            cx.set_view(if reason == CancelReason::Escape { overview.fitted() } else { overview.original() });
+        }
         if let Some((view, _)) = self.start.take() {
             cx.set_view(view);
         }
@@ -517,7 +575,14 @@ impl CanvasTool for HandTool {
         false
     }
 
-    fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let (Some(overview), Some(style)) = (self.birds_eye, cx.style()) else { return };
+        draw.stroke(
+            &PaintShape::Polygon(overview.frame().to_vec()),
+            StrokeWidth::Hairline,
+            style.color(style.tokens.color.overlay.halo.with_alpha(255)),
+        );
+    }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
         PaintedCursor::Hand.into()
@@ -811,6 +876,12 @@ pub struct RotateViewTool {
 }
 
 impl CanvasTool for RotateViewTool {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        if cx.space().is_some_and(|space| space.rotation_reset()) {
+            self.drag = None;
+        }
+    }
+
     fn view_only(&self) -> bool {
         true
     }
@@ -854,7 +925,10 @@ impl CanvasTool for RotateViewTool {
         }
     }
 
-    fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let (Some(_), Some(space), Some(style)) = (self.drag, cx.space(), cx.style()) else { return };
+        super::rotate::paint_drag_compass(draw, style, &space.view);
+    }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
         PaintedCursor::Hand.into()

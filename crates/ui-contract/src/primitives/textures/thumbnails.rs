@@ -341,8 +341,9 @@ impl<K: TextureKey> Thumbnails<K> {
     ///
     /// In order: the request's side is lowered to `max_side` (rounded down to 16); the revision is
     /// `source.revision(key, request)` combined with the side and the region; the loader is asked and its answer
-    /// returned when it has one. Otherwise, while [held](Self::hold) or past the pass's render budget, the key's
-    /// stand-in is returned as `Loading` (past the budget with a repaint request). Otherwise `source.render`:
+    /// returned when it has one. Otherwise, in a measuring run, while [held](Self::hold) or past the pass's render
+    /// budget, the key's stand-in is returned as `Loading` (past the budget with a repaint request). Otherwise
+    /// `source.render`:
     /// `Ready` is put in the store (counted against the budget), `Blank` is stored as `Empty`, and `Later` is
     /// submitted at `priority` (counted against the budget when the loader's jobs run inline, on this thread).
     pub fn state(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
@@ -375,6 +376,12 @@ impl<K: TextureKey> Thumbnails<K> {
             return state;
         }
         let stand_in = || TextureState::Loading { stand_in: self.loader.cache().state(ctx, key, revision).shown(), waited: None };
+        // A measuring run can ask at a size the real run never shows, and a `Ready` picture is rendered and uploaded
+        // by the asking: the real run makes it, once per revision. A component may ask in a measuring run, so this is
+        // not `measure::effect`, whose record the purity probe reports.
+        if crate::runtime::measure::active(ctx) {
+            return stand_in();
+        }
         {
             let mut inner = self.lock();
             let frame = pass::root_frame_nr(ctx);

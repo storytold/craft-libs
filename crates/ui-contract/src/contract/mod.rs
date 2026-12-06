@@ -88,8 +88,8 @@ pub use footer_slot::FooterSlot;
 pub use group::{GroupHandle, GroupKind, GroupState};
 pub use held::Held;
 pub use hosted::{Hosted, HostedKey, Hosting};
-pub use items::item_node;
 pub use items::lead_position;
+pub use items::{item_node, item_node_in};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
 pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, item_part_open, request_rename, section_part};
 #[doc(hidden)]
@@ -460,6 +460,12 @@ pub trait Component: Meta + Sized {
         Vec2::ZERO
     }
 
+    /// Whether the component takes no space and skips painting, accessibility and interaction, including at an explicit rect.
+    /// Collection items ignore this method, regardless of `Collection::MEMBERS`.
+    fn inert(&self) -> bool {
+        false
+    }
+
     /// The axis along which the component takes all the room the flow offers when that is more than it measured,
     /// as a container with `Sizing::Fill` does: the width when its caller set `Sizing::FillWidth` (a search field
     /// before a count) or `Sizing::Fill` (which takes the height as well). A component that fills by what it is
@@ -687,6 +693,14 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// hold (the rows stamp or the source's revision, the item count, the room, the env and `dress_inputs`).
     fn measures_items(&self) -> bool {
         false
+    }
+
+    /// Whether the width the collection asks for, where its body does not give it one, holds its widest row. A
+    /// collection whose cells take their size from the collection (a grid of thumbnail cards) answers false: it asks
+    /// for `ideal_width`, and the items step does not build its items to measure a width it does not read. On by
+    /// default.
+    fn width_from_items(&self) -> bool {
+        true
     }
 
     /// What `dress` reads of the collection, hashed: a kept measure of the items serves only while it is the same.
