@@ -286,7 +286,8 @@ impl<'a> SliderField<'a> {
     /// Identifies the target of the number field's edit, for a control reused across drawings or selections
     /// ([`NumberField::edit_target`]). Changing the key discards a value typed into the field and not yet committed,
     /// with its editor Undo/Redo and input-method composition, even when the two bound values are equal, so a later
-    /// Enter or blur does not commit it to the new target. The field keeps its identity and focus.
+    /// Enter or blur does not commit it to the new target. The field keeps its identity and focus. It also cancels a
+    /// drag on the slider (`CancelReason::HostChanged`), so the rest of that press does not change the new target.
     #[must_use]
     pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
         self.edit_target = Some(egui::IdSalt::new(key));
@@ -413,7 +414,8 @@ impl Look {
             .thumb(self.thumb)
             .short(self.short)
             .label(name.clone())
-            .pointer_modifiers(self.pointer_modifiers);
+            .pointer_modifiers(self.pointer_modifiers)
+            .edit_target(self.edit_target);
         let slider = if self.blank { slider.hide_empty_thumb() } else { slider };
         let slider = match self.pointer_model_step {
             Some(step) => slider.pointer_model_step(step),
