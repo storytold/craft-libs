@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-proof: Norwegian grammar and orthography
+
+- Norwegian Bokmål (`nb`) and Nynorsk (`nn`) text gets grammar checks (`craft_proof::no::grammar`), with messages in the
+  text's variety: days, months and currencies in lower case mid-sentence, a period after the day of a date (`17. mai`),
+  fixed expressions written together or apart (`i dag`, `imot`), standard abbreviation forms (`f.eks.`, `dvs.`, Nynorsk
+  `t.d.`) and no repeated preposition after one (`pga.`), the genitive without an apostrophe (`Olas`, `Hans'`), `og`
+  after a verb of position (`sitter og leser`), the object form after a preposition (Bokmål), spacing, repeated words
+  and sentence capitals that know Norwegian abbreviations and dialogue. Spelling still comes from the `nb` and `nn`
+  packs.
+- `ProofLang::from_tag` reads `no`, `nor` and `nob` as Bokmål and `nno` as Nynorsk, keeping the region (`no-NO` →
+  `nb-no`), so older documents reach the `nb` and `nn` packs instead of looking for a `no` one. Bokmål still finds a
+  dictionary installed only under the older names (`no_NO`, `no`), after its own.
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved

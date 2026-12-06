@@ -1,0 +1,182 @@
+use super::*;
+
+fn nb() -> ProofLang {
+    ProofLang::from_tag(Some("nb-NO"))
+}
+
+fn nn() -> ProofLang {
+    ProofLang::from_tag(Some("nn-NO"))
+}
+
+/// Each issue as the text it covers and its first suggestion.
+fn marks(text: &str, lang: ProofLang) -> Vec<(String, String)> {
+    check_in(text, lang)
+        .into_iter()
+        .map(|i| (text.get(i.start..i.end).unwrap().to_string(), i.suggestions.first().cloned().unwrap_or_default()))
+        .collect()
+}
+
+/// Is `covered` marked in `text`, with `fix` as the first suggestion?
+fn fixes(text: &str, lang: ProofLang, covered: &str, fix: &str) -> bool {
+    marks(text, lang).iter().any(|(c, f)| c == covered && f == fix)
+}
+
+#[track_caller]
+fn quiet(text: &str, lang: ProofLang) {
+    assert!(marks(text, lang).is_empty(), "{text:?}: {:?}", marks(text, lang));
+}
+
+#[test]
+fn days_months_and_currencies_are_lower_case_mid_sentence() {
+    for (text, covered) in [
+        ("Vi ses på Mandag.", "Mandag"),
+        ("Hun reiser i Januar til Bergen.", "Januar"),
+        ("Møtet er flyttet til Fredagen etter.", "Fredagen"),
+        ("Det kostet 200 Kroner.", "Kroner"),
+        ("Han kommer 3. Mai i år.", "Mai"),
+    ] {
+        assert!(fixes(text, nb(), covered, &covered.to_lowercase()), "{text}: {:?}", marks(text, nb()));
+    }
+    assert!(fixes("Me ses på Laurdag.", nn(), "Laurdag", "laurdag"));
+    for text in [
+        "Mandag er det fri.",
+        "Det var i går. Fredag kommer snart.",
+        "Planen: Tirsdag møte, onsdag fri.",
+        "Han sa «Søndag» med trykk.",
+        "VI SES PÅ MANDAG.",
+        "Hun heter Mai og bor i Oslo.",
+        "Vi leser August Strindberg.",
+        "Romsonden landet på Mars i fjor.",
+        "Han så Euro 2024 på TV.",
+        "Prisen er i Kroner, sa han.",
+    ] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn the_day_of_a_date_takes_a_period() {
+    assert!(fixes("Vi feirer 17 mai i sentrum.", nb(), "17 mai", "17. mai"));
+    assert!(fixes("Frist (1 juni) gjeld.", nn(), "1 juni", "1. juni"));
+    for text in ["Vi feirer 17. mai i sentrum.", "Det var 320 mai-blomster.", "Han ble 32 mai-dager eldre.", "Versjon 2.17 mai komme."] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn fixed_expressions_written_together_or_apart() {
+    assert!(fixes("Vi drar idag.", nb(), "idag", "i dag"));
+    assert!(fixes("Idag drar vi.", nb(), "Idag", "I dag"));
+    assert!(fixes("Prøv påny senere.", nb(), "påny", "på ny"));
+    assert!(fixes("Jeg har ingenting i mot det.", nb(), "i mot", "imot"));
+    assert!(fixes("Kom til bake snart.", nn(), "til bake", "tilbake"));
+    // Each variety writes `etter hvert` its own way.
+    assert!(fixes("Det kommer etterhvert.", nb(), "etterhvert", "etter hvert"));
+    assert!(fixes("Det kjem etterhvert.", nn(), "etterhvert", "etter kvart"));
+    assert!(fixes("Vi ses imorgen.", nb(), "imorgen", "i morgen"));
+    assert!(fixes("Vi sest imorgon.", nn(), "imorgon", "i morgon"));
+    for text in ["Vi drar i dag.", "Jeg har ingenting imot det.", "Arbeidet ble igangsatt i fjor.", "Han gikk i motvind."] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn abbreviations_keep_their_standard_form() {
+    assert!(fixes("Ta med frukt, f. eks. epler.", nb(), "f. eks.", "f.eks."));
+    assert!(fixes("Det gjelder alle, d.v.s. hele klassen.", nb(), "d.v.s.", "dvs."));
+    assert!(fixes("Ta med frukt, t. d. eple.", nn(), "t. d.", "t.d."));
+    // `f.eks.` is Bokmål: Nynorsk writes `t.d.`, and leaves the Bokmål forms to the spelling check.
+    assert!(!marks("Ta med frukt, f. eks. eple.", nn()).iter().any(|(_, f)| f == "f.eks."));
+    assert!(fixes("Vi har stengt pga. av været.", nb(), "pga. av", "pga."));
+    assert!(fixes("Vi har stengt pga av været.", nn(), "pga av", "pga."));
+    assert!(fixes("Han svarte mht. til saken.", nb(), "mht. til", "mht."));
+    for text in ["Ta med frukt, f.eks. epler.", "Vi har stengt pga. avtalen.", "Det gjelder alle, dvs. hele klassen.", "Se www.f.eks.no for mer."] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn the_genitive_has_no_apostrophe_except_after_s_x_z() {
+    assert!(fixes("Dette er Ola's bil.", nb(), "Ola's", "Olas"));
+    assert!(fixes("Dette er Kari’s bok.", nn(), "Kari’s", "Karis"));
+    assert!(fixes("Vi leste Hans's brev.", nb(), "Hans's", "Hans'"));
+    for text in ["Dette er Olas bil.", "Vi leste Hans' brev.", "Vi spiste på McDonald's.", "Sangen heter «it's late».", "Se NRK's sending."] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn og_joins_two_verbs_in_the_same_form() {
+    assert!(fixes("De sitter å prater om været.", nb(), "å", "og"));
+    assert!(fixes("Han gikk å tenker på det.", nb(), "å", "og"));
+    assert!(fixes("Dei sit å snakkar om vêret.", nn(), "å", "og"));
+    for text in ["De sitter og prater om været.", "Hun begynte å lese.", "Han gikk for å handle.", "De går å heller lete i morgen."] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn a_pronoun_ending_a_prepositional_phrase_takes_the_object_form() {
+    assert!(fixes("Han bor sammen med de.", nb(), "de", "dem"));
+    assert!(fixes("Pakken ligger hos jeg, ikke deg.", nb(), "jeg", "meg"));
+    assert!(fixes("Vi snakket med De.", nb(), "De", "Dem"));
+    for text in ["Han bor sammen med de andre.", "Vi er på du.", "Hun snakket med han.", "Fra du var liten, har du lest."] {
+        quiet(text, nb());
+    }
+    // Nynorsk's pronouns are another system (`dei`, `dykk`, `ho`): no Bokmål advice there.
+    quiet("Han bur saman med de.", nn());
+}
+
+#[test]
+fn spacing_around_punctuation() {
+    assert!(fixes("Vi kjøper brød , melk og egg.", nb(), " ,", ","));
+    assert!(fixes("Turen ( kun ansatte) er flyttet.", nb(), "( ", "("));
+    assert!(fixes("Turen (kun ansatte ) er flyttet.", nb(), " )", ")"));
+    assert!(fixes("Køen var  lang.", nb(), "  ", " "));
+    for text in ["Kampen endte 3 : 1.", "Det gikk fint ;)", "Les mer på nrk .no", "Turen (kun ansatte) er flyttet."] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn repeated_words_except_the_ones_norwegian_repeats() {
+    assert!(fixes("Det er er feil.", nb(), "er er", "er"));
+    for text in ["Ja ja, vi får se.", "Det det handler om, er tid.", "Vi var der der det skjedde.", "De bodde på Bora Bora."] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn sentences_start_with_a_capital_after_their_end() {
+    assert!(fixes("Jeg kom hjem. han var borte.", nb(), "han", "Han"));
+    assert!(fixes("Er du der? me ventar.", nn(), "me", "Me"));
+    for text in [
+        "Ta med frukt, f.eks. epler.",
+        "Vi møtes kl. åtte i morgen.",
+        "Han kom 17. mai og dro igjen.",
+        "Det gjelder bl.a. skolen.",
+        "– Kommer du? spurte hun.",
+        "«Kommer du?» spurte hun.",
+        "Vent… hva var det?",
+    ] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn messages_follow_the_variety_and_issues_keep_their_language() {
+    let text = "Det er er feil på Mandag.";
+    let (b, n) = (check_in(text, nb()), check_in(text, nn()));
+    assert_eq!(b.iter().map(|i| (i.start, i.end)).collect::<Vec<_>>(), n.iter().map(|i| (i.start, i.end)).collect::<Vec<_>>());
+    assert!(b.iter().zip(&n).any(|(x, y)| x.message != y.message), "Nynorsk text gets Nynorsk messages");
+    assert!(b.iter().all(|i| i.lang == nb()) && n.iter().all(|i| i.lang == nn()));
+    assert!(check_in(text, ProofLang::from_tag(Some("sv-SE"))).is_empty());
+}
+
+#[test]
+fn older_norwegian_tags_reach_the_norwegian_rules() {
+    assert_eq!(ProofLang::from_tag(Some("no-NO")), nb());
+    assert_eq!(ProofLang::from_tag(Some("nob_NO.UTF-8")), nb());
+    assert_eq!(ProofLang::from_tag(Some("nno-NO")), nn());
+    assert!(!crate::check_grammar_in("Vi ses på Mandag.", ProofLang::from_tag(Some("no"))).is_empty());
+}

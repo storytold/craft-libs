@@ -662,6 +662,8 @@ fn every_lang() -> Vec<ProofLang> {
         L::Hi,
         L::De,
         fr,
+        ProofLang::from_tag(Some("nb-NO")),
+        ProofLang::from_tag(Some("nn-NO")),
         L::Other,
     ]
 }
