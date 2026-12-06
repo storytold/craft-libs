@@ -702,13 +702,21 @@ fn the_new_document_fields_run_background_before_the_advanced_ones_and_save_sits
 }
 
 /// The images of the textured meshes centred in `rect`, as the recorded frames uploaded them; the font atlas is left out.
+/// Icons share atlas pages, so each image is the region of its page, with every upload applied in order, that the mesh's
+/// UVs sample.
 fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<egui::ColorImage>> {
-    fn meshes(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<egui::TextureId>) {
+    fn meshes(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<(egui::TextureId, egui::Rect)>) {
         for shape in shapes {
             match shape {
                 egui::Shape::Vec(inner) => meshes(inner, rect, out),
                 egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && rect.contains(mesh.calc_bounds().center()) => {
-                    out.push(mesh.texture_id)
+                    let mut uvs = mesh.vertices.iter().map(|vertex| vertex.uv);
+                    if let Some(first) = uvs.next() {
+                        out.push((
+                            mesh.texture_id,
+                            uvs.fold(egui::Rect::from_min_max(first, first), |bounds, uv| bounds.union(egui::Rect::from_min_max(uv, uv))),
+                        ));
+                    }
                 }
                 _ => {}
             }
@@ -721,9 +729,25 @@ fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<eg
     }
     let images = textures
         .iter()
-        .filter_map(|texture| paint.textures_delta.set.get(texture).and_then(|deltas| deltas.last()))
-        .map(|delta| match &delta.image {
-            egui::ImageData::Color(image) => std::sync::Arc::clone(image),
+        .filter_map(|(texture, uv)| {
+            let mut page: Option<egui::ColorImage> = None;
+            for delta in paint.textures_delta.set.get(texture)? {
+                let egui::ImageData::Color(image) = &delta.image;
+                match (delta.pos, page.as_mut()) {
+                    (Some([x, y]), Some(page)) => {
+                        for row in 0..image.size[1] {
+                            let (from, to) = (row * image.size[0], (y + row) * page.size[0] + x);
+                            page.pixels[to..to + image.size[0]].copy_from_slice(&image.pixels[from..from + image.size[0]]);
+                        }
+                    }
+                    _ => page = Some((**image).clone()),
+                }
+            }
+            let page = page?;
+            let at = |fraction: f32, side: usize| (fraction * side as f32).round() as usize;
+            let (x, y) = (at(uv.min.x, page.size[0]), at(uv.min.y, page.size[1]));
+            let (w, h) = (at(uv.max.x, page.size[0]) - x, at(uv.max.y, page.size[1]) - y);
+            Some(std::sync::Arc::new(page.region_by_pixels([x, y], [w, h])))
         })
         .collect();
     paint.drop_without_applying_deltas();
