@@ -97,6 +97,46 @@ impl Element {
     pub fn iter<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
         self.iter_all().filter(move |e| e.tag == tag)
     }
+
+    /// This element as XML, `extra` (namespace declarations) added to its start tag. Elements
+    /// nested deeper than the parser keeps are left out.
+    pub fn to_xml(&self, extra: &str) -> String {
+        let mut out = String::new();
+        self.write_xml(&mut out, extra, 0);
+        out
+    }
+
+    fn write_xml(&self, out: &mut String, extra: &str, depth: usize) {
+        use crate::write::{attr, esc};
+        if depth > MAX_DEPTH {
+            return;
+        }
+        out.push('<');
+        out.push_str(&self.tag);
+        if !extra.is_empty() {
+            out.push(' ');
+            out.push_str(extra);
+        }
+        for (k, v) in &self.attrs {
+            out.push(' ');
+            out.push_str(k);
+            out.push('=');
+            out.push_str(&attr(v));
+        }
+        if self.text.is_empty() && self.children.is_empty() {
+            out.push_str("/>");
+            return;
+        }
+        out.push('>');
+        out.push_str(&esc(&self.text));
+        for c in &self.children {
+            c.write_xml(out, "", depth + 1);
+            out.push_str(&esc(&c.tail));
+        }
+        out.push_str("</");
+        out.push_str(&self.tag);
+        out.push('>');
+    }
 }
 
 pub struct Descendants<'a> {

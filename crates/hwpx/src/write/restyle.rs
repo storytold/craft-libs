@@ -319,6 +319,9 @@ pub(crate) struct HeaderEdit {
     fonts: [Vec<(i64, String)>; 7],
     fonts_added: [Vec<String>; 7],
     cache: HashMap<String, String>,
+    /// The shapes added: (element, new id, the id of the shape it copies; none for a generated
+    /// one), for a format that adds them as copies of its own records (`craft-hwp`).
+    pub(crate) sources: Vec<(&'static str, i64, Option<String>)>,
     /// The changes each cached paragraph variant could not write.
     para_unwritten: HashMap<String, Vec<&'static str>>,
 }
@@ -369,6 +372,7 @@ impl HeaderEdit {
             fonts,
             fonts_added: Default::default(),
             cache: HashMap::new(),
+            sources: Vec::new(),
             para_unwritten: HashMap::new(),
         }
     }
@@ -398,7 +402,9 @@ impl HeaderEdit {
 
     /// [`Self::take_id`] for a generated shape.
     fn take_generated(&mut self, el: &'static str) -> i64 {
-        self.take_id(el)
+        let id = self.take_id(el);
+        self.sources.push((el, id, None));
+        id
     }
 
     fn add(&mut self, el: &'static str, xml: String) {
@@ -459,6 +465,7 @@ impl HeaderEdit {
         let nodes = parse_spans(&raw);
         let root = nodes.first()?;
         let new_id = self.take_id("charPr");
+        self.sources.push(("charPr", new_id, Some(id.to_string())));
         let mut tag = raw.get(root.start..root.tag_end)?.to_string();
         tag = set_attr(&tag, "id", &new_id.to_string());
         if before.size != after.size {
@@ -576,6 +583,7 @@ impl HeaderEdit {
         let nodes = parse_spans(&raw);
         let root = nodes.first()?;
         let new_id = self.take_id("paraPr");
+        self.sources.push(("paraPr", new_id, Some(id.to_string())));
         let mut edits: Vec<Edit> = vec![(root.start, root.tag_end, set_attr(raw.get(root.start..root.tag_end)?, "id", &new_id.to_string()))];
         // values in an hp:default branch are doubled (HwpUnitChar, see xml.rs)
         let in_default = |mut i: usize| {

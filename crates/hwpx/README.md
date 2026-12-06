@@ -31,6 +31,12 @@ assert!(back.body.iter().filter_map(|b| b.as_para()).any(|p| p.text == "한글 �
 - `owpml::read(header, sections, binaries)`: a document another Hangul format rebuilt as OWPML
   element trees (`owpml::Element`), read as an HWPX package's parts are. No file is kept for
   saving back, so `write` makes a new package of it.
+- `owpml::plan(header, sections, binaries, edited, &WriteOptions, formatting)`: the edits of a
+  document read from such trees written into them, as the write-back writes them into an HWPX
+  file (`owpml::Planned`: each changed section and the header as trees, the shapes added to the
+  header and what each copies, the pictures added, the report); `craft-hwp` turns them into
+  records. `owpml::open(bytes)` gives a package's trees and pictures, `owpml::parse` parses OWPML
+  as the reader does, and `Element::to_xml` writes a tree as XML.
 
 Reading:
 

@@ -1642,7 +1642,7 @@ pub(crate) fn apply(text: &str, edits: &[Edit]) -> String {
 /// `Arc::clone` does) made a block of its own; `None` when no block is shared. Paragraphs are
 /// known by their address while lined up with the file ([`crate::write::marks`]), so a shared
 /// copy read as the block it was copied from, and was neither matched nor written.
-fn unshared(doc: &Document) -> Option<Document> {
+pub(crate) fn unshared(doc: &Document) -> Option<Document> {
     use craft_wordmodel::{Block, Blocks};
     use std::sync::Arc;
     const DEPTH: usize = 32;
@@ -1767,6 +1767,8 @@ pub(crate) fn write_back(original: &[u8], doc: &Document, hangul_font: HangulFon
 pub(crate) struct Plan {
     pub(crate) sections: Vec<Option<String>>,
     pub(crate) header: Option<String>,
+    /// The shapes added to the header: (element, new id, the shape it copies).
+    pub(crate) sources: Vec<(&'static str, i64, Option<String>)>,
     /// Image files to add to the package.
     pub(crate) media: Vec<NewMedia>,
     pub(crate) report: SaveReport,
@@ -1965,11 +1967,12 @@ pub(crate) fn plan(
     }
     let sections = finish_sections(&job.sections, &job.edits, &mut job.report);
     let header = job.style.as_ref().and_then(|st| st.header.finish());
+    let sources = job.style.map(|st| st.header.sources).unwrap_or_default();
     let mut report = job.report;
     if restyle {
         comment_changes(docs.before, docs.after, &mut report);
     }
-    Ok(Plan { sections, header, media: job.media, report })
+    Ok(Plan { sections, header, sources, media: job.media, report })
 }
 
 /// The source paragraphs of parts (the body, a header, a footer) whose every source paragraph
