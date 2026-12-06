@@ -210,3 +210,27 @@ fn devices_refuse_profiles_of_another_model() {
     assert!(matches!(CmykProfile::new(gray), Err(CmsError::InvalidArgument(_))));
     assert!(matches!(CmykProfile::new(Builtin::Srgb.profile()), Err(CmsError::InvalidArgument(_))));
 }
+
+/// The devices evaluate one color at a time through the exact pipeline, so their transforms carry
+/// no lookup tables.
+#[test]
+fn devices_build_no_lookup_tables() {
+    let fogra = ok(CmykProfile::new(Builtin::CoatedFogra39.profile()));
+    for xf in [&fogra.relative, &fogra.relative_bpc, &fogra.absolute] {
+        assert!(!xf.has_tables());
+    }
+    let p3 = ok(RgbDevice::new(Builtin::DisplayP3.profile(), Intent::Perceptual));
+    assert!(!p3.from_srgb.has_tables());
+    assert!(!p3.to_srgb.has_tables());
+}
+
+/// An RGB profile whose sRGB → device table writes four channels is refused instead of proofing
+/// every color as black.
+#[test]
+fn rgb_device_refuses_a_transform_of_another_channel_count() {
+    let mut odd = Builtin::DisplayP3.profile().clone();
+    odd.b2a = Builtin::CoatedFogra39.profile().b2a.clone();
+    odd.bytes = None;
+    odd.hash = Default::default();
+    assert!(matches!(RgbDevice::new(&odd, Intent::Perceptual), Err(CmsError::InvalidArgument(_))));
+}

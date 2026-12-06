@@ -16,7 +16,7 @@ use crate::builtin;
 use crate::lab_f32::{linear_to_srgb, mat_mul, srgb_linear};
 use crate::press_generic::GenericCmyk;
 use crate::profile::{ColorSpace, Profile};
-use crate::transform::{Transform, TransformOptions, cached};
+use crate::transform::{Transform, TransformOptions, cached_exact};
 use crate::{CmsError, Intent, invalid_arg};
 
 /// Grid points per axis of [`ProofLut`] and [`CmykLut`].
@@ -302,7 +302,11 @@ impl CmykProfile {
         if profile.color_space != ColorSpace::Cmyk {
             return Err(invalid_arg(format!("a CMYK proof needs a CMYK profile, not {:?}", profile.color_space)));
         }
-        let to_srgb = |intent, bpc| cached(profile, builtin::srgb(), TransformOptions { intent, bpc, precise_float: true });
+        let to_srgb = |intent, bpc| {
+            let xf = cached_exact(profile, builtin::srgb(), TransformOptions { intent, bpc, precise_float: true })?;
+            check_channels(&xf, 4, 3)?;
+            Ok::<_, CmsError>(xf)
+        };
         Ok(CmykProfile {
             relative: to_srgb(Intent::RelativeColorimetric, false)?,
             relative_bpc: to_srgb(Intent::RelativeColorimetric, true)?,
@@ -369,6 +373,19 @@ fn eval_srgb(xf: &Transform, values: &[f32]) -> [f32; 3] {
     }
 }
 
+/// Fails when `xf` does not take `inputs` values and give `outputs`: a profile whose tables
+/// disagree with its header's color space.
+fn check_channels(xf: &Transform, inputs: usize, outputs: usize) -> Result<(), CmsError> {
+    if xf.inputs() != inputs || xf.outputs() != outputs {
+        return Err(invalid_arg(format!(
+            "the profile's transform takes {} channels and gives {}, not {inputs} and {outputs}",
+            xf.inputs(),
+            xf.outputs()
+        )));
+    }
+    Ok(())
+}
+
 /// An RGB device to proof on: its profile's transforms from and to display sRGB, built once.
 pub struct RgbDevice {
     from_srgb: Arc<Transform>,
@@ -385,10 +402,11 @@ impl RgbDevice {
             return Err(invalid_arg(format!("an RGB proof needs an RGB profile, not {:?}", profile.color_space)));
         }
         let srgb = builtin::srgb();
-        Ok(RgbDevice {
-            from_srgb: cached(srgb, profile, TransformOptions { intent, bpc: false, precise_float: true })?,
-            to_srgb: cached(profile, srgb, TransformOptions { intent: Intent::RelativeColorimetric, bpc: false, precise_float: true })?,
-        })
+        let from_srgb = cached_exact(srgb, profile, TransformOptions { intent, bpc: false, precise_float: true })?;
+        let to_srgb = cached_exact(profile, srgb, TransformOptions { intent: Intent::RelativeColorimetric, bpc: false, precise_float: true })?;
+        check_channels(&from_srgb, 3, 3)?;
+        check_channels(&to_srgb, 3, 3)?;
+        Ok(RgbDevice { from_srgb, to_srgb })
     }
 
     /// Display sRGB of the device's own numbers `rgb` (clamped to 0..1): the proof of a color
