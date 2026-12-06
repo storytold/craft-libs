@@ -58,6 +58,11 @@ fn a_level_a_list_defines_itself_counts_on_with_its_abstract_list() {
         let saved = craft_docx::write(&d).unwrap();
         assert!(!numbering_xml(&saved).contains("w:startOverride"), "start {start}: a save adds no restart");
         assert_eq!(labels(&craft_docx::read(&saved).unwrap()), ["5.", "F.", "G.", "8.", "I."], "start {start}: read back");
+        // Used first, it starts at the abstract list's 5 too: Word gives E. F. 7. H. for lists
+        // 2, 2, 1, 2.
+        let mut c = Counters::default();
+        let second_first: Vec<String> = [2, 2, 1, 2].iter().map(|n| c.next_label(&d.numbering, *n, 0).unwrap().0).collect();
+        assert_eq!(second_first, ["E.", "F.", "7.", "H."], "start {start}");
     }
 }
 
