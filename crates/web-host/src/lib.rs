@@ -7,7 +7,7 @@
 //! | Kind | Direction | Fields |
 //! |---|---|---|
 //! | `ready` | app → host | `version`, `appVersion?`, `file?` (`true`: it reads a `File`/`Blob` in slices) |
-//! | `host` | host → app | `version`, `handoff?` (`true`: the host routes hand-offs) |
+//! | `host` | host → app | `version`, `handoff?` (`true`: the host routes hand-offs), `export?` (`true`: it saves copies separately) |
 //! | `open` | host → app | `name?`, and `bytes` or `file` + `size` |
 //! | `attach-pdf` | host → app | `name`, `bytes`, `page` (from 1), `insertion` (`[x, y, z]`), `width`, `height` in drawing units |
 //! | `fonts` | host → app | `indexes`: 1 to [`MAX_FONT_INDEXES`] entries, each `{bytes}` or `{url, sha256}` (see [`FontIndex`]) |

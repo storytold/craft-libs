@@ -13,7 +13,7 @@ The crate has three parts:
 | Kind | Direction | Fields | Meaning |
 |---|---|---|---|
 | `ready` | app → host | `version`, `appVersion?`, `file?` | the app can take a document; `file: true` means it reads a `File`/`Blob` in slices |
-| `host` | host → app | `version`, `handoff?` | what the host supports; `handoff: true` means it routes hand-offs |
+| `host` | host → app | `version`, `handoff?`, `export?` | `handoff: true` means the host routes hand-offs. `export: true` means it stores copies separately |
 | `open` | host → app | `name?`, and `bytes` or `file` + `size` | open a document as File › Open would |
 | `fonts` | host → app | `indexes` | font indexes the host supplies: each `{bytes}` or `{url, sha256}` |
 | `save` | app → host | `name`, `bytes`, `id?`, `saveAs?`, `export?` | Save, Save As or a copy: the host stores the file (see below) |
@@ -31,7 +31,9 @@ The crate has three parts:
 | Save As | `true` | `false` | stores a new file; the document is that file from now on, so its next Save writes there |
 | Save a Copy, Export | `false` | `true` | stores a separate file; the document keeps its own, so its next Save writes the original |
 
-`SaveKind` (`Save`, `SaveAs`, `Export`) sets the pair; `Host::post_save_kind` posts it. `Host::post_save(.., save_as)` stays and posts `Save` or `SaveAs`. In an app's file service, `craft_host::WriteIntent::Copy` reaches the host as `Export` when the page hook is installed with `BrowserFiles::page_saves_for` (`craft_web_host::files::page_save_for` posts it). With the older boolean `page_saves` hook, a copy downloads in the browser and the host keeps the original document's file.
+`SaveKind` (`Save`, `SaveAs`, `Export`) sets the pair. Before receiving exports, the host replies to `ready` with `export: true` on its `<app>:host` message. It must do so again after each reload. `Host::post_save_kind` refuses an export until this reply arrives. `Host::post_save(.., save_as)` still posts `Save` or `SaveAs` to older hosts.
+
+In an app's file service, install `craft_web_host::files::page_save_for` with `BrowserFiles::page_saves_for` to send a `WriteIntent::Copy` to an export-capable host. The browser downloads the copy when the host does not advertise export support or when the app uses the older boolean `page_saves` hook.
 
 `fonts` (RFC-0034, storytold/craft-libs#2331) hands an app indexes in craft-font-index format; the app fetches a face from one only when type in a document uses it. `indexes` holds 1 to 16 entries, each either `{bytes}` (an `ArrayBuffer` or `Uint8Array`, JSON or gzipped JSON, 1 byte to 32 MiB) or `{url, sha256}`. `undefined` and `null` count as an absent field. The bridge catches honest mistakes only, as it does for `open`, and refuses the whole list when any part is wrong, with one `FontsProblem` for the first fault:
 

@@ -234,6 +234,7 @@ struct Inner {
     app: &'static str,
     transport: Transport,
     dirty: Cell<Option<bool>>,
+    export: Cell<bool>,
 }
 
 /// The connection to the page hosting the app. Clones share the one connection.
@@ -277,7 +278,7 @@ impl Host {
             }
             Mode::Page => Transport::Page { canvas: canvas.clone().into() },
         };
-        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None) }));
+        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None), export: Cell::new(false) }));
         CONNECTED.with(|connected| *connected.borrow_mut() = Some(host.clone()));
         Some(host)
     }
@@ -299,13 +300,14 @@ impl Host {
         match &self.0.transport {
             Transport::Parent { window, parent, origin } => {
                 let (parent, origin, inbox) = (parent.clone(), origin.clone(), inbox.clone());
+                let host = self.clone();
                 let on_message = Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
                     if !same_source(&event, &parent, &origin) {
                         return;
                     }
                     let data = event.data();
                     let Some(kind) = string(&data, "type").and_then(|t| Incoming::parse(app, &t)) else { return };
-                    if let Some(message) = read(kind, &data) {
+                    if let Some(message) = host.receive(kind, &data) {
                         inbox.deliver(message);
                     }
                 });
@@ -316,8 +318,9 @@ impl Host {
             Transport::Page { canvas } => {
                 for kind in Incoming::ALL {
                     let inbox = inbox.clone();
+                    let host = self.clone();
                     let on_event = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
-                        if let Some(message) = read(kind, &event.detail()) {
+                        if let Some(message) = host.receive(kind, &event.detail()) {
                             inbox.deliver(message);
                         }
                     });
@@ -328,6 +331,19 @@ impl Host {
                 }
             }
         }
+    }
+
+    fn receive(&self, kind: Incoming, data: &JsValue) -> Option<Message> {
+        let message = read(kind, data)?;
+        if matches!(message, Message::Host { .. }) {
+            self.0.export.set(get(data, "export").as_bool() == Some(true));
+        }
+        Some(message)
+    }
+
+    /// Whether the hosting page has advertised that it keeps exports separate from the document's file.
+    pub fn supports_export(&self) -> bool {
+        self.0.export.get()
     }
 
     /// The app is listening: send a document now. `app_version` is the app's own release;
@@ -352,8 +368,12 @@ impl Host {
     }
 
     /// [`Host::post_save`] that also says whether the file is a copy: the message carries `saveAs` and `export`
-    /// as `kind` sets them ([`SaveKind`]), so the host knows which file the document keeps.
+    /// as `kind` sets them ([`SaveKind`]), so the host knows which file the document keeps. Returns an error
+    /// before posting an export unless the host has advertised [`Self::supports_export`].
     pub fn post_save_kind(&self, name: &str, bytes: &[u8], id: Option<&str>, kind: SaveKind) -> Result<(), String> {
+        if kind.export() && !self.supports_export() {
+            return Err("The host has not advertised export support.".into());
+        }
         let buffer = js_sys::Uint8Array::from(bytes).buffer();
         let mut fields = vec![
             ("name", JsValue::from(file_name(Some(name), "document"))),
@@ -579,6 +599,7 @@ mod tests {
             app: "pdf-attach-test",
             transport: Transport::Parent { window: window.clone(), parent: window.clone(), origin: origin.clone() },
             dirty: Cell::new(None),
+            export: Cell::new(false),
         }));
         let received = Rc::new(Cell::new(0));
         let counter = received.clone();
@@ -610,6 +631,38 @@ mod tests {
 
     fn obj(fields: &[(&str, JsValue)]) -> JsValue {
         object(&[], fields).expect("an object").into()
+    }
+
+    #[wasm_bindgen_test]
+    fn a_copy_waits_for_the_hosts_export_capability() {
+        let canvas = web_sys::window().unwrap().document().unwrap().create_element("canvas").unwrap();
+        canvas.set_attribute("data-host", "page").unwrap();
+        let host = Host::connect("copy-test", &canvas).unwrap();
+        host.listen(|_| {});
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let messages = received.clone();
+        let save = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
+            let message = event.detail();
+            messages.borrow_mut().push((get(&message, "saveAs").as_bool(), get(&message, "export").as_bool()));
+        });
+        canvas.add_event_listener_with_callback("copy-test:save", save.as_ref().unchecked_ref()).unwrap();
+        let announce = |fields: &[(&str, JsValue)]| {
+            let init = web_sys::CustomEventInit::new();
+            init.set_detail(&obj(fields));
+            canvas.dispatch_event(&web_sys::CustomEvent::new_with_event_init_dict("copy-test:host", &init).unwrap()).unwrap();
+        };
+
+        assert!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy).is_none());
+        assert!(host.post_save_kind("copy.pdf", b"copy", None, SaveKind::Export).is_err());
+        host.post_save("original.pdf", b"save", None, false).unwrap();
+        host.post_save("new.pdf", b"save as", None, true).unwrap();
+        announce(&[("export", true.into())]);
+        assert_eq!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy), Some(Ok(())));
+        announce(&[("handoff", true.into())]);
+        assert!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy).is_none());
+        assert_eq!(*received.borrow(), [(Some(false), Some(false)), (Some(true), Some(false)), (Some(false), Some(true))]);
+        canvas.remove_event_listener_with_callback("copy-test:save", save.as_ref().unchecked_ref()).unwrap();
+        CONNECTED.with(|connected| connected.borrow_mut().take());
     }
 
     #[wasm_bindgen_test]

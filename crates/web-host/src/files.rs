@@ -15,9 +15,11 @@ pub fn page_save(name: &str, bytes: &[u8], save_as: bool) -> Option<Result<(), S
 }
 
 /// [`page_save`] for [`PlatformFiles::page_saves_for`]: the write's intent decides `saveAs` and `export`, so a
-/// [`WriteIntent::Copy`] reaches the host as a copy that leaves the document with its own file.
+/// [`WriteIntent::Copy`] reaches an export-capable host as a separate file. If the host has not advertised export
+/// support, the hook declines the copy so the browser can download it.
 pub fn page_save_for(name: &str, bytes: &[u8], intent: WriteIntent) -> Option<Result<(), String>> {
-    crate::web::connected().map(|host| host.post_save_kind(name, bytes, None, save_kind(intent)))
+    let kind = save_kind(intent);
+    crate::web::connected().filter(|host| !kind.export() || host.supports_export()).map(|host| host.post_save_kind(name, bytes, None, kind))
 }
 
 /// The message kind a write intent goes out as.
