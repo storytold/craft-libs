@@ -184,7 +184,31 @@ pub fn parse(data: &[u8]) -> Result<Vec<GrdGradient>> {
     Ok(out)
 }
 
-/// Writes a version 5 `.grd` file (RGB / foreground / background stops; used by tests).
+/// Encodes the recorded color model without converting its channels through preview RGB.
+fn encode_stop_color(color: GrdColor) -> (&'static str, Option<Descriptor>) {
+    let percent = |value| Value::Double(f64::from(value) * 100.0);
+    let byte_range = |value| Value::Double(f64::from(value) * 255.0);
+    let object = match color {
+        GrdColor::Foreground => return ("FrgC", None),
+        GrdColor::Background => return ("BckC", None),
+        GrdColor::Rgb([r, g, b]) => Descriptor::new("RGBC").with("Rd  ", byte_range(r)).with("Grn ", byte_range(g)).with("Bl  ", byte_range(b)),
+        GrdColor::Hsb([h, s, b]) => Descriptor::new("HSBC")
+            .with("H   ", Value::UnitFloat { unit: *b"#Ang", value: f64::from(h) })
+            .with("Strt", percent(s))
+            .with("Brgh", percent(b)),
+        GrdColor::Cmyk([c, m, y, k]) => {
+            Descriptor::new("CMYC").with("Cyn ", percent(c)).with("Mgnt", percent(m)).with("Ylw ", percent(y)).with("Blck", percent(k))
+        }
+        GrdColor::Lab([l, a, b]) => Descriptor::new("LbCl")
+            .with("Lmnc", Value::Double(f64::from(l)))
+            .with("A   ", Value::Double(f64::from(a)))
+            .with("B   ", Value::Double(f64::from(b))),
+        GrdColor::Gray(ink) => Descriptor::new("Grsc").with("Gry ", percent(ink)),
+    };
+    ("UsrS", Some(object))
+}
+
+/// Writes a version 5 `.grd` file with the recorded stop color models.
 pub fn write(gradients: &[GrdGradient]) -> Vec<u8> {
     use crate::descriptor::{Id, UnicodeString};
     let en = |t: &str, v: &str| Value::Enumerated { type_id: Id::new(t), value: Id::new(v) };
@@ -195,19 +219,10 @@ pub fn write(gradients: &[GrdGradient]) -> Vec<u8> {
                 .stops
                 .iter()
                 .map(|s| {
-                    let (ty, c) = match s.color {
-                        GrdColor::Foreground => ("FrgC", None),
-                        GrdColor::Background => ("BckC", None),
-                        GrdColor::Rgb([r, gg, b]) => ("UsrS", Some((r, gg, b))),
-                        _ => ("UsrS", Some((0.0, 0.0, 0.0))),
-                    };
+                    let (ty, color) = encode_stop_color(s.color);
                     let mut d = Descriptor::new("Clrt");
-                    if let Some((r, gg, b)) = c {
-                        let rgb = Descriptor::new("RGBC")
-                            .with("Rd  ", Value::Double(f64::from(r) * 255.0))
-                            .with("Grn ", Value::Double(f64::from(gg) * 255.0))
-                            .with("Bl  ", Value::Double(f64::from(b) * 255.0));
-                        d = d.with("Clr ", Value::Descriptor(rgb));
+                    if let Some(color) = color {
+                        d = d.with("Clr ", Value::Descriptor(color));
                     }
                     Value::Descriptor(
                         d.with("Type", en("Clry", ty))
@@ -246,6 +261,26 @@ pub fn write(gradients: &[GrdGradient]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn written_gradient_preserves_non_rgb_stops_and_opacity() {
+        let stops = [
+            GrdColor::Foreground,
+            GrdColor::Hsb([217.5, 0.75, 0.5]),
+            GrdColor::Cmyk([0.125, 0.25, 0.75, 0.5]),
+            GrdColor::Lab([61.0, -18.25, 45.75]),
+            GrdColor::Gray(0.625),
+            GrdColor::Background,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, color)| GrdStop { location: index as f32 / 8.0, midpoint: 0.75, color })
+        .collect();
+        let source =
+            [GrdGradient { name: "Mixed color stops".into(), stops, opacity: vec![(0.0, 0.25, 0.5), (1.0, 0.875, 0.75)], ..Default::default() }];
+        let reopened = parse(&write(&source)).unwrap();
+        assert_eq!(reopened, source);
+    }
 
     fn sample() -> Vec<GrdGradient> {
         vec![
