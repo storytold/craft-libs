@@ -15,7 +15,7 @@ craft-cfb = { workspace = true }
 craft-xml = { workspace = true }
 thiserror = { workspace = true }
 base64 = "0.23"
-aes = "0.9"
+aes = { version = "0.9", features = ["zeroize"] } # wipes the key schedule on drop
 sha1 = "0.11"
 sha2 = "0.11"
 hmac = "0.13"

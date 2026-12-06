@@ -6,7 +6,7 @@ use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use base64::Engine as _;
 use hmac::Mac;
 use sha2::Digest;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use craft_xml::El;
 
@@ -443,13 +443,24 @@ impl Hash {
     }
 }
 
+/// `password` as UTF-16LE. A UTF-8 byte becomes at most two UTF-16 bytes, so the buffer is
+/// allocated at its final size and never moved, which would leave a copy in freed memory.
+pub(crate) fn utf16le(password: &str) -> Zeroizing<Vec<u8>> {
+    let mut pw = Zeroizing::new(Vec::with_capacity(password.len().saturating_mul(2)));
+    pw.extend(password.encode_utf16().flat_map(u16::to_le_bytes));
+    pw
+}
+
 /// The password hash after `spin_count` iterations (§2.3.4.11): H0 = H(salt + password as
 /// UTF-16LE), Hn = H(iterator + Hn-1).
 fn iterate(hash: Hash, salt: &[u8], password: &str, spin_count: u32) -> Zeroizing<Vec<u8>> {
-    let pw: Zeroizing<Vec<u8>> = Zeroizing::new(password.encode_utf16().flat_map(u16::to_le_bytes).collect());
+    let pw = utf16le(password);
     let mut h = Zeroizing::new(hash.hash(&[salt, &pw]));
     for i in 0..spin_count.min(MAX_SPIN_COUNT) {
-        *h = hash.hash(&[&i.to_le_bytes(), &h]);
+        let next = hash.hash(&[&i.to_le_bytes(), &h]);
+        // Assigning through `Zeroizing` would free the previous hash without clearing it.
+        h.zeroize();
+        *h = next;
     }
     h
 }
@@ -457,7 +468,10 @@ fn iterate(hash: Hash, salt: &[u8], password: &str, spin_count: u32) -> Zeroizin
 /// A key from the iterated password hash and a block key (§2.3.4.11): H(Hn + blockKey),
 /// truncated to `len`, or padded with 0x36.
 fn derive_key(hash: Hash, hn: &[u8], block_key: &[u8], len: usize) -> Zeroizing<Vec<u8>> {
-    let mut k = Zeroizing::new(hash.hash(&[hn, block_key]));
+    let h = Zeroizing::new(hash.hash(&[hn, block_key]));
+    // Padding the hash in place could move it and leave a copy in freed memory.
+    let mut k = Zeroizing::new(Vec::with_capacity(len));
+    k.extend(h.iter().take(len));
     k.resize(len, 0x36);
     k
 }
@@ -475,8 +489,8 @@ fn standard_key(salt: &[u8], password: &str, len: usize) -> Zeroizing<Vec<u8>> {
         }
         Zeroizing::new(Hash::Sha1.hash(&[&buf[..]]))
     };
-    let mut key = Zeroizing::new(x(0x36).to_vec());
-    key.extend_from_slice(&x(0x5C));
+    // `concat` allocates the final size once; extending X1 would move it, leaving a copy.
+    let mut key = Zeroizing::new([x(0x36).as_slice(), x(0x5C).as_slice()].concat());
     key.truncate(len);
     key
 }
