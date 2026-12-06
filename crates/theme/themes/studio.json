@@ -86,6 +86,7 @@
         "overlay.caret": "#ffffff",
         "overlay.ghost": "#ffffff",
         "overlay.guide": "#3da5ff",
+        "overlay.guide_drag": "#3da5ff",
         "state.text_selection": "#2f6bdf",
         "state.text_selection_ink": "#ffffff"
       },
@@ -103,6 +104,7 @@
         "overlay.caret": "#ffffff",
         "overlay.ghost": "#ffffff",
         "overlay.guide": "#3da5ff",
+        "overlay.guide_drag": "#3da5ff",
         "state.hover": "#2c2c2c",
         "state.match": "#2c2c2c",
         "state.pressed": "#4b4b4b",
