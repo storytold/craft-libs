@@ -45,6 +45,8 @@ struct Faulty {
     locked_renames: Cell<u32>,
     renames: Cell<u32>,
     permission_error: Option<io::ErrorKind>,
+    /// Fail the folder flush after the file is in place with this kind.
+    sync_dir_error: Option<io::ErrorKind>,
     /// Simulate a network filesystem exposing the same fixed mode on every new file.
     #[cfg(unix)]
     fixed_mode: Option<u32>,
@@ -93,6 +95,9 @@ impl AtomicFs for Faulty {
     }
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         self.events.borrow_mut().push("sync_dir");
+        if let Some(kind) = self.sync_dir_error {
+            return Err(io::Error::new(kind, "injected folder flush failure"));
+        }
         RealFs.sync_dir(dir)
     }
     #[cfg(unix)]
@@ -123,10 +128,100 @@ fn failed_flush_keeps_original() {
     std::fs::write(&p, ORIGINAL).ok();
     let fs = Faulty { fail_sync: true, ..Default::default() };
     let e = atomic_write_custom(&fs, NO_RETRY, &p, &[7u8; 4096]);
+    assert!(e.as_ref().is_err_and(|e| !written_but_not_flushed(e)), "{e:?}");
     assert_eq!(e.map_err(|e| e.kind()), Err(io::ErrorKind::StorageFull));
     assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
     assert_eq!(fs.renames.get(), 0);
     assert_no_temp(&d.0);
+}
+
+/// A folder flush that fails after the replacement is reported, with the new content already in
+/// place and no stage left; a retried save works.
+#[test]
+fn a_failed_folder_flush_after_a_replacement_is_reported() {
+    let d = TempDir::new("dir-flush-replace");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    let fs = Faulty { sync_dir_error: Some(io::ErrorKind::PermissionDenied), ..Default::default() };
+    let e = atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert!(e.to_string().contains("was saved, but its folder could not be flushed"), "{e}");
+    assert!(written_but_not_flushed(&e), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_no_temp(&d.0);
+    atomic_write_custom(&Faulty::default(), NO_RETRY, &p, b"retried").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"retried");
+}
+
+/// A failed folder flush after a new file is created is reported; the file stays.
+#[test]
+fn a_failed_folder_flush_after_a_new_file_is_reported() {
+    let d = TempDir::new("dir-flush-create");
+    let p = d.0.join("doc.craft");
+    let fs = Faulty { sync_dir_error: Some(io::ErrorKind::Other), ..Default::default() };
+    let e = write_new_custom(&fs, &p, b"created").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::Other);
+    assert!(e.to_string().contains("may not survive a power loss"), "{e}");
+    assert!(written_but_not_flushed(&e), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"created");
+    assert_no_temp(&d.0);
+}
+
+/// A file system that can't flush folders counts as flushed.
+#[test]
+fn an_unsupported_folder_flush_is_success() {
+    let d = TempDir::new("dir-flush-unsupported");
+    for (n, kind) in [io::ErrorKind::Unsupported, io::ErrorKind::InvalidInput].into_iter().enumerate() {
+        let p = d.0.join(format!("doc{n}.craft"));
+        let fs = Faulty { sync_dir_error: Some(kind), ..Default::default() };
+        atomic_write_custom(&fs, NO_RETRY, &p, b"one").unwrap();
+        atomic_write_custom(&fs, NO_RETRY, &p, b"two").unwrap();
+        write_new_custom(&fs, &d.0.join(format!("new{n}.craft")), b"three").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+    }
+    assert_no_temp(&d.0);
+}
+
+/// A folder that can be searched and written but not read can't be opened to flush it, so a save
+/// into it succeeds.
+#[cfg(unix)]
+#[test]
+fn a_save_into_a_folder_without_read_permission_succeeds() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("dir-flush-unreadable");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o300)).unwrap();
+    if std::fs::read_dir(&d.0).is_ok() {
+        // Running as root: the folder stays readable, so there is nothing to check.
+        return;
+    }
+    let replaced = atomic_write_custom(&RealFs, NO_RETRY, &p, b"new");
+    let created = write_new_custom(&RealFs, &d.0.join("new.craft"), b"created");
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    replaced.unwrap();
+    created.unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_eq!(std::fs::read(d.0.join("new.craft")).unwrap(), b"created");
+}
+
+/// A folder that can't even be searched any more is a failed flush, not one that can't be done.
+#[cfg(unix)]
+#[test]
+fn a_folder_without_any_access_is_a_failed_flush() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("dir-flush-no-access");
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&d.0).is_ok() {
+        // Running as root: the folder stays readable, so there is nothing to check.
+        return;
+    }
+    let no_access = RealFs.sync_dir(&d.0).map_err(|e| e.kind());
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let search_only = RealFs.sync_dir(&d.0).map_err(|e| e.kind());
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(no_access, Err(io::ErrorKind::PermissionDenied));
+    assert_eq!(search_only, Err(io::ErrorKind::Unsupported));
 }
 
 #[test]

@@ -219,6 +219,18 @@ pub(super) fn read_text(offer: &mut Offer, limit: u64) -> Option<Result<Option<S
     }
 }
 
+/// The clipboard's bitmap read by the platform's own code, at most `limit` bytes of pixels, or `None`
+/// where arboard reads it (everywhere but Windows).
+pub(super) fn read_image(offer: &mut Offer, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
+    #[cfg(windows)]
+    return Some(platform::read_image(&mut offer.state, limit));
+    #[cfg(not(windows))]
+    {
+        let _ = (offer, limit);
+        None
+    }
+}
+
 /// The copied files, read in one opening of the clipboard with the list counted in its block before any name is
 /// copied: `TooManyFiles` past `limit` files and `TooLarge` for a block of more than `MAX_FILE_LIST_BYTES` (64 MiB)
 /// (Windows). `None`
@@ -414,6 +426,21 @@ fn read_padded(mime: &str, limit: u64, read: impl FnOnce(u64) -> Result<Option<V
         return Err(ClipboardError::TooLarge { limit });
     }
     Ok(Some(bytes))
+}
+
+/// Runs `read` up to three times and returns the first result whose clipboard sequence stayed
+/// the same. `read` returns its result and whether the sequence changed during it. When every
+/// attempt saw a change, the third attempt's value is kept if it read one (rendering a delayed
+/// format also changes the sequence), and otherwise the read is `Busy`.
+#[cfg(any(windows, test))]
+fn read_stable<T>(mut read: impl FnMut() -> (Result<Option<T>, ClipboardError>, bool)) -> Result<Option<T>, ClipboardError> {
+    for attempt in 0..3 {
+        let (result, changed) = read();
+        if !changed || (attempt == 2 && matches!(result, Ok(Some(_)))) {
+            return result;
+        }
+    }
+    Err(ClipboardError::Busy)
 }
 
 /// `bytes` of `mime` read from a clipboard block that may be longer than what was put in it: a PNG
