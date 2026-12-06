@@ -188,7 +188,7 @@
       "path": "src/context.rs",
       "source_sha256": "dc2be553958ee3f5e5e644a77a0301723bae9ca027a352c13b9caaf549cc0e56",
       "source_git_blob": "d6772baa15ebb95d3ba2d1f54ce5c250ad1e8137",
-      "sha256": "af6fd93f8b8b271e88ed254970dc789c0b7dff914b5e51bffcf4fdd7b47978b2"
+      "sha256": "ca58b3ae375a81de0ad222827a0fe41865bfd37e05ab9d2bfa94a6fd668eb44d"
     },
     {
       "path": "src/convert.rs",
@@ -212,13 +212,13 @@
       "path": "src/font/blob.rs",
       "source_sha256": "30a9dadf498829ee03eb1ddc6deaeb09a06ee42415f288d46f4a67640582c575",
       "source_git_blob": "6eabc26b9bc30bdc51f0b5fdd5e4b556d7583ec5",
-      "sha256": "831e96f92127faa7225d5cde341e9308ddf0f440b6a20280c14bbc712bc4f72e"
+      "sha256": "eb4186affd9b9d4278b0c3021c531bbf7830903b8de011ba73deecd3131c0f07"
     },
     {
       "path": "src/font/cid.rs",
       "source_sha256": "c1dbe7fe5b7f7092d97b84063008df54aebf87db4ba1fdb3a179fab9fe6674b8",
       "source_git_blob": "b99dcbc116ca1169df3a229eafd05ee5b9204626",
-      "sha256": "a2e240a3ca36da75c9e353cbbf9db873d446f263d21c6c252ff01559bf9f83e1"
+      "sha256": "35dd1fe886d186828cfa76a49fba2207ea48258bcfec99b852ed5562a04311ce"
     },
     {
       "path": "src/font/generated/glyph_names.rs",
@@ -290,13 +290,13 @@
       "path": "src/font/mod.rs",
       "source_sha256": "7e6411927d91205ca76c6b59f9d737cd1104d066f8cfcc0a87f481016ef30313",
       "source_git_blob": "7c8c8d086d59139df791cdb6952506473ec4b5a7",
-      "sha256": "e239a2def9915d4df38eaed4deccc0ffc57ccfb6a3c9d5955a02f50db681d155"
+      "sha256": "a288f928f06524b57296db15d5a215d12afcb2115e039a7830338606c6886af6"
     },
     {
       "path": "src/font/outline.rs",
       "source_sha256": "2462d9ae4008c620afb47103bfa55362e75d84a28cb418240439b147de4ada8c",
       "source_git_blob": "558d886cad5b9f79c6c1422f604c517a5f98ce0d",
-      "sha256": "a15235fb600d8bf6496405c125ea03f9196e7428e439ef7e01303eef14efa000"
+      "sha256": "2b92a562022af7ef352dfa33f10c4cff9e80ec635cb0f04bf96bd9e5601143ea"
     },
     {
       "path": "src/font/standard_font.rs",
@@ -362,7 +362,7 @@
       "path": "src/interpret/mod.rs",
       "source_sha256": "2b002323055bc19aa497e92c81ad8e06dc60ee03686cad89366df4ac7c7a06b2",
       "source_git_blob": "fe08fc284ba7c914d1414b68a5a346674a6f910f",
-      "sha256": "13620d8610850181f5e59b172b4d97ea4210c70b123ba2a98325e1fb794236bc"
+      "sha256": "a88573afdb13152800e6d5ef44e96f1ad1da31786f37506fd0065b7edd67b6f7"
     },
     {
       "path": "src/interpret/path.rs",

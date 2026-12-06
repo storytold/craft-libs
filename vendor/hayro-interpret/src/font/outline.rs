@@ -113,6 +113,10 @@ impl OutlineFont {
         }
     }
 
+    pub(crate) fn is_further_glyph(&self, glyph: GlyphId) -> bool {
+        matches!(self, Self::Type0(font) if font.is_further_glyph(glyph))
+    }
+
     /// Get the advance width for a glyph by character code.
     pub(crate) fn glyph_advance_width(&self, char_code: u32) -> Option<f32> {
         match self {

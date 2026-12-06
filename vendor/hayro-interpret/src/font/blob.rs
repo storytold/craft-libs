@@ -544,4 +544,3 @@ mod tests {
         assert_eq!(shared.glyph_index_by_name("Alpha"), Some(GlyphId::new(1)));
     }
 }
-
