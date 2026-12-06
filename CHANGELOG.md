@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-text: look-around and back-references in find
+
+- A regular expression with look-around (`(?=…)`, `(?!…)`, `(?<=…)`, `(?<!…)`) or back-references (`\1`,
+  `\k<name>`), which the linear-time engine refuses, compiles to fancy-regex's backtracking engine, stopped after
+  `BACKTRACK_LIMIT` steps; every other expression keeps the linear-time engine. Case folding, groups and replacements
+  work with both.
+- `FindPattern::try_find_all` says when the backtracking engine gave up (`RegexError::TooComplex`); `find_all` keeps
+  the matches found until then.
+- `(?R)` is refused (`RegexError::Recursion`): both engines read it as the CRLF flag and matched something else.
+- Words: `find.regexRecursion` and `find.regexTooComplex`; `find.regexUnsupported` now says "This kind of
+  expression is not supported".
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
