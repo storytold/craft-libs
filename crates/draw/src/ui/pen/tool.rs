@@ -691,6 +691,9 @@ impl CanvasTool for PenTool {
     }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        if cx.precise() {
+            return PaintedCursor::Crosshair.into();
+        }
         let icon = match self.mode {
             PenMode::Pen => ToolIcon::Pen,
             PenMode::Curvature => ToolIcon::CurvaturePen,
