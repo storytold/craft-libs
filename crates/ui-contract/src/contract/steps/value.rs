@@ -133,8 +133,10 @@ fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStag
             gesture.last_given = Some(value.clone());
         }
         if let Some(reason) = reason {
-            // The document moved under the gesture, so there is nothing to restore; nor for a typing run cut short.
-            let before = gesture.before.clone().filter(|_| !reason.document_moved() && !typing_cut_short);
+            // The document moved under the gesture, so there is nothing to restore; nor for a typing run cut short,
+            // nor for a control removed mid-gesture, which keeps the dragged value (L-45, L-120).
+            let removed = matches!(reason, CancelReason::Removed);
+            let before = gesture.before.clone().filter(|_| !reason.document_moved() && !typing_cut_short && !removed);
             // A gesture that announced no `Begin` ends without an event.
             cancelled = gesture.reported.is_some().then(|| EditEvent::cancel(gesture.id, reason, before));
             *gesture = gesture.ended(true);
