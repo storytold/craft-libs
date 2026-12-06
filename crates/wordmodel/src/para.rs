@@ -423,6 +423,85 @@ impl Paragraph {
         Ok(())
     }
 
+    /// Delete the byte ranges in `ranges` (each `(a, b)` either way round, overlapping ones as
+    /// their union) in one walk over the text, where [`Paragraph::delete`] of each walks the text
+    /// before it again: the paragraph is left as deleting each, last first, leaves it. Objects
+    /// inside are removed. An offset that isn't a character boundary of the text is an error, and
+    /// then nothing is deleted.
+    pub fn delete_ranges(&mut self, ranges: &[(usize, usize)]) -> Result<()> {
+        let mut cut = Vec::with_capacity(ranges.len());
+        for &(a, b) in ranges {
+            let (a, b) = (a.min(b), a.max(b));
+            self.check(a)?;
+            self.check(b)?;
+            if a < b {
+                cut.push((a, b));
+            }
+        }
+        if cut.is_empty() {
+            return Ok(());
+        }
+        cut.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(cut.len());
+        for (a, b) in cut {
+            match merged.last_mut() {
+                Some(last) if a < last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        // The mark, as `delete` sets it when a deletion empties what is left of the paragraph from
+        // its start (or from anywhere, when it has no runs), taking the ranges last first.
+        let mut left = self.text.len();
+        let mut no_runs = self.runs.is_empty();
+        for &(a, b) in merged.iter().rev() {
+            if (no_runs || a == 0) && b == left {
+                let revisions = (self.mark.ins, self.mark.del, self.mark.fmt_change.clone());
+                let mut mark = self.props_of_char(a).clone();
+                (mark.ins, mark.del, mark.fmt_change) = revisions;
+                self.mark = mark;
+            }
+            left -= b - a;
+            no_runs = left == 0;
+        }
+        // The text and its objects in one walk; then each run loses what the ranges take of it.
+        let old = std::mem::take(&mut self.text);
+        self.text.reserve(left);
+        let mut objects = std::mem::take(&mut self.objects).into_iter();
+        let mut kept = Vec::with_capacity(objects.len());
+        let mut at = 0;
+        for &(a, b) in merged.iter().chain(std::iter::once(&(old.len(), old.len()))) {
+            for c in old[at..a].chars() {
+                crate::work::steps(1);
+                if c == OBJ {
+                    kept.extend(objects.next());
+                }
+            }
+            self.text.push_str(&old[at..a]);
+            for c in old[a..b].chars() {
+                crate::work::steps(1);
+                if c == OBJ {
+                    objects.next();
+                }
+            }
+            at = b;
+        }
+        kept.extend(objects);
+        self.objects = kept;
+        let (mut start, mut first) = (0, 0);
+        for r in &mut self.runs {
+            let (rs, re) = (start, start + r.len);
+            start = re;
+            while merged.get(first).is_some_and(|&(_, b)| b <= rs) {
+                first += 1;
+            }
+            let taken: usize = merged[first..].iter().take_while(|&&(a, _)| a < re).map(|&(a, b)| re.min(b).saturating_sub(rs.max(a))).sum();
+            r.len -= taken.min(r.len);
+        }
+        self.normalize();
+        self.touch();
+        Ok(())
+    }
+
     /// Delete `a..b` except the one-character objects at the offsets in `keep` (control
     /// markers a deletion leaves in place).
     pub fn delete_except(&mut self, a: usize, b: usize, keep: &[usize]) -> Result<()> {
@@ -850,6 +929,67 @@ mod tests {
                 proptest::prop_assert!(p.runs.iter().all(|r| r.len > 0));
                 proptest::prop_assert_eq!(p.text.matches(OBJ).count(), p.objects.len());
             }
+        }
+
+        /// Deleting several places in one pass leaves the paragraph (its text, runs, objects and
+        /// mark) as deleting each, last first, does: places apart or touching, given in any order
+        /// and either way round, empty, or all of it; and overlapping places as their union.
+        #[test]
+        fn deleting_places_in_one_pass_leaves_what_deleting_them_one_by_one_does(
+            pieces in proptest::collection::vec((0u8..4, "[a-zé ]{0,4}"), 0..12),
+            places in proptest::collection::vec((0usize..64, 0usize..64, proptest::bool::ANY), 0..8),
+            ins in proptest::option::of(0u32..3),
+        ) {
+            let mut p = Paragraph::new();
+            p.mark.ins = ins;
+            for (k, s) in pieces {
+                let end = p.len();
+                match k {
+                    0 => p.insert_text(end, &s, &CharProps::default()).map(|_| ()).unwrap(),
+                    1 => p.insert_text(end, &s, &bold()).map(|_| ()).unwrap(),
+                    2 => p.push_object(InlineObject::PermEnd { id: 1 }, &bold()),
+                    _ => p.push_object(InlineObject::PermEnd { id: 2 }, &CharProps::default()),
+                }
+            }
+            let ranges: Vec<(usize, usize)> = places
+                .iter()
+                .map(|&(a, n, back)| {
+                    let (a, b) = (p.clamp(a), p.clamp(a + n));
+                    if back { (b, a) } else { (a, b) }
+                })
+                .collect();
+            // Those that don't overlap one before them, deleted one by one, last first, given at
+            // once in the reverse order.
+            let mut sorted: Vec<(usize, usize)> = ranges.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+            sorted.sort_unstable();
+            let mut apart: Vec<(usize, usize)> = Vec::new();
+            for (a, b) in sorted {
+                if apart.last().is_none_or(|&(_, e)| e <= a) {
+                    apart.push((a, b));
+                }
+            }
+            let mut each = p.clone();
+            for &(a, b) in apart.iter().rev() {
+                each.delete(a, b).unwrap();
+            }
+            let mut at_once = p.clone();
+            at_once.delete_ranges(&apart.iter().rev().copied().collect::<Vec<_>>()).unwrap();
+            proptest::prop_assert_eq!(&at_once, &each);
+            // All of them, overlapping or not: the bytes any covers, deleted piece by piece.
+            let mut gone = vec![false; p.len()];
+            for &(a, b) in &ranges {
+                gone[a.min(b)..a.max(b)].iter_mut().for_each(|g| *g = true);
+            }
+            let mut pieces = p.clone();
+            let mut end = gone.len();
+            while let Some(b) = gone[..end].iter().rposition(|&g| g).map(|i| i + 1) {
+                let a = gone[..b].iter().rposition(|&g| !g).map_or(0, |i| i + 1);
+                pieces.delete(a, b).unwrap();
+                end = a;
+            }
+            let mut union = p.clone();
+            union.delete_ranges(&ranges).unwrap();
+            proptest::prop_assert_eq!(&union, &pieces);
         }
     }
 }
