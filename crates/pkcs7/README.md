@@ -12,7 +12,8 @@ message or a digital ID file is made of.
   separately bound whole-document traversal. Redundant lengths are flagged. Optional and
   trailing fields remain explicitly uninspected until their cursors are consumed. This is
   evidence extraction, not a complete certificate validator or a signature/trust verdict.
-- **`x509`**: certificates (RFC 5280): names, validity, key, the extensions that matter for
+- **`x509`**: certificates (RFC 5280): names (`Name::same_as` compares them as RFC 5280 §7.1
+  does), validity, key, the extensions that matter for
   signing (basic constraints, key usage, extended key usage, key identifiers, OCSP and CRL
   locations), `build_chain` / `build_chain_noted` (issuers that may issue, path length, validity,
   unprocessed critical extensions), `load_certificates` (DER, PEM, PKCS #7 bundles), `to_pem`,
@@ -20,6 +21,10 @@ message or a digital ID file is made of.
   unreadable key usage allows no usage, an unreadable extended key usage no purpose.
 - **`cms`**: CMS SignedData (RFC 5652): `SignedData::parse` and `verify_signature`,
   `sign_detached` / `sign_encapsulated`, `certificate_bundle`, and `attach_timestamp_token`.
+  The ESS signing-certificate(-v2) attribute (RFC 2634, RFC 5035) is read into `EssCertId`s,
+  and `SignedData::signed_attrs_name` says whether they name a certificate by its hash and, when
+  given, its issuer and serial, so a certificate for the same key under another name is not taken
+  for the signer's. Whether to refuse such a signature is the caller's.
 - **`pkcs12`**: `.p12` / `.pfx` (RFC 7292): `open` reads PBES2 (PBKDF2 with HMAC-SHA-1/2;
   AES-CBC or 3DES-CBC) and the legacy PBE schemes (SHA-1 with 3DES or RC2) and checks the MAC,
   stopping at a fixed amount of key-derivation work; `write` uses PBES2 AES-256-CBC with

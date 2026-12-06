@@ -1,6 +1,7 @@
 //! What a CMS's signed attributes may hold. RFC 5652 allows one content-type and one
 //! message-digest attribute, each with one value, and the content type must be the type of the
-//! encapsulated content. Both content types are object identifiers.
+//! encapsulated content. Both content types are object identifiers. An ESS signing-certificate
+//! attribute names one certificate, and one that can't be read is refused.
 //!
 //! These go through `SignedData::parse`, the way a PDF's signature reaches it. Each CMS is built
 //! here as the signer builds it, so a case differs from a valid one only where it says.
@@ -15,6 +16,8 @@ const DATA: &str = "1.2.840.113549.1.7.1";
 const TST_INFO: &str = "1.2.840.113549.1.9.16.1.4";
 const CONTENT_TYPE: &str = "1.2.840.113549.1.9.3";
 const MESSAGE_DIGEST: &str = "1.2.840.113549.1.9.4";
+const SIGNING_CERT: &str = "1.2.840.113549.1.9.16.2.12";
+const SIGNING_CERT_V2: &str = "1.2.840.113549.1.9.16.2.47";
 
 fn identity() -> pkcs12::DigitalId {
     let p12 = std::fs::read(format!("{}/tests/data/rsa-aes.p12", env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -127,4 +130,127 @@ fn content_types_are_object_identifiers() {
     assert!(why.contains("expected an OID"), "{why}");
     let why = refused(&signed_data_with_encap(&id, &der::seq(&[]), &[content_type, message_digest]));
     assert!(why.contains("eContentType"), "{why}");
+}
+
+/// A SigningCertificate(V2) value holding one ESSCertID(v2) with `fields`.
+fn ess(fields: &[&[u8]]) -> Vec<u8> {
+    der::seq(&[&der::seq(&[&der::seq(fields)])])
+}
+
+/// An `issuerSerial` naming the issuer `issuer` (a DER Name) and the serial number `serial`.
+fn issuer_serial(issuer: &[u8], serial: &[u8]) -> Vec<u8> {
+    der::seq(&[&der::seq(&[&der::explicit(4, issuer)]), &der::tlv(tag::INTEGER, serial)])
+}
+
+/// `id`'s CMS, its signed attributes holding content type, message digest and `ess_attr`.
+fn signed_with(id: &pkcs12::DigitalId, ess_attr: Vec<u8>) -> SignedData {
+    let digest = DigestAlg::Sha256.digest(&[b"document"]);
+    let attrs = [attribute(CONTENT_TYPE, &[&der::oid(DATA)]), attribute(MESSAGE_DIGEST, &[&der::octets(&digest)]), ess_attr];
+    SignedData::parse(&signed_data(id, DATA, &attrs)).unwrap()
+}
+
+/// ESSCertID (RFC 2634) hashes with SHA-1; ESSCertIDv2 (RFC 5035) with the hash it names, SHA-256
+/// when it names none. A hash made with another algorithm than the one that applies doesn't name
+/// the certificate.
+#[test]
+fn a_signing_certificate_attribute_names_the_certificate_by_its_hash() {
+    let id = identity();
+    let cert = &id.certificate;
+    let hash = |alg: DigestAlg| der::octets(&alg.digest(&[cert.raw.as_slice()]));
+    let (sha1, sha256, sha384) = (hash(DigestAlg::Sha1), hash(DigestAlg::Sha256), hash(DigestAlg::Sha384));
+    let named = |attr: Vec<u8>| signed_with(&id, attr).signed_attrs_name(cert);
+
+    assert!(named(attribute(SIGNING_CERT, &[&ess(&[&sha1])])), "v1, SHA-1");
+    assert!(!named(attribute(SIGNING_CERT, &[&ess(&[&sha256])])), "v1 with a SHA-256 hash");
+    assert!(named(attribute(SIGNING_CERT_V2, &[&ess(&[&sha256])])), "v2, SHA-256 by default");
+    assert!(!named(attribute(SIGNING_CERT_V2, &[&ess(&[&sha384])])), "v2 by default with a SHA-384 hash");
+    let sha384_alg = DigestAlg::Sha384.algorithm();
+    assert!(named(attribute(SIGNING_CERT_V2, &[&ess(&[&sha384_alg, &sha384])])), "v2 naming SHA-384");
+    assert!(!named(attribute(SIGNING_CERT_V2, &[&ess(&[&sha384_alg, &sha256])])), "v2 naming SHA-384 with a SHA-256 hash");
+
+    // Another certificate's hash names that one, not this.
+    let other = std::fs::read_to_string(format!("{}/tests/data/ca.crt.pem", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let other = &craft_pkcs7::x509::load_certificates(other.as_bytes()).unwrap()[0];
+    let sd = signed_with(&id, attribute(SIGNING_CERT_V2, &[&ess(&[&der::octets(&DigestAlg::Sha256.digest(&[other.raw.as_slice()]))])]));
+    assert!(sd.signed_attrs_name(other) && !sd.signed_attrs_name(cert));
+    // Without the attribute, nothing is named and any certificate passes.
+    let digest = DigestAlg::Sha256.digest(&[b"document"]);
+    let bare = [attribute(CONTENT_TYPE, &[&der::oid(DATA)]), attribute(MESSAGE_DIGEST, &[&der::octets(&digest)])];
+    let sd = SignedData::parse(&signed_data(&id, DATA, &bare)).unwrap();
+    assert!(sd.signer.signing_certificate_ids.is_empty() && sd.signed_attrs_name(other));
+}
+
+/// With an `issuerSerial`, the serial number and the issuer must be the certificate's too. A
+/// serial written with a leading zero byte is the same number.
+#[test]
+fn the_issuer_and_serial_of_a_signing_certificate_attribute_must_match() {
+    let id = identity();
+    let cert = &id.certificate;
+    let sha256 = der::octets(&DigestAlg::Sha256.digest(&[cert.raw.as_slice()]));
+    let named = |issuer: &[u8], serial: &[u8]| {
+        signed_with(&id, attribute(SIGNING_CERT_V2, &[&ess(&[&sha256, &issuer_serial(issuer, serial)])])).signed_attrs_name(cert)
+    };
+    let mut other_serial = cert.serial.clone();
+    if let Some(last) = other_serial.last_mut() {
+        *last ^= 1;
+    }
+    let padded: Vec<u8> = [&[0][..], &cert.serial].concat();
+    let other_issuer = craft_pkcs7::Name::build("Someone Else", "", "", "", "US").raw;
+
+    assert!(named(&cert.issuer.raw, &cert.serial), "the certificate's own issuer and serial");
+    assert!(named(&cert.issuer.raw, &padded), "the serial with a leading zero byte");
+    assert!(!named(&cert.issuer.raw, &other_serial), "another serial");
+    assert!(!named(&other_issuer, &cert.serial), "another issuer");
+}
+
+/// A signing-certificate attribute that can't be read can't name the signer's certificate, so the
+/// CMS is refused rather than read as naming none. A hash algorithm this crate doesn't know is
+/// unsupported, not malformed.
+#[test]
+fn an_unreadable_signing_certificate_attribute_is_refused() {
+    let id = identity();
+    let cert = &id.certificate;
+    let digest = DigestAlg::Sha256.digest(&[b"document"]);
+    let sha256 = der::octets(&DigestAlg::Sha256.digest(&[cert.raw.as_slice()]));
+    let serial = der::tlv(tag::INTEGER, &cert.serial);
+    let names = der::seq(&[&der::explicit(4, &cert.issuer.raw)]);
+    let base = [attribute(CONTENT_TYPE, &[&der::oid(DATA)]), attribute(MESSAGE_DIGEST, &[&der::octets(&digest)])];
+    let with = |attr: Vec<u8>| {
+        let mut attrs = base.to_vec();
+        attrs.push(attr);
+        signed_data(&id, DATA, &attrs)
+    };
+    for (oid, value) in [
+        // No value, or a value that is not a SigningCertificate.
+        (SIGNING_CERT_V2, None),
+        (SIGNING_CERT_V2, Some(der::octets(&[1]))),
+        (SIGNING_CERT, Some(der::seq(&[]))),
+        (SIGNING_CERT_V2, Some(der::seq(&[&der::octets(&[1])]))),
+        // No ESSCertID, or an empty one.
+        (SIGNING_CERT_V2, Some(der::seq(&[&der::seq(&[])]))),
+        (SIGNING_CERT, Some(ess(&[]))),
+        // certHash not an OCTET STRING; a hash algorithm with no OID, or with no hash after it.
+        (SIGNING_CERT_V2, Some(ess(&[&der::int(1)]))),
+        (SIGNING_CERT_V2, Some(ess(&[&der::seq(&[])]))),
+        (SIGNING_CERT_V2, Some(ess(&[&DigestAlg::Sha256.algorithm()]))),
+        // In v1 there is no hash algorithm.
+        (SIGNING_CERT, Some(ess(&[&DigestAlg::Sha1.algorithm(), &sha256]))),
+        // issuerSerial: not a SEQUENCE, a part missing, a serial that is not an INTEGER or empty,
+        // GeneralNames that are not a SEQUENCE, or a directoryName with nothing in it.
+        (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::octets(&[1])]))),
+        (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::seq(&[&names])]))),
+        (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::seq(&[&names, &der::octets(&cert.serial)])]))),
+        (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::seq(&[&names, &der::tlv(tag::INTEGER, &[])])]))),
+        (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::seq(&[&der::octets(&[1]), &serial])]))),
+        (SIGNING_CERT_V2, Some(ess(&[&sha256, &der::seq(&[&der::seq(&[&der::tlv(tag::ctx(4), &[])]), &serial])]))),
+    ] {
+        let attr = match &value {
+            Some(v) => attribute(oid, &[v]),
+            None => attribute(oid, &[]),
+        };
+        refused(&with(attr));
+    }
+    let unknown = der::seq(&[&der::oid("1.2.3.4")]);
+    let cms = with(attribute(SIGNING_CERT_V2, &[&ess(&[&unknown, &sha256])]));
+    assert!(matches!(SignedData::parse(&cms), Err(Error::Unsupported(_))));
 }
