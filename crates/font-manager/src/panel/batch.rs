@@ -116,10 +116,12 @@ impl FontsPanel {
         self.batch.as_ref().is_some_and(|b| !b.over() && !b.stopped)
     }
 
-    /// The families the list shows that aren't installed and have no install or removal under way.
+    /// The families the list shows that aren't installed and have no install or removal under way. None before the
+    /// installed fonts have been read, when the list can't tell what is installed.
     fn batch_families<'a>(&'a self, index: &'a Index) -> impl Iterator<Item = usize> + 'a {
         let busy: HashSet<String> = self.jobs.running().filter(|job| job.kind != Kind::Preview).map(|job| job.family.to_lowercase()).collect();
-        self.installable.iter().copied().filter(move |&i| index.families().get(i).is_some_and(|f| !busy.contains(&f.family.to_lowercase())))
+        let read = self.installed_generation.is_some();
+        self.installable.iter().copied().filter(move |&i| read && index.families().get(i).is_some_and(|f| !busy.contains(&f.family.to_lowercase())))
     }
 
     /// How many families the list shows, the button that installs them or stops that, and how it goes.

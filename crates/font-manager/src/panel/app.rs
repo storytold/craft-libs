@@ -293,7 +293,8 @@ pub struct FontsPanel {
     pub(crate) installed: Vec<InstalledFamily>,
     /// Installed faces by lower-case family name, every source together.
     pub(crate) installed_by_name: HashMap<String, Vec<FaceInfo>>,
-    installed_generation: Option<u64>,
+    /// The catalog generation [`FontsPanel::installed`] was read from: `None` until the first scan has finished.
+    pub(crate) installed_generation: Option<u64>,
     pub(crate) installed_text: String,
     pub(crate) origin: Origin,
     /// [`FontsPanel::installed_shown`] and what it was worked out for.

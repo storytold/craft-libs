@@ -186,6 +186,12 @@ impl Rig {
             .unwrap_or_else(|| panic!("no {role:?} named `{name}` on screen"))
     }
 
+    /// Whether the button named `name` is turned off.
+    fn off(&self, name: &str) -> bool {
+        let button = self.named(Role::BUTTON, name);
+        self.fx.tree().is_disabled_key(button.node)
+    }
+
     /// Presses the notice action named `name`: a link beside the message, a button when the actions stack.
     fn click_notice_action(&mut self, name: &str) {
         let target = [Role::LINK, Role::BUTTON]
@@ -342,6 +348,26 @@ fn stopping_install_all_shown_leaves_out_the_waiting_families() {
     assert!(rig.store.calls().is_empty());
     assert!(rig.present("3 families left out."));
     assert!(rig.present("Install all shown"));
+}
+
+/// Until the installed fonts have been read, the list can't tell what is installed, so nothing is offered.
+#[trial]
+fn install_all_shown_waits_for_the_installed_fonts() {
+    let root = root("batch-scan");
+    let system = root.join("usr/share/fonts");
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::write(system.join("Ubuntu-Light.ttf"), epaint_default_fonts::UBUNTU_LIGHT).unwrap();
+    let env = FontEnv { os: Os::Unix, root: root.clone(), font_store: Some(root.join("store")), ..FontEnv::default() };
+    let catalog = Arc::new(Catalog::new(env).with_font_service(false));
+    let store = Arc::new(FakeStore::new(root.join("store"), HashMap::new()));
+    let panel = FontsPanel::new(Options::new(Arc::clone(&catalog), store.clone(), Ok(index())));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    assert!(rig.off("Install all shown"), "offered before the scan");
+    catalog.rescan();
+    rig.fx.settle();
+    assert!(!rig.off("Install all shown"));
+    rig.click("Install all shown");
+    assert!(rig.present("Install 3 families?"), "Ubuntu is installed, so it isn't asked about");
 }
 
 /// When the button a key pressed turns off, the focus goes to the cards, not back to the top of the window.
