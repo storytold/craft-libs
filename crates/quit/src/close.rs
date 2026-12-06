@@ -13,7 +13,9 @@ pub const QUIT_MENU_ID: &str = "craft-quit.quit";
 
 /// Handle a native menu event by the id of the item chosen. For [`QUIT_MENU_ID`], asks the root
 /// window to close (`ViewportCommand::Close`), so the app's unsaved-changes check runs as it does
-/// for the close button. Returns whether the item was Quit;
+/// for the close button. With [`set_peer_windows`] on, no window is asked to close: the app reads
+/// [`take_quit_asked`] and asks each unsaved document in its own window (craft-libs#5013).
+/// Returns whether the item was Quit;
 /// other items are left to the caller. Safe to call from a menu-event handler between frames:
 /// egui keeps the command for the next frame.
 #[cfg(feature = "ui")]
@@ -21,8 +23,44 @@ pub fn on_menu_event(ctx: &Context, id: &str) -> bool {
     if id != QUIT_MENU_ID {
         return false;
     }
-    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+    ctx.data_mut(|d| d.insert_temp(quit_id(), true));
+    if peer_windows(ctx) {
+        ctx.request_repaint();
+    } else {
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+    }
     true
+}
+
+#[cfg(feature = "ui")]
+fn quit_id() -> egui::Id {
+    egui::Id::unique("craft-quit.quit-asked")
+}
+
+#[cfg(feature = "ui")]
+fn peers_id() -> egui::Id {
+    egui::Id::unique("craft-quit.peer-windows")
+}
+
+/// Whether the app keeps its documents in peer windows with a hidden root that holds no
+/// document (craft-libs#5013): Quit then goes to the app through [`take_quit_asked`], not to the
+/// root's close. Set once, when the app starts; off by default (one main window).
+#[cfg(feature = "ui")]
+pub fn set_peer_windows(ctx: &Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(peers_id(), on));
+}
+
+#[cfg(feature = "ui")]
+fn peer_windows(ctx: &Context) -> bool {
+    ctx.data_mut(|d| d.get_temp::<bool>(peers_id())).unwrap_or(false)
+}
+
+/// True once after [`on_menu_event`] handled Quit: an app with several document windows quits the
+/// app, rather than closing the main window's document, for the root's close; with
+/// [`set_peer_windows`] it starts asking about each unsaved document here.
+#[cfg(feature = "ui")]
+pub fn take_quit_asked(ctx: &Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(quit_id())).unwrap_or(false)
 }
 
 /// Holds a window close while the app asks about unsaved documents. Call in `logic` when the
@@ -299,5 +337,30 @@ mod tests {
         let child_commands = out.viewport_output.get(&child).map(|o| o.commands.as_slice()).unwrap_or_default();
         assert!(root_commands.contains(&ViewportCommand::Close), "root unsaved handling decides whether the app exits");
         assert!(!child_commands.contains(&ViewportCommand::Close), "Quit must not just close the current child");
+    }
+
+    #[test]
+    fn with_peer_windows_quit_closes_no_window() {
+        let ctx = Context::default();
+        set_peer_windows(&ctx, true);
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            assert!(on_menu_event(ui.ctx(), QUIT_MENU_ID));
+        });
+        out.textures_delta.clear(); // not painted
+        let closes = out.viewport_output.values().any(|o| o.commands.contains(&ViewportCommand::Close));
+        assert!(!closes, "the hidden root holds no document; the app asks each window itself");
+        assert!(take_quit_asked(&ctx));
+    }
+
+    #[test]
+    fn the_app_learns_once_that_a_root_close_is_a_quit() {
+        let ctx = Context::default();
+        assert!(!take_quit_asked(&ctx), "a close box is not a quit");
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            on_menu_event(ui.ctx(), QUIT_MENU_ID);
+        });
+        out.textures_delta.clear(); // not painted
+        assert!(take_quit_asked(&ctx));
+        assert!(!take_quit_asked(&ctx), "reported once");
     }
 }
