@@ -942,9 +942,19 @@ fn the_check_gets_a_file_name_that_is_not_utf8_unchanged() {
         seen.borrow_mut().push(target.file_name().map(OsStr::to_os_string));
         Ok(())
     };
-    assert!(atomic_write_checked(&d.0.join(name), |f| f.write_all(b"new"), check).is_ok());
-    assert!(write_new_checked(&d.0.join(new_name), |f| f.write_all(b"new"), check).is_ok());
+    let saved = atomic_write_checked(&d.0.join(name), |f| f.write_all(b"new"), check);
+    let saved_calls = seen.borrow().len();
+    let created = write_new_checked(&d.0.join(new_name), |f| f.write_all(b"new"), check);
     let seen = seen.into_inner();
+    // APFS refuses file names that are not UTF-8, after the first check of each write.
+    if cfg!(target_os = "macos") {
+        assert!(saved_calls >= 1 && seen.len() > saved_calls, "{seen:?}");
+        assert!(seen[..saved_calls].iter().all(|s| s.as_deref() == Some(name)), "{seen:?}");
+        assert!(seen[saved_calls..].iter().all(|s| s.as_deref() == Some(new_name)), "{seen:?}");
+        return;
+    }
+    assert!(saved.is_ok(), "{saved:?}");
+    assert!(created.is_ok(), "{created:?}");
     assert!(seen.len() >= 4);
     assert!(seen.iter().take(2).all(|s| s.as_deref() == Some(name)), "{seen:?}");
     assert!(seen.iter().skip(2).all(|s| s.as_deref() == Some(new_name)), "{seen:?}");
@@ -985,6 +995,26 @@ fn a_checked_write_refuses_a_folder_that_leads_outside() {
     let r = atomic_write_checked(&root.join("inside/doc.txt"), |f| f.write_all(b"new"), under(&root));
     assert!(r.as_ref().is_err_and(|e| e.to_string().contains("is outside")), "{r:?}");
     assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "nothing is left outside");
+}
+
+/// A folder that moves outside while the last check runs fails the save, and the file there keeps
+/// its contents.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_fails_when_the_folder_moves_during_the_last_check() {
+    let (_d, root, outside) = checked_folders("anchored_during");
+    std::fs::write(root.join("inside/doc.txt"), b"old").unwrap();
+    let calls = std::cell::Cell::new(0);
+    let check = |p: &Path| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 2 {
+            std::fs::rename(root.join("inside"), outside.join("inside"))?;
+        }
+        under(&root)(p)
+    };
+    let r = atomic_write_checked(&root.join("inside/doc.txt"), |f| f.write_all(b"new"), check);
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(std::fs::read(outside.join("inside/doc.txt")).unwrap(), b"old");
 }
 
 /// A folder on the path replaced by a link to a folder outside after it is checked and opened

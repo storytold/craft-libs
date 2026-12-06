@@ -115,6 +115,10 @@ fn still_allowed(dir: &OwnedFd, real: &Path, name: &OsStr, target: &Path, check:
     }
     let result = check(&here.join(&name));
     if here == real { result } else { result.map_err(|_| moved()) }?;
+    // The folder may have moved while `check` ran.
+    if !same(&here) {
+        return Err(moved());
+    }
     Ok(name)
 }
 
