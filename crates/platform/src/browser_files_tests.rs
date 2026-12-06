@@ -81,8 +81,7 @@ fn a_write_goes_to_the_embedding_page_and_downloads_only_without_one() {
     assert_eq!(downloads, 2, "without a page each write downloads once");
 }
 
-/// The page is told which of Save, Save As and Copy a write is, and the old bool hook reads a copy as a new file,
-/// never as the document's own.
+/// The intent-aware page is told which of Save, Save As and Copy a write is.
 #[wasm_bindgen_test]
 fn a_write_tells_the_page_its_intent() {
     use std::path::Path;
@@ -102,17 +101,6 @@ fn a_write_tells_the_page_its_intent() {
         assert_eq!(files.write(Path::new("a.pdf"), b"pdf", intent), Ok(true));
     }
     assert_eq!(*seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner), [WriteIntent::Save, WriteIntent::SaveAs, WriteIntent::Copy]);
-
-    let flags = Arc::new(Mutex::new(Vec::new()));
-    let by_page = flags.clone();
-    let old = BrowserFiles::new(|| {}).page_saves(move |_, _, save_as| {
-        by_page.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(save_as);
-        Some(Ok(()))
-    });
-    for intent in [WriteIntent::Save, WriteIntent::SaveAs, WriteIntent::Copy] {
-        assert_eq!(old.write(Path::new("a.pdf"), b"pdf", intent), Ok(true));
-    }
-    assert_eq!(*flags.lock().unwrap_or_else(std::sync::PoisonError::into_inner), [false, true, true], "a copy never writes the document's file");
 }
 
 /// A page save must finish inside the gesture and record its file before any picker or download starts.
@@ -183,6 +171,8 @@ fn a_save_goes_to_the_embedding_page_with_save_as_and_records_its_file() -> Resu
     }
     let hosted_pickers = picker_calls.get();
     let hosted_downloads = downloads.get();
+    assert_eq!(files.write(Path::new(name), bytes, WriteIntent::Copy), Ok(false), "Copy uses the download route");
+    assert_eq!(downloads.get(), hosted_downloads + 1, "the browser downloaded the copy exactly once");
 
     let unhosted = BrowserFiles::new(|| {}).page_saves(|_, _, _| None);
     let request = PickRequest::save("document").file_name(name);
@@ -207,6 +197,6 @@ fn a_save_goes_to_the_embedding_page_with_save_as_and_records_its_file() -> Resu
     assert_eq!(picker_calls.get(), 1, "a page that declines leaves the picker available");
     assert_eq!(cancelled, Some(Picked::Cancelled));
     assert_eq!(downloaded, Some(Picked::Downloaded(name.to_owned())));
-    assert_eq!(downloads.get(), 1, "without a page or picker the save downloads once");
+    assert_eq!(downloads.get(), 2, "the copy and the save without a page or picker each download once");
     Ok(())
 }
