@@ -8,7 +8,7 @@ use craft_ui::menu::{Menu, MenuIcon, MenuIconRow, MenuItem};
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Id, Key, Modifiers};
+use egui::{Id, Key, Modifiers, Rect, Shape};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -180,4 +180,49 @@ fn return_on_an_icon_accesskit_focused_in_a_pointer_opened_menu_picks_it() {
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(*picks.borrow(), vec![1], "Return picks the icon AccessKit focused");
     assert!(fixture.by_label("Group").is_none(), "and the pick closes the menu");
+}
+
+/// Regression: the plate of a hovered icon reached the row's top and bottom edge and painted over the row's border,
+/// which showed a gap along the hovered icon. The plate lies inside the border, and the border stays whole.
+#[trial]
+fn a_hovered_icons_plate_lies_inside_the_rows_border() {
+    let row_id = Rc::new(Cell::new(None::<Id>));
+    let shown = row_id.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let icons =
+            [MenuIcon::new(IconId::new("align_edge_left"), "Align Left Edges"), MenuIcon::new(IconId::new("align_edge_right"), "Align Right Edges")];
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Arrange").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            shown.set(Some(MenuIconRow::new("Align", &icons).show(ui).response.id));
+            MenuItem::new("Group").show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.advance(1.0).click(&opener).settle();
+    let icon = fixture.by_label("Align Right Edges").expect("the menu shows its icons").rect;
+    fixture.frame(vec![pointer::moved(icon.center())]).settle();
+    let row = fixture.node_of(row_id.get().expect("the row is shown")).expect("the row's node").rect;
+    let shapes = fixture.frame_shapes();
+    let (at, width) = shapes
+        .iter()
+        .enumerate()
+        .find_map(|(at, shape)| match shape {
+            Shape::Rect(rect) if rect.rect == row && rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some((at, rect.stroke.width)),
+            _ => None,
+        })
+        .expect("the row paints its border");
+    let inside = row.shrink(width);
+    let overlaps = |a: Rect, b: Rect| a.intersect(b).is_positive();
+    let fills_after: Vec<Rect> = shapes[at + 1..]
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.fill.a() > 0 && overlaps(rect.rect, row) => Some(rect.rect),
+            _ => None,
+        })
+        .collect();
+    assert!(fills_after.iter().any(|plate| plate.contains(icon.center())), "the hovered icon shows its plate over the row: {fills_after:?}");
+    for plate in fills_after {
+        assert!(inside.contains_rect(plate), "the plate {plate:?} lies inside the row's border, within {inside:?}");
+    }
 }
