@@ -174,9 +174,7 @@ impl<'a> FindBar<'a> {
         let mut out = FindBarOutput { search: false, stepped: false, closed: false, request: None, response: ui.response() };
         let mut step: Option<bool> = None;
         let bar = Stack::new().show(ui, |ui, cx: &mut BodyCx<'_>| {
-            while let Some((command, _)) = cx.take_command::<FindStep>() {
-                step = Some(command == FindStep::Previous);
-            }
+            take_steps(cx, &mut step);
             Row::new().show(ui, |ui, _| {
                 let edit = TextField::search(words.find_text.clone(), Bind::given(query.clone()))
                     .clear_button(false)
@@ -239,9 +237,7 @@ impl<'a> FindBar<'a> {
             // A press on Previous or Next fires its command in this pass, after the take above. Left in the queue it
             // goes to the app at the frame's end unless a later pass of the frame runs (a layout that settles in one
             // pass has none), so the bar takes it here.
-            while let Some((command, _)) = cx.take_command::<FindStep>() {
-                step = Some(command == FindStep::Previous);
-            }
+            take_steps(cx, &mut step);
             if let (Some(with), Some(true)) = (with.as_deref_mut(), open.as_deref().copied()) {
                 Row::new().show(ui, |ui, _| {
                     let edit = TextField::new(words.replace_with.clone(), Bind::given(with.clone())).submits().select_all(to_with).show(ui);
@@ -276,6 +272,13 @@ impl<'a> FindBar<'a> {
             out.stepped = matches.step(back).is_some();
         }
         out
+    }
+}
+
+/// Takes every Previous or Next command waiting in this pass; the last one sets the step (true steps back).
+fn take_steps(cx: &mut BodyCx<'_>, step: &mut Option<bool>) {
+    while let Some((command, _)) = cx.take_command::<FindStep>() {
+        *step = Some(command == FindStep::Previous);
     }
 }
 
