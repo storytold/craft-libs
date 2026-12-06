@@ -34,6 +34,7 @@ pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
 pub(crate) use board::runs_now;
 pub(crate) use board::take as take_for_instance;
+pub use board::take_key_fired;
 pub(crate) use board::{
     begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
@@ -942,6 +943,6 @@ pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, ro
 }
 
 /// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3).
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand) {
-    board::fall_through(ctx, command);
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>) {
+    board::fall_through(ctx, command, place);
 }

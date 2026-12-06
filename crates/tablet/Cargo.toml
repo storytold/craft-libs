@@ -1,6 +1,6 @@
 [package]
 name = "craft-tablet"
-description = "Pen tablet pressure on X11 and Xwayland: an XInput2 raw-event reader (pure Rust, no libxcb) and the valuator-to-pressure mapping, for apps whose windowing layer reports a pen as a mouse."
+description = "Pen tablet input on X11 and Xwayland: an XInput2 raw-event reader (pure Rust, no libxcb) and the valuator mapping for pressure, tilt, barrel rotation, airbrush wheel and eraser end, for apps whose windowing layer reports a pen as a mouse."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

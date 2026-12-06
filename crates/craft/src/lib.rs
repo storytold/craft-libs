@@ -20,6 +20,8 @@ pub use craft_ai_core as ai_core;
 pub use craft_android_res as android_res;
 #[cfg(feature = "anicraft-format")]
 pub use craft_anicraft_format as anicraft_format;
+#[cfg(feature = "asr")]
+pub use craft_asr as asr;
 #[cfg(feature = "assuan")]
 pub use craft_assuan as assuan;
 #[cfg(feature = "atomic")]
@@ -61,6 +63,8 @@ pub use craft_color_ui as color_ui;
 pub use craft_control as control;
 #[cfg(feature = "control-protocol")]
 pub use craft_control_protocol as control_protocol;
+#[cfg(feature = "crop-geom")]
+pub use craft_crop_geom as crop_geom;
 #[cfg(feature = "crs")]
 pub use craft_crs as crs;
 #[cfg(feature = "crw")]
@@ -281,6 +285,8 @@ pub use craft_ora as ora;
 pub use craft_pages as pages;
 #[cfg(feature = "palette")]
 pub use craft_palette as palette;
+#[cfg(feature = "pathops")]
+pub use craft_pathops as pathops;
 #[cfg(feature = "pbr")]
 pub use craft_pbr as pbr;
 #[cfg(feature = "pcap")]
@@ -410,6 +416,8 @@ pub use craft_tiff as tiff;
 pub use craft_time as time;
 #[cfg(feature = "timeline")]
 pub use craft_timeline as timeline;
+#[cfg(feature = "trace")]
+pub use craft_trace as trace;
 #[cfg(feature = "tracked")]
 pub use craft_tracked as tracked;
 #[cfg(feature = "ui")]
