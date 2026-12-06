@@ -5,15 +5,16 @@
 use crate::fixtures::DiskFiles;
 use craft_behavior::edit_history::Step;
 use craft_host::Picked;
-use craft_theme::ThemeId;
+use craft_theme::app_icons::{self, AppIconSetDef, AppIconsEdit, Drawing};
 use craft_theme::edit::{Edit, Meta};
 use craft_theme::format;
 use craft_theme::icon_pack::PackEdit;
+use craft_theme::{AppIconSetId, AppId, ThemeId};
 use craft_theme_editor::{
-    ConflictChoice, DocumentCx, DocumentDialog, DocumentsOutput, Held, NameAnswer, Place, SessionEdit, SessionKey, Sessions, ThemeCommands,
-    ThemeDocuments, ThemeLibrary, ThemeList,
+    ConflictChoice, DocumentCx, DocumentDialog, DocumentsOutput, EditRefused, Held, NameAnswer, Place, SessionEdit, SessionKey, Sessions,
+    ThemeCommands, ThemeDocuments, ThemeLibrary, ThemeList,
 };
-use craft_theme_store::{Op, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft_theme_store::{Op, ShownSets, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::trial;
 use std::path::{Path, PathBuf};
@@ -75,18 +76,20 @@ impl Desk {
         self.discarded.extend(out.discarded);
     }
 
-    /// One frame: the suite is asked for the pack the shown draft names, the library takes the suite's snapshot and the
-    /// shown session the pack, then the documents take their answers.
+    /// One frame: the suite is asked for the pack and app-icon set the shown draft names, the library takes the suite's
+    /// snapshot and the shown session the pack and set, then the documents take their answers.
     fn pass(&mut self) {
-        let named = self.sessions.get(&self.shown).and_then(|session| session.draft().icon_pack.clone());
-        self.suite.set_shown_packs(named.iter());
+        let draft = self.sessions.get(&self.shown).map(|session| Arc::clone(session.draft()));
+        let shown =
+            ShownSets::new(draft.iter().filter_map(|theme| theme.icon_pack.as_ref()), draft.iter().filter_map(|theme| theme.app_icons.as_ref()));
+        self.suite.set_shown(shown);
         let held = Held::new(&mut self.list, &mut self.sessions, &mut self.wanted, &self.shown);
         let synced = self.library.sync(&mut self.suite, held);
         if let Some(show) = synced.show {
             self.shown = SessionKey::from(show.id());
         }
         if let Some(session) = self.sessions.get_mut(&self.shown) {
-            session.take_packs(self.suite.snapshot());
+            session.take_library_sets(self.suite.snapshot());
         }
         let cx = DocumentCx::new(&mut self.suite, &self.files, &mut self.library, &self.list, &mut self.sessions, &self.shown);
         let out = self.documents.poll(cx);
@@ -511,7 +514,10 @@ fn a_new_pack_keeps_the_theme_s_set_as_its_base_and_save_adds_it_under_a_free_id
     let pack = session.pack().as_deref().cloned().expect("the session holds the new pack");
     assert_eq!(session.draft().icon_pack.as_ref(), Some(&pack.id), "the theme names the new pack");
     assert_eq!((pack.id.as_str(), pack.base.as_ref().map(|base| base.as_str()), pack.icons.len()), ("shared-icons", Some("craft.phosphor"), 0));
-    assert!(matches!(session.edit(SessionEdit::new_pack("New pack")), Err(craft_theme_editor::EditRefused::HasPack)));
+    assert!(matches!(
+        session.edit(SessionEdit::new_pack("New pack")),
+        Err(craft_theme_editor::EditRefused::HasCompanion(craft_theme_editor::Companion::IconPack))
+    ));
     assert!(session.step(Step::Undo), "one undo step");
     assert_eq!(session.draft().icon_pack.as_ref().map(|id| id.as_str()), Some("craft.phosphor"));
     assert!(session.pack().is_none() && !session.is_dirty());
@@ -526,4 +532,162 @@ fn a_new_pack_keeps_the_theme_s_set_as_its_base_and_save_adds_it_under_a_free_id
     assert_eq!(read_theme(&library_file(dir.path(), "mine")).icon_pack.map(|id| id.as_str().to_owned()), Some("shared-icons-2".to_owned()));
     assert_eq!(pack_file(dir.path(), "shared-icons").icons.get("close").map(|svg| svg.to_string()), Some("<svg id='other'/>".to_owned()));
     assert!(!desk.shown_session().is_dirty(), "notes: {:?}", desk.notes);
+}
+
+/// An app-icon set file text whose one entry, PhotoCraft's, has the master `master`.
+fn set_json(id: &str, master: &str) -> String {
+    format!(r#"{{"schema":"craft-app-icons","schema_version":1,"id":"{id}","version":1,"apps":{{"photocraft":{{"master":{{"svg":"{master}"}}}}}}}}"#)
+}
+
+fn set_file(dir: &Path, id: &str) -> AppIconSetDef {
+    app_icons::parse(&std::fs::read(dir.join("app-icons").join(format!("{id}.json"))).unwrap()).expect("a set file").set
+}
+
+fn photocraft() -> AppId {
+    AppId::parse("photocraft").unwrap()
+}
+
+/// PhotoCraft's master in `set`, when it is an SVG.
+fn photocraft_master(set: &AppIconSetDef) -> Option<String> {
+    match &set.apps.get(&photocraft())?.master {
+        Drawing::Svg(svg) => Some(svg.to_string()),
+        Drawing::Png(_) => None,
+    }
+}
+
+/// Draws PhotoCraft's master in the shown document's set draft with `svg`.
+fn replace_photocraft(desk: &mut Desk, svg: &str) {
+    let session = desk.sessions.get_mut(&desk.shown).expect("the shown document is open");
+    let edit = AppIconsEdit::SetMaster { app: photocraft(), drawing: Drawing::Svg(Arc::from(svg)) };
+    session.edit(SessionEdit::app_icons(edit, "Replace app icon")).expect("the set edit is taken");
+}
+
+/// The theme text `theme` naming the app-icon set `set` as well.
+fn naming_set(theme: &str, set: &str) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(theme).unwrap();
+    value["app_icons"] = set.into();
+    value.to_string()
+}
+
+/// A library theme naming library pack `rounded` and library app-icon set `aurora`, shown with both drafts.
+fn desk_with_pack_and_set(dir: &Path) -> Desk {
+    store(dir).import_icon_pack(pack_json("rounded", "<svg id='lib'/>").as_bytes(), false).unwrap();
+    store(dir).import_app_icons(set_json("aurora", "<svg id='lib'/>").as_bytes(), false).unwrap();
+    store(dir).import(naming_set(&shared_json("mine", "rounded", None), "aurora").as_bytes(), false).unwrap();
+    let mut desk = Desk::over(dir, Some("mine"));
+    desk.passes(2);
+    let session = desk.shown_session();
+    assert!(session.pack().is_some() && session.app_icons().is_some(), "the session holds the pack and the set the theme names");
+    desk
+}
+
+/// A PNG drawing of `side` x `side` px: the signature and header, all a set reads.
+fn png(side: u32) -> Drawing {
+    let mut bytes = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 13];
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&side.to_be_bytes());
+    bytes.extend_from_slice(&side.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    Drawing::Png(app_icons::Png::read(Arc::from(bytes)).expect("a PNG header"))
+}
+
+/// Replacing an app icon edits the set draft as one undo step with the theme edits; a PNG master under 1024 px is
+/// refused with its path; undo, redo and Revert all step the set too.
+#[trial]
+fn replacing_an_app_icon_edits_the_set_draft_and_undo_reverts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = desk_with_pack_and_set(dir.path());
+    let master = |desk: &Desk| desk.shown_session().app_icons().as_deref().and_then(photocraft_master);
+    desk.rename("Mine, edited");
+    replace_photocraft(&mut desk, "<svg id='new'/>");
+    assert_eq!(master(&desk).as_deref(), Some("<svg id='new'/>"));
+    let session = desk.sessions.get_mut(&desk.shown).unwrap();
+    assert!(session.is_app_icons_dirty() && !session.is_pack_dirty());
+    let refused = session.edit(SessionEdit::app_icons(AppIconsEdit::SetMaster { app: photocraft(), drawing: png(1023) }, "Replace app icon"));
+    let path = match &refused {
+        Err(EditRefused::Invalid(errors)) => errors.0.first().map(|error| error.path_string()),
+        _ => None,
+    };
+    assert_eq!(path.as_deref(), Some("apps.photocraft.master.png"), "{refused:?}");
+    assert!(session.step(Step::Undo));
+    assert_eq!(master(&desk).as_deref(), Some("<svg id='lib'/>"), "undo takes the drawing back");
+    let session = desk.sessions.get_mut(&desk.shown).unwrap();
+    assert!(!session.is_app_icons_dirty() && session.is_dirty(), "the theme edit stays");
+    assert!(session.step(Step::Redo));
+    assert_eq!(master(&desk).as_deref(), Some("<svg id='new'/>"), "redo brings it again");
+    let session = desk.sessions.get_mut(&desk.shown).unwrap();
+    session.edit(SessionEdit::revert_all("Revert all")).unwrap();
+    assert!(!session.is_dirty(), "Revert all sets the theme and the set back");
+}
+
+/// Save writes the pack, the set and then the theme, each with its next version; the document is clean.
+#[trial]
+fn save_writes_the_pack_and_the_set_then_the_theme_with_their_next_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = desk_with_pack_and_set(dir.path());
+    desk.rename("Mine, edited");
+    replace_close(&mut desk, "<svg id='new'/>");
+    replace_photocraft(&mut desk, "<svg id='new'/>");
+    desk.run(ThemeCommands::Save);
+    desk.passes(3);
+    assert!(desk.notes.is_empty(), "notes: {:?}", desk.notes);
+    assert_eq!(pack_file(dir.path(), "rounded").version, 2);
+    let set = set_file(dir.path(), "aurora");
+    assert_eq!((set.version, photocraft_master(&set)), (2, Some("<svg id='new'/>".to_owned())));
+    let theme = read_theme(&library_file(dir.path(), "mine"));
+    assert_eq!((theme.version, theme.name.as_str()), (2, "Mine, edited"));
+    let session = desk.shown_session();
+    assert!(!session.is_dirty(), "saved");
+    assert_eq!(session.app_icons_saved().as_ref().map(|set| set.version), Some(2));
+}
+
+/// Another app changed the set: Save writes the pack, then stops at the set before the theme. The pack stays saved
+/// and clean; Overwrite writes the set and then the theme.
+#[trial]
+fn a_set_that_changed_on_disk_stops_the_theme_and_keeps_the_saved_pack_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = desk_with_pack_and_set(dir.path());
+    desk.rename("Mine, edited");
+    replace_close(&mut desk, "<svg id='new'/>");
+    replace_photocraft(&mut desk, "<svg id='new'/>");
+    let mut other = store(dir.path());
+    let aurora = AppIconSetId::parse_user("aurora").unwrap();
+    let stamp = other.app_icons_stamp(&aurora).unwrap().expect("listed");
+    other.save_app_icons(&aurora, set_json("aurora", "<svg id='other'/>").as_bytes(), stamp).expect("the other app saves");
+    desk.suite.watch().request(Op::Rescan);
+    desk.passes(2);
+    desk.run(ThemeCommands::Save);
+    assert_eq!(pack_file(dir.path(), "rounded").version, 2, "the pack is written first");
+    assert!(!desk.shown_session().is_pack_dirty(), "the written pack is clean");
+    assert_eq!(read_theme(&library_file(dir.path(), "mine")).version, 1, "the theme is not written");
+    assert_eq!(photocraft_master(&set_file(dir.path(), "aurora")).as_deref(), Some("<svg id='other'/>"));
+    desk.resolve(ConflictChoice::Overwrite);
+    desk.passes(3);
+    assert_eq!(photocraft_master(&set_file(dir.path(), "aurora")).as_deref(), Some("<svg id='new'/>"));
+    assert_eq!(read_theme(&library_file(dir.path(), "mine")).version, 2, "the theme follows the set");
+    assert!(!desk.shown_session().is_dirty(), "notes: {:?}", desk.notes);
+}
+
+/// A theme file naming a library set carries its edited set inside the file; the library set stays as it was.
+#[trial]
+fn a_file_save_embeds_the_edited_app_icon_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    store(dir.path()).import_icon_pack(pack_json("rounded", "<svg id='lib'/>").as_bytes(), false).unwrap();
+    store(dir.path()).import_app_icons(set_json("aurora", "<svg id='lib'/>").as_bytes(), false).unwrap();
+    let path = elsewhere.path().join("shared.json");
+    std::fs::write(&path, naming_set(&shared_json("shared", "rounded", None), "aurora")).unwrap();
+    let mut desk = Desk::over(dir.path(), None);
+    desk.open(&path);
+    desk.passes(2);
+    replace_photocraft(&mut desk, "<svg id='new'/>");
+    desk.run(ThemeCommands::Save);
+    desk.passes(3);
+    let file = format::parse_shared(&std::fs::read(&path).unwrap()).expect("a theme file");
+    let embedded = file.embedded.app_icons.map(|set| set.set);
+    assert_eq!(embedded.as_ref().and_then(photocraft_master).as_deref(), Some("<svg id='new'/>"), "notes: {:?}", desk.notes);
+    assert!(file.embedded.icon_pack.is_some(), "the pack travels with it");
+    let library = set_file(dir.path(), "aurora");
+    assert_eq!((library.version, photocraft_master(&library)), (1, Some("<svg id='lib'/>".to_owned())));
+    assert!(!desk.shown_session().is_dirty());
 }

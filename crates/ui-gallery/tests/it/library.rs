@@ -142,7 +142,7 @@ fn the_shown_library_themes_pack_reaches_the_root() {
     assert_eq!(gallery.borrow().viewer().env.theme_id(), &id("mine"));
     assert!(held.get(&pack).is_some(), "the shown theme's pack is loaded at the root");
 
-    let derived = egui::Id::NULL.with("craft-ui-gallery.shown-packs");
+    let derived = egui::Id::NULL.with("craft-ui-gallery.shown-sets");
     for _ in 0..3 {
         fixture.idle(1);
         let ran: Vec<_> = last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(ty, ..)| ty).collect();

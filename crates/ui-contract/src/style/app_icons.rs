@@ -12,17 +12,19 @@ use std::sync::{Arc, OnceLock};
 ///
 /// Its content key covers every drawing, so two icons never share a raster and an unchanged icon keeps its rasters
 /// however often it is rebuilt.
+#[derive(crate::contract::PlainData)]
 pub struct AppIconArt {
     pub(crate) key: u64,
     pub(crate) master: Art,
     /// The drawings for 16, 24 and 32 points, in [`SmallSize::ALL`] order.
     pub(crate) small: [Option<Art>; 3],
     /// The window icon, rasterised from the master the first time it is asked for.
+    #[plain_data(assume = "a raster built once from the master, which the key covers; it never changes what the icon is")]
     pub(crate) window: OnceLock<Option<Arc<egui::IconData>>>,
 }
 
 /// One drawing of an app icon.
-#[derive(Clone)]
+#[derive(Clone, crate::contract::PlainData)]
 pub(crate) enum Art {
     /// SVG text whose view box is square.
     Svg(Arc<[u8]>),

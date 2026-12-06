@@ -1,14 +1,20 @@
 //! The editing session of one theme document: the saved theme, the draft the edits make, the value a running gesture
-//! proposes, the draft of the library pack the theme names, and the one undo history over both drafts. Every value a view reads is tracked, so a view keys on it without a hand-kept revision.
+//! proposes, the drafts of the library icon pack and app-icon set the theme names (its companions), and the one undo
+//! history over all the drafts. Every value a view reads is tracked, so a view keys on it without a hand-kept revision.
+
+mod companion;
 
 use crate::editing::Refusal;
+pub use companion::{Companion, CompanionEdit, CompanionFile, CompanionSource};
+use companion::{Drafted, Kind, PackKind, SetKind};
 use craft_behavior::edit_history::Step;
 use craft_behavior::{CancelReason, EditEvent, EditHistory, GestureId, Mixed};
+use craft_theme::app_icons::{AppIconSetDef, AppIconsEdit};
 use craft_theme::edit::{Change, Edit, apply};
-use craft_theme::format::{self, ErrorKind, FormatError, FormatErrors, ThemeFile};
-use craft_theme::icon_pack::{self, IconPackDef, IconPackFile, PackEdit};
-use craft_theme::{IconPackId, ThemeDef, ThemeId};
-use craft_theme_store::{FileStamp, PackRecord, Snapshot};
+use craft_theme::format::{self, FormatErrors, ThemeFile};
+use craft_theme::icon_pack::{IconPackDef, PackEdit};
+use craft_theme::{ThemeDef, ThemeId};
+use craft_theme_store::{FileStamp, Snapshot};
 use craft_tracked::Tracked;
 use craft_ui::contract::PlainData;
 use std::collections::BTreeMap;
@@ -139,18 +145,21 @@ pub enum SessionEdit {
         /// The undo step's name.
         label: Arc<str>,
     },
-    /// A new, empty library pack for a theme that names a built-in set or none: the theme names it, and the set it
-    /// named is the pack's base, so nothing looks different until icons are replaced. One undo step.
+    /// A new, empty companion for a theme that names no library file of its kind: the theme names it. A new pack's
+    /// base is the built-in set the theme named, so nothing looks different until icons are replaced; a new app-icon
+    /// set has no entries, so every app shows its shipped icon. One undo step.
     #[non_exhaustive]
-    NewPack {
+    New {
+        /// Which companion.
+        companion: Companion,
         /// The undo step's name.
         label: Arc<str>,
     },
-    /// `edit` of the pack draft, as one undo step.
+    /// `edit` of a companion's draft, as one undo step.
     #[non_exhaustive]
-    Pack {
+    Companion {
         /// The edit.
-        edit: PackEdit,
+        edit: CompanionEdit,
         /// The undo step's name.
         label: Arc<str>,
     },
@@ -194,12 +203,22 @@ impl SessionEdit {
 
     /// A new pack for the theme, as one undo step named `label`.
     pub fn new_pack(label: impl Into<Arc<str>>) -> Self {
-        SessionEdit::NewPack { label: label.into() }
+        SessionEdit::New { companion: Companion::IconPack, label: label.into() }
     }
 
     /// `edit` of the pack draft as one undo step named `label`.
     pub fn pack(edit: PackEdit, label: impl Into<Arc<str>>) -> Self {
-        SessionEdit::Pack { edit, label: label.into() }
+        SessionEdit::Companion { edit: CompanionEdit::IconPack(edit), label: label.into() }
+    }
+
+    /// A new app-icon set for the theme, as one undo step named `label`.
+    pub fn new_app_icons(label: impl Into<Arc<str>>) -> Self {
+        SessionEdit::New { companion: Companion::AppIcons, label: label.into() }
+    }
+
+    /// `edit` of the app-icon set draft as one undo step named `label`.
+    pub fn app_icons(edit: AppIconsEdit, label: impl Into<Arc<str>>) -> Self {
+        SessionEdit::Companion { edit: CompanionEdit::AppIcons(edit), label: label.into() }
     }
 }
 
@@ -209,79 +228,32 @@ impl SessionEdit {
 pub enum EditRefused {
     /// The session is read-only: a built-in theme, or a library theme whose file has not arrived.
     ReadOnly,
-    /// A pack edit while the theme names no library pack the session holds.
-    NoPack,
-    /// A new pack while the theme already names a library pack.
-    HasPack,
-    /// The result would not be a valid theme ([`ThemeDef::validate`]) or pack ([`IconPackDef::validate`]).
+    /// An edit of a companion while the theme names no library file of its kind that the session holds.
+    NoCompanion(Companion),
+    /// A new companion while the theme already names a library file of its kind.
+    HasCompanion(Companion),
+    /// The result would not be a valid theme ([`ThemeDef::validate`]), pack ([`IconPackDef::validate`]) or app-icon
+    /// set ([`AppIconSetDef::validate`]).
     Invalid(FormatErrors),
 }
 
-/// Where the pack a session's draft edits comes from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum PackSource {
-    /// A library pack, as its file was when it was read or last saved; a save checks the stamp.
-    #[non_exhaustive]
-    Library {
-        /// The file's stamp then.
-        stamp: FileStamp,
-    },
-    /// The copy a theme file outside the library carries; it is written inside that file.
-    Embedded,
-    /// A pack made in this session, with no file yet.
-    New,
-}
-
-impl PackSource {
-    /// A library pack whose file had `stamp`.
-    pub fn library(stamp: FileStamp) -> Self {
-        PackSource::Library { stamp }
-    }
-}
-
-/// A pack as the session read it: the file (for its unknown keys), where it comes from, and the saved pack.
-#[derive(Clone)]
-struct PackBase {
-    file: IconPackFile,
-    source: PackSource,
-    saved: Arc<IconPackDef>,
-}
-
-impl PackBase {
-    fn new(file: IconPackFile, source: PackSource) -> Self {
-        PackBase { saved: Arc::new(file.pack.clone()), file, source }
-    }
-}
-
-/// The document's value in the undo history: the theme and the draft of the pack it names.
+/// The document's value in the undo history: the theme and the drafts of the companions it names.
 #[derive(Clone, PartialEq)]
 struct Doc {
     theme: Arc<ThemeDef>,
     pack: Option<Arc<IconPackDef>>,
+    icons: Option<Arc<AppIconSetDef>>,
 }
 
-/// The library pack `theme` names; none for a built-in set or no pack.
-fn named_pack(theme: &ThemeDef) -> Option<&IconPackId> {
-    theme.icon_pack.as_ref().filter(|id| !id.is_builtin())
-}
-
-/// `pack` with the version of `saved`, the pack it is a draft of: the version belongs to the file.
-fn with_pack_version(mut pack: Arc<IconPackDef>, saved: &Arc<IconPackDef>) -> Arc<IconPackDef> {
-    if pack.version != saved.version {
-        Arc::make_mut(&mut pack).version = saved.version;
-    }
-    if *pack == **saved { Arc::clone(saved) } else { pack }
-}
-
-/// The editing session of one document: a theme and the library pack it names.
+/// The editing session of one document: a theme and the library icon pack and app-icon set it names.
 ///
 /// - The draft is the committed value: Commit, Set, Revert, undo and redo write it, each once. A gesture's Updates
 ///   write only the live value, so what keys on the draft (the explanation, the contrast report) does not follow a
 ///   drag.
 /// - [`shown`](Self::shown) is the live value while a gesture runs, else the draft: what a preview shows.
-/// - The pack draft belongs to the pack the theme draft names; one undo history covers both. A pack's saved version
-///   comes from the library, from the theme file that carries it, or from the session that made it.
+/// - Each companion's draft belongs to the library file of its kind the theme draft names; one undo history covers
+///   them all. A companion's saved version comes from the library, from the theme file that carries it, or from the
+///   session that made it.
 /// - A read-only session refuses every edit.
 /// - The drafts' versions are the saved ones: the version belongs to the file, and Save writes the next one.
 pub struct ThemeSession {
@@ -291,12 +263,10 @@ pub struct ThemeSession {
     saved: Tracked<Arc<ThemeDef>>,
     draft: Tracked<Arc<ThemeDef>>,
     live: Tracked<Option<Arc<ThemeDef>>>,
-    /// The draft of the library pack the theme draft names, once the session holds that pack.
-    pack: Tracked<Option<Arc<IconPackDef>>>,
-    /// The saved version of the pack the theme draft names.
-    pack_saved: Tracked<Option<Arc<IconPackDef>>>,
-    /// Every pack the session read or made, by id, so an undo back to an earlier pack finds its saved version.
-    pack_bases: BTreeMap<IconPackId, PackBase>,
+    /// The icon pack the theme draft names.
+    packs: Drafted<PackKind>,
+    /// The app-icon set the theme draft names.
+    sets: Drafted<SetKind>,
     history: EditHistory<Doc>,
     /// The running gesture.
     gesture: Option<GestureId>,
@@ -306,13 +276,9 @@ pub struct ThemeSession {
 
 impl ThemeSession {
     fn new(source: ThemeSource, file: Option<ThemeFile>, theme: Arc<ThemeDef>) -> Self {
-        let mut pack_bases = BTreeMap::new();
-        // Only a theme file outside the library carries a pack; its own copy is the pack's saved version.
-        if let Some(pack) = file.as_ref().and_then(|file| file.embedded.icon_pack.clone()) {
-            pack_bases.insert(pack.pack.id.clone(), PackBase::new(pack, PackSource::Embedded));
-        }
-        let pack_saved = named_pack(&theme).and_then(|id| pack_bases.get(id)).map(|base: &PackBase| Arc::clone(&base.saved));
-        let doc = Doc { theme: Arc::clone(&theme), pack: pack_saved.clone() };
+        let packs = Drafted::new(file.as_ref(), &theme);
+        let sets = Drafted::new(file.as_ref(), &theme);
+        let doc = Doc { theme: Arc::clone(&theme), pack: (*packs.draft).clone(), icons: (*sets.draft).clone() };
         ThemeSession {
             source,
             file,
@@ -320,9 +286,8 @@ impl ThemeSession {
             draft: Tracked::new(Arc::clone(&theme)),
             saved: Tracked::new(theme),
             live: Tracked::new(None),
-            pack: Tracked::new(pack_saved.clone()),
-            pack_saved: Tracked::new(pack_saved),
-            pack_bases,
+            packs,
+            sets,
             gesture: None,
             refused: Tracked::new(None),
         }
@@ -351,18 +316,21 @@ impl ThemeSession {
     }
 
     /// An editable session from `source` (a library theme or a theme file) whose draft `draft` an earlier run left
-    /// over `file`, with the draft of the pack it names over that pack's saved version when the pack had changes: the
-    /// drafts are one undo step over the saved versions.
-    pub(crate) fn restored(file: ThemeFile, source: ThemeSource, draft: ThemeDef, pack: Option<RestoredPack>) -> Self {
+    /// over `file`, with the drafts of the companions it names that had changes over their saved versions: the drafts
+    /// are one undo step over the saved versions.
+    pub(crate) fn restored(file: ThemeFile, source: ThemeSource, draft: ThemeDef, companions: Vec<RestoredCompanion>) -> Option<Self> {
         let theme = Arc::new(file.theme.clone());
         let mut session = ThemeSession::new(source, Some(file), theme);
-        let pack = pack.map(|RestoredPack { base, source, draft }| {
-            session.pack_bases.insert(base.pack.id.clone(), PackBase::new(base, source));
-            Arc::new(draft)
-        });
-        let pack = pack.or_else(|| (*session.pack).clone());
-        session.replace(Doc { theme: Arc::new(draft), pack }, "Restore draft".into());
-        session
+        let mut doc = session.doc();
+        doc.theme = Arc::new(draft);
+        for RestoredCompanion { base, source, draft } in companions {
+            match base.companion() {
+                Companion::IconPack => doc.pack = Some(session.packs.restore(base, source, draft)?),
+                Companion::AppIcons => doc.icons = Some(session.sets.restore(base, source, draft)?),
+            }
+        }
+        session.replace(doc, "Restore draft".into());
+        Some(session)
     }
 
     /// The theme's id.
@@ -439,17 +407,31 @@ impl ThemeSession {
     /// The draft of the library pack the theme draft names; none while the theme names a built-in set or no pack, or
     /// the session does not hold the pack yet.
     pub fn pack(&self) -> &Tracked<Option<Arc<IconPackDef>>> {
-        &self.pack
+        &self.packs.draft
     }
 
     /// The saved version of the pack the theme draft names, which the pack draft differs from.
     pub fn pack_saved(&self) -> &Tracked<Option<Arc<IconPackDef>>> {
-        &self.pack_saved
+        &self.packs.saved
     }
 
-    /// Where the pack the theme draft names comes from, once the session holds it.
-    pub fn pack_source(&self) -> Option<&PackSource> {
-        named_pack(&self.draft).and_then(|id| self.pack_bases.get(id)).map(|base| &base.source)
+    /// The draft of the library app-icon set the theme draft names; none while the theme names none, or the session
+    /// does not hold the set yet.
+    pub fn app_icons(&self) -> &Tracked<Option<Arc<AppIconSetDef>>> {
+        &self.sets.draft
+    }
+
+    /// The saved version of the app-icon set the theme draft names, which the set draft differs from.
+    pub fn app_icons_saved(&self) -> &Tracked<Option<Arc<AppIconSetDef>>> {
+        &self.sets.saved
+    }
+
+    /// Where the companion `companion` the theme draft names comes from, once the session holds it.
+    pub fn source_of(&self, companion: Companion) -> Option<&CompanionSource> {
+        match companion {
+            Companion::IconPack => self.packs.source(),
+            Companion::AppIcons => self.sets.source(),
+        }
     }
 
     /// Whether the theme draft differs from the saved theme.
@@ -459,25 +441,27 @@ impl ThemeSession {
 
     /// Whether the pack draft differs from the pack's saved version, or the pack has no file yet.
     pub fn is_pack_dirty(&self) -> bool {
-        match (&*self.pack, &*self.pack_saved) {
-            (Some(draft), Some(saved)) => (!Arc::ptr_eq(draft, saved) && **draft != **saved) || self.pack_source() == Some(&PackSource::New),
-            _ => false,
-        }
+        self.packs.is_dirty()
     }
 
-    /// Whether the document has changes: the theme draft or the pack draft.
+    /// Whether the app-icon set draft differs from the set's saved version, or the set has no file yet.
+    pub fn is_app_icons_dirty(&self) -> bool {
+        self.sets.is_dirty()
+    }
+
+    /// Whether the document has changes: the theme draft or a companion's draft.
     pub fn is_dirty(&self) -> bool {
-        self.is_theme_dirty() || self.is_pack_dirty()
+        self.is_theme_dirty() || self.is_pack_dirty() || self.is_app_icons_dirty()
     }
 
-    /// A count that moves with every write of the theme draft or the pack draft: the document's revision.
+    /// A count that moves with every write of the theme draft or a companion's draft: the document's revision.
     pub fn revision(&self) -> u64 {
-        self.draft.revision().count + self.pack.revision().count
+        self.draft.revision().count + self.packs.draft.revision().count + self.sets.draft.revision().count
     }
 
     /// The document as the history holds it.
     fn doc(&self) -> Doc {
-        Doc { theme: Arc::clone(&*self.draft), pack: (*self.pack).clone() }
+        Doc { theme: Arc::clone(&*self.draft), pack: (*self.packs.draft).clone(), icons: (*self.sets.draft).clone() }
     }
 
     /// Takes in `edit`. A refused Update keeps the last live value; any other refused edit changes nothing.
@@ -502,7 +486,7 @@ impl ThemeSession {
                     self.gesture = None;
                     match self.live.edit(Option::take) {
                         Some(theme) => {
-                            let after = Doc { theme, pack: (*self.pack).clone() };
+                            let after = Doc { theme, ..self.doc() };
                             self.history.record(&EditEvent::commit(id, Mixed::Same(self.doc()), after.clone()));
                             self.write_doc(after);
                         }
@@ -519,65 +503,47 @@ impl ThemeSession {
             }
             SessionEdit::Set { edit, label } => {
                 let after = apply(&self.draft, &edit).map_err(EditRefused::Invalid)?;
-                self.replace(Doc { theme: Arc::new(after), pack: (*self.pack).clone() }, label);
+                self.replace(Doc { theme: Arc::new(after), ..self.doc() }, label);
             }
             SessionEdit::RevertAll { label } => {
                 if self.is_dirty() {
-                    let saved = Doc { theme: Arc::clone(&*self.saved), pack: (*self.pack_saved).clone() };
+                    let saved = Doc { theme: Arc::clone(&*self.saved), pack: (*self.packs.saved).clone(), icons: (*self.sets.saved).clone() };
                     self.replace(saved, label);
                 }
             }
             SessionEdit::Revert { change, label } => {
                 let after = change.revert(&self.draft).map_err(EditRefused::Invalid)?;
-                self.replace(Doc { theme: Arc::new(after), pack: (*self.pack).clone() }, label);
+                self.replace(Doc { theme: Arc::new(after), ..self.doc() }, label);
             }
-            SessionEdit::NewPack { label } => {
-                if named_pack(&self.draft).is_some() {
-                    return Err(EditRefused::HasPack);
-                }
-                let pack = self.new_pack().map_err(EditRefused::Invalid)?;
-                let mut theme = Arc::clone(&*self.draft);
-                Arc::make_mut(&mut theme).icon_pack = Some(pack.id.clone());
-                let pack = Arc::new(pack);
-                self.pack_bases.insert(
-                    pack.id.clone(),
-                    PackBase { file: icon_pack::to_file(&pack).map_err(EditRefused::Invalid)?, source: PackSource::New, saved: Arc::clone(&pack) },
-                );
-                self.replace(Doc { theme, pack: Some(pack) }, label);
-            }
-            SessionEdit::Pack { edit, label } => {
-                let pack = (*self.pack).clone().ok_or(EditRefused::NoPack)?;
-                let after = icon_pack::apply(&pack, &edit).map_err(EditRefused::Invalid)?;
-                self.replace(Doc { theme: Arc::clone(&*self.draft), pack: Some(Arc::new(after)) }, label);
-            }
+            SessionEdit::New { companion: Companion::IconPack, label } => self.new_companion::<PackKind>(label)?,
+            SessionEdit::New { companion: Companion::AppIcons, label } => self.new_companion::<SetKind>(label)?,
+            SessionEdit::Companion { edit: CompanionEdit::IconPack(edit), label } => self.companion_edit::<PackKind>(&edit, label)?,
+            SessionEdit::Companion { edit: CompanionEdit::AppIcons(edit), label } => self.companion_edit::<SetKind>(&edit, label)?,
         }
         Ok(())
     }
 
-    /// The empty pack New pack makes: id `<theme-slug>-icons` (with `-2`, `-3`… past ids the session already holds; the
-    /// store gives a free one at Save), named after the theme, whose base is the built-in set the theme names.
-    fn new_pack(&self) -> Result<IconPackDef, FormatErrors> {
-        /// The longest slug that leaves room for `-icons` and a `-<n>` within an id's 64 bytes.
-        const STEM: usize = 52;
-        let theme = &**self.draft;
-        let mut stem = crate::document::slug(&theme.name).map_or_else(|| "theme".to_owned(), |slug| slug.as_str().to_owned());
-        stem.truncate(STEM);
-        let stem = format!("{}-icons", stem.trim_end_matches('-'));
-        let id = (1..=self.pack_bases.len() + 1)
-            .map(|n| if n == 1 { stem.clone() } else { format!("{stem}-{n}") })
-            .filter_map(|text| IconPackId::parse_user(&text).ok())
-            .find(|id| !self.pack_bases.contains_key(id))
-            .ok_or_else(|| FormatErrors(vec![FormatError { path: vec!["id".to_owned()], kind: ErrorKind::BadValue { expected: "a pack id" } }]))?;
-        let pack = IconPackDef {
-            id,
-            name: format!("{} icons", theme.name),
-            version: 1,
-            base: theme.icon_pack.clone().filter(IconPackId::is_builtin),
-            stroke_width: None,
-            icons: BTreeMap::new(),
-        };
-        pack.validate()?;
-        Ok(pack)
+    /// A new, empty companion of kind `K` that the theme names, as one undo step.
+    fn new_companion<K: Kind>(&mut self, label: Arc<str>) -> Result<(), EditRefused> {
+        if K::named(&self.draft).is_some() {
+            return Err(EditRefused::HasCompanion(K::COMPANION));
+        }
+        let mut doc = self.doc();
+        let def = K::of_mut(self).add_new(&doc.theme).map_err(EditRefused::Invalid)?;
+        K::set_named(Arc::make_mut(&mut doc.theme), K::id(&def).clone());
+        *K::part(&mut doc) = Some(def);
+        self.replace(doc, label);
+        Ok(())
+    }
+
+    /// `edit` of the draft of the companion of kind `K`, as one undo step.
+    fn companion_edit<K: Kind>(&mut self, edit: &K::Edit, label: Arc<str>) -> Result<(), EditRefused> {
+        let draft = (*K::of(self).draft).clone().ok_or(EditRefused::NoCompanion(K::COMPANION))?;
+        let after = K::apply(&draft, edit).map_err(EditRefused::Invalid)?;
+        let mut doc = self.doc();
+        *K::part(&mut doc) = Some(Arc::new(after));
+        self.replace(doc, label);
+        Ok(())
     }
 
     /// Makes `after` the document as one undo step named `label`, ending a running gesture.
@@ -589,24 +555,15 @@ impl ThemeSession {
     }
 
     /// Makes `doc` the drafts, writing each tracked value only when it changes, so an edit that changes nothing moves
-    /// no revision. The theme draft takes the saved theme's version; the pack draft is the draft of the pack the theme
-    /// names (that pack's saved version when `doc` holds none of it) and takes its saved version.
+    /// no revision. The theme draft takes the saved theme's version; each companion's draft is the draft of the
+    /// library file of its kind the theme names (that file's saved version when `doc` holds none of it) and takes its
+    /// saved version.
     fn write_doc(&mut self, doc: Doc) {
         let theme = self.with_saved_version(doc.theme);
-        let base = named_pack(&theme).and_then(|id| self.pack_bases.get(id));
-        let saved = base.map(|base| Arc::clone(&base.saved));
-        let pack = base.map(|base| match doc.pack.filter(|pack| pack.id == base.saved.id) {
-            Some(pack) => with_pack_version(pack, &base.saved),
-            None => Arc::clone(&base.saved),
-        });
+        self.packs.normalise(&theme, doc.pack);
+        self.sets.normalise(&theme, doc.icons);
         if *self.draft != theme {
             *self.draft = theme;
-        }
-        if *self.pack != pack {
-            *self.pack = pack;
-        }
-        if *self.pack_saved != saved {
-            *self.pack_saved = saved;
         }
     }
 
@@ -648,33 +605,24 @@ impl ThemeSession {
         true
     }
 
-    /// Takes the library pack the theme draft names from `snapshot` once the suite has loaded it (the host asks for it
-    /// with [`SuiteClient::set_shown_packs`](craft_theme_store::SuiteClient::set_shown_packs)), as that pack's saved
-    /// version. A theme file's own copy, a pack the session made and a pack draft with changes keep theirs; a clean
-    /// draft of an older version of the file becomes the new one. Returns whether the session changed.
-    pub fn take_packs(&mut self, snapshot: &Snapshot) -> bool {
-        let Some(id) = named_pack(&self.draft) else { return false };
-        let record = snapshot.active_packs.iter().find(|record| record.pack.id == *id);
-        let stamp = snapshot.packs.iter().find(|entry| entry.id == *id).map(|entry| entry.stamp);
-        match (record, stamp) {
-            (Some(record), Some(stamp)) => self.take_pack(record, stamp),
-            _ => false,
-        }
+    /// Takes the library pack and app-icon set the theme draft names from `snapshot` once the suite has loaded them
+    /// (the host asks for them with [`SuiteClient::set_shown`](craft_theme_store::SuiteClient::set_shown)), as their
+    /// saved versions. A theme file's own copy, a companion the session made and a draft with changes keep theirs; a
+    /// clean draft of an older version of the file becomes the new one. Returns whether the session changed.
+    pub fn take_library_sets(&mut self, snapshot: &Snapshot) -> bool {
+        let packs = self.take_library::<PackKind>(snapshot);
+        let sets = self.take_library::<SetKind>(snapshot);
+        packs || sets
     }
 
-    fn take_pack(&mut self, record: &PackRecord, stamp: FileStamp) -> bool {
-        let id = &record.pack.id;
-        if named_pack(&self.draft) != Some(id) {
+    fn take_library<K: Kind>(&mut self, snapshot: &Snapshot) -> bool {
+        let theme = Arc::clone(&*self.draft);
+        if !K::of_mut(self).take_library(&theme, snapshot) {
             return false;
         }
-        match self.pack_bases.get(id).map(|base| &base.source) {
-            Some(PackSource::Embedded | PackSource::New) => return false,
-            Some(PackSource::Library { stamp: held }) if *held == stamp || self.is_pack_dirty() => return false,
-            _ => {}
-        }
-        let Ok(file) = icon_pack::parse(&record.bytes) else { return false };
-        self.pack_bases.insert(id.clone(), PackBase { file, source: PackSource::library(stamp), saved: Arc::clone(&record.pack) });
-        self.write_doc(Doc { theme: Arc::clone(&*self.draft), pack: None });
+        let mut doc = self.doc();
+        *K::part(&mut doc) = None;
+        self.write_doc(doc);
         true
     }
 
@@ -684,18 +632,15 @@ impl ThemeSession {
     }
 
     /// `theme` as a file with the unknown keys of the file the session's theme was read from. A theme file outside the
-    /// library carries the draft of the pack the theme names.
+    /// library carries the drafts of the companions the theme names.
     pub(crate) fn file_of(&self, theme: ThemeDef) -> Result<ThemeFile, FormatErrors> {
         let mut file = match &self.file {
             Some(file) => file.clone(),
             None => format::to_file(&theme)?,
         };
         file.theme = theme;
-        if self.path().is_some()
-            && let Some(pack) = self.pack_file(false)
-            && file.theme.icon_pack.as_ref() == Some(&pack.pack.id)
-        {
-            file.embedded.icon_pack = Some(pack);
+        if self.path().is_some() {
+            self.embed_drafts(&mut file);
         }
         // A set stays embedded only while the theme still names it.
         if file.embedded.icon_pack.as_ref().map(|pack| &pack.pack.id) != file.theme.icon_pack.as_ref() {
@@ -707,74 +652,56 @@ impl ThemeSession {
         Ok(file)
     }
 
-    /// The pack draft as a file with the unknown keys of the pack's file; with the next version when `next` and the
-    /// pack has a file.
-    fn pack_file(&self, next: bool) -> Option<IconPackFile> {
-        let pack = (*self.pack).as_ref()?;
-        let base = self.pack_bases.get(&pack.id)?;
-        let mut file = base.file.clone();
-        file.pack = (**pack).clone();
-        if next && base.source != PackSource::New {
-            file.pack.version = base.saved.version.saturating_add(1);
-        }
-        Some(file)
-    }
-
-    /// The pack draft as a theme file outside the library carries it: what Save As to another folder embeds.
-    pub(crate) fn embedded_pack(&self) -> Option<IconPackFile> {
-        self.pack_file(false)
+    /// Puts into `file` the draft of each companion its theme names: what Save As to another folder embeds.
+    pub(crate) fn embed_drafts(&self, file: &mut ThemeFile) {
+        self.packs.embed(file);
+        self.sets.embed(file);
     }
 
     /// What Save writes: the draft with the next version, as a file and as its text. A theme file outside the library
-    /// carries the pack draft, with the pack's next version when it has changes.
+    /// carries the companions' drafts, each with its next version when it has changes.
     pub fn to_save(&self) -> Result<(ThemeFile, String), FormatErrors> {
         let mut theme = (**self.draft).clone();
         theme.version = self.saved.version.saturating_add(1);
         let mut file = self.file_of(theme)?;
-        if file.embedded.icon_pack.is_some() && self.is_pack_dirty() {
-            file.embedded.icon_pack = self.pack_file(true);
-        }
+        self.packs.embed_next(&mut file);
+        self.sets.embed_next(&mut file);
         let text = format::write(&file)?;
         Ok((file, text))
     }
 
-    /// What Save writes to the library pack the theme names, when the pack draft has changes or no file yet: the
-    /// pack with its next version (a new pack keeps its first), as a file and as its text. None for a theme file
-    /// outside the library, which carries its pack.
-    pub fn pack_to_save(&self) -> Option<Result<(IconPackFile, String), FormatErrors>> {
-        if self.path().is_some() || !self.is_pack_dirty() {
+    /// What Save writes to the library next: the first companion after `after` (from the first when none), in
+    /// [`Companion::ALL`]'s order, whose draft has changes or no file yet, with its next version (a new one keeps its
+    /// first), and where its saved version comes from. None for a theme file outside the library, which carries its
+    /// companions.
+    pub fn next_to_save(&self, after: Option<Companion>) -> Option<(CompanionFile, CompanionSource)> {
+        if self.path().is_some() {
             return None;
         }
-        let file = self.pack_file(true)?;
-        Some(icon_pack::write(&file).map(|text| (file, text)))
+        Companion::ALL.into_iter().filter(|companion| after.is_none_or(|after| *companion > after)).find_map(|companion| match companion {
+            Companion::IconPack => self.packs.to_save(),
+            Companion::AppIcons => self.sets.to_save(),
+        })
     }
 
-    /// Takes a finished pack save: `file`, from `source`, is the pack's saved version. The pack draft becomes it
-    /// unless an edit came in while the save ran; the history stays. A pack the store gave another id (a new pack
-    /// whose id was taken) replaces the pack the draft names, in the theme draft too.
-    pub fn saved_pack(&mut self, file: IconPackFile, source: PackSource) {
-        let id = file.pack.id.clone();
-        let mut theme = Arc::clone(&*self.draft);
-        let mut pack = (*self.pack).clone();
-        if let Some(named) = named_pack(&theme).cloned()
-            && named != id
-            && self.pack_bases.get(&named).is_some_and(|base| base.source == PackSource::New)
-        {
-            self.pack_bases.remove(&named);
-            Arc::make_mut(&mut theme).icon_pack = Some(id.clone());
-            pack = Some(Arc::new(file.pack.clone()));
+    /// Takes a finished companion save: `file`, from `source`, is that companion's saved version. Its draft becomes it
+    /// unless an edit came in while the save ran; the history stays. A new companion the store gave another id (its
+    /// id was taken) is replaced by the saved one, in the theme draft too.
+    pub fn saved_companion(&mut self, file: CompanionFile, source: CompanionSource) {
+        let mut doc = self.doc();
+        match file {
+            CompanionFile::IconPack(file) => self.packs.saved(&mut doc, file, source),
+            CompanionFile::AppIcons(file) => self.sets.saved(&mut doc, file, source),
         }
-        self.pack_bases.insert(id, PackBase::new(file, source));
-        self.write_doc(Doc { theme, pack });
+        self.write_doc(doc);
     }
 
-    /// Takes a finished save: `file`, from `source`, is the saved theme, and the pack it carries the pack's saved
-    /// version. The drafts become them unless an edit came in while the save ran; the history stays.
+    /// Takes a finished save: `file`, from `source`, is the saved theme, and the companions it carries their saved
+    /// versions. The drafts become them unless an edit came in while the save ran; the history stays.
     pub fn saved_as(&mut self, file: ThemeFile, source: ThemeSource) {
         let saved = Arc::new(file.theme.clone());
-        if let Some(pack) = file.embedded.icon_pack.clone() {
-            self.pack_bases.insert(pack.pack.id.clone(), PackBase::new(pack, PackSource::Embedded));
-        }
+        self.packs.take_embedded(&file);
+        self.sets.take_embedded(&file);
         self.source = source;
         self.file = Some(file);
         *self.saved = saved;
@@ -782,32 +709,31 @@ impl ThemeSession {
     }
 
     /// Takes the file as it is now, whatever the drafts hold (the Reload answer to a conflict): `file` from `source`
-    /// becomes the saved theme and the draft, the pack draft goes back to its saved version, and the history starts
+    /// becomes the saved theme and the draft, the companions' drafts go back to their saved versions, and the history starts
     /// again.
     pub fn take_disk(&mut self, file: ThemeFile, source: ThemeSource) {
         let theme = Arc::new(file.theme.clone());
-        if let Some(pack) = file.embedded.icon_pack.clone() {
-            self.pack_bases.insert(pack.pack.id.clone(), PackBase::new(pack, PackSource::Embedded));
-        }
+        self.packs.take_embedded(&file);
+        self.sets.take_embedded(&file);
         self.source = source;
         self.file = Some(file);
         *self.saved = Arc::clone(&theme);
         self.restart(theme);
     }
 
-    /// Drops the drafts: the saved theme and the saved pack become the drafts and the history starts again (after Save
+    /// Drops the drafts: the saved theme and the companions' saved versions become the drafts and the history starts again (after Save
     /// As took the draft to another theme).
     pub fn drop_draft(&mut self) {
         let saved = Arc::clone(&*self.saved);
         self.restart(saved);
     }
 
-    /// Makes `theme` the draft with the saved version of the pack it names, and starts the history again.
+    /// Makes `theme` the draft with the saved versions of the companions it names, and starts the history again.
     fn restart(&mut self, theme: Arc<ThemeDef>) {
         self.gesture = None;
         self.end_live();
         self.set_refused(None);
-        self.write_doc(Doc { theme, pack: None });
+        self.write_doc(Doc { theme, pack: None, icons: None });
         self.history = EditHistory::new(&self.doc());
     }
 
@@ -819,15 +745,13 @@ impl ThemeSession {
         }
     }
 
-    /// The pack the draft names, with changes or no file yet, as the draft record keeps it: the saved version's file,
-    /// where it comes from, and the draft. None while the pack draft has no changes.
-    pub(crate) fn pack_record(&self) -> Option<(&IconPackFile, &PackSource, &IconPackDef)> {
-        if !self.is_pack_dirty() {
-            return None;
+    /// The companion `companion` the draft names, with changes or no file yet, as the draft record keeps it: its saved
+    /// version's file, where that comes from, and the draft as a file. None while its draft has no changes.
+    pub(crate) fn companion_record(&self, companion: Companion) -> Option<(CompanionFile, CompanionSource, CompanionFile)> {
+        match companion {
+            Companion::IconPack => self.packs.record(),
+            Companion::AppIcons => self.sets.record(),
         }
-        let pack = (*self.pack).as_deref()?;
-        let base = self.pack_bases.get(&pack.id)?;
-        Some((&base.file, &base.source, pack))
     }
 
     /// Takes a newer version of the library file: `file` with `stamp` becomes the saved theme and the draft, and the
@@ -842,11 +766,12 @@ impl ThemeSession {
     }
 }
 
-/// A pack draft a draft record restores: the pack's saved version as a file, where it comes from, and the draft.
-pub(crate) struct RestoredPack {
-    pub(crate) base: IconPackFile,
-    pub(crate) source: PackSource,
-    pub(crate) draft: IconPackDef,
+/// A companion's draft a draft record restores: its saved version's file, where that comes from, and the draft as a
+/// file.
+pub(crate) struct RestoredCompanion {
+    pub(crate) base: CompanionFile,
+    pub(crate) source: CompanionSource,
+    pub(crate) draft: CompanionFile,
 }
 
 /// The sessions of the documents opened in this run, one per [`SessionKey`]. A session stays for the run, so a draft

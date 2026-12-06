@@ -2,11 +2,11 @@
 
 use crate::editing::Refusal;
 use crate::icons::{IconRefusal, IconsAction};
-use crate::session::{EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession};
+use crate::session::{CompanionEdit, EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession};
 use craft_theme::icon_pack::{IconPackDef, PackEdit};
 use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Explained, ThemeDef, explain_sized};
 use craft_ui::contract::{MemoProps, PlainData, Tracked};
-use craft_ui::style::{IconPack, IconPacks};
+use craft_ui::style::{AppIconArt, IconPack, IconPacks};
 use egui::{Context, Id};
 use std::sync::Arc;
 
@@ -120,6 +120,29 @@ pub struct ThemeWorkspace {
     pub icon_refusal: Tracked<Option<IconRefusal>>,
     /// What the Icons panel asked for since the host last took it ([`IconsHost::run`](crate::IconsHost::run)).
     pub icon_actions: Vec<IconsAction>,
+    /// The suite's apps, which the App icons panel lists; the host supplies them (from the launcher's catalog). Empty
+    /// when it has none, and the panel lists the apps the set draft has entries for and the running app.
+    pub apps: Tracked<Vec<SuiteApp>>,
+}
+
+/// An app of the suite, as the App icons panel lists it: its id, its name and the icon it ships, which shows while a
+/// theme's app-icon set has no entry for it.
+#[derive(Clone, Debug, PartialEq, PlainData)]
+#[non_exhaustive]
+pub struct SuiteApp {
+    /// The app's id, as app-icon sets key their entries.
+    pub id: AppId,
+    /// The app's name.
+    pub name: String,
+    /// The icon the app ships; none when the host has none to give.
+    pub shipped: Option<Arc<AppIconArt>>,
+}
+
+impl SuiteApp {
+    /// The app `id`, named `name`, which ships `shipped`.
+    pub fn new(id: AppId, name: impl Into<String>, shipped: Option<Arc<AppIconArt>>) -> Self {
+        SuiteApp { id, name: name.into(), shipped }
+    }
 }
 
 impl ThemeWorkspace {
@@ -136,8 +159,10 @@ impl ThemeWorkspace {
         for edit in edits {
             // A pack edit's refusal names the icon it is about (none for the stroke width); it shows in the Icons panel.
             let pack = match &edit {
-                SessionEdit::Pack { edit: PackEdit::SetIcon { name, .. } | PackEdit::RemoveIcon { name }, .. } => Some(Some(name.clone())),
-                SessionEdit::Pack { .. } => Some(None),
+                SessionEdit::Companion { edit: CompanionEdit::IconPack(PackEdit::SetIcon { name, .. } | PackEdit::RemoveIcon { name }), .. } => {
+                    Some(Some(name.clone()))
+                }
+                SessionEdit::Companion { edit: CompanionEdit::IconPack(_), .. } => Some(None),
                 _ => None,
             };
             let key = match &edit {
@@ -149,8 +174,8 @@ impl ThemeWorkspace {
                 SessionEdit::Set { .. }
                 | SessionEdit::Revert { .. }
                 | SessionEdit::RevertAll { .. }
-                | SessionEdit::Pack { .. }
-                | SessionEdit::NewPack { .. } => true,
+                | SessionEdit::Companion { .. }
+                | SessionEdit::New { .. } => true,
                 SessionEdit::Commit { .. } => session.live().is_some(),
                 _ => false,
             };

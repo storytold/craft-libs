@@ -3,15 +3,15 @@
 //! is no folder (the web), one item of the settings store.
 //!
 //! A record is a small JSON envelope: the theme's id, the stamp of the file the draft is based on, the path of that
-//! file when it is outside the library, the base and the draft as theme file text, and, while the pack the theme
-//! names has changes, that pack's base and draft as pack file text. The recovery store keys records
+//! file when it is outside the library, the base and the draft as theme file text, and, for each companion the theme
+//! names (its icon pack and app-icon set) that has changes, that companion's base and draft as file text. The recovery store keys records
 //! by document id: each document gets one for the run, and a restored record's key is adopted, so the next write
 //! replaces it. The settings item keeps one record per theme.
 
-use crate::session::RestoredPack;
-use crate::{PackSource, SessionKey, Sessions, ThemeSession, ThemeSource};
+use crate::session::RestoredCompanion;
+use crate::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
 use craft_host::{Files, Jobs};
-use craft_theme::{format, icon_pack};
+use craft_theme::format;
 use craft_theme_store::FileStamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -52,49 +52,51 @@ pub(crate) struct Record {
     pub(crate) base: String,
     /// The draft, as theme file text.
     pub(crate) draft: String,
-    /// The pack the draft names, while it has changes; none for a record without one.
+    /// The icon pack the draft names, while it has changes; none for a record without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) pack: Option<PackPart>,
+    pub(crate) pack: Option<CompanionPart>,
+    /// The app-icon set the draft names, while it has changes; none for a record without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) app_icons: Option<CompanionPart>,
 }
 
-/// The pack part of a record: the pack's saved version and its draft, as pack file text, and where the saved version
-/// comes from.
+/// A companion part of a record: the companion's saved version and its draft, as file text, and where the saved
+/// version comes from.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct PackPart {
-    /// The stamp of the library pack file the draft is based on; none for a pack a theme file carries or a new pack.
+pub(crate) struct CompanionPart {
+    /// The stamp of the library file the draft is based on; none for a copy a theme file carries or a new companion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) stamp: Option<FileStamp>,
-    /// The pack was made in the session and has no file yet.
+    /// The companion was made in the session and has no file yet.
     #[serde(default)]
     pub(crate) new: bool,
-    /// The pack's saved version, as pack file text.
+    /// The companion's saved version, as file text.
     pub(crate) base: String,
-    /// The pack draft, as pack file text.
+    /// The draft, as file text.
     pub(crate) draft: String,
 }
 
-impl PackPart {
-    fn of(session: &ThemeSession) -> Option<Option<PackPart>> {
-        let Some((base, source, draft)) = session.pack_record() else { return Some(None) };
-        let mut written = base.clone();
-        written.pack = draft.clone();
+impl CompanionPart {
+    /// The part of `session`'s draft of `companion`: none while it has no changes; `None` when it does not write.
+    fn of(session: &ThemeSession, companion: Companion) -> Option<Option<CompanionPart>> {
+        let Some((base, source, draft)) = session.companion_record(companion) else { return Some(None) };
         let (stamp, new) = match source {
-            PackSource::Library { stamp } => (Some(*stamp), false),
-            PackSource::New => (None, true),
+            CompanionSource::Library { stamp } => (Some(stamp), false),
+            CompanionSource::New => (None, true),
             _ => (None, false),
         };
-        Some(Some(PackPart { stamp, new, base: icon_pack::write(base).ok()?, draft: icon_pack::write(&written).ok()? }))
+        Some(Some(CompanionPart { stamp, new, base: base.write().ok()?, draft: draft.write().ok()? }))
     }
 
-    fn restore(&self) -> Option<RestoredPack> {
-        let base = icon_pack::parse(self.base.as_bytes()).ok()?;
-        let draft = icon_pack::parse(self.draft.as_bytes()).ok()?.pack;
+    fn restore(&self, companion: Companion) -> Option<RestoredCompanion> {
+        let base = CompanionFile::parse(companion, self.base.as_bytes()).ok()?;
+        let draft = CompanionFile::parse(companion, self.draft.as_bytes()).ok()?;
         let source = match (self.stamp, self.new) {
-            (Some(stamp), _) => PackSource::library(stamp),
-            (None, true) => PackSource::New,
-            (None, false) => PackSource::Embedded,
+            (Some(stamp), _) => CompanionSource::library(stamp),
+            (None, true) => CompanionSource::New,
+            (None, false) => CompanionSource::Embedded,
         };
-        (draft.id == base.pack.id).then_some(RestoredPack { base, source, draft })
+        (draft.id() == base.id()).then_some(RestoredCompanion { base, source, draft })
     }
 }
 
@@ -109,7 +111,8 @@ impl Record {
             path,
             base: session.saved_file().ok()?,
             draft: session.draft_file().ok()?,
-            pack: PackPart::of(session)?,
+            pack: CompanionPart::of(session, Companion::IconPack)?,
+            app_icons: CompanionPart::of(session, Companion::AppIcons)?,
         })
     }
 
@@ -123,11 +126,16 @@ impl Record {
             Some(path) => ThemeSource::file(path.as_path(), self.stamp),
             None => ThemeSource::library(self.stamp),
         };
-        let pack = match &self.pack {
-            Some(part) => Some(part.restore()?),
-            None => None,
-        };
-        (base.theme.id.as_str() == self.source && draft.theme.id == base.theme.id).then(|| ThemeSession::restored(base, source, draft.theme, pack))
+        let mut companions = Vec::new();
+        for (part, companion) in [(&self.pack, Companion::IconPack), (&self.app_icons, Companion::AppIcons)] {
+            if let Some(part) = part {
+                companions.push(part.restore(companion)?);
+            }
+        }
+        if base.theme.id.as_str() != self.source || draft.theme.id != base.theme.id {
+            return None;
+        }
+        ThemeSession::restored(base, source, draft.theme, companions)
     }
 }
 

@@ -174,3 +174,49 @@ fn a_pack_draft_is_restored_with_its_theme() {
     assert!(session.step(craft_behavior::edit_history::Step::Undo));
     assert!(!session.is_dirty(), "one undo step takes both drafts back");
 }
+
+/// A draft whose app-icon set and pack both have changes comes back with both drafts over their saved versions, as
+/// one undo step with the theme draft.
+#[trial]
+fn an_app_icon_draft_is_restored_with_its_theme() {
+    use craft_theme::app_icons::{AppIconsEdit, Drawing};
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("shared.json");
+    let mut value: serde_json::Value = serde_json::from_str(crate::fixtures::THEME).unwrap();
+    value["icon_pack"] = "rounded".into();
+    value["app_icons"] = "aurora".into();
+    value["embedded"] = serde_json::json!({
+        "icon_pack": {"schema": "craft-icon-pack", "schema_version": 1, "id": "rounded", "version": 1, "icons": {"close": "<svg/>"}},
+        "app_icons": {"schema": "craft-app-icons", "schema_version": 1, "id": "aurora", "version": 1,
+            "apps": {"photocraft": {"master": {"svg": "<svg id='lib'/>"}}}}
+    });
+    let text = value.to_string();
+    std::fs::write(&path, &text).unwrap();
+    let file = craft_theme::format::parse_shared(text.as_bytes()).unwrap();
+    let stamp = craft_theme_store::FileStamp::of_file(&path).expect("the file is stamped");
+    let mut sessions = Sessions::default();
+    let session = sessions.open(ThemeSession::file(file, path.as_path(), stamp));
+    let app = craft_theme::AppId::parse("pdfcraft").unwrap();
+    let edit = AppIconsEdit::SetMaster { app: app.clone(), drawing: Drawing::Svg(Arc::from("<svg id='new'/>")) };
+    session.edit(SessionEdit::app_icons(edit, "Replace app icon")).unwrap();
+    let edit = craft_theme::icon_pack::PackEdit::SetIcon { name: "search".to_owned(), svg: Arc::from("<svg id='new'/>") };
+    session.edit(SessionEdit::pack(edit, "Replace icon")).unwrap();
+    let (set, pack) = (session.app_icons().as_deref().cloned(), session.pack().as_deref().cloned());
+    {
+        let mut drafts = Drafts::open(dir.path()).unwrap();
+        let jobs = ManualJobs::new();
+        let start = Instant::now();
+        drafts.tick(start, &sessions, &jobs);
+        drafts.tick(start + INTERVAL, &sessions, &jobs);
+        assert_eq!(jobs.run_all(), 1);
+    }
+    let mut restored = Drafts::open(dir.path()).unwrap().restore(&NoPickFiles::default());
+    assert_eq!(restored.len(), 1, "the draft is restored");
+    let session = &mut restored[0];
+    assert_eq!(session.app_icons().as_deref().cloned(), set, "the set draft");
+    assert_eq!(session.pack().as_deref().cloned(), pack, "the pack draft");
+    assert!(session.app_icons_saved().as_ref().is_some_and(|saved| !saved.apps.contains_key(&app)), "over the set's saved version");
+    assert!(session.step(craft_behavior::edit_history::Step::Undo));
+    assert!(!session.is_dirty(), "one undo step takes every draft back");
+}

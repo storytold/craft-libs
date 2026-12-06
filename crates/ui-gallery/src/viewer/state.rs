@@ -12,8 +12,9 @@ use crate::chrome::GallerySpecs;
 use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
-use craft_theme::{AccentSeeds, AppId, AppSizes, IconPackId, Rgba, ThemeDef, ThemeId};
+use craft_theme::{AccentSeeds, AppIconSetId, AppId, AppSizes, IconPackId, Rgba, ThemeDef, ThemeId};
 use craft_theme_editor::{RootTheme, SessionKey, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_icon_packs};
+use craft_theme_store::ShownSets;
 use craft_ui::contract::{Level, MemoProps, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
@@ -150,10 +151,11 @@ pub struct Viewer {
     shown: SessionKey,
     /// Whether the theme workspace shows the open draft in the editor's own chrome too, by putting it at the root.
     pub show_edits: bool,
-    /// The library icon packs the shown theme names, in its saved version and its draft, as the body last derived them.
-    shown_packs: Arc<Vec<IconPackId>>,
-    /// `shown_packs` changed since the host last asked the suite for them.
-    shown_packs_moved: bool,
+    /// The library icon packs and app-icon sets the shown theme names, in its saved version and its draft, as the body
+    /// last derived them.
+    shown_sets: Arc<ShownSets>,
+    /// `shown_sets` changed since the host last asked the suite for them.
+    shown_sets_moved: bool,
     /// The icon packs the shown draft draws from, as the body last derived them: the library packs with the session's
     /// pack draft in place.
     draft_packs: Arc<IconPacks>,
@@ -205,8 +207,8 @@ impl Viewer {
             wanted_file: None,
             shown: SessionKey::Theme(ThemeId::suite_default()),
             show_edits: false,
-            shown_packs: Arc::default(),
-            shown_packs_moved: false,
+            shown_sets: Arc::default(),
+            shown_sets_moved: false,
             draft_packs: Arc::default(),
             root_draft: None,
             dock: Arc::new(layout::default_components()),
@@ -306,10 +308,10 @@ impl Viewer {
         self.shown = SessionKey::Theme(self.env.theme_id().clone());
     }
 
-    /// Derives the library icon packs the shown theme names, its saved version and its draft (or the listed theme while
-    /// no session is open), from those tracked values: the value is built again only when one of them changes, and
-    /// [`take_shown_packs`](Self::take_shown_packs) hands it on only when it differs.
-    pub(crate) fn derive_shown_packs(&mut self, ctx: &egui::Context) {
+    /// Derives the library icon packs and app-icon sets the shown theme names, its saved version and its draft (or the
+    /// listed theme while no session is open), from those tracked values: the value is built again only when one of
+    /// them changes, and [`take_shown_sets`](Self::take_shown_sets) hands it on only when it differs.
+    pub(crate) fn derive_shown_sets(&mut self, ctx: &egui::Context) {
         let session = self.themes.sessions.get(&self.shown);
         let key = ShownThemes {
             shown: &self.shown,
@@ -317,7 +319,7 @@ impl Viewer {
             draft: session.map(ThemeSession::draft),
             list: &self.theme_list,
         };
-        let packs = craft_ui::runtime::derived::derived(ctx, egui::Id::NULL.with("craft-ui-gallery.shown-packs"), &key, || {
+        let sets = craft_ui::runtime::derived::derived(ctx, egui::Id::NULL.with("craft-ui-gallery.shown-sets"), &key, || {
             let themes: Vec<&ThemeDef> = match session {
                 Some(session) => vec![&**session.saved(), &**session.draft()],
                 None => match &self.shown {
@@ -325,17 +327,15 @@ impl Viewer {
                     _ => Vec::new(),
                 },
             };
-            let mut ids: Vec<IconPackId> = Vec::new();
-            for id in themes.into_iter().filter_map(|theme| theme.icon_pack.as_ref()).filter(|id| !id.is_builtin()) {
-                if !ids.contains(id) {
-                    ids.push(id.clone());
-                }
-            }
-            ids
+            let mut packs: Vec<&IconPackId> = themes.iter().filter_map(|theme| theme.icon_pack.as_ref()).collect();
+            packs.dedup();
+            let mut app_icons: Vec<&AppIconSetId> = themes.iter().filter_map(|theme| theme.app_icons.as_ref()).collect();
+            app_icons.dedup();
+            ShownSets::new(packs, app_icons)
         });
-        if !Arc::ptr_eq(&packs, &self.shown_packs) {
-            self.shown_packs_moved |= *packs != *self.shown_packs;
-            self.shown_packs = packs;
+        if !Arc::ptr_eq(&sets, &self.shown_sets) {
+            self.shown_sets_moved |= *sets != *self.shown_sets;
+            self.shown_sets = sets;
         }
     }
 
@@ -351,9 +351,9 @@ impl Viewer {
         }
     }
 
-    /// The library icon packs the shown theme names, once each time they change.
-    pub(crate) fn take_shown_packs(&mut self) -> Option<&[IconPackId]> {
-        std::mem::take(&mut self.shown_packs_moved).then_some(self.shown_packs.as_slice())
+    /// The library icon packs and app-icon sets the shown theme names, once each time they change.
+    pub(crate) fn take_shown_sets(&mut self) -> Option<ShownSets> {
+        std::mem::take(&mut self.shown_sets_moved).then(|| (*self.shown_sets).clone())
     }
 
     /// The scope the preview and the components centre resolve their tokens under: the open draft, while the session is
@@ -484,7 +484,7 @@ impl Browser {
     }
 }
 
-/// What the shown theme's icon packs are derived from: the shown document, its session's saved theme and draft, and the
+/// What the shown theme's library sets are derived from: the shown document, its session's saved theme and draft, and the
 /// library listing.
 #[derive(Clone, Copy, MemoProps)]
 struct ShownThemes<'a> {

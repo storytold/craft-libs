@@ -33,7 +33,7 @@ mod words;
 pub use apps::Apps;
 pub use basics::Basics;
 pub use browser::TokenBrowser;
-pub use changes::Changes;
+pub use changes::{Changes, CompanionRow};
 pub use detail::{Editing, TokenDetail};
 pub use document::{
     ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, Place, ShownDocument, ThemeCommands,
@@ -49,8 +49,10 @@ pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList,
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
 pub use problems::{Problems, ProblemsOutput, ShownAppearance};
 pub use rows::Row;
-pub use session::{EditRefused, PackSource, SessionEdit, SessionKey, Sessions, ThemeSession, ThemeSource};
-pub use subject::{Pick, ThemeSubject, ThemeWorkspace, draft_icon_packs, explained};
+pub use session::{
+    Companion, CompanionEdit, CompanionFile, CompanionSource, EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession, ThemeSource,
+};
+pub use subject::{Pick, SuiteApp, ThemeSubject, ThemeWorkspace, draft_icon_packs, explained};
 pub use words::{appearance_words, count_words};
 
 /// The stories this crate registers for the integration binary.

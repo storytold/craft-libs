@@ -1,8 +1,9 @@
 //! The theme as a document: New, Open, Save, Save As, Duplicate and Add to library over the suite library and theme
 //! files outside it, with the name and conflict dialogs they ask.
 //!
-//! A document is the theme and the library pack it names. Save of a library theme writes the pack first, when it has
-//! changes, then the theme, each against its stamp; a theme file outside the library carries its pack inside it.
+//! A document is the theme and the library icon pack and app-icon set it names (its companions). Save of a library
+//! theme writes each companion with changes first, in order, then the theme, each against its stamp; a failed
+//! companion save stops the rest. A theme file outside the library carries its companions inside it.
 //!
 //! The host holds one [`ThemeDocuments`] and drives it from its frame:
 //!
@@ -16,10 +17,9 @@
 //! the host discards ([`Drafts::discard`](crate::Drafts::discard)).
 
 use crate::listing::{RootTheme, ThemeLibrary, ThemeList};
-use crate::session::{PackSource, SessionKey, Sessions, ThemeSession, ThemeSource};
+use crate::session::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
 use craft_host::{Files, PickId, PickRequest, Picked, WriteIntent};
 use craft_theme::format::{self, ThemeFile};
-use craft_theme::icon_pack::IconPackFile;
 use craft_theme::{AppIconSetId, IconPackId, ModePins, ModeSeeds, ThemeDef, ThemeId, Variants, app_icons, builtins, icon_pack};
 use craft_theme_store::{FileStamp, Op, OpOutput, StoreError, SuiteClient};
 use craft_ui::choice::Segmented;
@@ -65,6 +65,47 @@ impl ThemeCommands {
     /// Every document command, in menu order.
     pub const ALL: [ThemeCommands; 6] =
         [ThemeCommands::New, ThemeCommands::Open, ThemeCommands::Save, ThemeCommands::SaveAs, ThemeCommands::Duplicate, ThemeCommands::AddToLibrary];
+}
+
+/// Writes the companion `file` as `text` over its library file, against `stamp`; false while a save of its kind runs.
+fn save_to_library(suite: &mut SuiteClient, file: &CompanionFile, text: Arc<[u8]>, stamp: FileStamp) -> bool {
+    match file {
+        CompanionFile::IconPack(file) => suite.save_icon_pack(file.pack.id.clone(), text, stamp),
+        CompanionFile::AppIcons(file) => suite.save_app_icons(file.set.id.clone(), text, stamp),
+    }
+}
+
+/// The answer to the library save of a companion of kind `companion`: its id and how it went.
+fn take_saved(suite: &mut SuiteClient, companion: Companion) -> Option<(String, Result<FileStamp, StoreError>)> {
+    match companion {
+        Companion::IconPack => suite.take_saved_pack().map(|(id, result)| (id.as_str().to_owned(), result)),
+        Companion::AppIcons => suite.take_saved_app_icons().map(|(id, result)| (id.as_str().to_owned(), result)),
+    }
+}
+
+/// The store operation that adds `bytes` as a new library file of kind `companion`, under a free id.
+fn import_op(companion: Companion, bytes: Arc<[u8]>) -> Op {
+    match companion {
+        Companion::IconPack => Op::ImportPack { bytes, as_copy: true },
+        Companion::AppIcons => Op::ImportAppIcons { bytes, as_copy: true },
+    }
+}
+
+/// The id a companion import gave the new file.
+fn imported_id(output: &OpOutput) -> Option<&str> {
+    match output {
+        OpOutput::ImportedPack(id) => Some(id.as_str()),
+        OpOutput::ImportedAppIcons(id) => Some(id.as_str()),
+        _ => None,
+    }
+}
+
+/// The stamp of the library file `id` of kind `companion`, once the library lists it.
+fn library_stamp(snapshot: &craft_theme_store::Snapshot, companion: Companion, id: &str) -> Option<FileStamp> {
+    match companion {
+        Companion::IconPack => snapshot.packs.iter().find(|entry| entry.id.as_str() == id).map(|entry| entry.stamp),
+        Companion::AppIcons => snapshot.app_icon_sets.iter().find(|entry| entry.id.as_str() == id).map(|entry| entry.stamp),
+    }
 }
 
 /// The id of a theme named `name`: lowercase ASCII letters and digits, every other run one `-`, at most 64 bytes.
@@ -215,12 +256,12 @@ impl StackDialog for NameDialog {
 }
 
 /// The question a save asks when another app changed the file it writes, in the platform's order: for a theme Reload,
-/// Overwrite, Save As… or Cancel; for the icon pack a theme names, Overwrite or Cancel (taking the pack's file as it
-/// is now would drop pack edits from the history the theme edits share).
+/// Overwrite, Save As… or Cancel; for a companion the theme names, Overwrite or Cancel (taking the companion's file as
+/// it is now would drop its edits from the history the theme edits share).
 pub struct ConflictDialog {
     id: DialogId,
     name: String,
-    pack: bool,
+    companion: Option<Companion>,
     open: bool,
 }
 
@@ -235,8 +276,8 @@ const CONFLICT_ANSWERS: [ConflictAnswer; 4] = [
     (Some(ConflictChoice::SaveAs), "Save As…", DialogRole::Alternative),
 ];
 
-/// The answers to a pack's conflict, in the order given to the prompt.
-const PACK_CONFLICT_ANSWERS: [ConflictAnswer; 2] =
+/// The answers to a companion's conflict, in the order given to the prompt.
+const COMPANION_CONFLICT_ANSWERS: [ConflictAnswer; 2] =
     [(Some(ConflictChoice::Overwrite), "Overwrite", DialogRole::Destructive), (None, "Cancel", DialogRole::Cancel)];
 
 impl StackDialog for ConflictDialog {
@@ -248,14 +289,17 @@ impl StackDialog for ConflictDialog {
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ConflictChoice>> {
         let message = format!("Another app changed “{}” since it was opened or saved.", self.name);
-        let (table, title, paragraph): (&[ConflictAnswer], _, _) = if self.pack {
-            (&PACK_CONFLICT_ANSWERS, "The icon pack changed on disk", "Overwrite replaces it with your version. Cancel leaves both as they are.")
-        } else {
-            (
+        let (table, title, paragraph): (&[ConflictAnswer], _, _) = match self.companion {
+            Some(companion) => (
+                &COMPANION_CONFLICT_ANSWERS,
+                format!("The {} changed on disk", companion.noun()),
+                "Overwrite replaces it with your version. Cancel leaves both as they are.",
+            ),
+            None => (
                 &CONFLICT_ANSWERS,
-                "The theme changed on disk",
+                "The theme changed on disk".to_owned(),
                 "Reload shows the file as it is now and drops your changes. Overwrite replaces it with your version. Save As keeps both.",
-            )
+            ),
         };
         let answers: Vec<FooterButton> = table.iter().map(|(_, label, role)| FooterButton::new(*label, *role)).collect();
         let shown = Prompt::new(title, message).paragraph(paragraph).answers(answers).opened(Bind::bound(&mut self.open)).show(ui);
@@ -386,27 +430,28 @@ enum Landing {
     Browser { request: PickRequest },
 }
 
-/// What follows a pack save once the pack is written.
-enum AfterPack {
-    /// Save of the document's theme (which writes nothing more when the theme has no changes).
+/// What follows a companion save once the companion is written.
+enum After {
+    /// Save of the document: the companions after it, then its theme (which writes nothing more when nothing has
+    /// changes).
     Save(SessionKey),
-    /// The import of a new theme that names the pack (Save As into the library).
+    /// The import of a new theme that names the companions (Save As into the library), after the companions after it.
     Import(Made),
 }
 
-/// A pack on its way to the library: the document whose draft it is, the file written, and what follows.
-struct PackSaving {
+/// A companion on its way to the library: the document whose draft it is, the file written, and what follows.
+struct CompanionSaving {
     key: SessionKey,
-    file: IconPackFile,
-    then: AfterPack,
+    file: CompanionFile,
+    then: After,
 }
 
 /// A save whose file another app changed, waiting for the conflict dialog's answer.
 enum Conflict {
     /// The theme of the document.
     Theme(SessionKey),
-    /// The pack a library theme names.
-    Pack(PackSaving),
+    /// A companion a library theme names.
+    Companion(CompanionSaving),
 }
 
 /// A theme file waiting for library sets to embed: the export requests it sent, by set.
@@ -434,12 +479,12 @@ pub struct ThemeDocuments {
     saving: Option<(ThemeId, ThemeFile)>,
     /// Theme files waiting for the library's copies of the sets they name.
     embedding: Vec<Embedding>,
-    /// The library pack save in flight.
-    pack_saving: Option<PackSaving>,
-    /// New packs on their way into the library, by import request.
-    pack_imports: BTreeMap<u64, PackSaving>,
-    /// New packs the store imported under the id given, waiting for the library to list them with their stamps.
-    pack_listing: Vec<(PackSaving, IconPackId)>,
+    /// The library companion save in flight.
+    companion_saving: Option<CompanionSaving>,
+    /// New companions on their way into the library, by import request.
+    companion_imports: BTreeMap<u64, CompanionSaving>,
+    /// New companions the store imported under the id given, waiting for the library to list them with their stamps.
+    companion_listing: Vec<(CompanionSaving, String)>,
 }
 
 impl ThemeDocuments {
@@ -459,7 +504,7 @@ impl ThemeDocuments {
             ThemeCommands::Save => {
                 session.is_some_and(|session| !session.is_read_only() && session.is_dirty())
                     && self.saving.is_none()
-                    && !self.is_saving_pack()
+                    && !self.is_saving_companion()
                     && !self.is_embedding(shown)
             }
             ThemeCommands::SaveAs | ThemeCommands::Duplicate => session.is_some(),
@@ -467,8 +512,8 @@ impl ThemeDocuments {
         }
     }
 
-    fn is_saving_pack(&self) -> bool {
-        self.pack_saving.is_some() || !self.pack_imports.is_empty() || !self.pack_listing.is_empty()
+    fn is_saving_companion(&self) -> bool {
+        self.companion_saving.is_some() || !self.companion_imports.is_empty() || !self.companion_listing.is_empty()
     }
 
     fn is_embedding(&self, key: &SessionKey) -> bool {
@@ -579,29 +624,19 @@ impl ThemeDocuments {
         };
         match place {
             Place::Library => {
-                // The new theme names the pack draft, so the pack is written first, as Save writes it.
+                // The new theme names the companions' drafts, so they are written first, as Save writes them.
                 if let Some((from, session)) = save_as
-                    && session.path().is_none()
-                    && let Some(pack) = session.pack_to_save()
+                    && let Some((file, source)) = session.next_to_save(None)
                 {
-                    match pack {
-                        Ok((file, _)) => {
-                            let source = session.pack_source().cloned();
-                            self.save_pack(cx.suite, source, PackSaving { key: from, file, then: AfterPack::Import(made) }, &mut out);
-                        }
-                        Err(error) => out.notes.push(format!("The icon pack cannot be written: {error}")),
-                    }
+                    self.save_companion(cx.suite, source, CompanionSaving { key: from, file, then: After::Import(made) }, &mut out);
                     return out;
                 }
                 self.import(cx.suite, made.text, Then::Show(made.from));
             }
             Place::Elsewhere => {
-                // A theme file outside the library carries the pack draft.
-                if let Some((_, session)) = save_as
-                    && let Some(pack) = session.embedded_pack()
-                    && made.file.theme.icon_pack.as_ref() == Some(&pack.pack.id)
-                {
-                    made.file.embedded.icon_pack = Some(pack);
+                // A theme file outside the library carries the companions' drafts.
+                if let Some((_, session)) = save_as {
+                    session.embed_drafts(&mut made.file);
                 }
                 let name = format!("{}.json", made.file.theme.id.as_str());
                 let mut request =
@@ -627,9 +662,9 @@ impl ThemeDocuments {
         let (Some(conflict), Some(choice)) = (self.conflict.take(), choice) else { return out };
         let key = match conflict {
             Conflict::Theme(key) => key,
-            Conflict::Pack(saving) => {
+            Conflict::Companion(saving) => {
                 if choice == ConflictChoice::Overwrite {
-                    self.overwrite_pack(saving, cx, &mut out);
+                    self.overwrite_companion(saving, cx, &mut out);
                 }
                 return out;
             }
@@ -704,7 +739,7 @@ impl ThemeDocuments {
     }
 
     fn take_store_answers(&mut self, cx: &mut DocumentCx<'_>, out: &mut DocumentsOutput) {
-        self.take_pack_answers(cx, out);
+        self.take_companion_answers(cx, out);
         if let Some((id, result)) = cx.suite.take_saved()
             && let Some((saving, file)) = self.saving.take()
         {
@@ -833,105 +868,112 @@ impl ThemeDocuments {
     fn ask_conflict(&mut self, key: &SessionKey, sessions: &Sessions) {
         let name = sessions.get(key).map(|session| session.draft().name.clone()).unwrap_or_default();
         self.conflict = Some(Conflict::Theme(key.clone()));
-        self.asked.push(DocumentDialog::Conflict(ConflictDialog { id: dialog_id("theme.conflict"), name, pack: false, open: true }));
+        self.asked.push(DocumentDialog::Conflict(ConflictDialog { id: dialog_id("theme.conflict"), name, companion: None, open: true }));
     }
 
-    fn ask_pack_conflict(&mut self, saving: PackSaving) {
-        let name = saving.file.pack.name.clone();
-        self.conflict = Some(Conflict::Pack(saving));
-        self.asked.push(DocumentDialog::Conflict(ConflictDialog { id: dialog_id("theme.conflict"), name, pack: true, open: true }));
+    fn ask_companion_conflict(&mut self, saving: CompanionSaving) {
+        let name = saving.file.name().to_owned();
+        let companion = Some(saving.file.companion());
+        self.conflict = Some(Conflict::Companion(saving));
+        self.asked.push(DocumentDialog::Conflict(ConflictDialog { id: dialog_id("theme.conflict"), name, companion, open: true }));
     }
 
-    /// Writes the pack of `saving` to the library: over its file, against the stamp it was read with, or as a new
-    /// file (the store gives a free id when the pack's is taken).
-    fn save_pack(&mut self, suite: &mut SuiteClient, source: Option<PackSource>, saving: PackSaving, out: &mut DocumentsOutput) {
-        let text = match icon_pack::write(&saving.file) {
+    /// Writes the companion of `saving`, from `source`, to the library: over its file, against the stamp it was read
+    /// with, or as a new file (the store gives a free id when its id is taken).
+    fn save_companion(&mut self, suite: &mut SuiteClient, source: CompanionSource, saving: CompanionSaving, out: &mut DocumentsOutput) {
+        let noun = saving.file.companion().noun();
+        let text = match saving.file.write() {
             Ok(text) => Arc::<[u8]>::from(text.into_bytes()),
             Err(error) => {
-                out.notes.push(format!("The icon pack cannot be written: {error}"));
+                out.notes.push(format!("The {noun} cannot be written: {error}"));
                 return;
             }
         };
         match source {
-            Some(PackSource::Library { stamp }) => {
-                if self.pack_saving.is_none() && suite.save_icon_pack(saving.file.pack.id.clone(), text, stamp) {
-                    self.pack_saving = Some(saving);
+            CompanionSource::Library { stamp } => {
+                if self.companion_saving.is_none() && save_to_library(suite, &saving.file, text, stamp) {
+                    self.companion_saving = Some(saving);
                 }
             }
-            Some(PackSource::New) => {
-                let request = suite.watch().request(Op::ImportPack { bytes: text, as_copy: true });
-                self.pack_imports.insert(request, saving);
+            CompanionSource::New => {
+                let request = suite.watch().request(import_op(saving.file.companion(), text));
+                self.companion_imports.insert(request, saving);
             }
-            _ => {}
+            CompanionSource::Embedded => {}
         }
     }
 
-    /// Overwrite, the answer to a pack's conflict: the pack written against the stamp its file has now.
-    fn overwrite_pack(&mut self, saving: PackSaving, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
-        let id = &saving.file.pack.id;
-        match cx.suite.snapshot().packs.iter().find(|entry| entry.id == *id).map(|entry| entry.stamp) {
-            Some(stamp) => self.save_pack(cx.suite, Some(PackSource::library(stamp)), saving, out),
-            None => out.notes.push(format!("The icon pack {} is no longer in the library", id.as_str())),
+    /// Overwrite, the answer to a companion's conflict: the companion written against the stamp its file has now.
+    fn overwrite_companion(&mut self, saving: CompanionSaving, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
+        match library_stamp(cx.suite.snapshot(), saving.file.companion(), saving.file.id()) {
+            Some(stamp) => self.save_companion(cx.suite, CompanionSource::library(stamp), saving, out),
+            None => out.notes.push(format!("The {} {} is no longer in the library", saving.file.companion().noun(), saving.file.id())),
         }
     }
 
-    /// Takes the answers of pack saves and imports, and goes on with what follows each written pack.
-    fn take_pack_answers(&mut self, cx: &mut DocumentCx<'_>, out: &mut DocumentsOutput) {
-        if let Some((id, result)) = cx.suite.take_saved_pack()
-            && let Some(saving) = self.pack_saving.take()
-        {
-            if saving.file.pack.id != id {
-                self.pack_saving = Some(saving);
-            } else {
-                match result {
-                    Ok(stamp) => self.pack_landed(saving, PackSource::library(stamp), cx, out),
-                    Err(StoreError::Changed(_)) => self.ask_pack_conflict(saving),
-                    Err(error) => out.notes.push(format!("The icon pack was not saved: {error}")),
-                }
+    /// Takes the answers of companion saves and imports, and goes on with what follows each written companion.
+    fn take_companion_answers(&mut self, cx: &mut DocumentCx<'_>, out: &mut DocumentsOutput) {
+        if let Some(saving) = self.companion_saving.take() {
+            match take_saved(cx.suite, saving.file.companion()) {
+                Some((id, result)) if id == saving.file.id() => match result {
+                    Ok(stamp) => self.companion_landed(saving, CompanionSource::library(stamp), cx, out),
+                    Err(StoreError::Changed(_)) => self.ask_companion_conflict(saving),
+                    Err(error) => out.notes.push(format!("The {} was not saved: {error}", saving.file.companion().noun())),
+                },
+                _ => self.companion_saving = Some(saving),
             }
         }
         let snapshot = Arc::clone(cx.suite.snapshot());
-        let requests: Vec<u64> = self.pack_imports.keys().copied().collect();
+        let requests: Vec<u64> = self.companion_imports.keys().copied().collect();
         for request in requests {
             let Some(result) = snapshot.result(request) else { continue };
-            let Some(saving) = self.pack_imports.remove(&request) else { continue };
+            let Some(saving) = self.companion_imports.remove(&request) else { continue };
             match result {
-                Ok(OpOutput::ImportedPack(id)) => self.pack_listing.push((saving, id.clone())),
-                Ok(_) => {}
-                Err(error) => out.notes.push(format!("The icon pack was not added to the library: {error}")),
+                Ok(output) => {
+                    if let Some(id) = imported_id(output) {
+                        self.companion_listing.push((saving, id.to_owned()));
+                    }
+                }
+                Err(error) => out.notes.push(format!("The {} was not added to the library: {error}", saving.file.companion().noun())),
             }
         }
-        let listing = std::mem::take(&mut self.pack_listing);
-        for (mut saving, id) in listing {
-            match snapshot.packs.iter().find(|entry| entry.id == id).map(|entry| entry.stamp) {
+        let listing = std::mem::take(&mut self.companion_listing);
+        for (saving, id) in listing {
+            match library_stamp(&snapshot, saving.file.companion(), &id) {
                 Some(stamp) => {
-                    saving.file.pack.id = id;
-                    self.pack_landed(saving, PackSource::library(stamp), cx, out);
+                    let CompanionSaving { key, file, then } = saving;
+                    if let Some(file) = file.with_id(&id) {
+                        self.companion_landed(CompanionSaving { key, file, then }, CompanionSource::library(stamp), cx, out);
+                    }
                 }
-                None => self.pack_listing.push((saving, id)),
+                None => self.companion_listing.push((saving, id)),
             }
         }
     }
 
-    /// A pack is in the library as `saving.file`, from `source`: the session takes it as the pack's saved version, and
-    /// what was waiting on it goes on.
-    fn pack_landed(&mut self, saving: PackSaving, source: PackSource, cx: &mut DocumentCx<'_>, out: &mut DocumentsOutput) {
-        let PackSaving { key, file, then } = saving;
-        let requested = cx.sessions.get(&key).and_then(|session| session.pack().as_ref().map(|pack| pack.id.clone()));
-        let id = file.pack.id.clone();
+    /// A companion is in the library as `saving.file`, from `source`: the session takes it as that companion's saved
+    /// version, and what was waiting on it goes on: the next companion with changes, then the theme.
+    fn companion_landed(&mut self, saving: CompanionSaving, source: CompanionSource, cx: &mut DocumentCx<'_>, out: &mut DocumentsOutput) {
+        let CompanionSaving { key, file, then } = saving;
+        let companion = file.companion();
+        let saved = file.clone();
         if let Some(session) = cx.sessions.get_mut(&key) {
-            session.saved_pack(file, source);
+            session.saved_companion(file, source);
         }
+        let next = cx.sessions.get(&key).and_then(|session| session.next_to_save(Some(companion)));
         match then {
-            AfterPack::Save(key) => match cx.sessions.get(&key) {
-                Some(session) if session.is_theme_dirty() => self.save(&key, reborrow(cx), out),
-                Some(session) if !session.is_dirty() => out.discarded.push(key),
+            After::Save(key) => match (next, cx.sessions.get(&key)) {
+                (Some((file, source)), _) => {
+                    self.save_companion(cx.suite, source, CompanionSaving { key: key.clone(), file, then: After::Save(key) }, out)
+                }
+                (None, Some(session)) if session.is_theme_dirty() => self.save(&key, reborrow(cx), out),
+                (None, Some(session)) if !session.is_dirty() => out.discarded.push(key),
                 _ => {}
             },
-            AfterPack::Import(mut made) => {
-                // A new pack the store gave a free id: the new theme names that one.
-                if requested.is_some_and(|requested| requested != id) && made.file.theme.icon_pack.as_ref() != Some(&id) {
-                    made.file.theme.icon_pack = Some(id);
+            After::Import(mut made) => {
+                // A new companion the store gave a free id: the new theme names that one.
+                if !saved.is_named_by(&made.file.theme) {
+                    saved.name_in(&mut made.file.theme);
                     match format::write(&made.file) {
                         Ok(text) => made.text = text,
                         Err(error) => {
@@ -940,7 +982,10 @@ impl ThemeDocuments {
                         }
                     }
                 }
-                self.import(cx.suite, made.text, Then::Show(made.from));
+                match next {
+                    Some((file, source)) => self.save_companion(cx.suite, source, CompanionSaving { key, file, then: After::Import(made) }, out),
+                    None => self.import(cx.suite, made.text, Then::Show(made.from)),
+                }
             }
         }
     }
@@ -963,17 +1008,11 @@ impl ThemeDocuments {
         };
         match (session.source().clone(), key) {
             (ThemeSource::Library { stamp }, SessionKey::Theme(id)) => {
-                if self.is_saving_pack() {
+                if self.is_saving_companion() {
                     return;
                 }
-                if let Some(pack) = session.pack_to_save() {
-                    match pack {
-                        Ok((pack, _)) => {
-                            let source = session.pack_source().cloned();
-                            self.save_pack(cx.suite, source, PackSaving { key: key.clone(), file: pack, then: AfterPack::Save(key.clone()) }, out);
-                        }
-                        Err(error) => out.notes.push(format!("The icon pack cannot be written: {error}")),
-                    }
+                if let Some((file, source)) = session.next_to_save(None) {
+                    self.save_companion(cx.suite, source, CompanionSaving { key: key.clone(), file, then: After::Save(key.clone()) }, out);
                     return;
                 }
                 if self.saving.is_none() && cx.suite.save_theme(id.clone(), Arc::from(text.into_bytes()), stamp) {

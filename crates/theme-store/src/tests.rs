@@ -6,7 +6,8 @@ use std::{fs, path::Path, time::Duration};
 use craft_theme::{AppIconSetId, ComponentSet, ContrastChoice, IconPackId, ModeChoice, MotionChoice, Selection, Size, TextSize, ThemeId, ThemePair};
 
 use crate::{
-    Accepted, FileId, FileStamp, Op, Problem, SelectionChange, SelectionError, Store, StoreError, StoreOptions, SuiteClient, SuiteDir, SuiteWatch,
+    Accepted, FileId, FileStamp, Op, Problem, SelectionChange, SelectionError, ShownSets, Store, StoreError, StoreOptions, SuiteClient, SuiteDir,
+    SuiteWatch,
     testing::{FailAt, FailingFs, SAMPLE_THEME_JSON},
 };
 
@@ -292,7 +293,7 @@ fn the_watch_follows_the_packs_the_suite_theme_names() {
 /// A pack the app shows besides its themes' own (an open draft's) is followed as the active ones are, until it is no
 /// longer named.
 #[trial]
-fn a_shown_pack_is_followed_until_it_is_no_longer_named() {
+fn shown_sets_are_followed_until_they_are_no_longer_named() {
     let tmp = tempfile::tempdir().unwrap();
     let mut store = open(tmp.path());
     store.import_icon_pack(pack_json("rounded", 1).as_bytes(), false).unwrap();
@@ -302,11 +303,11 @@ fn a_shown_pack_is_followed_until_it_is_no_longer_named() {
     assert!(versions(&client).is_empty(), "no theme names the pack");
 
     let craft = IconPackId::parse("craft.tabler").unwrap();
-    client.set_shown_packs([&pack_id("rounded"), &craft]);
+    client.set_shown(ShownSets::new([&pack_id("rounded"), &craft], []));
     assert!(client.sync());
     assert_eq!(versions(&client), [(pack_id("rounded"), 1)], "the shown pack is loaded; a built-in one is no file");
     let generation = client.watch().generation();
-    client.set_shown_packs([&pack_id("rounded")]);
+    client.set_shown(ShownSets::new([&pack_id("rounded")], []));
     assert!(!client.sync() && client.watch().generation() == generation, "the same ids change nothing");
 
     let stamp = store.pack_stamp(&pack_id("rounded")).unwrap().unwrap();
@@ -315,9 +316,15 @@ fn a_shown_pack_is_followed_until_it_is_no_longer_named() {
     client.sync();
     assert_eq!(versions(&client), [(pack_id("rounded"), 2)], "a file replaced on disk is read again");
 
-    client.set_shown_packs([]);
+    store.import_app_icons(set_json("aurora", 1).as_bytes(), false).unwrap();
+    client.set_shown(ShownSets::new([&pack_id("rounded")], [&set_id("aurora")]));
     client.sync();
-    assert!(versions(&client).is_empty(), "a pack no longer shown is dropped");
+    let sets = |client: &SuiteClient| client.snapshot().active_app_icons.iter().map(|r| r.set.id.clone()).collect::<Vec<_>>();
+    assert_eq!(sets(&client), [set_id("aurora")], "a shown app-icon set is loaded");
+
+    client.set_shown(ShownSets::default());
+    client.sync();
+    assert!(versions(&client).is_empty() && sets(&client).is_empty(), "sets no longer shown are dropped");
 }
 
 fn set_id(s: &str) -> AppIconSetId {

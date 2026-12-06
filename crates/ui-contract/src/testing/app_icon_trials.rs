@@ -136,3 +136,41 @@ fn a_theme_naming_an_app_icon_set_shows_its_entry_for_the_app() {
     // The same sets rebuilt keep their `Arc`.
     assert!(Arc::ptr_eq(&AppIconSets::follow(&sets, [&with_app, &without]), &sets));
 }
+
+/// A theme editor's preview: a scope with its own app-icon sets (the library's with the draft of a set in place) shows
+/// the draft's entry, while the root, which keeps the library sets, shows the library's; a non-square SVG is refused
+/// by the check a theme editor runs on a picked file.
+#[trial]
+fn a_scope_with_its_own_app_icon_sets_shows_the_draft_while_the_root_keeps_the_library_set() {
+    use crate::primitives::{AppIconSlot, check_app_icon_drawing};
+    let library_def = set("zz-draft-set", &[(APP, "#ff00ff")]);
+    let draft_def = set("zz-draft-set", &[(APP, "#00ff00")]);
+    let library = AppIconSets::follow(&Arc::default(), [&library_def]);
+    let draft = library.with_set(&draft_def);
+    let key_in = |sets: &AppIconSets| sets.get(&library_def.id).and_then(|set| set.get(APP)).map(|art| art.key());
+    assert_ne!(key_in(&library), key_in(&draft));
+
+    let mut frames = Frames::new();
+    frames.host(Arc::new(Host::builder(AppInfo { id: APP, name: "Icon app", version: "1.0" }).build()));
+    let theme = theme_naming("zz-draft-theme", "zz-draft-set");
+    frames.root(RootEnv::default().library_theme(Arc::clone(&theme)).app_icon_sets(Arc::clone(&library)));
+    let scope = ThemeScope::new().theme(theme).app_icon_sets(Arc::clone(&draft));
+    let seen = RefCell::new(None);
+    let show = |ui: &mut egui::Ui| {
+        let ctx = ui.ctx().clone();
+        let scoped = Env::of_root(&ctx).derive_local(|scoped| scope.apply(&ctx, scoped));
+        *seen.borrow_mut() = Some((Env::of(ui).view().app_icon().map(|art| art.key()), scoped.view().app_icon().map(|art| art.key())));
+    };
+    frames.frame(Vec::new(), show);
+    let Some((root, scoped)) = seen.borrow_mut().take() else { panic!("the frame ran") };
+    assert_eq!(root, key_in(&library), "the root shows the library set");
+    assert_eq!(scoped, key_in(&draft), "the scope shows the draft");
+    let resolves = root_token_resolves(&frames.ctx);
+    frames.idle(3, show);
+    assert_eq!(root_token_resolves(&frames.ctx), resolves, "idle frames resolve no tokens");
+
+    let wide = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 32"><rect width="64" height="32"/></svg>"#;
+    let reason = check_app_icon_drawing(AppIconSlot::Master, wide.as_bytes()).expect_err("a wide view box is refused");
+    assert!(reason.contains("not square"), "{reason}");
+    assert!(check_app_icon_drawing(AppIconSlot::Master, square_svg(64, "#ff00ff").as_bytes()).is_ok());
+}

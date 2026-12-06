@@ -7,7 +7,7 @@
 
 use craft_behavior::{IconId, keyed};
 use craft_theme::{IconPackId, SuiteChoice, ThemeId, Variants};
-use craft_theme_store::{FileId, Op, PackEntry, SelectionChange, Snapshot, StoreError, SuiteClient};
+use craft_theme_store::{AppIconsEntry, FileId, Op, PackEntry, SelectionChange, Snapshot, StoreError, SuiteClient};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CollectionEvent, Outbox, PlainData, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, Prompt, StackDialog, dialog_id};
@@ -74,6 +74,11 @@ impl LibraryState {
     pub(crate) fn naming(&self, id: &IconPackId, this: &ThemeId) -> usize {
         let Some(snapshot) = &self.snapshot else { return 0 };
         snapshot.index.iter().filter(|entry| entry.id != *this && entry.theme.icon_pack.as_ref() == Some(id)).count()
+    }
+
+    /// The library's app-icon sets, as the last snapshot lists them.
+    pub(crate) fn app_icon_sets(&self) -> &[AppIconsEntry] {
+        self.snapshot.as_ref().map_or(&[], |snapshot| &snapshot.app_icon_sets)
     }
 
     fn refusal(&self, id: &FileId) -> Option<&str> {

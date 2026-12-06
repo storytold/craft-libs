@@ -261,7 +261,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let selected = front_component(viewer).map(PanelId::component);
     let theme = viewer.open_session();
     step_session(cx, viewer, &theme);
-    viewer.derive_shown_packs(ui.ctx());
+    viewer.derive_shown_sets(ui.ctx());
     viewer.derive_draft_packs(ui.ctx());
     let scope = viewer.draft_scope();
     // A removed section or another theme takes the axis back to the base layer.
@@ -394,11 +394,17 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     }
 }
 
-/// The revisions of what the dock shows of the session of `theme`: its draft, its live value, its pack draft and the
-/// refusal.
-fn shown_models(themes: &ThemeWorkspace, theme: &SessionKey) -> Option<(Revision, Revision, Revision, Revision)> {
+/// The revisions of what the dock shows of the session of `theme`: its draft, its live value, its companions' drafts
+/// and the refusal.
+fn shown_models(themes: &ThemeWorkspace, theme: &SessionKey) -> Option<[Revision; 5]> {
     let session = themes.sessions.get(theme)?;
-    Some((session.draft().revision(), session.live().revision(), session.pack().revision(), session.refused().revision()))
+    Some([
+        session.draft().revision(),
+        session.live().revision(),
+        session.pack().revision(),
+        session.app_icons().revision(),
+        session.refused().revision(),
+    ])
 }
 
 /// The theme panels' output changed a model the dock read earlier in this pass (the draft and live value the preview
@@ -454,9 +460,9 @@ impl ShellApp for Gallery {
     }
 
     fn logic(&mut self, ctx: &egui::Context) {
-        let asked = match self.viewer.take_shown_packs() {
-            Some(packs) => {
-                self.suite.set_shown_packs(packs);
+        let asked = match self.viewer.take_shown_sets() {
+            Some(sets) => {
+                self.suite.set_shown(sets);
                 true
             }
             None => false,
@@ -475,12 +481,12 @@ impl ShellApp for Gallery {
                 ctx.request_repaint();
             }
         }
-        // The shown session takes the library pack its draft names once the suite has loaded it: when a snapshot
-        // arrives, and when the draft names other packs (the snapshot may hold them already).
+        // The shown session takes the library pack and app-icon set its draft names once the suite has loaded them: when
+        // a snapshot arrives, and when the draft names other sets (the snapshot may hold them already).
         if (synced.synced || asked)
             && let Some(session) = self.viewer.themes.sessions.get_mut(&shown)
         {
-            if session.take_packs(self.suite.snapshot()) {
+            if session.take_library_sets(self.suite.snapshot()) {
                 ctx.request_repaint();
             }
         }

@@ -85,3 +85,44 @@ fn each_bad_form_is_an_error_naming_its_entry() {
     bad_app["apps"]["Photo Craft"] = json!({ "master": { "svg": "<svg/>" } });
     assert_eq!(errors(&bad_app), [("apps.Photo Craft".to_owned(), ErrorKind::BadAppId)]);
 }
+
+/// A PNG drawing of `side` x `side` px.
+fn png_drawing(side: u32) -> Drawing {
+    let bytes = STANDARD.decode(png(side, side)).unwrap();
+    Drawing::Png(app_icons::Png::read(std::sync::Arc::from(bytes)).expect("a PNG header"))
+}
+
+/// An edit that would leave an invalid set is refused at the drawing's path, a small drawing needs an entry, and every
+/// change between two versions reverts to the saved one.
+#[test]
+fn an_app_icons_edit_that_leaves_an_invalid_set_is_refused_at_its_path_and_a_change_reverts() {
+    use app_icons::{AppIconsEdit, apply, diff};
+    let saved = app_icons::parse(set().to_string().as_bytes()).unwrap().set;
+    let photo = AppId::parse("photocraft").unwrap();
+    let pdf = AppId::parse("pdfcraft").unwrap();
+    let new = AppId::parse("wordcraft").unwrap();
+
+    let refused = apply(&saved, &AppIconsEdit::SetMaster { app: pdf.clone(), drawing: png_drawing(1023) }).expect_err("1023 px is too small");
+    let paths: Vec<(String, ErrorKind)> = refused.0.into_iter().map(|e| (e.path_string(), e.kind)).collect();
+    assert!(
+        matches!(paths.as_slice(), [(path, ErrorKind::BadValue { expected })] if path == "apps.pdfcraft.master.png" && expected.contains("1024")),
+        "{paths:?}"
+    );
+    let refused = apply(&saved, &AppIconsEdit::SetSmall { app: new.clone(), size: SmallSize::Px16, drawing: png_drawing(16) });
+    assert!(matches!(refused, Err(e) if e.0[0].kind == ErrorKind::Missing));
+
+    let mut draft = saved.clone();
+    for edit in [
+        AppIconsEdit::SetMaster { app: photo.clone(), drawing: png_drawing(2048) },
+        AppIconsEdit::RemoveSmall { app: photo.clone(), size: SmallSize::Px16 },
+        AppIconsEdit::SetSmall { app: photo.clone(), size: SmallSize::Px24, drawing: png_drawing(48) },
+        AppIconsEdit::RemoveApp { app: pdf },
+        AppIconsEdit::SetMaster { app: new, drawing: Drawing::Svg("<svg/>".into()) },
+    ] {
+        draft = apply(&draft, &edit).expect("a valid edit");
+    }
+    let changes = diff(&saved, &draft);
+    assert_eq!(changes.len(), 5, "{changes:?}");
+    let reverted = changes.iter().fold(draft, |set, change| apply(&set, &change.revert()).expect("a revert is valid"));
+    assert_eq!(reverted, saved, "reverting every change gives the saved set, unknown keys included");
+}

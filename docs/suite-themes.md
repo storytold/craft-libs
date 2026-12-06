@@ -287,15 +287,20 @@ Packs take the same lock and `library_revision` as themes. `import_icon_pack` (w
 counterparts. `delete_icon_pack` refuses a pack that a theme in either suite slot names (`InUse`);
 other themes that name it draw the default icons. Built-in ids are `BuiltIn`.
 
-A theme editor makes a new pack from a theme that names a built-in set or none: an empty pack `<theme-slug>-icons`
-whose `base` is the set the theme named, so the theme looks the same until icons are replaced. A theme editor edits a
-pack inside the theme document that names it (`craft_theme_editor::ThemeSession`): the
-session holds a draft of the pack beside the theme draft, with one undo history over both (`icon_pack::PackEdit`,
-`icon_pack::diff` for the Changes rows). Save of a library theme writes the pack first (`save_icon_pack` against its
-stamp, or `Op::ImportPack` for a new pack, whose free id the theme then names), then the theme; a pack whose file
-changed asks Overwrite or Cancel before anything is written. Several themes can name one library pack, so an edit of
-it reaches all of them. A theme file outside the library never writes the library: its pack edits are saved in its
-`embedded` copy. A draft record keeps the pack draft and its saved version beside the theme's.
+A theme editor edits the library pack and the app-icon set a theme names (its companions) inside the theme document
+(`craft_theme_editor::ThemeSession`): the session holds a draft of each beside the theme draft, with one undo history
+over all of them (`icon_pack::PackEdit` and `app_icons::AppIconsEdit`; `icon_pack::diff` and `app_icons::diff` for the
+Changes rows). It makes a new companion for a theme that names none of its kind: an empty pack `<theme-slug>-icons`
+whose `base` is the built-in set the theme named, so the theme looks the same until icons are replaced, or an empty
+set `<theme-slug>-app-icons`, so every app shows its shipped icon until one is replaced. The host asks the suite for
+the companions a shown draft names (`SuiteClient::set_shown`), which it then follows in `active_packs` and
+`active_app_icons`. Save of a library theme writes each companion with changes first, the pack and then the set
+(`save_icon_pack` or `save_app_icons` against its stamp, or `Op::ImportPack` or `Op::ImportAppIcons` for a new one,
+whose free id the theme then names), then the theme. A companion whose file changed asks Overwrite or Cancel, and
+nothing after it is written; a companion already written stays saved. Several themes can name one library pack or
+set, so an edit of it reaches all of them. A theme file outside the library never writes the library: its companion
+edits are saved in its `embedded` copies. A draft record keeps each companion's draft and saved version beside the
+theme's.
 
 ThemeCraft's Icons panel (`ThemePanel::Icons`) shows the pack's coverage (replaced catalog and registered app icons),
 how many other library themes name it, its stroke width, and a searchable grid of every icon drawn under the draft;
@@ -364,8 +369,8 @@ Apps use `SuiteWatch::open(dir, options, wake)`, which owns the store on a worke
 publishes an immutable `Snapshot` (`accepted`, `index`, `active`, `app_theme`, `packs`,
 `active_packs`, `app_icon_sets`, `active_app_icons`, `problems`, `results`, `generation`).
 `active_packs` and `active_app_icons` hold the library icon packs and app-icon sets the suite's and
-the app's themes name; `active_packs` also holds the packs named by `Op::ShownPacks`
-(`SuiteClient::set_shown_packs`), the ones an app shows besides its themes' own, such as an open draft's. The worker checks the stamp of `selection.json` and of the themes, packs and
+the app's themes name, and also those named by `Op::Shown` (`SuiteClient::set_shown`), the ones
+an app shows besides its themes' own, such as an open draft's. The worker checks the stamp of `selection.json` and of the themes, packs and
 sets in use every 500 ms, compares bytes every 10 s, and lists the library's files only when
 `library_revision` changes or on `Op::Rescan`. Each change publishes a snapshot and
 calls `wake` once.
@@ -373,7 +378,7 @@ calls `wake` once.
 Each frame the app compares `generation()` (one atomic load) with its cache key and rebuilds its
 styles only when it changed. Changes go through `request(Op)`: `Update`, `Import`, `Save`,
 `Delete`, `Export`, their icon pack counterparts `ImportPack`, `SavePack`, `DeletePack` and
-`ExportPack`, `Rescan`, `AppTheme` and `ShownPacks`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
+`ExportPack`, `Rescan`, `AppTheme` and `Shown`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
 runs without a thread, applying each request before it returns.
 
 The lock file and revision protocol follow

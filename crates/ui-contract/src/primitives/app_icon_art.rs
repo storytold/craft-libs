@@ -7,7 +7,6 @@ use craft_host::AppIconSource;
 use craft_svg::tree::draw::tiny_skia;
 use craft_theme::app_icons::{AppIcon, AppIconSetDef, Drawing, MAX_PNG_MASTER_SIDE, MAX_SMALL_SCALE, Png, SmallSize};
 use egui::{Color32, ColorImage, IconData};
-use std::fmt::Display;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
@@ -18,26 +17,29 @@ const WINDOW_ICON_SIDE: u32 = 256;
 /// How far a view box may be from square, as a share of its larger side, and still count as square.
 const SQUARE_TOLERANCE: f32 = 1e-3;
 
-/// What a drawing is checked as.
-#[derive(Clone, Copy)]
-enum Slot {
+/// Which drawing of an app icon a drawing is checked as: the master, or the drawing for one small size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AppIconSlot {
+    /// The full-colour master.
     Master,
+    /// The drawing for a small size.
     Small(SmallSize),
 }
 
-impl Slot {
+impl AppIconSlot {
     /// The largest side a PNG drawing in this slot may have.
     fn max_png_side(self) -> u32 {
         match self {
-            Slot::Master => MAX_PNG_MASTER_SIDE,
-            Slot::Small(size) => size.px() * MAX_SMALL_SCALE,
+            AppIconSlot::Master => MAX_PNG_MASTER_SIDE,
+            AppIconSlot::Small(size) => size.px() * MAX_SMALL_SCALE,
         }
     }
 
     fn name(self) -> String {
         match self {
-            Slot::Master => "master".to_owned(),
-            Slot::Small(size) => format!("{} px drawing", size.key()),
+            AppIconSlot::Master => "master".to_owned(),
+            AppIconSlot::Small(size) => format!("{} px drawing", size.key()),
         }
     }
 }
@@ -92,10 +94,10 @@ impl AppIconArt {
 
 /// The icon of `master` and `small` (labelled `what` in log lines), each drawing checked once.
 fn build(what: &str, master: Arc<[u8]>, small: impl IntoIterator<Item = (SmallSize, Arc<[u8]>)>) -> Option<AppIconArt> {
-    let master = checked(what, Slot::Master, master)?;
+    let master = checked(what, AppIconSlot::Master, master)?;
     let mut drawings: [Option<Art>; 3] = [None, None, None];
     for (size, bytes) in small {
-        drawings[small_index(size)] = checked(what, Slot::Small(size), bytes);
+        drawings[small_index(size)] = checked(what, AppIconSlot::Small(size), bytes);
     }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     hash_art(&master, &mut hasher);
@@ -112,29 +114,44 @@ fn hash_art(art: &Art, hasher: &mut impl Hasher) {
     }
 }
 
-/// `bytes` as a drawing for `slot`: a PNG whose header gives a square image within the slot's limit, or an SVG the
-/// bounded parser takes whose view box is square. Anything else is left out with a log line.
-fn checked(what: &str, slot: Slot, bytes: Arc<[u8]>) -> Option<Art> {
-    let refuse = |reason: &dyn Display| {
-        log::warn!("{what}: the {} is left out: {reason}", slot.name());
-        None
-    };
-    if let Some(png) = Png::read(Arc::clone(&bytes)) {
+/// `bytes` as a drawing for `slot`, or why it is left out (with a log line naming `what`).
+fn checked(what: &str, slot: AppIconSlot, bytes: Arc<[u8]>) -> Option<Art> {
+    match drawing_kind(slot, &bytes) {
+        Ok(true) => Some(Art::Png(bytes)),
+        Ok(false) => Some(Art::Svg(bytes)),
+        Err(reason) => {
+            log::warn!("{what}: the {} is left out: {reason}", slot.name());
+            None
+        }
+    }
+}
+
+/// Whether `bytes` draw as an app icon's `slot` where the icon is shown: a PNG whose header gives a square image
+/// within the slot's largest side, or an SVG the bounded parser takes whose view box is square. The reason when not,
+/// as a sentence part ("the PNG is 900 x 1024 px, not square"). A theme editor checks a picked file with it, so it
+/// refuses what an app would leave out; the set file's own limits are [`AppIconSetDef::validate`]'s.
+pub fn check_app_icon_drawing(slot: AppIconSlot, bytes: &[u8]) -> Result<(), String> {
+    drawing_kind(slot, bytes).map(|_| ())
+}
+
+/// Whether `bytes` are a PNG (true) or an SVG (false) that draws in `slot`, or why they do not.
+fn drawing_kind(slot: AppIconSlot, bytes: &[u8]) -> Result<bool, String> {
+    if let Some(png) = Png::read(Arc::from(bytes)) {
         let limit = slot.max_png_side();
         if png.width() != png.height() {
-            return refuse(&format_args!("the PNG is {} x {} px, not square", png.width(), png.height()));
+            return Err(format!("the PNG is {} x {} px, not square", png.width(), png.height()));
         }
         if png.width() > limit {
-            return refuse(&format_args!("the PNG is {} px a side, over {limit}", png.width()));
+            return Err(format!("the PNG is {} px a side, over {limit}", png.width()));
         }
-        return Some(Art::Png(bytes));
+        return Ok(true);
     }
-    let size = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| svg_tree::parse(&bytes).map(|tree| tree.size())));
+    let size = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| svg_tree::parse(bytes).map(|tree| tree.size())));
     match size {
-        Ok(Ok(size)) if (size.width() - size.height()).abs() <= SQUARE_TOLERANCE * size.width().max(size.height()) => Some(Art::Svg(bytes)),
-        Ok(Ok(size)) => refuse(&format_args!("the SVG view box is {} x {}, not square", size.width(), size.height())),
-        Ok(Err(reason)) => refuse(&reason),
-        Err(_) => refuse(&"the SVG does not parse"),
+        Ok(Ok(size)) if (size.width() - size.height()).abs() <= SQUARE_TOLERANCE * size.width().max(size.height()) => Ok(false),
+        Ok(Ok(size)) => Err(format!("the SVG view box is {} x {}, not square", size.width(), size.height())),
+        Ok(Err(reason)) => Err(reason),
+        Err(_) => Err("the SVG does not parse".to_owned()),
     }
 }
 
@@ -205,6 +222,18 @@ fn set_key(def: &AppIconSetDef) -> u64 {
 }
 
 impl AppIconSets {
+    /// The sets with `def` added, or in place of the loaded set of its id: a theme editor's draft of a set, which its
+    /// preview shows while the root keeps the library's. Every other set keeps its `Arc`.
+    pub fn with_set(&self, def: &AppIconSetDef) -> Arc<AppIconSets> {
+        let set = Arc::new(AppIconSet::new(def));
+        let mut sets = self.sets.clone();
+        match sets.binary_search_by(|held| held.id.cmp(&def.id)) {
+            Ok(at) => sets[at] = set,
+            Err(at) => sets.insert(at, set),
+        }
+        Arc::new(AppIconSets { sets })
+    }
+
     /// The sets `defs` define, as `held` holds them where it can: `held` itself when `defs` give the same sets, and
     /// otherwise a new collection that keeps each of `held`'s sets whose content is unchanged, so only a new or
     /// changed set is built. A host calls it when its suite snapshot changes.

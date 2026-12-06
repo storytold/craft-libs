@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use craft_theme::{AppIconSetId, IconPackId, SuiteChoice, ThemeDef, ThemeId, ThemePair};
 
-use crate::{Accepted, FileKind, FileStamp, Op, OpOutput, Problem, SelectionChange, Snapshot, StoreError, SuiteWatch, watch::with_library_theme};
+use crate::{
+    Accepted, FileKind, FileStamp, Op, OpOutput, Problem, SelectionChange, ShownSets, Snapshot, StoreError, SuiteWatch, watch::with_library_theme,
+};
 
 /// Saves of one kind of library file, one at a time: the save in flight and the answer not yet taken.
 #[derive(Debug)]
@@ -86,8 +88,8 @@ pub struct SuiteClient {
     pack_save: SaveSlot<IconPackId>,
     app_icons_save: SaveSlot<AppIconSetId>,
     app_theme: Option<ThemePair>,
-    /// The library packs last sent with [`Op::ShownPacks`].
-    shown_packs: Vec<IconPackId>,
+    /// The library sets last sent with [`Op::Shown`].
+    shown: ShownSets,
     /// Open couldn't read `selection.json`: changes wait in the queue for the worker's first
     /// snapshot instead of merging against a state nobody read.
     hold: bool,
@@ -111,7 +113,7 @@ impl SuiteClient {
             pack_save: SaveSlot::default(),
             app_icons_save: SaveSlot::default(),
             app_theme,
-            shown_packs: Vec::new(),
+            shown: ShownSets::default(),
             hold,
         }
     }
@@ -329,14 +331,13 @@ impl SuiteClient {
         }
     }
 
-    /// The library icon packs the app shows besides its themes' own, such as the pack an open draft names: the watch
-    /// follows them in [`Snapshot::active_packs`](crate::Snapshot::active_packs). Built-in `craft.` ids are left out.
-    /// Sent to the watch only when the ids change.
-    pub fn set_shown_packs<'a>(&mut self, ids: impl IntoIterator<Item = &'a IconPackId>) {
-        let ids: Vec<IconPackId> = ids.into_iter().filter(|id| !id.is_builtin()).cloned().collect();
-        if ids != self.shown_packs {
-            self.shown_packs = ids.clone();
-            self.watch.request(Op::ShownPacks(ids));
+    /// The library sets the app shows besides its themes' own, such as those an open draft names: the watch follows
+    /// them in [`Snapshot::active_packs`](crate::Snapshot::active_packs) and
+    /// [`Snapshot::active_app_icons`](crate::Snapshot::active_app_icons). Sent to the watch only when they change.
+    pub fn set_shown(&mut self, shown: ShownSets) {
+        if shown != self.shown {
+            self.shown = shown.clone();
+            self.watch.request(Op::Shown(shown));
         }
     }
 

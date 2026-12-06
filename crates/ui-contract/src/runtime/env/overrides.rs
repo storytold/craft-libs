@@ -6,7 +6,7 @@ use super::host_words::overlaid_words;
 use super::tokens::{same_def, tokens_for};
 use super::{Env, Restore, Scoped};
 use crate::runtime::egui::child;
-use crate::style::IconPacks;
+use crate::style::{AppIconSets, IconPacks};
 use craft_behavior::MotionMode;
 use craft_i18n::{Direction, WordRows, Words};
 use craft_theme::{AccentSeeds, Contrast, ControlSize, Mode, Size, ThemeDef};
@@ -27,6 +27,7 @@ pub struct ThemeScope {
     contrast: Option<Contrast>,
     density: Option<Size>,
     icon_packs: Option<Arc<IconPacks>>,
+    app_icon_sets: Option<Arc<AppIconSets>>,
 }
 
 impl ThemeScope {
@@ -81,6 +82,14 @@ impl ThemeScope {
         self
     }
 
+    /// Takes app-icon sets from `sets` in place of the inherited ones: a theme editor's draft of a set, which its
+    /// preview's app icons show while the root keeps the library's. The token cache keys the sets by their `Arc`, so a
+    /// caller keeps one `Arc` per version of the sets.
+    pub fn app_icon_sets(mut self, sets: Arc<AppIconSets>) -> Self {
+        self.app_icon_sets = Some(sets);
+        self
+    }
+
     /// Puts the scope's tokens into `scoped`.
     pub(crate) fn apply(&self, ctx: &Context, scoped: &mut Scoped) {
         let mut inputs = (*scoped.token_inputs).clone();
@@ -105,6 +114,9 @@ impl ThemeScope {
         if let Some(packs) = &self.icon_packs {
             inputs.icon_packs = Arc::clone(packs);
         }
+        if let Some(sets) = &self.app_icon_sets {
+            inputs.app_icon_sets = Arc::clone(sets);
+        }
         let inherited = scoped.inherited_mut();
         inherited.tokens = tokens_for(ctx, &inputs);
         inherited.token_inputs = Arc::new(inputs);
@@ -118,10 +130,8 @@ impl PartialEq for ThemeScope {
             && self.mode == other.mode
             && self.contrast == other.contrast
             && self.density == other.density
-            && match (&self.icon_packs, &other.icon_packs) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (a, b) => a.is_none() && b.is_none(),
-            }
+            && same_arc(&self.icon_packs, &other.icon_packs)
+            && same_arc(&self.app_icon_sets, &other.app_icon_sets)
     }
 }
 
@@ -134,7 +144,16 @@ impl std::fmt::Debug for ThemeScope {
             .field("contrast", &self.contrast)
             .field("density", &self.density)
             .field("icon_packs", &self.icon_packs.as_ref().map(|packs| packs.iter().map(|pack| pack.id().as_str()).collect::<Vec<_>>()))
+            .field("app_icon_sets", &self.app_icon_sets.as_ref().map(|sets| sets.iter().map(|set| set.id().as_str()).collect::<Vec<_>>()))
             .finish()
+    }
+}
+
+/// Both unset, or both the same `Arc`.
+fn same_arc<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (a, b) => a.is_none() && b.is_none(),
     }
 }
 

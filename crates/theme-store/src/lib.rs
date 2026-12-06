@@ -66,7 +66,7 @@ pub use store::{
     AppIconsEntry, AppIconsLibrary, AppIconsRecord, FileId, Imported, ImportedAppIcons, ImportedPack, LOCK_TIMEOUT, Library, PackEntry, PackLibrary,
     PackRecord, ParseCounts, Problem, Saved, Store, StoreError, StoreOptions, ThemeEntry, ThemeRecord,
 };
-pub use watch::{Op, OpOutput, RESULTS_KEPT, STAT_INTERVAL, Snapshot, SuiteWatch, VERIFY_INTERVAL};
+pub use watch::{Op, OpOutput, RESULTS_KEPT, STAT_INTERVAL, ShownSets, Snapshot, SuiteWatch, VERIFY_INTERVAL};
 
 #[cfg(test)]
 pub(crate) mod tests;

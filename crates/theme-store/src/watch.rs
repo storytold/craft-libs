@@ -114,10 +114,30 @@ pub enum Op {
     /// library ones are kept parsed in [`Snapshot::app_theme`]. `None` when it uses the suite's.
     /// Send it when that choice changes. No result: the same pair again does nothing.
     AppTheme(Option<ThemePair>),
-    /// The library icon packs the app shows besides its themes' own, such as the pack an open draft names; they are
-    /// followed in [`Snapshot::active_packs`] with the rest. Send it when they change. No result: the same ids again do
-    /// nothing.
-    ShownPacks(Vec<IconPackId>),
+    /// The library icon packs and app-icon sets the app shows besides its themes' own, such as those an open draft
+    /// names; they are followed in [`Snapshot::active_packs`] and [`Snapshot::active_app_icons`] with the rest. Send it
+    /// when they change. No result: the same ids again do nothing.
+    Shown(ShownSets),
+}
+
+/// The library sets an app shows besides its themes' own ([`Op::Shown`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ShownSets {
+    /// Icon packs.
+    pub packs: Vec<IconPackId>,
+    /// App-icon sets.
+    pub app_icons: Vec<AppIconSetId>,
+}
+
+impl ShownSets {
+    /// The packs `packs` and the app-icon sets `app_icons`; built-in `craft.` ids are left out, as they are no files.
+    pub fn new<'a>(packs: impl IntoIterator<Item = &'a IconPackId>, app_icons: impl IntoIterator<Item = &'a AppIconSetId>) -> Self {
+        ShownSets {
+            packs: packs.into_iter().filter(|id| !id.is_builtin()).cloned().collect(),
+            app_icons: app_icons.into_iter().filter(|id| !id.is_builtin()).cloned().collect(),
+        }
+    }
 }
 
 /// What a successful [`Op`] returns.
@@ -156,13 +176,13 @@ pub struct Snapshot {
     /// The library icon packs, by file name.
     pub packs: Arc<[PackEntry]>,
     /// The library icon packs the themes in [`active`](Self::active) and [`app_theme`](Self::app_theme) name and those
-    /// named by [`Op::ShownPacks`], each once: re-read when a file changes, gone once its file is deleted, so the theme
+    /// shown ([`Op::Shown`]), each once: re-read when a file changes, gone once its file is deleted, so the theme
     /// draws the default icons.
     pub active_packs: Vec<PackRecord>,
     /// The library app-icon sets, by file name.
     pub app_icon_sets: Arc<[AppIconsEntry]>,
-    /// The library app-icon sets the themes in [`active`](Self::active) and [`app_theme`](Self::app_theme) name, each
-    /// once: re-read when a file changes, gone once its file is deleted, so apps show their shipped icons.
+    /// The library app-icon sets the themes in [`active`](Self::active) and [`app_theme`](Self::app_theme) name and
+    /// those shown ([`Op::Shown`]), each once: re-read when a file changes, gone once its file is deleted, so apps show their shipped icons.
     pub active_app_icons: Vec<AppIconsRecord>,
     /// Files and folders the store could not use.
     pub problems: Vec<Problem>,
@@ -869,9 +889,9 @@ struct Engine {
     app_theme: Followed<ThemeRecord>,
     /// The library packs the suite's and the app's themes name, and the shown ones.
     active_packs: Followed<PackRecord>,
-    /// The packs named by [`Op::ShownPacks`].
-    shown_packs: Vec<IconPackId>,
-    /// The library app-icon sets the suite's and the app's themes name.
+    /// The sets named by [`Op::Shown`].
+    shown: ShownSets,
+    /// The library app-icon sets the suite's and the app's themes name, and the shown ones.
     active_app_icons: Followed<AppIconsRecord>,
     watcher_problem: Option<Problem>,
     results: VecDeque<(u64, Result<OpOutput, StoreError>)>,
@@ -893,7 +913,7 @@ impl Engine {
             suite_theme: Followed::new(true),
             app_theme: Followed::new(false),
             active_packs: Followed::new(false),
-            shown_packs: Vec::new(),
+            shown: ShownSets::default(),
             active_app_icons: Followed::new(false),
             watcher_problem: None,
             results: VecDeque::new(),
@@ -929,15 +949,20 @@ impl Engine {
             .records()
             .chain(self.app_theme.records())
             .map(|r| r.theme.icon_pack.clone())
-            .chain(self.shown_packs.iter().cloned().map(Some))
+            .chain(self.shown.packs.iter().cloned().map(Some))
             .collect();
         self.active_packs.follow(named.iter().map(Option::as_ref))
     }
 
     /// Follows the library app-icon sets the themes in use name, as [`follow_packs`](Self::follow_packs) does packs.
     fn follow_app_icons(&mut self) -> bool {
-        let named: Vec<Option<AppIconSetId>> =
-            self.suite_theme.records().chain(self.app_theme.records()).map(|r| r.theme.app_icons.clone()).collect();
+        let named: Vec<Option<AppIconSetId>> = self
+            .suite_theme
+            .records()
+            .chain(self.app_theme.records())
+            .map(|r| r.theme.app_icons.clone())
+            .chain(self.shown.app_icons.iter().cloned().map(Some))
+            .collect();
         self.active_app_icons.follow(named.iter().map(Option::as_ref))
     }
 
@@ -982,8 +1007,8 @@ impl Engine {
                 self.settle(false);
                 return;
             }
-            Op::ShownPacks(ids) => {
-                self.shown_packs = ids;
+            Op::Shown(shown) => {
+                self.shown = shown;
                 self.settle(false);
                 return;
             }

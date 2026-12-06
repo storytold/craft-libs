@@ -386,6 +386,158 @@ impl AppIconSetDef {
     }
 }
 
+/// One edit of a set's drawings: the edits a theme editor makes, each one undo step.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum AppIconsEdit {
+    /// Draws app `app`'s master with `drawing`, adding an entry for the app when it has none.
+    SetMaster {
+        /// The app.
+        app: AppId,
+        /// The drawing.
+        drawing: Drawing,
+    },
+    /// Draws app `app` at `size` with `drawing`; the app must have an entry.
+    SetSmall {
+        /// The app.
+        app: AppId,
+        /// The size.
+        size: SmallSize,
+        /// The drawing.
+        drawing: Drawing,
+    },
+    /// Removes app `app`'s drawing for `size`, so the master shows there.
+    RemoveSmall {
+        /// The app.
+        app: AppId,
+        /// The size.
+        size: SmallSize,
+    },
+    /// Makes `icon` app `app`'s entry, as it was in a saved set.
+    SetApp {
+        /// The app.
+        app: AppId,
+        /// The entry.
+        icon: AppIcon,
+    },
+    /// Removes app `app`'s entry, so the app shows its shipped icon.
+    RemoveApp {
+        /// The app.
+        app: AppId,
+    },
+}
+
+/// `set` with `edit` made. Fails with [`AppIconSetDef::validate`]'s errors when the result is not a valid set (a
+/// drawing over its limit, a PNG of the wrong size), or with `Missing` at `apps.<app>.master` for a small drawing of
+/// an app without an entry.
+pub fn apply(set: &AppIconSetDef, edit: &AppIconsEdit) -> Result<AppIconSetDef, FormatErrors> {
+    let mut after = set.clone();
+    match edit {
+        AppIconsEdit::SetMaster { app, drawing } => match after.apps.get_mut(app) {
+            Some(icon) => icon.master = drawing.clone(),
+            None => {
+                after.apps.insert(app.clone(), AppIcon::new(drawing.clone()));
+            }
+        },
+        AppIconsEdit::SetSmall { app, size, drawing } => match after.apps.get_mut(app) {
+            Some(icon) => {
+                icon.sizes.insert(*size, drawing.clone());
+            }
+            None => {
+                let path = vec!["apps".to_owned(), app.as_str().to_owned(), "master".to_owned()];
+                return Err(FormatErrors(vec![FormatError { path, kind: ErrorKind::Missing }]));
+            }
+        },
+        AppIconsEdit::RemoveSmall { app, size } => {
+            if let Some(icon) = after.apps.get_mut(app) {
+                icon.sizes.remove(size);
+            }
+        }
+        AppIconsEdit::SetApp { app, icon } => {
+            after.apps.insert(app.clone(), icon.clone());
+        }
+        AppIconsEdit::RemoveApp { app } => {
+            after.apps.remove(app);
+        }
+    }
+    after.validate()?;
+    Ok(after)
+}
+
+/// One difference between two versions of a set.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum AppIconsChange {
+    /// An app has an entry in only one of the two: added or removed.
+    App {
+        /// The app.
+        app: AppId,
+        /// The entry before; none when the app showed its shipped icon.
+        saved: Option<AppIcon>,
+        /// The entry after; none when the app shows its shipped icon.
+        draft: Option<AppIcon>,
+    },
+    /// The master of an app with an entry in both differs.
+    Master {
+        /// The app.
+        app: AppId,
+        /// The drawing before.
+        saved: Drawing,
+        /// The drawing after.
+        draft: Drawing,
+    },
+    /// The drawing of an app with an entry in both differs at one size: added, replaced or removed.
+    Small {
+        /// The app.
+        app: AppId,
+        /// The size.
+        size: SmallSize,
+        /// The drawing before; none when the master showed there.
+        saved: Option<Drawing>,
+        /// The drawing after; none when the master shows there.
+        draft: Option<Drawing>,
+    },
+}
+
+impl AppIconsChange {
+    /// The edit that sets this difference back to the saved value.
+    pub fn revert(&self) -> AppIconsEdit {
+        match self {
+            AppIconsChange::App { app, saved: Some(icon), .. } => AppIconsEdit::SetApp { app: app.clone(), icon: icon.clone() },
+            AppIconsChange::App { app, saved: None, .. } => AppIconsEdit::RemoveApp { app: app.clone() },
+            AppIconsChange::Master { app, saved, .. } => AppIconsEdit::SetMaster { app: app.clone(), drawing: saved.clone() },
+            AppIconsChange::Small { app, size, saved: Some(drawing), .. } => {
+                AppIconsEdit::SetSmall { app: app.clone(), size: *size, drawing: drawing.clone() }
+            }
+            AppIconsChange::Small { app, size, saved: None, .. } => AppIconsEdit::RemoveSmall { app: app.clone(), size: *size },
+        }
+    }
+}
+
+/// The differences from `saved` to `draft`, by app: an app in only one of them is one change; otherwise its master,
+/// then each size.
+pub fn diff(saved: &AppIconSetDef, draft: &AppIconSetDef) -> Vec<AppIconsChange> {
+    let mut out = Vec::new();
+    let apps: std::collections::BTreeSet<&AppId> = saved.apps.keys().chain(draft.apps.keys()).collect();
+    for app in apps {
+        match (saved.apps.get(app), draft.apps.get(app)) {
+            (Some(before), Some(after)) => {
+                if before.master != after.master {
+                    out.push(AppIconsChange::Master { app: app.clone(), saved: before.master.clone(), draft: after.master.clone() });
+                }
+                for size in SmallSize::ALL {
+                    let (was, now) = (before.sizes.get(&size), after.sizes.get(&size));
+                    if was != now {
+                        out.push(AppIconsChange::Small { app: app.clone(), size, saved: was.cloned(), draft: now.cloned() });
+                    }
+                }
+            }
+            (before, after) => out.push(AppIconsChange::App { app: app.clone(), saved: before.cloned(), draft: after.cloned() }),
+        }
+    }
+    out
+}
+
 fn drawing_value(drawing: &Drawing) -> Value {
     let mut map = Map::new();
     match drawing {

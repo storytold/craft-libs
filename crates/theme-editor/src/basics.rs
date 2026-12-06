@@ -6,10 +6,10 @@ use crate::session::SessionEdit;
 use craft_color_ui::ui::ColorPopover;
 use craft_theme::edit::{Edit, Key, Meta, Seed, ShapeField, ShapeValue, Value, read, seed_of};
 use craft_theme::{
-    AppId, ContrastIntent, Edge, EdgeSeed, Explained, IconPackId, KnobShape, RESERVED_PREFIX, RadiusOffset, RadiusSet, Rgba, ShapeSeed, Size,
-    ThemeDef, Variants, WellShape,
+    AppIconSetId, AppId, ContrastIntent, Edge, EdgeSeed, Explained, IconPackId, KnobShape, RESERVED_PREFIX, RadiusOffset, RadiusSet, Rgba, ShapeSeed,
+    Size, ThemeDef, Variants, WellShape,
 };
-use craft_theme_store::PackEntry;
+use craft_theme_store::{AppIconsEntry, PackEntry};
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Gap, Pattern, Props, Scroll, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, Help};
@@ -57,18 +57,21 @@ pub struct Basics<'a> {
     /// The library's icon packs, which the Icons select offers after the built-in sets.
     #[prop]
     packs: &'a [PackEntry],
+    /// The library's app-icon sets, which the App icons select offers.
+    #[prop]
+    app_icon_sets: &'a [AppIconsEntry],
 }
 
 impl<'a> Basics<'a> {
     /// The basics of `theme`, with the pins `explained` (its committed draft explained) applies, edited in `layer`,
     /// with the Size preset `size` as the shape a theme value replaces.
     pub fn new(theme: &'a ThemeDef, explained: &'a Explained, layer: &'a EditLayer, size: Size) -> Self {
-        Basics { theme, explained, layer, size, read_only: None, refused: None, packs: &[] }
+        Basics { theme, explained, layer, size, read_only: None, refused: None, packs: &[], app_icon_sets: &[] }
     }
 
     /// Shows the form across the room offered, scrolling. Returns the edits made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let Basics { theme, explained, layer, size, read_only, refused, packs } = self;
+        let Basics { theme, explained, layer, size, read_only, refused, packs, app_icon_sets } = self;
         let form = Form { theme, explained, layer, size, refused };
         let mut out = Vec::new();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
@@ -77,7 +80,7 @@ impl<'a> Basics<'a> {
                 form.theme_section(ui, &mut out);
                 form.seeds_section(ui, &mut out);
                 form.shape_section(ui, &mut out, None, "Shape");
-                form.icons_section(ui, packs, &mut out);
+                form.icons_section(ui, packs, app_icon_sets, &mut out);
             });
         });
         out
@@ -309,9 +312,10 @@ impl Form<'_> {
         );
     }
 
-    /// The Icons select: Default, the built-in sets, then the library's packs by name; a pack the theme names that is
-    /// not installed shows its id with a note.
-    fn icons_section(&self, ui: &mut Ui, packs: &[PackEntry], out: &mut Vec<SessionEdit>) {
+    /// The Icons select: Default, the built-in sets, then the library's packs by name; and the App icons select:
+    /// Default (each app's shipped icon), then the library's app-icon sets by name. A pack or set the theme names that
+    /// is not installed shows its id with a note.
+    fn icons_section(&self, ui: &mut Ui, packs: &[PackEntry], sets: &[AppIconsEntry], out: &mut Vec<SessionEdit>) {
         let pack = self.theme.icon_pack.clone();
         let mut entries = vec![Entry::new(None, "Default")];
         for set in IconSet::ALL {
@@ -336,6 +340,26 @@ impl Form<'_> {
                 |ui| {
                     let shown = Select::new("Icons", Bind::given(pack.clone()), &entries).show(ui);
                     out.extend(session_edits(&shown.events, "Icons", |v: &Option<IconPackId>| Some(Edit::SetMeta(Meta::IconPack(v.clone())))));
+                },
+            );
+            let set = self.theme.app_icons.clone();
+            let mut entries = vec![Entry::new(None, "Default")];
+            for listed in sets {
+                entries.push(Entry::new(Some(listed.id.clone()), listed.name.clone()));
+            }
+            if let Some(id) = &set
+                && !sets.iter().any(|listed| listed.id == *id)
+            {
+                entries.push(Entry::new(Some(id.clone()), format!("{} (not installed)", id.as_str())));
+            }
+            self.field(
+                ui,
+                "App icons",
+                None,
+                |key| *key == Key::AppIcons,
+                |ui| {
+                    let shown = Select::new("App icons", Bind::given(set.clone()), &entries).show(ui);
+                    out.extend(session_edits(&shown.events, "App icons", |v: &Option<AppIconSetId>| Some(Edit::SetMeta(Meta::AppIcons(v.clone())))));
                 },
             );
         });

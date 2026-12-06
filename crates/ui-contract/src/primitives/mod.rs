@@ -1,6 +1,7 @@
 //! Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 
 mod app_icon_art;
+pub use app_icon_art::{AppIconSlot, check_app_icon_drawing};
 mod auto_scroll_mark;
 pub mod backdrop;
 mod color_ranges;

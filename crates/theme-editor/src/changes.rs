@@ -1,7 +1,9 @@
-//! The Changes panel: every difference between the saved theme and the draft, and between the saved pack the theme
-//! names and its draft, each with a Revert, and the set of tokens the diff touches, which the token browser marks.
+//! The Changes panel: every difference between the saved theme and the draft, and between the saved version of each
+//! companion the theme names (its icon pack and app-icon set) and its draft, each with a Revert, and the set of tokens
+//! the diff touches, which the token browser marks.
 
 use super::words::{change_words, value_color, value_text};
+use craft_theme::app_icons::{self, AppIconSetDef, AppIconsChange, Drawing};
 use craft_theme::edit::{Change, Key, Value, diff};
 use craft_theme::icon_pack::{self, IconPackDef, PackChange};
 use craft_theme::variant::Tone;
@@ -40,20 +42,36 @@ pub(crate) fn changes(ctx: &Context, subject: &ChangesSubject<'_>) -> Arc<Vec<Ch
     craft_ui::runtime::derived::derived(ctx, changes_id(), subject, || diff(subject.saved, subject.draft))
 }
 
-/// The pack draft and the pack's saved version, both tracked.
+/// The companions' drafts and saved versions, all tracked.
 #[derive(Clone, Copy, MemoProps)]
-pub(crate) struct PackChangesSubject<'a> {
-    pub(crate) draft: &'a Tracked<Option<Arc<IconPackDef>>>,
-    pub(crate) saved: &'a Tracked<Option<Arc<IconPackDef>>>,
+pub(crate) struct CompanionChangesSubject<'a> {
+    pub(crate) pack: &'a Tracked<Option<Arc<IconPackDef>>>,
+    pub(crate) pack_saved: &'a Tracked<Option<Arc<IconPackDef>>>,
+    pub(crate) icons: &'a Tracked<Option<Arc<AppIconSetDef>>>,
+    pub(crate) icons_saved: &'a Tracked<Option<Arc<AppIconSetDef>>>,
 }
 
-/// The differences between the saved pack and the pack draft, built once per pair of values; none without a pack.
-pub(crate) fn pack_changes(ctx: &Context, subject: &PackChangesSubject<'_>) -> Arc<Vec<PackChange>> {
-    craft_ui::runtime::derived::derived(ctx, Id::NULL.with("craft-theme-editor.pack-changes"), subject, || {
-        match (&**subject.saved, &**subject.draft) {
-            (Some(saved), Some(draft)) => icon_pack::diff(saved, draft),
-            _ => Vec::new(),
+/// One difference in a companion: what changed, the saved value and the draft value in words, and the edit that
+/// reverts it.
+#[derive(Clone, Debug)]
+pub struct CompanionRow {
+    words: String,
+    saved: String,
+    draft: String,
+    revert: SessionEdit,
+}
+
+/// The differences between each companion's saved version and its draft, pack first, built once per set of values.
+pub(crate) fn companion_changes(ctx: &Context, subject: &CompanionChangesSubject<'_>) -> Arc<Vec<CompanionRow>> {
+    craft_ui::runtime::derived::derived(ctx, Id::NULL.with("craft-theme-editor.companion-changes"), subject, || {
+        let mut rows = Vec::new();
+        if let (Some(saved), Some(draft)) = (&**subject.pack_saved, &**subject.pack) {
+            rows.extend(icon_pack::diff(saved, draft).iter().map(pack_row));
         }
+        if let (Some(saved), Some(draft)) = (&**subject.icons_saved, &**subject.icons) {
+            rows.extend(app_icons::diff(saved, draft).iter().map(app_icons_row));
+        }
+        rows
     })
 }
 
@@ -74,9 +92,9 @@ pub(crate) fn changed_tokens(changes: &[Change]) -> HashSet<ColorToken> {
 #[derive(Pattern, Props)]
 pub struct Changes<'a> {
     changes: &'a [Change],
-    /// The differences in the pack the theme names.
+    /// The differences in the companions the theme names.
     #[prop]
-    pack_changes: &'a [PackChange],
+    companion_changes: &'a [CompanionRow],
     /// Why the session takes no edits: the buttons show disabled, under the reason.
     #[prop]
     read_only: Option<ReadOnly>,
@@ -88,19 +106,19 @@ pub struct Changes<'a> {
 impl<'a> Changes<'a> {
     /// The panel over `changes`, the differences in a session.
     pub fn new(changes: &'a [Change]) -> Self {
-        Changes { changes, pack_changes: &[], read_only: None, refused: None }
+        Changes { changes, companion_changes: &[], read_only: None, refused: None }
     }
 
     /// Shows the panel across the room offered, scrolling. The edits the user made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let Changes { changes, pack_changes, read_only, refused } = self;
+        let Changes { changes, companion_changes, read_only, refused } = self;
         let mut out = Vec::new();
         let enabled = read_only.is_none();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
             if let Some(why) = read_only {
                 Notice::new(Tone::Info, why.notice()).show(ui);
             }
-            let count = changes.len() + pack_changes.len();
+            let count = changes.len() + companion_changes.len();
             let line = match count {
                 0 => "No changes".to_owned(),
                 1 => "1 change from the saved theme".to_owned(),
@@ -113,8 +131,8 @@ impl<'a> Changes<'a> {
             for (at, change) in changes.iter().enumerate() {
                 change_row(ui, at, change, enabled, refused, &mut out);
             }
-            for (at, change) in pack_changes.iter().enumerate() {
-                pack_row(ui, changes.len() + at, change, enabled, &mut out);
+            for (at, row) in companion_changes.iter().enumerate() {
+                companion_row(ui, changes.len() + at, row, enabled, &mut out);
             }
         });
         out
@@ -142,34 +160,58 @@ fn change_row(ui: &mut Ui, at: usize, change: &Change, enabled: bool, refused: O
     });
 }
 
-/// One difference in the pack: `saved to draft` in words, and Revert.
-fn pack_row(ui: &mut Ui, at: usize, change: &PackChange, enabled: bool, out: &mut Vec<SessionEdit>) {
-    let (words, saved, draft) = pack_change_words(change);
+/// One difference in a companion: `saved to draft` in words, and Revert.
+fn companion_row(ui: &mut Ui, at: usize, row: &CompanionRow, enabled: bool, out: &mut Vec<SessionEdit>) {
+    let CompanionRow { words, saved, draft, revert } = row;
     Field::new(words.clone()).show(ui, |ui, _| {
         Row::new().wrap(true).show(ui, |ui, _| {
             Text::new(saved.clone()).show(ui);
             Text::new("to").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             Text::new(draft.clone()).show(ui);
-            let revert = Button::new(format!("Revert {words}")).painted("Revert").id_salt(at).enabled(enabled).show(ui);
-            if clicked(&revert) {
-                out.push(SessionEdit::pack(change.revert(), format!("Revert {words}")));
+            let button = Button::new(format!("Revert {words}")).painted("Revert").id_salt(at).enabled(enabled).show(ui);
+            if clicked(&button) {
+                out.push(revert.clone());
             }
         });
     });
 }
 
-/// A pack difference in words: what changed, the saved value and the draft value.
-fn pack_change_words(change: &PackChange) -> (String, String, String) {
+/// A pack difference as a row.
+fn pack_row(change: &PackChange) -> CompanionRow {
     let width = |width: &Option<f32>| width.map_or_else(|| "as drawn".to_owned(), |width| format!("{width}"));
     let drawing = |svg: &Option<Arc<str>>| if svg.is_some() { "pack drawing" } else { "fallback" }.to_owned();
-    match change {
+    let (words, saved, draft) = match change {
         PackChange::StrokeWidth { saved, draft } => ("Icon stroke width".to_owned(), width(saved), width(draft)),
         PackChange::Icon { name, saved, draft } => {
             let draft = if saved.is_some() && draft.is_some() { "new drawing".to_owned() } else { drawing(draft) };
             (format!("Icon {name}"), drawing(saved), draft)
         }
         _ => ("Icon pack".to_owned(), String::new(), String::new()),
-    }
+    };
+    let revert = SessionEdit::pack(change.revert(), format!("Revert {words}"));
+    CompanionRow { words, saved, draft, revert }
+}
+
+/// An app-icon set difference as a row.
+fn app_icons_row(change: &AppIconsChange) -> CompanionRow {
+    let drawing = |drawing: &Drawing| match drawing {
+        Drawing::Svg(_) => "SVG drawing".to_owned(),
+        Drawing::Png(png) => format!("PNG, {} px", png.width()),
+    };
+    let (words, saved, draft) = match change {
+        AppIconsChange::App { app, saved, draft } => {
+            let entry = |icon: &Option<app_icons::AppIcon>| icon.as_ref().map_or_else(|| "shipped icon".to_owned(), |icon| drawing(&icon.master));
+            (format!("App icon of {}", app.as_str()), entry(saved), entry(draft))
+        }
+        AppIconsChange::Master { app, saved, draft } => (format!("App icon of {}", app.as_str()), drawing(saved), drawing(draft)),
+        AppIconsChange::Small { app, size, saved, draft } => {
+            let small = |small: &Option<Drawing>| small.as_ref().map_or_else(|| "master".to_owned(), drawing);
+            (format!("App icon of {} at {} px", app.as_str(), size.px()), small(saved), small(draft))
+        }
+        _ => ("App icons".to_owned(), String::new(), String::new()),
+    };
+    let revert = SessionEdit::app_icons(change.revert(), format!("Revert {words}"));
+    CompanionRow { words, saved, draft, revert }
 }
 
 /// A value: its colour chip when it is a colour, and its text.

@@ -5,7 +5,7 @@
 
 use crate::apps::Apps;
 use crate::basics::Basics;
-use crate::changes::{Changes, ChangesSubject, PackChangesSubject, changed_tokens, changes, pack_changes};
+use crate::changes::{Changes, ChangesSubject, CompanionChangesSubject, changed_tokens, changes, companion_changes};
 use crate::detail::Editing;
 use crate::editing::{EditLayer, ReadOnly, Refusal};
 use crate::icon_sheet::IconSheet;
@@ -140,10 +140,15 @@ impl<'a> ThemePanels<'a> {
             }
             ThemePanel::Changes => {
                 let subject = ChangesSubject { draft: session.draft(), saved: session.saved() };
-                let pack = PackChangesSubject { draft: session.pack(), saved: session.pack_saved() };
+                let companions = CompanionChangesSubject {
+                    pack: session.pack(),
+                    pack_saved: session.pack_saved(),
+                    icons: session.app_icons(),
+                    icons_saved: session.app_icons_saved(),
+                };
                 let read_only = ReadOnly::of(session.source());
                 let edits = Outbox::new(&mut self.edits);
-                let props = ChangesProps { subject, pack, read_only, refused, edits };
+                let props = ChangesProps { subject, companions, read_only, refused, edits };
                 let _ = MemoView::new(id, props, changes_view).show(ui);
             }
             ThemePanel::AppSizes => {
@@ -328,7 +333,8 @@ struct BasicsProps<'a> {
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
-    /// The library listing, whose packs the Icons select offers; none for the Apps panel, which has no Icons select.
+    /// The library listing, whose packs and app-icon sets the Icons section offers; none for the Apps panel, which has
+    /// no Icons section.
     library: Option<&'a Tracked<crate::library::LibraryState>>,
     edits: Outbox<'a, SessionEdit>,
 }
@@ -340,7 +346,7 @@ fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
     let shown = (***live).as_deref().unwrap_or(subject.theme());
     let mut basics = Basics::new(shown, &explained, &layer, subject.appearance.size);
     if let Some(library) = library {
-        basics = basics.packs(library.packs());
+        basics = basics.packs(library.packs()).app_icon_sets(library.app_icon_sets());
     }
     if let Some(read_only) = *read_only {
         basics = basics.read_only(read_only);
@@ -375,7 +381,7 @@ fn apps_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
 #[derive(MemoProps)]
 struct ChangesProps<'a> {
     subject: ChangesSubject<'a>,
-    pack: PackChangesSubject<'a>,
+    companions: CompanionChangesSubject<'a>,
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
@@ -383,10 +389,10 @@ struct ChangesProps<'a> {
 }
 
 fn changes_view(props: &mut ChangesProps<'_>, ui: &mut Ui) {
-    let ChangesProps { subject, pack, read_only, refused, edits } = props;
+    let ChangesProps { subject, companions, read_only, refused, edits } = props;
     let diff = changes(ui.ctx(), subject);
-    let pack_diff = pack_changes(ui.ctx(), pack);
-    let mut panel = Changes::new(&diff).pack_changes(&pack_diff);
+    let companion_diff = companion_changes(ui.ctx(), companions);
+    let mut panel = Changes::new(&diff).companion_changes(&companion_diff);
     if let Some(read_only) = *read_only {
         panel = panel.read_only(read_only);
     }
