@@ -28,7 +28,7 @@ use crate::runtime::env::{AppValues, BodyMode, Env, Label, RevealEdge, ShellCx, 
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::frame::{note_shell, request_repaint_after, shell_root, take_chrome_toggles};
 use crate::runtime::memory::{self, sub};
-use crate::runtime::overlay::{CloseReason, OpenFilter, any_open, open_popups, request_close};
+use crate::runtime::overlay::{CloseReason, OpenFilter, any_open, open_popups, request_close_when_shown};
 use crate::runtime::pointer;
 use crate::runtime::windows::{WindowAction, WindowHost};
 use crate::shell::Slot;
@@ -912,9 +912,10 @@ impl<'a, S> AppShell<'a, S> {
             ) {
                 request_repaint_after(&ctx, delay);
             }
-            // A list or menu opened in a panel the pointer hid closes with it, choosing nothing.
+            // A list or menu opened in a panel the pointer hid closes with it, choosing nothing. The panel does not run
+            // while hidden, so the close waits for it: the popup is closed when the panel shows again.
             for popup in kept.reveal.take_closing() {
-                request_close(&ctx, popup, CloseReason::Requested);
+                request_close_when_shown(&ctx, popup, CloseReason::Requested);
             }
 
             // Every shown slot's rect and the body's, before any slot runs. Slots that a reveal shows in body-only mode
