@@ -205,6 +205,18 @@ pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64) -> Result<
     platform::encoded(&mut offer.state, mime, limit)
 }
 
+/// The clipboard's bitmap read by the platform's own code, at most `limit` bytes of pixels, or `None`
+/// where arboard reads it (everywhere but Windows).
+pub(super) fn read_image(offer: &mut Offer, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
+    #[cfg(windows)]
+    return Some(platform::read_image(&mut offer.state, limit));
+    #[cfg(not(windows))]
+    {
+        let _ = (offer, limit);
+        None
+    }
+}
+
 /// The MIME names of the formats on offer.
 pub(super) fn formats(offer: &mut Offer) -> Vec<String> {
     platform::formats(&mut offer.state)
