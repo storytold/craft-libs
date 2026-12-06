@@ -208,6 +208,12 @@ fn hash_of(key: &ColumnKey) -> u64 {
     super::key_hash(key)
 }
 
+/// The part of `rect` inside `into` across: a span outside it keeps its place at the nearer edge with no width.
+fn clamp_x(rect: Rect, into: Rect) -> Rect {
+    let x = rect.min.x.clamp(into.min.x, into.max.x);
+    Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, into.max.x), rect.y_range())
+}
+
 impl Header {
     /// Step 4: the columns in their display order and the header's session memory. A `bound` layout (the
     /// collection's `column_layout`) is the arrangement; the session memory keeps the menu and the resizes.
@@ -415,10 +421,7 @@ impl Header {
         let left = if rtl { area.max.x + offset - wide } else { area.min.x - offset };
         let mut flow = Flow::new(Rect::from_min_size(Pos2::new(left, area.min.y), Vec2::new(wide, self.height)), rtl);
         // The part of `rect` in view: a cell scrolled out keeps its place in the header's roving group with no area.
-        let shown = |rect: Rect| {
-            let x = rect.min.x.clamp(view.min.x, view.max.x);
-            Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, view.max.x), rect.y_range())
-        };
+        let shown = |rect: Rect| clamp_x(rect, view);
         let words = pcx.words::<HeaderWords>();
         for (at, (spec, width)) in self.specs.iter().zip(widths).enumerate() {
             let (rect, rest) = flow.take_start(width);
@@ -438,12 +441,15 @@ impl Header {
             if let Some(tip) = spec.tip.clone().or_else(|| words.tip(spec.sortable && !hosted, spec.movable && !hosted, spec.resizable)) {
                 part.tooltip(tip);
             }
+            // The span from `start` to `end` kept inside the cell, so the grip and the remove control of a column
+            // narrower than them stay out of the cell before it.
+            let within = |start: f32, end: f32| clamp_x(Rect::from_x_y_ranges(start..=end, rect.y_range()), rect);
+            // Every removable column keeps a strip at its end outside the remove control, at most half its width; a
+            // resizable one's grip is that strip, so the two press areas do not overlap.
+            let reserve = if spec.remove.is_some() { grip.min(rect.width() / 2.0) } else { grip };
             if spec.resizable {
-                let edge = if rtl {
-                    Rect::from_min_size(rect.min, Vec2::new(grip, rect.height()))
-                } else {
-                    Rect::from_min_max(Pos2::new(rect.max.x - grip, rect.min.y), rect.max)
-                };
+                let grip = reserve;
+                let edge = if rtl { within(rect.min.x, rect.min.x + grip) } else { within(rect.max.x - grip, rect.max.x) };
                 pcx.part(GRIP.at(hash), shown(edge))
                     .sense(Sense::DRAG | Sense::CLICK)
                     .priority(HitPriority::new(HitLevel::Body, 1))
@@ -451,13 +457,9 @@ impl Header {
                     .pointer_only("Resize Column… resizes from the keyboard");
             }
             let remove = spec.remove.as_ref().map(|remove| {
-                let side = self.height.min(rect.width());
-                let end = if rtl { rect.min.x + grip } else { rect.max.x - grip };
-                let place = if rtl {
-                    Rect::from_min_max(Pos2::new(end, rect.min.y), Pos2::new(end + side, rect.max.y))
-                } else {
-                    Rect::from_min_max(Pos2::new(end - side, rect.min.y), Pos2::new(end, rect.max.y))
-                };
+                let side = self.height.min(rect.width() - reserve);
+                let end = if rtl { rect.min.x + reserve } else { rect.max.x - reserve };
+                let place = if rtl { within(end, end + side) } else { within(end - side, end) };
                 pcx.part(REMOVE.at(hash), shown(place))
                     .sense(Sense::CLICK | Sense::FOCUS)
                     .focusable()
@@ -878,7 +880,9 @@ impl Header {
                 sort: self.sort_of(&self.specs[cell.spec].key),
             })
             .collect();
-        report_header(ctx, id, cx.resolved.enabled, &cells);
+        // The cells and remove controls show only in the header's view, as `paint` clips them.
+        let clip = self.view.map_or(cx.clip, |view| cx.clip.intersect(view));
+        report_header(ctx, id, (cx.resolved.enabled, clip), &cells);
         for cell in &self.cells {
             let (Some(rect), Some(remove)) = (cell.remove, &self.specs[cell.spec].remove) else { continue };
             let name = cx.env.resolve(&remove.name).as_str().to_owned();
@@ -893,6 +897,7 @@ impl Header {
                     component: "Collection",
                     node: &node,
                     rect,
+                    clip,
                     enabled,
                     focusable: enabled,
                     clickable: enabled,
@@ -1015,7 +1020,8 @@ impl HeaderText<'_> {
         let Some(mark) = self.remove else { return };
         let draw = ui.draw();
         let draw = if mark.enabled { draw } else { draw.data(DataMode::Inactive) };
-        draw.icon(Rect::from_center_size(mark.rect.center(), Vec2::splat(cx.style.mark)), &IconSpec::svg(IconId::new("close")));
+        let side = cx.style.mark.min(mark.rect.width()).min(mark.rect.height());
+        draw.icon(Rect::from_center_size(mark.rect.center(), Vec2::splat(side)), &IconSpec::svg(IconId::new("close")));
     }
 
     /// The line of the column's end edge, inside the cell `rect`: the grip's line under the pointer and while dragged,
