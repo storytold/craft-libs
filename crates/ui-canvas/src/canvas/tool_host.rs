@@ -52,7 +52,8 @@
 //! Stand-ins: [`ToolHost::stand_in`] gives the tool a press runs while Command or Alt is held and the selected tool
 //! does not take the press, or answers it [`ToolAction::Ignored`]. The order is the momentary tool, then the Command
 //! stand-in, then the Alt stand-in, then the selected tool, and the gesture keeps the tool it began with. While the key
-//! is held and no gesture runs, hover, cursor and paint are the stand-in's. [`ToolHost::cancel`], on a host built
+//! is held and no gesture runs, hover, cursor, paint and keys are the stand-in's, unless the selected tool takes the
+//! press; one that takes it only in places lends them elsewhere ([`CanvasTool::lends`]). [`ToolHost::cancel`], on a host built
 //! with the same stand-ins and momentary set, ends a gesture with the tool that holds it, so the app never decides
 //! which tool that is.
 //!
@@ -89,7 +90,7 @@
 
 use super::frame_step;
 use super::momentary::{Momentary, MomentaryCommands, MomentaryTool};
-use super::navigate::Autoscroll;
+use super::navigate::{Autoscroll, NavigationOptions};
 use super::readout::shown as readouts_shown;
 use super::tool::{CanvasTool, DragRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
 use super::zoom_motion::{self, Steer};
@@ -673,19 +674,6 @@ impl<'m> ToolHost<'m> {
         }
         // A momentary tool takes the next press anywhere on the canvas, over the session members on its body.
         pointer::withhold_members(&ctx, pass.id, momentary_tool.is_some());
-        // With no gesture and no momentary tool, a held stand-in key makes the stand-in the tool of hover, cursor and
-        // paint while the selected tool does not take a primary press.
-        let lent = if state.gesture.is_none() && momentary_tool.is_none() && !takes_primary {
-            [StandInKey::Command, StandInKey::Alt].into_iter().find(|key| {
-                let set = match key {
-                    StandInKey::Command => command_stand_in.is_some(),
-                    StandInKey::Alt => alt_stand_in.is_some(),
-                };
-                set && held_at(*key, input.mods)
-            })
-        } else {
-            None
-        };
         let mut run = Run {
             selected: &mut *tool,
             temporary_tool,
@@ -697,6 +685,7 @@ impl<'m> ToolHost<'m> {
             momentary: momentary_tool,
             space,
             view_target: pass.scroll_bounds,
+            navigation: pass.navigation,
             canvas: pass.id,
             kind: input.kind,
             slop: input.slop,
@@ -722,6 +711,24 @@ impl<'m> ToolHost<'m> {
         };
         run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
         run.hover_scrolls = run.pick_as(None).autoscrolls_on_hover();
+        // With no gesture and no momentary tool, a held stand-in key makes the stand-in the tool of hover, cursor,
+        // paint and keys while the selected tool does not take a primary press, or lends the pointer where it is
+        // (`CanvasTool::lends`, asked after `each_pass` brought the tool up to this pass).
+        let lent = if run.state.gesture.is_none() && momentary_tool.is_none() {
+            let lends = !takes_primary || {
+                let cx = run.context(hover_pointer(&input, pass.press));
+                run.pick_as(None).lends(&cx)
+            };
+            [StandInKey::Command, StandInKey::Alt].into_iter().find(|key| {
+                let set = match key {
+                    StandInKey::Command => run.command.is_some(),
+                    StandInKey::Alt => run.alt.is_some(),
+                };
+                lends && set && held_at(*key, input.mods)
+            })
+        } else {
+            None
+        };
         run.lent = lent;
         run.glide();
         if disabled {
@@ -1156,6 +1163,8 @@ struct Run<'a, 't> {
     set: Option<&'a mut Momentary>,
     space: Option<CanvasSpace>,
     view_target: Option<ViewTarget>,
+    /// The canvas's navigation choices, for the clamp a tool applies to a view it sets itself.
+    navigation: NavigationOptions,
     /// The canvas's id: the source of the drag sessions its tool starts.
     canvas: Id,
     /// The device kind of the pass's pointer.
@@ -1185,8 +1194,8 @@ struct Run<'a, 't> {
     command: Option<&'a mut (dyn CanvasTool + 't)>,
     /// The Alt stand-in.
     alt: Option<&'a mut (dyn CanvasTool + 't)>,
-    /// The stand-in lent to hover, cursor and paint while no gesture runs (its key is held and the selected tool does
-    /// not take a primary press).
+    /// The stand-in lent to hover, cursor, paint and keys while no gesture runs (its key is held and the selected tool
+    /// does not take a primary press, or lends the pointer).
     lent: Option<StandInKey>,
     /// A press may run a stand-in: no momentary tool is in effect.
     stand_ins: bool,
@@ -1221,6 +1230,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
     fn context(&self, pointer: Option<ToolPointer>) -> ToolContext<'a> {
         let cx = ToolContext::new(self.rect, self.space)
             .view_target(self.view_target)
+            .navigation(self.navigation)
             .pointer_motion(pointer::with_pass_pointer(self.ctx, |pass| pass.moved))
             .pointer(pointer)
             .mods(self.mods)
