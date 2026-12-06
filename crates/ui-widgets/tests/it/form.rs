@@ -1,5 +1,7 @@
 //! `SliderField`: Tab visits its slider and its number field in the order a reader meets them on the row.
 
+use std::{cell::Cell, rc::Rc};
+
 use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, TooltipSpec};
 use craft_ui::form::{Field, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
@@ -127,6 +129,73 @@ fn a_click_on_a_slider_fields_label_focuses_its_number_field() {
     }
 }
 
+/// A dialog can hand the released slider to its number field without changing the default behavior in panels.
+#[trial]
+fn slider_pointer_focus_can_hand_off_to_the_number_field() {
+    for handoff in [false, true] {
+        let mut value = 20.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let slider = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0);
+            let slider = if handoff { slider.focus_after_slider() } else { slider };
+            slider.step(1.0).show(ui);
+        });
+        fixture.settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+        fixture.click(&slider).settle();
+        let role = if handoff { Role::SPIN_BUTTON } else { Role::SLIDER };
+        assert_eq!(focused(&fixture), size(role));
+        if handoff {
+            fixture.frame(vec![egui::Event::Text("25".into())]).key(Key::Enter, Modifiers::NONE).settle();
+            let tree = fixture.tree();
+            let field = tree.with_role(Role::SPIN_BUTTON)[0];
+            assert_eq!(tree.value_of(field), Some("25"));
+        }
+    }
+}
+
+#[trial]
+fn tab_after_a_slider_release_cancels_the_handoff() {
+    let mut value = 20.0;
+    let mut other_value = Some(5.0);
+    let mut fixture = Fixture::new(move |ui| {
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).focus_after_slider().show(ui);
+        NumberField::new("Other", Bind::bound(&mut other_value)).show(ui);
+    });
+    fixture.settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    fixture.press(&slider).release(&slider);
+    assert_eq!(focused(&fixture), size(Role::SLIDER), "the slider holds focus on release");
+
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), other("Other"), "the later Tab move wins");
+}
+
+#[trial]
+fn an_inert_slider_discards_its_pending_number_field_focus() {
+    let enabled = Rc::new(Cell::new(true));
+    let show_enabled = enabled.clone();
+    let mut value = 20.0;
+    let mut other_value = Some(5.0);
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).focus_after_slider().enabled(show_enabled.get()).show(ui);
+            NumberField::new("Other", Bind::bound(&mut other_value)).show(ui);
+        });
+    });
+    fixture.settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    fixture.press(&slider).release(&slider);
+    enabled.set(false);
+    fixture.settle();
+    let next = fixture.by_label("Other").expect("the other number field");
+    fixture.click(&next).settle();
+    assert_eq!(focused(&fixture), other("Other"));
+
+    enabled.set(true);
+    fixture.settle();
+    assert_eq!(focused(&fixture), other("Other"));
+}
+
 /// An enabled inline slider field's tooltip describes both its parts: the slider Tab reaches first and the number field
 /// a click on the row's label focuses.
 #[trial]
@@ -167,7 +236,7 @@ fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values()
             let model = &shown_values[current];
             let mut value = model.get();
             fn field(value: &mut f64, layout: SliderFieldLayout, current: usize) -> SliderField<'_> {
-                SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(current)
+                SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(current).focus_after_slider()
             }
             if matches!(layout, SliderFieldLayout::Inline) {
                 Field::new("Size").show(ui, |ui, _| field(&mut value, layout, current).show(ui));

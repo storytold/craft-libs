@@ -134,6 +134,9 @@ pub struct Slider<'a> {
     /// equal.
     #[prop(vis = "pub(crate)")]
     edit_target: Option<egui::IdSalt>,
+    /// Reports a completed primary pointer interaction to the composite that owns this slider.
+    #[prop(vis = "pub(crate)")]
+    pointer_release: Option<&'a mut bool>,
     /// Continuous pointer fine/coarse bindings. Keyboard, wheel and accessibility steps are independent.
     #[prop]
     pointer_modifiers: craft_behavior::DragModifiers,
@@ -206,6 +209,7 @@ impl<'a> Slider<'a> {
             key_policy: None,
             scalar_delegate: false,
             edit_target: None,
+            pointer_release: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
@@ -300,6 +304,34 @@ impl<'a> Slider<'a> {
     }
 }
 
+impl Slider<'_> {
+    fn cancel_retargeted_press(&mut self, cx: &mut Cx<'_, Self>) -> bool {
+        // A press open when the target changes, or ending in that pass, is dead until it ends: it neither moves nor sets
+        // the value of the new target.
+        let phases = [Self::THUMB, TRACK].map(|key| cx.part(key).press.phase);
+        let pressed = phases.iter().any(PressPhase::is_press);
+        let last = cx.memory::<Target>().clone();
+        let changed = last.seen && last.key != self.edit_target;
+        // A press whose button goes down in this pass starts on the new target.
+        let carried = phases.iter().any(|phase| phase.is_press() && !matches!(phase, PressPhase::Down { .. }));
+        let dead = (changed && carried) || (last.dead && pressed);
+        // Only a press still held carries the mark to the next pass, so the next press starts live.
+        let held = dead && phases.iter().any(PressPhase::button_down);
+        *cx.memory::<Target>() = Target { seen: true, key: self.edit_target, dead: held };
+        if changed {
+            cx.cancel(craft_behavior::CancelReason::HostChanged);
+        }
+        if let Some(released) = &mut self.pointer_release {
+            **released = !dead
+                && phases.iter().any(|phase| {
+                    matches!(phase, PressPhase::Release { start, .. }
+                    if start.button == craft_behavior::PointerButton::Primary)
+                });
+        }
+        dead
+    }
+}
+
 impl Component for Slider<'_> {
     const ROLE: Role = Role::SLIDER;
     const OVERLAYS: bool = false;
@@ -372,21 +404,7 @@ impl Component for Slider<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        // A press open when the target changes, or ending in that pass, is dead until it ends: it neither moves nor sets
-        // the value of the new target.
-        let phases = [Self::THUMB, TRACK].map(|key| cx.part(key).press.phase);
-        let pressed = phases.iter().any(PressPhase::is_press);
-        let last = cx.memory::<Target>().clone();
-        let changed = last.seen && last.key != self.edit_target;
-        // A press whose button goes down in this pass starts on the new target.
-        let carried = phases.iter().any(|phase| phase.is_press() && !matches!(phase, PressPhase::Down { .. }));
-        let dead = (changed && carried) || (last.dead && pressed);
-        // Only a press still held carries the mark to the next pass, so the next press starts live.
-        let held = dead && phases.iter().any(PressPhase::button_down);
-        *cx.memory::<Target>() = Target { seen: true, key: self.edit_target, dead: held };
-        if changed {
-            cx.cancel(craft_behavior::CancelReason::HostChanged);
-        }
+        let dead = self.cancel_retargeted_press(cx);
         let scale = self.track_scale();
         let bounds = (scale.min, scale.max);
         let along = self.along(cx.rect, cx.style, cx.flow);

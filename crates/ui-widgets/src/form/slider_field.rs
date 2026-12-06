@@ -8,7 +8,9 @@ use crate::contract::{
     SideLabel, Sizing, Validity, WordSetCx as _,
 };
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
+use crate::runtime::focus::{FocusRequest, is_focused};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
+use crate::runtime::memory::with_shown;
 use crate::style::{ComponentStyle, StyleCx};
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderScale, SliderThumb, TrackFace, TrackPress};
@@ -20,6 +22,12 @@ use std::ops::{Deref, RangeInclusive};
 const SHORT_RANGE: f64 = 10.0;
 const SHORT_STEP: f64 = 0.01;
 const LONG_STEP: f64 = 1.0;
+
+#[derive(Clone, Default)]
+struct PointerFocus {
+    requested_for: Option<(Option<egui::IdSalt>, egui::Id)>,
+    revision: u64,
+}
 
 /// How a slider field arranges its caption, number field and slider.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -176,6 +184,9 @@ pub struct SliderField<'a> {
     /// ([`NumberField::select_on_focus`]): a click on the value selects it, a drag across it keeps the range.
     #[prop(flag)]
     select_on_focus: bool,
+    /// Give the number field keyboard focus when a primary click or drag on the slider ends. Useful in dialogs.
+    #[prop(flag)]
+    focus_after_slider: bool,
     /// The number field writes a positive value with its sign ([`NumberField::explicit_plus`]), and a value that
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
@@ -259,6 +270,7 @@ impl<'a> SliderField<'a> {
             short: false,
             typed_range: None,
             select_on_focus: false,
+            focus_after_slider: false,
             explicit_plus: false,
             truncate_typed: false,
             edit_target: None,
@@ -647,9 +659,31 @@ impl Component for SliderField<'_> {
         let face = self.track_face.take();
         let bind = self.value.reborrow();
         let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
+        let edit_target = self.edit_target;
+        let can_focus = self.focus_after_slider && cx.resolved.enabled && !cx.resolved.read_only;
+        let pending_focus = with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
+            let requested = focus.requested_for.take().is_some_and(|(target, slider)| target == edit_target && is_focused(&cx.core.ctx, slider));
+            if !can_focus {
+                return None;
+            }
+            if requested {
+                focus.revision = focus.revision.wrapping_add(1);
+            }
+            Some((requested, focus.revision))
+        });
+        let field_view = if let Some((requested, revision)) = pending_focus {
+            // The slider already recorded the value edit. Start a fresh text session so editor Undo cannot
+            // repeat that edit instead of undoing the dialog's latest step.
+            let field_view = field_view.edit_target((edit_target, revision));
+            if requested { field_view.request_focus(FocusRequest::Take) } else { field_view }
+        } else {
+            field_view
+        };
+        let mut pointer_released = false;
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
         let slider = look.slider(&name, look.on_track(shown), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
+        let slider = if can_focus { slider.pointer_release(&mut pointer_released) } else { slider };
         let (typed, dragged) = match self.layout {
             // The label step puts the caption at the line's start and the field in the number cell at its end.
             SliderFieldLayout::Stacked => {
@@ -677,6 +711,14 @@ impl Component for SliderField<'_> {
                 (ui.child("field", place(field), field_view), dragged)
             }
         };
+        // The stacked field paints before the slider. Request focus the next time both parts have
+        // the value committed on release, so the editor selects the current value rather than the old one.
+        if pointer_released {
+            with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
+                focus.requested_for = Some((edit_target, dragged.response.id));
+            });
+            cx.core.ctx.request_repaint();
+        }
         self.out_of_range = typed.out_of_range.clone();
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {

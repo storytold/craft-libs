@@ -935,7 +935,8 @@ impl<'p> Pass<'p> {
         let default = line.param.default_value().and_then(number_of);
         let short = option.short_slider();
         let mut show = |ui: &mut Ui| {
-            let mut slider = SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout);
+            let mut slider =
+                SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).focus_after_slider();
             if short {
                 slider = slider.short(true).field_sizing(Sizing::Content);
             }
