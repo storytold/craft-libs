@@ -1885,7 +1885,7 @@ fn changing_a_derived_number_fields_edit_target_reloads_its_resting_text() {
     let field = fixture.by_label("Size").expect("the number field is shown");
     let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label is shown");
     fixture.drag_hold_at(label, Vec2::new(40.0, 0.0));
-    assert_ne!(fixture.focused(), Some(id.get()), "the caption scrub leaves the field unfocused");
+    assert!(fixture.focused_stop().is_none_or(|(stop, _)| stop != id.get()), "the caption scrub leaves the field unfocused");
     assert!(
         events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value != START)),
         "the caption scrub previews a different value"
@@ -2184,9 +2184,17 @@ fn a_blocked_body_press_losing_window_focus_keeps_the_new_number_targets_typed_d
     );
     assert_eq!(values[0].get(), Some(START), "typing and window blur leave the old target unchanged");
     fixture.frame(vec![Event::WindowFocused(true)]).settle();
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. } | EditEvent::Commit { .. })),
+        "window refocus leaves the kept draft open"
+    );
+    events.borrow_mut().clear();
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(values[1].get(), Some(23.0), "the kept draft can still be committed after window focus returns");
-    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "Enter commits the kept typing gesture");
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { after: Some(value), .. } if *value == 23.0)),
+        "Enter commits the kept typing gesture"
+    );
 }
 
 /// A blocked body press keeps keyboard focus on the field after the target changes and the pointer moves.
@@ -2856,6 +2864,14 @@ fn typing_reaches_the_new_number_target_in_the_switch_and_release_passes_of_a_he
         events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value == 23.0)),
         "switch-pass typing emits a live update while the old caption press is held"
     );
+    let typing = events
+        .borrow()
+        .iter()
+        .find_map(|event| match event {
+            EditEvent::Update { id, value: Some(value), .. } if *value == 23.0 => Some(*id),
+            _ => None,
+        })
+        .expect("the switch-pass update names its typing gesture");
     events.borrow_mut().clear();
     pass_values.borrow_mut().clear();
 
@@ -2868,10 +2884,16 @@ fn typing_reaches_the_new_number_target_in_the_switch_and_release_passes_of_a_he
     assert_eq!(values[1].get(), Some(37.0), "the new binding receives the release-pass preview live");
     assert_eq!(values[0].get(), previous, "both keyboard previews leave the old binding unchanged");
     assert!(
-        events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value == 37.0)),
-        "release-pass typing emits a live update for the new target"
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Update { id, value: Some(value), .. } if *value == 37.0 && *id == typing)),
+        "release-pass typing continues the switch-pass typing gesture"
     );
     assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the old caption release does not commit typing");
+    events.borrow_mut().clear();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { id, after: Some(value), .. } if *value == 37.0 && *id == typing)),
+        "Enter commits the same typing gesture"
+    );
 }
 
 /// Releasing an old caption scrub during a target switch lets typing update the new binding in that pass.
@@ -3188,7 +3210,10 @@ fn switching_number_targets_keeps_the_inside_caption_hit_region_aligned_with_pai
         let field = fixture.by_label("Width").expect("the switch-frame field has an accessibility node");
         assert_eq!(fixture.tree().value_of(field.node), Some("10"), "accessibility exposes the new target's value");
         // The next pass moves the switch frame's registered shapes into the record part_rect reads.
+        let max_passes = fixture.ctx().options(|options| options.max_passes);
+        fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
         fixture.frame(Vec::new());
+        fixture.ctx().options_mut(|options| options.max_passes = max_passes);
         let hit = fixture.part_rect(id.get(), InsideLabel::PART).expect("the switch-frame caption's hit region");
         assert!(hit.contains_rect(painted), "the switch-frame hit region contains its painted caption: {hit:?} {painted:?}");
         assert!(hit.center().distance(initial.center()) < 0.5, "the switch-frame hit region restores the new value's caption placement");
@@ -3220,8 +3245,10 @@ fn changing_a_number_fields_edit_target_stops_hiding_its_caption_scrub_cursor() 
     assert_eq!(cursor::current(fixture.ctx()), hidden, "the running scrub hides the pointer");
 
     target.set(1);
-    fixture.settle();
+    fixture.frame(Vec::new());
     assert_ne!(cursor::current(fixture.ctx()), hidden, "the canceled scrub leaves the pointer visible while held");
+    fixture.settle();
+    assert_ne!(cursor::current(fixture.ctx()), hidden, "the pointer stays visible after the held press settles");
     let end = label + Vec2::new(80.0, 0.0);
     fixture.frame(vec![Event::PointerMoved(end)]).settle();
     assert_ne!(cursor::current(fixture.ctx()), hidden, "further held movement leaves the pointer visible");
