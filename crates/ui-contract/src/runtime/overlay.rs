@@ -136,6 +136,8 @@ pub enum OpenFilter {
     Keys,
     /// Modal layers that wait for the user's answer: every modal layer except a progress window.
     Asks,
+    /// Every modal layer, one contained in a region (an embedded shell's) included.
+    AnyModal,
 }
 
 /// One shown egui layer.
@@ -411,6 +413,15 @@ pub fn request_close(ctx: &Context, id: Id, why: CloseReason) {
     push_close(ctx, id, why, false);
 }
 
+/// Queues a close of the layer `id` that waits for its owner however long the owner does not run: for a layer whose
+/// owner may not run in the next frames, such as a popup of a panel that hides in the same pass.
+pub fn request_close_when_shown(ctx: &Context, id: Id, why: CloseReason) {
+    if !crate::runtime::measure::effect(ctx, "overlay::request_close_when_shown") {
+        return;
+    }
+    push_close(ctx, id, why, true);
+}
+
 /// Queues a close of every popup layer of the running viewport shown last frame that a command closes
 /// (`Dismiss::commands`): its menus, dropdowns and lists, not a dock panel's flyout. The
 /// runtime's command dispatcher calls it when a key runs a command; an app whose own dispatcher runs a shortcut from the
@@ -491,6 +502,7 @@ pub fn any_open(ctx: &Context, filter: OpenFilter) -> bool {
             OpenFilter::Modal => entry.blocks_window(),
             OpenFilter::Keys => entry.takes_keys(),
             OpenFilter::Asks => entry.blocks_window() && entry.role != LayerRole::Progress,
+            OpenFilter::AnyModal => entry.rank.is_modal(),
         })
     })
 }
@@ -499,6 +511,19 @@ pub fn any_open(ctx: &Context, filter: OpenFilter) -> bool {
 /// window of a dock is not.
 pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
+}
+
+/// The popups of the running viewport shown last frame, not exiting: menus, lists and dropdowns; not modals, floating
+/// windows or bars. Each one's id, the rect it was opened from (its own rect for a float) and its rect, in screen space.
+pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
+    with_pass(ctx, |pass| {
+        pass.last
+            .iter()
+            .filter(|entry| !entry.exiting && entry.rank == Rank::Popup)
+            .map(|entry| (entry.id, entry.anchor.unwrap_or(entry.rect), entry.rect))
+            .collect()
+    })
 }
 
 /// The popups and modals of the running viewport shown last frame: whether a modal is among them, and the screen rect of
