@@ -635,11 +635,17 @@ fn several_current_items_each_show_the_mark_and_the_lead_falls_back_to_the_first
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             let list = Probe::new(SelectMode::Single).current_keys(listed.clone()).id_salt("marked");
-            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+            // Each row is named by its word, so the access tree tells which rows report themselves current.
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log).label(words.words[*key])));
         });
     };
     frames.idle(3, &mut show);
     let tree = frames.tree();
+    eprintln!(
+        "DIAG several_current_items_each_show_the_mark_and_the_lead_falls_back_to_the_first: current nodes {}, named {:?}",
+        tree.keys().into_iter().filter(|node| tree.current_of(*node)).count(),
+        tree.keys().into_iter().filter_map(|node| tree.name_of(node).map(str::to_owned)).collect::<Vec<_>>()
+    );
     let mut marked: Vec<String> =
         tree.keys().into_iter().filter(|node| tree.current_of(*node)).filter_map(|node| tree.name_of(node).map(str::to_owned)).collect();
     marked.sort_unstable();
