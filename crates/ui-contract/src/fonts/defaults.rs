@@ -77,6 +77,9 @@ fn definitions(faces: &[Face], families: &[(FontFamily, &[&str])]) -> FontDefini
 /// the suite's. The faces are stored deflated, for builds without egui's `default_fonts` (the web size gate); this
 /// crate's build script makes the copies from `fonts/inter` and `epaint_default_fonts`. An app that installs its own
 /// interface face asks for [`deflated_egui_definitions`] instead.
+///
+/// This is the starting point of [`UiFonts`](super::UiFonts), which keeps these defaults and adds the app's faces to
+/// them. Install the definitions yourself with [`load`](super::load) only to bypass `UiFonts`.
 pub fn deflated_default_definitions() -> FontDefinitions {
     let [hack, ubuntu, icons] = egui_faces();
     let faces = [("Inter-Regular", INTER_REGULAR.as_slice(), 1.0), ("Inter-SemiBold", INTER_SEMIBOLD.as_slice(), 1.0), hack, ubuntu, icons];
@@ -96,6 +99,26 @@ pub fn deflated_default_definitions() -> FontDefinitions {
 /// from [`deflated_default_definitions`]. It holds the monospace and proportional families, not the [`SEMIBOLD`] one,
 /// which is the slot of the suite's Inter SemiBold. The stored copies of Inter are neither inflated nor, in a build
 /// that never calls [`deflated_default_definitions`], linked.
+///
+/// This differs from [`UiFonts`](super::UiFonts), which keeps the suite's defaults and builds the whole fallback
+/// order (the app's faces, the craft-fonts faces for the UI language and other scripts, system fonts, emoji and egui's
+/// faces) itself. The definitions here are installed as they are, so an app adds its interface face to the
+/// proportional family itself and installs the result with [`load`](super::load):
+///
+/// ```
+/// # extern crate craft_ui_contract as craft_ui;
+/// use std::sync::Arc;
+///
+/// use craft_ui::fonts::{deflated_egui_definitions, load};
+/// use egui::{Context, FontData, FontFamily};
+///
+/// fn install_app_face(ctx: &Context, app_face: &'static [u8]) {
+///     let mut definitions = deflated_egui_definitions();
+///     definitions.font_data.insert("App-Regular".to_owned(), Arc::new(FontData::from_static(app_face)));
+///     definitions.families.entry(FontFamily::Proportional).or_default().insert(0, "App-Regular".to_owned());
+///     load(ctx, definitions);
+/// }
+/// ```
 pub fn deflated_egui_definitions() -> FontDefinitions {
     definitions(
         &egui_faces(),
