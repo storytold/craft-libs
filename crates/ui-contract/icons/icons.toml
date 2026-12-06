@@ -39,15 +39,15 @@ stroke_drawings = [
     "crop-overlay-golden-spiral", "crop-overlay-grid", "crop-overlay-thirds", "crop-overlay-triangle",
     "dash-align-corners", "dash-align-exact", "direct-select", "distribute-bottom", "distribute-hcenter",
     "distribute-horizontal", "distribute-left", "distribute-right", "distribute-top", "distribute-vcenter",
-    "distribute-vertical", "eraser-background", "eraser-magic", "extract-clip", "eye-outline", "film-audio",
-    "flip-horizontal", "flip-vertical", "font-similar", "freeform-view", "fx", "fx-box", "fx-off", "gap-horizontal",
+    "distribute-vertical", "eraser-background", "eraser-magic", "extract-clip", "extract-clip-box", "eye-outline", "film-audio",
+    "flip-horizontal", "flip-vertical", "font-similar", "freeform-view", "fx", "fx-box", "fx-large", "fx-off", "gap-horizontal",
     "gap-vertical", "go-to-in", "go-to-out", "gradient-angle", "gradient-diamond", "gradient-linear", "gradient-radial", "gradient-reflected", "gradient-swatch",
-    "insert-clip", "key-auto-bezier", "key-bezier", "key-continuous-bezier", "key-ease-in", "key-ease-out",
+    "insert-clip", "insert-clip-box", "key-auto-bezier", "key-bezier", "key-continuous-bezier", "key-ease-in", "key-ease-out",
     "key-hold", "key-linear", "key-linear-filled", "key-next", "key-previous", "keyframe-auto-bezier", "keyframe-bezier",
     "keyframe-ease-in", "keyframe-ease-out", "keyframe-easy-ease", "keyframe-hold", "keyframe-linear",
-    "lasso", "lasso-magnetic", "lasso-select", "layer-mask", "layer-template", "lift-clip", "lollipop",
-    "mark-in", "mark-out", "marker", "marquee-column", "marquee-row", "nest", "next-edit", "offline",
-    "overwrite-clip", "padding-bottom", "padding-left", "padding-right", "padding-top", "painting-symmetry",
+    "lasso", "lasso-magnetic", "lasso-select", "layer-mask", "layer-template", "lift-clip", "lift-clip-box", "lollipop",
+    "mark-in", "mark-in-brace", "mark-out", "mark-out-brace", "marker", "marquee-column", "marquee-row", "nest", "next-edit", "offline",
+    "overwrite-clip", "overwrite-clip-box", "padding-bottom", "padding-left", "padding-right", "padding-top", "painting-symmetry",
     "pen-add-anchor", "pen-curvature", "pen-delete-anchor", "pen-freeform", "previous-edit", "protractor",
     "proxy", "quick-selection", "rate-stretch", "razor", "remix", "ripple-edit", "rolling-edit",
     "route-curved", "route-elbow", "route-straight", "save-to-preset", "sequence", "skew-horizontal",
@@ -1950,6 +1950,11 @@ directional = false
 phosphor = "fx"  # drawn in Phosphor's style: no match in any set
 
 [[icon]]
+name = "fx_large"
+directional = false
+phosphor = "fx-large"  # drawn in Phosphor's style: `fx` filling the live area at a lighter stroke
+
+[[icon]]
 name = "fx_boxed"
 directional = false
 phosphor = "fx-box"  # drawn in Phosphor's style: an effect in a list, `fx` in a rounded box
@@ -2326,6 +2331,16 @@ directional = false
 phosphor = "mark-out"
 
 [[icon]]
+name = "mark_in_brace"
+directional = false
+phosphor = "mark-in-brace"
+
+[[icon]]
+name = "mark_out_brace"
+directional = false
+phosphor = "mark-out-brace"
+
+[[icon]]
 name = "step_back"
 directional = false
 lucide = "step-back"
@@ -2360,6 +2375,26 @@ phosphor = "lift-clip"
 name = "extract_clip"
 directional = false
 phosphor = "extract-clip"
+
+[[icon]]
+name = "insert_clip_box"
+directional = false
+phosphor = "insert-clip-box"
+
+[[icon]]
+name = "overwrite_clip_box"
+directional = false
+phosphor = "overwrite-clip-box"
+
+[[icon]]
+name = "lift_clip_box"
+directional = false
+phosphor = "lift-clip-box"
+
+[[icon]]
+name = "extract_clip_box"
+directional = false
+phosphor = "extract-clip-box"
 
 [[icon]]
 name = "keyframe_linear"

@@ -44,16 +44,37 @@ fn undos(rig: &Rig) -> usize {
     [Role::BUTTON, Role::LINK].into_iter().flat_map(|role| rig.names_with(role, "Undo")).filter(|name| name == "Undo").count()
 }
 
-/// A reassignment is taken back by one Undo: the footer's where the dialog has one, else the message's own.
+/// By default a reassignment's message offers its own Undo: beside the footer's in the table layout, alone in the
+/// command lists, whose footer has none.
+#[trial]
+fn a_reassignment_offers_the_messages_undo_beside_the_footers_by_default() {
+    let mut rig = Rig::mac();
+    rig.set_json_field("command", json!("file.save")).unwrap();
+    rig.set_json_field("replace", json!({"old": "Cmd+S", "new": "Cmd+E"})).unwrap();
+    rig.click("Take It");
+    assert_eq!(undos(&rig), 2, "the message offers Undo beside the footer's");
+
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.layout = Layout::CommandLists);
+    rig.click("Bring to Front");
+    record(&mut rig, Key::E);
+    rig.click("Assign");
+    assert_eq!(undos(&rig), 1, "the command lists' message offers its Undo");
+}
+
+/// Under `single_undo` a reassignment is taken back by one Undo: the footer's where the dialog has one, else the
+/// message's own.
 #[trial]
 fn a_reassignment_offers_one_undo_the_footers_or_else_the_messages() {
-    let mut rig = Rig::mac();
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.single_undo = true);
     rig.set_json_field("command", json!("file.save")).unwrap();
     rig.set_json_field("replace", json!({"old": "Cmd+S", "new": "Cmd+E"})).unwrap();
     rig.click("Take It");
     assert_eq!(undos(&rig), 1, "beside the footer's Undo the message offers none");
 
-    let mut rig = Rig::tuned(Platform::Mac, |options| options.layout = Layout::CommandLists);
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        options.layout = Layout::CommandLists;
+        options.single_undo = true;
+    });
     rig.click("Bring to Front");
     record(&mut rig, Key::E);
     rig.click("Assign");

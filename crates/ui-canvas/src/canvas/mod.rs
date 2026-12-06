@@ -74,7 +74,7 @@ pub(crate) mod rotate;
 mod tools;
 mod zoom_motion;
 
-pub use momentary::{Momentary, MomentaryCommands, MomentaryShift, MomentaryTool};
+pub use momentary::{Momentary, MomentaryCommands, MomentaryKeys, MomentaryShift, MomentaryTool};
 pub use navigate::{
     Autoscroll, BirdsEyeView, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, TurnAxis,
     WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
@@ -86,8 +86,8 @@ pub use zoom_motion::{HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 pub(crate) mod rulers;
 pub(crate) mod scrollbars;
 pub use rulers::{
-    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, RulerCommands, RulerMargins, RulerNumbers, RulerPart, RulerTick,
-    Rulers, RulersOutput, StepLadder, TickRule,
+    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, RulerCommands, RulerMargins, RulerNumbers, RulerPart,
+    RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
 };
 pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, ShownBars};
 

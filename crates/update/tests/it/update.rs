@@ -502,3 +502,45 @@ fn a_check_dialog_drawn_before_the_updater_runs_takes_its_icon() {
     fixture.idle(3);
     assert!(!fixture.texts().iter().any(|t| t.text == "P"), "after it runs: the updater's icon");
 }
+
+/// The prompt's head for an app with an icon, under `look`: whether its version line reads `v0.1.0 - 9.0.0` or
+/// `v0.1.0 to 9.0.0`, and the height of the widest textured shape it paints (the icon).
+fn prompt_head(look: craft_update::stack_dialogs::UpdateHeadLook) -> (bool, bool, f32) {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([240, 122, 30, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap_or_else(|error| panic!("the icon encodes: {error}"));
+    let icon: &'static [u8] = Box::leak(png.into_boxed_slice());
+    let mut dialogs = DialogHost::new();
+    dialogs.open(UpdatePromptDialog::new(newer(), "0.1.0", true));
+    let (mut fixture, _) = rig_for(dialogs, photocraft().icon_png(icon).build());
+    fixture.root_value(look).settle();
+    let dash = fixture.texts().iter().any(|t| t.text == "v0.1.0 - 9.0.0");
+    let to = fixture.texts().iter().any(|t| t.text == "v0.1.0 to 9.0.0");
+    let icon = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                let ys = mesh.vertices.iter().map(|v| v.pos.y);
+                let (top, bottom) = ys.fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+                Some(bottom - top)
+            }
+            egui::Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect.height()),
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    (dash, to, icon)
+}
+
+/// By default the update head shows the app's icon inline and writes the versions `v0.1.0 - 9.0.0`; under
+/// `UpdateHeadLook::Card` the icon is a larger thumbnail beside both lines and the versions read `v0.1.0 to 9.0.0`.
+#[trial]
+fn the_update_head_keeps_its_inline_icon_and_dash_unless_the_app_asks_for_the_card() {
+    use craft_update::stack_dialogs::UpdateHeadLook;
+    let (dash, to, inline) = prompt_head(UpdateHeadLook::Inline);
+    assert!(dash && !to, "the default version line has the dash");
+    let (dash, to, card) = prompt_head(UpdateHeadLook::Card);
+    assert!(to && !dash, "the card's version line reads 'to'");
+    assert!(card > inline, "the card's icon is larger than the inline one: {card} vs {inline}");
+}

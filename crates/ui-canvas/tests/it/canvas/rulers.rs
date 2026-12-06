@@ -4,8 +4,8 @@ use craft_behavior::geometry::{SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
-    CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, PageFrame, Pasteboard, RulerNumbers, RulerText,
-    Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
+    CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, PageFrame, Pasteboard,
+    RulerNumbers, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::TickRank;
@@ -283,6 +283,30 @@ fn no_tick_cuts_a_stacked_vertical_label() {
         assert!(crossing.is_empty(), "the label {label:?} at {run:?} is crossed by {crossing:?}");
     }
     assert!(runs.iter().any(|(run, label)| top(run) && label.len() == 2), "two-digit labels stay across the top: {runs:?}");
+}
+
+/// The shapes a settled frame of rulers draws, their zero point `locked` or not, under the app's `mark`.
+fn ruler_shapes(locked: bool, mark: LockedZeroMark) -> usize {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero)).origin_locked(locked);
+        let _ = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+    });
+    fixture.root_value(mark).room(room).settle();
+    fixture.frame_shapes().len()
+}
+
+/// The corner of rulers whose zero point is locked keeps its "+" by default; under `LockedZeroMark::Hidden` it shows
+/// none, while an unlocked zero point keeps its "+" under either.
+#[trial]
+fn a_locked_zero_point_keeps_its_corner_mark_unless_the_app_hides_it() {
+    let shown = ruler_shapes(true, LockedZeroMark::Shown);
+    assert_eq!(shown, ruler_shapes(false, LockedZeroMark::Shown), "by default a locked zero point's corner is drawn as an unlocked one's");
+    assert!(ruler_shapes(true, LockedZeroMark::Hidden) < shown, "a hidden mark draws fewer shapes in the corner");
+    assert_eq!(ruler_shapes(false, LockedZeroMark::Hidden), shown, "an unlocked zero point keeps its mark");
 }
 
 /// Upright numbers read across the left strip, so the strip holds a three-digit number whole: a picture's rows in the

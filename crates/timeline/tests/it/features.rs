@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, SelectionChange};
-use craft_timeline::ui::{Timeline, TimelineEdit};
+use craft_timeline::ui::{Timeline, TimelineEdit, TimelineLook};
 use craft_timeline::{
     ClipEdit, ClipId, ClipInfo, FrameRate, Marker, Tick, TimeFormat, TimeRange, TimeView, TimelineModel, TrackId, TrackInfo, TrackKind,
 };
@@ -152,6 +152,8 @@ fn panel_with_preview(locked: Vec<TrackId>, selection: Vec<ClipId>, preview: boo
 fn a_move_continues_after_its_preview_changes_tracks() {
     use craft_ui::testing::pointer::{press, release};
     let (mut fixture, model, seen) = panel_with_preview(Vec::new(), Vec::new(), true);
+    // The room above the top row, where a move adds a track, is the video look's.
+    fixture.root_value(TimelineLook::Video).settle();
     let rows = rows(&fixture);
     let start = clip_rect(&fixture, "alpha").center();
     let middle = egui::pos2(start.x, rows[0].center().y);
@@ -232,6 +234,7 @@ const SCROLL_PAST: f32 = 4.0;
 #[trial]
 fn a_clip_dragged_to_another_track_of_its_kind_moves_there() {
     let (mut fixture, _, seen) = panel(Vec::new(), Vec::new());
+    fixture.root_value(TimelineLook::Video).settle();
     let rows = rows(&fixture);
     assert_eq!(rows.len(), 3, "V2, V1 and A1 are rows: {rows:?}");
     let alpha = clip_rect(&fixture, "alpha");

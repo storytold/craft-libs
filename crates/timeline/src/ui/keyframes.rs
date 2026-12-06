@@ -65,6 +65,21 @@ pub enum KeyframeInterpolation {
     EaseOut,
 }
 
+/// How the keyframe controls draw, app-wide. An app sets it once at its root (`RootEnv::values`); the lanes, the
+/// navigators and the animation toggles read it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum KeyframeLook {
+    /// A lane's keys as large as their hit area, the navigator's chevrons and its filled diamond in the key ink, and
+    /// the animation toggle a clock.
+    #[default]
+    Standard,
+    /// FilmCraft's: small key marks inside their hit area, the navigator's filled triangles and its filled diamond in
+    /// the accent, and the animation toggle a stopwatch.
+    Video,
+}
+
 /// A keyframe on a lane.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -142,7 +157,8 @@ pub struct KeyframeLaneStyle {
     disabled: StyleColor,
     /// The side of a key's hit area.
     glyph: f32,
-    /// The side of a key's drawn mark, inside its hit area: FilmCraft's small grey diamonds.
+    /// The side of a key's drawn mark, inside its hit area: the hit area's own, or FilmCraft's small grey diamonds
+    /// (`KeyframeLook::Video`).
     mark: f32,
     /// How near the playhead or another key a Shift-dragged key snaps, in points.
     snap_reach: f32,
@@ -200,6 +216,12 @@ pub struct KeyframeLane<'a> {
     common: Common,
     keys: &'a [KeyframeMark],
     selection: &'a Selection<KeyframeId>,
+    /// The playhead time; Shift-dragged keys snap to it. A lane in a [`group`](Self::group) snaps to the group's.
+    #[prop]
+    playhead: Tick,
+    /// Keys stay inside this range while dragged (the clip). A lane in a [`group`](Self::group) keeps to the group's.
+    #[prop]
+    bounds: Option<TimeRange>,
     /// The group whose selected keys move and snap together.
     #[prop]
     group: Option<&'a KeyGroup<'a>>,
@@ -232,7 +254,18 @@ struct Report {
 impl<'a> KeyframeLane<'a> {
     /// A lane named `label` for `keys`, with the app's key `selection`.
     pub fn new(label: impl Into<Label>, keys: &'a [KeyframeMark], selection: &'a Selection<KeyframeId>) -> Self {
-        KeyframeLane { common: Common::new(), keys, selection, group: None, parts_key: None, report: Report::default() }.label(label).ltr_axis()
+        KeyframeLane {
+            common: Common::new(),
+            keys,
+            selection,
+            playhead: Tick::ZERO,
+            bounds: None,
+            group: None,
+            parts_key: None,
+            report: Report::default(),
+        }
+        .label(label)
+        .ltr_axis()
     }
 
     fn sorted(&self) -> Vec<&'a KeyframeMark> {
@@ -291,7 +324,7 @@ impl Component for KeyframeLane<'_> {
             selected: cx.color(tokens.color.accent.text),
             disabled: cx.color(tokens.color.text.disabled),
             glyph: tokens.size.icon.md,
-            mark: tokens.size.icon.sm,
+            mark: if cx.env::<KeyframeLook>() == KeyframeLook::Video { tokens.size.icon.sm } else { tokens.size.icon.md },
             snap_reach: tokens.size.hit.target,
         }
     }
@@ -338,8 +371,8 @@ impl Component for KeyframeLane<'_> {
         let mut out = Report::default();
         let mut seen = Seen::default();
         let selection = self.selection;
-        let mut own_group = KeyGroup::without_playhead(selection);
-        own_group.lane(self.keys, None);
+        let mut own_group = KeyGroup::new(selection, self.playhead);
+        own_group.lane(self.keys, self.bounds);
         let group = self.group.unwrap_or(&own_group);
 
         for key in &sorted {
@@ -625,10 +658,6 @@ impl<'a> KeyGroup<'a> {
         Self { selection, playhead: Some(playhead), lanes: Vec::new(), shown: Tick::ZERO }
     }
 
-    fn without_playhead(selection: &'a Selection<KeyframeId>) -> Self {
-        Self { selection, playhead: None, lanes: Vec::new(), shown: Tick::ZERO }
-    }
-
     /// Adds one lane's keys and the range they may be dragged in; a disabled row is not added.
     pub fn lane(&mut self, keys: &'a [KeyframeMark], bounds: Option<TimeRange>) {
         self.lanes.push((keys, bounds));
@@ -688,7 +717,7 @@ impl Outcome for KeyframeLaneOutput {
 }
 
 /// Premiere's keyframe navigator at a property row: a previous-key button, a diamond that adds a key at the playhead
-/// or removes the one there, and a next-key button, the two filled triangles. A button without a key that way is
+/// or removes the one there, and a next-key button (chevrons, or filled triangles under `KeyframeLook::Video`). A button without a key that way is
 /// disabled; the diamond is filled when a key is at the playhead, else an outline. Three Tab stops, Space or Enter presses.
 #[derive(Pattern)]
 pub struct KeyframeNavigator {
@@ -724,6 +753,7 @@ impl KeyframeNavigator {
         let KeyframeNavigator { label, animated, has_previous, has_next, at_key, key } = self;
         let env = craft_ui::runtime::env::Env::of(ui);
         let words = env.words::<KeyframeWords>();
+        let video = env.get::<KeyframeLook>() == KeyframeLook::Video;
         // Each button names the property it steps, so the navigators of a panel's rows are told apart; the tooltip
         // keeps the plain word.
         let context = env.view().resolve(&label).as_str().to_owned();
@@ -734,7 +764,7 @@ impl KeyframeNavigator {
         let shown = Row::new().label(label.clone()).gap(Gap::Tight).show(ui, |ui, _| {
             if animated {
                 // The time axis is never mirrored, so the arrows keep their directions.
-                let previous = IconSpec::svg(IconId::new("key_previous")).mirror(Mirror::Never);
+                let previous = IconSpec::svg(IconId::new(if video { "key_previous" } else { "chevron_left" })).mirror(Mirror::Never);
                 let mut button =
                     IconButton::new(previous).label(named(&words.previous_of, &words.previous)).tooltip(words.previous.clone()).enabled(has_previous);
                 if let Some(key) = &key {
@@ -744,15 +774,19 @@ impl KeyframeNavigator {
                 out.previous = clicked(&step);
             }
             // A key at the playhead reads as the accent readout the values read in; else the outline.
-            let diamond =
-                if at_key { IconSpec::svg(IconId::new("key_linear_filled")).ink(Ink::Accent) } else { IconSpec::svg(IconId::new("diamond")) };
+            // In the video look; the standard look keeps it in the key ink.
+            let diamond = match (at_key, video) {
+                (true, true) => IconSpec::svg(IconId::new("key_linear_filled")).ink(Ink::Accent),
+                (true, false) => IconSpec::svg(IconId::new("key_linear_filled")),
+                (false, _) => IconSpec::svg(IconId::new("diamond")),
+            };
             let mut button = IconButton::new(diamond).label(named(&words.add_remove_of, &words.add_remove)).tooltip(words.add_remove.clone());
             if let Some(key) = &key {
                 button = button.automation_key(craft_ui::runtime::access::part_key(key, "addKeyframe"));
             }
             out.toggle = clicked(&button.show(ui));
             if animated {
-                let next = IconSpec::svg(IconId::new("key_next")).mirror(Mirror::Never);
+                let next = IconSpec::svg(IconId::new(if video { "key_next" } else { "chevron_right" })).mirror(Mirror::Never);
                 let mut button = IconButton::new(next).label(named(&words.next_of, &words.next)).tooltip(words.next.clone()).enabled(has_next);
                 if let Some(key) = &key {
                     button = button.automation_key(craft_ui::runtime::access::part_key(key, "nextKeyframe"));
@@ -812,7 +846,9 @@ impl<'a> AnimationToggle<'a> {
     pub fn show(self, ui: &mut egui::Ui) -> EditResponse<bool> {
         let AnimationToggle { label, on, key } = self;
         let label = label.unwrap_or_else(|| craft_ui::runtime::env::Env::of(ui).words::<KeyframeWords>().toggle_animation.clone());
-        let mut toggle = ToggleButton::new(label, on).icon(IconSpec::svg(IconId::new("stopwatch"))).icon_only();
+        let video = craft_ui::runtime::env::Env::of(ui).get::<KeyframeLook>() == KeyframeLook::Video;
+        let icon = if video { "stopwatch" } else { "clock" };
+        let mut toggle = ToggleButton::new(label, on).icon(IconSpec::svg(IconId::new(icon))).icon_only();
         if let Some(key) = key {
             toggle = toggle.automation_key(key);
         }

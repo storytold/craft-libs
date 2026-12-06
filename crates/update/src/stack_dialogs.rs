@@ -59,7 +59,9 @@ craft_ui::words! {
         whats_new: "updateDialog.whatsNew" = "What's New";
         releases_listed: "updateDialog.releasesListed" = "All releases are listed at";
         /// The head's second line while a release is offered: the running version, then the new one.
-        version_line: template "updateDialog.versionLine" = "v{running} to {version}";
+        version_line: template "updateDialog.versionLine" = "v{running} - {version}";
+        /// The head's second line under `UpdateHeadLook::Card`: the running version, then the new one.
+        version_line_to: template "updateDialog.versionLineTo" = "v{running} to {version}";
         by_developer: template "updateDialog.byDeveloper" = "by {developer}";
         installing: "updateDialog.installing" = "Installing…";
         check_title: "updateDialog.checkTitle" = "Check for Updates";
@@ -150,17 +152,20 @@ impl Subject {
         Row::new().show(ui, |ui, _| {
             match image {
                 Some(image) => {
-                    // The app's mark beside the name and version lines, a medium thumbnail, as the ArtCraft updater's head
-                    // set it beside both lines, not an inline icon of the first.
-                    Picture::new("", self.icon_key(), &|| image.clone()).extent(PictureSize::Thumb(ThumbSize::Medium)).show(ui);
+                    // Under the card look the app's mark is a medium thumbnail beside both lines, not an inline icon of
+                    // the first.
+                    let extent = match Env::of(ui).get::<UpdateHeadLook>() {
+                        UpdateHeadLook::Inline => PictureSize::Icon,
+                        UpdateHeadLook::Card => PictureSize::Thumb(ThumbSize::Medium),
+                    };
+                    Picture::new("", self.icon_key(), &|| image.clone()).extent(extent).show(ui);
                 }
                 None => {
                     let initial = self.name.chars().next().map_or_else(|| "A".to_owned(), String::from);
                     Badge::new(initial).variant(Variant::look(Emphasis::Solid, Tone::Accent)).show(ui);
                 }
             }
-            // The name with its developer after it on one line, the versions under them in the monospace face, as the
-            // ArtCraft updater set its head.
+            // The name with its developer after it on one line, the versions under them in the monospace face.
             Stack::new().show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {
                     Text::new(self.name).role(TypeRole::BodyStrong).show(ui);
@@ -182,6 +187,29 @@ impl Subject {
         self.id.hash(&mut hasher);
         hasher.finish()
     }
+}
+
+/// How the update dialogs' head shows the app. An app sets it once at its root (`RootEnv::values`); the default is the
+/// inline icon with the versions written `v1.2 - 1.3`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum UpdateHeadLook {
+    /// The app's icon at the inline icon size beside its name, the versions written `v1.2 - 1.3`.
+    #[default]
+    Inline,
+    /// The app's icon a medium thumbnail beside both of the head's lines, the versions written `v1.2 to 1.3`, as an
+    /// updater's card sets its head. FilmCraft's.
+    Card,
+}
+
+/// The head's version line in the words of `look`.
+fn version_line(words: &UpdateWords, look: UpdateHeadLook, running: &str, version: &str) -> String {
+    let template = match look {
+        UpdateHeadLook::Inline => &words.version_line,
+        UpdateHeadLook::Card => &words.version_line_to,
+    };
+    template.fill(&[("running", running), ("version", version)])
 }
 
 /// The spinner with the progress word, shown while an install runs.
@@ -304,7 +332,7 @@ impl UpdatePromptDialog {
         let subject = Subject::of(&env, self.app);
         let version = self.release.version_label();
         let message = words.available_message.fill(&[("app", subject.name), ("version", &version)]);
-        let version_line = words.version_line.fill(&[("running", &self.running_version), ("version", &version)]);
+        let version_line = version_line(&words, env.get::<UpdateHeadLook>(), &self.running_version, &version);
         let enabled = !self.installing && !self.saving;
         let mut choices = Vec::new();
         let mut buttons = Vec::new();
@@ -609,6 +637,7 @@ impl UpdateCheckDialog {
         let notes = self.notes_url().map(str::to_owned);
         let version = self.shown_release().map(Release::version_label);
         let (status, running, message, installing, icon) = (&self.status, &self.running_version, &self.message, self.installing, &self.icon);
+        let head_look = env.get::<UpdateHeadLook>();
         let installing_label = words.installing.clone();
         // What the last update came to is a notice that leaves the app usable behind it.
         let dialog = Dialog::prompt(words.check_title.clone());
@@ -620,7 +649,7 @@ impl UpdateCheckDialog {
         let shown = dialog.buttons(buttons).initial_focus(initial).close_on_enter(enter).opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 if let Some(version) = &version {
-                    let version_line = words.version_line.fill(&[("running", running), ("version", version)]);
+                    let version_line = version_line(&words, head_look, running, version);
                     subject.head(ui, &words, icon, &version_line, true);
                     if !self_updating {
                         Notice::new(Tone::Warn, words.cannot_auto_update.clone()).show(ui);

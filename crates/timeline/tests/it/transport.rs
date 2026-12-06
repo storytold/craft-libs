@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::{IconId, Mixed};
-use craft_timeline::ui::{TransportBar, TransportBarSettings, TransportButton};
+use craft_timeline::ui::{TransportBar, TransportBarSettings, TransportButton, TransportLook};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::runtime::env::Direction;
@@ -53,7 +53,7 @@ fn unchecking_a_button_in_the_end_edge_editor_hides_it_from_the_row() {
 }
 
 #[trial]
-fn a_narrow_transport_moves_its_last_buttons_into_more_and_a_more_row_presses_them() {
+fn a_narrow_media_transport_moves_its_last_buttons_into_more_and_a_more_row_presses_them() {
     let presses = Rc::new(RefCell::new(Vec::new()));
     let saved = Rc::new(RefCell::new(TransportBarSettings::default()));
     let (reported, settings) = (presses.clone(), saved.clone());
@@ -74,6 +74,7 @@ fn a_narrow_transport_moves_its_last_buttons_into_more_and_a_more_row_presses_th
             reported.borrow_mut().push(button);
         }
     });
+    fixture.root_value(TransportLook::Media);
     fixture.room(vec2(100.0, 100.0)).settle();
     assert!(fixture.by_label("Toggle proxies").is_none(), "the last button leaves the row");
     let more = fixture.by_label("More").expect("overflow opens from More");
@@ -87,6 +88,23 @@ fn a_narrow_transport_moves_its_last_buttons_into_more_and_a_more_row_presses_th
     let reset = fixture.by_label("Reset").expect("reset");
     fixture.click(&reset).settle();
     assert_eq!(saved.borrow().hidden, vec![TransportButton::MarkIn], "reset uses the supplied settings");
+}
+
+/// In the standard look a narrow transport keeps every button in the row and offers no More menu: the bar scrolls, as
+/// its members did before the media look's overflow.
+#[trial]
+fn a_narrow_standard_transport_keeps_its_buttons_and_offers_no_more() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = TransportBar::new(
+            "Transport",
+            &[TransportButton::MarkIn, TransportButton::PlayStop, TransportButton::StepForward, TransportButton::Loop],
+        )
+        .editable(false)
+        .show(ui);
+    });
+    fixture.room(vec2(100.0, 100.0)).settle();
+    assert!(fixture.by_label("More").is_none(), "no overflow menu in the standard look");
+    assert!(fixture.by_label("Mark In (I)").is_some(), "the first button stays in the row");
 }
 
 /// With `play_pressed`, Play-Stop reports pressed while playing and released while stopped; without it (the default) it

@@ -322,6 +322,18 @@ pub enum KeyboardPlace {
     Above,
 }
 
+/// How a key of the keyboard pane ([`Options::keyboard`]) writes the name of the command it runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CapNames {
+    /// On the cap's upper half, one line cut with an ellipsis; the legend on the lower half.
+    #[default]
+    Elided,
+    /// Over the lines above the legend, which keeps the cap's last line: up to three lines, so a long name still says
+    /// which command the key runs, and only a longer one ends in an ellipsis.
+    Wrapped,
+}
+
 /// How large the editable dialog opens when [`Options::size`] gives no size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -398,6 +410,12 @@ pub struct Options {
     pub keyboard_place: KeyboardPlace,
     /// [`DialogFit::Content`]: how large the editable dialog opens when [`size`](Self::size) gives no size.
     pub fit: DialogFit,
+    /// [`CapNames::Elided`]: how the keyboard pane's keys write their commands' names.
+    pub cap_names: CapNames,
+    /// false: a reassignment's message offers its own Undo, also beside the footer's Undo and Redo (which an editable
+    /// dialog has in the table layout). true: one Undo takes a reassignment back, the footer's where it has one, else
+    /// the message's ([`Layout::CommandLists`], whose footer has no Undo or Redo).
+    pub single_undo: bool,
     /// false: a Match Case checkbox beside Search, off when the dialog opens. Ticked, a row matches only when
     /// its command's name, as written or translated, contains the query with the exact case; ids, aliases,
     /// menu paths and typed shortcuts no longer match; a chord recorded by Search by key still finds its bindings.
@@ -450,6 +468,8 @@ impl Default for Options {
             keyboard: false,
             keyboard_place: KeyboardPlace::Below,
             fit: DialogFit::Content,
+            cap_names: CapNames::Elided,
+            single_undo: false,
             match_case: false,
             fixed: Vec::new(),
             import_formats: Vec::new(),
@@ -773,10 +793,15 @@ impl Act {
     }
 }
 
-/// Whether the footer shows Undo and Redo: an editable dialog in the table layout. Without them, a reassignment's
-/// message offers its own Undo.
+/// Whether the footer shows Undo and Redo: an editable dialog in the table layout.
 pub(crate) fn footer_undoes(options: &Options) -> bool {
     options.editable && options.layout != Layout::CommandLists
+}
+
+/// Whether a reassignment's message offers its own Undo: always, or under [`Options::single_undo`] only where the
+/// footer has none.
+pub(crate) fn message_undoes(options: &Options) -> bool {
+    !options.single_undo || !footer_undoes(options)
 }
 
 /// The footer's buttons and what each one does. Their enabled state is set after the body has run. Each button is keyed

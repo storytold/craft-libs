@@ -1,6 +1,6 @@
 //! Stories of the transport bar and the media controls.
 
-use super::{MediaControls, TransportBar, TransportBarSettings, TransportButton};
+use super::{MediaControls, TransportBar, TransportBarSettings, TransportButton, TransportLook};
 use craft_behavior::IconId;
 use craft_ui::bars::BarBackgroundPress;
 use craft_ui::contract::{Show as _, ShowContainer as _};
@@ -14,6 +14,19 @@ use egui::{Key, Modifiers, Ui};
 fn transport_bar(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (settings, settings_at) = data.value_at("settings", TransportBarSettings::default());
     TransportBar::new("Program transport", &TransportButton::PROGRAM).playing(true).looping(true).settings(settings_at.bind(settings)).show(ui).into()
+}
+
+/// The media look (FilmCraft's): the code-drawn glyphs at the tool size, Loop lit in the accent ink.
+#[story(TransportBar<'static>, covers = [], drive = Drive::Never)]
+fn transport_bar_media(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    craft_ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(TransportLook::Media);
+        },
+        |ui| TransportBar::new("Program transport", &TransportButton::PROGRAM).playing(true).looping(true).editable(false).show(ui),
+    )
+    .into()
 }
 
 #[story(TransportBar<'static>, covers = [], drive = Drive::Never)]
@@ -40,9 +53,15 @@ fn open_more(fixture: &mut Fixture) {
 #[story(TransportBar<'static>, covers = [], drive = Drive::Custom(open_more))]
 fn transport_bar_overflow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     craft_ui::testing::memory::scoped(ui, |ui| {
-        // Story room narrow enough to show the overflow menu.
+        // Story room narrow enough to show the media look's overflow menu.
         ui.set_max_width(180.0);
-        TransportBar::new("Narrow transport", &TransportButton::PROGRAM).show(ui)
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(TransportLook::Media);
+            },
+            |ui| TransportBar::new("Narrow transport", &TransportButton::PROGRAM).show(ui),
+        )
     })
     .into()
 }

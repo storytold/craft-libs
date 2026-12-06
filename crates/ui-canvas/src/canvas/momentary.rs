@@ -44,6 +44,20 @@ impl MomentaryCommands {
         [MomentaryCommands::Hand, MomentaryCommands::ZoomIn, MomentaryCommands::ZoomOut, MomentaryCommands::RotateView];
 }
 
+/// Where the keys of the [`MomentaryCommands`] (Space for the Hand) go at a canvas whose
+/// [`ToolHost`](super::ToolHost) runs no momentary set ([`ToolHost::momentary`](super::ToolHost::momentary)),
+/// app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum MomentaryKeys {
+    /// The canvas takes them and drops them: a canvas without the momentary tools still holds their keys.
+    #[default]
+    Taken,
+    /// The host publishes the momentary commands disabled at the canvas, so their keys reach the next binding: a
+    /// monitor's Space plays (FilmCraft's).
+    PassedOn,
+}
+
 /// What a held Shift does to the momentary Hand.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]

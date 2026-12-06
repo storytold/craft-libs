@@ -271,9 +271,22 @@ pub enum GraphInks {
     /// The dimensions in red, green, blue and yellow, as a motion editor's axes; a speed curve as the first.
     #[default]
     Axes,
-    /// The dimensions in blue, green, red and yellow, and a speed curve in yellow, as a video editor's property
-    /// graphs draw them (FilmCraft's).
+    /// The dimensions in blue, green, red and yellow, a speed curve in yellow, and the playhead in the focus line's
+    /// ink, as a video editor's property graphs draw them (FilmCraft's). The other inks draw the playhead in the accent.
     Video,
+}
+
+/// Where a [`GraphEditor`] draws the keys a drag moves, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum GraphKeyDrag {
+    /// The keys stand where the app's curves put them: a host that applies each update moves them as the drag runs.
+    #[default]
+    Host,
+    /// While a key drag runs, the editor draws the dragged curve's selected keys where the drag puts them, and the key
+    /// pressed reads its value beside it; the app's curves take the move when it commits (FilmCraft's).
+    Preview,
 }
 
 /// A bottom-bar button, or a key on the plot.
@@ -480,6 +493,8 @@ pub struct GraphEditorStyle {
     label: TextLook,
     /// A dragged key's value readout, in the scrubbable value's ink.
     readout: TextLook,
+    /// Whether the editor draws a drag's keys where it puts them (`GraphKeyDrag::Preview`).
+    preview: bool,
     /// The height of the bottom bar and the side of its buttons.
     button: f32,
     /// The plot's height where the editor is shown in a flow rather than over a given rect.
@@ -916,7 +931,10 @@ impl Component for GraphEditor<'_> {
                 Stateful::new(normal).on(States::new(selected, selected, selected, selected))
             },
             handle: cx.color(c.data.yellow),
-            playhead: cx.color(c.line.focus),
+            playhead: match cx.env::<GraphInks>() {
+                GraphInks::Video => cx.color(c.line.focus),
+                _ => cx.color(c.accent.solid),
+            },
             marquee_fill: cx.color(c.accent.soft),
             marquee_edge: cx.color(c.accent.border),
             bar_fill: cx.color(c.surface.panel),
@@ -927,6 +945,7 @@ impl Component for GraphEditor<'_> {
             },
             label: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.text.faint))),
             readout: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.accent.text))),
+            preview: cx.env::<GraphKeyDrag>() == GraphKeyDrag::Preview,
             button: cx.control().height,
             plot: tokens.size.plot.height,
             control: cx.control().height,
@@ -1172,7 +1191,9 @@ impl Component for GraphEditor<'_> {
                 // While a key drag runs, the selected keys of the dragged curve stand where the drag puts them (the
                 // app's curves take the move when it commits), and the key pressed reads its value beside it.
                 let (shift_time, shift_value, pressed) = match self.dragged {
-                    Some((pressed, moved)) if on && moved.curve == curve.id => (moved.delta_time, moved.delta_value, pressed == key.id),
+                    Some((pressed, moved)) if style.preview && on && moved.curve == curve.id => {
+                        (moved.delta_time, moved.delta_value, pressed == key.id)
+                    }
                     _ => (Tick::ZERO, 0.0, false),
                 };
                 let centre = Pos2::new(x_of(key.time + shift_time), frame.y_of(key.value + shift_value));
