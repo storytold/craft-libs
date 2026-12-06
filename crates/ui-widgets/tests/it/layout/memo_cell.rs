@@ -586,6 +586,118 @@ fn direct_allocations_that_wrap_in_a_memoized_view_keep_their_own_heights() {
     }
 }
 
+/// A direct egui allocation taller than the Craft block beside it, on the same line, is not taken for a wrap: the
+/// memoized children land where the direct children do.
+#[trial]
+fn a_taller_direct_allocation_on_the_same_line_is_not_a_wrap() {
+    let mut direct = Vec::new();
+    for memo in [false, true] {
+        let mut frames = Frames::new();
+        for frame in 0..6 {
+            let mut seen = None;
+            frames.frame(vec![], |ui| {
+                in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 600.0)), |ui| {
+                    Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                        let _ = Block::new(Vec2::new(40.0, 100.0)).show(ui);
+                        let content = |_: &mut (), ui: &mut Ui| {
+                            let first = Block::new(Vec2::new(40.0, 20.0)).show(ui).rect;
+                            let second = ui.allocate_space(Vec2::new(40.0, 80.0)).1;
+                            (first, second)
+                        };
+                        seen = if memo {
+                            MemoView::new("taller direct allocation", (), content).show(ui)
+                        } else {
+                            Row::new().wrap(true).show(ui, |ui, _| content(&mut (), ui)).inner
+                        };
+                    });
+                });
+            });
+            let (first, second) = seen.expect("the children are visible");
+            assert!((second.top() - first.top()).abs() <= SLACK, "memo {memo} frame {frame}: both children share a line: {first:?} {second:?}");
+            if memo {
+                assert_eq!((first, second), direct[frame], "frame {frame}: the memoized children land where the direct children do");
+            } else {
+                direct.push((first, second));
+            }
+        }
+    }
+}
+
+/// A direct egui allocation taller than the Craft block beside it sets the wrapping line's height, and the line shrinks
+/// when the allocation shrinks, with a memoized view as with direct children. Content taller than its tracked slots
+/// keeps its own heights, so the block is not stretched to the line.
+#[trial]
+fn a_shrinking_direct_allocation_beside_a_block_shrinks_its_line() {
+    let mut direct = Vec::new();
+    for memo in [false, true] {
+        let mut frames = Frames::new();
+        for frame in 0..8 {
+            let tall: f32 = if frame < 4 { 100.0 } else { 60.0 };
+            let mut below = Rect::NOTHING;
+            frames.frame(vec![], |ui| {
+                in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 600.0)), |ui| {
+                    Stack::new().show(ui, |ui, _| {
+                        Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                            fn content(tall: &mut f32, ui: &mut Ui) {
+                                let _ = Block::new(Vec2::new(40.0, 20.0)).show(ui);
+                                let _ = ui.allocate_space(Vec2::new(40.0, *tall));
+                            }
+                            if memo {
+                                let _ = MemoView::new("shrinking allocation", tall, content).show(ui);
+                            } else {
+                                Row::new().wrap(true).show(ui, |ui, _| content(&mut { tall }, ui));
+                            }
+                        });
+                        below = Block::new(Vec2::new(40.0, 10.0)).show(ui).rect;
+                    });
+                });
+            });
+            if memo {
+                assert_eq!(below, direct[frame], "frame {frame}: the line below sits where it does with direct children");
+            } else {
+                direct.push(below);
+            }
+        }
+    }
+}
+
+/// A view that narrows to fit the rest of a wrapping line moves onto that line in the frame it narrows, where a direct
+/// child goes, while a taller sibling makes the row measure again.
+#[trial]
+fn a_view_that_narrows_moves_onto_the_current_line_in_the_same_frame() {
+    fn content(width: &mut f32, ui: &mut Ui) -> Rect {
+        Block::new(Vec2::new(*width, 20.0)).show(ui).rect
+    }
+
+    let mut direct = Vec::new();
+    for memo in [false, true] {
+        let mut frames = Frames::new();
+        for frame in 0..8 {
+            let width: f32 = if frame < 4 { 150.0 } else { 50.0 };
+            let sibling: f32 = if frame < 4 { 40.0 } else { 60.0 };
+            let mut seen = None;
+            frames.frame(vec![], |ui| {
+                in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 600.0)), |ui| {
+                    Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                        let _ = Block::new(Vec2::new(200.0, sibling)).show(ui);
+                        seen = if memo {
+                            MemoView::new("narrowing view", width, content).show(ui)
+                        } else {
+                            Row::new().wrap(true).show(ui, |ui, _| content(&mut { width }, ui)).inner
+                        };
+                    });
+                });
+            });
+            let seen = seen.expect("the view is visible");
+            if memo {
+                assert_eq!(seen, direct[frame], "frame {frame}: the memoized block lands where the direct block does");
+            } else {
+                direct.push(seen);
+            }
+        }
+    }
+}
+
 /// A view containing only a nested view passes its wrapping line's height to the nested block in every frame.
 #[trial]
 fn a_nested_memoized_block_in_a_wrapping_row_sits_where_a_direct_one_does() {
@@ -1364,16 +1476,18 @@ fn a_new_memoized_block_runs_when_only_the_next_wrapped_line_is_in_view() {
     }
 }
 
-/// Shows many measured rows, reporting which memoized cells are shown and where the view and rows lie.
-fn many_scrolled_cells(frames: &mut Frames, revision: u32, events: Vec<egui::Event>) -> (Vec<bool>, Vec<Rect>, Rect) {
-    let mut seen = (vec![false; 60], vec![Rect::NOTHING; 60], Rect::NOTHING);
+/// Shows many measured rows, reporting which memoized cells are shown in any run of the frame, sizing runs included,
+/// where the view and rows lie, and which memoized cells are shown in the frame's last run.
+fn many_scrolled_cells(frames: &mut Frames, revision: u32, events: Vec<egui::Event>) -> (Vec<bool>, Vec<Rect>, Rect, Vec<bool>) {
+    let mut seen = (vec![false; 60], vec![Rect::NOTHING; 60], Rect::NOTHING, vec![false; 60]);
     frames.frame(events, |ui| {
         in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
             Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
                 seen.2 = cx.rect;
                 Grid::new(&HALVES).fill().show(ui, |ui, _| {
                     for row in 0..60 {
-                        seen.0[row] = MemoView::new(row, revision, |_, ui| line(&mut (), ui)).show(ui).is_some();
+                        seen.3[row] = MemoView::new(row, revision, |_, ui| line(&mut (), ui)).show(ui).is_some();
+                        seen.0[row] |= seen.3[row];
                         seen.1[row] = Block::new(Vec2::new(100.0, 40.0)).show(ui).rect;
                     }
                 });
@@ -1393,14 +1507,14 @@ fn memoized_cells_far_above_and_below_a_scrolled_grid_do_not_run() {
     let view = many_scrolled_cells(&mut frames, 0, vec![]).2;
     many_scrolled_cells(&mut frames, 0, vec![pointer::moved(view.center())]);
     many_scrolled_cells(&mut frames, 0, vec![pointer::wheel(-1000.0)]);
-    let mut seen = (Vec::new(), Vec::new(), Rect::NOTHING);
+    let mut seen = (Vec::new(), Vec::new(), Rect::NOTHING, Vec::new());
     for revision in 1..=4 {
         seen = many_scrolled_cells(&mut frames, revision, vec![]);
         assert!(!seen.0[0] && !seen.0[59], "revision {revision}: cells far outside the view do not run: {:?}", seen.0);
     }
     assert!(seen.1[0].bottom() < seen.2.top() && seen.1[59].top() > seen.2.bottom(), "end rows are outside the view");
     assert!(!seen.0[0] && !seen.0[59], "cells far outside the view do not run: {:?}", seen.0);
-    assert!(seen.0.iter().any(|shown| *shown), "cells in view still run");
+    assert!(seen.3.iter().any(|shown| *shown), "cells in view still run in the last run");
 }
 
 /// Regression: a held press in a widened child's rect keeps running its view, even after pointer sensing settles.
