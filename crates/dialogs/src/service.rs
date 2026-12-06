@@ -67,6 +67,10 @@ fn lock(inner: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
 }
 
 fn file_error(e: std::io::Error, path: &Path) -> FileError {
+    // The file was written; the message says only its folder flush failed.
+    if craft_atomic::written_but_not_flushed(&e) {
+        return FileError::Other(e.to_string());
+    }
     match e.kind() {
         std::io::ErrorKind::NotFound => FileError::NotFound(path.to_owned()),
         std::io::ErrorKind::PermissionDenied => FileError::PermissionDenied(path.to_owned()),
