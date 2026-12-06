@@ -193,8 +193,21 @@ pub enum PaintedCursor {
         /// The colours of the rings and their centre mark.
         tone: RingTone,
     },
-    /// An open hand.
+    /// An open hand, closed into a fist while the primary or middle button is down.
     Hand,
+    /// A closed hand: the fist, whatever button is down.
+    Grabbing,
+    /// The move pointer: four arrowheads out from the hotspot, up, down, left and right.
+    Move,
+    /// The resize pointer: a double-headed arrow through the hotspot.
+    #[non_exhaustive]
+    Resize {
+        /// The screen direction the arrow runs along (either way round): [`Vec2::X`] for a left or right edge,
+        /// [`Vec2::Y`] for a top or bottom edge, a diagonal for a corner. A zero or non-finite one runs along x.
+        dir: Vec2,
+    },
+    /// A circle with a slash through it, centered on the hotspot: the action under the pointer is not allowed.
+    NotAllowed,
     /// A magnifier.
     #[non_exhaustive]
     Zoom {
@@ -347,6 +360,11 @@ impl PaintedCursor {
     /// The skew pointer along screen direction `dir`.
     pub const fn skew(dir: Vec2) -> Self {
         PaintedCursor::Skew { dir }
+    }
+
+    /// The resize pointer along screen direction `dir`.
+    pub const fn resize(dir: Vec2) -> Self {
+        PaintedCursor::Resize { dir }
     }
 
     /// The type tool's pointer, over a path when `path`.

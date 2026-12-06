@@ -767,9 +767,13 @@ pub fn clock(ctx: &Context) -> f64 {
 /// Records that the runtime cancelled the captured press of the running viewport; the next begin hook ends
 /// egui's drag so hover reaches other widgets again.
 pub(crate) fn note_cancelled_press(ctx: &Context) {
-    let viewport = pass::current_viewport(ctx);
+    note_cancelled_press_in(ctx, pass::current_viewport(ctx));
+}
+
+/// Records that the runtime cancelled the captured press of `viewport` and asks that viewport for a pass.
+pub(crate) fn note_cancelled_press_in(ctx: &Context, viewport: ViewportId) {
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.press_cancelled = true);
-    crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
+    crate::runtime::egui::repaint::request_of(ctx, viewport);
 }
 
 /// Whether the one-press rule (H0) holds input of `viewport` for its next frame.
