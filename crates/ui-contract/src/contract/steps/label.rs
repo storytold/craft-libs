@@ -93,6 +93,10 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
                 hold_pointer(&core.ctx);
             }
             v.begin();
+            // The move that crossed the slop is the scrub's first move: it lands in this pass.
+            if let Some(next) = drag.value(start, &press, rtl) {
+                v.scrub_to(next);
+            }
         }
         PressPhase::Drag { .. } => {
             if drag.holds_pointer() {
@@ -103,7 +107,14 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
                 v.scrub_to(next);
             }
         }
-        PressPhase::Release { .. } if running => v.commit(),
+        PressPhase::Release { .. } if running => {
+            // A release reports where the pointer let go, which may lie past the last move the scrub saw.
+            let start = v.core().memory.shown::<ScrubStart>(start_id).0;
+            if let Some(next) = drag.value(start, &press, rtl) {
+                v.scrub_to(next);
+            }
+            v.commit();
+        }
         PressPhase::Cancel { reason, .. } if running => v.cancel(match reason {
             PressCancel::Escape => CancelReason::Escape,
             PressCancel::Removed => CancelReason::Removed,
