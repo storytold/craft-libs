@@ -6,7 +6,7 @@
 //! the store operation and shows the store's refusal at the item's row.
 
 use craft_behavior::{IconId, keyed};
-use craft_theme::{SuiteChoice, ThemeId, Variants};
+use craft_theme::{IconPackId, SuiteChoice, ThemeId, Variants};
 use craft_theme_store::{FileId, Op, PackEntry, SelectionChange, Snapshot, StoreError, SuiteClient};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CollectionEvent, Outbox, PlainData, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Tracked};
@@ -63,6 +63,17 @@ impl LibraryState {
     /// The library's icon packs, as the last snapshot lists them.
     pub(crate) fn packs(&self) -> &[PackEntry] {
         self.snapshot.as_ref().map_or(&[], |snapshot| &snapshot.packs)
+    }
+
+    /// The library's name of the pack `id`, when the last snapshot lists it.
+    pub(crate) fn pack_name(&self, id: &IconPackId) -> Option<&str> {
+        self.packs().iter().find(|entry| entry.id == *id).map(|entry| entry.name.as_str())
+    }
+
+    /// How many library themes other than `this` name the pack `id`.
+    pub(crate) fn naming(&self, id: &IconPackId, this: &ThemeId) -> usize {
+        let Some(snapshot) = &self.snapshot else { return 0 };
+        snapshot.index.iter().filter(|entry| entry.id != *this && entry.theme.icon_pack.as_ref() == Some(id)).count()
     }
 
     fn refusal(&self, id: &FileId) -> Option<&str> {

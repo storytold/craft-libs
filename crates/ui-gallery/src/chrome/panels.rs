@@ -286,6 +286,7 @@ pub(super) fn theme_panel(panel: &PanelId) -> Option<ThemePanel> {
         PanelId::Apps => Some(ThemePanel::Apps),
         PanelId::Changes => Some(ThemePanel::Changes),
         PanelId::Library => Some(ThemePanel::Library),
+        PanelId::Icons => Some(ThemePanel::Icons),
         _ => None,
     }
 }

@@ -409,6 +409,18 @@ impl Fixture {
         self
     }
 
+    /// Files named `names` are dragged over the window from the OS until they drop or leave ([`Frames::hover_files`]).
+    pub fn hover_files(&mut self, names: &[&str]) -> &mut Self {
+        self.frames.hover_files(names);
+        self
+    }
+
+    /// The hovering files drop in the next frame as `name` with its `bytes` at hand ([`Frames::drop_with_bytes`]).
+    pub fn drop_with_bytes(&mut self, name: &str, bytes: &[u8]) -> &mut Self {
+        self.frames.drop_with_bytes(name, bytes);
+        self
+    }
+
     /// The manual clock, moved on by `seconds` before the next frame.
     pub fn advance(&mut self, seconds: f64) -> &mut Self {
         self.frames.advance(seconds);

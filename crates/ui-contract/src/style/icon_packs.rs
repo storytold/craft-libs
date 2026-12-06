@@ -44,6 +44,11 @@ impl IconPack {
         self.key
     }
 
+    /// Whether the pack draws the icon called `name`: it holds a drawing of it that parsed.
+    pub fn draws(&self, name: &str) -> bool {
+        self.find(name).is_some()
+    }
+
     /// The position of the drawing for `name`.
     pub(crate) fn find(&self, name: &str) -> Option<usize> {
         self.icons.binary_search_by(|icon| (*icon.name).cmp(name)).ok()

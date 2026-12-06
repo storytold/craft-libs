@@ -12,8 +12,8 @@ use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
 use craft_theme::AppSizes;
 use craft_theme_editor::{
-    DocumentCx, DocumentsOutput, Held, LibraryHost, PanelsOutput, RootTheme, SessionKey, ShownDocument, ThemeCommands, ThemeDocuments, ThemeLibrary,
-    ThemePanels, ThemeWorkspace, parse_sizes,
+    DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SessionKey, ShownDocument, ThemeCommands, ThemeDocuments,
+    ThemeLibrary, ThemePanels, ThemeWorkspace, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Revision, Tracked};
@@ -51,6 +51,8 @@ pub struct Gallery {
     library: ThemeLibrary,
     /// What the Library panel asked for, run on the suite client.
     library_host: LibraryHost,
+    /// What the Icons panel asked for, run on the host's file service.
+    icons_host: IconsHost,
     /// The theme document commands and the picks, store operations and dialogs they wait for.
     documents: ThemeDocuments,
     /// The native file panels behind the host's file service, pumped each frame; `None` where the host has no pickers.
@@ -100,7 +102,9 @@ impl Gallery {
         Gallery::with_host(catalog, persisted, suite, Arc::new(host_builder().build()))
     }
 
-    fn with_host(catalog: Catalog, persisted: Persisted, suite: SuiteClient, host: Arc<Host>) -> Self {
+    /// The viewer of `catalog` over `persisted`, with the suite library behind `suite` and the services of `host`: its
+    /// file service answers the theme workspace's picks.
+    pub fn with_host(catalog: Catalog, persisted: Persisted, suite: SuiteClient, host: Arc<Host>) -> Self {
         let viewer = Viewer::new(catalog, persisted.get());
         Gallery {
             viewer,
@@ -108,6 +112,7 @@ impl Gallery {
             suite,
             library: ThemeLibrary::new(),
             library_host: LibraryHost::new(),
+            icons_host: IconsHost::new(),
             documents: ThemeDocuments::new(),
             #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
             panels: None,
@@ -324,8 +329,9 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let config = DockConfig::default().tab_close_buttons(true);
     DockArea::new(if in_theme { "Theme dock" } else { "Components dock" }, Bind::bound(&mut *dock), specs, &mut content, config).show(ui);
     let GalleryDock { mut opened, variants_out, theme: panels, .. } = content;
-    let PanelsOutput { sizes, edits, appearance, library, .. } = panels.into_output();
+    let PanelsOutput { sizes, edits, appearance, library, icons, .. } = panels.into_output();
     viewer.themes.library_actions.extend(library);
+    viewer.themes.icon_actions.extend(icons);
     if let Some(shown) = appearance {
         env.mode = shown.mode.into();
         env.contrast = shown.contrast.into();
@@ -497,6 +503,11 @@ impl ShellApp for Gallery {
         }
         self.library_host.poll(&self.suite);
         self.library_host.refresh(&mut self.viewer.themes.library, &self.suite);
+        let files = self.host.files();
+        for action in std::mem::take(&mut self.viewer.themes.icon_actions) {
+            self.icons_host.run(action, files, &mut self.viewer.themes, &shown);
+        }
+        self.icons_host.poll(files, &mut self.viewer.themes, &shown);
         for out in std::mem::take(&mut self.ran_documents) {
             self.take_documents(out, ctx);
         }
@@ -551,7 +562,8 @@ impl ShellApp for Gallery {
         };
         let dropped = if in_theme {
             let viewer = &mut self.viewer;
-            DropVeil::new("Drop an app's sizes.json to load it").show_with_files(ui, |ui, _| shell(ui, viewer)).dropped.clone()
+            // Positional, so a drop target under the pointer (the Icons panel's) takes its files first.
+            DropVeil::new("Drop an app's sizes.json to load it").positional().show_with_files(ui, |ui, _| shell(ui, viewer)).dropped.clone()
         } else {
             shell(ui, &mut self.viewer);
             None

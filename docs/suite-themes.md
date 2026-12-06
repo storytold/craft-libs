@@ -297,6 +297,13 @@ changed asks Overwrite or Cancel before anything is written. Several themes can 
 it reaches all of them. A theme file outside the library never writes the library: its pack edits are saved in its
 `embedded` copy. A draft record keeps the pack draft and its saved version beside the theme's.
 
+ThemeCraft's Icons panel (`ThemePanel::Icons`) shows the pack's coverage (replaced catalog and registered app icons),
+how many other library themes name it, its stroke width, and a searchable grid of every icon drawn under the draft;
+Replace… or a drop of an SVG file on the picked icon replaces it. `IconsHost` reads the file, refuses one over
+`MAX_DRAWING_BYTES`, one that is not UTF-8 or one `check_icon_svg` cannot parse, and shows the reason at the icon. The
+Icons preview (`ThemePanels::icon_sheet`) lists every catalog and app icon at 16, 20 and 24 points in each ink, the
+directional ones again right to left, each marked replaced or fallback under a library pack.
+
 ### App-icon set files
 
 An app-icon set is one JSON file in `app-icons/`, read and written by `craft_theme::app_icons`. It holds each app's

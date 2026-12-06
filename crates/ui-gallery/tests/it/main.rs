@@ -1,5 +1,6 @@
 //! The viewer's integration tests: one binary, run by `libtest-mimic` over the registered trials.
 
+pub(crate) mod icons;
 pub(crate) mod library;
 pub(crate) mod mock;
 pub(crate) mod overview;

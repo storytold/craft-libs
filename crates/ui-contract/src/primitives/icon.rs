@@ -287,6 +287,12 @@ pub fn icon_names() -> &'static [&'static str] {
     svg_set::names()
 }
 
+/// Whether the catalog marks `id` as directional: it flips under right-to-left, and so does a library pack's drawing
+/// of it. App icons never flip.
+pub fn is_directional(id: &IconId) -> bool {
+    svg_set::is_directional(id.name())
+}
+
 /// Paints `spec` centred in `rect` as components do, so a [`Glyph`] (which gets a raw `Painter`) can draw a set icon
 /// inside its own drawing: in its enabled inks, on the surface its own `ink` names. `Draw::icon` adds the badge.
 pub fn paint_icon(painter: &Painter, tokens: &UiTokens, direction: Direction, rect: Rect, spec: &IconSpec<'_>) {
