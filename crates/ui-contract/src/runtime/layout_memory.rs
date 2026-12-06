@@ -198,16 +198,19 @@ impl PartialEq for Transcript {
 
 /// What the least widths a row's probe found for its body units (`Shrink::Least`) depend on: the row's room, the
 /// width its other children and gaps take, whether it runs unbounded and at its leasts by inheritance, the pixels per
-/// point, and each unit by id, ideal width and whether it is a body, with the transcript a body's measuring run left in
-/// the row's counting sweep.
+/// point, and each unit by id, ideal and least widths and whether it is a body, with the transcript a body's measuring
+/// run left in the row's counting sweep.
 #[derive(Clone, PartialEq)]
 pub(crate) struct LeastKey {
     room: f32,
     fixed: f32,
     inherited: (bool, bool),
     pixels_per_point: f32,
-    units: Vec<(Id, f32, bool, Option<Arc<Transcript>>)>,
+    units: Vec<KeyUnit>,
 }
+
+/// A unit of a row in a `LeastKey`: its id, ideal and least widths, whether it is a body, and a body's transcript.
+type KeyUnit = (Id, f32, f32, bool, Option<Arc<Transcript>>);
 
 /// The transcripts a row's body units left in its least probe (`probe_seen`).
 pub(crate) struct ProbeSeen(Vec<Option<Arc<Transcript>>>);
@@ -262,7 +265,7 @@ impl LeastKey {
     /// a `Proposal::Min` call whose width a row there recorded as its unit's least (`emit_unit_least`). Content the probe
     /// reads beyond that is not part of the key, so the leasts it gave are not kept.
     pub(crate) fn covers(&self, seen: &ProbeSeen) -> bool {
-        let counted: Vec<&Arc<Transcript>> = self.units.iter().filter_map(|unit| unit.3.as_ref()).collect();
+        let counted: Vec<&Arc<Transcript>> = self.units.iter().filter_map(|unit| unit.4.as_ref()).collect();
         if counted.len() != seen.0.len() {
             return false;
         }
@@ -1547,10 +1550,10 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
 }
 
 /// The key a row's least widths are kept under (`LeastKey`), for its `room`, `fixed` width and `inherited` unbounded
-/// and least flags, and its `units` (id, ideal width, whether a body) as its counting sweep of this pass reported them.
-/// `None` inside a probe, and when a body unit left no transcript in this pass's counting sweep: its content is not
-/// known, so the row probes.
-pub(crate) fn least_key(ctx: &Context, (room, fixed): (f32, f32), inherited: (bool, bool), units: &[(Id, f32, bool)]) -> Option<LeastKey> {
+/// and least flags, and its `units` (id, ideal width, least width, whether a body) as its counting sweep of this pass
+/// reported them. `None` inside a probe, and when a body unit left no transcript in this pass's counting sweep: its
+/// content is not known, so the row probes.
+pub(crate) fn least_key(ctx: &Context, (room, fixed): (f32, f32), inherited: (bool, bool), units: &[(Id, f32, f32, bool)]) -> Option<LeastKey> {
     let moment = Moment::of(ctx);
     let pass = ctx.cumulative_pass_nr();
     let pixels_per_point = ctx.pixels_per_point();
@@ -1559,14 +1562,14 @@ pub(crate) fn least_key(ctx: &Context, (room, fixed): (f32, f32), inherited: (bo
             return None;
         }
         let mut keyed = Vec::with_capacity(units.len());
-        for &(id, ideal, body) in units {
+        for &(id, ideal, least, body) in units {
             let transcript = if body {
                 let fresh = memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none());
                 Some(memory.kept.get(&id).filter(|_| fresh)?.transcript.clone())
             } else {
                 None
             };
-            keyed.push((id, ideal, body, transcript));
+            keyed.push((id, ideal, least, body, transcript));
         }
         Some(LeastKey { room, fixed, inherited, pixels_per_point, units: keyed })
     })

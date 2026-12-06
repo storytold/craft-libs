@@ -1101,9 +1101,9 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     let again = again || probe;
     if probe {
         // The leasts a probe found serve again while nothing they depend on changed: the row's room and inputs, its
-        // units' ideal widths, and its body units' content as their measuring runs in the counting sweep found it.
-        // Content that shows only in the probe is not part of that, so leasts it took part in are not kept.
-        let units: Vec<(Id, f32, bool)> = leaves.iter().map(|leaf| (leaf.leaf, leaf.widths.ideal, leaf.body)).collect();
+        // units' ideal and least widths, and its body units' content as their measuring runs in the counting sweep
+        // found it. Content that shows only in the probe is not part of that, so leasts it took part in are not kept.
+        let units: Vec<(Id, f32, f32, bool)> = leaves.iter().map(|leaf| (leaf.leaf, leaf.widths.ideal, leaf.widths.least, leaf.body)).collect();
         let key = layout_memory::least_key(&ctx, (room, fixed), inherited, &units);
         let kept = key.as_ref().and_then(|key| layout_memory::kept_leasts(&ctx, id, key));
         let leasts = match kept {

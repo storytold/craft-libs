@@ -246,10 +246,11 @@ fn kept_leasts_lay_out_a_short_row_as_a_fresh_probe_does() {
 
 #[trial]
 fn kept_leasts_follow_content_that_shows_only_with_no_room() {
-    let (below, unbounded) = (Rc::new(Cell::new(LINE)), Rc::new(Cell::new(20.0)));
+    // The middle row's least with the wide block is more than the room the row leaves it, and with the narrow one less.
+    let (below, unbounded) = (Rc::new(Cell::new(LINE)), Rc::new(Cell::new(90.0)));
     let (mut fixture, rects) = nested_short_rows(Rc::new(Cell::new((100.0, 10.0))), Rc::clone(&below), Rc::clone(&unbounded));
     fixture.room(Vec2::new(ROOM, 300.0)).settle();
-    unbounded.set(50.0);
+    unbounded.set(20.0);
     below.set(2.0 * LINE);
     fixture.idle(1).settle();
     let kept = rects.borrow().clone();
@@ -274,6 +275,31 @@ fn kept_leasts_follow_content_that_starts_showing_only_with_no_room() {
     let [_, _, block] = kept[..] else { panic!("three rects: {kept:?}") };
     assert!(block.max.x <= ROOM + SLACK, "the row narrows the middle row to fit: {kept:?}");
     assert_eq!(kept, *rects.borrow(), "the kept leasts give the rects a fresh probe gives");
+}
+
+#[trial]
+fn a_short_row_probes_again_when_only_a_direct_leaf_least_changes() {
+    let (side, below) = (Rc::new(Cell::new((180.0, 180.0))), Rc::new(Cell::new(LINE)));
+    let (page_side, page_below) = (Rc::clone(&side), Rc::clone(&below));
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().layout(BodyLayout::stack()).sizing(Sizing::FillWidth).id_salt("page").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+                Panel::new().layout(BodyLayout::row()).id_salt("middle").show(ui, |ui, _| {
+                    Demand { common: Common::new(), widths: Rc::new(Cell::new((150.0, 10.0))) }.id_salt("a").show(ui);
+                });
+                Demand { common: Common::new(), widths: Rc::clone(&page_side) }.id_salt("side").show(ui);
+            });
+            Block::new(Vec2::new(40.0, page_below.get())).show(ui);
+        });
+    });
+    let probes = |fixture: &Fixture| craft_ui::testing::shrink_least_runs_total(fixture.ctx());
+    fixture.room(Vec2::new(ROOM, 300.0)).settle();
+    let first = probes(&fixture);
+    assert!(first > 0, "the first measure probes the row's leasts");
+    side.set((180.0, 150.0));
+    below.set(2.0 * LINE);
+    fixture.idle(1).settle();
+    assert!(probes(&fixture) > first, "a direct leaf whose least alone changed makes the row probe again");
 }
 
 /// How many ideal measures a `Wrap` answered in measuring runs, without a room and in one.
