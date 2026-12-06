@@ -5,13 +5,13 @@
 use crate::collection::kit::{Count, List, Row as ListRow};
 use craft_behavior::{Proposal, Sense};
 use craft_ui::contract::{
-    Common, Component, ContainerProps, Cx, MeasureCx, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing,
+    Common, Component, ContainerProps, Cx, MeasureCx, MemoProps, MemoView, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing,
 };
 use craft_ui::layout::BodyLayout;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::layout::Block;
-use craft_ui::testing::{Fixture, Frames, is_measuring, pointer, trial};
+use craft_ui::testing::{Fixture, Frames, MemoRun, is_measuring, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{Panel, PlainStyle, Probe, Seen};
 use egui::{Pos2, Rect, Response, Vec2};
@@ -357,6 +357,336 @@ fn children_that_fill_share_the_room_by_their_weights() {
         let dump = format!("{weights:?}: {a:?}, {b:?} against {even_a:?}, {even_b:?}");
         assert!((a.width() - even_a.width()).abs() < 1.0 && (b.width() - even_b.width()).abs() < 1.0, "the equal split: {dump}");
     }
+}
+
+/// A leaf that fills the width and wraps: it is `IDEAL` wide at most and `LEAST` at least, and its height grows as its
+/// room narrows, `IDEAL * LINE / width` at the width it is offered.
+#[derive(Component)]
+struct Wrapping<'a> {
+    #[common]
+    common: Common,
+    seen: &'a RefCell<Seen>,
+}
+
+impl Component for Wrapping<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: WrappingStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if cx.proposal == Proposal::Min {
+            return Vec2::new(LEAST, IDEAL * LINE / LEAST);
+        }
+        let width = cx.room.unwrap_or(IDEAL).clamp(LEAST, IDEAL);
+        Vec2::new(width, IDEAL * LINE / width)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if !is_measuring(&cx.response.ctx) {
+            self.seen.borrow_mut().rect = cx.rect;
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+thread_local! {
+    /// The rects the two `Wrapping` leaves of `two_wrapping` took in their last run.
+    static TWO_WRAPPING: [RefCell<Seen>; 2] = Default::default();
+    /// The fill weights of the two `Wrapping` leaves of `two_wrapping`.
+    static TWO_WRAPPING_WEIGHTS: Cell<[f32; 2]> = const { Cell::new([1.0, 1.0]) };
+}
+
+/// A view whose content is the two leaves of `two_wrapping`.
+#[derive(MemoProps)]
+struct TwoWrapping {
+    version: u32,
+}
+
+fn two_wrapping_view(_: &mut TwoWrapping, ui: &mut egui::Ui) {
+    two_wrapping(ui);
+}
+
+/// Two `Wrapping` leaves that fill the width, with the weights in `TWO_WRAPPING_WEIGHTS`.
+fn two_wrapping(ui: &mut egui::Ui) {
+    let weights = TWO_WRAPPING_WEIGHTS.with(Cell::get);
+    TWO_WRAPPING.with(|seen| {
+        for ((seen, salt), weight) in seen.iter().zip(LEAVES).zip(weights) {
+            Wrapping { common: Common::new(), seen }.sizing(Sizing::FillWidth).fill_weight(weight).id_salt(salt).show(ui);
+        }
+    });
+}
+
+/// The row and the two `Wrapping` leaves in a 400-wide row that fills its width, the leaves shown directly or through a
+/// memoized view (`memo`), after the frames settle.
+fn wrapping_row(memo: bool) -> [Rect; 3] {
+    weighted_wrapping_row(memo, [1.0, 1.0])
+}
+
+/// `wrapping_row` with the leaves' fill weights set to `weights`.
+fn weighted_wrapping_row(memo: bool, weights: [f32; 2]) -> [Rect; 3] {
+    TWO_WRAPPING_WEIGHTS.with(|cell| cell.set(weights));
+    let row = Rc::new(Cell::new(Rect::NOTHING));
+    let shown_row = Rc::clone(&row);
+    let mut fixture = Fixture::new(move |ui| {
+        let body = Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+            if memo {
+                let _ = MemoView::new("view", TwoWrapping { version: 0 }, two_wrapping_view).show(ui);
+            } else {
+                two_wrapping(ui);
+            }
+        });
+        shown_row.set(body.output.rect);
+    });
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    let [first, second] = TWO_WRAPPING.with(|seen| [seen[0].borrow().rect, seen[1].borrow().rect]);
+    [row.get(), first, second]
+}
+
+/// A row whose filling leaves wrap, so their height follows the width their share gives them, is as tall shown
+/// through a memoized view as shown directly, and the leaves take the same rects.
+#[trial]
+fn wrapping_leaves_inside_a_memoized_view_keep_the_rows_height() {
+    let direct = wrapping_row(false);
+    let memo = wrapping_row(true);
+    for (index, (memo, direct)) in memo.iter().zip(&direct).enumerate() {
+        let close = memo.min.distance(direct.min) < 0.5 && memo.max.distance(direct.max) < 0.5;
+        assert!(close, "rect {index} (the row, then the two leaves) is {memo:?} in the view, {direct:?} without it");
+    }
+}
+
+/// A filling leaf in a memoized view whose weighted share is less than its least keeps its least, as it does shown
+/// directly.
+#[trial]
+fn a_memoized_filling_leaf_keeps_its_least_when_its_share_is_smaller() {
+    let weights = [1.0, 19.0];
+    let direct = weighted_wrapping_row(false, weights);
+    let memo = weighted_wrapping_row(true, weights);
+    assert!(direct[1].width() >= LEAST - 0.5, "shown directly the leaf keeps its least: {direct:?}");
+    for (index, (memo, direct)) in memo.iter().zip(&direct).enumerate() {
+        let close = memo.min.distance(direct.min) < 0.5 && memo.max.distance(direct.max) < 0.5;
+        assert!(close, "rect {index} (the row, then the two leaves) is {memo:?} in the view, {direct:?} without it");
+    }
+}
+
+/// A leaf that fills its body's main axis: `least` long at least along each axis, and as long as its room up to
+/// `IDEAL`.
+#[derive(Component)]
+struct Floored<'a> {
+    #[common]
+    common: Common,
+    least: f32,
+    seen: &'a RefCell<Seen>,
+}
+
+impl Component for Floored<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: FlooredStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if cx.proposal == Proposal::Min {
+            return Vec2::splat(self.least);
+        }
+        Vec2::splat(cx.room.unwrap_or(IDEAL).min(IDEAL))
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if !is_measuring(&cx.response.ctx) {
+            self.seen.borrow_mut().rect = cx.rect;
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+thread_local! {
+    /// The rect the `Floored` leaf of `one_floored_view` took in its last run.
+    static ONE_FLOORED: RefCell<Seen> = RefCell::default();
+    /// Whether the leaves of `one_floored_view` and `floored_body` fill a stack's height rather than a row's width.
+    static FLOORED_STACK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A view whose content is one `Floored` leaf, `least` long at least, that fills its body's main axis.
+#[derive(MemoProps)]
+struct OneFloored {
+    least: u32,
+}
+
+/// How a `Floored` leaf fills a stack (`stack`) or a row.
+fn floored_sizing(stack: bool) -> Sizing {
+    if stack { Sizing::Fill } else { Sizing::FillWidth }
+}
+
+fn one_floored_view(props: &mut OneFloored, ui: &mut egui::Ui) {
+    let least = props.least as f32;
+    let sizing = floored_sizing(FLOORED_STACK.with(Cell::get));
+    ONE_FLOORED.with(|seen| {
+        Floored { common: Common::new(), least, seen }.sizing(sizing).id_salt("floored").show(ui);
+    });
+}
+
+/// A 400 by 400 body, a stack (`stack`) or a row, that fills its room: a `OneFloored` view whose leaf is `least` long
+/// at least, then a `Floored` leaf with no least whose fill weight is `weight`. Both read their cells each frame.
+fn floored_body(stack: bool, least: &Rc<Cell<u32>>, weight: &Rc<Cell<f32>>) -> Fixture {
+    FLOORED_STACK.with(|cell| cell.set(stack));
+    let (least, weight) = (Rc::clone(least), Rc::clone(weight));
+    let after = RefCell::new(Seen::default());
+    let (layout, sizing) = (if stack { BodyLayout::stack() } else { BodyLayout::row() }, floored_sizing(stack));
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().layout(layout.clone()).sizing(Sizing::Fill).id_salt("body").show(ui, |ui, _| {
+            let _ = MemoView::new("view", OneFloored { least: least.get() }, one_floored_view).show(ui);
+            Floored { common: Common::new(), least: 0.0, seen: &after }.sizing(sizing).fill_weight(weight.get()).id_salt("after").show(ui);
+        });
+    });
+    fixture.room(Vec2::splat(400.0)).settle();
+    fixture
+}
+
+/// The length of the `OneFloored` view's leaf along the main axis of a stack (`stack`) or a row.
+fn floored_length(stack: bool) -> f32 {
+    let rect = ONE_FLOORED.with(|seen| seen.borrow().rect);
+    if stack { rect.height() } else { rect.width() }
+}
+
+/// A later sibling's fill weight that grows leaves the memoized view's leaf a share below its least: the body's first
+/// sweep can take the view's kept measure, and the leaf still keeps its least.
+#[trial]
+fn a_memoized_filling_leaf_keeps_its_least_when_a_sibling_weight_grows() {
+    for stack in [true, false] {
+        let (least, weight) = (Rc::new(Cell::new(LEAST as u32)), Rc::new(Cell::new(1.0)));
+        let mut fixture = floored_body(stack, &least, &weight);
+        let before = floored_length(stack);
+        assert!(before > LEAST + 1.0, "stack {stack}: an even share is longer than the least: {before}");
+        weight.set(39.0);
+        fixture.settle();
+        let leaf = floored_length(stack);
+        assert!(leaf >= LEAST - 0.5, "stack {stack}: the leaf keeps its least after the sibling's weight grows: {leaf}");
+    }
+}
+
+/// New props of a memoized view that raise its filling leaf's least, while its share and its ideal answer stay the
+/// same, make the leaf take the new least.
+#[trial]
+fn a_memoized_filling_leaf_takes_a_raised_least_from_new_props() {
+    for stack in [true, false] {
+        let (least, weight) = (Rc::new(Cell::new(1)), Rc::new(Cell::new(39.0)));
+        let mut fixture = floored_body(stack, &least, &weight);
+        let before = floored_length(stack);
+        assert!(before < LEAST - 1.0, "stack {stack}: the share is shorter than the raised least will be: {before}");
+        least.set(LEAST as u32);
+        fixture.settle();
+        let leaf = floored_length(stack);
+        assert!(leaf >= LEAST - 0.5, "stack {stack}: the leaf takes its raised least: {leaf}");
+    }
+}
+
+/// A view whose content is one content-sized block: it fills nothing its body shares.
+#[derive(MemoProps)]
+struct RigidContent {
+    version: u32,
+}
+
+/// A memoized view whose content fills nothing replays when a sibling's new weight gives the body a new share: its
+/// layout does not read the share.
+#[trial]
+fn a_memoized_view_that_fills_nothing_replays_when_the_share_changes() {
+    for stack in [true, false] {
+        let weight = Rc::new(Cell::new(1.0_f32));
+        let shown = Rc::clone(&weight);
+        let (after, other) = (Rc::new(RefCell::new(Seen::default())), Rc::new(RefCell::new(Seen::default())));
+        let (seen, seen_other) = (Rc::clone(&after), Rc::clone(&other));
+        let (layout, sizing) = (if stack { BodyLayout::stack() } else { BodyLayout::row() }, floored_sizing(stack));
+        let mut fixture = Fixture::new(move |ui| {
+            Panel::new().layout(layout.clone()).sizing(Sizing::Fill).id_salt("body").show(ui, |ui, _| {
+                let _ = MemoView::new("rigid", RigidContent { version: 1 }, |_: &mut RigidContent, ui: &mut egui::Ui| {
+                    Block::new(Vec2::new(40.0, 20.0)).show(ui);
+                })
+                .show(ui);
+                Floored { common: Common::new(), least: 0.0, seen: &seen }.sizing(sizing).fill_weight(shown.get()).id_salt("after").show(ui);
+                Floored { common: Common::new(), least: 0.0, seen: &seen_other }.sizing(sizing).id_salt("other").show(ui);
+            });
+        });
+        let length = |rect: Rect| if stack { rect.height() } else { rect.width() };
+        fixture.room(Vec2::splat(400.0)).settle();
+        let before = length(other.borrow().rect);
+        weight.set(3.0);
+        fixture.frame(Vec::new());
+        let now = length(other.borrow().rect);
+        assert!(now < before - 1.0, "stack {stack}: the body's share changes: {before} then {now}");
+        let runs = last_frame_memo_runs(fixture.ctx());
+        let rigid: Vec<_> = runs.iter().filter(|(name, _, _)| name.contains("igid")).collect();
+        assert!(
+            !rigid.is_empty() && rigid.iter().all(|(_, _, run)| *run == MemoRun::Replayed),
+            "stack {stack}: a new share replays the view: {runs:?}"
+        );
+    }
+}
+
+/// A view whose content is one `Stretch` leaf that fills the width.
+#[derive(MemoProps)]
+struct SharedStretch {
+    version: u32,
+}
+
+/// Shows the leaf of `SharedStretch`, and returns its rect.
+fn shared_stretch(_: &mut SharedStretch, ui: &mut egui::Ui) -> Rect {
+    let (seen, asked) = (RefCell::new(Seen::default()), Asked::default());
+    Stretch::new(&seen, &asked).sizing(Sizing::FillWidth).id_salt("stretch").show(ui).rect
+}
+
+/// The row and the `SharedStretch` leaf in a 400-wide row behind a side label, beside a body unit, the leaf shown
+/// directly or through a memoized view (`memo`).
+fn shared_stretch_row(memo: bool) -> [Rect; 2] {
+    use craft_ui::contract::SideLabel;
+
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 2]));
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        Slab::new(ContainerProps::new().label(SideLabel::new()).sizing(Sizing::FillWidth)).label("Width").id_salt("labeled").show(ui, |ui, _| {
+            let body = Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+                Panel::new().id_salt("body unit").show(ui, |ui, _| {
+                    Block::new(Vec2::new(40.0, LINE)).show(ui);
+                });
+                let mut props = SharedStretch { version: 0 };
+                if memo { MemoView::new("view", props, shared_stretch).show(ui).unwrap_or(Rect::NOTHING) } else { shared_stretch(&mut props, ui) }
+            });
+            shown.set([body.output.rect, body.inner.unwrap_or(Rect::NOTHING)]);
+        });
+    });
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    seen.get()
+}
+
+/// The least-width probe of a labeled row does not count a filling leaf in a memoized view a second time, so the leaf
+/// takes the share it takes shown directly.
+#[trial]
+fn a_least_width_probe_does_not_count_a_memoized_filling_leaf_again() {
+    let [direct_row, direct] = shared_stretch_row(false);
+    let [memo_row, memo] = shared_stretch_row(true);
+    assert!(direct.width() > LEAST * 2.0, "the row leaves more than the leaf's minimum: {direct:?} in {direct_row:?}");
+    assert!((memo_row.width() - direct_row.width()).abs() < 0.5, "both rows have the same room: {memo_row:?}, {direct_row:?}");
+    assert!((memo.width() - direct.width()).abs() < 0.5, "the probe keeps the same fill share: {memo:?}, {direct:?}");
 }
 
 /// What fills the start of the `content_row` rig.
