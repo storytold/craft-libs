@@ -531,6 +531,9 @@ impl Component for TitleRow<'_> {
         }
         self.menu_rect = None;
         for (at, rect) in rects.into_iter().rev().enumerate() {
+            // A command part is a stop only while its command can fire: a disabled command is skipped by Tab and the
+            // arrows, as its button would be.
+            let stop = self.commands.get(at).is_none_or(|header| cx.resolve_command(header.command.clone()).is_none_or(|resolved| resolved.enabled));
             let key = if at < commands {
                 COMMAND.at(at as u64)
             } else if gates == 1 && at == commands {
@@ -542,7 +545,10 @@ impl Component for TitleRow<'_> {
                 }
                 ACTION.at(action as u64)
             };
-            cx.part(key, rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            let part = cx.part(key, rect).sense(Sense::CLICK | Sense::FOCUS);
+            if stop {
+                part.focusable();
+            }
         }
         cx.roving(Roving::new(NavShape::Flat));
         let band = flow.rect();
