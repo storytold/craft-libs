@@ -441,6 +441,59 @@ fn null_extensions_are_treated_as_missing() {
     assert!(extensions.get(b"GLGR").is_some(), "other developers' entries are kept");
 }
 
+/// AES-256 declares PDF 2.0 when another developer's entry is an array, even when `/ADBE` already
+/// declares the extension level.
+#[test]
+fn aes256_declares_pdf_2_for_another_developers_array_beside_a_sufficient_adbe() {
+    let extra = " /Extensions << /ADBE << /BaseVersion /1.7 /ExtensionLevel 8 >> /XYZ [ << /BaseVersion /1.7 /ExtensionLevel 1 >> ] >>";
+    let (saved, doc) = protect_versioned(versioned("1.7", extra), Algorithm::Aes256);
+    assert!(saved.starts_with(b"%PDF-2.0\n"), "{:?}", String::from_utf8_lossy(&saved[..9]));
+    assert_eq!(catalog_declarations(&doc).1, Some(adbe(8)));
+}
+
+/// AES-256 drops `/ADBE` array members without an integer `/ExtensionLevel` (ISO 32000-2 Table 49)
+/// and replaces such a dictionary against a later base version.
+#[test]
+fn aes256_drops_adbe_entries_without_an_integer_extension_level() {
+    let mixed =
+        " /Extensions << /ADBE [ << /BaseVersion /1.7 >> <</BaseVersion /1.7 /ExtensionLevel (3) >> << /BaseVersion /1.7 /ExtensionLevel 3 >> ] >>";
+    let (saved, doc) = protect_versioned(versioned("1.7", mixed), Algorithm::Aes256);
+    assert!(saved.starts_with(b"%PDF-2.0\n"), "mixed array");
+    assert_eq!(catalog_declarations(&doc).1, Some(Object::Array(vec![adbe(3)])), "mixed array");
+    for entry in [
+        "[ << /BaseVersion /1.7 >> ]",
+        "[ << /BaseVersion /1.7 /ExtensionLevel 3.0 >> ]",
+        "<< /BaseVersion /2.0 >>",
+        "<< /BaseVersion /2.0 /ExtensionLevel /x >>",
+    ] {
+        let extra = format!(" /Extensions << /ADBE {entry} >>");
+        let (saved, doc) = protect_versioned(versioned("1.7", &extra), Algorithm::Aes256);
+        assert!(saved.starts_with(b"%PDF-1.7\n"), "{entry}");
+        assert_eq!(catalog_declarations(&doc).1, Some(adbe(8)), "{entry}");
+    }
+}
+
+/// When the catalog cannot take the declaration, AES-256 fails without changing the trailer's
+/// `/Encrypt`, the header or the security that a save would use.
+#[test]
+fn aes256_leaves_the_document_unchanged_when_the_catalog_is_not_a_dictionary() {
+    let mut doc = Document::open(Arc::new(versioned("1.4", ""))).unwrap();
+    let root = doc.root().unwrap();
+    doc.set(root, Object::Int(7));
+    let params = NewEncryption {
+        algorithm: Algorithm::Aes256,
+        user_password: "u",
+        owner_password: "o",
+        permissions: -1,
+        encrypt_metadata: true,
+        seed: [3; 32],
+    };
+    assert!(doc.set_encryption_legacy(&params).is_err());
+    assert!(doc.trailer().get(b"Encrypt").is_none(), "no /Encrypt");
+    assert!(!doc.encryption_changed());
+    assert_eq!(doc.version(), "1.4");
+}
+
 /// 128-bit RC4 with "Encrypt all document contents except metadata": a crypt filter (`/V 4 /R 4`,
 /// `/CFM /V2`) and `/EncryptMetadata false`, so the document's metadata stream is written in the
 /// clear and everything else is not.
