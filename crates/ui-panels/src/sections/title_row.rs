@@ -293,6 +293,11 @@ pub struct TitleRow<'a> {
     /// stands apart from a panel's title by the room it keeps round its title.
     #[style_key]
     section: bool,
+    /// Whether the row stands as a title bar, a control high whatever its weight: a dialog's title on its band
+    /// (`DialogHeaderLook::Band`).
+    #[style_key]
+    #[prop]
+    bar: bool,
     /// Whether the action parts are framed squares: an outlined standard-size icon button, centered on the row, that
     /// shows its edge at rest. A dialog's title row frames its close action.
     #[prop]
@@ -341,6 +346,7 @@ impl<'a> TitleRow<'a> {
             gate_mixed: false,
             align: TitleAlign::Start,
             section: false,
+            bar: false,
             framed_actions: false,
             actions: Vec::new(),
             commands: Vec::new(),
@@ -465,6 +471,7 @@ impl Component for TitleRow<'_> {
             HeaderStrength::Overline => (quiet, TypeRole::Caption, text.faint),
             HeaderStrength::Band => (cx.tokens.size.control.sm, TypeRole::Caption, text.normal),
         };
+        let height = if key.bar { cx.control().height } else { height };
         let shade = key.tone.map_or_else(|| cx.color(shade), |tone| cx.tone_on_fill(tone));
         let (ink, disabled) = (cx.ink(key.icon_ink), cx.color(text.disabled));
         TitleRowStyle {

@@ -1850,3 +1850,121 @@ fn a_prompts_paragraphs_stand_a_row_apart_unless_the_prompt_is_a_message_box() {
     assert!((dialog - row).abs() < 0.5, "the dialog look's paragraph stands a row ({row}) below the message: {dialog}");
     assert!(message > dialog + 0.5, "a message box sets its paragraph further off: {message} against {dialog}");
 }
+
+/// A dialog given a least width in points (`LeastWidth::Points`) is that wide inside its padding, whatever its content.
+#[trial]
+fn a_dialog_takes_a_least_width_in_points() {
+    use craft_ui::contract::LeastWidth;
+    let width = |least: Option<LeastWidth>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let dialog = Dialog::new("Rename").opened(Bind::bound(&mut open));
+            let dialog = match least {
+                Some(least) => dialog.least_width(least),
+                None => dialog,
+            };
+            dialog.show(ui, |ui, _| {
+                Text::new("Name").show(ui);
+            });
+        });
+        fixture.settle();
+        fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect.width()).expect("the dialog is shown")
+    };
+    let wide = width(Some(LeastWidth::Points(600)));
+    assert!((600.0..640.0).contains(&wide), "600 points inside the padding: {wide}");
+    assert!(width(None) < 600.0, "the default least is narrower: {}", width(None));
+}
+
+/// The dialog's rect, its title's and its first body text's, with the app's `DialogHeaderLook` when `look` names one.
+fn header_rects(look: Option<craft_ui::dialog::DialogHeaderLook>) -> (Rect, Rect, Rect) {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Paste Attributes").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Video Attributes").show(ui);
+        });
+    });
+    if let Some(look) = look {
+        fixture.root_value(look);
+    }
+    fixture.settle();
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let title = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title is shown");
+    let body = fixture.by_label("Video Attributes").expect("the body text").rect;
+    (dialog, title, body)
+}
+
+/// FilmCraft's title bar (`DialogHeaderLook::Band`): the title row a control high, and the body nearer the dialog's top
+/// than under the default ruled title row.
+#[trial]
+fn a_band_header_is_a_control_high_and_tighter_than_the_ruled_one() {
+    let (dialog, title, body) = header_rects(None);
+    let (band_dialog, band_title, band_body) = header_rects(Some(craft_ui::dialog::DialogHeaderLook::Band));
+    let ruled_gap = body.top() - dialog.top();
+    let band_gap = band_body.top() - band_dialog.top();
+    assert!(band_title.height() < title.height(), "the band's title row is shorter: {band_title:?} against {title:?}");
+    assert!(band_gap + 8.0 <= ruled_gap, "the body stands nearer the top: {band_gap} against {ruled_gap}");
+    assert!(band_title.center().y < band_body.top(), "the title stands over the body: {band_title:?} {band_body:?}");
+}
+
+/// The rects of a Save / Don't Save / Cancel dialog's buttons on Linux and the dialog's, with the app's
+/// `DialogFooterLook` when `look` names one, and the variants its buttons show.
+fn start_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, [Rect; 3], Vec<craft_theme::Variant>) {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Save Project")
+            .opened(Bind::bound(&mut open))
+            .buttons([
+                FooterButton::new("Save", DialogRole::Accept),
+                FooterButton::new("Don't Save", DialogRole::Alternate),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+            ])
+            .show(ui, |ui, _| {
+                Text::new("Save changes to the project before closing?").show(ui);
+            });
+    });
+    if let Some(look) = look {
+        fixture.root_value(look);
+    }
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let variants = fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect();
+    (dialog, [rect("Cancel"), rect("Don't Save"), rect("Save")], variants)
+}
+
+/// By default a dialog's buttons stand at the end edge in the platform's order, the accepting one accented.
+#[trial]
+fn a_dialog_footer_stands_at_the_end_edge_by_default() {
+    let (dialog, [cancel, dont, save], variants) = start_footer(None);
+    assert!(dont.left() < cancel.left() && cancel.left() < save.left(), "Don't Save, Cancel, Save on Linux: {dont:?} {cancel:?} {save:?}");
+    assert!(dialog.right() - save.right() < 20.0, "Save at the end edge: {save:?} in {dialog:?}");
+    assert!(variants.contains(&craft_theme::Variant::PRIMARY), "Save is accented: {variants:?}");
+}
+
+/// FilmCraft's footer (`DialogFooterLook::Start`): Cancel, Don't Save, Save from the start edge, Save in the look of the
+/// others.
+#[trial]
+fn a_start_footer_stands_cancel_first_at_the_start_edge() {
+    let (dialog, [cancel, dont, save], variants) = start_footer(Some(craft_ui::sections::DialogFooterLook::Start));
+    assert!(cancel.left() < dont.left() && dont.left() < save.left(), "Cancel, Don't Save, Save: {cancel:?} {dont:?} {save:?}");
+    assert!(cancel.left() - dialog.left() < 20.0, "Cancel at the start edge: {cancel:?} in {dialog:?}");
+    assert!(dialog.right() - save.right() > 40.0, "the row leaves the end edge: {save:?} in {dialog:?}");
+    assert!(!variants.contains(&craft_theme::Variant::PRIMARY), "no accented button: {variants:?}");
+}
+
+/// Under FilmCraft's footer (`DialogFooterLook::Start`) the unsaved question reads Cancel, Don't Save, Save from the
+/// start edge on every platform, as its old form dialog did, whatever places its buttons fix.
+#[trial]
+fn a_start_footer_asks_cancel_dont_save_save() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = running(&host);
+        fixture.root_value(craft_ui::sections::DialogFooterLook::Start);
+        fixture.os(os);
+        host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
+        fixture.idle(6);
+        let order = left_to_right(&fixture, &["Save", "Don't Save", "Cancel"]);
+        assert_eq!(order, ["Cancel", "Don't Save", "Save"], "{os:?}: Cancel, Don't Save, Save");
+    }
+}
