@@ -214,8 +214,8 @@ pub struct StateColors {
 pub struct OverlayColors {
     /// Marks drawn over `halo`; handle outlines follow it.
     pub stroke: Rgba,
-    /// A painted pointer's marks over `halo`, a tool's icon included (the circle and crosshair keep their own ink);
-    /// follows `stroke` unless pinned.
+    /// A painted pointer's marks over `halo` (the circle and crosshair keep their own ink, and a tool's pointers, its
+    /// icon alone or beside an arrow or crosshair, are black on white); follows `stroke` unless pinned.
     pub cursor: Rgba,
     /// Bare lines on the canvas: a transform box, path outlines, a pen draft, warp boundaries.
     /// The accent itself, with no halo and no contrast pair, as guides are.
