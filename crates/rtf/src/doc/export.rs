@@ -57,6 +57,8 @@ pub(super) struct Annotation {
 pub(super) struct Writer {
     pub(super) marks: Vec<Mark>,
     pub(super) t: Tables,
+    /// The document's styles: a run's own character style is written as the run's formatting.
+    pub(super) styles: std::sync::Arc<craft_wordmodel::styles::StyleSheet>,
     /// List definitions: per list, the ordered flag per level.
     pub(super) lists: Vec<[bool; 9]>,
     /// Authors of tracked changes (`\revtbl` entries after "Unknown"), when the text has any.
@@ -235,6 +237,11 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
 
 pub(super) const HEAD_SIZES: [f32; 6] = [20.0, 16.0, 14.0, 12.0, 12.0, 11.0];
 
+/// Whether `f` is hidden text (`\v`).
+fn hidden(f: &Fmt) -> bool {
+    f.extra.as_ref().and_then(|x| x.hidden).unwrap_or(false)
+}
+
 fn style_num(k: Kind) -> Option<u32> {
     match k {
         Kind::Heading(n) => Some(u32::from(n.clamp(1, 6))),
@@ -340,6 +347,9 @@ impl Writer {
 
     /// A run of text; place markers in it become notes and comment ranges.
     fn run(&mut self, t: &str, f: &Fmt, out: &mut String) {
+        // A character style of the document has no stylesheet here: its formatting is the run's.
+        let styled = model::with_char_style(&self.styles, f);
+        let f = styled.as_ref().unwrap_or(f);
         if !t.contains(MARK_OPEN) {
             return self.run_plain(t, f, out);
         }
@@ -439,6 +449,7 @@ impl Writer {
             (old.italic, cur.italic, "\\i", "\\i0"),
             (underline(old), underline(cur), "\\ul", "\\ulnone"),
             (old.strike, cur.strike, "\\strike", "\\strike0"),
+            (hidden(old), hidden(cur), "\\v", "\\v0"),
         ];
         for (o, c, on, off) in flags {
             if o != c {
@@ -496,6 +507,9 @@ impl Writer {
         }
         if f.strike {
             ctl.push_str("\\strike");
+        }
+        if hidden(f) {
+            ctl.push_str("\\v");
         }
         if f.sup {
             ctl.push_str("\\super");
@@ -900,9 +914,19 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    // `chars` keeps hidden text (`\v`) in the run's extra properties for the writer.
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
-    let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
+    let mut w = Writer {
+        styles: doc.styles.clone(),
+        marks,
+        t: Tables::new(base_font),
+        lists: Vec::new(),
+        authors: None,
+        base: Fmt::default(),
+        sections: Vec::new(),
+        sect_i: 0,
+    };
     let mut body = String::new();
     // Every section starts with its own `\sectd`; `\sect` breaks only where there are several.
     let secs: Vec<craft_wordmodel::SectionProps> = doc.sections().into_iter().map(|(_, s)| s.clone()).collect();

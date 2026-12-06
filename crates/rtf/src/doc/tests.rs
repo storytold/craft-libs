@@ -1,5 +1,6 @@
 #![allow(clippy::type_complexity)] // The tests came from an app whose lints allow this.
 use super::*;
+use craft_wordmodel::props::CharProps;
 
 fn texts(f: &Flow) -> Vec<String> {
     f.blocks
@@ -1404,6 +1405,7 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
     let mut w = Writer {
         marks: Vec::new(),
         t: Tables::new("Aptos".into()),
+        styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
         authors: None,
         base: Fmt::default(),
@@ -1434,6 +1436,7 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
     let mut w = Writer {
         marks: Vec::new(),
         t: Tables::new("Aptos".into()),
+        styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
         authors: None,
         base: Fmt::default(),
@@ -2434,4 +2437,128 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
             .unwrap();
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+/// Hidden body text keeps as hidden (the run's character props carry it, a save writes
+/// `w:vanish`) instead of vanishing from the import; a hidden field result still drops with
+/// the field (#7116).
+#[test]
+fn hidden_text_is_kept_as_hidden() {
+    let d = import(br"{\rtf1\ansi Visible {\v Hidden} {\b Bold}\par}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    assert!(p.text.contains("Hidden"), "the hidden run's text is in the paragraph: {:?}", p.text);
+    assert!(p.runs.iter().any(|r| r.props.hidden == Some(true)), "the hidden run's props carry hidden, none do: {:#?}", p.runs);
+    // A field result hidden by `\v` still drops with the field: nothing of it shows.
+    let fh = import(br"{\rtf1\ansi\pard {\field{\*\fldinst{ PAGE }}{\fldrslt{\v hidden result}}}\par}").unwrap();
+    let fp = fh.body[0].as_para().unwrap();
+    assert_eq!(fp.text, "", "a hidden field result leaves no text: {:?}", fp.text);
+    assert!(fh.body[0].as_para().unwrap().runs.is_empty(), "and no field object");
+}
+
+/// The character properties of the run holding byte `at` of the paragraph's text.
+fn props_at(p: &craft_wordmodel::Paragraph, at: usize) -> CharProps {
+    let mut from = 0;
+    for r in &p.runs {
+        if at < from + r.len {
+            return r.props.clone();
+        }
+        from += r.len;
+    }
+    CharProps::default()
+}
+
+/// The first paragraph of the body.
+fn first_para(d: &Document) -> &craft_wordmodel::Paragraph {
+    d.body.iter().find_map(|b| b.as_para()).expect("a paragraph")
+}
+
+#[test]
+fn hidden_text_stays_in_the_paragraph_marked_hidden_through_a_save() {
+    let d = import(br"{\rtf1\ansi Alpha {\v Beta }Gamma\par}").unwrap();
+    for d in [d.clone(), import(export(&d).as_bytes()).unwrap()] {
+        let p = first_para(&d);
+        assert_eq!(p.text, "Alpha Beta Gamma");
+        assert_eq!(props_at(p, 7).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 1).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 12).hidden, Some(true), "{:?}", p.runs);
+    }
+}
+
+/// The hidden state ends with the hidden run, even when the visible run after it has the same
+/// formatting.
+#[test]
+fn hidden_state_ends_before_a_visible_run_with_the_same_formatting() {
+    let d = import(br"{\rtf1\ansi\pard {\v Beta }Gamma\par}").unwrap();
+    for d in [d.clone(), import(export(&d).as_bytes()).unwrap()] {
+        let p = first_para(&d);
+        assert_eq!(p.text, "Beta Gamma");
+        assert_eq!(props_at(p, 1).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 7).hidden, Some(true), "{:?}", p.runs);
+    }
+}
+
+/// Turning `\v` on for an italic run inside bold text turns it off again before the visible
+/// text that follows.
+/// A run carrying a character style of the document exports the style's formatting (the writer
+/// has no character stylesheet, so it is written as the run's own).
+#[test]
+fn a_run_with_a_custom_character_style_keeps_its_formatting() {
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut doc = doc_with(
+        vec![craft_wordmodel::Paragraph::with_text(
+            "Emphasised",
+            CharProps { style: Some("Emphasis".into()), bold: Some(true), italic: Some(false), ..Default::default() },
+        )],
+        Vec::new(),
+    );
+    let mut styles = (*doc.styles).clone();
+    // The style is italic and red; the run is bold and says not italic.
+    styles.upsert(Style {
+        id: "Emphasis".into(),
+        name: "Emphasis".into(),
+        kind: StyleKind::Character,
+        chr: CharProps {
+            italic: Some(true),
+            color: Some(craft_wordmodel::props::TextColor::Rgb(craft_wordmodel::Rgb(0xC0, 0x00, 0x00))),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    doc.styles = std::sync::Arc::new(styles);
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\ql {\\b\\cf1 Emphasised}"), "bold and the style's colour, not italic: {rtf}");
+    assert!(rtf.contains("\\red192\\green0\\blue0;"), "the style's colour is in the table: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = first_para(&back);
+    assert_eq!(props_at(p, 1).bold, Some(true), "{:?}", p.runs);
+    assert_ne!(props_at(p, 1).italic, Some(true), "{:?}", p.runs);
+    assert_eq!(props_at(p, 1).color, Some(craft_wordmodel::props::TextColor::Rgb(craft_wordmodel::Rgb(0xC0, 0x00, 0x00))), "{:?}", p.runs);
+}
+
+/// A run in a monospaced font keeps its font.
+#[test]
+fn a_run_in_a_monospaced_font_keeps_its_font() {
+    use craft_wordmodel::props::CharProps;
+    let doc = doc_with(
+        vec![craft_wordmodel::Paragraph::with_text("code", CharProps { font: Some("Courier New".into()), ..Default::default() })],
+        Vec::new(),
+    );
+    let rtf = export(&doc);
+    assert!(rtf.contains("Courier New"), "{rtf}");
+}
+
+#[test]
+fn hidden_text_does_not_leak_into_following_mixed_formatting() {
+    let d = import(br"{\rtf1\ansi\pard {\b Alpha }{\v\i Beta }{\b Gamma }Delta\par}").unwrap();
+    for d in [d.clone(), import(export(&d).as_bytes()).unwrap()] {
+        let p = first_para(&d);
+        assert_eq!(p.text, "Alpha Beta Gamma Delta");
+        assert_eq!(props_at(p, 7).hidden, Some(true), "{:?}", p.runs);
+        assert_eq!(props_at(p, 7).italic, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 1).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 12).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 12).italic, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 18).hidden, Some(true), "{:?}", p.runs);
+    }
 }
