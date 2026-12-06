@@ -2,7 +2,7 @@
 //! field at the standard size, as a dialog shows it.
 
 use craft_theme::ControlSize;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::pickers::Select;
 use craft_ui::testing::{Frames, trial};
 use craft_ui::text::{NumberField, TextField};
@@ -264,13 +264,23 @@ fn a_compact_width_chars_field_with_a_prefix_holds_its_characters_whole() {
     }
 }
 
-/// A standard `width_chars` field wider than the shortest field width leaves room for its prefix too.
+/// Beside a sibling that fills a narrow row, a compact `width_chars` field gives way below its held width: its least
+/// width is not its characters'.
 #[trial]
-fn a_width_chars_field_with_a_prefix_holds_its_characters_whole() {
-    let zeros = "0".repeat(16);
-    let build = |ui: &mut egui::Ui, text: &mut String| {
-        TextField::new("Digits", Bind::bound(text)).width_chars(16).prefix("#").id_salt("wide").show(ui).response.rect
+fn a_compact_width_chars_field_narrows_in_a_short_row() {
+    let width = |room: f32| {
+        let seen = std::rc::Rc::new(Cell::new(egui::Rect::NOTHING));
+        let out = seen.clone();
+        let mut value = "0".repeat(24);
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let _ = craft_ui::layout_components::Row::new().fill().show(ui, |ui, _| {
+                out.set(TextField::new("Digits", Bind::bound(&mut value)).width_chars(24).compact().show(ui).response.rect);
+                let _ = craft_ui::buttons::Button::new("Apply").sizing(craft_ui::contract::Sizing::FillWidth).show(ui);
+            });
+        });
+        fixture.room(egui::vec2(room, 100.0)).settle();
+        seen.get().width()
     };
-    let (run, _) = shown(&zeros, build);
-    assert!(run.clip.expand(1.0).contains_rect(run.rect), "the digits are whole (a standard field has no slack, so a pixel of rounding): {run:?}");
+    let (roomy, tight) = (width(1000.0), width(120.0));
+    assert!(tight < roomy, "the field narrows in a short row: {tight} against {roomy}");
 }

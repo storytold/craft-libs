@@ -459,6 +459,12 @@ impl<C: Codec + Clone + 'static> TextField<'_, C> {
         Self::mono_size_in(tokens, self.options.role)
     }
 
+    /// The width of `chars` characters of `digit` width, with `side` of padding on each side and a pixel of slack: the
+    /// laid-out run may round past the measured digits. `style` and `measure` of a compact field share it.
+    fn compact_chars_width(chars: u16, digit: f32, side: f32) -> f32 {
+        f32::from(chars) * digit + 2.0 * side + 1.0
+    }
+
     /// The size text of `role` is drawn at, and its ratio to the monospace role's size; `None` where either size is not
     /// a positive number. The width and the drawing of a compact monospace field both take it.
     fn mono_size_in(tokens: &crate::style::UiTokens, role: TypeRole) -> Option<(f32, f32)> {
@@ -507,7 +513,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
                     digit *= scale;
                 }
                 // A pixel of slack: the laid-out run may round past the measured digits.
-                f32::from(chars) * digit + 2.0 * cx.tokens.space.gap.tight + 1.0
+                Self::compact_chars_width(chars, digit, cx.tokens.space.gap.tight)
             } else {
                 FieldStyle::chars_width_in(cx, key.face, chars)
             };
@@ -564,12 +570,25 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         }
         let clear = (self.search && self.clear_button).then(|| Self::clear_name(&cx.words::<words::TextWords>()));
         self.leading = self.leading_in_role().into_iter().map(|a| a.measured(cx)).collect();
-        // The `width_chars` width is the text's: the adornments' room comes on top of it, not out of it.
-        if self.width_chars.is_some() {
-            let padding = cx.style.metrics.padding;
-            size.x = size.x.max(cx.style.metrics.ideal_width - padding.start - padding.end);
+        let reserve = adorn::reserve(cx.style, &self.leading, &self.trailing(clear, cx.env.get()));
+        // A compact `width_chars` field holds its characters whole: the adornments' room comes on top of them, within the
+        // room offered. Its least width, and a content-sized field, take the text as it is.
+        if let Some(chars) = self.width_chars
+            && self.compact
+            && cx.proposal != Proposal::Min
+            && cx.resolved.sizing() != Some(Sizing::Content)
+        {
+            let digit = cx.layout(&self.run("0")).size().x;
+            let mut held = Self::compact_chars_width(chars, digit, 0.0);
+            if let Proposal::Size(room) = cx.proposal
+                && room.x.is_finite()
+            {
+                let padding = cx.style.metrics.padding;
+                held = held.min((room.x - padding.start - padding.end - reserve).max(0.0));
+            }
+            size.x = size.x.max(held);
         }
-        size.x += adorn::reserve(cx.style, &self.leading, &self.trailing(clear, cx.env.get()));
+        size.x += reserve;
         // Short text keeps a field at `size.length.short`, so a column of fields ends at one edge; a content-sized field
         // takes its text and adornments only, as a content-sized number field does.
         // A compact field has no such floor: its width is its own, as narrow as `width_chars` asks.
