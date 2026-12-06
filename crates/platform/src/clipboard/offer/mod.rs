@@ -114,7 +114,7 @@ impl<'a> Plan<'a> {
         });
         // Only `file:` URIs become files; a list that names none leaves the write to the other flavours.
         let files = flavors.iter().enumerate().find_map(|(index, flavor)| {
-            let paths = (flavor.mime == URI_LIST).then(|| parse_uri_list(&String::from_utf8_lossy(&flavor.data)))?;
+            let paths = (flavor.mime == URI_LIST).then(|| parse_uri_list(&flavor.data, usize::MAX))?;
             (!paths.is_empty()).then_some(FileList { index, paths })
         });
         let encoded = ENCODED
@@ -203,6 +203,17 @@ pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64) -> Result<
         return Ok(None);
     }
     platform::encoded(&mut offer.state, mime, limit)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn read_uri_list(offer: &mut Offer, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    platform::encoded(&mut offer.state, URI_LIST, limit)
+}
+
+/// The bytes of GNOME Files' list of copied files, at most `limit` of them.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn read_gnome_copied_files(offer: &mut Offer, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    platform::encoded(&mut offer.state, super::types::GNOME_COPIED_FILES, limit)
 }
 
 /// The MIME names of the formats on offer.
