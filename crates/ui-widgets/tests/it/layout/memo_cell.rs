@@ -871,3 +871,97 @@ fn a_held_press_in_the_widened_part_of_a_cell_keeps_its_view_running() {
     let runs = last_pass_memo_runs(&frames.ctx);
     assert!(runs.iter().any(|run| run.2 == MemoRun::Ran), "the held press runs the view: {runs:?}");
 }
+
+/// The overflowing content, a block spanning its fixed column and the viewport after horizontal scrolling.
+/// `warm` places the content even outside the viewport, before its props change.
+fn overflowing_scrolled_cell(frames: &mut Frames, revision: u32, warm: bool, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect) {
+    let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
+    frames.frame(events, |ui| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+            Stack::new().fill().scroll(Scroll::horizontal()).show(ui, |ui, cx| {
+                seen.2 = cx.rect;
+                Grid::new(&[ColumnWidth::Fixed(100.0)]).cells(CellAlign::Top).show(ui, |ui, _| {
+                    let view = MemoView::new("overflow", revision, |_, ui| ui.allocate_space(Vec2::new(600.0, 20.0)).1);
+                    seen.0 = if warm { view.shown_out_of_view().show(ui) } else { view.show(ui) };
+                    seen.1 = Block::new(Vec2::new(100.0, 20.0)).show(ui).rect;
+                });
+                let _ = Block::new(Vec2::new(1200.0, 20.0)).show(ui);
+            });
+        });
+    });
+    seen
+}
+
+/// Content overflowing a fixed column runs after a props change when only the overflow meets the horizontal view.
+#[trial]
+fn a_memoized_cells_visible_overflow_runs_after_its_props_change() {
+    use craft_ui::testing::{MemoRun, last_pass_memo_runs};
+
+    let mut frames = Frames::new();
+    for _ in 0..4 {
+        overflowing_scrolled_cell(&mut frames, 0, true, vec![]);
+    }
+    let view = overflowing_scrolled_cell(&mut frames, 0, true, vec![]).2;
+    overflowing_scrolled_cell(&mut frames, 0, true, vec![pointer::moved(view.center())]);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(-240.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    overflowing_scrolled_cell(&mut frames, 0, true, vec![wheel]);
+    for _ in 0..4 {
+        overflowing_scrolled_cell(&mut frames, 0, true, vec![]);
+    }
+    let (content, column, view) = overflowing_scrolled_cell(&mut frames, 0, true, vec![]);
+    let content = content.expect("the warm run places the overflowing content");
+    assert!(column.right() < view.left(), "the fixed column is outside the viewport: {column:?} {view:?}");
+    assert!(content.intersects(view), "only the overflow meets the viewport: {content:?} {view:?}");
+    let (changed, _, view) = overflowing_scrolled_cell(&mut frames, 1, false, vec![]);
+    let runs = last_pass_memo_runs(&frames.ctx);
+    assert!(runs.iter().any(|run| run.2 == MemoRun::Ran), "the changed view runs while its overflow is visible: {runs:?}");
+    assert!(changed.expect("the visible overflow runs").intersects(view), "the changed content remains visible");
+}
+
+/// Far rows of a centered grid stay out of view in every run of a frame once a pass measured the rows, also when the
+/// grid starts above the inherited viewport and its remaining room spans the viewport. In the first frame no pass
+/// measured the rows, and a cell's whole remaining room counts as its row.
+#[trial]
+fn memoized_cells_far_below_a_grid_starting_above_the_view_do_not_run() {
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+
+    let mut frames = Frames::new();
+    for (frame, revision) in [0, 0, 0, 0, 1, 2].into_iter().enumerate() {
+        let mut rows = [Rect::NOTHING; 60];
+        let mut view = Rect::NOTHING;
+        frames.frame(vec![], |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+                Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                    view = cx.rect;
+                    let region = Rect::from_min_size(view.min - Vec2::new(0.0, 400.0), Vec2::new(300.0, 4000.0));
+                    in_region(ui, region, |ui| {
+                        Grid::new(&HALVES).fill().cells(CellAlign::Center).show(ui, |ui, _| {
+                            for (row, rect) in rows.iter_mut().enumerate() {
+                                if row >= 40 {
+                                    let _ = MemoView::new(row, revision, |_, ui| line(&mut (), ui)).show(ui);
+                                } else {
+                                    let _ = Block::new(Vec2::new(100.0, 20.0)).show(ui);
+                                }
+                                *rect = Block::new(Vec2::new(100.0, 40.0)).show(ui).rect;
+                            }
+                        });
+                    });
+                });
+            });
+        });
+        assert!(rows[0].top() < view.top(), "the centered grid starts above the viewport: {:?} {view:?}", rows[0]);
+        assert!(rows[40..].iter().all(|row| row.top() > view.bottom()), "the memoized rows are far below the viewport");
+        if frame == 0 {
+            continue;
+        }
+        let runs = last_frame_memo_runs(&frames.ctx);
+        assert!(!runs.is_empty(), "revision {revision}: the far cells take part in the frame");
+        assert!(runs.iter().all(|run| run.2 == MemoRun::OutOfView), "revision {revision}: far cells stay culled in every run: {runs:?}");
+    }
+}

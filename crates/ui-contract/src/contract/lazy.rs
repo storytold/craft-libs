@@ -390,7 +390,7 @@ fn visibility_rect(ui: &Ui, env: &Env, (id, memo): (egui::Id, bool), available: 
     // The next line as the row wraps a child there: in a row of finite line width, once its current line has begun.
     let next = line.filter(|_| wrapping_width(ui, env).is_some()).and_then(|_| crate::layout::wrapped_region(ui, env, f32::INFINITY));
     move |size: Vec2| {
-        let size = Vec2::new(width.unwrap_or(size.x), size.y);
+        let size = Vec2::new(width.map_or(size.x, |width| width.max(size.x)), size.y);
         let rect = row_bounds(Rect::from_min_size(at_start(available, rtl, size), size), row);
         let current = |mut rect: Rect| {
             if let Some((_, next_top)) = line {
@@ -407,8 +407,8 @@ fn visibility_rect(ui: &Ui, env: &Env, (id, memo): (egui::Id, bool), available: 
 }
 
 /// The width and vertical span the out-of-view decision measures the memoized view `id` by in its room `available`,
-/// where they differ from the extent it took: in a `Grid` cell, the cell's width, which its content's direct children
-/// take; and, in a cell of a grid that sets its cells in the middle of their row, the whole of its row
+/// where they differ from the extent it took: in a `Grid` cell, at least the cell's width, which its content's direct
+/// children take; and, in a cell of a grid that sets its cells in the middle of their row, the whole of its row
 /// (`layout::next_grid_row`), or the room's height in a row no pass measured yet. A view whose content changes moves
 /// within its row, so it runs whenever its row is in view.
 fn decided_extent(ctx: &egui::Context, env: &Env, id: egui::Id, available: Rect) -> (Option<f32>, Option<egui::Rangef>) {
