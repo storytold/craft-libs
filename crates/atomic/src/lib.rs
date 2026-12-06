@@ -390,12 +390,16 @@ fn replace_with_options(
 
     let tmp = match stage(fs, &dir, &name, path, existing.as_ref().map(|m| (target.as_path(), m)), options, fill)? {
         (tmp, None) => tmp,
-        (tmp, Some(refused)) => return write_over(fs, &tmp, &target, &dir, path, NewFilePermissions::Private, refused),
+        (tmp, Some(refused)) => {
+            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref() };
+            return write_over(fs, &tmp, dest, NewFilePermissions::Private, refused);
+        }
     };
 
     if let Err(e) = retry_rename(retry, || fs.rename(&tmp, &target)) {
         if options.copy_when_refused && copy_may_follow(&e) {
-            return write_over(fs, &tmp, &target, &dir, path, new_permissions, rename_error(e, path, existed));
+            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref() };
+            return write_over(fs, &tmp, dest, new_permissions, rename_error(e, path, existed));
         }
         let _ = fs.remove(&tmp);
         return Err(rename_error(e, path, existed));
@@ -584,6 +588,17 @@ fn copy_may_follow(refused: &io::Error) -> bool {
     !matches!(refused.kind(), io::ErrorKind::NotFound | io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
 }
 
+/// The destination of a save that falls back to copying: `target` with links resolved, the folder
+/// `dir` that holds it, the `path` the caller gave, and `before`, `target` as it was when the save
+/// started (`None` when it was missing).
+#[derive(Clone, Copy)]
+struct Destination<'a> {
+    target: &'a Path,
+    dir: &'a Path,
+    path: &'a Path,
+    before: Option<&'a std::fs::Metadata>,
+}
+
 /// The stage in the system's temporary folder, for a folder that refused it with `refused`. `None`
 /// without `elsewhere`, for a folder that is missing or a volume that is full (nothing can be saved
 /// there), on `wasm32`, or when the system's folder refuses it too.
@@ -595,7 +610,7 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if !elsewhere || !copy_may_follow(refused) || refused.kind() == io::ErrorKind::Unsupported {
+        if !elsewhere || !copy_may_follow(refused) {
             return None;
         }
         let tmp = std::env::temp_dir().join(temp_name(name));
@@ -619,8 +634,15 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
 ///
 /// The new content that stays is given the extension `new`, so [`sweep_temp_files`] does not
 /// remove it. If that name cannot be secured, the destination is left unchanged. A file with more
-/// than one hard link (Unix) is not overwritten, since every name it has would change. Writers that use this fallback for the same file take turns where the volume
-/// supports file locks; a file another writer keeps locked is left unchanged.
+/// than one hard link (Unix) is not overwritten, since every name it has would change. Writers that use this fallback for the same file take turns
+/// through file locks; a file another writer keeps locked, or one on a volume without file locks,
+/// is left unchanged.
+///
+/// `before` is the destination as it was when the save started. A destination that was missing
+/// then and has a file now is left as it is, and (Unix) so is a file other than the one `before`
+/// describes. When another file has the name once the copy is flushed, the save fails and the
+/// recovery files stay. A failed copy into a created `target` is removed only while it is still
+/// the file at that name.
 ///
 /// A missing `target` is created as [`write_new`] creates a file where hard links fail, never
 /// replacing a file that appeared in the meantime, and locked like an existing one before the copy. It takes the stage's mode where that differs,
@@ -630,17 +652,20 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
 ///
 /// For an existing `target`, a copy of the new content that stays is owner-only (Unix); a hard
 /// link keeps the stage's mode and group.
-fn write_over(
-    fs: &dyn AtomicFs,
-    tmp: &Path,
-    target: &Path,
-    dir: &Path,
-    path: &Path,
-    new_permissions: NewFilePermissions,
-    refused: io::Error,
-) -> io::Result<()> {
+fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissions: NewFilePermissions, refused: io::Error) -> io::Result<()> {
     use std::io::{Seek as _, SeekFrom};
-    if matches!(std::fs::symlink_metadata(target), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+    let Destination { target, dir, path, before } = dest;
+    let lookup = std::fs::symlink_metadata(target);
+    let missing = matches!(&lookup, Err(e) if e.kind() == io::ErrorKind::NotFound);
+    // A destination that was missing when the save started and has a file now got it from another
+    // writer: that file stays as it is, and so does the new content.
+    if before.is_none() && lookup.is_ok() {
+        let new = keep_new(fs, tmp, false);
+        let _ = sync_recovery_folder(fs, &new);
+        let why = format!("cannot save {}: the file already exists (the new content is kept in {})", path.display(), new.display());
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, RecoveryError(why)));
+    }
+    if missing {
         // The stage's mode becomes the new file's: it stays as the caller chose it.
         let new = keep_new(fs, tmp, false);
         if new == tmp {
@@ -668,15 +693,21 @@ fn write_over(
         // first. A file another writer locked already is theirs, and is left as it is. One that
         // another writer locked, wrote and unlocked while this one waited is theirs too.
         if let Err(e) = lock_for_copy(&to).and_then(|()| still_empty(target, &to)) {
+            // On a volume without file locks, the empty file this save just created is removed
+            // again while it is still that file.
+            let created = e.kind() == io::ErrorKind::Unsupported && still_empty(target, &to).is_ok();
             #[allow(
                 clippy::drop_non_drop,
                 reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
             )]
             drop(to);
+            if created {
+                let _ = fs.remove(target);
+            }
             let why = format!("cannot save {}: {e} (the new content is kept in {})", path.display(), new.display());
             return Err(io::Error::new(e.kind(), RecoveryError(why)));
         }
-        return match fill_new(fs, &new, to, target, new_permissions) {
+        return match fill_new(fs, &new, to, target, new_permissions, true) {
             // The new content stays until the name of the file is flushed.
             Ok(()) => match sync_recovery_folder(fs, target) {
                 Ok(()) => {
@@ -713,6 +744,16 @@ fn write_over(
         let why = format!("{refused}, and the folder of the new content cannot be flushed ({e}); the new content is kept in {}", new.display());
         return Err(io::Error::new(refused.kind(), RecoveryError(why)));
     }
+    // The file at the name may not be the one that was there when the save started.
+    if let Some(e) = before.and_then(|b| same_as_before(&to, b).err()) {
+        #[allow(
+            clippy::drop_non_drop,
+            reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes both before the next step"
+        )]
+        drop((from, to));
+        let why = format!("{refused}, and the file changed before it was overwritten ({e}); the new content is kept in {}", new.display());
+        return Err(io::Error::new(refused.kind(), RecoveryError(why)));
+    }
     // An empty file has nothing to keep.
     let kept = to.metadata().map_or(true, |m| m.len() > 0);
     if kept && let Err(e) = keep_old(fs, &mut to, &old) {
@@ -738,7 +779,13 @@ fn write_over(
         let why = format!("{refused}, and the file changed before it was overwritten ({e}); the new content is kept in {}", new.display());
         return Err(io::Error::new(refused.kind(), RecoveryError(why)));
     }
-    let copied = to.seek(SeekFrom::Start(0)).and_then(|_| to.set_len(0)).and_then(|()| io::copy(&mut from, &mut to)).and_then(|_| fs.sync(&to));
+    // A file put at the name during the copy did not get the new content: the recovery files stay.
+    let copied = to
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| to.set_len(0))
+        .and_then(|()| io::copy(&mut from, &mut to))
+        .and_then(|_| fs.sync(&to))
+        .and_then(|()| still_at_name(target, &to));
     #[allow(
         clippy::drop_non_drop,
         reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes both before the next step"
@@ -793,6 +840,22 @@ fn still_at_name(target: &Path, to: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// `Ok` when `to` is the file that was at the destination's name when the save started (Unix).
+/// Windows has no file identity to compare here.
+fn same_as_before(to: &File, before: &std::fs::Metadata) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = to.metadata()?;
+        if (opened.dev(), opened.ino()) != (before.dev(), before.ino()) {
+            return Err(io::Error::other("another file took the name after the save started"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (to, before);
+    Ok(())
+}
+
 /// `Ok` when `to`, a file this save created at `target`, is still the file at that name and still
 /// empty.
 fn still_empty(target: &Path, to: &File) -> io::Result<()> {
@@ -834,14 +897,16 @@ fn old_path(tmp: &Path) -> PathBuf {
     old
 }
 
-/// Lock `to` for the copy, waiting up to about a second for another writer. A volume without
-/// file locks is not an error; a lock still held, or any other failure, is.
+/// Lock `to` for the copy, waiting up to about a second for another writer. A lock still held, a
+/// volume without file locks (two copies could mix their bytes), or any other failure is an error.
 fn lock_for_copy(to: &File) -> io::Result<()> {
     let mut delay = 10;
     for _ in 0..8 {
         match to.try_lock() {
             Ok(()) => return Ok(()),
-            Err(std::fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => return Ok(()),
+            Err(std::fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "the volume cannot lock the file against other writers"));
+            }
             Err(std::fs::TryLockError::Error(e)) => return Err(e),
             Err(std::fs::TryLockError::WouldBlock) => {
                 sleep_ms(delay);
@@ -868,7 +933,7 @@ fn keep_new(fs: &dyn AtomicFs, tmp: &Path, private: bool) -> PathBuf {
     let copied = if private {
         File::open(tmp).and_then(|mut from| keep_old(fs, &mut from, &new))
     } else {
-        fs.create_new(&new, NewFilePermissions::Private).and_then(|to| fill_new(fs, tmp, to, &new, NewFilePermissions::Private))
+        fs.create_new(&new, NewFilePermissions::Private).and_then(|to| fill_new(fs, tmp, to, &new, NewFilePermissions::Private, false))
     };
     if copied.is_ok() {
         let _ = fs.remove(tmp);
@@ -1174,12 +1239,16 @@ fn create_with_options(
 /// removed.
 fn copy_new(fs: &dyn AtomicFs, tmp: &Path, target: &Path, permissions: NewFilePermissions) -> io::Result<()> {
     let to = fs.create_new(target, permissions)?;
-    fill_new(fs, tmp, to, target, permissions)
+    fill_new(fs, tmp, to, target, permissions, false)
 }
 
 /// The rest of [`copy_new`]: copy `tmp` into `to`, the file just created at `target`, and flush
 /// it. A partly written `target` is removed.
-fn fill_new(fs: &dyn AtomicFs, tmp: &Path, mut to: File, target: &Path, permissions: NewFilePermissions) -> io::Result<()> {
+///
+/// With `shared`, other programs may give `target`'s name to another file meanwhile: after the
+/// flush `to` must still be the file at that name, and a failed `target` is removed only while it
+/// still is. Another file at the name is left as it is.
+fn fill_new(fs: &dyn AtomicFs, tmp: &Path, mut to: File, target: &Path, permissions: NewFilePermissions, shared: bool) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = permissions;
     let copied = File::open(tmp).and_then(|mut from| {
@@ -1210,15 +1279,22 @@ fn fill_new(fs: &dyn AtomicFs, tmp: &Path, mut to: File, target: &Path, permissi
         }
         fs.sync(&to)
     });
+    let copied = copied.and_then(|()| if shared { still_at_name(target, &to) } else { Ok(()) });
+    // A failed copy is checked again just before it is removed; a successful one is not.
+    let ours = copied.is_ok() || !shared || still_at_name(target, &to).is_ok();
     #[allow(
         clippy::drop_non_drop,
         reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
     )]
     drop(to);
-    if copied.is_err() {
-        let _ = fs.remove(target);
+    match copied {
+        Err(e) if !ours => Err(io::Error::new(e.kind(), format!("{e}; another file now has the name and is left as it is"))),
+        Err(e) => {
+            let _ = fs.remove(target);
+            Err(e)
+        }
+        Ok(()) => Ok(()),
     }
-    copied
 }
 
 /// The longest pause between two rename attempts.

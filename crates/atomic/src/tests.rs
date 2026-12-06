@@ -52,6 +52,8 @@ struct Faulty {
     fail_recovery_create: bool,
     /// Simulate a share that refuses new staging files in this folder.
     refuse_stage_in: Option<PathBuf>,
+    /// The kind of that refusal, `PermissionDenied` when unset.
+    stage_refusal: Option<io::ErrorKind>,
     /// After a refused rename, this many more flushes work and the next fail.
     syncs_after_rename: Option<u32>,
     syncs_left: Cell<Option<u32>>,
@@ -76,7 +78,7 @@ impl AtomicFs for Faulty {
             return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: no space for the recovery copy"));
         }
         if self.refuse_stage_in.as_deref().is_some_and(|d| path.parent() == Some(d)) && path.to_string_lossy().ends_with(".craft_tmp") {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: the share refuses new files"));
+            return Err(io::Error::new(self.stage_refusal.unwrap_or(io::ErrorKind::PermissionDenied), "injected: the share refuses new files"));
         }
         let file = RealFs.create_new(path, permissions)?;
         #[cfg(unix)]
@@ -1123,6 +1125,8 @@ struct Hooked<'a> {
     flushing: Box<dyn Fn(&Path) + 'a>,
     /// Called with the name a hard link is about to be given.
     linking: Box<dyn Fn(&Path) + 'a>,
+    /// Called after each file flush.
+    syncing: Box<dyn Fn(&File) + 'a>,
     /// This many more folder flushes work and the next fail.
     dir_flushes_left: Cell<Option<u32>>,
     /// Every folder flush fails with `Unsupported`, as on a volume that cannot flush folders.
@@ -1139,6 +1143,7 @@ impl<'a> Hooked<'a> {
             renaming: Box::new(|_, _| None),
             flushing: Box::new(|_| ()),
             linking: Box::new(|_| ()),
+            syncing: Box::new(|_| ()),
             dir_flushes_left: Cell::new(None),
             unflushable_folders: false,
         }
@@ -1157,7 +1162,9 @@ impl AtomicFs for Hooked<'_> {
         Ok(file)
     }
     fn sync(&self, file: &File) -> io::Result<()> {
-        self.inner.sync(file)
+        self.inner.sync(file)?;
+        (self.syncing)(file);
+        Ok(())
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         match (self.renaming)(from, to) {
@@ -1406,6 +1413,103 @@ fn a_created_file_another_writer_filled_is_not_overwritten() {
     let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
     assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
     assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");
+}
+
+/// A folder that refuses the staging file with `Unsupported` still saves through the system's
+/// temporary folder, as with any other refusal.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_folder_that_refuses_the_staging_file_as_unsupported_still_saves() {
+    let d = TempDir::new("no_stage_unsupported");
+    let name = format!("unsupported-stage-{}.craft", std::process::id());
+    let p = d.0.join(&name);
+    std::fs::write(&p, ORIGINAL).unwrap();
+    let fs = Faulty { refuse_stage_in: Some(d.0.clone()), stage_refusal: Some(io::ErrorKind::Unsupported), ..Default::default() };
+    copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_eq!(names(&d.0), std::slice::from_ref(&name));
+}
+
+/// A refused rename where the destination was missing when the save started and another writer
+/// created it before the rename was refused: that file is not overwritten, and the new content
+/// stays and is named.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_created_before_the_refused_rename_is_not_overwritten() {
+    let d = TempDir::new("created_before_refusal");
+    let p = d.0.join("doc.craft");
+    let mut fs = Hooked::new(Faulty::default());
+    fs.renaming = Box::new(|_, _| {
+        std::fs::write(&p, b"someone else's").unwrap();
+        Some(Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: refused by the share")))
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"someone else's");
+    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
+    let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+    assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+    assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");
+}
+
+/// A refused rename where another file was put at the destination's name after the save started:
+/// that file is not overwritten, and the new content stays and is named.
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_before_the_refused_rename_is_not_overwritten() {
+    let d = TempDir::new("replaced_before_refusal");
+    let p = d.0.join("doc.craft");
+    let other = d.0.join("other");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    let mut fs = Hooked::new(Faulty::default());
+    fs.renaming = Box::new(|_, _| {
+        std::fs::write(&other, b"someone else's").unwrap();
+        std::fs::rename(&other, &p).unwrap();
+        Some(Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: refused by the share")))
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!read_only_location(&e), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"someone else's");
+    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
+    let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+    assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+    assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");
+}
+
+/// A refused rename where another file takes the destination's name while the copy is flushed:
+/// the save fails, that file is left as it is, and the new content stays and is named. Both for
+/// an existing destination and for one the save creates.
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_during_the_copy_fails_the_save() {
+    use std::os::unix::fs::MetadataExt;
+
+    for existing in [true, false] {
+        let d = TempDir::new("replaced_during_copy");
+        let p = d.0.join("doc.craft");
+        let other = d.0.join("other");
+        if existing {
+            std::fs::write(&p, ORIGINAL).unwrap();
+        }
+        let swapped = Cell::new(false);
+        let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+        fs.syncing = Box::new(|file| {
+            let (Ok(at_name), Ok(flushed)) = (std::fs::symlink_metadata(&p), file.metadata()) else { return };
+            if !swapped.get() && at_name.ino() == flushed.ino() && flushed.len() == 3 {
+                swapped.set(true);
+                std::fs::write(&other, b"someone else's").unwrap();
+                std::fs::rename(&other, &p).unwrap();
+            }
+        });
+        let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+        assert!(swapped.get(), "existing: {existing}");
+        assert!(!read_only_location(&e), "{e}");
+        assert_eq!(std::fs::read(&p).unwrap(), b"someone else's", "existing: {existing}");
+        let left: Vec<_> = names(&d.0).into_iter().filter(|n| n.ends_with(".new")).collect();
+        let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+        assert!(e.to_string().contains(new.as_str()), "{e}");
+        assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");
+    }
 }
 
 /// A refused rename to a missing file whose folder cannot be flushed after the copy: the save
