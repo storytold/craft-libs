@@ -337,6 +337,26 @@ mod tests {
     }
 
     #[test]
+    fn hostile_words_never_panic() {
+        let audio = voice(140.0, [(500.0, 90.0), (1500.0, 120.0)], 3.0, 1);
+        let hostile = vec![
+            Word::new("", Tick(i64::MIN), Tick(i64::MIN)),
+            Word::new("x", Tick(i64::MAX - 1), Tick(i64::MAX)),
+            Word::new("back", seconds_tick(2.0), seconds_tick(1.0)),
+            Word::new("y", Tick(i64::MIN), Tick(i64::MAX)),
+            Word::new("past", seconds_tick(50.0), seconds_tick(60.0)),
+            Word::new("z", Tick(-1), Tick(0)),
+        ];
+        for words in [hostile.clone(), hostile.into_iter().rev().collect()] {
+            let mut t = Transcript { words, ..Default::default() };
+            let _ = chunks(&t, &Params::default());
+            diarize(&audio, &mut t, &Params::default());
+            diarize(&[], &mut t, &Params::default());
+            assert!(t.words.iter().all(|w| w.speaker.is_some_and(|s| (s as usize) < t.speakers.len())));
+        }
+    }
+
+    #[test]
     fn excessive_turns_fall_back_without_clustering() {
         let words = (0..=MAX_CLUSTER_CHUNKS).map(|i| Word::new("x", seconds_tick(i as f64 * 2.0), seconds_tick(i as f64 * 2.0 + 1.0))).collect();
         let mut t = Transcript { words, ..Default::default() };

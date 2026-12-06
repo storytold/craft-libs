@@ -49,7 +49,10 @@ impl ModelInfo {
 
     /// The entry as a [`crate::ModelManifest`], so [`crate::Consent`] and
     /// [`crate::download_with`] can install it. The manifest lists the same files, sizes, digests
-    /// and URLs.
+    /// and URLs. Its `license` is one SPDX identifier, the Apache-2.0 the downloaded Hugging Face
+    /// files carry; [`ModelInfo::license`] also names OpenAI's MIT licence for the original weights
+    /// (see the module docs). A consent dialog that shows only the manifest shows the licence of
+    /// the files it downloads.
     pub fn manifest(&self) -> crate::ModelManifest {
         crate::ModelManifest {
             id: self.id.to_string(),
