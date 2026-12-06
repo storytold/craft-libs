@@ -1457,6 +1457,40 @@ fn lettered_mute_and_solo_faces_are_wider_than_an_icon_switch() {
     }
 }
 
+/// Under `TimelineLook::Video` the faces on a track's header line stand apart, as a video editor spaces its header's
+/// buttons: each glyph switch's cell grows by the spread, and a lettered switch's cell by the room a glyph's face leaves
+/// in its cell as well, so a lettered face keeps its measured width and stands as far from the next face as a glyph's.
+/// The standard look keeps the cells as they were.
+#[trial]
+fn the_video_look_spreads_the_header_faces_apart() {
+    let cells = |video: bool| {
+        let mut panel = panel();
+        let shown = panel.sequence.clone();
+        panel.fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(SwitchFaces::Letters);
+                    if video {
+                        overrides.values.set(craft_timeline::ui::TimelineLook::Video);
+                    }
+                },
+                |ui| show(&shown, ui),
+            );
+        });
+        panel.fixture.room(PANEL_ROOM);
+        panel.fixture.settle();
+        let a1 = panel.row("A1");
+        ["Toggle Track Output", "Mute Track", "Solo Track"].map(|name| panel.in_row(name, a1).rect.width())
+    };
+    let [output, mute, solo] = cells(false);
+    let [video_output, video_mute, video_solo] = cells(true);
+    let (glyph, letter) = (video_output - output, video_mute - mute);
+    assert!(glyph > 0.5, "a glyph switch's cell grows by the spread: {video_output} against {output}");
+    assert!(letter > glyph + 0.5, "a lettered switch's cell grows by a glyph face's room as well: {letter} against {glyph}");
+    assert!((video_solo - solo - letter).abs() < 0.01, "Solo's cell grows as Mute's does: {video_solo} against {solo}");
+}
+
 /// Under the labelled layout the track's name moves onto its targeting switch, and the header's name column (its
 /// height toggle) follows the switches; the switch keeps its key under the track and its name.
 #[trial]
