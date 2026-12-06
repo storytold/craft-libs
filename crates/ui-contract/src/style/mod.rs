@@ -3,6 +3,7 @@
 
 pub(crate) mod cache;
 pub(crate) mod cx;
+mod icon_packs;
 mod key;
 mod look;
 mod paint;
@@ -23,6 +24,8 @@ pub use craft_theme::{FlagMask, Flags, Mix, Resolve, State, StateMix, Stateful, 
 pub use craft_ui_macros::{ComponentStyle, TokenGroup};
 pub(crate) use cx::control_metrics;
 pub use cx::{GlyphRole, StyleCx, VariantParts};
+pub(crate) use icon_packs::PackIcon;
+pub use icon_packs::{IconPack, IconPacks, Icons};
 pub use key::{EnvKey, Ink, StyleKey};
 pub(crate) use look::StyleView;
 pub use look::{

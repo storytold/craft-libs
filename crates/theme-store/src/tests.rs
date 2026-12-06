@@ -6,7 +6,7 @@ use std::{fs, path::Path, time::Duration};
 use craft_theme::{AppIconSetId, ComponentSet, ContrastChoice, IconPackId, ModeChoice, MotionChoice, Selection, Size, TextSize, ThemeId, ThemePair};
 
 use crate::{
-    Accepted, FileId, FileStamp, Op, Problem, SelectionChange, SelectionError, Store, StoreError, StoreOptions, SuiteDir, SuiteWatch,
+    Accepted, FileId, FileStamp, Op, Problem, SelectionChange, SelectionError, Store, StoreError, StoreOptions, SuiteClient, SuiteDir, SuiteWatch,
     testing::{FailAt, FailingFs, SAMPLE_THEME_JSON},
 };
 
@@ -287,6 +287,37 @@ fn the_watch_follows_the_packs_the_suite_theme_names() {
     assert!(versions(&watch).is_empty());
     watch.request(Op::Rescan);
     assert!(watch.snapshot().packs.is_empty());
+}
+
+/// A pack the app shows besides its themes' own (an open draft's) is followed as the active ones are, until it is no
+/// longer named.
+#[trial]
+fn a_shown_pack_is_followed_until_it_is_no_longer_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = open(tmp.path());
+    store.import_icon_pack(pack_json("rounded", 1).as_bytes(), false).unwrap();
+    let mut client = SuiteClient::new(SuiteWatch::inline(open(tmp.path()), || {}));
+    let versions = |client: &SuiteClient| client.snapshot().active_packs.iter().map(|r| (r.pack.id.clone(), r.pack.version)).collect::<Vec<_>>();
+    client.sync();
+    assert!(versions(&client).is_empty(), "no theme names the pack");
+
+    let craft = IconPackId::parse("craft.tabler").unwrap();
+    client.set_shown_packs([&pack_id("rounded"), &craft]);
+    assert!(client.sync());
+    assert_eq!(versions(&client), [(pack_id("rounded"), 1)], "the shown pack is loaded; a built-in one is no file");
+    let generation = client.watch().generation();
+    client.set_shown_packs([&pack_id("rounded")]);
+    assert!(!client.sync() && client.watch().generation() == generation, "the same ids change nothing");
+
+    let stamp = store.pack_stamp(&pack_id("rounded")).unwrap().unwrap();
+    store.save_icon_pack(&pack_id("rounded"), pack_json("rounded", 2).as_bytes(), stamp).unwrap();
+    client.watch().poll_once(false);
+    client.sync();
+    assert_eq!(versions(&client), [(pack_id("rounded"), 2)], "a file replaced on disk is read again");
+
+    client.set_shown_packs([]);
+    client.sync();
+    assert!(versions(&client).is_empty(), "a pack no longer shown is dropped");
 }
 
 fn set_id(s: &str) -> AppIconSetId {

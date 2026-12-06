@@ -475,7 +475,7 @@ fn icon_on_halo(pen: &Pen, rect: Rect, icon: SvgIcon) {
     for dx in [-1.0, 0.0, 1.0] {
         for dy in [-1.0, 0.0, 1.0] {
             if dx != 0.0 || dy != 0.0 {
-                pen.push(Mark::Icon(rect.translate(Vec2::new(dx, dy) * pen.thin), icon, pen.halo));
+                pen.push(Mark::Icon(rect.translate(Vec2::new(dx, dy) * pen.thin), icon.clone(), pen.halo));
             }
         }
     }

@@ -1,19 +1,25 @@
 //! Trials of the icon lookup: the app icon registry (the catalog wins a clashing name, the first set keeps a name two
 //! sets share, documents parsed at their first lookup), the set a theme's icon pack picks, the audio and broadcast icons
-//! in every set, app icons' ordered colour runs and disabled silhouettes, and an app icon's layers by class.
+//! in every set, library packs drawn first with their gaps and refused drawings falling back, a theme scope's pack
+//! beside the root's, app icons' ordered colour runs and disabled silhouettes, and an app icon's layers by class.
 
 use crate::primitives::svg_set::icons_split;
 use crate::primitives::{
     AppIcons, Class, DataMode, Draw, DrawEnv, FlagMark, Glyph, IconSet, IconSpec, Layer, Mirror, PaintRecord, SvgIcon, TextRun, icon_names,
     paint_icon, register_app_icons,
 };
-use crate::style::{Ink, StyleColor, TypeRole, UiTokens, ink_color, rgba_color};
+use crate::runtime::env::{Env, RootEnv, ThemeScope};
+use crate::style::{IconPacks, Ink, StyleColor, TypeRole, UiTokens, ink_color, rgba_color};
+use crate::testing::style::root_token_resolves;
 use crate::testing::{Frames, style, trial};
 use craft_behavior::IconId;
 use craft_i18n::Direction;
-use craft_theme::{AppSizes, Appearance, Contrast, IconPackId, Mode, Size, TextSize, builtins};
+use craft_theme::icon_pack::IconPackDef;
+use craft_theme::{AppSizes, Appearance, Contrast, IconPackId, Mode, Size, TextSize, ThemeDef, builtins};
 use egui::{Color32, ColorImage, Painter, Rect, Shape, TextureId, pos2, vec2};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 // Built from parts so the workspace scan of icon-id literals does not read them.
 const FIRST_NAME: &str = concat!("zz_t10_", "first");
@@ -69,16 +75,120 @@ fn an_app_icon_set_resolves_after_the_catalog_and_the_first_set_keeps_a_shared_n
     assert_eq!(icon_names().len(), catalog);
 }
 
-/// The mask of `name` under the first built-in theme with its icon pack set to `pack`.
-fn mask_under_pack(pack: Option<&str>, name: &'static str) -> Option<ColorImage> {
+/// The first built-in theme with its icon pack set to `pack`.
+fn theme_naming(pack: Option<&str>) -> ThemeDef {
     let mut theme = builtins()[0].clone();
     let pack = pack.map(IconPackId::parse).transpose();
     assert!(pack.is_ok(), "{pack:?}");
     theme.icon_pack = pack.unwrap_or_default();
+    theme
+}
+
+/// The mask of `name` under the first built-in theme with its icon pack set to `pack`, the library packs `packs` loaded,
+/// laid out in `direction`.
+fn mask_in(pack: Option<&str>, packs: &IconPacks, direction: Direction, name: &'static str) -> Option<ColorImage> {
     let appearance =
         Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
-    let tokens = UiTokens::of_theme(&theme, appearance, None, &AppSizes::default());
-    SvgIcon::of(&tokens, Direction::Ltr, 24.0, &IconId::from(std::borrow::Cow::Borrowed(name)), Mirror::Auto).map(|icon| icon.mask(24.0, 1.0))
+    let tokens = UiTokens::of_theme(&theme_naming(pack), appearance, None, &AppSizes::default(), packs);
+    SvgIcon::of(&tokens, direction, 24.0, &IconId::from(std::borrow::Cow::Borrowed(name)), Mirror::Auto).map(|icon| icon.mask(24.0, 1.0))
+}
+
+/// The mask of `name` under the first built-in theme with its icon pack set to `pack`.
+fn mask_under_pack(pack: Option<&str>, name: &'static str) -> Option<ColorImage> {
+    mask_in(pack, &IconPacks::default(), Direction::Ltr, name)
+}
+
+const LIBRARY_PACK: &str = "user.squares";
+/// A bar down the left half: its mirror is a bar down the right half.
+const LEFT_BAR: &str =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"4\" width=\"8\" height=\"16\" fill=\"black\"/></svg>";
+const NOT_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect";
+
+/// The packs holding one library pack `LIBRARY_PACK` with the drawings `icons`, following `held`.
+fn packs_of(held: &Arc<IconPacks>, icons: &[(&str, &str)]) -> Arc<IconPacks> {
+    let def = IconPackId::parse_user(LIBRARY_PACK).ok().map(|id| IconPackDef {
+        id,
+        name: "Squares".to_owned(),
+        version: 1,
+        stroke_width: None,
+        icons: icons.iter().map(|(name, svg)| ((*name).to_owned(), Arc::from(*svg))).collect::<BTreeMap<_, _>>(),
+    });
+    let packs = IconPacks::follow(held, def.iter());
+    assert_eq!(packs.iter().map(|pack| pack.id().as_str()).collect::<Vec<_>>(), [LIBRARY_PACK]);
+    packs
+}
+
+fn alpha(image: &ColorImage, x: usize, y: usize) -> u8 {
+    image.pixels[y * image.size[0] + x].a()
+}
+
+#[trial]
+fn a_library_pack_draws_its_icons_and_the_default_for_the_rest() {
+    let square = std::str::from_utf8(SQUARE).unwrap_or_default();
+    let packs = packs_of(&Arc::default(), &[("close", square), ("chevron_left", NOT_SVG), ("chevron_right", LEFT_BAR)]);
+    let under = |name, direction| mask_in(Some(LIBRARY_PACK), &packs, direction, name).unwrap_or_default();
+    let default = |name, direction| mask_in(None, &packs, direction, name).unwrap_or_default();
+
+    let close = under("close", Direction::Ltr);
+    assert_ne!(close, default("close", Direction::Ltr), "the pack draws close");
+    // The square's top edge, which the default cross never crosses.
+    assert!(alpha(&close, 12, 5) > 0 && alpha(&default("close", Direction::Ltr), 12, 5) == 0, "close is the pack's square");
+    assert_eq!(under("search", Direction::Ltr), default("search", Direction::Ltr), "an id the pack lacks draws the default");
+    assert_eq!(under("chevron_left", Direction::Ltr), default("chevron_left", Direction::Ltr), "a drawing that fails to parse falls back");
+
+    // chevron_right is directional in the catalog, so the pack's drawing of it mirrors under right-to-left.
+    let (ltr, rtl) = (under("chevron_right", Direction::Ltr), under("chevron_right", Direction::Rtl));
+    assert!(alpha(&ltr, 5, 12) > 0 && alpha(&ltr, 18, 12) == 0, "the pack's bar is on the left");
+    assert!(alpha(&rtl, 18, 12) > 0 && alpha(&rtl, 5, 12) == 0, "and on the right under right-to-left");
+
+    assert_eq!(
+        mask_in(Some("user.missing"), &packs, Direction::Ltr, "close"),
+        Some(default("close", Direction::Ltr)),
+        "a pack not loaded draws the default"
+    );
+}
+
+#[trial]
+fn a_theme_scope_naming_a_library_pack_draws_it_while_the_root_keeps_the_default() {
+    let square = std::str::from_utf8(SQUARE).unwrap_or_default();
+    let packs = packs_of(&Arc::default(), &[("close", square)]);
+    let scope = ThemeScope::new().theme(Arc::new(theme_naming(Some(LIBRARY_PACK))));
+    let mut frames = Frames::new();
+    let mut window = RootEnv::default().icon_packs(Arc::clone(&packs));
+    frames.root(window.clone());
+    // The pack each frame's root and scoped tokens draw from.
+    let seen = RefCell::new((None, None));
+    let show = |ui: &mut egui::Ui| {
+        let ctx = ui.ctx().clone();
+        let scoped = Env::of_root(&ctx).derive_local(|scoped| scope.apply(&ctx, scoped));
+        let key = |env: &Env| env.tokens.icons().pack.as_ref().map(|pack| (pack.id().clone(), pack.key()));
+        *seen.borrow_mut() = (Some(key(&Env::of(ui))), Some(key(&scoped)));
+    };
+    frames.frame(Vec::new(), show);
+    let (root, inside) = seen.borrow().clone();
+    let first = inside.flatten();
+    assert_eq!(root, Some(None), "the root's theme names no pack");
+    assert_eq!(first.as_ref().map(|(id, _)| id.as_str()), Some(LIBRARY_PACK), "the scope draws the pack its theme names");
+    let resolves = root_token_resolves(&frames.ctx);
+    frames.idle(3, show);
+    assert_eq!(root_token_resolves(&frames.ctx), resolves, "idle frames resolve no tokens");
+
+    // Another pack under the same id: every token set shown resolves once, the root and the scope.
+    let replaced = packs_of(&packs, &[("close", LEFT_BAR)]);
+    assert!(!Arc::ptr_eq(&replaced, &packs));
+    window.set_icon_packs(&replaced);
+    frames.root(window.clone());
+    frames.frame(Vec::new(), show);
+    assert_eq!(root_token_resolves(&frames.ctx), resolves + 2, "the root and the scope resolve once each");
+    let (root, inside) = seen.borrow().clone();
+    assert_eq!(root, Some(None));
+    assert_ne!(inside.flatten(), first, "the scope draws the new pack");
+    frames.idle(3, show);
+    assert_eq!(root_token_resolves(&frames.ctx), resolves + 2, "and nothing more");
+
+    // Packs of the same content keep their set: nothing resolves.
+    let again = packs_of(&replaced, &[("close", LEFT_BAR)]);
+    assert!(Arc::ptr_eq(&again, &replaced), "the same packs keep their Arc");
 }
 
 #[trial]

@@ -5,6 +5,8 @@ use egui::{Color32, ColorImage};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use super::svg_tree;
+use crate::style::{IconPack, IconPacks, Icons, PackIcon};
+use craft_theme::icon_pack::IconPackDef;
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
@@ -174,17 +176,81 @@ fn icon_runs(svg: &[u8]) -> Result<IconRuns, String> {
 /// Process-wide like the generated catalog: it is the icon catalog, not pass state.
 static APPS: RwLock<Registry> = RwLock::new(Registry { sets: Vec::new(), index: Vec::new(), runs: Vec::new() });
 
-/// An icon the lookup found: a catalog position or an app set's icon.
+impl IconPack {
+    /// The pack `def` defines. A drawing that fails to parse is left out with a log line, so that id draws what it
+    /// would without the pack.
+    pub fn new(def: &IconPackDef) -> IconPack {
+        let icons = def
+            .icons
+            .iter()
+            .filter_map(|(name, svg)| match svg_tree::parse(svg.as_bytes()) {
+                Ok(_) => Some(PackIcon {
+                    name: Arc::from(name.as_str()),
+                    svg: Arc::clone(svg),
+                    directional: find(name).is_some_and(|index| DIRECTIONAL[index]),
+                }),
+                Err(reason) => {
+                    log::warn!("icon pack {:?}: icon {name:?} is left out: {reason}", def.id.as_str());
+                    None
+                }
+            })
+            .collect();
+        IconPack { id: def.id.clone(), key: pack_key(def), stroke_width: def.stroke_width, icons }
+    }
+}
+
+/// The content key of `def`: its id, stroke width and every drawing.
+fn pack_key(def: &IconPackDef) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    def.id.as_str().hash(&mut hasher);
+    def.stroke_width.map(f32::to_bits).hash(&mut hasher);
+    def.icons.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl IconPacks {
+    /// The packs `defs` define, as `held` holds them where it can: `held` itself when `defs` give the same packs, and
+    /// otherwise a new set that keeps each of `held`'s packs whose content is unchanged, so only a new or changed pack
+    /// is built. A host calls it when its suite snapshot changes.
+    pub fn follow<'a>(held: &Arc<IconPacks>, defs: impl IntoIterator<Item = &'a IconPackDef>) -> Arc<IconPacks> {
+        let mut wanted: Vec<(&IconPackDef, u64)> = defs.into_iter().map(|def| (def, pack_key(def))).collect();
+        wanted.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+        wanted.dedup_by(|a, b| a.0.id == b.0.id);
+        let same = wanted.len() == held.packs.len() && wanted.iter().zip(&held.packs).all(|((def, key), pack)| def.id == pack.id && *key == pack.key);
+        if same {
+            return Arc::clone(held);
+        }
+        let packs = wanted
+            .into_iter()
+            .map(|(def, key)| match held.packs.iter().find(|pack| pack.id == def.id && pack.key == key) {
+                Some(kept) => Arc::clone(kept),
+                None => Arc::new(IconPack::new(def)),
+            })
+            .collect();
+        Arc::new(IconPacks { packs })
+    }
+}
+
+/// An icon the lookup found: a catalog position, an app set's icon or a library pack's drawing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Entry {
     /// The position in the built-in catalog.
     Catalog(usize),
     /// The icon `icon` of the registered set `set`.
     App { set: usize, icon: usize },
+    /// The drawing `icon` of the library pack whose content key is `key`.
+    Pack { key: u64, icon: u32 },
 }
 
-/// The icon called `name`: the built-in catalog first, then the registered app sets.
-pub(crate) fn lookup(name: &str) -> Option<Entry> {
+/// The icon called `name` under `icons`: the library pack first, then the built-in catalog, then the registered app
+/// sets.
+pub(crate) fn lookup(name: &str, icons: &Icons) -> Option<Entry> {
+    if let Some(pack) = &icons.pack
+        && let Some(icon) = pack.find(name)
+    {
+        return Some(Entry::Pack { key: pack.key, icon: icon as u32 });
+    }
     if let Some(index) = find(name) {
         return Some(Entry::Catalog(index));
     }
@@ -228,19 +294,23 @@ pub(crate) fn names() -> &'static [&'static str] {
     &NAMES
 }
 
-/// Whether `entry` flips under right-to-left; no app icon does.
-pub(crate) fn directional(entry: Entry) -> bool {
+/// Whether `entry`, found under `icons`, flips under right-to-left: a catalog icon the catalog marks, and a pack's
+/// drawing of such an id; no app icon does.
+pub(crate) fn directional(entry: Entry, icons: &Icons) -> bool {
     match entry {
         Entry::Catalog(index) => DIRECTIONAL[index],
         Entry::App { .. } => false,
+        Entry::Pack { icon, .. } => icons.pack.as_ref().and_then(|pack| pack.icons.get(icon as usize)).is_some_and(|drawing| drawing.directional),
     }
 }
 
-/// The document's own stroke width of `entry` in `set`, `None` for a document drawn with fills or as drawn.
-pub(crate) fn entry_stroke_width(entry: Entry, set: IconSet) -> Option<f32> {
+/// The document's own stroke width of `entry` in `set`, `None` for a document drawn with fills or as drawn. `pack` is
+/// the pack a pack entry was found in.
+pub(crate) fn entry_stroke_width(entry: Entry, set: IconSet, pack: Option<&IconPack>) -> Option<f32> {
     match entry {
         Entry::Catalog(index) => stroke_width(index, set),
         Entry::App { set: s, icon } => app_icon(s, icon).2,
+        Entry::Pack { .. } => pack.and_then(|pack| pack.stroke_width),
     }
 }
 
@@ -345,13 +415,29 @@ fn svg_may_match_class(svg: &[u8], class: &[u8]) -> bool {
     })
 }
 
-/// The `layer` of `entry` at `px` x `px` physical pixels, in white or, for a [`Class::Fixed`] run, as drawn. A catalog entry
-/// has only a silhouette, drawn as [`rasterise`]; its run layers are transparent. An app entry is drawn with its
-/// set's stroke width, the layer's parts only.
-pub(crate) fn rasterise_entry(entry: Entry, set: IconSet, px: u32, stroke_px: f32, mirrored: bool, layer: Layer) -> ColorImage {
+/// The `layer` of `entry` at `px` x `px` physical pixels, in white or, for a [`Class::Fixed`] run, as drawn. Catalog and
+/// pack entries have only a silhouette, drawn with their set's or pack's stroke width; their run layers are
+/// transparent. An app entry is drawn with its set's stroke width, the layer's parts only. `pack` is the pack a pack
+/// entry was found in.
+pub(crate) fn rasterise_entry(
+    entry: Entry,
+    set: IconSet,
+    pack: Option<&IconPack>,
+    px: u32,
+    stroke_px: f32,
+    mirrored: bool,
+    layer: Layer,
+) -> ColorImage {
     match (entry, layer) {
         (Entry::Catalog(index), Layer::Silhouette) => rasterise(index, set, px, stroke_px, mirrored),
-        (Entry::Catalog(_), _) => ColorImage::filled([px as usize; 2], Color32::TRANSPARENT),
+        (Entry::Pack { icon, .. }, Layer::Silhouette) => match pack.and_then(|pack| Some((pack, pack.icons.get(icon as usize)?))) {
+            Some((pack, drawing)) => {
+                let drawn = draw(drawing.svg.as_bytes(), None, pack.stroke_width, px, stroke_px, mirrored);
+                image(drawn, px, false, || format!("icon {} in pack {}", drawing.name, pack.id.as_str()))
+            }
+            None => ColorImage::filled([px as usize; 2], Color32::TRANSPARENT),
+        },
+        (Entry::Catalog(_) | Entry::Pack { .. }, _) => ColorImage::filled([px as usize; 2], Color32::TRANSPARENT),
         (Entry::App { set: s, icon }, layer) => {
             let (name, svg, own) = app_icon(s, icon);
             let run = match layer {
@@ -441,8 +527,8 @@ fn scale_stroke_widths(svg: &str, factor: f32) -> String {
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod trials {
     use super::{
-        APPS, AppIcons, Class, ColorImage, Entry, IconSet, Layer, PoisonError, app_icon, draw, image, lookup, rasterise_entry, register_app_icons,
-        runs_of,
+        APPS, AppIcons, Class, ColorImage, Entry, IconSet, Icons, Layer, PoisonError, app_icon, draw, image, lookup, rasterise_entry,
+        register_app_icons, runs_of,
     };
     use crate::testing::trial;
 
@@ -516,8 +602,8 @@ pub(crate) mod trials {
         register_app_icons(utf16_set());
 
         for name in [PLAIN_NAME, STROKED_NAME, VIS_NAME, LAYERED_NAME, ENTITY_NAME, UTF16_LE_NAME, UTF16_BE_NAME] {
-            let Some(entry) = lookup(name) else {
-                assert!(lookup(name).is_some(), "missing test icon {name}");
+            let Some(entry) = lookup(name, &Icons::default()) else {
+                assert!(lookup(name, &Icons::default()).is_some(), "missing test icon {name}");
                 return;
             };
             let Entry::App { set: s, icon } = entry else {
@@ -541,7 +627,7 @@ pub(crate) mod trials {
                     assert_eq!(layer.style_sheet_for(doc), None, "{name} {layer:?} should omit stylesheet");
                 }
                 for mirrored in [false, true] {
-                    let actual = rasterise_entry(entry, IconSet::Lucide, 24, 1.5, mirrored, layer);
+                    let actual = rasterise_entry(entry, IconSet::Lucide, None, 24, 1.5, mirrored, layer);
                     let expected = image(
                         draw(doc, layer.style_sheet(), own, 24, 1.5, mirrored),
                         24,
@@ -554,19 +640,19 @@ pub(crate) mod trials {
         }
 
         // Verify class-based hiding still holds when the stylesheet is retained.
-        if let Some(vis) = lookup(VIS_NAME) {
-            let sil = rasterise_entry(vis, IconSet::Lucide, 24, 1.5, false, Layer::Silhouette);
+        if let Some(vis) = lookup(VIS_NAME, &Icons::default()) {
+            let sil = rasterise_entry(vis, IconSet::Lucide, None, 24, 1.5, false, Layer::Silhouette);
             assert!(texel_alpha(&sil, 4, 4) > 0 && texel_alpha(&sil, 18, 6) == 0 && texel_alpha(&sil, 18, 18) > 0);
-            let ink = rasterise_entry(vis, IconSet::Lucide, 24, 1.5, false, Layer::Run { run: 0, class: Class::Ink });
+            let ink = rasterise_entry(vis, IconSet::Lucide, None, 24, 1.5, false, Layer::Run { run: 0, class: Class::Ink });
             assert!(texel_alpha(&ink, 4, 4) > 0 && texel_alpha(&ink, 18, 6) > 0 && texel_alpha(&ink, 18, 18) == 0);
         }
-        if let Some(entity) = lookup(ENTITY_NAME) {
-            let sil = rasterise_entry(entity, IconSet::Lucide, 24, 1.5, false, Layer::Silhouette);
+        if let Some(entity) = lookup(ENTITY_NAME, &Icons::default()) {
+            let sil = rasterise_entry(entity, IconSet::Lucide, None, 24, 1.5, false, Layer::Silhouette);
             assert!(texel_alpha(&sil, 4, 4) > 0 && texel_alpha(&sil, 18, 4) == 0 && texel_alpha(&sil, 4, 18) > 0);
         }
         for name in [UTF16_LE_NAME, UTF16_BE_NAME] {
-            if let Some(utf16) = lookup(name) {
-                let sil = rasterise_entry(utf16, IconSet::Lucide, 24, 1.5, false, Layer::Silhouette);
+            if let Some(utf16) = lookup(name, &Icons::default()) {
+                let sil = rasterise_entry(utf16, IconSet::Lucide, None, 24, 1.5, false, Layer::Silhouette);
                 assert!(texel_alpha(&sil, 4, 4) > 0 && texel_alpha(&sil, 18, 4) == 0 && texel_alpha(&sil, 14, 18) > 0);
             }
         }
