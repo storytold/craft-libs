@@ -302,7 +302,7 @@ fn agreement(text: &str, lang: ProofLang) -> Vec<(String, Vec<String>)> {
     let d = super::test_dict::dictionary();
     check_in_with(text, lang, &d)
         .into_iter()
-        .filter(|i| i.message.contains("kjønn") || i.message.contains("samsvar"))
+        .filter(|i| i.message.contains("kjønn") || i.message.contains("samsvar") || i.message.contains("ubestemt form"))
         .map(|i| (text.get(i.start..i.end).unwrap().to_string(), i.suggestions))
         .collect()
 }
@@ -343,6 +343,37 @@ fn a_possessive_after_a_definite_noun_agrees_with_it() {
     }
     // Agreeing, and a possessive before another noun, which it belongs to.
     for text in ["Jeg lånte bilen din.", "Huset mitt er stort.", "Han kastet min ball.", "Bilene våre er fine."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+}
+
+#[test]
+fn a_definite_noun_cant_follow_an_indefinite_article() {
+    for (text, lang, covered, fix) in [
+        ("Vi kjøpte et huset.", nb(), "et huset", "et hus"),
+        ("Det er en bilen.", nb(), "en bilen", "en bil"),
+        ("Det var et bilen.", nb(), "et bilen", "en bil"),
+        ("Dei kjøpte eit huset.", nn(), "eit huset", "eit hus"),
+    ] {
+        let found = agreement(text, lang);
+        assert!(found.iter().any(|(c, f)| c == covered && f.first().map(String::as_str) == Some(fix)), "{text}: {found:?}");
+    }
+    for text in ["Vi kjøpte et hus.", "Det er en bil.", "Bilen min er ny.", "Vi kjøpte et badet."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+}
+
+#[test]
+fn the_article_and_adjective_agree_with_the_nouns_gender() {
+    for (text, lang, covered, fix) in [
+        ("Hun kjøpte et ny bil.", nb(), "et ny bil", "en ny bil"),
+        ("Jeg så en gammelt hus.", nb(), "en gammelt hus", "et gammelt hus"),
+        ("Dette er eit ny bil.", nn(), "eit ny bil", "ein ny bil"),
+    ] {
+        let found = agreement(text, lang);
+        assert!(found.iter().any(|(c, f)| c == covered && f.first().map(String::as_str) == Some(fix)), "{text}: {found:?}");
+    }
+    for text in ["Hun kjøpte en ny bil.", "Jeg så et gammelt hus.", "Hun er ny her.", "Det var en rolig bil."] {
         assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
     }
 }

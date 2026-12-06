@@ -27,6 +27,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   possessive after a definite noun agrees with it when it ends the phrase (`bilen ditt` → `bilen din`, `huset min` →
   `huset mitt`, `bilene min` → `bilene mine`). A noun of both genders or neither, a present-tense verb, or a function
   word stays quiet. Off without a dictionary.
+- Norwegian noun-phrase agreement, two more cases: a definite noun can't follow an indefinite article (`et huset` → `et
+  hus`, `en bilen` → `en bil`, read from the same definite forms as the gender check), and the article and a closed
+  list of common regular adjectives (`ny`/`nytt`, `stor`/`stort`...) agree with the noun's gender together (`et ny
+  bil` → `en ny bil`, `en gammelt hus` → `et gammelt hus`). Checked against Microsoft's public description of its
+  Bokmål checker's noun-phrase categories; no wording or examples taken from it.
 - `AffixDict::is_listed`: is a word a stem or an affixed form the dictionary lists, without compounding?
 - `ProofLang::from_tag` reads `no`, `nor` and `nob` as Bokmål and `nno` as Nynorsk, keeping the region (`no-NO` →
   `nb-no`), so older documents reach the `nb` and `nn` packs instead of looking for a `no` one. Bokmål still finds a

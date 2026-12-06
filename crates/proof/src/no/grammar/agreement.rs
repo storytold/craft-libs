@@ -13,6 +13,13 @@
 //! - **A possessive after a definite noun** (`bilen ditt` → `bilen din`, `huset min` → `huset
 //!   mitt`, `bilene min` → `bilene mine`), where the possessive ends the phrase: one before
 //!   another noun belongs to that noun (`kastet min ball`).
+//! - **A definite noun after an indefinite article** (`et huset` → `et hus`, `en bilen` → `en
+//!   bil`): the noun's own definite form, from the dictionary, is stripped to its indefinite one.
+//! - **Adjective and article agreeing with the noun** (`et ny bil` → `en ny bil`, `en gammelt
+//!   hus` → `et gammelt hus`), from a closed list of common regular adjectives with distinct
+//!   common and neuter forms (`ny`/`nytt`, `stor`/`stort`). Adjectives whose forms coincide or
+//!   are irregular (`liten`, words in `-ig`) are left out: a false correction there is likelier
+//!   than a real one.
 
 use super::{FUNCTION_WORDS, Variety, issue, same_case, say};
 use crate::affix::AffixDict;
@@ -42,6 +49,22 @@ fn is_present_verb(w: &str, d: &AffixDict) -> bool {
     w.strip_suffix('r').is_some_and(|stem| stem.chars().count() >= 2 && d.check(stem))
 }
 
+/// Is `w` an indefinite article in `v` (`en`/`ei`/`et`; Nynorsk `ein`/`ei`/`eit`)?
+fn is_indefinite_article(w: &str, v: Variety) -> bool {
+    matches!((v, w), (Variety::Bokmal, "en" | "ei" | "et") | (Variety::Nynorsk, "ein" | "ei" | "eit"))
+}
+
+/// The indefinite article(s) for gender `g` in `v`: one, except Nynorsk common gender, where the
+/// definite forms don't separate masculine (`ein`) from feminine (`ei`).
+fn indefinite_articles(v: Variety, g: Gender) -> &'static [&'static str] {
+    match (v, g) {
+        (Variety::Bokmal, Gender::Common) => &["en"],
+        (Variety::Bokmal, Gender::Neuter) => &["et"],
+        (Variety::Nynorsk, Gender::Common) => &["ein", "ei"],
+        (Variety::Nynorsk, Gender::Neuter) => &["eit"],
+    }
+}
+
 /// `en hus` → `et hus`.
 fn articles(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &AffixDict, out: &mut Vec<Issue>) {
     for pair in ws.windows(2) {
@@ -51,15 +74,14 @@ fn articles(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &
             continue;
         }
         let article = w0.to_lowercase();
+        if !is_indefinite_article(&article, v) {
+            continue;
+        }
         let Some(g) = gender(w1, d) else { continue };
-        let fixes: &[&str] = match (v, article.as_str(), g) {
-            (Variety::Bokmal, "en" | "ei", Gender::Neuter) => &["et"],
-            (Variety::Bokmal, "et", Gender::Common) => &["en"],
-            (Variety::Nynorsk, "ein" | "ei", Gender::Neuter) => &["eit"],
-            // `ein` or `ei`: the definite form doesn't tell masculine from feminine.
-            (Variety::Nynorsk, "eit", Gender::Common) => &["ein", "ei"],
-            _ => continue,
-        };
+        let fixes = indefinite_articles(v, g);
+        if fixes.contains(&article.as_str()) {
+            continue;
+        }
         let suggestions: Vec<String> = fixes.iter().map(|f| format!("{} {w1}", same_case(w0, f))).collect();
         let first = suggestions.first().cloned().unwrap_or_default();
         let message = say(
@@ -68,6 +90,113 @@ fn articles(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &
             &format!("Artikkelen må ha same kjønn som substantivet: «{first}»"),
         );
         out.push(issue(*a0, *b1, message, suggestions, lang));
+    }
+}
+
+/// The noun `base` of a definite-form noun `w`: common (`-en`), neuter (`-et`), whichever
+/// definite suffix `w` ends in, when `d` knows `base` with that gender. The plural (`-ene`)
+/// isn't a case for an indefinite article and isn't judged here.
+fn definite_noun(w: &str, d: &AffixDict) -> Option<(String, Gender)> {
+    if w.chars().count() < 3 || !w.chars().all(char::is_lowercase) {
+        return None;
+    }
+    if let Some(base) = w.strip_suffix("en")
+        && gender(base, d) == Some(Gender::Common)
+    {
+        return Some((base.to_string(), Gender::Common));
+    }
+    if let Some(base) = w.strip_suffix("et")
+        && gender(base, d) == Some(Gender::Neuter)
+    {
+        return Some((base.to_string(), Gender::Neuter));
+    }
+    None
+}
+
+/// `et huset` → `et hus`: a definite noun can't follow an indefinite article.
+fn definiteness(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &AffixDict, out: &mut Vec<Issue>) {
+    for pair in ws.windows(2) {
+        let [(a0, b0), (a1, b1)] = pair else { continue };
+        let (Some(w0), Some(gap), Some(w1)) = (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1)) else { continue };
+        if gap != " " || !is_indefinite_article(&w0.to_lowercase(), v) {
+            continue;
+        }
+        let Some((base, g)) = definite_noun(w1, d) else { continue };
+        let article = same_case(w0, indefinite_articles(v, g).first().unwrap_or(&"en"));
+        let fixed = format!("{article} {base}");
+        let message = say(
+            v,
+            &format!("Etter ubestemt artikkel skal substantivet stå i ubestemt form: «{fixed}»"),
+            &format!("Etter ubestemt artikkel skal substantivet stå i ubestemt form: «{fixed}»"),
+        );
+        out.push(issue(*a0, *b1, message, vec![fixed], lang));
+    }
+}
+
+/// Common regular adjectives with distinct common and neuter forms, both varieties. Adjectives
+/// whose forms coincide (`rolig`, most in `-ig`/`-lig`) or are irregular (`liten`) are left out.
+const ADJECTIVE_PAIRS: &[(&str, &str)] = &[
+    ("ny", "nytt"),
+    ("gammel", "gammelt"),
+    ("lang", "langt"),
+    ("god", "godt"),
+    ("fri", "fritt"),
+    ("varm", "varmt"),
+    ("kald", "kaldt"),
+    ("rask", "raskt"),
+    ("sterk", "sterkt"),
+    ("svak", "svakt"),
+    ("rund", "rundt"),
+    ("flat", "flatt"),
+    ("åpen", "åpent"),
+    ("sulten", "sultent"),
+    ("moden", "modent"),
+    ("ren", "rent"),
+    ("tom", "tomt"),
+    ("lys", "lyst"),
+    ("mørk", "mørkt"),
+    ("dyr", "dyrt"),
+    ("vakker", "vakkert"),
+    ("sunn", "sunt"),
+    ("grønn", "grønt"),
+    ("hvit", "hvitt"),
+    ("tynn", "tynt"),
+    ("tykk", "tykt"),
+    ("vond", "vondt"),
+    ("sann", "sant"),
+    ("falsk", "falskt"),
+];
+
+/// Nynorsk's own spelling of a few of [`ADJECTIVE_PAIRS`]' adjectives.
+const ADJECTIVE_PAIRS_NN: &[(&str, &str)] = &[("gammal", "gammalt")];
+
+/// `et ny bil` → `en ny bil`; `en gammelt hus` → `et gammelt hus`.
+fn adjective_gender(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &AffixDict, out: &mut Vec<Issue>) {
+    let own = if v == Variety::Nynorsk { ADJECTIVE_PAIRS_NN } else { &[] };
+    for t in ws.windows(3) {
+        let [(a0, b0), (a1, b1), (a2, b2)] = t else { continue };
+        let (Some(w0), Some(g0), Some(w1), Some(g1), Some(w2)) =
+            (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1), text.get(*b1..*a2), text.get(*a2..*b2))
+        else {
+            continue;
+        };
+        if g0 != " " || g1 != " " || !is_indefinite_article(&w0.to_lowercase(), v) || w2.chars().count() < 2 || !w2.chars().all(char::is_lowercase) {
+            continue;
+        }
+        let Some((common_form, neuter_form)) = ADJECTIVE_PAIRS.iter().chain(own).find(|(c, n)| *c == w1 || *n == w1) else { continue };
+        let Some(g) = gender(w2, d) else { continue };
+        let correct_adj = if g == Gender::Common { common_form } else { neuter_form };
+        let correct_article = same_case(w0, indefinite_articles(v, g).first().unwrap_or(&"en"));
+        if w1 == *correct_adj && w0.to_lowercase() == correct_article.to_lowercase() {
+            continue;
+        }
+        let fixed = format!("{correct_article} {correct_adj} {w2}");
+        let message = say(
+            v,
+            &format!("Artikkelen og adjektivet må ha samme kjønn som substantivet: «{fixed}»"),
+            &format!("Artikkelen og adjektivet må ha same kjønn som substantivet: «{fixed}»"),
+        );
+        out.push(issue(*a0, *b2, message, vec![fixed], lang));
     }
 }
 
@@ -132,4 +261,6 @@ pub(super) fn check(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
     }
     articles(text, ws, v, lang, d, out);
     possessives(text, ws, v, lang, d, out);
+    definiteness(text, ws, v, lang, d, out);
+    adjective_gender(text, ws, v, lang, d, out);
 }
