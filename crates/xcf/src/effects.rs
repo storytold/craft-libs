@@ -154,6 +154,8 @@ pub struct StoredEffect<'a> {
     pub blend_space: i32,
     pub composite_space: i32,
     pub composite_mode: i32,
+    /// Legacy default (`false`), not decoded clip evidence. Property 46 stays
+    /// in `unknown_properties` until its meaning has a permitted source.
     pub clip: bool,
     pub region: u32,
     /// Original source identity, retained even when outside the backing file. Zero means no mask.
@@ -260,8 +262,8 @@ pub struct Config<'a> {
 pub enum ConfigExpr<'a> {
     Symbol(&'a str),
     String(String),
-    /// GimpConfig quotes may carry escaped binary color/profile data. These are
-    /// bytes, not source text or executable instructions.
+    /// Quoted values containing NUL or invalid UTF-8 retain their decoded octets.
+    /// No colour/profile role is inferred from a containing list.
     Bytes(Vec<u8>),
     Number(f64),
     List(Vec<ConfigExpr<'a>>),

@@ -1375,6 +1375,7 @@ impl Component for Ring<'_> {
                     component: "Ring",
                     node: &node,
                     rect: cx.part(part).rect,
+                    clip: Rect::EVERYTHING,
                     enabled: cx.resolved.enabled && item.enabled,
                     focusable: cx.resolved.enabled && item.enabled,
                     clickable: cx.resolved.enabled && !cx.resolved.read_only && item.enabled,

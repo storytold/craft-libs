@@ -582,3 +582,23 @@ fn skipped_argument_names_spend_work_but_no_argument_storage() {
     let valid = effect(26, &[(&name, 1, 7u32.to_be_bytes().to_vec())]);
     assert!(matches!(Reader::new(&valid, 26).read(OWNER, 8, &mut Budget::new(2048, 1 << 20), &|| true), Err(Error::Limit(Limit::Storage))));
 }
+
+#[test]
+fn undocumented_property_46_stays_ordered_and_opaque() {
+    for payload in [vec![0, 0, 0, 0], vec![0, 0, 0, 1], vec![0, 0, 0, 2], vec![9, 8, 7]] {
+        let mut bytes = effect(26, &[]);
+        let end = bytes.len() - 16;
+        let mut extra = Vec::new();
+        property(&mut extra, 46, &payload);
+        property(&mut extra, 46, &[5, 4]);
+        bytes.splice(end..end, extra);
+        let record = read(&bytes, 26).record;
+        assert!(!record.clip, "the compatibility default is not source clip evidence");
+        assert!(record.errors.is_empty(), "unknown payloads are not boolean-validated");
+        assert_eq!(record.unknown_properties.iter().map(|p| p.kind).collect::<Vec<_>>(), [9876, 46, 46]);
+        assert_eq!(record.unknown_properties[1].bytes, payload);
+        assert_eq!(record.unknown_properties[2].bytes, &[5, 4]);
+        assert!(record.unknown_properties[1].offset < record.unknown_properties[2].offset);
+        assert_eq!(record.raw, &bytes[8..]);
+    }
+}

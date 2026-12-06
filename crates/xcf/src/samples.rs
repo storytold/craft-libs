@@ -40,7 +40,8 @@ pub enum SampleOrder {
     LittleEndian,
 }
 
-/// How an additive source visitor handles ambiguous high-depth XCF 4–11 samples.
+/// Caller policy for high-depth historical samples. The spec warns about XCF 7-11;
+/// this reader conservatively offers the same choice for development versions 4-6.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HistoricalOrder {
     /// Preserve existing shared callers' big-endian interpretation.
@@ -216,7 +217,9 @@ impl Xcf<'_> {
         SourcePrecision { storage, transfer }
     }
 
-    /// A question, not a guessed interpretation. Default visitors still match legacy callers.
+    /// A caller choice, not a claim of a spec-documented defect in every version.
+    /// The spec warns about 7-11; 4-6 is a conservative development-format policy.
+    /// Default visitors still match legacy callers.
     pub fn historical_sample_order_request(&self) -> Option<SampleOrderRequest> {
         ((4..=11).contains(&self.image.version) && self.image.precision.bytes > 1)
             .then(|| SampleOrderRequest { version: self.image.version, precision: self.source_precision() })
