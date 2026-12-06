@@ -3,8 +3,8 @@
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
-    Bind, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _,
-    SideLabel, Sizing,
+    Bind, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelScheme, Props as _, Show as _,
+    ShowContainer as _, SideLabel, Sizing,
 };
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::pickers::Select;
@@ -264,4 +264,48 @@ fn form_controls_fill_widens_a_forms_word_controls_and_keeps_its_number_fields()
     assert!((number.width() - own_number.width()).abs() <= SLACK, "the number field keeps its width: {number:?} {own_number:?}");
     let inspector = form(LabelScheme::Inspector, FormControls::Own);
     assert_eq!(form(LabelScheme::Inspector, FormControls::Fill), inspector, "an inspector's rows do not change");
+}
+
+/// The x where an inspector's controls start, its group's labels `names` under `column`, in a room 360 wide; a form
+/// group with the same labels under the same value as well.
+fn controls_start(column: InspectorLabelColumn, scheme: LabelScheme, names: &'static [&'static str]) -> f32 {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(column);
+            },
+            |ui| {
+                FieldGroup::new("Shape").labels(scheme).show(ui, |ui, _| {
+                    for name in names {
+                        Field::new(*name).show(ui, |ui, _| {
+                            NumberField::new(*name, Bind::given(Some(8.0))).show(ui);
+                        });
+                    }
+                });
+            },
+        );
+    });
+    fixture.room(egui::vec2(360.0, 300.0)).settle();
+    control(&fixture, names[0]).min.x
+}
+
+/// By default an inspector's label column is as wide as its widest shown label, so its controls move with the labels
+/// shown. `InspectorLabelColumn::at_least` keeps the column at least that wide, so the controls hold one place whether
+/// the long label shows or not; a form ignores it.
+#[trial]
+fn an_inspector_label_column_floor_holds_its_controls_in_place() {
+    let measured = InspectorLabelColumn::MEASURED;
+    let (short, both) =
+        (controls_start(measured, LabelScheme::Inspector, &[SHORT]), controls_start(measured, LabelScheme::Inspector, &[SHORT, LONG]));
+    assert!(both > short + SLACK, "by default the column follows the widest shown label: {short} vs {both}");
+
+    let floor = InspectorLabelColumn::at_least(120.0);
+    let (short, both) = (controls_start(floor, LabelScheme::Inspector, &[SHORT]), controls_start(floor, LabelScheme::Inspector, &[SHORT, LONG]));
+    assert!((short - both).abs() <= SLACK, "under a floor the controls hold their place: {short} vs {both}");
+    assert!(short >= 120.0, "the column is at least the floor wide: the controls start at {short}");
+
+    let form = controls_start(InspectorLabelColumn::MEASURED, LabelScheme::Form, &[SHORT]);
+    let floored_form = controls_start(floor, LabelScheme::Form, &[SHORT]);
+    assert!((form - floored_form).abs() <= SLACK, "a form keeps its column: {form} vs {floored_form}");
 }
