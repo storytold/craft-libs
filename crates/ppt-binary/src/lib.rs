@@ -5,7 +5,7 @@
 //! [`import`] reads a presentation leniently into a [`craft_pptx::Presentation`]: unknown records
 //! are skipped, damaged ones are left out, and every size, count and depth is bounded. The caller's
 //! [`Defaults`] supply each master's layouts and placeholders, which the file's masters then
-//! place and style. There is no `.ppt` writer.
+//! place and style. [`export`] writes a presentation back as a PowerPoint 97-2003 file.
 //!
 //! PowerPoint 95 files (a different record framing, learned from files PowerPoint 95 wrote) read
 //! as far as their slide size, masters with their colour schemes, backgrounds, placeholder boxes
@@ -23,16 +23,24 @@
 struct ReadmeExamples;
 
 mod blip;
+mod comment;
 mod convert;
 mod doc;
 mod draw;
 mod geom;
 mod ppt95;
 mod record;
+mod show;
+mod sound;
+mod table;
 mod text;
+mod transition;
+mod write;
 
 use craft_cfb::{CompoundFile, Error as CfbError};
 use craft_pptx::{Defaults, Presentation};
+pub use transition::writable_transition;
+pub use write::{WriteError, export, export_report};
 
 /// Name of the stream holding the presentation.
 const DOCUMENT_STREAM: &str = "PowerPoint Document";
@@ -62,10 +70,12 @@ pub fn import(bytes: &[u8], defaults: &dyn Defaults) -> Result<Presentation, Ppt
 }
 
 /// [`import`], plus the slides the file lists but whose objects couldn't be found, so they are not
-/// in the presentation; for a PowerPoint 95 file, the slides its DocumentAtom counts past those it
-/// holds, by position.
+/// in the presentation (for a PowerPoint 95 file, the slides its DocumentAtom counts past those it
+/// holds, by position), and `pictures` when the picture stream can't be read.
 pub fn import_checked(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presentation, Vec<String>), PptError> {
-    let file = CompoundFile::open(bytes).map_err(|e| match e {
+    // Streams up to the 2 GB the writer allows (each is still capped by the file's length).
+    let limits = craft_cfb::Limits { max_stream_size: 1 << 31, ..Default::default() };
+    let file = CompoundFile::open_with(bytes, limits).map_err(|e| match e {
         CfbError::NotCfb => PptError::NotPpt,
         other => PptError::Damaged(other.to_string()),
     })?;
@@ -85,9 +95,13 @@ pub fn import_checked(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presenta
     }
     let current_user = file.read_path_capped("Current User", cap).unwrap_or_default();
     // A damaged or missing picture stream costs the pictures, not the presentation.
-    let pictures = file.read_path_capped("Pictures", cap).unwrap_or_default();
+    let pictures = file.read_path_capped("Pictures", cap);
     let d = doc::read(&current_user, &stream)?;
-    Ok((convert::convert(&d, &pictures, defaults), d.lost.clone()))
+    let mut lost = d.lost.clone();
+    if matches!(pictures, Err(ref e) if !matches!(e, CfbError::NotFound(_))) {
+        lost.push("pictures".into());
+    }
+    Ok((convert::convert(&d, &pictures.unwrap_or_default(), defaults), lost))
 }
 
 #[cfg(test)]
