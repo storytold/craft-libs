@@ -738,3 +738,124 @@ fn empty_inline_names_are_opt_in_for_preset_items_only() {
         }
     }
 }
+
+/// With `delete_keys(false)` Delete and Backspace on the selected preset report nothing, in both views: the keys are
+/// the app's, as in a panel whose presets are deleted only through its menu and buttons.
+#[trial]
+fn delete_keys_off_leaves_delete_and_backspace_to_the_app() {
+    for view in [PresetView::List, PresetView::Grid] {
+        for key in [Key::Delete, Key::Backspace] {
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let seen = events.clone();
+            let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(2, "Beta", 0)]));
+            let mut state = PresetState::<u32>::new();
+            let mut fixture = Fixture::new(move |ui| {
+                ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                    let out = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows).view_lock(view).delete_keys(false).show(ui);
+                    seen.borrow_mut().extend(out.events);
+                });
+            });
+            fixture.room(vec2(480.0, 320.0)).settle();
+            let row = fixture.by_label("Beta").expect("the browser shows Beta");
+            fixture.click(&row);
+            fixture.idle(2);
+            events.borrow_mut().clear();
+            fixture.key(key, Modifiers::NONE);
+            fixture.idle(2);
+            let deletes = events.borrow().iter().filter(|event| matches!(event, PresetEvent::Delete(_))).count();
+            assert_eq!(deletes, 0, "{key:?} in {view:?} deletes nothing");
+        }
+    }
+}
+
+/// The list of a group holding Alpha, with `label_double_click_rename` as given; the events it reported.
+fn label_rig(on: bool) -> (Fixture, Rc<RefCell<Vec<PresetEvent<u32>>>>) {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1)]));
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+            let out =
+                PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows).view_lock(PresetView::List).label_double_click_rename(on).show(ui);
+            seen.borrow_mut().extend(out.events);
+        });
+    });
+    fixture.room(vec2(480.0, 320.0)).record_paint().settle();
+    (fixture, events)
+}
+
+/// Where the list paints `name`.
+fn painted(fixture: &Fixture, name: &str) -> Rect {
+    fixture.texts().iter().find(|run| run.text == name).map(|run| run.rect).unwrap_or_else(|| panic!("{name} is painted"))
+}
+
+/// A double click on the name of a preset or a group opens its rename field: Enter reports the typed name, Escape
+/// reports nothing, and neither applies the preset nor closes the group. Off, the double click applies as before.
+#[trial]
+fn a_double_click_on_a_name_renames_it_in_place_when_opted_in() {
+    for (key, name) in [(ALPHA, "Alpha"), (GROUP, "Group")] {
+        for commit in [true, false] {
+            let (mut fixture, events) = label_rig(true);
+            let at = painted(&fixture, name).center();
+            fixture.click_at(at).click_at(at).settle();
+            fixture.type_text("Renamed").key(if commit { Key::Enter } else { Key::Escape }, Modifiers::NONE).settle();
+            let events = events.borrow();
+            let renames: Vec<_> = events.iter().filter(|event| matches!(event, PresetEvent::Rename { .. })).cloned().collect();
+            let expected = if commit { vec![PresetEvent::rename(key, "Renamed")] } else { Vec::new() };
+            assert_eq!(renames, expected, "{name}, commit={commit}: {events:?}");
+            assert!(
+                !events.iter().any(|event| matches!(event, PresetEvent::Activate { .. } | PresetEvent::Open(_))),
+                "{name}: the double click neither applies nor toggles: {events:?}"
+            );
+        }
+    }
+    let (mut fixture, events) = label_rig(false);
+    let at = painted(&fixture, "Alpha").center();
+    fixture.click_at(at).click_at(at).settle();
+    fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
+    let events = events.borrow();
+    assert!(events.iter().any(|event| matches!(event, PresetEvent::Activate { key: ALPHA, .. })), "off, it applies: {events:?}");
+    assert!(!events.iter().any(|event| matches!(event, PresetEvent::Rename { .. })), "off, it renames nothing: {events:?}");
+}
+
+/// A double click on a preset's row away from its name (on its thumbnail) applies it, as without the opt-in, and opens
+/// no rename.
+#[trial]
+fn a_double_click_beside_the_name_applies_the_preset() {
+    let (mut fixture, events) = label_rig(true);
+    let row = fixture.by_label("Alpha").expect("the row is shown").rect;
+    let name = painted(&fixture, "Alpha");
+    let at = pos2(name.left() - 8.0, row.center().y);
+    assert!(!name.contains(at) && row.contains(at), "the point lies on the row beside the name");
+    fixture.click_at(at).click_at(at).settle();
+    fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
+    let events = events.borrow();
+    assert!(events.iter().any(|event| matches!(event, PresetEvent::Activate { key: ALPHA, .. })), "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, PresetEvent::Rename { .. })), "{events:?}");
+}
+
+/// In the grid a double click on a group's header renames the group when opted in, and Enter reports the typed name.
+#[trial]
+fn a_double_click_on_a_grid_group_header_renames_the_group_when_opted_in() {
+    for on in [true, false] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let out =
+                    PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows).view_lock(PresetView::Grid).label_double_click_rename(on).show(ui);
+                seen.borrow_mut().extend(out.events);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).record_paint().settle();
+        let at = painted(&fixture, "Group").center();
+        fixture.click_at(at).click_at(at).settle();
+        fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
+        let renames: Vec<_> = events.borrow().iter().filter(|event| matches!(event, PresetEvent::Rename { .. })).cloned().collect();
+        let expected = if on { vec![PresetEvent::rename(GROUP, "Renamed")] } else { Vec::new() };
+        assert_eq!(renames, expected, "on={on}");
+    }
+}

@@ -297,6 +297,8 @@ struct RowPress {
     clicks: u32,
     origin: Pos2,
     offset: ScrollPos,
+    /// The press in the rows' layer space, where the items report their labels.
+    layer: Pos2,
 }
 
 /// Where the rows sit in the collection's pass: the rows rect, the scroll offset and the reading direction.
