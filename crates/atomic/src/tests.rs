@@ -1026,12 +1026,24 @@ struct Hooked<'a> {
     created: CreatedHook<'a>,
     renaming: RenamingHook<'a>,
     flushing: Box<dyn Fn(&Path) + 'a>,
+    /// Called with the name a hard link is about to be given.
+    linking: Box<dyn Fn(&Path) + 'a>,
+    /// This many more folder flushes work and the next fail.
+    dir_flushes_left: Cell<Option<u32>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<'a> Hooked<'a> {
     fn new(inner: Faulty) -> Self {
-        Self { inner, log: Default::default(), created: Box::new(|_, _| ()), renaming: Box::new(|_, _| None), flushing: Box::new(|_| ()) }
+        Self {
+            inner,
+            log: Default::default(),
+            created: Box::new(|_, _| ()),
+            renaming: Box::new(|_, _| None),
+            flushing: Box::new(|_| ()),
+            linking: Box::new(|_| ()),
+            dir_flushes_left: Cell::new(None),
+        }
     }
     fn index(&self, entry: &str) -> Option<usize> {
         self.log.borrow().iter().position(|e| e == entry)
@@ -1056,6 +1068,7 @@ impl AtomicFs for Hooked<'_> {
         }
     }
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        (self.linking)(to);
         self.inner.hard_link(from, to)
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
@@ -1064,6 +1077,12 @@ impl AtomicFs for Hooked<'_> {
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         self.log.borrow_mut().push("sync_dir".to_owned());
         (self.flushing)(dir);
+        if let Some(left) = self.dir_flushes_left.get() {
+            if left == 0 {
+                return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: the folder flush failed"));
+            }
+            self.dir_flushes_left.set(Some(left - 1));
+        }
         self.inner.sync_dir(dir)
     }
     fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
@@ -1096,16 +1115,23 @@ fn the_recovery_folder_is_flushed_before_the_file_is_written() {
         if let Some(bytes) = original {
             std::fs::write(&p, bytes).unwrap();
         }
-        let fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+        // What the destination holds at the first folder flush.
+        let at_first_flush = std::cell::RefCell::new(None);
+        let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+        fs.flushing = Box::new(|_| {
+            if at_first_flush.borrow().is_none() {
+                *at_first_flush.borrow_mut() = Some(std::fs::read(&p).ok());
+            }
+        });
         copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"new");
         let log = fs.log.borrow().clone();
         let flushed = fs.index("sync_dir").unwrap_or(usize::MAX);
         match original {
             None => assert!(flushed < fs.index("create doc.craft").unwrap_or(0), "{log:?}"),
-            // An empty file has no copy aside, whose flush would come first: one flush before the
-            // copy and one after it.
-            Some(_) => assert!(log.iter().filter(|e| *e == "sync_dir").count() >= 2, "{log:?}"),
+            // An empty file has no copy aside, whose flush would come first: the first flush finds
+            // it still empty.
+            Some(_) => assert_eq!(at_first_flush.borrow().clone(), Some(Some(Vec::new())), "{log:?}"),
         }
     }
 }
@@ -1177,19 +1203,18 @@ fn the_recovery_name_never_replaces_another_file() {
     std::fs::write(&p, ORIGINAL).unwrap();
     let planted = std::cell::RefCell::new(None);
     let mut fs = Hooked::new(Faulty { refuse_renames: true, refuse_hard_links: true, ..Default::default() });
-    // A rename to the recovery name finds another writer's file just created there.
-    fs.renaming = Box::new(|from, to| {
-        if to.extension().is_some_and(|ext| ext == "new") {
+    // Another writer creates a file at the recovery name just as the new content is given it.
+    fs.linking = Box::new(|to| {
+        if to.extension().is_some_and(|ext| ext == "new") && planted.borrow().is_none() {
             std::fs::write(to, b"another writer's").unwrap();
             *planted.borrow_mut() = Some(to.to_path_buf());
-            return Some(RealFs.rename(from, to));
         }
-        None
     });
-    let _ = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new");
-    if let Some(at) = planted.borrow().as_ref() {
-        assert_eq!(std::fs::read(at).ok().as_deref(), Some(b"another writer's".as_slice()), "the other writer's file was replaced");
-    }
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!read_only_location(&e), "{e}");
+    let at = planted.borrow().clone().expect("the recovery name was given at the hard link");
+    assert_eq!(std::fs::read(at).unwrap(), b"another writer's", "the other writer's file was replaced");
+    assert_eq!(std::fs::read(&p).unwrap(), ORIGINAL);
 
     // Another writer's file is already at the recovery name when the stage is made: it stays, and
     // so does the destination.
@@ -1235,6 +1260,150 @@ fn a_folder_that_refuses_the_staging_file_still_saves() {
     assert!(folder.is_dir());
     let e = copying().atomic_write_custom(&fs, NO_RETRY, &d.0.join("absent").join("doc.craft"), b"lost").unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::NotFound);
+}
+
+/// A refused rename to a missing file that another writer creates first: that file stays as it
+/// is, and the new content stays and is named.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_created_first_by_another_writer_keeps_the_new_content() {
+    let d = TempDir::new("created_first");
+    let p = d.0.join("doc.craft");
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    // The folder flush before the file is created is the last step before its creation.
+    fs.flushing = Box::new(|_| {
+        if !p.exists() {
+            std::fs::write(&p, b"someone else's").unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"someone else's");
+    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
+    let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+    assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+    assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");
+}
+
+/// A refused rename to a missing file that another writer writes into as soon as this save
+/// creates it: that writer's content is not overwritten, and the new content stays and is named.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_created_file_another_writer_filled_is_not_overwritten() {
+    let d = TempDir::new("filled_first");
+    let p = d.0.join("doc.craft");
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    fs.created = Box::new(|path, _| {
+        if path == p {
+            std::fs::write(path, b"longer").unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!read_only_location(&e), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"longer");
+    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
+    let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+    assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+    assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");
+}
+
+/// A refused rename to a missing file whose folder cannot be flushed after the copy: the save
+/// fails, and the new content stays and is named.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_flush_after_creating_the_file_keeps_the_new_content() {
+    let d = TempDir::new("created_unflushed");
+    let p = d.0.join("doc.craft");
+    let fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    // The recovery folder's flush works; the flush after the copy fails.
+    fs.dir_flushes_left.set(Some(1));
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!read_only_location(&e), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
+    let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+    assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+}
+
+/// A refused rename over a file its group may read, where hard links fail: the copy of the new
+/// content kept for recovery is owner-only, since it need not be in the file's group.
+#[cfg(unix)]
+#[test]
+fn the_copied_new_content_of_an_existing_file_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("kept_private");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let mode = Cell::new(None);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, refuse_hard_links: true, ..Default::default() });
+    // The first folder flush comes once the new content has its name.
+    fs.flushing = Box::new(|_| {
+        if mode.get().is_none() {
+            let new = names(&d.0).into_iter().find(|n| n.ends_with(".new")).expect("the new content");
+            mode.set(Some(std::fs::metadata(d.0.join(new)).unwrap().permissions().mode()));
+        }
+    });
+    copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap();
+    assert_eq!(mode.get().map(|m| m & 0o077), Some(0));
+    assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
+}
+
+/// A folder that refuses the staging file, for a file that exists: a callback that widens the
+/// stage's mode in the system's folder does not widen the new content kept there.
+#[cfg(unix)]
+#[test]
+fn a_widened_stage_in_the_system_folder_is_made_owner_only_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("widened_elsewhere");
+    let name = format!("widened-{}.craft", std::process::id());
+    let p = d.0.join(&name);
+    std::fs::write(&p, ORIGINAL).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mode = Cell::new(None);
+    let mut fs = Hooked::new(Faulty { refuse_stage_in: Some(d.0.clone()), ..Default::default() });
+    // The first folder flush is the system folder's, once the new content has its name there.
+    fs.flushing = Box::new(|dir| {
+        if mode.get().is_none() {
+            let new = names(dir).into_iter().find(|n| n.contains(&name) && n.ends_with(".new")).expect("the new content");
+            mode.set(Some(std::fs::metadata(dir.join(new)).unwrap().permissions().mode()));
+        }
+    });
+    copying()
+        .atomic_write_with_custom(&fs, NO_RETRY, &p, |f| {
+            f.write_all(b"new")?;
+            f.set_permissions(std::fs::Permissions::from_mode(0o644))
+        })
+        .unwrap();
+    assert_eq!(mode.get().map(|m| m & 0o077), Some(0));
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+/// A write callback that fails with `PermissionDenied`, for example on an input file it reads,
+/// does not make the destination look read-only.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_callback_permission_error_is_not_a_read_only_location() {
+    let d = TempDir::new("callback_denied");
+    let p = d.0.join("doc.craft");
+    let e = atomic_write_with(&p, |_| Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: input denied"))).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!read_only_location(&e), "{e}");
+    assert!(!e.to_string().contains("not writable"), "{e}");
+}
+
+/// On Windows a folder put at the destination's name is not taken for the opened file.
+#[cfg(windows)]
+#[test]
+fn a_folder_at_the_name_is_not_the_opened_file() {
+    let d = TempDir::new("folder_at_name");
+    let file = d.0.join("other.craft");
+    std::fs::write(&file, b"x").unwrap();
+    let opened = File::open(&file).unwrap();
+    let folder = d.0.join("doc.craft");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(still_at_name(&folder, &opened).is_err());
 }
 
 #[test]

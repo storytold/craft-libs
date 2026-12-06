@@ -293,7 +293,7 @@ impl WriteOptions {
 
     /// [`atomic_write_custom`] with this policy, an injected filesystem and caller-selected retries.
     pub fn atomic_write_custom(self, fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        self.atomic_write_with_custom(fs, retry, path, |f| f.write_all(bytes))
+        self.atomic_write_with_custom(fs, retry, path, |f| write_bytes(f, bytes))
     }
 
     /// Stream an atomic replacement through an injected filesystem with this policy.
@@ -319,7 +319,7 @@ impl WriteOptions {
 
     /// [`write_new_custom`] with this policy and an injected filesystem.
     pub fn write_new_custom(self, fs: &dyn AtomicFs, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        self.write_new_with_custom(fs, path, |f| f.write_all(bytes))
+        self.write_new_with_custom(fs, path, |f| write_bytes(f, bytes))
     }
 
     /// Stream exclusive creation through an injected filesystem with this policy.
@@ -352,7 +352,7 @@ where
 
 /// Atomically writes `bytes` to `path` through custom [`AtomicFs`] and [`RenameRetry`].
 pub fn atomic_write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace(fs, retry, path, |f| f.write_all(bytes))
+    replace(fs, retry, path, |f| write_bytes(f, bytes))
 }
 
 /// The replace path behind every `atomic_write*` function: stage the new content beside the
@@ -486,10 +486,18 @@ fn stage(
                 None => return Err(write_error(e, path, dir, existed)),
             },
         };
-        // A stage in the system's folder is never renamed into place: it keeps its owner-only mode.
+        // A stage in the system's folder is never renamed into place: it keeps its owner-only mode,
+        // and when it replaces a file, one the callback widened is made owner-only again.
+        let private_again = refused.is_some() && existed;
         let perms = if refused.is_some() { None } else { perms.clone() };
         let written = fill(&mut file)
-            .map_err(|e| write_error(e, path, dir, existed))
+            .map_err(|e| {
+                if e.get_ref().is_some_and(|inner| inner.is::<BytesError>()) {
+                    write_error(e, path, dir, existed)
+                } else {
+                    fill_error(e, path, existed)
+                }
+            })
             .and_then(|()| {
                 perms
                     .map_or(Ok(()), |p| {
@@ -516,6 +524,7 @@ fn stage(
                     })
                     .map_err(|e| permissions_error(e, path))
             })
+            .and_then(|()| if private_again { owner_only(fs, &file).map_err(|e| permissions_error(e, path)) } else { Ok(()) })
             .and_then(|()| keep_attributes(&file, replaced.filter(|(_, m)| m.is_file())).map_err(|e| attributes_error(e, path)))
             .and_then(|()| fs.sync(&file).map_err(|e| write_error(e, path, dir, existed)));
         #[allow(
@@ -529,6 +538,22 @@ fn stage(
         return written.map(|()| (tmp, refused));
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))
+}
+
+/// Clear the group and other permission bits of `file` (Unix), when it has any. Elsewhere nothing
+/// to do.
+fn owner_only(fs: &dyn AtomicFs, file: &File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file.metadata()?.permissions().mode();
+        if mode & 0o077 != 0 {
+            fs.set_permissions(file, std::fs::Permissions::from_mode(mode & 0o700))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (fs, file);
+    Ok(())
 }
 
 /// Whether a refused stage or rename may fall back to copying: not for a missing folder or file,
@@ -577,7 +602,12 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
 ///
 /// A missing `target` is created as [`write_new`] creates a file where hard links fail, never
 /// replacing a file that appeared in the meantime, and locked like an existing one before the copy. It takes the stage's mode where that differs,
-/// so a file staged in the system's folder starts owner-only.
+/// so a file staged in the system's folder starts owner-only. When a file appeared in the meantime,
+/// or another writer wrote into the created file first, the new content stays and the error names
+/// it; it also stays until the folder holding `target` is flushed.
+///
+/// For an existing `target`, a copy of the new content that stays is owner-only (Unix); a hard
+/// link keeps the stage's mode and group.
 fn write_over(
     fs: &dyn AtomicFs,
     tmp: &Path,
@@ -589,7 +619,8 @@ fn write_over(
 ) -> io::Result<()> {
     use std::io::{Seek as _, SeekFrom};
     if matches!(std::fs::symlink_metadata(target), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-        let new = keep_new(fs, tmp);
+        // The stage's mode becomes the new file's: it stays as the caller chose it.
+        let new = keep_new(fs, tmp, false);
         if new == tmp {
             let why = format!("{refused}; cannot keep a recovery copy before creating the file; the new content is kept in {}", tmp.display());
             return Err(io::Error::new(refused.kind(), RecoveryError(why)));
@@ -600,16 +631,21 @@ fn write_over(
         }
         let to = match fs.create_new(target, new_permissions) {
             Ok(to) => to,
+            // A file that appeared in the meantime is someone else's: it stays as it is, and so
+            // does the new content.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let why = format!("cannot save {}: the file already exists (the new content is kept in {})", path.display(), new.display());
+                return Err(io::Error::new(e.kind(), RecoveryError(why)));
+            }
             Err(e) => {
-                let _ = fs.remove(tmp);
                 let _ = fs.remove(&new);
-                let existed = e.kind() == io::ErrorKind::AlreadyExists;
-                return Err(write_error(e, path, dir, existed));
+                return Err(write_error(e, path, dir, false));
             }
         };
         // Another writer that finds the file now opens and locks it before copying: take the lock
-        // first. A file another writer locked already is theirs, and is left as it is.
-        if let Err(e) = lock_for_copy(&to) {
+        // first. A file another writer locked already is theirs, and is left as it is. One that
+        // another writer locked, wrote and unlocked while this one waited is theirs too.
+        if let Err(e) = lock_for_copy(&to).and_then(|()| still_empty(target, &to)) {
             #[allow(
                 clippy::drop_non_drop,
                 reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
@@ -619,12 +655,18 @@ fn write_over(
             return Err(io::Error::new(e.kind(), RecoveryError(why)));
         }
         return match fill_new(fs, &new, to, target, new_permissions) {
-            Ok(()) => {
-                let _ = fs.remove(tmp);
-                let _ = fs.remove(&new);
-                let _ = fs.sync_dir(dir);
-                Ok(())
-            }
+            // The new content stays until the name of the file is flushed.
+            Ok(()) => match sync_recovery_folder(fs, target) {
+                Ok(()) => {
+                    let _ = fs.remove(&new);
+                    Ok(())
+                }
+                Err(e) => {
+                    let why =
+                        format!("cannot save {}: the folder cannot be flushed ({e}); the new content is kept in {}", path.display(), new.display());
+                    Err(io::Error::new(e.kind(), RecoveryError(why)))
+                }
+            },
             Err(e) => {
                 let why = format!("cannot save {}: {e} (the new content is kept in {})", path.display(), new.display());
                 Err(io::Error::new(e.kind(), RecoveryError(why)))
@@ -639,7 +681,8 @@ fn write_over(
         return Err(refused);
     };
     let old = old_path(tmp);
-    let new = keep_new(fs, tmp);
+    // The file keeps its own mode, so the kept content can be owner-only.
+    let new = keep_new(fs, tmp, true);
     if new == tmp {
         let why = format!("{refused}; cannot keep a recovery copy before overwriting the file; the new content is kept in {}", tmp.display());
         return Err(io::Error::new(refused.kind(), RecoveryError(why)));
@@ -707,7 +750,8 @@ fn open_in_place(target: &Path) -> io::Result<File> {
 }
 
 /// `Ok` when `to` is still the regular file at `target`'s name: not a link put there, and (Unix)
-/// the same file the name holds, with no other name. Windows compares only the kind of file.
+/// the same file the name holds, with no other name. Windows checks only that the name and `to`
+/// are both regular files.
 fn still_at_name(target: &Path, to: &File) -> io::Result<()> {
     let at_name = std::fs::symlink_metadata(target)?;
     let opened = to.metadata()?;
@@ -718,12 +762,22 @@ fn still_at_name(target: &Path, to: &File) -> io::Result<()> {
     };
     #[cfg(not(unix))]
     let same = true;
-    if at_name.file_type().is_symlink() || !opened.is_file() || !same {
+    if !at_name.is_file() || !opened.is_file() || !same {
         return Err(io::Error::other("the file changed while it was opened"));
     }
     #[cfg(unix)]
     if std::os::unix::fs::MetadataExt::nlink(&opened) > 1 {
         return Err(io::Error::other("the file has more than one name"));
+    }
+    Ok(())
+}
+
+/// `Ok` when `to`, a file this save created at `target`, is still the file at that name and still
+/// empty.
+fn still_empty(target: &Path, to: &File) -> io::Result<()> {
+    still_at_name(target, to)?;
+    if to.metadata()?.len() > 0 {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "another program wrote the file first"));
     }
     Ok(())
 }
@@ -781,15 +835,21 @@ fn lock_for_copy(to: &File) -> io::Result<()> {
 /// by a hard link or a flushed copy into a newly created file, whichever works first, so
 /// [`sweep_temp_files`] does not remove it. Neither replaces a file that already has the name.
 /// `tmp` itself when neither works.
-fn keep_new(fs: &dyn AtomicFs, tmp: &Path) -> PathBuf {
+///
+/// With `private`, the copy stays owner-only instead of taking the stage's mode, since it need not
+/// be in the stage's group. A hard link is the stage itself, with the stage's mode and group.
+fn keep_new(fs: &dyn AtomicFs, tmp: &Path, private: bool) -> PathBuf {
     let new = tmp.with_extension("new");
     if fs.hard_link(tmp, &new).is_ok() {
         let _ = fs.remove(tmp);
         return new;
     }
-    if let Ok(to) = fs.create_new(&new, NewFilePermissions::Private)
-        && fill_new(fs, tmp, to, &new, NewFilePermissions::Private).is_ok()
-    {
+    let copied = if private {
+        File::open(tmp).and_then(|mut from| keep_old(fs, &mut from, &new))
+    } else {
+        fs.create_new(&new, NewFilePermissions::Private).and_then(|to| fill_new(fs, tmp, to, &new, NewFilePermissions::Private))
+    };
+    if copied.is_ok() {
         let _ = fs.remove(tmp);
         return new;
     }
@@ -828,13 +888,45 @@ impl std::fmt::Display for RecoveryError {
 
 impl std::error::Error for RecoveryError {}
 
+/// An error the write callback returned. Its text and kind are the message and kind of the
+/// returned error.
+#[derive(Debug)]
+struct CallbackError(String);
+
+impl std::fmt::Display for CallbackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CallbackError {}
+
+/// An error writing the bytes of [`atomic_write`] or [`write_new`] into the stage: an error of the
+/// save itself, not of a caller's callback.
+#[derive(Debug)]
+struct BytesError(io::Error);
+
+impl std::fmt::Display for BytesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for BytesError {}
+
+/// Write `bytes` into the stage `f`, marking a failure as the save's own ([`BytesError`]).
+fn write_bytes(f: &mut File, bytes: &[u8]) -> io::Result<()> {
+    f.write_all(bytes).map_err(|e| io::Error::new(e.kind(), BytesError(e)))
+}
+
 /// Whether a failed save means the location cannot be written: the file, its folder or the
 /// volume is read-only, or the system denied the write (`ReadOnlyFilesystem`, `PermissionDenied`).
 /// An error that names where the new content was kept is never one, whatever its kind: the file
-/// could be opened for writing, and the user needs the kept copies to recover it.
+/// could be opened for writing, and the user needs the kept copies to recover it. Neither is an
+/// error the write callback returned, which may come from something it reads.
 pub fn read_only_location(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied)
-        && !error.get_ref().is_some_and(|e| e.is::<RecoveryError>())
+        && !error.get_ref().is_some_and(|e| e.is::<RecoveryError>() || e.is::<CallbackError>())
 }
 
 /// Whether creating the stage failed because something already has its name: a file, a link
@@ -1002,7 +1094,7 @@ fn read_xattr_value(
 /// Exclusively creates and writes `path` with normal OS permissions, without replacing existing files.
 /// Use [`WriteOptions`] for private data.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_new_with(path, |f| f.write_all(bytes))
+    write_new_with(path, |f| write_bytes(f, bytes))
 }
 
 /// Exclusively creates and writes `path` with a streaming writer callback `F`.
@@ -1017,7 +1109,7 @@ where
 
 /// Exclusively creates and writes `bytes` to `path` through a custom [`AtomicFs`].
 pub fn write_new_custom(fs: &dyn AtomicFs, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    create(fs, path, |f| f.write_all(bytes))
+    create(fs, path, |f| write_bytes(f, bytes))
 }
 
 /// The create path behind every `write_new*` function: stage the content beside the target,
@@ -1254,6 +1346,13 @@ fn write_error(e: io::Error, path: &Path, dir: &Path, existed: bool) -> io::Erro
         _ => format!("cannot save {}: {e}{kept}", path.display()),
     };
     io::Error::new(e.kind(), msg)
+}
+
+/// The error of a write callback: its kind, and a message that does not blame the folder, since
+/// the callback may have failed on something else (an input file it reads).
+fn fill_error(e: io::Error, path: &Path, existed: bool) -> io::Error {
+    let msg = format!("cannot save {}: {e}{}", path.display(), unchanged(existed));
+    io::Error::new(e.kind(), CallbackError(msg))
 }
 
 fn permissions_error(e: io::Error, path: &Path) -> io::Error {
