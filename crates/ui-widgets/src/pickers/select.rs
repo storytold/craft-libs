@@ -13,7 +13,7 @@ use crate::buttons::IconButton;
 use crate::contract::overlay::{Popup, Trigger};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, CollectionEvent, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, InBar, LeadOnOpen, LeadSource,
-    MeasureCx, Numeric, Overlay, OverlayUi, Overlays as _, POPUP_PAD, Pad, PaintUi, PartsCx, Pointer as _, PopupHandle, PopupKind, Props as _, Role, Show as _,
+    MeasureCx, Numeric, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, PopupHandle, PopupKind, Props as _, Role, Show as _,
     ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, step_stop, step_stops,
 };
 use crate::display::{Shade, Text};
@@ -456,10 +456,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let folder = cx.env.folder();
         let mut header_menu = self.header_menu.as_mut();
         let list = cx.id.with("options");
-        // The rows run to the popup's edges, so the list is the popup's width, at least the field's, and the option
-        // words start at the row's inset, in line with the field's word; the search row and the no-matches line keep
-        // the popup's padding.
-        let overlay = Overlay::dropdown().list(list).pad(Pad::None);
+        let overlay = Overlay::dropdown().list(list);
         let overlay = match self.list_width {
             Some(width) if width.is_finite() && width > 0.0 => overlay.min_width(MinWidth::Points(width)),
             _ => overlay,
@@ -467,8 +464,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let events = ui.show(popup, overlay, |ui, body| {
             let mut query = String::new();
             if searchable || header_menu.is_some() {
-                let row = Row::new().pad(POPUP_PAD);
-                let row = if wide { row.fill_width() } else { row };
+                let row = if wide { Row::new().fill_width() } else { Row::new() };
                 let _ = row.show(ui, |ui, _| {
                     if searchable {
                         query = search::show_named(ui, body, popup, cx, &name, (search_label.as_ref(), wide), list);
@@ -483,15 +479,13 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     }
                 });
             }
-            let rows = EntryRows::new(entries, &labels).without_check();
+            let rows = EntryRows::new(entries, &labels);
             // A query that matches none of the searched options says so above the kept ones.
             let matcher = craft_i18n::matcher::Matcher::new(&folder, query.trim());
             let none_match = !matcher.is_empty()
                 && !(0..entries.len()).filter(|&at| entries[at].is_item() && !kept(at)).any(|at| matcher.score(labels[at].as_str()).is_some());
             if let (true, Some(text)) = (none_match, no_matches.as_ref()) {
-                let _ = Row::new().pad(POPUP_PAD).show(ui, |ui, _| {
-                    Text::new(text.clone()).shade(Shade::Muted).show(ui);
-                });
+                Text::new(text.clone()).shade(Shade::Muted).show(ui);
             }
             let selection = held.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, Selection::single);
             // While a query narrows the list the lead starts nowhere, so Down lands on the first match and Enter picks it.

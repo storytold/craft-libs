@@ -12,23 +12,15 @@ use std::borrow::Cow;
 pub(super) struct EntryRows<'e, 'l, T> {
     entries: &'e [Entry<T>],
     labels: &'l [Label],
-    /// Whether an option row keeps a check column for the chosen entry's mark.
-    check: bool,
 }
 
 impl<'e, 'l, T> EntryRows<'e, 'l, T> {
     pub(super) fn new(entries: &'e [Entry<T>], labels: &'l [Label]) -> Self {
-        EntryRows { entries, labels, check: true }
-    }
-
-    /// Option rows with no check column, so their words start at the row's own inset: a select's list, which shows
-    /// the chosen entry by its selection alone and lines its words up with the field's.
-    pub(super) fn without_check(self) -> Self {
-        EntryRows { check: false, ..self }
+        EntryRows { entries, labels }
     }
 
     /// The row of the entry at `at`: its label, in the entry's hue when it has one, and icon as an option, checked
-    /// when it is the `chosen` entry where the rows keep a check column, a caption for a heading, a separator row for a separator, the host's picture as
+    /// when it is the `chosen` entry, a caption for a heading, a separator row for a separator, the host's picture as
     /// the thumbnail at its aspect and its dress over the rest.
     pub(super) fn row<'r>(
         &self,
@@ -45,8 +37,7 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
         let Some(value) = entry.value() else {
             return if entry.is_heading() { ListRow::new(self.labels[at].clone()).heading() } else { ListRow::separator() };
         };
-        let row = ListRow::new(self.labels[at].clone()).option().enabled(entry.is_enabled());
-        let row = if self.check { row.check(chosen == Some(at)) } else { row };
+        let row = ListRow::new(self.labels[at].clone()).option().check(chosen == Some(at)).enabled(entry.is_enabled());
         let row = match entry.hue_of() {
             Some(hue) => row.hue(hue, HueTarget::Label),
             None => row,
