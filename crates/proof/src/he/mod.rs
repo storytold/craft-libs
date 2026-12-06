@@ -57,6 +57,13 @@ pub fn is_hebrew_letter(c: char) -> bool {
     ('\u{05D0}'..='\u{05EA}').contains(&c)
 }
 
+/// Returns `true` when `token` (ignoring niqqud) is an inseparable Hebrew prefix that may precede
+/// a hyphen or maqaf before a number or foreign word (`וב-2026`, `וה-PDF`).
+pub(crate) fn is_hyphen_prefix(token: &str) -> bool {
+    let norm = normalize_hebrew(token);
+    PREFIXES.contains(&norm.as_str())
+}
+
 /// Returns `true` when `c` is a Hebrew niqqud vowel point or cantillation mark.
 fn is_hebrew_mark(c: char) -> bool {
     matches!(c, '\u{0591}'..='\u{05BD}' | '\u{05BF}' | '\u{05C1}'..='\u{05C2}' | '\u{05C4}'..='\u{05C5}' | '\u{05C7}')

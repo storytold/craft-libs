@@ -125,6 +125,18 @@ fn hebrew_spelling_tokenizer_preserves_acronyms_and_abbreviations() {
     assert!(issues.is_empty(), "צה״ל and וכו׳ should be accepted as valid tokens without false flags: {issues:?}");
 }
 
+#[test]
+fn hebrew_spelling_tokenizer_preserves_prefix_before_digits_and_latin() {
+    crate::he::test_dict::install();
+    let valid = check_spelling_in("וב-2026 וה-PDF ב-2026 ה-PDF וב־2026 וה־PDF וּבְ-2026.", ProofLang::He);
+    assert!(valid.is_empty(), "Hebrew prefix compounds before numbers/Latin should not flag the prefix: {valid:?}");
+
+    let typo_text = "שלוום-2026";
+    let typo = check_spelling_in(typo_text, ProofLang::He);
+    assert_eq!(typo.len(), 1, "misspelled Hebrew stem before -2026 must still be flagged: {typo:?}");
+    assert_eq!(&typo_text[typo[0].start..typo[0].end], "שלוום");
+}
+
 /// Combining marks stay in their word: a decomposed word is one word, with the byte range of
 /// what was typed, and it is checked as its composed form in every language.
 #[test]

@@ -601,10 +601,29 @@ fn words_for_spelling(text: &str, lang: &impl Fn(usize) -> ProofLang) -> Vec<(us
                 prev_base(idx).is_some_and(crate::he::is_hebrew_letter) && next_base(idx, c).is_some_and(crate::he::is_hebrew_letter)
             }
             '-' | '־' => {
-                // Only join across hyphen/maqaf when both sides are alphanumeric of matching Hebrew/non-Hebrew script.
+                // Join across hyphen/maqaf for matching scripts, or when an inseparable Hebrew
+                // prefix precedes an ASCII digit or Latin word (`וב-2026`, `וה-PDF`).
                 match (prev_base(idx), next_base(idx, c)) {
                     (Some(p), Some(n)) if p.is_alphanumeric() && n.is_alphanumeric() => {
-                        crate::he::is_hebrew_letter(p) == crate::he::is_hebrew_letter(n)
+                        if crate::he::is_hebrew_letter(p) == crate::he::is_hebrew_letter(n) {
+                            true
+                        } else if crate::he::is_hebrew_letter(p) && n.is_ascii_alphanumeric() {
+                            let left = text
+                                .get(..idx)
+                                .map(|s| {
+                                    let start = s
+                                        .char_indices()
+                                        .rev()
+                                        .find(|&(_, ch)| !crate::he::is_hebrew_letter(ch) && !unicode_normalization::char::is_combining_mark(ch))
+                                        .map(|(i, ch)| i + ch.len_utf8())
+                                        .unwrap_or(0);
+                                    &s[start..]
+                                })
+                                .unwrap_or("");
+                            crate::he::is_hyphen_prefix(left)
+                        } else {
+                            false
+                        }
                     }
                     _ => false,
                 }
