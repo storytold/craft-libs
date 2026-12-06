@@ -644,8 +644,8 @@ pub(crate) struct RowOptions {
     /// The radio option or Bool row this row stands under ([`Param::under_option`], [`Param::under_row`]).
     under_option: Option<String>,
     not_remembered: bool,
-    /// A free-text row's text is remembered ([`Param::remembered_text`]).
-    remembered_text: bool,
+    /// A free-text row's text is remembered ([`Param::remember_text`]).
+    remember_text: bool,
     /// Whether a Browse button takes input ([`Param::browse_enabled`]); `None` takes it.
     browse_enabled: Option<bool>,
     /// The lines a multi-line text row shows.
@@ -1733,6 +1733,18 @@ impl Param {
         self
     }
 
+    /// Includes a text row in this form's remembered values. Text is otherwise excluded, so document-specific
+    /// names and paths do not leak into unrelated openings. `not_remembered` still takes precedence.
+    #[must_use]
+    pub fn remember_text(mut self) -> Self {
+        self.options.get_or_insert_default().remember_text = true;
+        self
+    }
+
+    pub(crate) fn remembers_text(&self) -> bool {
+        self.option().remember_text && matches!(self.kind, ParamKind::Text { .. })
+    }
+
     /// Leaves the row out of the remembered values: a choice that refers to something in the document (a depth
     /// channel, a menu of open documents) opens from its default every time.
     #[must_use]
@@ -1741,16 +1753,11 @@ impl Param {
         self
     }
 
-    /// Remembers a [`ParamKind::Text`] row's text with the form, which free text otherwise is not: a name the user
-    /// types again each time (a file name pattern) opens with the last one.
+    /// [`Param::remember_text`] under the name the port's callers use: a name the user types again each time (a file
+    /// name pattern) opens with the last one.
     #[must_use]
-    pub fn remembered_text(mut self) -> Self {
-        self.options.get_or_insert_default().remembered_text = true;
-        self
-    }
-
-    pub(super) fn remembers_text(&self) -> bool {
-        self.options.as_deref().is_some_and(|options| options.remembered_text)
+    pub fn remembered_text(self) -> Self {
+        self.remember_text()
     }
 
     /// Whether the row's Browse button ([`Param::browse`]) takes input: off, it shows disabled, as when the host has no

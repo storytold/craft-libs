@@ -633,14 +633,14 @@ impl<'a> ParamDialog<'a> {
     }
 
     /// The part of `fields` a remembering dialog saves: numbers, angles, choices, check boxes, colours, blend modes and
-    /// patterns of the remembered rows and their unit choices; grids, points, channels, free text, files and custom
-    /// rows start from their defaults. A colour row whose default follows the document opts out with
-    /// [`Param::not_remembered`]; a free-text row opts in with [`Param::remembered_text`].
+    /// patterns of the remembered rows and their unit choices; a free-text row opts in with [`Param::remember_text`].
+    /// Grids, points, channels, other free text, files and custom rows start from their defaults. A colour row whose
+    /// default follows the document opts out with [`Param::not_remembered`].
     pub fn remembered(params: &[Param], fields: &DialogFields) -> DialogFields {
         let kept = |param: &Param| {
             param.is_remembered()
                 && param.footer_on().is_none()
-                && (param.remembers_text() && matches!(param.kind, ParamKind::Text { .. })
+                && (param.remembers_text()
                     || matches!(
                         param.kind,
                         ParamKind::Range { .. }
