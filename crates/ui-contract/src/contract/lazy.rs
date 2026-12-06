@@ -130,12 +130,7 @@ impl Lazy {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }
             if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
-                let mut slot = size;
-                if real && let Some(height) = wrap_line.and_then(|line| line.height) {
-                    // Take the extent the sizing skip planned with, then grow it to the current line's height.
-                    slot = lazy::sizing_extent(&ctx, id).unwrap_or(size);
-                    slot.y = slot.y.max(height);
-                }
+                let slot = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
                 let took = if memo { place_view(ui, &env, view_rect(ui, &env, available, slot)) } else { take_in_flow(ui, &env, size).0 };
                 if real {
                     layout_memory::backstop(&ctx, id, slot);
@@ -278,6 +273,17 @@ impl Lazy {
         let _ = name;
         Shown::Ran(out)
     }
+}
+
+/// The extent a child out of view takes: `size`, or, in a real run on a wrapping row's line of `line_height`, the
+/// extent the sizing skip planned with, grown to the line's height.
+fn skipped_slot(ctx: &egui::Context, id: egui::Id, size: Vec2, line_height: Option<f32>) -> Vec2 {
+    let Some(height) = line_height else {
+        return size;
+    };
+    let mut slot = lazy::sizing_extent(ctx, id).unwrap_or(size);
+    slot.y = slot.y.max(height);
+    slot
 }
 
 /// Places the audit run of a view that would have replayed, as a replay places it, and compares the run with the kept
