@@ -15,7 +15,7 @@ use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::js_sys;
 
 use crate::{
-    FontIndex, FontsProblem, Inbox, Incoming, MAX_FONT_INDEX_URL_BYTES, MAX_FONT_INDEXES, Mode, Outgoing, VERSION, check_font_index_len,
+    FontIndex, FontsProblem, Inbox, Incoming, MAX_FONT_INDEX_URL_BYTES, MAX_FONT_INDEXES, Mode, Outgoing, SaveKind, VERSION, check_font_index_len,
     check_font_index_url, cleaned_name, file_name, message_type,
 };
 
@@ -347,9 +347,19 @@ impl Host {
     /// `id`, the host answers [`Message::Saved`] once it is stored; without one the save is done
     /// once it is posted. The bytes go as a transferred `ArrayBuffer`.
     pub fn post_save(&self, name: &str, bytes: &[u8], id: Option<&str>, save_as: bool) -> Result<(), String> {
+        self.post_save_kind(name, bytes, id, SaveKind::from_save_as(save_as))
+    }
+
+    /// [`Host::post_save`] that also says whether the file is a copy: the message carries `saveAs` and `export`
+    /// as `kind` sets them ([`SaveKind`]), so the host knows which file the document keeps.
+    pub fn post_save_kind(&self, name: &str, bytes: &[u8], id: Option<&str>, kind: SaveKind) -> Result<(), String> {
         let buffer = js_sys::Uint8Array::from(bytes).buffer();
-        let mut fields =
-            vec![("name", JsValue::from(file_name(Some(name), "document"))), ("bytes", buffer.clone().into()), ("saveAs", save_as.into())];
+        let mut fields = vec![
+            ("name", JsValue::from(file_name(Some(name), "document"))),
+            ("bytes", buffer.clone().into()),
+            ("saveAs", kind.save_as().into()),
+            ("export", kind.export().into()),
+        ];
         if let Some(id) = id {
             fields.push(("id", id.into()));
         }

@@ -16,12 +16,22 @@ The crate has three parts:
 | `host` | host → app | `version`, `handoff?` | what the host supports; `handoff: true` means it routes hand-offs |
 | `open` | host → app | `name?`, and `bytes` or `file` + `size` | open a document as File › Open would |
 | `fonts` | host → app | `indexes` | font indexes the host supplies: each `{bytes}` or `{url, sha256}` |
-| `save` | app → host | `name`, `bytes`, `id?`, `saveAs?` | Save, Save As or Export: the host stores the file |
+| `save` | app → host | `name`, `bytes`, `id?`, `saveAs?`, `export?` | Save, Save As or a copy: the host stores the file (see below) |
 | `saved` | host → app | `id` | the save with that `id` is stored; the app clears dirty |
 | `dirty` | app → host | `dirty` | unsaved changes appeared or went away |
 | `failed` | app → host | `error`, `id?` | a document or a save could not be taken, or a `fonts` list was refused (no `id`; `error` starts `fonts:`) |
 | `handoff` | app → host | `name`, and `bytes` or `file` + `size` | this file belongs to another app |
 | `handoff-done` | host → app | `name`, `app` | the host gave it to the app that edits it |
+
+`saveAs` and `export` say which file the document keeps. Every `save` the bridge posts carries both as booleans, as GridCraft's does; a host that predates `export` reads it as absent.
+
+| Write | `saveAs` | `export` | The host |
+|---|---|---|---|
+| Save | `false` | `false` | writes the document's own file |
+| Save As | `true` | `false` | stores a new file; the document is that file from now on, so its next Save writes there |
+| Save a Copy, Export | `false` | `true` | stores a separate file; the document keeps its own, so its next Save writes the original |
+
+`SaveKind` (`Save`, `SaveAs`, `Export`) sets the pair; `Host::post_save_kind` posts it. `Host::post_save(.., save_as)` stays and posts `Save` or `SaveAs`. In an app's file service, `craft_host::WriteIntent::Copy` reaches the host as `Export` when the page hook is installed with `BrowserFiles::page_saves_for` (`craft_web_host::files::page_save_for` posts it); the older `page_saves` hook gets a bool and reads a copy as `false`.
 
 `fonts` (RFC-0034, storytold/craft-libs#2331) hands an app indexes in craft-font-index format; the app fetches a face from one only when type in a document uses it. `indexes` holds 1 to 16 entries, each either `{bytes}` (an `ArrayBuffer` or `Uint8Array`, JSON or gzipped JSON, 1 byte to 32 MiB) or `{url, sha256}`. `undefined` and `null` count as an absent field. The bridge catches honest mistakes only, as it does for `open`, and refuses the whole list when any part is wrong, with one `FontsProblem` for the first fault:
 

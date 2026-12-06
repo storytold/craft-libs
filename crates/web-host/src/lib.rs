@@ -11,7 +11,7 @@
 //! | `open` | host → app | `name?`, and `bytes` or `file` + `size` |
 //! | `attach-pdf` | host → app | `name`, `bytes`, `page` (from 1), `insertion` (`[x, y, z]`), `width`, `height` in drawing units |
 //! | `fonts` | host → app | `indexes`: 1 to [`MAX_FONT_INDEXES`] entries, each `{bytes}` or `{url, sha256}` (see [`FontIndex`]) |
-//! | `save` | app → host | `name`, `bytes`, `id?`, `saveAs?` |
+//! | `save` | app → host | `name`, `bytes`, `id?`, `saveAs?`, `export?` |
 //! | `saved` | host → app | `id` |
 //! | `dirty` | app → host | `dirty` |
 //! | `failed` | app → host | `error`, `id?` |
@@ -314,6 +314,40 @@ pub(crate) fn note_dirty(dirty: &Cell<Option<bool>>, next: bool, post: impl FnOn
     }
 }
 
+/// What a `save` message asks of the host, as `saveAs` and `export` say it.
+///
+/// | Kind | `saveAs` | `export` | The host |
+/// |---|---|---|---|
+/// | `Save` | `false` | `false` | writes the document's own file |
+/// | `SaveAs` | `true` | `false` | stores a new file; the document is that file from now on |
+/// | `Export` | `false` | `true` | stores a separate file; the document keeps its own |
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveKind {
+    /// Save to the file the document already has.
+    Save,
+    /// Save to a new file, which the document becomes.
+    SaveAs,
+    /// A copy or export: a file of its own, the document stays with its file (Save a Copy, Export as PDF).
+    Export,
+}
+
+impl SaveKind {
+    /// The `saveAs` field: the document takes this file.
+    pub const fn save_as(self) -> bool {
+        matches!(self, Self::SaveAs)
+    }
+
+    /// The `export` field: this file is not the document.
+    pub const fn export(self) -> bool {
+        matches!(self, Self::Export)
+    }
+
+    /// The kind a `saveAs` flag alone says, for callers that cannot tell an export.
+    pub const fn from_save_as(save_as: bool) -> Self {
+        if save_as { Self::SaveAs } else { Self::Save }
+    }
+}
+
 /// Hands the host's messages to the app's handler one at a time. A page host dispatches its events
 /// synchronously, so it can answer while the handler runs (a `saved` for the `save` the handler
 /// just posted): that message waits here and is handled as soon as the running call returns, never
@@ -345,6 +379,16 @@ impl<M, F: FnMut(M)> Inbox<M, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_kinds_set_save_as_and_export_apart() {
+        let flags = |kind: SaveKind| (kind.save_as(), kind.export());
+        assert_eq!(flags(SaveKind::Save), (false, false));
+        assert_eq!(flags(SaveKind::SaveAs), (true, false));
+        assert_eq!(flags(SaveKind::Export), (false, true), "a copy is never a Save As: the document keeps its file");
+        assert_eq!(SaveKind::from_save_as(true), SaveKind::SaveAs);
+        assert_eq!(SaveKind::from_save_as(false), SaveKind::Save);
+    }
 
     #[test]
     fn a_fonts_message_is_an_incoming_kind() {

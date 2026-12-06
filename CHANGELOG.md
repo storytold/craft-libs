@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-host, craft-platform, craft-web-host: Save a Copy tells the host
+
+- `WriteIntent::Copy`: write a copy elsewhere, the document keeps its own place.
+- `BrowserFiles::page_saves_for` hands the page hook the `WriteIntent` (the bool `page_saves` stays; a copy reads as `false`).
+- `<app>:save` carries `saveAs` and `export` (`SaveKind`): a copy posts `saveAs: false, export: true`, Save As `saveAs: true, export: false`. `Host::post_save_kind` and `files::page_save_for` post it; `post_save` stays.
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
