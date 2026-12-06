@@ -13,8 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FindPattern::try_find_all` says when the backtracking engine gave up (`RegexError::TooComplex`); `find_all` keeps
   the matches found until then.
 - `(?R)` is refused (`RegexError::Recursion`): both engines read it as the CRLF flag and matched something else.
-- `\K` is refused (`RegexError::Unsupported`), so a replacement never gets empty groups for a match whose start it
-  moved.
+- `\K` and `\G` are refused (`RegexError::Unsupported`), so a replacement never gets empty groups for a match that
+  depends on where the search started.
 - Words: `find.regexRecursion` and `find.regexTooComplex`; `find.regexUnsupported` now says "This kind of
   expression is not supported".
 
