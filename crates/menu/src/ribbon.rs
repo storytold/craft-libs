@@ -310,6 +310,23 @@ fn context_menu(
     }
     if !open {
         with_session(ui.ctx(), slot, |held: &mut HeldMenu| held.menu = None);
+    } else {
+        // A MemoView replay does not run `Ribbon::show`, so keep `held.frame` current from its journal while the menu
+        // is open; a frame where the ribbon neither ran nor replayed still clears the stale menu.
+        craft_ui::runtime::journal(
+            ui.ctx(),
+            || slot,
+            |ctx, &slot| {
+                let frame = ctx.cumulative_frame_nr();
+                with_session(ctx, slot, |held: &mut HeldMenu| {
+                    if held.frame.saturating_add(1) < frame {
+                        held.menu = None;
+                    } else {
+                        held.frame = frame;
+                    }
+                });
+            },
+        );
     }
 }
 
@@ -330,59 +347,72 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
     body: &mut impl FnMut(&mut RibbonRow<'_>, &T),
 ) -> RegionOutput {
     let place = tabs.iter().position(|tab| tab.key == *key).unwrap_or(0) as f32;
-    Region::new()
-        .show(ui, |ui, cx| {
-            // The tab's place is the tween: it starts at the previous tab's place, which the motion's memory holds, and
-            // the gap to the target is how far the row still has to travel, on the side the new tab lies on. Under
-            // reduce motion the tween is at its target at once, so the row shows at rest.
-            let gap = place - cx.anim("place", place, spec::MOVE);
-            let side = if cx.env.direction().is_rtl() { -1.0 } else { 1.0 };
-            let distance = cx.style::<Region>().map_or(0.0, |style| style.slide);
-            let lead = gap.clamp(-1.0, 1.0) * side * distance;
-            let chevron = cx.style::<Region>().map_or(0.0, |style| style.chevron);
-            // Rows a look sets stand a tight gap apart: three of them are the body's least height.
-            let least = match icons.row {
-                0 => cx.style::<Region>().map_or(0.0, |style| style.body),
-                row => 3.0 * f32::from(row) + 2.0 * craft_ui::contract::Gap::Tight.points(ui),
-            };
-            let launcher_side = cx.style::<Region>().map_or(0.0, |style| style.title);
-            let title_line = if icons.untitled { 0.0 } else { launcher_side };
-            let start = cx.style::<Region>().map_or(0.0, |style| style.start);
-            // The row moves through the slide container's own offset, which places its body on a layer of its own.
-            let _ = Region::slide(lead)
-                .show(ui, |ui, _| {
-                    // The row's line is as high as its tallest group, at least the body's least height over a title line:
-                    // every group fills the line, so the titles at the groups' feet share one line. The edge chevrons
-                    // show the overflow, so its bar takes no room: a row that overflows stands as high as one that fits.
-                    let owner = row_id(base, key);
-                    let scroll = Scroll::horizontal().overlay();
-                    let row = Row::new()
-                        .id(owner)
-                        .scroll(scroll)
-                        .fill_width()
-                        .least_height(craft_ui::contract::LeastHeight::Points(least + title_line))
-                        .show(ui, |ui, _| {
-                            // The groups start a regular pad in from the row's start edge, as the old ribbon's did.
-                            craft_ui::layout::place_in_flow(ui, Vec2::new(start, 0.0));
-                            let mut row = RibbonRow {
-                                ui,
-                                base,
-                                groups: Vec::new(),
-                                title_line,
-                                launcher_side,
-                                icons,
-                                launcher: launcher.clone(),
-                                chevron,
-                                owner,
-                            };
-                            body(&mut row, key);
-                            row.groups
-                        });
-                    chevrons(ui, row.output.id, row.output.rect, &row.inner.unwrap_or_default(), chevron);
-                })
-                .inner;
-        })
-        .output
+    let mut region = Region::new().show(ui, |ui, cx| {
+        // The tab's place is the tween: it starts at the previous tab's place, which the motion's memory holds, and
+        // the gap to the target is how far the row still has to travel, on the side the new tab lies on. Under
+        // reduce motion the tween is at its target at once, so the row shows at rest.
+        let gap = place - cx.anim("place", place, spec::MOVE);
+        let side = if cx.env.direction().is_rtl() { -1.0 } else { 1.0 };
+        let distance = cx.style::<Region>().map_or(0.0, |style| style.slide);
+        let lead = gap.clamp(-1.0, 1.0) * side * distance;
+        let chevron = cx.style::<Region>().map_or(0.0, |style| style.chevron);
+        // Rows a look sets stand a tight gap apart: three of them are the body's least height.
+        let least = match icons.row {
+            0 => cx.style::<Region>().map_or(0.0, |style| style.body),
+            row => 3.0 * f32::from(row) + 2.0 * craft_ui::contract::Gap::Tight.points(ui),
+        };
+        let launcher_side = cx.style::<Region>().map_or(0.0, |style| style.title);
+        let title_line = if icons.untitled { 0.0 } else { launcher_side };
+        let start = cx.style::<Region>().map_or(0.0, |style| style.start);
+        // The row moves through the slide container's own offset while a transition runs; at rest (`lead == 0.0`)
+        // omitting the transform keeps the body on its parent layer so an enclosing `MemoView` can replay.
+        // The first frame with a transform spawns its `Area` fresh, and a new `Area` paints nothing in its first pass, so
+        // the row would be missing for a frame; a discard in that pass runs it again with the layer in place.
+        let sliding_id = base.with("sliding");
+        let was_sliding = ui.ctx().data(|data| data.get_temp::<bool>(sliding_id)).unwrap_or(false);
+        ui.ctx().data_mut(|data| data.insert_temp(sliding_id, lead != 0.0));
+        if lead != 0.0 && !was_sliding && craft_ui::runtime::frame::discardable(ui.ctx()) {
+            craft_ui::runtime::frame::discard_pass(ui.ctx(), "ribbon: the slide layer appears");
+        }
+        let shown = Region::slide(lead)
+            .show(ui, |ui, _| {
+                // The row's line is as high as its tallest group, at least the body's least height over a title line:
+                // every group fills the line, so the titles at the groups' feet share one line. The edge chevrons
+                // show the overflow, so its bar takes no room: a row that overflows stands as high as one that fits.
+                let owner = row_id(base, key);
+                let scroll = Scroll::horizontal().overlay();
+                let row = Row::new()
+                    .id(owner)
+                    .scroll(scroll)
+                    .fill_width()
+                    .least_height(craft_ui::contract::LeastHeight::Points(least + title_line))
+                    .show(ui, |ui, _| {
+                        // The groups start a regular pad in from the row's start edge, as the old ribbon's did.
+                        craft_ui::layout::place_in_flow(ui, Vec2::new(start, 0.0));
+                        let mut row =
+                            RibbonRow { ui, base, groups: Vec::new(), title_line, launcher_side, icons, launcher: launcher.clone(), chevron, owner };
+                        body(&mut row, key);
+                        row.groups
+                    });
+                (row.output.id, row.output.rect, row.inner.unwrap_or_default())
+            })
+            .inner;
+        let row_id = shown.as_ref().map(|(owner, _, _)| *owner);
+        if let Some((owner, view, groups)) = shown {
+            chevrons(ui, owner, view, &groups, chevron);
+        }
+        row_id
+    });
+    // The inner `Row` fills the region and sits above it on the same layer at rest, so right-clicks on empty row space
+    // arrive on `Row` as a context request without a command. Anchor on the outer `Region` rect to match the Card
+    // inset behavior.
+    if region.output.own.is_none()
+        && let Some(row_id) = region.inner.flatten()
+        && region.output.requests.iter().any(|(asked, _)| *asked == row_id)
+    {
+        region.output.own = Some(region.output.response.rect);
+    }
+    region.output
 }
 
 /// The edge chevrons of a row `view` whose `groups` do not all show: one at each edge that has a group past it, each
@@ -559,9 +589,9 @@ impl Outcome for RegionOutput {
     }
 }
 
-/// A region of the group row: the outer one takes the ribbon's width, senses secondary presses on its surface and
-/// reports the context requests of its controls (`Cx::context_requests`); the inner one (`slide`) shows the row
-/// through its offset while a tab change slides it in.
+/// A region of the group row: the outer one takes the ribbon's width, exposes its surface and reports the context
+/// requests of its controls (`Cx::context_requests`); the inner one (`slide`) shows the row through its offset while a
+/// tab change slides it in.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(container, unregistered)]
 struct Region {
@@ -580,9 +610,12 @@ impl Region {
         Region { common: Common::new(), props: ContainerProps::new().sizing(Sizing::FillWidth), senses: true }
     }
 
-    /// The inner region, its body offset by `lead` along x.
+    /// The inner region, its body offset by `lead` along x while sliding, or inline when at rest.
     fn slide(lead: f32) -> Self {
-        let props = ContainerProps::new().sizing(Sizing::FillWidth).transform(CanvasTransform::new(1.0, vec2(lead, 0.0)));
+        let mut props = ContainerProps::new().sizing(Sizing::FillWidth);
+        if lead != 0.0 {
+            props = props.transform(CanvasTransform::new(1.0, vec2(lead, 0.0)));
+        }
         Region { common: Common::new(), props, senses: false }
     }
 }
@@ -625,7 +658,9 @@ impl Component for Region {
     }
 
     fn sense(&self) -> Sense {
-        if self.senses { Sense::SURFACE | Sense::CONTEXT_CLICK } else { Sense::empty() }
+        // Controls inside the row sense hover/click without `CONTEXT_CLICK`; declaring `CONTEXT_CLICK` on the parent
+        // region would let it capture right-presses through those inline controls and suppress their release hover.
+        if self.senses { Sense::SURFACE } else { Sense::empty() }
     }
 
     /// The outer region paints the band's rules, or the card: the chosen surface, rounded and edgeless, inside its margin.

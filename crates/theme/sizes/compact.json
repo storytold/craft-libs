@@ -116,6 +116,8 @@
       },
       "tag": {
         "notch": 1.0,
+        "pad_end": 5.0,
+        "pad_start": 8.0,
         "text": 9.0
       },
       "thumb": {
