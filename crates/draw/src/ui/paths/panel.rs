@@ -178,7 +178,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                         let kind = payload_kinds.iter().find(|(key, _)| *key == drag.grabbed).map(|(_, kind)| *kind)?;
                         kind.drags().then(|| PathDrag { list: drag.list, grabbed: drag.grabbed.clone(), kind })
                     })
-                    .show_items(ui, &order, &mut |_key, item| path_row(&rows[item.at], document).cells(item.cells()).state(item.row.clone()));
+                    .show_items(ui, &order, &mut |_key, item| path_row(&rows[item.at], document, &words).cells(item.cells()).state(item.row.clone()));
 
                 let mut found = Vec::new();
                 map_events(rows, out.events, &mut found, stack.memory::<Session<K>>());

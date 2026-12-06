@@ -69,6 +69,22 @@ fn paths_renaming(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     with_readout(data, shown)
 }
 
+/// A saved path that is the active painting symmetry: italic, with the symmetry badge on its thumbnail.
+#[story(PathsPanel<'static, u32>, covers = [], drive = Drive::Never)]
+fn paths_symmetry(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = data
+        .value(
+            "rows",
+            vec![
+                PathRow::new(1, PathKind::Saved, "Path 1", triangle()),
+                PathRow { symmetry: true, ..PathRow::new(2, PathKind::Saved, "Vertical Symmetry 1", diamond()) },
+            ],
+        )
+        .clone();
+    let shown = PathsPanel::new(&rows, DOCUMENT).show(ui);
+    with_readout(data, shown)
+}
+
 /// The host's own entries of the row menu, after the panel's, one of them greyed.
 // PLAN: PathsPanel has no way to open a row menu from a button; the menu opens on a right-click on a row.
 #[story(PathsPanel<'static, u32>, covers = [], drive = Drive::Never)]

@@ -177,3 +177,22 @@ fn a_panel_without_a_host_menu_shows_only_the_panels_own_entries() {
         events.borrow()
     );
 }
+
+/// The active symmetry path's row says so to a screen reader, as its badge shows it; a plain saved row says nothing.
+#[trial]
+fn the_active_symmetry_row_is_described_and_a_plain_row_is_not() {
+    let mut fixture = Fixture::new(|ui| {
+        let rows = vec![
+            PathRow::new(1, PathKind::Saved, "Outline", outline()),
+            PathRow { symmetry: true, ..PathRow::new(2, PathKind::Saved, "Vertical Symmetry 1", outline()) },
+        ];
+        let _ = PathsPanel::new(&rows, kurbo::Size::new(100.0, 100.0)).show(ui);
+    });
+    fixture.settle();
+    let described = |fixture: &Fixture, label: &str| {
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("the row {label} shows"));
+        fixture.tree().description_of(row.node).unwrap_or_default().to_owned()
+    };
+    assert!(described(&fixture, "Vertical Symmetry 1").contains("Active symmetry path"), "the symmetry row is described as the active symmetry");
+    assert!(!described(&fixture, "Outline").contains("Active symmetry path"), "a plain row is not");
+}

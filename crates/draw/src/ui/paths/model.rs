@@ -50,12 +50,15 @@ pub struct PathRow<K> {
     pub outline: kurbo::BezPath,
     /// The row is the selected path.
     pub selected: bool,
+    /// The path is the document's active painting symmetry: its name is italic and its thumbnail carries the
+    /// symmetry badge, as the work path's name is italic.
+    pub symmetry: bool,
 }
 
 impl<K> PathRow<K> {
-    /// An unselected row of `kind` named `name` with `outline`.
+    /// An unselected row of `kind` named `name` with `outline`, not the active symmetry.
     pub fn new(key: K, kind: PathKind, name: impl Into<String>, outline: kurbo::BezPath) -> Self {
-        PathRow { key, kind, name: name.into(), outline, selected: false }
+        PathRow { key, kind, name: name.into(), outline, selected: false, symmetry: false }
     }
 }
 
