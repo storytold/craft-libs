@@ -265,3 +265,47 @@ fn form_controls_fill_widens_a_forms_word_controls_and_keeps_its_number_fields()
     let inspector = form(LabelScheme::Inspector, FormControls::Own);
     assert_eq!(form(LabelScheme::Inspector, FormControls::Fill), inspector, "an inspector's rows do not change");
 }
+
+/// A form's two rows with the captions placed by `align` and, with `bare`, no colon.
+fn aligned(align: craft_ui::contract::CaptionAlign, bare: bool) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(align);
+                if bare {
+                    overrides.values.set(craft_ui::contract::CaptionColon::Bare);
+                }
+            },
+            |ui| {
+                FieldGroup::new("Shape").labels(LabelScheme::Form).show(ui, |ui, _| {
+                    for name in [SHORT, LONG] {
+                        Field::new(name).show(ui, |ui, _| {
+                            NumberField::new(name, Bind::given(Some(8.0))).show(ui);
+                        });
+                    }
+                });
+            },
+        );
+    });
+    fixture.settle();
+    fixture
+}
+
+/// A form's captions stand against their controls by default, centred in the column under `CaptionAlign::Centre` and at
+/// the row's start under `CaptionAlign::Start`; `CaptionColon::Bare` drops their colons. The controls keep one column.
+#[trial]
+fn a_forms_captions_follow_their_alignment_and_colon() {
+    use craft_ui::contract::CaptionAlign;
+    let start = aligned(CaptionAlign::Start, false);
+    assert!((caption(&start, SHORT).min.x - caption(&start, LONG).min.x).abs() <= SLACK, "the captions start together");
+    assert_eq!(colons(&start), 2, "and keep their colons");
+    let centre = aligned(CaptionAlign::Centre, true);
+    assert_eq!(colons(&centre), 0, "bare captions take no colon");
+    let (short, long) = (caption(&centre, SHORT), caption(&centre, LONG));
+    assert!((short.center().x - long.center().x).abs() <= 1.0, "centred captions share a middle: {short:?} {long:?}");
+    let end = aligned(CaptionAlign::End, false);
+    assert!(caption(&end, SHORT).min.x > caption(&end, LONG).min.x + SLACK, "the default stands the shorter caption against its control");
+    let (one, two) = (control(&centre, SHORT), control(&centre, LONG));
+    assert!((one.min.x - two.min.x).abs() <= SLACK, "the controls share one column: {one:?} {two:?}");
+}

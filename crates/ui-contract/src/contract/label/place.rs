@@ -1,7 +1,7 @@
 //! Where the label and its control sit: the beside, above and after placements and the gap.
 
 use super::leaf::{LabelLeaf, colon};
-use super::props::{CaptionColumn, FieldLayout, LabelGap, LabelKind, LabelScheme, UncaptionedRows};
+use super::props::{CaptionAlign, CaptionColumn, FieldLayout, LabelGap, LabelKind, LabelScheme, UncaptionedRows};
 use super::step::LabelIn;
 use crate::contract::Show;
 use crate::runtime::access::scope::{self};
@@ -258,7 +258,12 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
         // start in an inspector.
         if !placed.stacked && env.values.get::<LabelScheme>() == LabelScheme::Form {
             let spare = (column - label.width()).max(0.0);
-            label = label.translate(Vec2::new(if rtl { -spare } else { spare }, 0.0));
+            let shift = match env.values.get::<CaptionAlign>() {
+                CaptionAlign::End => spare,
+                CaptionAlign::Centre => spare / 2.0,
+                CaptionAlign::Start => 0.0,
+            };
+            label = label.translate(Vec2::new(if rtl { -shift } else { shift }, 0.0));
         }
         Placed { label, control: placed.control, trailing: Rect::NOTHING, caption }
     }

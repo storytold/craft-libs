@@ -448,6 +448,7 @@ pub(super) fn colon(env: &Env, input: &LabelIn<'_>) -> Option<String> {
         return None;
     }
     let text = match &input.side.kind {
+        LabelKind::Text | LabelKind::Short(_) if env.values.get::<super::props::CaptionColon>() == super::props::CaptionColon::Bare => return None,
         LabelKind::Text | LabelKind::Short(_) => env.view().resolve(input.side.kind.shown(input.text)),
         LabelKind::Glyph(glyph) if env.values.get::<InBar>().0 || (glyph.caption && env.values.get::<GlyphColon>() == GlyphColon::Form) => {
             match glyph.resolved(env.view()) {

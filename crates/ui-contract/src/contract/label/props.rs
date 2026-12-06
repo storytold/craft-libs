@@ -246,6 +246,44 @@ impl crate::runtime::env::EnvValue for UncaptionedRows {
     }
 }
 
+/// Where a form's beside caption sits in the shared label column ([`LabelScheme::Form`]). A container sets it for what
+/// it holds (`with_env`); the default stands each caption against its control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum CaptionAlign {
+    /// At the column's end, against the control.
+    #[default]
+    End,
+    /// In the column's middle: FilmCraft's export settings, as production centred them.
+    Centre,
+    /// At the column's start, the row's start: FilmCraft's AAF and OMF export settings, as production drew them.
+    Start,
+}
+
+impl crate::runtime::env::EnvValue for CaptionAlign {
+    fn root() -> Self {
+        CaptionAlign::End
+    }
+}
+
+/// Whether a form's word captions take the language's colon ([`LabelScheme::Form`]). A container sets it for what it
+/// holds (`with_env`); the default takes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum CaptionColon {
+    /// "Format:".
+    #[default]
+    Colon,
+    /// "Format": FilmCraft's export settings, as production wrote them.
+    Bare,
+}
+
+impl crate::runtime::env::EnvValue for CaptionColon {
+    fn root() -> Self {
+        CaptionColon::Colon
+    }
+}
+
 /// The gap between a beside label's column and its control, outside a bar (a bar's labels keep `space.gap.item`). A
 /// container sets it for what it holds (`with_env`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
