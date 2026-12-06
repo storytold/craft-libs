@@ -601,6 +601,31 @@ fn pending_variant_is_invalidated_when_a_bound_option_changes() {
 }
 
 #[trial]
+fn deferred_save_is_dropped_when_save_becomes_unavailable() {
+    for optimize in [false, true] {
+        let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+        let pane = variant_target(&fixture, "Optimized 3: ");
+        let save = fixture.by_label("Save\u{2026}").expect("Save button");
+        fixture.click(&pane).click(&save);
+        {
+            let mut host = host.borrow_mut();
+            let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+            assert!(web.pick_path().is_none(), "Save is deferred");
+            if optimize {
+                web.set_json_field(fixture.ctx(), "optimizeOpen", true.into()).expect("open Optimize");
+            } else {
+                assert!(web.confirm(fixture.ctx()).is_none());
+                assert!(web.pick_path().is_some(), "the host already opened a path picker");
+            }
+        }
+        fixture.advance(1.0).settle();
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        assert!(web.pick_path().is_none(), "do not open a picker when Save is disabled: optimize={optimize}");
+    }
+}
+
+#[trial]
 fn save_and_done_resolve_pending_selection_first() {
     for label in ["Save…", "Done"] {
         let (host, mut fixture) = ready_four_up(WebFormat::Png24);

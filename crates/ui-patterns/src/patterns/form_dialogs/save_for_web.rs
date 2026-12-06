@@ -930,7 +930,10 @@ impl<'a> SaveForWebDialog<'a> {
                 if let Some(picked) = picked {
                     *deferred = Some(picked);
                 }
-                if live.pending_variant.is_none() { deferred.take() } else { None }
+                if live.pending_variant.is_some() {
+                    return None;
+                }
+                deferred.take().filter(|action| !matches!(action, FinishAction::Save) || (!saving && !live.optimize.open))
             })
         };
         if matches!(action, Some(FinishAction::Save)) {
