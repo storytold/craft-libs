@@ -422,14 +422,24 @@ impl<E: 'static> Component for Node<'_, E> {
                         // An overlay header clears while the pointer is over the node, so the whole body shows.
                         let cleared = header.overlay && hovered;
                         let mut title = band.shrink2(Vec2::new(style.pad, 0.0));
+                        let mark = header
+                            .icon
+                            .as_ref()
+                            .map(|icon| (Rect::from_min_max(Pos2::new(title.right() - band.height(), band.top()), title.right_bottom()), icon));
+                        // The title's room stays the same whether the band shows or clears, so it never moves on hover;
+                        // a centred title gives up the icon's width on both sides, so it centres on the band.
+                        if let Some((mark, _)) = &mark {
+                            title.max.x = mark.left();
+                            if header.centered {
+                                title.min.x += mark.width();
+                            }
+                        }
                         if !cleared {
                             let radius = CornerRadius { sw: 0, se: 0, ..style.surface.radius };
                             draw.data_fill(&PaintShape::Rect(band, radius), header.tone);
                             draw.rule(RuleKind::Divider, band.left_bottom(), band.right_bottom());
-                            if let Some(icon) = &header.icon {
-                                let mark = Rect::from_min_max(Pos2::new(title.right() - band.height(), band.top()), title.right_bottom());
+                            if let Some((mark, icon)) = mark {
                                 draw.icon(mark, icon);
-                                title.max.x = mark.left();
                             }
                         }
                         if !cleared || header.keeps_title {

@@ -3,13 +3,14 @@
 //! cancel, Dots that move from their body and wire from just outside it, and the port names, tooltip and footer
 //! description a node's kind gives.
 
-use craft_behavior::{CanvasTransform, EditEvent, Selection, keyed};
+use craft_behavior::{CanvasTransform, EditEvent, IconId, Selection, keyed};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, SpaceAction};
 use craft_ui::graph::{
     Node, NodeEvent, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, Wire,
     WireEvent,
 };
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::style::{DataColor, StyleCx};
@@ -41,6 +42,8 @@ struct Kind {
     /// Its overlay header is a light band whose title is white, centred and kept while hovered
     /// (`NodeHeader::ink`, `centered`, `keeps_title`).
     white_title: bool,
+    /// Its header shows an icon at its end (`NodeHeader::icon`).
+    icon: bool,
 }
 
 impl Kind {
@@ -57,6 +60,7 @@ impl Kind {
             overlay: false,
             below: false,
             white_title: false,
+            icon: false,
         }
     }
 }
@@ -109,7 +113,8 @@ impl NodeKind for Kind {
     fn header(&self, _cx: &StyleCx<'_>) -> Option<NodeHeader> {
         if self.white_title {
             let band = NodeHeader::new(DataColor::new(egui::Color32::from_rgb(240, 220, 120)), 18.0).overlay();
-            return Some(band.ink(DataColor::new(egui::Color32::WHITE)).centered().keeps_title());
+            let band = band.ink(DataColor::new(egui::Color32::WHITE)).centered().keeps_title();
+            return Some(if self.icon { band.icon(IconSpec::svg(IconId::new("pin"))) } else { band });
         }
         self.overlay.then(|| NodeHeader::new(DataColor::new(egui::Color32::from_rgb(40, 120, 140)), 18.0).overlay())
     }
@@ -810,16 +815,25 @@ fn inks_of(rig: &mut Rig, text: &str) -> Vec<egui::Color32> {
 /// theme's ink would be dark, and keeps it white over a dark shadow while the band clears under the pointer.
 #[trial]
 fn a_header_that_keeps_a_white_title_shows_it_centred_and_shadowed_while_hovered() {
-    let kinds = vec![Kind { white_title: true, ..Kind::new("Blur", ["Blur in", "Blur out"]) }];
+    for icon in [false, true] {
+        a_kept_white_title_shows_centred_and_shadowed(icon);
+    }
+}
+
+/// The header trial's checks, with or without an icon at the band's end: an icon must not pull a centred title off
+/// the band's centre, at rest or while hovered.
+fn a_kept_white_title_shows_centred_and_shadowed(icon: bool) {
+    let kinds = vec![Kind { white_title: true, icon, ..Kind::new("Blur", ["Blur in", "Blur out"]) }];
     let mut rig = rig(Setup::cards(kinds, vec![Pos2::new(120.0, 60.0)]));
     let card = rig.fixture.by_label("Blur").expect("the node shows").rect;
     let title = shown_text(&rig, "Blur").expect("the title shows at rest");
-    assert!((title.center().x - card.center().x).abs() < 1.0, "the title {title:?} centres on the card {card:?}");
+    assert!((title.center().x - card.center().x).abs() < 1.0, "icon {icon}: the title {title:?} centres on the card {card:?}");
     assert_eq!(inks_of(&mut rig, "Blur"), vec![egui::Color32::WHITE], "one white title on the light band");
 
     rig.fixture.frame(vec![pointer::moved(card.center())]).settle();
     let title = shown_text(&rig, "Blur").expect("the title stays while hovered");
-    assert!((title.center().x - card.center().x).abs() < 1.5, "the title {title:?} stays centred");
+    // The first run reading the title may be a shadow copy, a unit off the title.
+    assert!((title.center().x - card.center().x).abs() < 1.5, "icon {icon}: the title {title:?} stays centred");
     let inks = inks_of(&mut rig, "Blur");
     assert_eq!(inks.last(), Some(&egui::Color32::WHITE), "the title is painted white, over its shadow: {inks:?}");
     let dark = |ink: &&egui::Color32| egui::Rgba::from(**ink).intensity() < 0.5;
