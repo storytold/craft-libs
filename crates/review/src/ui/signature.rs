@@ -15,6 +15,7 @@ use craft_ui::contract::{
 use craft_ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
 use craft_ui::fonts::FontRef;
+use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::popover::DropVeil;
@@ -53,6 +54,7 @@ craft_ui::words! {
         change: template "signature.change" = "Change {what}";
         signature: "signature.signature" = "signature";
         initials: "signature.initials" = "initials";
+        name: "signature.name" = "Name";
         type_tab: "signature.typeTab" = "Type";
         draw_tab: "signature.drawTab" = "Draw";
         image_tab: "signature.imageTab" = "Image";
@@ -414,13 +416,13 @@ pub enum ScanEvent {
 /// The Scan tab's content and its clear handler, supplied by the host.
 pub type ScanTab = Box<dyn FnMut(&mut egui::Ui, &mut SignatureDraft, ScanEvent) + Send>;
 
-/// Acrobat's signature pad on the dialog host: "Create signature" or "Change initials" with the tabs Type (a field over
-/// the pad that shows the typed signature), Draw (a pad of strokes, Undo), Image (Browse… a PNG or JPEG up to
-/// [`MAX_IMAGE_BYTES`](crate::signature::MAX_IMAGE_BYTES) through `host.files()`, or one dropped on the window, shown
-/// fitted to the same pad) and Scan (shown when the app gives a scan hook, which is handed a dropped photo); Clear;
-/// Apply (enabled when [`SignatureDraft::ready`]) and Cancel. Browse… and a drop read and decode the file on
-/// `host.jobs()`, and the paper of the image goes transparent; a file that fails or is too large shows an error under
-/// the button.
+/// Acrobat's signature pad on the dialog host: "Create signature" or "Change initials", a Name field when the draft has
+/// a [`label`](SignatureDraft::label), and the tabs Type (a field over the pad that shows the typed signature), Draw (a
+/// pad of strokes, Undo), Image (Browse… a PNG or JPEG up to [`MAX_IMAGE_BYTES`](crate::signature::MAX_IMAGE_BYTES)
+/// through `host.files()`, or one dropped on the window, shown fitted to the same pad) and Scan (shown when the app
+/// gives a scan hook, which is handed a dropped photo); Clear; Apply (enabled when [`SignatureDraft::ready`]) and
+/// Cancel. Browse… and a drop read and decode the file on `host.jobs()`, and the paper of the image goes transparent; a
+/// file that fails or is too large shows an error under the button.
 #[derive(craft_ui::contract::Pattern)]
 pub struct SignaturePadDialog {
     draft: SignatureDraft,
@@ -442,12 +444,22 @@ pub struct SignaturePadResult {
     pub signature: SavedSignature,
     /// Whether it is initials (else the signature).
     pub initials: bool,
+    /// What the Name field holds, trimmed, when the draft had a [`label`](SignatureDraft::label) and so showed the
+    /// field: possibly empty, since the pad leaves the name's rules to the app. `None` when there was no field.
+    pub label: Option<String>,
 }
 
 impl SignaturePadDialog {
     /// A pad that starts from `draft`.
     pub fn new(draft: SignatureDraft) -> Self {
         Self { draft, scan: None, open: true, pick: None, decoding: None, error: None }
+    }
+
+    /// What Apply answers with now; `None` while the draft is not [`ready`](SignatureDraft::ready).
+    fn result(&self) -> Option<SignaturePadResult> {
+        let draft = &self.draft;
+        let label = draft.label.as_deref().map(|name| name.trim().to_owned());
+        draft.saved().map(|signature| SignaturePadResult { signature, initials: draft.initials, label })
     }
 
     /// The Scan tab's content: it fills `draft.image` and handles [`ScanEvent::Clear`].
@@ -557,6 +569,11 @@ impl StackDialog for SignaturePadDialog {
         let SignaturePadDialog { draft, scan, open, decoding, error, .. } = self;
         let decoding = decoding.is_some();
         let shown = Dialog::new(title.clone()).opened(Bind::bound(open)).buttons(buttons).show(ui, |ui, _| {
+            if let Some(name) = draft.label.as_mut() {
+                Field::new(words.name.clone()).show(ui, |ui, _| {
+                    TextField::new(words.name.clone(), Bind::bound(name)).show(ui);
+                });
+            }
             let mut tabs = vec![
                 Entry::new(SignatureTab::Type, words.type_tab.clone()),
                 Entry::new(SignatureTab::Draw, words.draw_tab.clone()),
@@ -625,9 +642,9 @@ impl StackDialog for SignaturePadDialog {
         let output = shown.output;
         match output.picked {
             Some(0) => {
-                let saved = self.draft.saved()?;
+                let result = self.result()?;
                 self.forget_pick(host.as_deref());
-                Some(DialogResult::Ok(SignaturePadResult { signature: saved, initials: self.draft.initials }))
+                Some(DialogResult::Ok(result))
             }
             _ if output.closed.is_some() => {
                 self.forget_pick(host.as_deref());
@@ -638,7 +655,7 @@ impl StackDialog for SignaturePadDialog {
     }
 
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
-        self.draft.saved().map(|signature| SignaturePadResult { signature, initials: self.draft.initials })
+        self.result()
     }
 
     fn cancelled(&mut self, _: &egui::Context) {
