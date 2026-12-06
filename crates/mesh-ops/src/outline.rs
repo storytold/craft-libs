@@ -181,9 +181,12 @@ fn bounds_of<'a>(points: impl IntoIterator<Item = &'a P>) -> (P, P) {
         .fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]))
 }
 
-/// The lowest and highest x and y of contour `c`.
+/// The lowest and highest x and y of contour `c`. Adding 0.0 makes -0.0 equal to 0.0 under
+/// `total_cmp`.
 fn contour_bounds(c: &[P]) -> [P; 2] {
-    c.iter().fold([[f64::MAX; 2], [f64::MIN; 2]], |[lo, hi], p| [[lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]])
+    let [lo, hi] =
+        c.iter().fold([[f64::MAX; 2], [f64::MIN; 2]], |[lo, hi], p| [[lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]]);
+    [[lo[0] + 0.0, lo[1] + 0.0], [hi[0] + 0.0, hi[1] + 0.0]]
 }
 
 /// Orders contours by size: by area, and where the rounded areas are equal, by bounding box,
@@ -1797,6 +1800,18 @@ mod tests {
             let r = group_largest_contours(&contours, &Limits { max_outline_work: 1, ..one });
             assert!(over(&r, "outline work"), "{r:?}");
         }
+    }
+
+    #[test]
+    fn largest_treats_negative_zero_as_zero() {
+        // Two unit squares that differ only in the sign of zero on their left edges tie, so the
+        // first one in input order is kept.
+        let plus = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let minus = vec![[-0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [-0.0, 1.0]];
+        let one = Limits { max_outline_contours: 1, ..Limits::default() };
+        let negative = |o: &[Outline]| o.iter().flat_map(|o| &o.outer).any(|p| p[0].is_sign_negative());
+        assert!(!negative(&group_largest_contours(&[plus.clone(), minus.clone()], &one).unwrap()));
+        assert!(negative(&group_largest_contours(&[minus, plus], &one).unwrap()));
     }
 
     #[test]

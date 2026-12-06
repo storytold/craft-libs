@@ -115,30 +115,45 @@ fn exact_sum<const N: usize>(terms: &[f64; N]) -> f64 {
 /// place of the exact area, its sign is exact, and collinear contours have area 0, except when
 /// intermediate products overflow or underflow. A contour with fewer than three points has area
 /// 0. Products below the normal `f64` range lose their rounding error, so when the area comes out
-/// as 0 for a contour that spans less than 1, the area is computed again with the points scaled up
-/// by a power of two (exact while no coordinate overflows), and scaled back down once. An area
-/// smaller than the smallest subnormal `f64` is 0.
+/// as 0, the area is computed again with the x and the y coordinates each scaled up by a power of
+/// two that brings that axis's span under 1 to between 1 and 2 (exact while no coordinate
+/// overflows), and scaled back down once. An area smaller than the smallest subnormal `f64` is 0.
 pub fn signed_area(c: &[P]) -> f64 {
-    let area = scaled_signed_area(c, 1.0);
+    let area = scaled_signed_area(c, [1.0; 2]);
     if area != 0.0 || c.len() < 3 {
         return area;
     }
     let (lo, hi) = c
         .iter()
         .fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
-    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]);
-    let m = lo.iter().chain(&hi).fold(0.0f64, |m, v| m.max(v.abs()));
-    if !(span > 0.0 && span < 1.0 && m.is_finite()) {
+    // span * 2^e lies in [1, 2) when e = -floor(log2 span), and the axis's largest coordinate must
+    // stay under 2^1022 once scaled. An axis that spans 1 or more, or nothing, is not scaled.
+    let exponent = |k: usize| {
+        let (span, m) = (hi[k] - lo[k], lo[k].abs().max(hi[k].abs()));
+        if !(span > 0.0 && span < 1.0 && m.is_finite()) {
+            return 0;
+        }
+        let room = 1021 - m.log2().ceil().max(0.0) as i32;
+        ((-span.log2().floor()) as i32).min(room).max(0)
+    };
+    let e = [exponent(0), exponent(1)];
+    if e == [0, 0] {
         return area;
     }
-    // span * 2^e lies in [1, 2) when e = -floor(log2 span); at most 537 keeps 2^(-2e)
-    // representable, and the largest coordinate must stay under 2^1022 once scaled.
-    let room = 1021 - m.log2().ceil().max(0.0) as i32;
-    let e = ((-span.log2().floor()) as i32).min(537).min(room);
-    if e < 1 {
+    // Scaling one axis can make the products of a wide contour overflow; the first result stands.
+    let scaled = scaled_signed_area(c, [2f64.powi(e[0]), 2f64.powi(e[1])]);
+    if !scaled.is_finite() {
         return area;
     }
-    scaled_signed_area(c, 2f64.powi(e)) * pow2_neg(2 * e)
+    scale_down(scaled, e[0] + e[1])
+}
+
+/// `v * 2^-k` for k in 1..=2148, rounded once: the first step stays exact while its result is
+/// normal, which holds for any `v` whose scaled-down value is not 0.
+fn scale_down(v: f64, k: i32) -> f64 {
+    let first = (k - 1074).max(0);
+    let v = if first > 0 { v * pow2_neg(first) } else { v };
+    v * pow2_neg(k - first)
 }
 
 /// 2^-k for k in 1..=1074, built from its bits, since `powi` of 2 underflows below 2^-1022.
@@ -147,10 +162,11 @@ fn pow2_neg(k: i32) -> f64 {
     if k <= 1022 { f64::from_bits((1023 - k) << 52) } else { f64::from_bits(1u64 << (1074 - k)) }
 }
 
-/// [`signed_area`] of the contour with every coordinate multiplied by `s`, a power of two.
-fn scaled_signed_area(c: &[P], s: f64) -> f64 {
+/// [`signed_area`] of the contour with its x and y coordinates multiplied by `s[0]` and `s[1]`,
+/// powers of two.
+fn scaled_signed_area(c: &[P], s: [f64; 2]) -> f64 {
     let n = c.len();
-    let at = |i: usize| [c[i][0] * s, c[i][1] * s];
+    let at = |i: usize| [c[i][0] * s[0], c[i][1] * s[1]];
     let Some((start, _)) =
         c.iter().copied().enumerate().min_by(|(_, p), (_, q)| p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1]))).filter(|_| n >= 3)
     else {
@@ -1144,6 +1160,19 @@ mod tests {
         }
         // Tiny points on one line still have no area.
         assert_eq!(signed_area(&[[0.0, 0.0], [w, h], [2.0 * w, 2.0 * h]]), 0.0);
+    }
+
+    #[test]
+    fn signed_area_keeps_an_underflowing_area_on_a_span_of_one() {
+        // The x span is 1 and the y span 4s; products such as 1/8 * 4s fall below the smallest
+        // subnormal, but twice the area is s.
+        let s = f64::from_bits(1);
+        let r = [[0.0, 0.0], [0.125, 0.0], [1.0, 4.0 * s], [0.375, 2.0 * s]];
+        assert_eq!(signed_area(&r), s);
+        let mut back = r;
+        back.reverse();
+        assert_eq!(signed_area(&back), -s);
+        assert_eq!(signed_area(&[[0.0, 0.0], [0.5, 2.0 * s], [1.0, 4.0 * s]]), 0.0);
     }
 
     #[test]
