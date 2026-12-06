@@ -465,6 +465,10 @@ impl<K> DisplayOrder<K> for Filtered<'_, K> {
         self.source.has_children(self.at[at])
     }
 
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.source.allows_center_drop(self.at[at])
+    }
+
     fn open(&self, at: usize) -> bool {
         self.source.open(self.at[at])
     }

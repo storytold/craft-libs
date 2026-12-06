@@ -6,7 +6,7 @@
 //! start it through [`ease`].
 
 use super::frame_step;
-use super::navigate::{TouchpadGlide, WheelNavigation};
+use super::navigate::{PanRest, TouchpadGlide, WheelNavigation};
 use crate::runtime::frame;
 use crate::runtime::memory::{global, with_session};
 use craft_behavior::canvas::zoom;
@@ -147,6 +147,9 @@ pub(crate) struct ViewMotion {
     pub(crate) wheel_zoom: WheelZoomEase,
     /// The owned middle press over content: press-time hits, screen origin and drag slop.
     pub(crate) middle_content: Option<MiddleContent>,
+    /// The part of a device pixel the canvas's own pans (the wheel and its ease, the touchpad glide, a middle-button
+    /// pan, autoscroll, a reveal) have not moved yet.
+    pub(crate) pan_rest: PanRest,
 }
 
 /// An owned middle press kept until release, even when the pointer leaves the canvas or its content moves.
