@@ -1,7 +1,7 @@
 //! Stories of the theme panels, over the first built-in theme.
 
 use super::{
-    AppLayerEditor, Basics, Changes, EditLayer, Pick, Problems, ReadOnly, SessionEdit, ThemeSubject, TokenBrowser, TokenDetail, TokenEditor,
+    AppLayerEditor, Apps, Basics, Changes, EditLayer, Pick, Problems, ReadOnly, SessionEdit, ThemeSubject, TokenBrowser, TokenDetail, TokenEditor,
 };
 use crate::editing::LayerHeader;
 use craft_theme::edit::{Change, Edit, PinSlot, Seed, apply, diff};
@@ -124,6 +124,39 @@ fn basics_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let layer = EditLayer::of(&FIRST, appearance(), None);
     let edits = Basics::new(&FIRST, &EXPLAINED, &layer, appearance().size).read_only(ReadOnly::Builtin).show(ui);
     debug_assert!(edits.is_empty(), "a read-only Basics sends no edit");
+    StoryOutput::default()
+}
+
+/// The first built-in theme with a section for WordCraft.
+fn with_section() -> ThemeDef {
+    let app = AppId::parse("wordcraft").expect("wordcraft is an app id");
+    apply(&builtins()[0], &Edit::AddApp(app)).expect("an empty app section is valid")
+}
+
+// Every control edits a theme the story keeps, as the Basics story does.
+#[story(Apps<'static>, covers = [], drive = Drive::Activate)]
+fn apps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let theme = data.value("theme", with_section()).clone();
+    let layer = EditLayer::of(&theme, appearance(), None);
+    let edits = Apps::new(&theme, &EXPLAINED, &layer, appearance().size).show(ui);
+    let kept = data.value("theme", with_section());
+    for edit in edits {
+        if let SessionEdit::Set { edit, .. } | SessionEdit::Update { edit, .. } = edit
+            && let Ok(next) = apply(kept, &edit)
+        {
+            *kept = next;
+        }
+    }
+    StoryOutput::default()
+}
+
+// A built-in theme: the fields show read-only under the notice and send nothing.
+#[story(Apps<'static>, covers = [], drive = Drive::Activate)]
+fn apps_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let theme = with_section();
+    let layer = EditLayer::of(&theme, appearance(), None);
+    let edits = Apps::new(&theme, &EXPLAINED, &layer, appearance().size).read_only(ReadOnly::Builtin).show(ui);
+    debug_assert!(edits.is_empty(), "a read-only Apps sends no edit");
     StoryOutput::default()
 }
 

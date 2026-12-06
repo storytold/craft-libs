@@ -185,6 +185,11 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let theme = viewer.open_session();
     step_session(cx, viewer, &theme);
     let scope = viewer.draft_scope();
+    // A removed section or another theme takes the axis back to the base layer.
+    let apps = viewer.theme_apps();
+    if viewer.app.as_ref().is_some_and(|app| !apps.contains(app)) {
+        viewer.app = None;
+    }
     let Viewer {
         env,
         workspace,
@@ -202,6 +207,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         variants_tab,
         inspect_layers,
         picked_theme,
+        app,
         ..
     } = viewer;
     let appearance = env.appearance(ui.ctx());
@@ -227,7 +233,10 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         inspect,
         layers: inspect_layers,
         variants: variants_in,
-        theme: ThemePanels::new(themes, &theme, appearance),
+        theme: match app.as_ref() {
+            Some(app) => ThemePanels::new(themes, &theme, appearance).app(app),
+            None => ThemePanels::new(themes, &theme, appearance),
+        },
         themes: theme_list,
         scope,
         preview: *preview,
@@ -246,6 +255,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         env.mode = shown.mode.into();
         env.contrast = shown.contrast.into();
         env.density = shown.size;
+        *app = shown.app.filter(|shown| apps.contains(shown));
     }
     // A component opened from the theme workspace's Components preview opens in the Components workspace.
     let to_components = if in_theme { std::mem::take(&mut opened) } else { Vec::new() };

@@ -103,7 +103,9 @@ impl PanelSpecs<PanelId> for GallerySpecs {
         match panel {
             PanelId::Stories => spec.heights(DockHeights::new(80.0).compact(60.0)),
             PanelId::Properties | PanelId::Inspect | PanelId::Tokens => spec.heights(DockHeights::new(240.0).compact(120.0).fill(300.0)),
-            PanelId::Basics | PanelId::Problems | PanelId::Detail | PanelId::AppSizes | PanelId::Changes => spec.heights(DockHeights::new(210.0)),
+            PanelId::Basics | PanelId::Problems | PanelId::Detail | PanelId::AppSizes | PanelId::Changes | PanelId::Apps => {
+                spec.heights(DockHeights::new(210.0))
+            }
             // The centre's pages are documents: the dock shows them edge to edge.
             PanelId::Overview | PanelId::Component(_) | PanelId::Preview => spec.window_kind(WindowKind::Document),
             _ => spec,

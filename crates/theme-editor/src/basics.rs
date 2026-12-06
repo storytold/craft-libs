@@ -6,8 +6,8 @@ use crate::session::SessionEdit;
 use craft_color_ui::ui::ColorPopover;
 use craft_theme::edit::{Edit, Key, Meta, Seed, ShapeField, ShapeValue, Value, read, seed_of};
 use craft_theme::{
-    ContrastIntent, Edge, EdgeSeed, Explained, IconPackId, KnobShape, RESERVED_PREFIX, RadiusOffset, RadiusSet, Rgba, Size, ThemeDef, Variants,
-    WellShape,
+    AppId, ContrastIntent, Edge, EdgeSeed, Explained, IconPackId, KnobShape, RESERVED_PREFIX, RadiusOffset, RadiusSet, Rgba, ShapeSeed, Size,
+    ThemeDef, Variants, WellShape,
 };
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Gap, Pattern, Props, Scroll, Show as _, ShowContainer as _};
@@ -72,7 +72,7 @@ impl<'a> Basics<'a> {
             Stack::new().fill_width().gap(Gap::Section).enabled(read_only.is_none()).show(ui, |ui, _| {
                 form.theme_section(ui, &mut out);
                 form.seeds_section(ui, &mut out);
-                form.shape_section(ui, &mut out);
+                form.shape_section(ui, &mut out, None, "Shape");
                 form.icons_section(ui, &mut out);
             });
         });
@@ -81,18 +81,18 @@ impl<'a> Basics<'a> {
 }
 
 /// What every field of the form reads.
-struct Form<'a> {
-    theme: &'a ThemeDef,
-    explained: &'a Explained,
-    layer: &'a EditLayer,
-    size: Size,
-    refused: Option<&'a Refusal>,
+pub(crate) struct Form<'a> {
+    pub(crate) theme: &'a ThemeDef,
+    pub(crate) explained: &'a Explained,
+    pub(crate) layer: &'a EditLayer,
+    pub(crate) size: Size,
+    pub(crate) refused: Option<&'a Refusal>,
 }
 
 impl Form<'_> {
     /// A field labelled `label` showing the values `shows` accepts, with the refusal of one of them as its help line,
     /// else `help`.
-    fn field<R>(&self, ui: &mut Ui, label: &str, help: Option<Help>, shows: impl Fn(&Key) -> bool, mut body: impl FnMut(&mut Ui) -> R) {
+    pub(crate) fn field<R>(&self, ui: &mut Ui, label: &str, help: Option<Help>, shows: impl Fn(&Key) -> bool, mut body: impl FnMut(&mut Ui) -> R) {
         let mut field = Field::new(label.to_owned());
         if let Some(help) = refusal_help(self.refused, shows).or(help) {
             field = field.help(help);
@@ -178,19 +178,26 @@ impl Form<'_> {
         });
     }
 
-    fn shape_section(&self, ui: &mut Ui, out: &mut Vec<SessionEdit>) {
-        let shape = self.theme.shape;
+    /// The Shape section of the theme (`app` is `None`) or of the app's own shape, titled `title`.
+    pub(crate) fn shape_section(&self, ui: &mut Ui, out: &mut Vec<SessionEdit>, app: Option<&AppId>, title: &str) {
+        let shape = match app {
+            None => self.theme.shape,
+            Some(id) => self.theme.apps.get(id).and_then(|a| a.shape),
+        };
         let preset = &craft_theme::sizes::builtin(self.size).base;
         let owns = |own: bool| if own { Own::Custom } else { Own::Preset };
         let custom = [Entry::new(Own::Preset, "Preset"), Entry::new(Own::Custom, "Custom")];
-        let at = |field: ShapeField| move |key: &Key| *key == Key::Shape(field);
-        Section::fixed("Shape").show(ui, |ui, _| {
+        let at = |field: ShapeField| {
+            let wanted = shape_key(app, field);
+            move |key: &Key| *key == wanted
+        };
+        Section::fixed(title.to_owned()).show(ui, |ui, _| {
             let radius = shape.and_then(|s| s.radius);
             self.field(ui, "Radius set", None, at(ShapeField::Radius), |ui| {
                 Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
                     let chosen = Segmented::new("Radius set", Bind::given(owns(radius.is_some())), &custom).show(ui);
                     out.extend(session_edits(&chosen.events, "Radius set", |own| {
-                        Some(Edit::SetShape(ShapeValue::Radius((*own == Own::Custom).then_some(preset.radius))))
+                        Some(shape_edit(app, ShapeValue::Radius((*own == Own::Custom).then_some(preset.radius))))
                     }));
                     if let Some(set) = radius {
                         for (label, get, put) in RADII {
@@ -198,7 +205,7 @@ impl Form<'_> {
                             out.extend(session_edits(&typed, "Radius set", |v: &Option<f64>| {
                                 let mut set = set;
                                 put(&mut set, (*v)? as f32);
-                                Some(Edit::SetShape(ShapeValue::Radius(Some(set))))
+                                Some(shape_edit(app, ShapeValue::Radius(Some(set))))
                             }));
                         }
                     }
@@ -209,7 +216,7 @@ impl Form<'_> {
                 Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
                     let chosen = Segmented::new("Radius offset", Bind::given(owns(offset.is_some())), &custom).show(ui);
                     out.extend(session_edits(&chosen.events, "Radius offset", |own| {
-                        Some(Edit::SetShape(ShapeValue::RadiusOffset((*own == Own::Custom).then_some(RadiusOffset::default()))))
+                        Some(shape_edit(app, ShapeValue::RadiusOffset((*own == Own::Custom).then_some(RadiusOffset::default()))))
                     }));
                     if let Some(offset) = offset {
                         for (label, get, put) in OFFSETS {
@@ -217,7 +224,7 @@ impl Form<'_> {
                             out.extend(session_edits(&typed, "Radius offset", |v: &Option<f64>| {
                                 let mut offset = offset;
                                 put(&mut offset, (*v)? as f32);
-                                Some(Edit::SetShape(ShapeValue::RadiusOffset(Some(offset))))
+                                Some(shape_edit(app, ShapeValue::RadiusOffset(Some(offset))))
                             }));
                         }
                     }
@@ -229,33 +236,33 @@ impl Form<'_> {
                     let in_force = radius.unwrap_or(preset.radius).button;
                     let chosen = Segmented::new("Button radius", Bind::given(owns(button.is_some())), &custom).show(ui);
                     out.extend(session_edits(&chosen.events, "Button radius", |own| {
-                        Some(Edit::SetShape(ShapeValue::ButtonRadius((*own == Own::Custom).then_some(in_force))))
+                        Some(shape_edit(app, ShapeValue::ButtonRadius((*own == Own::Custom).then_some(in_force))))
                     }));
                     if let Some(button) = button {
                         let typed = number(ui, "Button", button);
                         out.extend(session_edits(&typed, "Button radius", |v: &Option<f64>| {
-                            Some(Edit::SetShape(ShapeValue::ButtonRadius(Some((*v)? as f32))))
+                            Some(shape_edit(app, ShapeValue::ButtonRadius(Some((*v)? as f32))))
                         }));
                     }
                 });
             });
-            self.edge_field(ui, out, preset.edge);
+            self.edge_field(ui, out, preset.edge, app, shape);
             let knobs = [Entry::new(None, "Preset"), Entry::new(Some(KnobShape::Round), "Round"), Entry::new(Some(KnobShape::Tab), "Tab")];
             self.field(ui, "Knob", None, at(ShapeField::Knob), |ui| {
                 let shown = Segmented::new("Knob", Bind::given(shape.and_then(|s| s.knob)), &knobs).show(ui);
-                out.extend(session_edits(&shown.events, "Knob", |v| Some(Edit::SetShape(ShapeValue::Knob(*v)))));
+                out.extend(session_edits(&shown.events, "Knob", |v| Some(shape_edit(app, ShapeValue::Knob(*v)))));
             });
             let wells = [Entry::new(None, "Preset"), Entry::new(Some(WellShape::Square), "Square"), Entry::new(Some(WellShape::Round), "Round")];
             self.field(ui, "Wells", None, at(ShapeField::Wells), |ui| {
                 let shown = Segmented::new("Wells", Bind::given(shape.and_then(|s| s.wells)), &wells).show(ui);
-                out.extend(session_edits(&shown.events, "Wells", |v| Some(Edit::SetShape(ShapeValue::Wells(*v)))));
+                out.extend(session_edits(&shown.events, "Wells", |v| Some(shape_edit(app, ShapeValue::Wells(*v)))));
             });
         });
     }
 
     /// The edge style and, for a bevel, its width. A bevel starts at the Size preset's width when the preset has one.
-    fn edge_field(&self, ui: &mut Ui, out: &mut Vec<SessionEdit>, preset: Edge) {
-        let edge = self.theme.shape.and_then(|s| s.edge);
+    fn edge_field(&self, ui: &mut Ui, out: &mut Vec<SessionEdit>, preset: Edge, app: Option<&AppId>, shape: Option<ShapeSeed>) {
+        let edge = shape.and_then(|s| s.edge);
         let choice = match edge {
             None => EdgeChoice::Preset,
             Some(EdgeSeed::Flat) => EdgeChoice::Flat,
@@ -270,21 +277,27 @@ impl Form<'_> {
             ui,
             "Edge",
             None,
-            |key| *key == Key::Shape(ShapeField::Edge),
+            {
+                let wanted = shape_key(app, ShapeField::Edge);
+                move |key| *key == wanted
+            },
             |ui| {
                 Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
                     let chosen = Segmented::new("Edge", Bind::given(choice), &entries).show(ui);
                     out.extend(session_edits(&chosen.events, "Edge", |choice| {
-                        Some(Edit::SetShape(ShapeValue::Edge(match choice {
-                            EdgeChoice::Preset => None,
-                            EdgeChoice::Flat => Some(EdgeSeed::Flat),
-                            EdgeChoice::Bevel => Some(EdgeSeed::Bevel { width: start }),
-                        })))
+                        Some(shape_edit(
+                            app,
+                            ShapeValue::Edge(match choice {
+                                EdgeChoice::Preset => None,
+                                EdgeChoice::Flat => Some(EdgeSeed::Flat),
+                                EdgeChoice::Bevel => Some(EdgeSeed::Bevel { width: start }),
+                            }),
+                        ))
                     }));
                     if let Some(EdgeSeed::Bevel { width }) = edge {
                         let typed = number(ui, "Bevel width", width);
                         out.extend(session_edits(&typed, "Bevel width", |v: &Option<f64>| {
-                            Some(Edit::SetShape(ShapeValue::Edge(Some(EdgeSeed::Bevel { width: (*v)? as f32 }))))
+                            Some(shape_edit(app, ShapeValue::Edge(Some(EdgeSeed::Bevel { width: (*v)? as f32 }))))
                         }));
                     }
                 });
@@ -317,6 +330,22 @@ impl Form<'_> {
                 },
             );
         });
+    }
+}
+
+/// The key of a shape field of the theme (`app` is `None`) or of an app's own shape.
+fn shape_key(app: Option<&AppId>, field: ShapeField) -> Key {
+    match app {
+        None => Key::Shape(field),
+        Some(id) => Key::AppShape(id.clone(), field),
+    }
+}
+
+/// The edit of a shape field of the theme or of an app's own shape.
+fn shape_edit(app: Option<&AppId>, value: ShapeValue) -> Edit {
+    match app {
+        None => Edit::SetShape(value),
+        Some(id) => Edit::SetAppShape { app: id.clone(), value },
     }
 }
 

@@ -109,7 +109,7 @@ pub use tokens::{
     SpaceTokens, StateColors, Status, StatusColors, StatusKind, StrokeTokens, SurfaceColors, TagSizes, TextColors, ThumbSamples, ThumbSizes, Tokens,
     TypeRole, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
-pub use values::ColorSource;
+pub use values::{ColorSource, ControlDerivation};
 pub use variant::{CustomVariant, Emphasis, RadiusStep, Variant, VariantLook};
 
 #[cfg(test)]

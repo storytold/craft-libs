@@ -6,6 +6,7 @@
 
 #![warn(missing_docs)]
 
+pub(crate) mod apps;
 pub(crate) mod basics;
 pub(crate) mod browser;
 mod changes;
@@ -27,6 +28,7 @@ pub(crate) mod stories;
 mod subject;
 mod words;
 
+pub use apps::Apps;
 pub use basics::Basics;
 pub use browser::TokenBrowser;
 pub use changes::Changes;

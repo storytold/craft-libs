@@ -11,7 +11,7 @@ use crate::id::{AppId, IconPackId};
 use crate::ramp::Mode;
 use crate::theme::{AppOverrides, ContrastIntent, EdgeSeed, ModePins, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants};
 use crate::tokens::{ColorToken, KnobShape, RadiusSet, StatusKind, WellShape};
-use crate::values::ColorSource;
+use crate::values::{ColorSource, ControlDerivation};
 
 /// One of the six seed colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
@@ -184,6 +184,29 @@ impl ShapeValue {
         }
     }
 
+    /// The value of `field` left to the Size preset.
+    fn unset(field: ShapeField) -> ShapeValue {
+        match field {
+            ShapeField::Radius => ShapeValue::Radius(None),
+            ShapeField::RadiusOffset => ShapeValue::RadiusOffset(None),
+            ShapeField::ButtonRadius => ShapeValue::ButtonRadius(None),
+            ShapeField::Edge => ShapeValue::Edge(None),
+            ShapeField::Knob => ShapeValue::Knob(None),
+            ShapeField::Wells => ShapeValue::Wells(None),
+        }
+    }
+
+    fn is_set(self) -> bool {
+        match self {
+            ShapeValue::Radius(v) => v.is_some(),
+            ShapeValue::RadiusOffset(v) => v.is_some(),
+            ShapeValue::ButtonRadius(v) => v.is_some(),
+            ShapeValue::Edge(v) => v.is_some(),
+            ShapeValue::Knob(v) => v.is_some(),
+            ShapeValue::Wells(v) => v.is_some(),
+        }
+    }
+
     fn set(self, s: &mut ShapeSeed) {
         match self {
             ShapeValue::Radius(v) => s.radius = v,
@@ -240,6 +263,12 @@ pub enum Key {
     Pin(PinSlot, Mode, ColorToken),
     /// A field of [`ThemeDef::shape`].
     Shape(ShapeField),
+    /// Whether the theme has a section for the app. [`diff`] does not list it: a section's content is listed by its own keys.
+    AppSection(AppId),
+    /// The control derivation of an app's section.
+    AppControls(AppId),
+    /// A field of an app's own shape.
+    AppShape(AppId, ShapeField),
 }
 
 /// The value of a [`Key`].
@@ -259,6 +288,10 @@ pub enum Value {
     Pin(PinEntry),
     /// A shape field; a field left to the Size preset is `None` inside.
     Shape(ShapeValue),
+    /// An app section is present.
+    Section,
+    /// An app's control derivation.
+    Controls(ControlDerivation),
 }
 
 /// One edit of a theme.
@@ -315,6 +348,24 @@ pub enum Edit {
     SetShape(ShapeValue),
     /// Sets the name, variants, contrast intent or icon pack.
     SetMeta(Meta),
+    /// Adds an empty section for an app.
+    AddApp(AppId),
+    /// Removes an app's section with everything in it.
+    RemoveApp(AppId),
+    /// Sets an app's control derivation.
+    SetAppControls {
+        /// The app.
+        app: AppId,
+        /// The derivation.
+        controls: ControlDerivation,
+    },
+    /// Sets one field of an app's own shape.
+    SetAppShape {
+        /// The app.
+        app: AppId,
+        /// The value.
+        value: ShapeValue,
+    },
 }
 
 impl Edit {
@@ -335,6 +386,10 @@ impl Edit {
             }
             Edit::ClearPin { slot, mode, token } => (Key::Pin(slot.clone(), *mode, *token), None),
             Edit::SetShape(v) => (Key::Shape(v.field()), Some(Value::Shape(*v))),
+            Edit::AddApp(app) => (Key::AppSection(app.clone()), Some(Value::Section)),
+            Edit::RemoveApp(app) => (Key::AppSection(app.clone()), None),
+            Edit::SetAppControls { app, controls } => (Key::AppControls(app.clone()), Some(Value::Controls(*controls))),
+            Edit::SetAppShape { app, value } => (Key::AppShape(app.clone(), value.field()), Some(Value::Shape(*value))),
             Edit::SetMeta(Meta::Name(n)) => (Key::Name, Some(Value::Name(n.clone()))),
             Edit::SetMeta(Meta::Variants(v)) => (Key::Variants, Some(Value::Variants(*v))),
             Edit::SetMeta(Meta::ContrastIntent(v)) => (Key::ContrastIntent, Some(Value::ContrastIntent(*v))),
@@ -443,6 +498,19 @@ pub fn read(theme: &ThemeDef, key: &Key) -> Option<Value> {
             pin_map(mode_pins(pins, *mode), *token).map(Value::Pin)
         }
         Key::Shape(field) => Some(Value::Shape(field.get(&theme.shape.unwrap_or(NO_SHAPE)))),
+        Key::AppSection(id) => theme.apps.contains_key(id).then_some(Value::Section),
+        Key::AppControls(id) => theme.apps.get(id).map(|a| a.controls).filter(|c| *c != ControlDerivation::default()).map(Value::Controls),
+        Key::AppShape(id, field) => {
+            let value = field.get(&theme.apps.get(id)?.shape.unwrap_or(NO_SHAPE));
+            value.is_set().then_some(Value::Shape(value))
+        }
+    }
+}
+
+/// Removes an app's section once it equals the default: the one rule for every write.
+fn prune(theme: &mut ThemeDef, id: &AppId) {
+    if theme.apps.get(id).is_some_and(|a| *a == AppOverrides::default()) {
+        theme.apps.remove(id);
     }
 }
 
@@ -485,16 +553,45 @@ fn write(theme: &mut ThemeDef, key: &Key, value: Option<Value>) {
                     pins.refs.insert(*token, r);
                 }
             }
-            if let Some(id) = &slot.app
-                && theme.apps.get(id).is_some_and(|a| a.pins == ModePins::default() && a.high_contrast == ModePins::default())
-            {
-                theme.apps.remove(id);
+            if let Some(id) = &slot.app {
+                prune(theme, id);
             }
         }
         (Key::Shape(_), Some(Value::Shape(v))) => {
             let mut shape = theme.shape.unwrap_or(NO_SHAPE);
             v.set(&mut shape);
             theme.shape = (shape != NO_SHAPE).then_some(shape);
+        }
+        (Key::AppSection(id), Some(Value::Section)) => {
+            theme.apps.entry(id.clone()).or_default();
+        }
+        (Key::AppSection(id), None) => {
+            theme.apps.remove(id);
+        }
+        (Key::AppControls(id), Some(Value::Controls(c))) => {
+            theme.apps.entry(id.clone()).or_default().controls = c;
+            prune(theme, id);
+        }
+        (Key::AppControls(id), None) => {
+            if let Some(app) = theme.apps.get_mut(id) {
+                app.controls = ControlDerivation::default();
+                prune(theme, id);
+            }
+        }
+        (Key::AppShape(id, _), Some(Value::Shape(v))) => {
+            let app = theme.apps.entry(id.clone()).or_default();
+            let mut shape = app.shape.unwrap_or(NO_SHAPE);
+            v.set(&mut shape);
+            app.shape = (shape != NO_SHAPE).then_some(shape);
+            prune(theme, id);
+        }
+        (Key::AppShape(id, field), None) => {
+            if let Some(app) = theme.apps.get_mut(id) {
+                let mut shape = app.shape.unwrap_or(NO_SHAPE);
+                ShapeValue::unset(*field).set(&mut shape);
+                app.shape = (shape != NO_SHAPE).then_some(shape);
+                prune(theme, id);
+            }
         }
         _ => {}
     }
@@ -556,6 +653,12 @@ fn keys(theme: &ThemeDef, into: &mut Vec<Key>) {
     }
     for field in ShapeField::ALL {
         push(Key::Shape(field));
+    }
+    for id in theme.apps.keys() {
+        push(Key::AppControls(id.clone()));
+        for field in ShapeField::ALL {
+            push(Key::AppShape(id.clone(), field));
+        }
     }
     for slot in PinSlot::all(theme) {
         let Some(maps) = slot.pins(theme) else { continue };

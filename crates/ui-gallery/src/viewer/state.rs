@@ -12,7 +12,7 @@ use crate::chrome::GallerySpecs;
 use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
-use craft_theme::{AppSizes, ThemeDef, ThemeId};
+use craft_theme::{AppId, AppSizes, ThemeDef, ThemeId};
 use craft_theme_editor::{RootTheme, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace};
 use craft_ui::contract::{Level, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
@@ -119,6 +119,9 @@ pub struct Viewer {
     pub theme_list: Tracked<ThemeList>,
     /// The theme the Theme select picked, until the window opens it.
     pub picked_theme: Option<ThemeId>,
+    /// The app whose layer the theme panels show and edit: `None` is the theme's base layer. Always an app the open
+    /// theme has a section for.
+    pub app: Option<AppId>,
     /// The saved library theme that waits for the library's first listing; the settings keep saving it meanwhile.
     pub wanted_theme: Option<ThemeId>,
     /// Whether the theme workspace shows the open draft in the editor's own chrome too, by putting it at the root.
@@ -165,6 +168,7 @@ impl Viewer {
             themes: ThemeWorkspace::new(),
             theme_list: Tracked::default(),
             picked_theme: None,
+            app: None,
             wanted_theme: None,
             show_edits: false,
             root_draft: None,
@@ -210,6 +214,11 @@ impl Viewer {
             self.env.sizes = Arc::new(sizes.clone());
             *self.themes.sizes = sizes;
         }
+    }
+
+    /// The apps the open theme has a section for.
+    pub fn theme_apps(&self) -> Vec<AppId> {
+        self.themes.sessions.get(self.env.theme_id()).map(|session| session.draft().apps.keys().cloned().collect()).unwrap_or_default()
     }
 
     /// The id of the shown theme, with its session opened: a built-in theme's on first show; another theme's session

@@ -173,10 +173,64 @@ fn an_edit_names_the_key_diff_reports_for_it() {
         (&base, Edit::SetMeta(Meta::Variants(Variants::DarkOnly))),
         (&base, Edit::SetMeta(Meta::ContrastIntent(ContrastIntent::Low))),
         (&base, Edit::SetMeta(Meta::IconPack(None))),
+        (&base, Edit::SetAppControls { app: app(), controls: crate::ControlDerivation::Distinct }),
+        (&base, Edit::SetAppShape { app: app(), value: ShapeValue::Knob(Some(KnobShape::Tab)) }),
     ];
     for (before, edit) in edits {
         let after = apply(before, &edit).unwrap();
         let keys: Vec<Key> = diff(before, &after).into_iter().map(|c| c.key).collect();
         assert_eq!(keys, vec![edit.key()], "{edit:?}");
     }
+}
+
+fn app() -> AppId {
+    AppId::parse("photocraft").unwrap()
+}
+
+#[test]
+fn clearing_the_last_pin_keeps_a_section_with_a_shape_or_controls() {
+    let slot = PinSlot { app: Some(app()), high_contrast: false };
+    let set = Edit::SetPin { slot: slot.clone(), mode: Mode::Light, token: ColorToken::AccentSolid, color: Rgba::rgb(20, 90, 200) };
+    let clear = Edit::ClearPin { slot, mode: Mode::Light, token: ColorToken::AccentSolid };
+    let shaped = apply(&bare(), &Edit::SetAppShape { app: app(), value: ShapeValue::ButtonRadius(Some(4.0)) }).unwrap();
+    let derived = apply(&bare(), &Edit::SetAppControls { app: app(), controls: crate::ControlDerivation::Distinct }).unwrap();
+    for base in [shaped, derived] {
+        let cleared = apply(&apply(&base, &set).unwrap(), &clear).unwrap();
+        assert_eq!(cleared.apps, base.apps, "the section keeps its shape or controls");
+    }
+    let plain = apply(&apply(&bare(), &set).unwrap(), &clear).unwrap();
+    assert!(plain.apps.is_empty(), "a section equal to the default goes");
+}
+
+#[test]
+fn app_keys_read_write_diff_and_revert() {
+    let saved = bare();
+    let edits = [
+        Edit::AddApp(app()),
+        Edit::SetAppControls { app: app(), controls: crate::ControlDerivation::Distinct },
+        Edit::SetAppShape { app: app(), value: ShapeValue::ButtonRadius(Some(4.0)) },
+    ];
+    let mut draft = saved.clone();
+    for edit in &edits {
+        assert_eq!(read(&apply(&draft, edit).unwrap(), &edit.key()).is_some(), true);
+        draft = apply(&draft, edit).unwrap();
+    }
+    let changes = diff(&saved, &draft);
+    let keys: Vec<_> = changes.iter().map(|c| c.key.clone()).collect();
+    for key in [Key::AppControls(app()), Key::AppShape(app(), ShapeField::ButtonRadius)] {
+        assert!(keys.contains(&key), "{key:?} is listed");
+    }
+    assert!(!keys.contains(&Key::AppSection(app())), "a section is listed by its content");
+    assert!(changes.iter().all(|c| c.kind == ChangeKind::Added));
+    let mut back = draft.clone();
+    for change in &changes {
+        back = change.revert(&back).unwrap();
+    }
+    assert_eq!(back.apps, saved.apps);
+    // Removing the section lists its content as removed; reverting one brings the section back.
+    let removed = apply(&draft, &Edit::RemoveApp(app())).unwrap();
+    assert!(removed.apps.is_empty());
+    let gone = diff(&draft, &removed);
+    assert!(gone.iter().all(|c| c.kind == ChangeKind::Removed) && gone.len() == 2);
+    assert!(gone[0].revert(&removed).unwrap().apps.contains_key(&app()));
 }

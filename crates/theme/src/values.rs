@@ -20,7 +20,6 @@ pub enum ControlDerivation {
     Distinct,
 }
 
-// PLAN: unowned crates/theme/src/lib.rs should re-export ControlDerivation for programmatic app overrides.
 impl ControlDerivation {
     /// An absent app section keeps the default derivation.
     pub(super) fn for_app(theme: &crate::ThemeDef, app: Option<&crate::AppId>) -> Self {

@@ -177,3 +177,35 @@ fn a_click_on_an_appearance_row_of_problems_sets_the_windows_contrast_and_densit
     assert_eq!(input.root.contrast, ContrastChoice::High, "the window takes the row's contrast");
     assert_eq!(input.root.density, Size::Comfortable, "and its density");
 }
+
+#[trial]
+fn the_app_axis_follows_the_apps_panel_and_returns_to_all_apps_when_its_section_goes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = || Store::open(&SuiteDir::at(tmp.path()), StoreOptions::new("test 1.0"));
+    store().import(LIBRARY_THEME.as_bytes(), false).unwrap();
+    let (mut settings_store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
+    let mut settings = settings_store.get().clone();
+    settings.workspace = "theme".to_owned();
+    settings.theme = "mine".to_owned();
+    settings_store.set(settings);
+    let suite = SuiteClient::new(SuiteWatch::inline(store(), || {}));
+    let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), suite)));
+    let mut fixture = app_fixture(Rc::clone(&gallery));
+    fixture.room(egui::vec2(1400.0, 900.0)).settle();
+    let tab = fixture.by_label("Apps").expect("the Apps tab is in the dock");
+    fixture.click(&tab).settle();
+    let field = fixture.by_label("App id").expect("the add row has the id field").rect.center();
+    fixture.click_at(field);
+    fixture.type_text("photocraft").key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    let apps = |gallery: &Gallery| gallery.viewer().theme_apps();
+    assert_eq!(apps(&gallery.borrow()).len(), 1, "the id adds its section");
+    let select = fixture.by_label("App").expect("the bar has the App select");
+    fixture.click(&select).settle();
+    let option = fixture.by_label("photocraft").expect("the select offers the app");
+    fixture.click(&option).settle();
+    assert!(gallery.borrow().viewer().app.is_some(), "the axis names the app");
+    let remove = fixture.by_label("Remove photocraft").expect("the Remove button is in the tree");
+    fixture.click(&remove).settle();
+    assert!(apps(&gallery.borrow()).is_empty(), "the section is gone");
+    assert!(gallery.borrow().viewer().app.is_none(), "the axis is back at All apps");
+}

@@ -3,6 +3,7 @@
 //! explanation per subject ([`explained`]). The editing panels send their edits out and the App sizes panel the layer
 //! it edited ([`PanelsOutput`]); the host applies them.
 
+use crate::apps::Apps;
 use crate::basics::Basics;
 use crate::changes::{Changes, ChangesSubject, changed_tokens, changes};
 use crate::detail::Editing;
@@ -31,6 +32,8 @@ pub enum ThemePanel {
     Changes,
     /// The theme's name, variants, seeds, shape and icons.
     Basics,
+    /// The apps the theme has a section for: control derivation and own shape.
+    Apps,
 }
 
 /// What the panels of one pass sent out: the host applies the edits to the open session
@@ -122,6 +125,16 @@ impl<'a> ThemePanels<'a> {
                     edits: Outbox::new(&mut self.edits),
                 };
                 let _ = MemoView::new(id, props, basics_view).show(ui);
+            }
+            ThemePanel::Apps => {
+                let props = BasicsProps {
+                    subject,
+                    live: session.live(),
+                    read_only: ReadOnly::of(session.source()),
+                    refused,
+                    edits: Outbox::new(&mut self.edits),
+                };
+                let _ = MemoView::new(id, props, apps_view).show(ui);
             }
         }
     }
@@ -262,6 +275,23 @@ fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
         basics = basics.refused(refusal);
     }
     for edit in basics.show(ui) {
+        edits.send(edit);
+    }
+}
+
+fn apps_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
+    let BasicsProps { subject, live, read_only, refused, edits } = props;
+    let explained = explained(ui.ctx(), subject);
+    let layer = EditLayer::of(subject.theme(), subject.appearance, subject.app);
+    let shown = (***live).as_deref().unwrap_or(subject.theme());
+    let mut apps = Apps::new(shown, &explained, &layer, subject.appearance.size);
+    if let Some(read_only) = *read_only {
+        apps = apps.read_only(read_only);
+    }
+    if let Some(refusal) = &***refused {
+        apps = apps.refused(refusal);
+    }
+    for edit in apps.show(ui) {
         edits.send(edit);
     }
 }

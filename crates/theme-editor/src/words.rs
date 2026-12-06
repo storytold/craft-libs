@@ -146,6 +146,9 @@ pub(crate) fn change_words(change: &Change) -> String {
             format!("{kind} {} ({})", token.path(), slot_words(slot, *mode))
         }
         Key::Shape(field) => shape_name(*field).to_owned(),
+        Key::AppSection(app) => format!("App {app}"),
+        Key::AppControls(app) => format!("Controls ({app})"),
+        Key::AppShape(app, field) => format!("{} ({app})", shape_name(*field)),
     }
 }
 
@@ -169,6 +172,12 @@ pub(crate) fn value_text(value: Option<&Value>) -> String {
             (None, None) => "unset".to_owned(),
         },
         Value::Shape(shape) => shape_text(shape),
+        Value::Section => "present".to_owned(),
+        Value::Controls(controls) => match controls {
+            craft_theme::ControlDerivation::Preserve => "Shared hover fill",
+            craft_theme::ControlDerivation::Distinct => "Distinct",
+        }
+        .to_owned(),
     }
 }
 

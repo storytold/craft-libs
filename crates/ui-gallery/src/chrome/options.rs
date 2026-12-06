@@ -75,11 +75,14 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
         [Entry::new(Preview::CanvasApp, "Canvas app"), Entry::new(Preview::Components, "Components")],
         [Entry::new(Workspace::Components, "Components"), Entry::new(Workspace::Theme, "Theme")],
     );
+    let apps: Vec<Entry<Option<craft_theme::AppId>>> = std::iter::once(Entry::new(None, "All apps"))
+        .chain(viewer.theme_apps().into_iter().map(|id| Entry::new(Some(id.clone()), id.to_string())))
+        .collect();
     let scene_modes = SCENE_MODES.map(|mode| Entry::new(mode, scene_mode_label(mode)));
     let has_target = viewer.browser.target_story().is_some();
     let workspace = viewer.workspace;
     let mut more = None;
-    let Viewer { env, more_open, variants, preview, scene_mode, workspace: shown, picked_theme, show_edits, .. } = viewer;
+    let Viewer { env, more_open, variants, preview, scene_mode, workspace: shown, picked_theme, show_edits, app, .. } = viewer;
     Bar::new("Appearance", BarKind::Options)
         .trailing(|ui, _| {
             IconButton::command(IconId::new("undo"), GalleryCommands::ResetLayout).show(ui);
@@ -106,6 +109,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
                 }
                 Workspace::Theme => {
                     pick(ui, "Preview", preview, &previews);
+                    pick(ui, "App", app, &apps);
                     if *preview != Preview::Components {
                         Select::new("Shell mode", Bind::bound(&mut *scene_mode), &scene_modes).sizing(Sizing::Content).show(ui);
                     }
