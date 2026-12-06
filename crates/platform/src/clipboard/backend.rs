@@ -7,7 +7,7 @@ use super::convert::{trim_cr, uri_list};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::offer;
 #[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
-use super::types::{BITMAP, PDF, PNG, RGBA8, RTF, SVG};
+use super::types::{BITMAP, EPS, PDF, PNG, RGBA8, RTF, SVG};
 use super::types::{ClipboardError, ClipboardImage, Flavor};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::types::{HTML, TEXT, URI_LIST};
@@ -20,9 +20,9 @@ pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
 pub type TryLaterRead = Box<dyn FnOnce() -> Result<Option<Flavor>, ClipboardError> + Send>;
 
 /// [`ClipboardBackend::try_read_later`] for a backend whose bitmap read is slow (a full decode and an RGBA copy), and
-/// whose RTF, SVG, PDF and PNG reads wait for the source to send every byte.
+/// whose RTF, SVG, PDF, EPS and PNG reads wait for the source to send every byte.
 ///
-/// The formats before the first bitmap or encoded type (RTF, SVG, PDF or PNG) in `mimes` are read now. When `holds` says the clipboard has
+/// The formats before the first bitmap or encoded type (RTF, SVG, PDF, PNG, or EPS on macOS) in `mimes` are read now. When `holds` says the clipboard has
 /// that type, the returned closure opens a backend with `fresh` and reads `mimes` from that type on, so the transfer
 /// runs on the thread that calls the closure, and returns that read's error. An encoded type the clipboard does not
 /// have is skipped. A bitmap it does not have is still read now, as [`ClipboardBackend::read`] does, and the formats
@@ -39,7 +39,10 @@ pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     let mut start = 0;
     loop {
         let rest = &mimes[start..];
-        let Some(at) = rest.iter().position(|&mime| matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG)) else {
+        let Some(at) = rest.iter().position(|&mime| {
+            // EPS is read only on macOS; elsewhere it is passed to the read now, which finds nothing for it.
+            matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG) || (cfg!(target_os = "macos") && mime == EPS)
+        }) else {
             return Ok(read_now(backend.read(rest, limit)?));
         };
         if let Some(flavor) = backend.read(&rest[..at], limit)? {
@@ -294,6 +297,7 @@ impl ClipboardBackend for SystemClipboard {
                 // on Windows and X11; none on macOS).
                 SVG => offer::read_encoded(&mut self.offer, SVG, limit)?.map(|data| Flavor::new(SVG, data)),
                 PDF => offer::read_encoded(&mut self.offer, PDF, limit)?.map(|data| Flavor::new(PDF, data)),
+                EPS => offer::read_encoded(&mut self.offer, EPS, limit)?.map(|data| Flavor::new(EPS, data)),
                 PNG => offer::read_encoded(&mut self.offer, PNG, limit)?.map(|data| Flavor::new(PNG, data)),
                 BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
                 URI_LIST => {
