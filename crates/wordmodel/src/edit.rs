@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::para::{InlineObject, Run};
-use crate::props::{CharProps, ParaProps};
+use crate::props::{CharProps, ParaProps, VMerge};
 use crate::{Block, Blocks, DocError, Document, Paragraph, Part, PartKind, Path, Pos, Result, para_block};
 use crate::{Table, table::MAX_TABLE_DEPTH};
 
@@ -634,9 +634,54 @@ impl Document {
         n
     }
 
+    /// Whether `pos` is in a cell that a merged cell above covers: `Some` of the start of the merged
+    /// cell, where text typed there goes (a covered cell shows nothing and a file has no place for
+    /// what it holds), or `Some(None)` when that cell starts with something other than a paragraph.
+    /// `None` when the cell is not covered (a continuation with no cell above it is not, but cells nested in it may be).
+    fn covered_target(&self, pos: &Pos) -> Option<Option<Pos>> {
+        let mut blocks = self.story(pos.story)?;
+        let path: &[u32] = &pos.path.0;
+        for (depth, step) in pos.path.parent().chunks(3).enumerate() {
+            let [block, row, cell] = step else { return None };
+            let Some(Block::Table(t)) = blocks.get(*block as usize).map(|b| &**b) else { return None };
+            let (row, cell) = (*row as usize, *cell as usize);
+            let here = t.rows.get(row)?.cells.get(cell)?;
+            if here.props.vmerge == VMerge::Continue {
+                let (top, _) = t.vertical_extent(row, cell)?;
+                // A continuation with no merged cell above it is not covered: its own blocks stay editable,
+                // and a covered cell nested in them still counts.
+                let merged = t.cell_at_grid(top, t.grid_col(row, cell))?;
+                let head = t.rows.get(top)?.cells.get(merged)?;
+                if head.props.vmerge == VMerge::Restart {
+                    let first = head.blocks.first();
+                    return Some(first.filter(|b| matches!(***b, Block::Para(_))).map(|_| {
+                        let mut target: Vec<u32> = path[..depth * 3].to_vec();
+                        target.extend([*block, top as u32, merged as u32, 0]);
+                        Pos { story: pos.story, path: Path(target), off: 0 }
+                    }));
+                }
+            }
+            blocks = &here.blocks;
+        }
+        None
+    }
+
+    /// An object or a paragraph break can't be put in a covered cell, and isn't moved: an error.
+    fn refuse_covered(&self, pos: &Pos) -> Result<()> {
+        match self.covered_target(pos) {
+            Some(_) => Err(DocError::Invalid("this cell is under a merged cell, which holds paragraph breaks and objects".into())),
+            None => Ok(()),
+        }
+    }
+
     /// Insert plain text at `pos` (`\n` inside `s` is a manual line break; use
     /// [`Document::split_paragraph`] for paragraph breaks). Returns the position after it.
     pub fn insert_text(&mut self, pos: &Pos, s: &str, props: &CharProps) -> Result<Pos> {
+        match self.covered_target(pos) {
+            Some(Some(target)) => return self.insert_text(&target, s, props),
+            Some(None) => return self.refuse_covered(pos).map(|()| pos.clone()),
+            None => {}
+        }
         let p = self.para_mut(pos.story, &pos.path)?;
         let n = p.insert_text(pos.off, s, props)?;
         Ok(Pos { off: pos.off + n, ..pos.clone() })
@@ -644,6 +689,7 @@ impl Document {
 
     /// Insert an inline object at `pos`; returns the position after it.
     pub fn insert_object(&mut self, pos: &Pos, obj: InlineObject, props: &CharProps) -> Result<Pos> {
+        self.refuse_covered(pos)?;
         let p = self.para_mut(pos.story, &pos.path)?;
         p.insert_object(pos.off, obj, props)?;
         Ok(Pos { off: pos.off + crate::para::OBJ.len_utf8(), ..pos.clone() })
@@ -651,6 +697,7 @@ impl Document {
 
     /// Split the paragraph at `pos`; returns the start of the new (second) paragraph.
     pub fn split_paragraph(&mut self, pos: &Pos) -> Result<Pos> {
+        self.refuse_covered(pos)?;
         let i = pos.path.last();
         let tail = self.para_mut(pos.story, &pos.path)?.split_off(pos.off)?;
         let bl = self.container_mut(pos.story, &pos.path)?;
