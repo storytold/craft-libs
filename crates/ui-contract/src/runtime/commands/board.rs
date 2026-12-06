@@ -3,7 +3,7 @@
 
 use super::{
     AppCatalog, CommandChain, CommandGate, CommandInput, CommandScope, CommandSet, CommandState, EditCommands, FirePhase, FireSource, Fired,
-    ResolvedCommand, WindowShortcut, registry, yields_default,
+    QuitCommand, ResolvedCommand, WindowShortcut, registry, yields_default,
 };
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
@@ -166,8 +166,8 @@ pub(crate) struct Board {
     gens: Gens,
     /// Scoped commands waiting for their instance.
     queue: Vec<Fired>,
-    /// App-scope commands for the next `FrameOutput`.
-    out: Vec<Fired>,
+    /// App-scope commands for the next `FrameOutput`, with the viewport and pass that fired them.
+    out: Vec<(ViewportId, u64, Fired)>,
     /// The latest point-bearing clipboard request in each viewport.
     pending_pastes: HashMap<ViewportId, Fired>,
     /// The app's `CommandInput::paste_reads_clipboard`.
@@ -1350,7 +1350,37 @@ pub(crate) fn window_shortcuts(ctx: &Context) -> Arc<[(WindowShortcut, Chord)]> 
 
 /// The app-scope commands fired since the last call.
 pub(crate) fn take_fired(ctx: &Context) -> Vec<Fired> {
-    with(ctx, |board| std::mem::take(&mut board.out))
+    with(ctx, |board| std::mem::take(&mut board.out).into_iter().map(|(_, _, fired)| fired).collect())
+}
+
+/// Takes the app-scope commands fired by key events in the running viewport's pass, leaving non-key commands,
+/// other viewports' or passes' commands, and `QuitCommand` in the frame output. Each taken command is recorded
+/// as delivered.
+pub fn take_key_fired(ctx: &Context) -> Vec<Fired> {
+    if crate::runtime::measure::active(ctx) {
+        return Vec::new();
+    }
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    with(ctx, |board| {
+        let mut taken = Vec::new();
+        let mut keep = Vec::with_capacity(board.out.len());
+        for (entry_viewport, entry_pass, fired) in std::mem::take(&mut board.out) {
+            if entry_viewport == viewport
+                && entry_pass == pass_nr
+                && fired.source == FireSource::Key
+                && fired.place.is_some()
+                && QuitCommand::from_ref(&fired.command).is_none()
+            {
+                board.delivered.push(fired.clone());
+                taken.push(fired);
+            } else {
+                keep.push((entry_viewport, entry_pass, fired));
+            }
+        }
+        board.out = keep;
+        taken
+    })
 }
 
 /// The commands fired since the last call, whatever they were routed to, and from now on records them: the testing
@@ -1841,15 +1871,18 @@ fn queue(ctx: &Context, fired: Fired) {
     if to_app && fired.source == FireSource::Key && fired.phase != FirePhase::Release {
         focus::commit_focused(ctx);
     }
-    with(ctx, |board| if to_app { board.out.push(fired) } else { board.queue.push(fired) });
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    with(ctx, |board| push_routed(board, viewport, pass_nr, fired));
     // A scoped entry is taken next pass, so the root viewport runs one.
     repaint::request_of(ctx, ViewportId::ROOT);
 }
 
 /// An undo or redo a text part or editor had nothing to do for goes to the instance that declares the command or,
 /// with none, to the app command of the same id (11.3), when it is enabled there as its key would be: the gate and the
-/// modal rule hold, so an undo in a dialog's field never undoes the document under the dialog.
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand) {
+/// modal rule hold, so an undo in a dialog's field never undoes the document under the dialog. When `place` is `Some`,
+/// the fired entry keeps the originating key event's place so focused editors interleave it in event order.
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>) {
     let Some(command) = EditCommands::of(command) else { return };
     let command = CommandRef::from(command);
     // The focused component already declined the command: it answers for it no more.
@@ -1864,8 +1897,10 @@ pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand) 
     }
     // An app-scope command a modal layer's instance declares is delivered to that instance.
     let target = if app { resolved.instance } else { instance };
-    let fired = Fired { target, ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx)) };
-    with(ctx, |board| if fired.target.is_some() { board.queue.push(fired) } else { board.out.push(fired) });
+    let fired = Fired { target, place, ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx)) };
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    with(ctx, |board| push_routed(board, viewport, pass_nr, fired));
     repaint::request_of(ctx, ViewportId::ROOT);
 }
 
@@ -1913,17 +1948,22 @@ pub(crate) fn has_pending_paste(ctx: &Context, viewport: ViewportId) -> bool {
 }
 
 pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, content: super::ClipContent) {
+    let pass_nr = pass::pass_nr(ctx, viewport);
     with(ctx, |board| {
         if let Some(mut fired) = board.pending_pastes.remove(&viewport) {
             fired.pasted = Some(content);
-            if fired.target.is_some() {
-                board.queue.push(fired);
-            } else {
-                board.out.push(fired);
-            }
+            push_routed(board, viewport, pass_nr, fired);
         }
     });
     repaint::request_of(ctx, ViewportId::ROOT);
+}
+
+fn push_routed(board: &mut Board, viewport: ViewportId, pass_nr: u64, fired: Fired) {
+    if fired.target.is_none() || board.in_app_catalog(&fired.command) {
+        board.out.push((viewport, pass_nr, fired));
+    } else {
+        board.queue.push(fired);
+    }
 }
 
 /// `fire_from` for a surface that closes before its command runs, from the window under the modal layer `layer`
@@ -2012,8 +2052,8 @@ pub(crate) fn take<S>(ctx: &Context, instance: Option<Id>, app: bool, from_ref: 
     }
     with(ctx, |board| {
         let fired = if app {
-            let at = board.out.iter().position(|fired| from_ref(&fired.command).is_some())?;
-            board.out.remove(at)
+            let at = board.out.iter().position(|(_, _, fired)| from_ref(&fired.command).is_some())?;
+            board.out.remove(at).2
         } else {
             let at = board.queue.iter().position(|fired| fired.target == Some(instance) && from_ref(&fired.command).is_some())?;
             board.queue.remove(at)
