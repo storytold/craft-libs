@@ -2754,13 +2754,13 @@ dependencies = [
  "craft-dxf",
  "craft-eps",
  "craft-file-formats",
+ "craft-geom",
  "craft-image-codecs",
  "craft-pdf 0.1.0",
  "craft-raster-codecs",
  "craft-svg",
  "kurbo",
  "thiserror 2.0.21",
- "vectorcraft-geom",
 ]
 
 [[package]]
@@ -4373,7 +4373,9 @@ dependencies = [
 name = "craft-svg"
 version = "0.1.0"
 dependencies = [
+ "craft-geom",
  "craft-image-codecs",
+ "craft-pathops",
  "craft-xml",
  "data-url",
  "flate2",
@@ -4386,8 +4388,6 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "usvg 0.48.1",
- "vectorcraft-geom",
- "vectorcraft-pathops",
 ]
 
 [[package]]
