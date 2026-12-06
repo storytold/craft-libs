@@ -113,7 +113,9 @@ impl PanelId {
                 workspace == Workspace::Components
             }
             PanelId::Tokens => true,
-            PanelId::Preview | PanelId::Detail | PanelId::Problems | PanelId::AppSizes | PanelId::Basics | PanelId::Changes => workspace == Workspace::Theme,
+            PanelId::Preview | PanelId::Detail | PanelId::Problems | PanelId::AppSizes | PanelId::Basics | PanelId::Changes => {
+                workspace == Workspace::Theme
+            }
         }
     }
 

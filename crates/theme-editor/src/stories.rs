@@ -110,7 +110,12 @@ static EDITED: LazyLock<Vec<Change>> = LazyLock::new(|| {
     let seeded = apply(saved, &Edit::SetSeed { seed: Seed::Accent, color: craft_theme::Rgba::rgb(200, 60, 90) }).expect("an accent seed is valid");
     let pinned = apply(
         &seeded,
-        &Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Light, token: craft_theme::ColorToken::TextNormal, color: craft_theme::Rgba::rgb(20, 20, 30) },
+        &Edit::SetPin {
+            slot: PinSlot::theme(),
+            mode: Mode::Light,
+            token: craft_theme::ColorToken::TextNormal,
+            color: craft_theme::Rgba::rgb(20, 20, 30),
+        },
     )
     .expect("a text pin is valid");
     diff(saved, &pinned)
@@ -119,20 +124,20 @@ static EDITED: LazyLock<Vec<Change>> = LazyLock::new(|| {
 // A Revert on a row or Revert all sends its edit out; the story has no session to take it.
 #[story(Changes<'static>, covers = [], drive = Drive::Activate)]
 fn changes(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let _ = Changes::new(&EDITED).show(ui);
+    let _ = Changes::new(&EDITED, &FIRST.id).show(ui);
     StoryOutput::default()
 }
 
 // A built-in theme takes no edits: the buttons are off and the notice says why.
 #[story(Changes<'static>, covers = [])]
 fn changes_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let _ = Changes::new(&EDITED).read_only(Some(crate::editing::ReadOnly::Builtin)).show(ui);
+    let _ = Changes::new(&EDITED, &FIRST.id).read_only(ReadOnly::Builtin).show(ui);
     StoryOutput::default()
 }
 
 // No differences: the line says so and Revert all is off.
 #[story(Changes<'static>, covers = [])]
 fn changes_none(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let _ = Changes::new(&[]).show(ui);
+    let _ = Changes::new(&[], &FIRST.id).show(ui);
     StoryOutput::default()
 }
