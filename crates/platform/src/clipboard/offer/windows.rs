@@ -67,8 +67,11 @@ fn add(name: &str, bytes: &[u8]) -> bool {
 
 pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
     // The bitmap over white is made before arboard publishes, so the clipboard is reopened as soon
-    // as arboard closes it.
-    let opaque = plan.picture.as_ref().and_then(|picture| opaque_bmp(&picture.pixels));
+    // as arboard closes it. Only a write whose primary part is the picture adds it.
+    let opaque = match plan.primary() {
+        Some(Primary::Picture) => plan.picture.as_ref().and_then(|picture| opaque_bmp(&picture.pixels)),
+        _ => None,
+    };
     let (index, primary) = arboard_write(handle, plan)?;
     // Until the marker is on the clipboard, `owns` can't tell and the caller compares content.
     state.unmarked = true;
