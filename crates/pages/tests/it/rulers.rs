@@ -273,3 +273,21 @@ fn a_press_on_an_indent_marker_at_the_margin_edge_drags_the_marker() {
     assert!(dragged.get(), "the marker reported the drag");
     assert_eq!(edges.borrow().margins.left, 72.0, "the margin edge did not move");
 }
+
+/// With the indent markers at the margin (indent 0), a press beside them still grabs the margin edge.
+#[trial]
+fn the_margin_edge_is_grabbable_beside_indent_markers_at_the_margin() {
+    let edges = Rc::new(RefCell::new(PageEdges::new(Margins::uniform(72.0))));
+    let shown = Rc::clone(&edges);
+    let mut fixture = Fixture::new(move |ui| {
+        let full = craft_ui::testing::stage(ui);
+        let page = demo_placed(1, pos2(full.min.x + PAGE_AT.0, full.min.y + PAGE_AT.1)).remove(0);
+        let mut values = RulerValues::default();
+        PageRulers::new("Rulers", &page, Bind::bound(&mut *shown.borrow_mut()), Bind::bound(&mut values)).show_at(ui, full);
+    });
+    fixture.room(vec2(900.0, 600.0));
+    fixture.settle();
+    let marker = fixture.by_label(TextRulerWords::default().left_indent.as_str()).expect("the left indent marker").rect;
+    fixture.drag_at(pos2(marker.left() - 4.0, marker.center().y), vec2(20.0, 0.0));
+    assert!(edges.borrow().margins.left > 72.0, "the margin edge moved: {}", edges.borrow().margins.left);
+}
