@@ -46,8 +46,8 @@ const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"]
 const NOT_USED: &[u8] = b"Thumb";
 /// Deepest page tree read.
 const MAX_TREE_DEPTH: usize = 64;
-/// Most objects counted over the walks of every page: each page lists all it uses, so pages that
-/// share a large set of objects cost pages × objects.
+/// Most objects and links counted over the walks of every page: each page walks all it uses, so
+/// pages that share a large set of objects or long link lists cost pages × (objects + links).
 const MAX_PAGE_USES: usize = 1 << 23;
 /// Width of the numbers filled in once the layout is known.
 const WIDTH: usize = 10;
@@ -290,6 +290,13 @@ impl Graph<'_> {
     /// The objects reached from `starts` (themselves included), breadth first, not entering those
     /// `stop` names.
     fn reach(&self, starts: &[usize], stop: impl Fn(usize) -> bool) -> Vec<usize> {
+        let mut unlimited = usize::MAX;
+        self.reach_within(starts, stop, &mut unlimited).unwrap_or_default()
+    }
+
+    /// [`Self::reach`], taking one from `budget` for each object listed and for each link scanned
+    /// (repeated links and links to stopped objects included). `None` when the budget runs out.
+    fn reach_within(&self, starts: &[usize], stop: impl Fn(usize) -> bool, budget: &mut usize) -> Option<Vec<usize>> {
         let mut seen = HashSet::new();
         let mut queue: VecDeque<usize> = starts.iter().copied().filter(|n| *n < self.objects.len() && seen.insert(*n)).collect();
         let mut out = vec![];
@@ -298,13 +305,14 @@ impl Graph<'_> {
             out.push(n);
             links.clear();
             self.links(n, &mut links);
+            *budget = budget.checked_sub(1 + links.len())?;
             for &m in &links {
                 if !stop(m) && seen.insert(m) {
                     queue.push_back(m);
                 }
             }
         }
-        out
+        Some(out)
     }
 
     /// The outline hierarchy in display order, then its other dependencies.
@@ -419,8 +427,7 @@ fn plan(g: &Graph<'_>, trailer: &Dict, tree: &Tree) -> Result<(Plan, Vec<u32>), 
     let mut budget = MAX_PAGE_USES;
     let mut uses: Vec<Vec<usize>> = Vec::with_capacity(pages.len());
     for &p in pages {
-        let used = g.reach(&[p], |n| n != p && stop(n));
-        budget = budget.checked_sub(used.len()).ok_or_else(|| failed("the pages use too many objects between them"))?;
+        let used = g.reach_within(&[p], |n| n != p && stop(n), &mut budget).ok_or_else(|| failed("the pages use too many objects between them"))?;
         uses.push(used);
     }
     let first_page: Vec<usize> = uses.first().map_or(&[][..], Vec::as_slice).iter().copied().filter(|n| !taken.contains(n)).collect();

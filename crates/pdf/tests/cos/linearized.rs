@@ -707,6 +707,27 @@ fn pages_sharing_a_large_object_graph_are_refused() {
     assert!(matches!(&result, Err(CosError::Syntax { detail, .. }) if detail.contains("too many objects")), "{:?}", result.map(|b| b.len()));
 }
 
+/// 1,000 pages that all use one array repeating a single reference 9,000 times: each page uses
+/// only three objects, but walking them scans 9 million links, past the limit, so the document is
+/// refused instead.
+#[test]
+fn pages_sharing_a_long_repeated_link_list_are_refused() {
+    const LINKS: usize = 9_000;
+    const PAGES: usize = 1_000;
+    // 1 catalog, 2 page tree, 3 the array, 4 the object it repeats, then the pages.
+    let kids: Vec<String> = (0..PAGES).map(|i| format!("{} 0 R", 5 + i)).collect();
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj(format!("<< /Type /Pages /Kids [{}] /Count {PAGES} /MediaBox [0 0 200 300] >>", kids.join(" ")))
+        .obj(format!("[{}]", vec!["4 0 R"; LINKS].join(" ")))
+        .obj("<< /N 0 >>");
+    for _ in 0..PAGES {
+        pdf = pdf.obj("<< /Type /Page /Parent 2 0 R /Resources << /Shared 3 0 R >> >>");
+    }
+    let result = write_linearized(&open(pdf.build()), &SaveOptions::default());
+    assert!(matches!(&result, Err(CosError::Syntax { detail, .. }) if detail.contains("too many objects")), "{:?}", result.map(|b| b.len()));
+}
+
 /// qpdf's own linearization check, plain and encrypted.
 #[test]
 fn qpdf_checks_the_linearization() {
