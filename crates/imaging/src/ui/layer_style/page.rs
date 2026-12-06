@@ -55,8 +55,10 @@ impl PatternAngleGesture {
                         }
                     }
                     EditEvent::Cancel { id, before, .. } => {
-                        if let Some((_, angle)) = self.start.take().filter(|(started, _)| *started == *id) {
-                            *before = Some(Mixed::Same(angle));
+                        if let Some((_, angle)) = self.start.take().filter(|(started, _)| *started == *id)
+                            && let Some(rollback) = before
+                        {
+                            *rollback = Mixed::Same(angle);
                         }
                     }
                     EditEvent::Set { before, .. } => *before = Mixed::Same(stored),
