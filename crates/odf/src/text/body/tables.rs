@@ -77,6 +77,8 @@ pub(in crate::text) struct TableB {
     pub(in crate::text) shares: Vec<f32>,
     /// The table's width, points: what the shares divide.
     pub(in crate::text) room: Option<f32>,
+    /// A table standing off a margin (see `start_table`): the width its columns may add up to.
+    pub(in crate::text) reach: Option<f32>,
     /// It is in a cell, a frame or a column narrower than the page, whose width isn't known here.
     pub(in crate::text) contained: bool,
     /// Its alignment and width, and each row's height so far (see [`craft_flow::TableExtra`]).
@@ -134,6 +136,14 @@ impl TableB {
                 None => Vec::new(),
             }
         };
+        // Columns stating more than the table reaches are narrowed to it, so that it ends at the margin.
+        let mut widths = widths;
+        if let Some(reach) = self.reach {
+            let sum: f32 = widths.iter().sum();
+            if sum > reach {
+                widths.iter_mut().for_each(|w| *w = (*w * reach / sum).max(MIN_COLUMN));
+            }
+        }
         let mut rows = self.rows;
         share_edges(&mut rows);
         // A table whose cells all say "no line" draws none.
