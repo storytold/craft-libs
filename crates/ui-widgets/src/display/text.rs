@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 use crate::style::{ComponentStyle, StyleCx, TextLook, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
-use craft_theme::{Stateful, States, variant::Tone};
+use craft_theme::{Rgba, Stateful, States, variant::Tone};
 use egui::{Response, Vec2};
 
 #[cfg(feature = "suite")]
@@ -83,9 +83,9 @@ pub struct Text {
     #[style_key]
     #[prop]
     tone: Option<Tone>,
-    /// The colour from data or channel that inks the text in place of its shade and tone.
+    /// The colour from data or channel that inks the text in place of its shade and tone, read against the surface
+    /// the text sits on. It is resolved at paint, not in the style: a hue is no style key, having no `Eq` or `Hash`.
     #[prop]
-    #[allow(dead_code)] // P3(controls-w3): ct.C23
     hue: Option<crate::style::Hue>,
     /// The type role.
     #[style_key]
@@ -188,14 +188,7 @@ impl Text {
     }
 
     fn shaped<'a>(&self, run: TextRun<'a>, role: TypeRole) -> TextRun<'a> {
-        let wrap = match self.elide {
-            Elide::Off => Wrap::Wrap,
-            Elide::End => Wrap::Elide,
-            Elide::Middle => Wrap::ElideMiddle,
-            Elide::Start => Wrap::ElideStart,
-            Elide::Path => Wrap::ElidePath,
-        };
-        run.role(role).wrap(wrap)
+        run.role(role).wrap(self.elide.wrap())
     }
 }
 
@@ -294,7 +287,12 @@ impl Component for Text {
             ui.draw().doc(cx.content_rect, &self.doc());
             return;
         }
-        ui.draw().text(cx.content_rect, &self.run(cx.style.text.role, cx.resolved.label).color(cx.resolve(&cx.style.text.color)));
+        // A disabled text drops its hue, so the style's disabled ink shows.
+        let color = match self.hue.filter(|_| cx.resolved.enabled) {
+            Some(hue) => ui.with_style(cx.resolved.variant, |scx| scx.hue_ink(hue, Rgba::from(scx.surface(cx.env.surface()).fill))),
+            None => cx.resolve(&cx.style.text.color),
+        };
+        ui.draw().text(cx.content_rect, &self.run(cx.style.text.role, cx.resolved.label).color(color));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

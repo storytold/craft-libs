@@ -2,7 +2,7 @@
 
 use super::dress::{RowDress, SelectPicture};
 use crate::contract::{Entry, Props as _, TooltipSpec};
-use crate::list::{ListRow, ThumbAspect, ThumbSize};
+use crate::list::{HueTarget, ListRow, ThumbAspect, ThumbSize};
 use crate::runtime::env::Label;
 use craft_behavior::{DisplayOrder, ItemSource};
 use std::borrow::Cow;
@@ -19,9 +19,9 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
         EntryRows { entries, labels }
     }
 
-    /// The row of the entry at `at`: its label and icon as an option, checked when it is the `chosen` entry, a caption
-    /// for a heading, a separator row for a separator, the host's picture as the thumbnail at its aspect and its dress
-    /// over the rest.
+    /// The row of the entry at `at`: its label, in the entry's hue when it has one, and icon as an option, checked
+    /// when it is the `chosen` entry, a caption for a heading, a separator row for a separator, the host's picture as
+    /// the thumbnail at its aspect and its dress over the rest.
     pub(super) fn row<'r>(
         &self,
         at: usize,
@@ -38,6 +38,10 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
             return if entry.is_heading() { ListRow::new(self.labels[at].clone()).heading() } else { ListRow::separator() };
         };
         let row = ListRow::new(self.labels[at].clone()).option().check(chosen == Some(at)).enabled(entry.is_enabled());
+        let row = match entry.hue_of() {
+            Some(hue) => row.hue(hue, HueTarget::Label),
+            None => row,
+        };
         let row = match entry.icon_spec() {
             Some(icon) => row.icon(icon.clone()),
             None => row,
