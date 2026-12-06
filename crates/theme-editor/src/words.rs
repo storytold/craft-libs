@@ -1,24 +1,31 @@
 //! The words the theme panels use for tokens, sources, sizes and counts.
 
-use craft_theme::{ColorSource, ColorToken, Contrast, Mode, PinLayer, SizeLayer, SizeOrigin, SizeValue, StatusKind};
+use craft_theme::{AppId, ColorSource, ColorToken, Contrast, Mode, PinLayer, Size, SizeLayer, SizeOrigin, SizeValue, StatusKind};
 
-/// "Dark: 3 pairs below minimum" in Standard contrast, "Dark: 3 pairs fail" in High, which must meet every minimum.
-pub fn summary(mode: Mode, contrast: Contrast, count: usize) -> String {
-    let name = if mode == Mode::Light { "Light" } else { "Dark" };
+/// The count of a contrast job in words: "3 pairs below minimum" in Standard contrast, "3 pairs fail" in High, which
+/// must meet every minimum; `None` while the job runs.
+pub fn count_words(count: Option<usize>, contrast: Contrast) -> String {
+    let Some(count) = count else { return "Checking…".to_owned() };
     let pairs = if count == 1 { "1 pair".to_owned() } else { format!("{count} pairs") };
     match (count, contrast) {
-        (0, _) => format!("{name}: every pair meets its minimum"),
-        (1, Contrast::High) => format!("{name}: {pairs} fails"),
-        (_, Contrast::High) => format!("{name}: {pairs} fail"),
-        _ => format!("{name}: {pairs} below minimum"),
+        (0, _) => "Every pair meets its minimum".to_owned(),
+        (1, Contrast::High) => format!("{pairs} fails"),
+        (_, Contrast::High) => format!("{pairs} fail"),
+        _ => format!("{pairs} below minimum"),
     }
 }
 
-/// "Dark: checking…" while the contrast sweep of the shown draft runs.
-pub fn checking(mode: Mode) -> String {
-    let name = if mode == Mode::Light { "Light" } else { "Dark" };
-    format!("{name}: checking…")
+/// "Dark, High contrast, Compact", with the app's id first for an app section.
+pub fn appearance_words(app: Option<&AppId>, mode: Mode, contrast: Contrast, size: Size) -> String {
+    let app = app.map_or(String::new(), |app| format!("{app}: "));
+    let mode = if mode == Mode::Light { "Light" } else { "Dark" };
+    let contrast = if contrast == Contrast::High { "High contrast" } else { "Standard contrast" };
+    let size = if size == Size::Compact { "Compact" } else { "Comfortable" };
+    format!("{app}{mode}, {contrast}, {size}")
 }
+
+/// The label of the button that pins a failing pair's foreground to the nearest passing colour.
+pub const NEAREST_PASSING: &str = "Use nearest passing colour";
 
 /// The token's group as in `ColorTokens`: its first path segment.
 pub(crate) fn group_of(token: ColorToken) -> &'static str {

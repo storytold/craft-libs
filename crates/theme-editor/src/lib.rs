@@ -28,11 +28,11 @@ pub use drafts::Drafts;
 pub use layer::{AppLayerEditor, parse_sizes};
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
 pub use panels::{ThemePanel, ThemePanels};
-pub use problems::{Problems, ProblemsOutput};
+pub use problems::{Problems, ProblemsOutput, ShownAppearance};
 pub use rows::Row;
 pub use session::{EditRefused, SessionEdit, Sessions, ThemeSession, ThemeSource};
 pub use subject::{Pick, ThemeSubject, ThemeWorkspace, explained};
-pub use words::{checking, summary};
+pub use words::{appearance_words, count_words};
 
 /// The stories this crate registers for the integration binary.
 #[cfg(feature = "screen-testing")]

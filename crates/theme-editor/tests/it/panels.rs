@@ -6,15 +6,15 @@ use craft_behavior::GestureId;
 use craft_behavior::edit_history::Step;
 use craft_host::{AppInfo, Host, ManualJobs};
 use craft_theme::edit::{Edit, PinSlot};
-use craft_theme::report::contrast_report;
-use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId};
-use craft_theme_editor::{SessionEdit, ThemePanel, ThemePanels, ThemeWorkspace, checking, summary};
+use craft_theme::report::appearance_report;
+use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId, resolve};
+use craft_theme_editor::{SessionEdit, ThemePanel, ThemePanels, ThemeWorkspace, appearance_words, count_words};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::pending::finish_jobs;
 use craft_ui::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, trial};
 use egui::Vec2;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -25,8 +25,8 @@ const DRAG: GestureId = GestureId::new(1);
 /// The panel bodies by their props types.
 const PANELS: [(&str, &str); 3] = [("::TokensProps<", "Tokens"), ("::DetailProps<", "Detail"), ("::ProblemsProps<", "Problems")];
 
-fn appearance() -> Appearance {
-    Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false }
+fn appearance_of(contrast: Contrast) -> Appearance {
+    Appearance { mode: Mode::Dark, contrast, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false }
 }
 
 /// Tokens, Detail and Problems side by side over an editable library session, with a host whose jobs run only when a
@@ -35,26 +35,38 @@ struct Panels {
     fixture: Fixture,
     workspace: Rc<RefCell<ThemeWorkspace>>,
     theme: ThemeId,
+    /// The appearance the panels show: the table's request replaces it.
+    shown: Rc<Cell<Appearance>>,
 }
 
 impl Panels {
     fn new() -> Panels {
+        Panels::showing(Contrast::Standard)
+    }
+
+    fn showing(contrast: Contrast) -> Panels {
+        let shown = Rc::new(Cell::new(appearance_of(contrast)));
         let workspace = Rc::new(RefCell::new(ThemeWorkspace::new()));
         let theme = workspace.borrow_mut().sessions.open(library_session()).id().clone();
-        let (shown, id) = (Rc::clone(&workspace), theme.clone());
+        let (host, id, appearance) = (Rc::clone(&workspace), theme.clone(), Rc::clone(&shown));
         let mut fixture = Fixture::new(move |ui| {
-            let mut workspace = shown.borrow_mut();
-            let mut panels = ThemePanels::new(&mut workspace, &id, appearance());
+            let mut workspace = host.borrow_mut();
+            let mut panels = ThemePanels::new(&mut workspace, &id, appearance.get());
             Row::new().fill().show(ui, |ui, _| {
                 for panel in [ThemePanel::Tokens, ThemePanel::Detail, ThemePanel::Problems] {
                     panels.show(ui, panel);
                 }
             });
+            let out = panels.into_output();
+            if let Some(asked) = out.appearance {
+                appearance.set(Appearance { mode: asked.mode, contrast: asked.contrast, size: asked.size, ..appearance.get() });
+            }
+            workspace.apply(&id, out.edits);
         });
         let jobs = Arc::new(ManualJobs::new());
         fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs).build()));
         fixture.room(Vec2::new(1200.0, 700.0)).settle();
-        let mut panels = Panels { fixture, workspace, theme };
+        let mut panels = Panels { fixture, workspace, theme, shown };
         panels.finish_sweep();
         panels
     }
@@ -132,16 +144,94 @@ fn a_drag_builds_once_at_its_commit_and_an_undo_once() {
     assert_eq!(panels.builds(), 1, "an undo builds one");
 }
 
+/// The first text painted that starts with `text`.
+fn text_center(panels: &Panels, text: &str) -> egui::Pos2 {
+    panels.fixture.texts().iter().find(|painted| painted.text.starts_with(text)).unwrap_or_else(|| panic!("`{text}` is painted")).rect.center()
+}
+
+fn draft(panels: &Panels) -> Arc<craft_theme::ThemeDef> {
+    Arc::clone(&**panels.workspace.borrow().sessions.get(&panels.theme).expect("the session is open").draft())
+}
+
 #[trial]
-fn the_counts_read_checking_until_the_sweep_lands_while_the_list_is_current() {
+fn the_counts_read_checking_until_their_jobs_land_while_the_list_is_current() {
     let mut panels = Panels::new();
     panels.edit(SessionEdit::set(dim_text(40), "Text colour"));
     panels.frame();
-    assert!(panels.shows(&checking(Mode::Dark)), "the count line waits for the sweep");
+    assert!(panels.shows(&count_words(None, Contrast::Standard)), "the counts wait for their jobs");
     assert!(panels.shows("text.normal on "), "the list shows the new failing pair at once");
-    let draft = Arc::clone(&**panels.workspace.borrow().sessions.get(&panels.theme).expect("the session is open").draft());
     let warnings =
-        contrast_report(&draft).for_appearance(None, Mode::Dark, Contrast::Standard, Size::Compact).map_or(0, |found| found.warnings.len());
+        appearance_report(&draft(&panels), None, Mode::Dark, Contrast::Standard, Size::Compact).warnings.len();
     panels.finish_sweep();
-    assert!(panels.shows(&summary(Mode::Dark, Contrast::Standard, warnings)), "the count line reads the new sweep");
+    let row = appearance_words(None, Mode::Dark, Contrast::Standard, Size::Compact);
+    assert!(panels.shows(&row), "the table lists the shown appearance");
+    assert!(panels.shows(&count_words(Some(warnings), Contrast::Standard)), "the count reads the new draft");
+}
+
+#[trial]
+fn a_second_commit_before_the_jobs_finish_leaves_no_count_of_the_first_draft() {
+    let mut panels = Panels::new();
+    let count = |panels: &Panels| appearance_report(&draft(panels), None, Mode::Dark, Contrast::Standard, Size::Compact).warnings.len();
+    panels.edit(SessionEdit::set(dim_text(40), "Text colour"));
+    let first = count(&panels);
+    panels.frame();
+    panels.edit(SessionEdit::set(dim_text(200), "Text colour"));
+    let second = count(&panels);
+    panels.frame();
+    panels.finish_sweep();
+    let (wanted, stale) = (count_words(Some(second), Contrast::Standard), count_words(Some(first), Contrast::Standard));
+    assert!(panels.shows(&wanted), "the count of the second draft shows");
+    if stale != wanted {
+        assert!(!panels.shows(&stale), "no count of the first draft remains");
+    }
+}
+
+#[trial]
+fn the_fix_pins_the_pair_to_a_passing_colour_in_one_undo_step() {
+    let mut panels = Panels::new();
+    panels.edit(SessionEdit::set(dim_text(40), "Text colour"));
+    panels.finish_sweep();
+    let before = draft(&panels);
+    let appearance = panels.shown.get();
+    assert!(resolve(&before, appearance, None).warnings.iter().any(|check| check.fg == ColorToken::TextNormal), "the pair fails first");
+    let at = text_center(&panels, "text.normal on ");
+    panels.fixture.click_at(at);
+    panels.fixture.settle();
+    let at = text_center(&panels, "Use nearest passing colour");
+    panels.fixture.click_at(at);
+    panels.fixture.settle();
+    let after = draft(&panels);
+    assert!(!resolve(&after, appearance, None).warnings.iter().any(|check| check.fg == ColorToken::TextNormal), "the pair passes");
+    panels.undo();
+    assert_eq!(draft(&panels), before, "one undo restores the draft");
+}
+
+#[trial]
+fn the_fix_writes_the_high_contrast_layer_when_high_is_shown() {
+    let mut panels = Panels::showing(Contrast::High);
+    panels.finish_sweep();
+    let before = draft(&panels);
+    let appearance = panels.shown.get();
+    let Some(check) = resolve(&before, appearance, None).warnings.first().copied() else { return };
+    let at = text_center(&panels, &format!("{} on {}", check.fg.path(), check.bg.path()));
+    panels.fixture.click_at(at);
+    panels.fixture.settle();
+    let at = text_center(&panels, "Use nearest passing colour");
+    panels.fixture.click_at(at);
+    panels.fixture.settle();
+    let after = draft(&panels);
+    assert!(after.high_contrast.get(Mode::Dark).colors.contains_key(&check.fg), "the pin is in the High layer");
+    assert_eq!(after.pins, before.pins, "the standard layer is unchanged");
+}
+
+#[trial]
+fn a_row_of_the_table_shows_its_appearance() {
+    let mut panels = Panels::new();
+    panels.finish_sweep();
+    let row = appearance_words(None, Mode::Dark, Contrast::High, Size::Comfortable);
+    let at = text_center(&panels, &row);
+    panels.fixture.click_at(at);
+    panels.fixture.settle();
+    let shown = panels.shown.get();
+    assert_eq!((shown.contrast, shown.size), (Contrast::High, Size::Comfortable), "the click asks for that appearance");
 }

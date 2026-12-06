@@ -64,6 +64,13 @@ impl<'a> IntoIterator for &'a ContrastReport {
     }
 }
 
+/// Resolves `theme` for `app` (the theme itself for `None`) in one appearance and collects the warnings.
+pub fn appearance_report(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast: Contrast, size: Size) -> AppearanceReport {
+    let appearance = Appearance { mode, contrast, size, text_size: TextSize::Small, reduced_motion: false };
+    let warnings = resolve(theme, appearance, app).warnings;
+    AppearanceReport { app: app.cloned(), appearance, warnings }
+}
+
 /// Resolves `theme` for every app × mode it has × contrast × size and collects the warnings.
 ///
 /// This calls [`resolve`] `(1 + apps) × modes × 4` times; the caller schedules that cost.
@@ -79,9 +86,7 @@ pub fn contrast_report(theme: &ThemeDef) -> ContrastReport {
         for &mode in modes {
             for contrast in [Contrast::Standard, Contrast::High] {
                 for size in [Size::Compact, Size::Comfortable] {
-                    let appearance = Appearance { mode, contrast, size, text_size: TextSize::Small, reduced_motion: false };
-                    let warnings = resolve(theme, appearance, app).warnings;
-                    appearances.push(AppearanceReport { app: app.cloned(), appearance, warnings });
+                    appearances.push(appearance_report(theme, app, mode, contrast, size));
                 }
             }
         }
