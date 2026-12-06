@@ -429,6 +429,82 @@ fn a_handed_over_log_rotates_on_the_next_start() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A side-by-side instance that hands over keeps its pid log's lock, so another start does not prune
+// that log while it is written, and a replacement with the same pid (a Unix restart) appends to
+// the log instead of truncating the failed run's records.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_restart_under_the_same_pid_keeps_the_instance_log() {
+    use log::Log;
+    let dir = temp_dir("pid-restart");
+    let record = |logger: &AppLogger, msg: &'static str| {
+        logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("{msg}")).build());
+    };
+    let primary = rotate(&dir, NAMES).expect("primary start");
+    let instance = dir.join(format!("photocraft-{}.log", std::process::id()));
+    let second = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(second.attach_dir(&dir).expect("attach"), instance);
+    record(&second, "the run that failed");
+    second.hand_over();
+
+    // Finished instance logs newer than the handed-over one: pruning keeps only KEEP of them.
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    File::options().write(true).open(&instance).expect("open").set_modified(old).expect("age");
+    for n in 1..=KEEP + 1 {
+        std::fs::write(dir.join(format!("photocraft-{}.log", u32::MAX - u32::try_from(n).expect("n"))), "done").expect("write");
+    }
+    let lock = File::options().read(true).write(true).open(dir.join(format!("photocraft-{}.lock", std::process::id()))).expect("lock");
+    assert!(!try_hold(&lock).expect("try lock"), "a handed-over instance log stays locked, so no other start prunes it");
+    drop(lock);
+    // An `exec` closes the old image's lock before the replacement reopens the log; a start
+    // pruning in between leaves this process's log alone.
+    drop(second);
+    prune_instance_logs(&dir, NAMES);
+    assert!(instance.exists(), "this process's own instance log is not pruned");
+
+    let replacement = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(replacement.attach_dir(&dir).expect("attach again"), instance);
+    record(&replacement, "the replacement run");
+    let text = read(&instance);
+    assert!(text.contains("photocraft: the run that failed\n"), "{text}");
+    assert!(text.ends_with("photocraft: the replacement run\n"), "{text}");
+    drop((primary, replacement));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A file appended to counts the bytes it already holds toward the size cap.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_appended_file_counts_its_bytes_toward_the_cap() {
+    let dir = temp_dir("append-cap");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("photocraft-1.log");
+    std::fs::write(&path, "12345678\n").expect("write");
+    let mut sink = Sink::new(16);
+    sink.attach(File::options().append(true).open(&path).expect("open"));
+    sink.write("abcdefghij\n");
+    assert_eq!(read(&path), "12345678\nlog file reached 16 bytes; later records go to standard error only\n");
+    drop(sink);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A restart that fails to start the replacement takes the owner lock back, so the next start
+// writes its own pid log and leaves this run's live log in place.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_restart_takes_the_log_back() {
+    let dir = temp_dir("take-back");
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(first.attach_dir(&dir).expect("attach"), dir.join(NAMES.file()));
+    first.hand_over();
+    assert!(first.take_back(), "nobody else holds the lock");
+    let next = rotate(&dir, NAMES).expect("next start");
+    assert_eq!(next.path, dir.join(format!("photocraft-{}.log", std::process::id())));
+    assert!(!dir.join("photocraft.1.log").exists(), "the live log was not rotated away");
+    drop((first, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_poisoned_sink_still_logs() {
     use log::Log;

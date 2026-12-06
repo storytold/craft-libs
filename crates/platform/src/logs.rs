@@ -213,7 +213,9 @@ fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
         let lock = open_lock(&dir.join(names.instance_lock(pid)))?;
         let held = try_hold(&lock).unwrap_or(false);
         let path = dir.join(names.instance_log(pid));
-        let file = File::create(&path)?;
+        // Appended to, never truncated: on Unix a restart keeps its pid, and the run it replaces
+        // wrote this file.
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
         return Ok(LogFile { path, file, owner: held.then_some(lock) });
     }
     // This start holds the owner lock (or the file system has no locks).
@@ -236,8 +238,11 @@ fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
 fn prune_instance_logs(dir: &Path, names: LogNames) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut finished: Vec<(SystemTime, u32)> = Vec::new();
+    // This process's own log is never pruned: after a Unix `exec` restart its lock is released
+    // until the replacement reopens the log.
+    let own = std::process::id();
     for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| names.instance_pid(n)) else { continue };
+        let Some(pid) = entry.file_name().to_str().and_then(|n| names.instance_pid(n)).filter(|&pid| pid != own) else { continue };
         // A missing lock file means nobody holds it; an unknown lock state counts as running.
         let running = match OpenOptions::new().read(true).write(true).open(dir.join(names.instance_lock(pid))) {
             Ok(lock) => !try_hold(&lock).unwrap_or(false),
@@ -312,11 +317,12 @@ pub struct LogFile {
     owner: Option<File>,
 }
 
-/// Open a fresh, empty log file in `dir` (created if missing).
+/// Open a log file in `dir` (created if missing).
 ///
 /// Normally the previous logs shift up one (`.log` → `.1.log` → … → `.<KEEP>.log`, the oldest
-/// dropped). While another instance holds the owner lock, the chain is left alone and this start
-/// writes `<stem>-<pid>.log`: rotating would move that instance's live log away. Instance logs of
+/// dropped) and the file is fresh and empty. While another instance holds the owner lock, the
+/// chain is left alone and this start appends to `<stem>-<pid>.log`: rotating would move that
+/// instance's live log away. Instance logs of
 /// exited instances are pruned to the newest [`KEEP`]. On a file system without locks every start
 /// rotates. [`ROTATE_LOCK`] serialises two starts at once.
 #[cfg(not(target_arch = "wasm32"))]
@@ -378,7 +384,7 @@ impl Sink {
         }
     }
 
-    /// Start writing to `file`: first the kept lines, then, if any were dropped, the line
+    /// Start writing to `file`, counting the bytes it already holds toward `max_bytes`: first the kept lines, then, if any were dropped, the line
     /// `{n} earlier log lines were dropped before the log file was opened\n`. A line that would
     /// take the file past `max_bytes` is replaced by
     /// `log file reached {max_bytes} bytes; later records go to standard error only\n` and nothing
@@ -386,6 +392,8 @@ impl Sink {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn attach(&mut self, file: File) {
         // pc: apps/photocraft/src/logging.rs:280
+        // A file appended to (a restart's instance log) counts the bytes it already holds.
+        self.written = file.metadata().map_or(0, |m| m.len());
         self.file = Some(file);
         for line in std::mem::take(&mut self.pending) {
             self.append(&line);
@@ -420,7 +428,19 @@ pub struct AppLogger {
     sink: Mutex<Sink>,
     /// The lock marking the attached file as in use (see [`rotate`]); held until exit.
     #[cfg(not(target_arch = "wasm32"))]
-    owner: Mutex<Option<File>>,
+    owner: Mutex<Option<HeldLock>>,
+}
+
+/// The lock an [`AppLogger`] took with its file.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct HeldLock {
+    file: File,
+    /// The owner lock of `<app>.log`, which [`AppLogger::hand_over`] unlocks; an instance lock of
+    /// `<app>-<pid>.log` stays held.
+    shared: bool,
+    /// Unlocked by [`AppLogger::hand_over`] and not yet taken back.
+    handed_over: bool,
 }
 
 impl AppLogger {
@@ -446,7 +466,8 @@ impl AppLogger {
         match rotate(dir, self.names) {
             Ok(LogFile { path, file, owner }) => {
                 self.sink.lock().unwrap_or_else(PoisonError::into_inner).attach(file);
-                *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = owner;
+                let shared = path == dir.join(self.names.file());
+                *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = owner.map(|file| HeldLock { file, shared, handed_over: false });
                 Ok(path)
             }
             Err(e) => {
@@ -463,16 +484,36 @@ impl AppLogger {
     }
 
     /// Hand the log over to a new instance of the app that this one is about to start in its
-    /// place (a restart): unlock and drop this instance's owner lock, keeping the log file open
-    /// and the sink unchanged. Records keep going to the file if starting the replacement fails.
-    /// When this instance writes `<app>.log`, the new instance's [`Self::attach_dir`] renames
-    /// it to `<app>.1.log`, where this instance's later records also go. An instance writing
-    /// `<app>-<pid>.log` only frees its own log. Call this after [`Self::attach_dir`] has returned.
+    /// place (a restart): unlock this instance's owner lock, keeping the log file open and the
+    /// sink unchanged. Records keep going to the file if starting the replacement fails; call
+    /// [`Self::take_back`] then. When this instance writes `<app>.log`, the new instance's
+    /// [`Self::attach_dir`] renames it to `<app>.1.log`, where this instance's later records also
+    /// go. An instance writing `<app>-<pid>.log` keeps that log's lock until it exits, so no other
+    /// start prunes the log while it is written; a replacement with the same pid (a Unix `exec`)
+    /// appends to it. Call this after [`Self::attach_dir`] has returned.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn hand_over(&self) {
-        if let Some(lock) = self.owner.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            // Unlocked before it is closed: Windows may release the lock of a closed handle later.
-            let _ = lock.unlock();
+        if let Some(held) = self.owner.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
+            && held.shared
+            && !held.handed_over
+        {
+            let _ = held.file.unlock();
+            held.handed_over = true;
+        }
+    }
+
+    /// Starting the replacement after [`Self::hand_over`] failed: lock `<app>.log` again, so the
+    /// next start writes `<app>-<pid>.log` instead of rotating this instance's live log away.
+    /// Returns `false` when another instance took the lock in the meantime.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn take_back(&self) -> bool {
+        match self.owner.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            Some(held) if held.handed_over => {
+                let taken = try_hold(&held.file).unwrap_or(false);
+                held.handed_over = !taken;
+                taken
+            }
+            _ => true,
         }
     }
 }
