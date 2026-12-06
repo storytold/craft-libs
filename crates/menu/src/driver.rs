@@ -378,10 +378,13 @@ impl NativeMenu {
     /// clicks wait for [`NativeMenu::take_clicks`].
     ///
     /// The window host's input filter owns the edits to egui's input (`ctx`'s [`WindowHost`]): this hands it the
-    /// key equivalents, for the window that has the keys ([`WindowHost::key_window`]), and whether a native menu is
-    /// open. They reach the frame that is running: called before the frame (eframe's `App::raw_input_hook`), the
-    /// filter reads them when the frame's input is taken; called inside it (`App::update`), the filter repeats the
-    /// pass with them in its input.
+    /// key equivalents, and whether a native menu is open. A key press goes to [`WindowHost::key_equivalent_window`]:
+    /// the window that has the keys, or the main window when that is a tool window where no text field has the keys.
+    /// The main window then gets the press and its release, since the key-up reaches the tool window. ⌘C and ⌘X as
+    /// [`ClipboardKeys::Egui`] events, and every key while [`Gate::recording_shortcut`] is on, go to the window that
+    /// has the keys ([`WindowHost::key_window`]). They reach the frame that is running: called before the
+    /// frame (eframe's `App::raw_input_hook`), the filter reads them when the frame's input is taken; called inside it
+    /// (`App::update`), the filter repeats the pass with them in its input.
     /// A click or Escape in the window closes an open native menu. AppKit can deliver it to the
     /// window while the menu is still open (asynchronous menu presentation), so while the backend reports one
     /// open, the filter takes the click or Escape out of the input: it closes the menu without starting a canvas
@@ -424,20 +427,25 @@ impl NativeMenu {
         std::mem::take(&mut self.opened)
     }
 
-    /// `tap`: a press and its release, for a click that stands for the key (no key-up follows).
+    /// `tap`: a press and its release, for a click that stands for the key (no key-up follows). A press that goes to
+    /// another window than the one with the keys is a tap too: its key-up reaches the window with the keys.
     fn add_key(&mut self, host: &WindowHost, chord: &Chord, tap: bool) {
         let clipboard = self.clipboard == ClipboardKeys::Egui && chord.mods == Mods::CMD && !self.gate.recording_shortcut;
-        let equivalent = match chord.key {
-            Key::C if clipboard => KeyEquivalent::Copy,
-            Key::X if clipboard => KeyEquivalent::Cut,
+        let key_window = host.key_window();
+        let (equivalent, to) = match chord.key {
+            Key::C if clipboard => (KeyEquivalent::Copy, key_window),
+            Key::X if clipboard => (KeyEquivalent::Cut, key_window),
             Key::V if clipboard => {
                 self.paste = true;
                 return;
             }
-            _ if tap => KeyEquivalent::Tap(*chord),
-            _ => KeyEquivalent::Press(*chord),
+            _ if self.gate.recording_shortcut => (if tap { KeyEquivalent::Tap(*chord) } else { KeyEquivalent::Press(*chord) }, key_window),
+            _ => {
+                let to = host.key_equivalent_window();
+                (if tap || to != key_window { KeyEquivalent::Tap(*chord) } else { KeyEquivalent::Press(*chord) }, to)
+            }
         };
-        host.key_equivalent(host.key_window(), equivalent);
+        host.key_equivalent(to, equivalent);
     }
 
     /// The commands clicked since the last call that the gate ([`NativeMenu::set_gate`]) allows

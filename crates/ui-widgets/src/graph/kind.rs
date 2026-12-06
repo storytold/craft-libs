@@ -101,6 +101,9 @@ pub enum PortLabels {
     Hidden,
     /// Beside each port while the pointer is over the node.
     OnHover,
+    /// Outward from each port, outside the node, while the pointer is over the node: the graph paints them over every
+    /// node, so a name reaches past the card into the space beside it.
+    Outside,
 }
 
 /// A node's header: a data-tone band with a rule under it, the elided title in it and the icon at its end.
@@ -113,12 +116,21 @@ pub struct NodeHeader {
     pub height: f32,
     /// The icon at the band's end.
     pub icon: Option<IconSpec<'static>>,
+    /// The band lies over the top of the body instead of above it, and clears while the pointer is over the node, so
+    /// the whole body shows (a node's picture).
+    pub overlay: bool,
 }
 
 impl NodeHeader {
     /// A header band of `tone`, `height` document units high.
     pub fn new(tone: DataColor, height: f32) -> Self {
-        NodeHeader { tone, height, icon: None }
+        NodeHeader { tone, height, icon: None, overlay: false }
+    }
+
+    /// The band lies over the top of the body and clears while the pointer is over the node.
+    #[must_use]
+    pub fn overlay(self) -> Self {
+        NodeHeader { overlay: true, ..self }
     }
 
     /// The header shows `icon` at its end.
@@ -136,12 +148,21 @@ pub struct NodeFooter<'a> {
     pub text: &'a str,
     /// The footer's height, in document units.
     pub height: f32,
+    /// The caption sits outside the card, under its bottom edge, and takes none of the card's height: the graph paints
+    /// it over every node.
+    pub below: bool,
 }
 
 impl<'a> NodeFooter<'a> {
     /// A footer of `text`, `height` document units high.
     pub fn new(text: &'a str, height: f32) -> Self {
-        NodeFooter { text, height }
+        NodeFooter { text, height, below: false }
+    }
+
+    /// The caption sits under the card, outside it.
+    #[must_use]
+    pub fn below(self) -> Self {
+        NodeFooter { below: true, ..self }
     }
 }
 

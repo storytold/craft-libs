@@ -108,7 +108,7 @@ impl<'a> OverlayUi<'a> {
         // A closed popup that no longer fades runs nothing: no container run for each closed popup of every pass.
         if !open && !motion::layer_fading(self.ctx, sub(popup.id, "presence")) {
             if overlay.role != LayerRole::InPlaceEditor {
-                with_popups(self.ctx, |popups| popups.anchors.push((self.owner, PopupShown { id: popup.id, kind: overlay.popup, open })));
+                with_popups(self.ctx, |popups| popups.anchor(self.owner, PopupShown { id: popup.id, kind: overlay.popup, open }));
             }
             forget_layer(self.ctx, popup.id, owner);
             return None;
@@ -166,7 +166,7 @@ impl<'a> OverlayUi<'a> {
         let ctx = self.ctx.clone();
         with_popups(&ctx, |popups| {
             if reported {
-                popups.anchors.push((self.owner, PopupShown { id: popup.id, kind, open }));
+                popups.anchor(self.owner, PopupShown { id: popup.id, kind, open });
             }
             popups.layers.push(PopupLayer { id: popup.id, open, closed: None });
         });
@@ -191,7 +191,7 @@ impl<'a> OverlayUi<'a> {
         }
         if open {
             if reported {
-                with_popups(self.ctx, |popups| popups.shown.push((self.owner, popup.id)));
+                with_popups(self.ctx, |popups| popups.mark_shown(self.owner));
             }
             if let Some(reason) = closed {
                 self.closed.push((popup.id, reason));

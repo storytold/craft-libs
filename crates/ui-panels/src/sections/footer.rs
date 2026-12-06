@@ -487,6 +487,10 @@ pub struct FooterButton {
     stays_open: bool,
     last: bool,
     armed_after: Option<f64>,
+    /// Its place in a row from the start edge, the same on every OS (`fixed_place`).
+    fixed_place: Option<u8>,
+    /// Initial focus lands on it and Enter activates no button of its footer (`focus_without_enter`).
+    focus_without_enter: bool,
 }
 
 impl FooterButton {
@@ -523,7 +527,27 @@ impl FooterButton {
             stays_open: false,
             last: false,
             armed_after: None,
+            fixed_place: None,
+            focus_without_enter: false,
         }
+    }
+
+    /// Stands the button at `place` in a row, counted from the start edge, on every OS whatever its role. A row whose
+    /// buttons all have a place stands them by it; otherwise the places are ignored. A column ignores them. The
+    /// unsaved-changes question asks in one order everywhere with them; apps cannot set them.
+    #[must_use]
+    pub(crate) const fn fixed_place(mut self, place: u8) -> Self {
+        self.fixed_place = Some(place);
+        self
+    }
+
+    /// Initial focus lands on this button instead of the default one, and Enter activates no button of its footer,
+    /// this one included, while its dialog is the top modal: a click, a letter or Space on the focused button answers.
+    /// For a question whose proceeding answer destroys (Revert), which no Enter may answer.
+    #[must_use]
+    pub(crate) const fn focus_without_enter(mut self) -> Self {
+        self.focus_without_enter = true;
+        self
     }
 
     /// Associates a generated button with the dialog body that handles it.
@@ -659,6 +683,39 @@ enum Content {
     Body,
     Actions(Vec<FooterAction>),
     Buttons(Vec<FooterButton>),
+}
+
+/// The indexes of `buttons` in display order: by role ([`display_order`]), or by their fixed places when every button of
+/// a row has one.
+fn button_order(buttons: &[FooterButton], roles: &[DialogRole], windows: bool, column: bool) -> Vec<usize> {
+    let mut order = display_order(roles, windows, column);
+    if !column && buttons.iter().all(|button| button.fixed_place.is_some()) {
+        order.sort_by_key(|&at| buttons[at].fixed_place);
+    }
+    order
+}
+
+/// The button Enter activates, the first live `Accept` one, and the button initial focus lands on: a live button marked
+/// `focus_without_enter`, else the Enter one. A footer with a button so marked has no Enter button.
+fn enter_and_focus(buttons: &[FooterButton], armed_for: f64) -> (Option<usize>, Option<usize>) {
+    let holds_enter = buttons.iter().any(|button| button.focus_without_enter);
+    let enter_at = if holds_enter { None } else { buttons.iter().position(|button| button.role == DialogRole::Accept && button.live(armed_for)) };
+    let focus_at = buttons.iter().position(|button| button.focus_without_enter && button.live(armed_for)).or(enter_at);
+    (enter_at, focus_at)
+}
+
+/// Holds Enter with every combination of modifiers for the footer `owner` and drops it, so no button of the footer
+/// takes it, the focused one included: a chord matches its modifiers exactly, and a focused button takes Shift+Enter or
+/// Alt+Enter the key table leaves unbound, and Cmd+Enter (Ctrl+Enter off macOS) as a forced submit.
+// A capture lapses only when it is not renewed, so Enter stays held for one frame after the question closes, as the
+// footer's letter captures already are.
+fn hold_enter(ctx: &Context, owner: Id) {
+    for bits in 0..16_u8 {
+        let mods = Mods { cmd: bits & 1 != 0, ctrl: bits & 2 != 0, alt: bits & 4 != 0, shift: bits & 8 != 0 };
+        let enter = Chord::new(mods, Key::Enter);
+        keys::capture(ctx, owner, enter);
+        keys::take_claimed(ctx, owner, enter);
+    }
 }
 
 /// The indexes of `roles` in display order: by role rank, and in the given order within a rank. A column puts
@@ -818,16 +875,18 @@ impl FooterBar {
                 // A text part does not own modified chords, so a focused field does not stop a button's chord.
                 let chorded = crate::runtime::overlay::drawing_top_modal(&ctx);
                 let os = crate::runtime::windows::os_of(&ctx);
-                // Initial focus lands on the first enabled Accept button on every OS.
+                // Initial focus lands on the first enabled Accept button on every OS, which Enter activates, unless a
+                // button takes the focus without Enter (Cancel of the revert question): then Enter activates none.
                 let armed_for = Env::of(&*ui).get::<ArmedFor>().0;
-                let default_at = buttons.iter().position(|button| button.role == DialogRole::Accept && button.live(armed_for));
+                let (default_at, focus_at) = enter_and_focus(buttons, armed_for);
+                let holds_enter = buttons.iter().any(|button| button.focus_without_enter);
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
                 let buttons_id = bar.resolved.id;
                 // Shows the buttons. With `base`, each takes its id from it (`member_id`); `measured` shows them only to
                 // measure the line, so no chord is held or taken.
                 let place = |ui: &mut Ui, shown: &mut Shown, base: Option<Id>, measured: bool| {
-                    let mut order = display_order(&roles, os == Os::Windows, column);
+                    let mut order = button_order(buttons, &roles, os == Os::Windows, column);
                     // Stable: the buttons that stand last keep their order after the rest.
                     order.sort_by_key(|&at| column && buttons[at].last);
                     for at in order {
@@ -856,7 +915,7 @@ impl FooterBar {
                         if let Some(letter) = button.letter {
                             widget = widget.access_key(letter.to_ascii_uppercase());
                         }
-                        if default_at == Some(at) {
+                        if focus_at == Some(at) {
                             widget = widget.default_stop();
                         }
                         if let Some(base) = base {
@@ -882,6 +941,9 @@ impl FooterBar {
                                 shown.picked = Some(at);
                             }
                         }
+                    }
+                    if holds_enter && chorded && !measured && !ui.is_sizing_pass() {
+                        hold_enter(&ctx, owner);
                     }
                 };
                 if let Some(leading) = leading.as_mut() {

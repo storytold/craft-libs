@@ -241,6 +241,7 @@ craft-i18n-build = { workspace = true, optional = true }
 craft-pbr = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
 craft-media-catalog = { workspace = true, optional = true }
+craft-tablet = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -780,6 +781,7 @@ platform-pointer = ["platform", "craft-platform/pointer"]
 platform-screen = ["platform", "craft-platform/screen"]
 platform-testing = ["platform", "craft-platform/testing"]
 platform-usage = ["platform", "craft-platform/usage"]
+platform-watch-events = ["platform", "craft-platform/watch-events"]
 
 plist = ["dep:craft-plist"]
 
@@ -909,6 +911,8 @@ svg-tree-system-fonts = ["svg", "craft-svg/tree-system-fonts"]
 svg-tree-text = ["svg", "craft-svg/tree-text"]
 
 table = ["dep:craft-table", "keymap"]
+
+tablet = ["dep:craft-tablet"]
 
 tar = ["dep:craft-tar"]
 tar-serde = ["tar", "craft-tar/serde"]
