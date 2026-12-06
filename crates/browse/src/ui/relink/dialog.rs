@@ -204,6 +204,8 @@ pub struct RelinkOptions {
     pub search_line: RelinkSearchLine,
     /// The rows the missing table and the candidate list show before they scroll; `None` (the default) for all.
     pub rows_shown: Option<u16>,
+    /// The preview's width and height in points; `None` (the default) for the preview's own size.
+    pub preview_size: Option<(u16, u16)>,
 }
 
 impl RelinkOptions {
@@ -246,6 +248,13 @@ impl RelinkOptions {
     #[must_use]
     pub fn rows_shown(mut self, rows: u16) -> Self {
         self.rows_shown = Some(rows);
+        self
+    }
+
+    /// Shows the preview `width` by `height` points, the picture fitted in it (production FilmCraft's 192 by 108).
+    #[must_use]
+    pub fn preview_size(mut self, width: u16, height: u16) -> Self {
+        self.preview_size = Some((width, height));
         self
     }
 
@@ -342,6 +351,7 @@ impl Default for RelinkOptions {
             app_options: Vec::new(),
             search_line: RelinkSearchLine::Split,
             rows_shown: None,
+            preview_size: None,
         }
     }
 }
@@ -806,6 +816,8 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> StackDialog for RelinkDialog<
         let cancel = (Action::Cancel, FooterButton::new(common.cancel.clone(), DialogRole::Cancel).key("cancel"));
         let link =
             (Action::Link, FooterButton::new(link_label.clone(), DialogRole::Accept).stays_open(open || host_runs).enabled(link_enabled).key("link"));
+        // The host's Link keeps its accent in a row at the start edge, as production FilmCraft's did.
+        let link = if host_runs { (link.0, link.1.accented(true)) } else { link };
         let actions = if host_runs {
             // Each action applies at once: no Done, and Cancel before Locate… and Link, which act on the selected row.
             vec![offline_all, offline, cancel, locate, link]
@@ -817,7 +829,8 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> StackDialog for RelinkDialog<
             actions.extend([cancel, link]);
             actions
         };
-        let buttons: Vec<FooterButton> = actions.iter().map(|(_, button)| button.clone()).collect();
+        // A row at the start edge keeps the dialog's own order (`DialogFooterLook::Start`).
+        let buttons: Vec<FooterButton> = actions.iter().zip(0u8..).map(|((_, button), place)| button.clone().start_place(place)).collect();
 
         let dialog = Dialog::new(words.title.clone())
             .collection_body()
@@ -1440,8 +1453,20 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> Model<K> {
             }
             _ => PreviewState::Failed(words.no_preview.clone()),
         };
-        let pane = PreviewPane::state(words.preview.clone(), state, &PreviewView::fitting()).sizing(Sizing::Content);
-        keyed(self.key.as_deref(), pane, "preview").show(ui);
+        let pane = PreviewPane::state(words.preview.clone(), state, &PreviewView::fitting());
+        match self.options.preview_size.filter(|(width, height)| *width > 0 && *height > 0) {
+            Some((width, height)) => {
+                let mut pane = Some(pane.sizing(Sizing::FillWidth).aspect(f32::from(width) / f32::from(height)));
+                Stack::new().width(LeastWidth::Points(width)).show(ui, |ui, _| {
+                    if let Some(pane) = pane.take() {
+                        keyed(self.key.as_deref(), pane, "preview").show(ui);
+                    }
+                });
+            }
+            None => {
+                keyed(self.key.as_deref(), pane.sizing(Sizing::Content), "preview").show(ui);
+            }
+        }
     }
 }
 

@@ -414,8 +414,10 @@ impl<'a> Prompt<'a> {
         }
         let message_look = Env::of(ui).get::<PromptLook>() == PromptLook::Message;
         let gap = if message_look {
-            // A message box: its sentences keep to the message line, not the form dialogs' paragraph line.
-            dialog = dialog.roomy(true).message_line();
+            // A message box: its sentences keep to the message line, not the form dialogs' paragraph line. It reads at
+            // the comfortable density whatever the app's (production FilmCraft's message boxes: an 18 px title, 13.5 px
+            // text, wide margins and 30 px buttons), so its title, text, margin and buttons are the larger tier's.
+            dialog = dialog.roomy(true).message_line().theme(crate::runtime::env::ThemeScope::new().density(craft_theme::Size::Comfortable));
             Gap::Section
         } else {
             // The dialog look keeps a stack's own gap between its parts.

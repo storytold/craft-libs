@@ -105,3 +105,28 @@ fn a_message_prompt_rounds_its_answers_and_a_dialog_prompt_keeps_the_apps_button
     assert!(message.contains(&PILL_OUTLINE), "the other answer is an outlined pill: {message:?}");
     assert!(!message.contains(&FILLED), "no filled tile is left: {message:?}");
 }
+
+/// The OK answer's rect and the title's text rect of a prompt under `look`.
+fn answer_and_title(look: craft_ui::dialog::PromptLook) -> (egui::Rect, egui::Rect) {
+    use craft_ui::contract::Role;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(StandardPrompt::new(PromptKind::TrashVectorMask).automation_key("p"));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.root_value(look);
+    fixture.idle(6);
+    let ok = fixture.by_label("OK").expect("the prompt has its OK answer").rect;
+    let row = fixture.by_role(Role::HEADING).first().expect("the prompt has a title").rect;
+    let title = fixture.texts().iter().find(|run| row.contains(run.rect.center())).expect("the title is painted in its row").rect;
+    (ok, title)
+}
+
+/// A message-box prompt reads at the comfortable density whatever the app's: taller answers and a larger title than
+/// a dialog-look prompt at the compact density.
+#[trial]
+fn a_message_prompt_has_taller_answers_and_a_larger_title() {
+    use craft_ui::dialog::PromptLook;
+    let ((dialog_ok, dialog_title), (message_ok, message_title)) = (answer_and_title(PromptLook::Dialog), answer_and_title(PromptLook::Message));
+    assert!(message_ok.height() > dialog_ok.height() + 2.0, "taller answers: {message_ok:?} against {dialog_ok:?}");
+    assert!(message_title.height() > dialog_title.height(), "a larger title: {message_title:?} against {dialog_title:?}");
+}

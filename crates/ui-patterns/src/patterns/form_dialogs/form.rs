@@ -201,6 +201,8 @@ pub struct FormDialog<'a, V: Value + Default> {
     fresh: bool,
     open: Option<Bind<'a, bool>>,
     ok_label: Option<Label>,
+    /// OK keeps the primary look under `DialogFooterLook::Start` (`accent_ok`).
+    accent_ok: bool,
     ok_key: &'static str,
     cancel_label: Option<Label>,
     buttons: FormButtons,
@@ -240,6 +242,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             fresh: false,
             open: None,
             ok_label: None,
+            accent_ok: false,
             ok_key: "ok",
             cancel_label: None,
             buttons: FormButtons::OkCancel,
@@ -296,6 +299,13 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     /// The accepting button's label when it is not OK.
     pub fn ok_label(mut self, label: impl Into<Label>) -> Self {
         self.ok_label = Some(label.into());
+        self
+    }
+
+    /// OK keeps the primary look in a footer at the start edge (`DialogFooterLook::Start`), where accepting buttons
+    /// otherwise look like the others (`FooterButton::accented`). Other footer looks accent it anyway.
+    pub fn accent_ok(mut self, on: bool) -> Self {
+        self.accent_ok = on;
         self
     }
 
@@ -463,6 +473,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             fresh,
             open,
             ok_label,
+            accent_ok,
             ok_key,
             cancel_label,
             buttons,
@@ -521,6 +532,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         let mut accept = FooterButton::new(ok_label.unwrap_or_else(|| common.ok.clone()), DialogRole::Accept)
             .key(ok_key)
             .enabled(ok_enabled)
+            .accented(accent_ok)
             .stays_open(accept_stays_open_button);
         if let (false, Some(reason)) = (ok_enabled, &ok_reason) {
             accept = accept.disabled_reason(reason.clone());
