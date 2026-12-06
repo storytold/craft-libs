@@ -884,6 +884,32 @@ pub(crate) fn follow_buttons(events: &[Event], down: &mut Vec<egui::PointerButto
     }
 }
 
+/// The most touch contacts [`follow_touches`] keeps; the oldest go first.
+const MOST_TOUCHES: usize = 16;
+
+/// Follows the touch contacts through `events`: `down` ends as the contacts held. A move without a start is a pen
+/// hovering, no contact. A primary release or a focus loss lets every contact go, so a contact whose end never arrived
+/// holds nothing past the press it made. Returns whether a contact was down at any point of `events`.
+pub(crate) fn follow_touches(events: &[Event], down: &mut Vec<egui::TouchId>) -> bool {
+    let mut touching = !down.is_empty();
+    for event in events {
+        match event {
+            Event::Touch { id, phase: TouchPhase::Start, .. } => {
+                down.retain(|held| held != id);
+                if down.len() >= MOST_TOUCHES {
+                    down.remove(0);
+                }
+                down.push(*id);
+                touching = true;
+            }
+            Event::Touch { id, phase: TouchPhase::End | TouchPhase::Cancel, .. } => down.retain(|held| held != id),
+            Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } | Event::WindowFocused(false) => down.clear(),
+            _ => {}
+        }
+    }
+    touching
+}
+
 /// Removes the first commit-on character typed this pass from the input events, keeping the text typed before it in
 /// the same event; returns whether there was one. Pasted text arrives as a paste event and is left alone.
 pub(crate) fn take_separator(ctx: &Context, commit_on: &[char]) -> bool {

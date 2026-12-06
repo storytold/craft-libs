@@ -161,6 +161,8 @@ pub(crate) struct Record {
     hidden: bool,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
+    /// The touch contacts (a finger, or a pen on Windows) that are down as the viewport's events left the input hook.
+    touches_down: Vec<egui::TouchId>,
     /// The buttons whose releases the input hook added to the pass's events because the platform sent none.
     synthesized_releases: Vec<egui::PointerButton>,
     /// Whether the user can resize the window; unknown for a window not opened by `show_viewport`.
@@ -371,7 +373,9 @@ fn size_changed(before: egui::Vec2, now: egui::Vec2) -> bool {
 /// alone. A wheel turn with no pointer egui knows of is placed at the system pointer ([`locate_wheel`]). A button the
 /// system reports up that egui still holds, in a frame with no button event and with no injected step holding it, is
 /// released once, at the pointer's last position in the frame: the window never received its release, and a release at
-/// the press position would be a click. Where the system tells nothing, nothing is released. Reads only the raw input,
+/// the press position would be a click. Where the system tells nothing, nothing is released. Nor is the primary button
+/// while a touch contact is down: egui holds it for the contact (a finger, or a pen on Windows, which arrives as touch
+/// input), and the system's button state does not show a contact. Reads only the raw input,
 /// the system's pointer, button and modifier state, the injected holds and the viewport's record. Returns whether it
 /// added an event.
 pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
@@ -394,10 +398,17 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         let modifiers = egui::Modifiers { command, mac_cmd: command && mac, ctrl: command && !mac, ..egui::Modifiers::NONE };
         input.events.push(egui::Event::ModifiersChanged(modifiers));
     }
+    let touching = PerViewport::<Record>::with(ctx, viewport, |record| raw_input::follow_touches(&input.events, &mut record.touches_down));
     let lost: Vec<egui::PointerButton> = match buttons {
         Some(held) if no_button_event => {
             let down = PerViewport::<Record>::with(ctx, viewport, |record| record.buttons_down.clone());
-            down.into_iter().filter(|button| !held.contains(held_of(*button)) && !injected::held_button(ctx, viewport, *button)).collect()
+            down.into_iter()
+                .filter(|button| {
+                    !held.contains(held_of(*button))
+                        && !injected::held_button(ctx, viewport, *button)
+                        && !(touching && *button == egui::PointerButton::Primary)
+                })
+                .collect()
         }
         _ => Vec::new(),
     };

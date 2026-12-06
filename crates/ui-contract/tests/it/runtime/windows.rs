@@ -1992,6 +1992,50 @@ fn a_button_the_platform_reports_up_is_released_once() {
     assert!(down.get(), "an injected hold between steps is no lost button");
 }
 
+/// A pen on Windows arrives as touch input, and egui holds the primary button for its contact while the system reports
+/// the button up: the contact's moves keep the press down until the contact ends (photocraft#21062). Once it ended, a
+/// primary press the system reports up is let go again.
+#[trial]
+fn a_touch_contact_holds_the_primary_button_the_system_reports_up() {
+    use craft_ui::testing::windows::HeldButtons;
+
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+    let primary = egui::PointerButton::Primary;
+    let down = Cell::new(false);
+    let releases = Cell::new(0);
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| {
+            ui.ctx().input(|input| {
+                down.set(input.pointer.button_down(primary));
+                let released = input.raw.events.iter().filter(|event| matches!(event, Event::PointerButton { pressed: false, .. })).count();
+                releases.set(releases.get() + released);
+            });
+        });
+    };
+    let touch =
+        |phase, x: f32| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(7), phase, pos: Pos2::new(x, 20.0), force: Some(0.5) };
+    let button = |pressed, x: f32| Event::PointerButton { pos: Pos2::new(x, 20.0), button: primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(vec![]);
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    // egui-winit's order for a contact: the touch, then the pointer it emulates. A pen hovers in first.
+    frame(vec![touch(egui::TouchPhase::Move, 20.0), moved(Pos2::new(20.0, 20.0))]);
+    frame(vec![touch(egui::TouchPhase::Start, 20.0), moved(Pos2::new(20.0, 20.0)), button(true, 20.0)]);
+    for x in [40.0, 60.0, 80.0] {
+        frame(vec![touch(egui::TouchPhase::Move, x), moved(Pos2::new(x, 20.0))]);
+        assert!(down.get(), "the contact's moves keep the press down");
+    }
+    frame(vec![moved(Pos2::new(90.0, 20.0))]);
+    assert!(down.get() && releases.get() == 0, "a frame with only a move keeps it down while the contact is");
+    frame(vec![touch(egui::TouchPhase::End, 100.0), button(false, 100.0), Event::PointerGone]);
+    assert!(!down.get() && releases.get() == 1, "the contact's end is the one release");
+
+    frame(vec![moved(Pos2::new(20.0, 20.0)), button(true, 20.0)]);
+    frame(vec![moved(Pos2::new(40.0, 20.0))]);
+    frame(vec![moved(Pos2::new(60.0, 20.0))]);
+    assert!(!down.get() && releases.get() == 2, "with no contact down, a press the system reports up is let go");
+}
+
 /// A palette window hides while the root window shows an app-modal layer, returns in the frames after it closes, and
 /// one that opens meanwhile opens hidden.
 #[trial]
