@@ -29,6 +29,7 @@ use craft_ui::runtime::toast::{self, Toast};
 use craft_ui::shell::app::ShellApp;
 use craft_ui::shell::embed::CloseDecision;
 use craft_ui::shell::{AppShell, WindowDialogs};
+use craft_ui::style::IconPacks;
 use egui::Ui;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -250,6 +251,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let selected = front_component(viewer).map(PanelId::component);
     let theme = viewer.open_session();
     step_session(cx, viewer, &theme);
+    viewer.derive_shown_packs(ui.ctx());
     let scope = viewer.draft_scope();
     // A removed section or another theme takes the axis back to the base layer.
     let apps = viewer.theme_apps();
@@ -438,10 +440,22 @@ impl ShellApp for Gallery {
     }
 
     fn logic(&mut self, ctx: &egui::Context) {
+        if let Some(packs) = self.viewer.take_shown_packs() {
+            self.suite.set_shown_packs(packs);
+        }
         let shown = self.viewer.shown().clone();
         let Viewer { themes, theme_list, wanted_theme, .. } = &mut self.viewer;
         let held = Held::new(theme_list, &mut themes.sessions, wanted_theme, &shown);
         let synced = self.library.sync(&mut self.suite, held);
+        if synced.synced {
+            let env = &mut self.viewer.env;
+            let packs = IconPacks::follow(env.loaded_icon_packs(), self.suite.snapshot().active_packs.iter().map(|record| &*record.pack));
+            if !Arc::ptr_eq(&packs, env.loaded_icon_packs()) {
+                env.set_icon_packs(&packs);
+                // `frame_input` took the root's environment before this ran, so the packs reach the screen next frame.
+                ctx.request_repaint();
+            }
+        }
         if let Some(root) = synced.show {
             self.viewer.show(SessionKey::Theme(root.id().clone()), root);
             // `frame_input` took the root's environment before this ran, so the change reaches the screen next frame.

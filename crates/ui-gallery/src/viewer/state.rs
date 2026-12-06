@@ -12,9 +12,9 @@ use crate::chrome::GallerySpecs;
 use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
-use craft_theme::{AccentSeeds, AppId, AppSizes, Rgba, ThemeDef, ThemeId};
+use craft_theme::{AccentSeeds, AppId, AppSizes, IconPackId, Rgba, ThemeDef, ThemeId};
 use craft_theme_editor::{RootTheme, SessionKey, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace};
-use craft_ui::contract::{Level, ThemeScope, Tracked};
+use craft_ui::contract::{Level, MemoProps, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
 use craft_ui::runtime::env::RootEnv;
@@ -147,6 +147,10 @@ pub struct Viewer {
     shown: SessionKey,
     /// Whether the theme workspace shows the open draft in the editor's own chrome too, by putting it at the root.
     pub show_edits: bool,
+    /// The library icon packs the shown theme names, in its saved version and its draft, as the body last derived them.
+    shown_packs: Arc<Vec<IconPackId>>,
+    /// `shown_packs` changed since the host last asked the suite for them.
+    shown_packs_moved: bool,
     /// The draft the root holds while the editor's chrome shows it; `None` while the root holds the saved theme.
     root_draft: Option<Arc<ThemeDef>>,
     /// The components workspace's dock layout.
@@ -195,6 +199,8 @@ impl Viewer {
             wanted_file: None,
             shown: SessionKey::Theme(ThemeId::suite_default()),
             show_edits: false,
+            shown_packs: Arc::default(),
+            shown_packs_moved: false,
             root_draft: None,
             dock: Arc::new(layout::default_components()),
             theme_dock: Arc::new(layout::default_theme()),
@@ -291,6 +297,44 @@ impl Viewer {
         }
         self.wanted_file = file;
         self.shown = SessionKey::Theme(self.env.theme_id().clone());
+    }
+
+    /// Derives the library icon packs the shown theme names, its saved version and its draft (or the listed theme while
+    /// no session is open), from those tracked values: the value is built again only when one of them changes, and
+    /// [`take_shown_packs`](Self::take_shown_packs) hands it on only when it differs.
+    pub(crate) fn derive_shown_packs(&mut self, ctx: &egui::Context) {
+        let session = self.themes.sessions.get(&self.shown);
+        let key = ShownThemes {
+            shown: &self.shown,
+            saved: session.map(ThemeSession::saved),
+            draft: session.map(ThemeSession::draft),
+            list: &self.theme_list,
+        };
+        let packs = craft_ui::runtime::derived::derived(ctx, egui::Id::NULL.with("craft-ui-gallery.shown-packs"), &key, || {
+            let themes: Vec<&ThemeDef> = match session {
+                Some(session) => vec![&**session.saved(), &**session.draft()],
+                None => match &self.shown {
+                    SessionKey::Theme(id) => self.theme_list.get(id).map(|listed| &*listed.theme).into_iter().collect(),
+                    _ => Vec::new(),
+                },
+            };
+            let mut ids: Vec<IconPackId> = Vec::new();
+            for id in themes.into_iter().filter_map(|theme| theme.icon_pack.as_ref()).filter(|id| !id.is_builtin()) {
+                if !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+            ids
+        });
+        if !Arc::ptr_eq(&packs, &self.shown_packs) {
+            self.shown_packs_moved |= *packs != *self.shown_packs;
+            self.shown_packs = packs;
+        }
+    }
+
+    /// The library icon packs the shown theme names, once each time they change.
+    pub(crate) fn take_shown_packs(&mut self) -> Option<&[IconPackId]> {
+        std::mem::take(&mut self.shown_packs_moved).then_some(self.shown_packs.as_slice())
     }
 
     /// The scope the preview and the components centre resolve their tokens under: the open draft, while the session is
@@ -417,4 +461,15 @@ impl Browser {
         self.generation += 1;
         self.cells.clear();
     }
+}
+
+/// What the shown theme's icon packs are derived from: the shown document, its session's saved theme and draft, and the
+/// library listing.
+#[derive(Clone, Copy, MemoProps)]
+struct ShownThemes<'a> {
+    #[memo_props(hash = "a session key: a theme id or a file path")]
+    shown: &'a SessionKey,
+    saved: Option<&'a Tracked<Arc<ThemeDef>>>,
+    draft: Option<&'a Tracked<Arc<ThemeDef>>>,
+    list: &'a Tracked<ThemeList>,
 }

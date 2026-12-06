@@ -166,6 +166,8 @@ impl RootTheme {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct Synced {
+    /// Whether the client took a new snapshot: what the host derives from it (the loaded icon packs) may have changed.
+    pub synced: bool,
     /// The theme to show at the root, when it changed or must be shown again.
     pub show: Option<RootTheme>,
     /// Something to tell the user.
@@ -216,6 +218,7 @@ impl ThemeLibrary {
         if !suite.sync() {
             return out;
         }
+        out.synced = true;
         let Held { list, sessions, wanted, shown } = held;
         let snapshot = Arc::clone(suite.snapshot());
         let rebuilt = ThemeList::of(&snapshot, list);

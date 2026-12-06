@@ -5,10 +5,12 @@ use craft_theme::ThemeId;
 use craft_theme_editor::SessionKey;
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::shell::app::ShellApp;
-use craft_ui::testing::trial;
+use craft_ui::testing::{MemoRun, app_fixture, last_frame_derived_builds, last_frame_memo_runs, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings};
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 fn theme_json(id: &str) -> String {
@@ -115,4 +117,37 @@ fn a_saved_theme_file_opens_again_as_the_shown_document() {
     assert_eq!(gone.viewer().shown(), &SessionKey::Theme(ThemeId::suite_default()));
     assert_eq!(gone.viewer().env.theme_id(), &ThemeId::suite_default());
     assert!(GallerySettings::of(gone.viewer()).theme_file.is_empty(), "the missing file is no longer saved");
+}
+
+/// A library theme naming the library icon pack `user.square`, which draws `close` as a square.
+fn theme_naming_pack_json(id: &str) -> String {
+    theme_json(id).replacen(r#""variants":"dark","#, r#""variants":"dark","icon_pack":"user.square","#, 1)
+}
+
+const SQUARE_PACK: &str = r#"{"schema":"craft-icon-pack","schema_version":1,"id":"user.square","icons":{"close":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" fill=\"black\"/></svg>"}}"#;
+
+/// The library pack the shown theme names reaches the root, though the suite's selection names no theme with it; then
+/// idle frames run no view and derive nothing, so nothing asks the suite for packs again.
+#[trial]
+fn the_shown_library_themes_pack_reaches_the_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut library = store(tmp.path());
+    library.import_icon_pack(SQUARE_PACK.as_bytes(), false).unwrap();
+    library.import(theme_naming_pack_json("mine").as_bytes(), false).unwrap();
+    let gallery = Rc::new(RefCell::new(gallery(tmp.path(), "mine")));
+    let mut fixture = app_fixture(Rc::clone(&gallery));
+    fixture.settle();
+    let pack = craft_theme::IconPackId::parse_user("user.square").unwrap();
+    let held = Arc::clone(gallery.borrow().viewer().env.loaded_icon_packs());
+    assert_eq!(gallery.borrow().viewer().env.theme_id(), &id("mine"));
+    assert!(held.get(&pack).is_some(), "the shown theme's pack is loaded at the root");
+
+    let derived = egui::Id::NULL.with("craft-ui-gallery.shown-packs");
+    for _ in 0..3 {
+        fixture.idle(1);
+        let ran: Vec<_> = last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(ty, ..)| ty).collect();
+        assert!(ran.is_empty(), "an idle frame ran {ran:?}");
+        assert!(!last_frame_derived_builds(fixture.ctx()).iter().any(|(id, _)| *id == derived), "the shown packs are not derived again");
+        assert!(Arc::ptr_eq(gallery.borrow().viewer().env.loaded_icon_packs(), &held), "the root keeps its packs");
+    }
 }

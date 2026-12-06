@@ -183,8 +183,8 @@ never reaches the others.
   (notice `OnlyVariant`).
 - A UI app follows the suite through `craft::ui::shell::SuiteFollow` (craft-framework.md 2.2): it holds the app's
   `SuiteClient`, its `AppDefaults` and its `AppChoice`, and puts the result into the app's `RootEnv` each frame, a
-  library theme as its definition (`RootEnv::set_library_theme`). A theme editor's preview drops the user's accent
-  with `ThemeScope::without_accent`.
+  library theme as its definition (`RootEnv::set_library_theme`), and the library icon packs its themes name
+  (`RootEnv::set_icon_packs`). A theme editor's preview drops the user's accent with `ThemeScope::without_accent`.
 
 ## Suite folder and store
 
@@ -272,7 +272,8 @@ An icon pack is one JSON file in `icons/`, read and written by `craft_theme::ico
 | `icons` | yes | icon id (`[a-z0-9][a-z0-9_-]{0,63}`: catalog names use `_`, app icon names `-`) to SVG text of at most 64 KiB. Ids no catalog or running app has are kept |
 
 A pack file is at most 4 MiB; unknown top-level keys are kept and written back. The SVG text is
-checked when the pack is drawn: a drawing that fails falls back to the default icon.
+checked once, when an app builds the run-time pack (`IconPacks::follow` over `Snapshot::active_packs`): a drawing
+that fails falls back to the default icon.
 
 Packs take the same lock and `library_revision` as themes. `import_icon_pack` (with "as copy"),
 `save_icon_pack` (stamp-checked), `export_icon_pack` and `load_icon_pack` work as their theme
@@ -337,7 +338,8 @@ Apps use `SuiteWatch::open(dir, options, wake)`, which owns the store on a worke
 publishes an immutable `Snapshot` (`accepted`, `index`, `active`, `app_theme`, `packs`,
 `active_packs`, `app_icon_sets`, `active_app_icons`, `problems`, `results`, `generation`).
 `active_packs` and `active_app_icons` hold the library icon packs and app-icon sets the suite's and
-the app's themes name. The worker checks the stamp of `selection.json` and of the themes, packs and
+the app's themes name; `active_packs` also holds the packs named by `Op::ShownPacks`
+(`SuiteClient::set_shown_packs`), the ones an app shows besides its themes' own, such as an open draft's. The worker checks the stamp of `selection.json` and of the themes, packs and
 sets in use every 500 ms, compares bytes every 10 s, and lists the library's files only when
 `library_revision` changes or on `Op::Rescan`. Each change publishes a snapshot and
 calls `wake` once.
@@ -345,7 +347,7 @@ calls `wake` once.
 Each frame the app compares `generation()` (one atomic load) with its cache key and rebuilds its
 styles only when it changed. Changes go through `request(Op)`: `Update`, `Import`, `Save`,
 `Delete`, `Export`, their icon pack counterparts `ImportPack`, `SavePack`, `DeletePack` and
-`ExportPack`, `Rescan` and `AppTheme`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
+`ExportPack`, `Rescan`, `AppTheme` and `ShownPacks`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
 runs without a thread, applying each request before it returns.
 
 The lock file and revision protocol follow

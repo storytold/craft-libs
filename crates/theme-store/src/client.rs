@@ -86,6 +86,8 @@ pub struct SuiteClient {
     pack_save: SaveSlot<IconPackId>,
     app_icons_save: SaveSlot<AppIconSetId>,
     app_theme: Option<ThemePair>,
+    /// The library packs last sent with [`Op::ShownPacks`].
+    shown_packs: Vec<IconPackId>,
     /// Open couldn't read `selection.json`: changes wait in the queue for the worker's first
     /// snapshot instead of merging against a state nobody read.
     hold: bool,
@@ -109,6 +111,7 @@ impl SuiteClient {
             pack_save: SaveSlot::default(),
             app_icons_save: SaveSlot::default(),
             app_theme,
+            shown_packs: Vec::new(),
             hold,
         }
     }
@@ -323,6 +326,17 @@ impl SuiteClient {
         if themes != self.app_theme {
             self.app_theme = themes.clone();
             self.watch.request(Op::AppTheme(themes));
+        }
+    }
+
+    /// The library icon packs the app shows besides its themes' own, such as the pack an open draft names: the watch
+    /// follows them in [`Snapshot::active_packs`](crate::Snapshot::active_packs). Built-in `craft.` ids are left out.
+    /// Sent to the watch only when the ids change.
+    pub fn set_shown_packs<'a>(&mut self, ids: impl IntoIterator<Item = &'a IconPackId>) {
+        let ids: Vec<IconPackId> = ids.into_iter().filter(|id| !id.is_builtin()).cloned().collect();
+        if ids != self.shown_packs {
+            self.shown_packs = ids.clone();
+            self.watch.request(Op::ShownPacks(ids));
         }
     }
 
