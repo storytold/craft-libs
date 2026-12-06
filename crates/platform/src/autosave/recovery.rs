@@ -177,18 +177,58 @@ impl RecoveryStore {
         let mut meta = meta.clone();
         meta.extension = sanitize_extension(&meta.extension);
         let copy = self.dir.join(format!("{key}.{}", meta.extension));
-        craft_atomic::atomic_write(&copy, bytes)?;
         let sidecar = Sidecar { meta, instance: Some(self.instance.clone()) };
         let json = serde_json::to_vec(&sidecar).map_err(std::io::Error::other)?;
+
+        if json.len() as u64 > MAX_SIDECAR {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "recovery metadata exceeds the sidecar size limit"));
+        }
+
+        craft_atomic::atomic_write(&copy, bytes)?;
         craft_atomic::atomic_write(&self.dir.join(format!("{key}.json")), &json)
     }
 
+    /// Serializes changes to recovery ownership across instances.
+    ///
+    /// The lock file stays in place: unlinking it would let another
+    /// process lock a different file while this one is still held.
+    fn ownership_lock(&self) -> std::io::Result<std::fs::File> {
+        create_private_dir(&self.dir)?;
+
+        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(self.dir.join(".recovery-ownership.lock"))?;
+
+        match lock.try_lock() {
+            Ok(()) => Ok(lock),
+            Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "recovery ownership is being changed")),
+            Err(std::fs::TryLockError::Error(err)) => Err(err),
+        }
+    }
+
+    /// Rejects entries which no longer describe an available copy.
+    /// Call while holding the ownership lock.
+    fn require_leftover(&self, entry: &RecoveryEntry) -> std::io::Result<()> {
+        if self.leftovers().iter().any(|current| current == entry) {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "the recovery copy is no longer available"))
+        }
+    }
+
     /// Removes document `id`'s copy (saved or closed).
+    ///
+    /// Coordinate this operation with the document's autosave jobs.
+    /// The instance lock already protects this run's copies from
+    /// adoption by another live store.
     // pc: crates/format/src/autosave.rs:411 discard
     pub fn discard(&self, id: u64) -> std::io::Result<()> {
-        let adopted = self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
-        let key = adopted.unwrap_or_else(|| format!("doc-{}-{id}", self.session));
-        remove_key(&self.dir, &key)
+        let mut adopted = self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let key = adopted.get(&id).cloned().unwrap_or_else(|| format!("doc-{}-{id}", self.session));
+
+        remove_key(&self.dir, &key)?;
+
+        adopted.remove(&id);
+        Ok(())
     }
 
     /// Copies of runs that are gone, newest first; a copy without a readable sidecar is listed
@@ -212,7 +252,7 @@ impl RecoveryStore {
             let copies: Vec<&(String, PathBuf)> = files.iter().filter(|(ext, _)| ext != "json").collect();
             let parsed = sidecar.and_then(|p| read_sidecar(p));
             if let Some((side, _)) = &parsed
-                && side.instance.as_deref().is_some_and(|i| i == self.instance || self.held_by_another(i))
+                && side.instance.as_deref().is_some_and(|i| i == self.instance || self.held_by_another(i, true))
             {
                 continue;
             }
@@ -251,12 +291,14 @@ impl RecoveryStore {
     fn other_instance_alive(&self) -> bool {
         let Ok(read) = std::fs::read_dir(&self.dir) else { return false };
         let names: Vec<String> = read.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
-        names.iter().any(|n| n.starts_with("instance-") && n.ends_with(".lock") && *n != self.instance && self.held_by_another(n))
+        names.iter().any(|n| n.starts_with("instance-") && n.ends_with(".lock") && *n != self.instance && self.held_by_another(n, false))
     }
 
     /// Whether `instance` (a name read from an untrusted sidecar) is the lock of another run that
-    /// is still alive. A lock nobody holds is a crash's leftover and is removed.
-    fn held_by_another(&self, instance: &str) -> bool {
+    /// is still alive. An unlocked file referenced by a sidecar
+    /// may be removed; a discovered instance file may still be awaiting
+    /// its first lock acquisition.
+    fn held_by_another(&self, instance: &str, remove_stale: bool) -> bool {
         let plain = instance.starts_with("instance-")
             && instance.ends_with(".lock")
             && instance.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
@@ -271,7 +313,13 @@ impl RecoveryStore {
             Ok(()) => {
                 let _ = file.unlock();
                 drop(file);
-                let _ = std::fs::remove_file(&path);
+
+                // Directory discovery must not unlink a lock
+                // that is about to be acquired.
+                if remove_stale {
+                    let _ = std::fs::remove_file(&path);
+                }
+
                 false
             }
             // No file locks on this file system: offered, as if the run were gone.
@@ -279,18 +327,65 @@ impl RecoveryStore {
         }
     }
 
-    /// Document `id` was recovered from `entry`: its autosaves go to `entry.key` from now on.
+    /// Document `id` was recovered from `entry`: its autosaves go to
+    /// `entry.key` from now on.
+    ///
+    /// Ownership is recorded before returning, without rewriting the
+    /// recovery payload. Returns an error if another instance has
+    /// taken the copy or if ownership cannot be recorded.
+    ///
+    /// Callers must handle failure before treating the recovered
+    /// document as owning this snapshot or marking it autosaved.
     // pc: crates/format/src/autosave.rs:367 adopt
-    pub fn adopt(&self, id: u64, entry: &RecoveryEntry) {
-        let key = sanitize_key(&entry.key);
-        self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, key);
+    pub fn adopt(&self, id: u64, entry: &RecoveryEntry) -> std::io::Result<()> {
+        let _ownership = self.ownership_lock()?;
+
+        if sanitize_key(&entry.key) != entry.key {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "recovery key contains path components"));
+        }
+
+        {
+            let adopted = self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+            if let Some(key) = adopted.get(&id) {
+                if key == &entry.key {
+                    return Ok(());
+                }
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the document already owns a recovery copy"));
+            }
+        }
+
+        self.require_leftover(entry)?;
+
+        let sidecar = Sidecar { meta: entry.meta.clone(), instance: Some(self.instance.clone()) };
+
+        let json = serde_json::to_vec(&sidecar).map_err(std::io::Error::other)?;
+
+        if json.len() as u64 > MAX_SIDECAR {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "recovery ownership metadata exceeds the sidecar size limit"));
+        }
+
+        craft_atomic::atomic_write(&self.dir.join(format!("{}.json", entry.key)), &json)?;
+
+        self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, entry.key.clone());
+
+        Ok(())
     }
 
     /// Deletes a leftover the user discarded.
+    ///
+    /// Returns an error if another instance owns the copy or
+    /// the supplied leftover is no longer current.
     pub fn remove(&self, entry: &RecoveryEntry) -> std::io::Result<()> {
         if sanitize_key(&entry.key) != entry.key {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "recovery key contains path components"));
         }
+        let _ownership = self.ownership_lock()?;
+
+        if !self.owns_key(&entry.key) {
+            self.require_leftover(entry)?;
+        }
+
         remove_key(&self.dir, &entry.key)
     }
 }
