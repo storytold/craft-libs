@@ -335,6 +335,106 @@ fn a_hole_that_changes_size_places_every_block_in_its_frame() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// A leaf `width` wide that takes no more than the room it is offered, and no width as its least.
+#[derive(Component)]
+struct Clamped {
+    #[common]
+    common: Common,
+    width: f32,
+}
+
+impl Component for Clamped {
+    const ROLE: Role = Role::None;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: ClampedStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if cx.proposal == craft_behavior::Proposal::Min {
+            return Vec2::new(0.0, 20.0);
+        }
+        Vec2::new(cx.room.map_or(self.width, |room| room.min(self.width)), 20.0)
+    }
+
+    fn update(&mut self, _: &mut Cx<'_, Self>) {}
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// A stack holding a row whose filling leaf gives a nested body its ideal width; the nested body holds a fixed block
+/// and a [`Clamped`] leaf `leaf` wide. Returns every leaf's rect in the real run.
+fn clamped_row(leaf: f32) -> impl Fn(&mut Ui) -> Vec<Rect> {
+    move |ui: &mut Ui| {
+        let rects = RefCell::new(Vec::new());
+        let keep = |ui: &Ui, rect: Rect| {
+            if !ui.is_sizing_pass() {
+                rects.borrow_mut().push(rect);
+            }
+        };
+        let at = Rect::from_min_size(ui.cursor().min, Vec2::new(300.0, 200.0));
+        let _ = Slab::new(ContainerProps::new().sizing(Sizing::Fill)).id_salt("outer").show_at(ui, at, |ui, _| {
+            Slab::new(ContainerProps::new().sizing(Sizing::FillWidth).layout(BodyLayout::row())).id_salt("row").show(ui, |ui, _| {
+                Slab::new(ContainerProps::new()).id_salt("inner").show(ui, |ui, _| {
+                    let rect = Block::new(Vec2::new(80.0, 20.0)).show(ui).rect;
+                    keep(ui, rect);
+                    let rect = Clamped { common: Common::new(), width: leaf }.id_salt("clamped").show(ui).rect;
+                    keep(ui, rect);
+                });
+                let rect = Clamped { common: Common::new(), width: 0.0 }.sizing(Sizing::FillWidth).id_salt("filler").show(ui).rect;
+                keep(ui, rect);
+            });
+        });
+        rects.into_inner()
+    }
+}
+
+/// A nested body that the row around it places at its ideal width, whose content changes without changing its size
+/// and then grows past that width in the next frame, while the bodies around it serve their kept measurements with it
+/// as a hole: its run in the placed width takes all of it, and the frame still places every leaf where a fresh
+/// measurement does, in the next frame and after the nested body settled. The frame after a change that keeps the size
+/// runs one pass.
+#[trial]
+fn a_hole_that_takes_all_of_a_narrower_room_places_every_leaf_where_a_fresh_measurement_does() {
+    let mut failures = Vec::new();
+    for settle in [0, 3] {
+        let leaf = Cell::new(40.0);
+        let last = RefCell::new(Vec::new());
+        let show = |ui: &mut Ui| *last.borrow_mut() = clamped_row(leaf.get())(ui);
+        let mut frames = Frames::new();
+        frames.idle(4, show);
+        leaf.set(60.0);
+        frames.frame(vec![], show);
+        let passes = frames.frame(vec![], show);
+        if passes != 1 {
+            failures.push(format!("settled {settle}: the frame after a change that keeps the size ran {passes} passes"));
+        }
+        for step in [70.0, 120.0] {
+            // The nested body keeps 70 for `settle` frames before it grows.
+            if step > 80.0 {
+                frames.idle(settle, show);
+            }
+            leaf.set(step);
+            frames.frame(vec![], show);
+            let mut fresh_frames = Frames::new();
+            let fresh = RefCell::new(Vec::new());
+            fresh_frames.idle(4, |ui| *fresh.borrow_mut() = clamped_row(step)(ui));
+            if *last.borrow() != *fresh.borrow() {
+                failures.push(format!(
+                    "settled {settle}, to {step}: the leaves land at {:?}, a fresh measurement places them at {:?}",
+                    last.borrow(),
+                    fresh.borrow()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// The leaves of [`nested_scene`], one record each.
 const SCENE_LEAVES: usize = 11;
 

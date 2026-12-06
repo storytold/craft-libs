@@ -378,6 +378,10 @@ pub(crate) struct Entries {
     /// The bodies whose unchecked hole another transcript's hole for the same nested body replaced in this pass: no run
     /// is checked against what they hold for it, so they measure again (`end_hook`).
     displaced: Vec<Id>,
+    /// By body, what a transcript that served around a hole in this pass holds for the body, when the hole's run took
+    /// all of a room narrower than the held one (`HoleRun::Narrowed`): the body's real run checks its components
+    /// against it, as against a served transcript (`open_content`).
+    verifying: IdMap<Arc<Transcript>>,
     /// The last frame a kept transcript moved (`Kept::moved`): before the frame after it, no body is unsettled.
     last_moved: Option<u64>,
 }
@@ -896,10 +900,13 @@ fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
             handing.push((id, recorded.clone()));
         }
         let last = memory.measured.insert(id, Found { pass, recorded: recorded.clone(), kept: None });
+        // A run of a hole (`Kept::holes`) may write a record more than once (a row's first sweep, then its second): the
+        // last records of the whole run are checked against the transcript around it when it ends (`check_hole`).
+        let in_hole = memory.measuring.iter().any(|open| matches!(open, Open::Body { id, .. } if memory.holes.contains_key(id)));
         // A draft finds a change when it is kept, against the record it replaced.
         if let Some(draft) = memory.drafts.last_mut() {
             draft.undo.push(Undo::Record(id, last));
-        } else if let Some(from) = last.and_then(|last| kept_differs(&last, &recorded, pass, tolerance)) {
+        } else if !in_hole && let Some(from) = last.and_then(|last| kept_differs(&last, &recorded, pass, tolerance)) {
             memory.changed(moment.frame, Some(from));
         }
         memory.push(Item::Record(id, recorded));
@@ -946,8 +953,9 @@ fn records(transcript: &Transcript, out: &mut Vec<(Id, Recorded)>) {
 /// Whether a run of a nested body left other records than the transcript that served around it holds for the body
 /// (`was`): another record, room, inputs or layout as well as another size. Placements read the last record under
 /// each id, so the last ones are compared. The serving transcript placed the body by what it holds, so any difference
-/// drops it.
-fn hole_differs(was: &Transcript, now: &Transcript, tolerance: f32) -> bool {
+/// drops it, unless the only difference is a room narrower than the held one that the run took all of
+/// (`HoleRun::Narrowed`).
+fn hole_differs(was: &Transcript, now: &Transcript, tolerance: f32) -> HoleRun {
     let near = |a: Vec2, b: Vec2| a == b || (a - b).abs().max_elem() <= tolerance;
     // The last record under each id, and whether a record under the same id came before it in another room: the
     // enclosing run measured the body more than one way (its ideal and its share of a row), and one run of the body
@@ -976,7 +984,7 @@ fn hole_differs(was: &Transcript, now: &Transcript, tolerance: f32) -> bool {
     let contributes = |transcript: &Transcript| hole_contributes(transcript, &IdSet::default(), true);
     let ((before, several), (after, _)) = (last(was), last(now));
     if several || contributes(now) {
-        return true;
+        return HoleRun::Differs;
     }
     // The held record serves the room the run was offered, as `Measured::serves` has it: its room did not bound what
     // the body took, and that fits the room now.
@@ -987,29 +995,48 @@ fn hole_differs(was: &Transcript, now: &Transcript, tolerance: f32) -> bool {
     // A run offered less room than the enclosing run measured the body in, that took all of it, may have been held to
     // that room: what it takes in the room it was measured in is not known.
     let held = |was: f32, now: f32, took: f32| now < was - tolerance && took >= now - tolerance;
-    let measures = |was: &Measured, now: &Measured| {
-        !held(was.room.x, now.room.x, now.took.x)
-            && !held(was.room.y, now.room.y, now.took.y)
+    let measures = |was: &Measured, now: &Measured, narrowed: bool| {
+        (narrowed || (!held(was.room.x, now.room.x, now.took.x) && !held(was.room.y, now.room.y, now.took.y)))
             && was.inputs == now.inputs
             && was.wide == now.wide
             && near(was.took, now.took)
             && rooms(was, now)
     };
-    let same = |(was_id, was): &(Id, Recorded), (now_id, now): &(Id, Recorded)| {
+    let same = |(was_id, was): &(Id, Recorded), (now_id, now): &(Id, Recorded), narrowed: bool| {
         was_id == now_id
             && match (was, now) {
-                (Recorded::Measured(was), Recorded::Measured(now)) => measures(was, now),
-                (Recorded::Shrink(was, was_given), Recorded::Shrink(now, now_given)) => measures(was, now) && was_given == now_given,
+                (Recorded::Measured(was), Recorded::Measured(now)) => measures(was, now, narrowed),
+                (Recorded::Shrink(was, was_given), Recorded::Shrink(now, now_given)) => measures(was, now, narrowed) && was_given == now_given,
                 (Recorded::Width(was), Recorded::Width(now)) => was == now || (was - now).abs() <= tolerance,
                 (was, now) => was == now,
             }
     };
-    let differs = before.len() != after.len() || before.iter().zip(&after).any(|(was, now)| !same(was, now));
+    let differs = |narrowed: bool| before.len() != after.len() || before.iter().zip(&after).any(|(was, now)| !same(was, now, narrowed));
+    let run = if !differs(false) {
+        HoleRun::Same
+    } else if !differs(true) {
+        HoleRun::Narrowed
+    } else {
+        HoleRun::Differs
+    };
     #[cfg(feature = "testing")]
-    if differs && std::env::var_os("CRAFT_UI_TRACE_KEPT").is_some() {
+    if run != HoleRun::Same && std::env::var_os("CRAFT_UI_TRACE_KEPT").is_some() {
         eprintln!("layout memory: the hole held {before:?}\nand measured {after:?}");
     }
-    differs
+    run
+}
+
+/// How a run of a hole compared with what the transcript around it holds for it (`hole_differs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoleRun {
+    /// The same records.
+    Same,
+    /// The same records, but in a room narrower than the held one that the run took all of: what the body takes in
+    /// the held room is shown only by asking its components the calls the held transcript holds, as the real run does
+    /// for a served body (`Entries::verifying`).
+    Narrowed,
+    /// Other records.
+    Differs,
 }
 
 /// Checks a run of `body` (`now`, its transcript) against the transcript that served around it in this pass, when
@@ -1024,11 +1051,23 @@ fn check_hole(memory: &mut Entries, frame: u64, body: Id, now: &Arc<Transcript>,
     // A pair that compared the same in an earlier pass is the same still.
     let verified = Arc::ptr_eq(&was, now)
         || memory.kept.get(&from).is_some_and(|kept| kept.verified.iter().any(|(id, checked)| *id == body && Arc::ptr_eq(checked, now)));
-    if !several && (verified || !hole_differs(&was, now, tolerance)) {
+    let run = if verified { HoleRun::Same } else { hole_differs(&was, now, tolerance) };
+    if !several && run != HoleRun::Differs {
         if let Some(hole) = memory.holes.get_mut(&body) {
             hole.checked = true;
         }
-        if !verified && let Some(kept) = memory.kept.get_mut(&from) {
+        if run == HoleRun::Narrowed {
+            // The real run of the body and of the bodies in it asks their components the calls `was` holds, at its
+            // rooms: a component that answers otherwise drops the transcripts around it as in a served body.
+            let mut open = vec![(body, was)];
+            while let Some((id, transcript)) = open.pop() {
+                open.extend(transcript.items.iter().filter_map(|item| match item {
+                    Item::Body(at, inner) => Some((*at, inner.clone())),
+                    _ => None,
+                }));
+                memory.verifying.insert(id, transcript);
+            }
+        } else if !verified && let Some(kept) = memory.kept.get_mut(&from) {
             kept.verified.retain(|(id, _)| *id != body);
             kept.verified.push((body, now.clone()));
         }
@@ -1864,11 +1903,15 @@ pub(crate) fn open_content(ctx: &Context, body: Option<Id>, boundary: bool) {
     let moment = Moment::of(ctx);
     let pass = ctx.cumulative_pass_nr();
     with(ctx, &moment, |memory| {
-        let served = body.and_then(|body| memory.served.get(&body).cloned());
-        let fresh = served.is_none().then(|| body.and_then(|body| memory.kept.get(&body))).flatten().and_then(|kept| {
+        let own = body.and_then(|body| memory.served.get(&body).cloned());
+        let fresh = own.is_none().then(|| body.and_then(|body| memory.kept.get(&body))).flatten().and_then(|kept| {
             let fresh = memory.measured.get(&body?).is_some_and(|found| found.pass == pass && found.kept.is_none());
             fresh.then(|| kept.transcript.clone())
         });
+        // A hole that took all of a narrower room is checked against what the transcript around it holds, at the wider
+        // rooms that placed it, even when its own transcript served; a fresh transcript of it still takes the real
+        // extents (`backstop`).
+        let served = body.and_then(|body| memory.verifying.get(&body).cloned()).or(own);
         memory.scopes.push(Scope { body, boundary: boundary || body.is_none(), served, fresh, ..Scope::boundary() });
     });
 }
@@ -2055,6 +2098,7 @@ pub(crate) fn end_hook(ctx: &Context) {
         memory.scopes.clear();
         memory.replaying.clear();
         memory.holes.clear();
+        memory.verifying.clear();
         (wanted, ask)
     });
     if ask {
