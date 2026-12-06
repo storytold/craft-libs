@@ -1017,9 +1017,7 @@ impl PictureCoder<'_> {
                 let mut dir_f = [(0, 0); 4];
                 let mut dir_b = [(0, 0); 4];
                 for b in 0..4 {
-                    let (cx, cy) = col_mvs[b];
-                    dir_f[b] = (((trb * i64::from(cx)) / trd) as i32, ((trb * i64::from(cy)) / trd) as i32);
-                    dir_b[b] = ((((trb - trd) * i64::from(cx)) / trd) as i32, (((trb - trd) * i64::from(cy)) / trd) as i32);
+                    (dir_f[b], dir_b[b]) = direct_motion_vectors(col_mvs[b], trb, trd);
                 }
                 let dir_4mv = dir_f.iter().any(|&m| m != dir_f[0]) || dir_b.iter().any(|&m| m != dir_b[0]);
                 let mut dir_fp = MbPred::default();
@@ -1118,6 +1116,15 @@ impl PictureCoder<'_> {
 }
 
 /// The plane and top-left sample of block `b` (0–3 luminance in raster order, 4 Cb, 5 Cr).
+fn direct_motion_vectors(co_located: (i32, i32), trb: i64, trd: i64) -> ((i32, i32), (i32, i32)) {
+    let forward = ((trb * i64::from(co_located.0) / trd) as i32, (trb * i64::from(co_located.1) / trd) as i32);
+    let backward = (
+        (i64::from(forward.0) - i64::from(co_located.0)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        (i64::from(forward.1) - i64::from(co_located.1)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+    );
+    (forward, backward)
+}
+
 fn block_origin(f: &Frame, b: usize, mx: usize, my: usize) -> (&Plane, usize, usize) {
     match b {
         0..=3 => (&f.y, mx * 16 + (b & 1) * 8, my * 16 + (b >> 1) * 8),
@@ -1538,6 +1545,11 @@ mod tests {
         for row in 0..16 {
             assert_eq!(&coded.recon.y.data[row * coded.recon.y.w..row * coded.recon.y.w + 16], &expected[row * 16..row * 16 + 16]);
         }
+    }
+
+    #[test]
+    fn direct_backward_vector_subtracts_colocated_from_truncated_forward() {
+        assert_eq!(direct_motion_vectors((5, -5), 2, 3), ((3, -3), (-2, 2)));
     }
 
     #[test]
