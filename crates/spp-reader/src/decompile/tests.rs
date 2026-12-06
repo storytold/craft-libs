@@ -36,7 +36,7 @@ fn hex(s: &str) -> Vec<u8> {
 #[test]
 fn an_embedded_jpeg_becomes_a_grey_png() {
     let png = super::bitmaps::jpeg_to_png(&hex(JPEG_RAMP)).unwrap();
-    let (w, h, depth, color, grey) = crate::png_out::decode(&png);
+    let (w, h, depth, color, grey) = super::bitmaps::decode(&png);
     assert_eq!((w, h, depth, color), (8, 8, 8, 0), "grayscale stays grayscale");
     assert!(grey[0] < 13, "{}", grey[0]);
     assert!(grey[63] > 230, "{}", grey[63]);
@@ -46,7 +46,7 @@ fn an_embedded_jpeg_becomes_a_grey_png() {
 fn an_embedded_colour_image_takes_its_second_jpeg_as_alpha() {
     let ramp = hex(JPEG_RAMP);
     let png = super::bitmaps::jpeg_with_alpha_to_png(&ramp, &ramp).unwrap();
-    let (w, h, depth, color, rgba) = crate::png_out::decode(&png);
+    let (w, h, depth, color, rgba) = super::bitmaps::decode(&png);
     assert_eq!((w, h, depth, color), (8, 8, 8, 6));
     // the alpha follows the ramp, dark and transparent at the start, bright and opaque at the end
     assert!(rgba[3] < 13, "{:?}", &rgba[..4]);

@@ -7,8 +7,7 @@ storytold/texturecraft at 3c9e01a7. The extracted source tracks the reader in Te
 at 22a37c29, with crate names and documentation adapted for the shared library.
 See ATTRIBUTION.md for the source history and the HDF5 fixture provenance.
 
-The PNG encoder in src/png_out was derived from MaterialCraft by PiJellyPin and
-contributors (https://github.com/PiJellyPin/MaterialCraft). It was copied and adapted
-in TextureCraft and is dual licensed under the Apache License 2.0 or the MIT License,
-at your option. The encoder remains private to the reader. Its DEFLATE compression, and
-the inflater for zlib streams in records, are craft-material-graph's `deflate` module.
+The reader once carried its own copy of a PNG encoder derived from MaterialCraft by
+PiJellyPin and contributors (https://github.com/PiJellyPin/MaterialCraft). It now writes
+PNGs and inflates zlib streams with craft-material-graph's `png` and `deflate` modules,
+which carry that attribution.

@@ -22,7 +22,6 @@ pub mod inspect;
 pub mod model;
 pub mod project;
 
-mod png_out;
 #[cfg(test)]
 mod robustness_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
