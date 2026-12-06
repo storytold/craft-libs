@@ -50,6 +50,9 @@ pub(crate) struct FrameResult {
     pub ime: Option<ImeSeen>,
     /// The texts the frame put on the clipboard.
     pub copied: Vec<String>,
+    /// The frame asked the platform for the clipboard's text (`ViewportCommand::RequestPaste`), as egui's fields do on
+    /// Ctrl+V so the paste event that carries the text follows.
+    pub requested_paste: bool,
     /// The URLs the frame asked the platform to open, each with whether it asked for a new tab.
     pub opened: Vec<(String, bool)>,
     /// The text runs the frame painted.
@@ -360,6 +363,8 @@ pub(crate) fn run_frame(
         close_viewport(ctx, child);
     }
     let repaint_delay = output.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |viewport| viewport.repaint_delay);
+    let requested_paste =
+        output.viewport_output.values().any(|viewport| viewport.commands.iter().any(|command| matches!(command, ViewportCommand::RequestPaste)));
     let copied = output
         .platform_output
         .commands
@@ -375,6 +380,7 @@ pub(crate) fn run_frame(
     FrameResult {
         closed,
         copied,
+        requested_paste,
         opened,
         texts,
         bounds,
