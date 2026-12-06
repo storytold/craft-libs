@@ -209,33 +209,63 @@ pub fn set_movable(movable: bool, applied: &mut Option<bool>) {
 
 /// Sets the opacity (1 is opaque) of the AppKit windows titled `title`. egui has no viewport command for it, and a
 /// transparent surface would need the main window transparent too (eframe picks one alpha mode for every viewport),
-/// so this goes to AppKit, which fades content, corners and shadow together. A window's native handle is a raw
-/// `NSView` pointer and turning that into an `NSWindow` needs `unsafe`, so the window is found by title; two
-/// windows with one title fade together. Returns whether a window was found. Does nothing off macOS.
+/// so this goes to AppKit, which fades content, corners and shadow together. Returns whether a window was found.
+/// Does nothing off macOS.
 pub fn set_opacity(title: &str, opacity: f32) -> bool {
     #[cfg(all(feature = "appkit", target_os = "macos"))]
     {
-        use objc2::MainThreadMarker;
-        use objc2_app_kit::NSApplication;
-        use objc2_foundation::NSString;
-
-        let Some(mtm) = MainThreadMarker::new() else { return false };
-        let title = NSString::from_str(title);
         let opacity = f64::from(opacity);
-        let mut found = false;
-        for window in NSApplication::sharedApplication(mtm).windows().iter() {
-            if window.title().isEqualToString(&title) {
-                found = true;
-                if window.alphaValue() != opacity {
-                    window.setAlphaValue(opacity);
-                }
+        each_window_titled(title, |window, _| {
+            if window.alphaValue() != opacity {
+                window.setAlphaValue(opacity);
             }
-        }
-        found
+        })
     }
     #[cfg(not(all(feature = "appkit", target_os = "macos")))]
     {
         let _ = (title, opacity);
         false
     }
+}
+
+/// Gives the AppKit windows titled `title` an empty unified toolbar, as a Finder window has: AppKit then makes the
+/// title bar as tall as the toolbar and centres the traffic lights in it, through resizing, full screen and
+/// appearance changes. An app-drawn bar takes its height and leading room from [`measure`], so call this before the
+/// first [`Cache::inset`] (or start a new `Cache` after it), for every titled full-size-content window of the app.
+/// Returns whether a window was found. Does nothing off macOS.
+pub fn set_unified_toolbar(title: &str) -> bool {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSWindowToolbarStyle};
+        each_window_titled(title, |window, mtm| {
+            if window.toolbar().is_none() {
+                window.setToolbar(Some(&NSToolbar::new(mtm)));
+                window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+                // The app's bar draws its own separator.
+                window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+            }
+        })
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    {
+        let _ = title;
+        false
+    }
+}
+
+/// Runs `f` on each AppKit window titled `title` and returns whether there was one. A window's native handle is a raw
+/// `NSView` pointer and turning that into an `NSWindow` needs `unsafe`, so windows are found by title: two windows
+/// with one title both get `f`. False off the main thread.
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+fn each_window_titled(title: &str, mut f: impl FnMut(&objc2_app_kit::NSWindow, objc2::MainThreadMarker)) -> bool {
+    // eframe runs the app on the main thread; anywhere else AppKit is out of reach.
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
+    let title = objc2_foundation::NSString::from_str(title);
+    let windows = objc2_app_kit::NSApplication::sharedApplication(mtm).windows();
+    let mut found = false;
+    for window in windows.iter().filter(|w| w.title().isEqualToString(&title)) {
+        f(&window, mtm);
+        found = true;
+    }
+    found
 }
