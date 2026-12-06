@@ -243,6 +243,9 @@ pub struct AboutOutput {
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
     pub closed: Option<CloseReason>,
+    /// The URL of the link, the community button or the contributor activated in this pass. The dialog opens it
+    /// itself only under [`open_links`](AboutDialog::open_links); otherwise the app does.
+    pub link: Option<String>,
 }
 
 impl Outcome for AboutOutput {
@@ -273,7 +276,9 @@ impl Outcome for AboutOutput {
 ///   each body in a vertically scrolling stack.
 ///
 /// The name mode, the sort order, the view and the picked license are kept in the dialog's container while it is open,
-/// and so is the tab unless [`tab`](AboutDialog::tab) binds it. Links open when activated. Enter and Escape close the dialog.
+/// and so is the tab unless [`tab`](AboutDialog::tab) binds it. Links are reported in [`AboutOutput::link`] and never
+/// opened from here, unless [`open_links`](AboutDialog::open_links) has the dialog open them itself. Enter and Escape
+/// close the dialog.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 pub struct AboutDialog<'a> {
@@ -297,6 +302,10 @@ pub struct AboutDialog<'a> {
     /// How the column layout's lines stand ([`AboutLayout::Column`]).
     #[prop]
     column: AboutColumn,
+    /// Whether the dialog opens an activated link itself (`request_open`); off by default, when the app opens the
+    /// link it reads from [`AboutOutput::link`]. A link is reported either way.
+    #[prop]
+    open_links: bool,
 }
 
 impl<'a> AboutDialog<'a> {
@@ -311,12 +320,13 @@ impl<'a> AboutDialog<'a> {
             app_tabs: None,
             layout: AboutLayout::default(),
             column: AboutColumn::default(),
+            open_links: false,
         }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> AboutOutput {
-        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column } = self;
+        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, open_links } = self;
         let licenses = licenses.unwrap_or_default();
         // The strip shows the titles while the body draws a tab, so it reads its own copy of them.
         let app_titles: Vec<Label> = app_tabs.as_deref().unwrap_or_default().iter().map(|app| app.title.clone()).collect();
@@ -326,7 +336,8 @@ impl<'a> AboutDialog<'a> {
         let dates = env.dates();
         let writer = Writer { format: env.format(), dates: &dates, words: &words };
         let title = Label::from(words.title.fill(&[("app", info.app_name.as_str())]));
-        let shown_at = Shown { words: &words, writer: &writer, info, credits, licenses, layout, column, wide: false };
+        let link = RefCell::new(None);
+        let shown_at = Shown { words: &words, writer: &writer, info, credits, licenses, layout, column, wide: false, open_links, link: &link };
 
         let mut tab = tab;
         let view = RefCell::new(View::default());
@@ -388,7 +399,7 @@ impl<'a> AboutDialog<'a> {
             *cx.memory::<View>() = view.borrow().clone();
         });
         let DialogOutput { response, closed, .. } = shown_dialog.output;
-        AboutOutput { response, closed }
+        AboutOutput { response, closed, link: link.into_inner() }
     }
 }
 
@@ -403,13 +414,24 @@ struct Shown<'s> {
     column: AboutColumn,
     /// The dialog is at its wide size this pass: a table measured at the narrow size measures again.
     wide: bool,
-}
-
-fn open_link(ui: &Ui, url: &str) {
-    craft_ui::runtime::open::request_open(ui.ctx(), craft_ui::runtime::open::OpenRequest::url(url, true));
+    /// Whether an activated link is opened here as well as reported.
+    open_links: bool,
+    /// The link activated in this pass, reported in [`AboutOutput::link`].
+    link: &'s RefCell<Option<String>>,
 }
 
 impl Shown<'_> {
+    /// A link, the community button or a contributor was activated: report its URL (`None` for a contributor without a
+    /// profile) and, under `open_links`, open it.
+    fn activate(&self, ui: &Ui, url: Option<&str>) {
+        if self.open_links
+            && let Some(url) = url
+        {
+            craft_ui::runtime::open::request_open(ui.ctx(), craft_ui::runtime::open::OpenRequest::url(url, true));
+        }
+        *self.link.borrow_mut() = url.map(str::to_owned);
+    }
+
     /// The tab strip: the three built in, Licenses when there are licenses, then one per app tab titled `app`. A pick
     /// of a tab is kept in `view`.
     fn tabs(&self, ui: &mut Ui, title: &Label, app: &[Label], view: &RefCell<View>) {
@@ -464,7 +486,7 @@ impl Shown<'_> {
                 Stack::new().show(ui, |ui, _| {
                     for (at, item) in info.community.iter().chain(info.links.iter()).enumerate() {
                         if clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui)) {
-                            open_link(ui, &item.url);
+                            self.activate(ui, Some(&item.url));
                         }
                     }
                 });
@@ -496,7 +518,7 @@ impl Shown<'_> {
             if let Some(community) = &info.community {
                 Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
                     if clicked(&Button::new(community.label.clone()).variant(Variant::PRIMARY).id_salt("community").show(ui)) {
-                        open_link(ui, &community.url);
+                        self.activate(ui, Some(&community.url));
                     }
                 });
             }
@@ -513,7 +535,7 @@ impl Shown<'_> {
                             clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui))
                         };
                         if activated {
-                            open_link(ui, &item.url);
+                            self.activate(ui, Some(&item.url));
                         }
                     }
                 });
@@ -560,7 +582,7 @@ impl Shown<'_> {
                 for (at, item) in info.community.iter().chain(info.links.iter()).enumerate() {
                     centred(ui, &mut |ui| {
                         if clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui)) {
-                            open_link(ui, &item.url);
+                            self.activate(ui, Some(&item.url));
                         }
                     });
                 }
@@ -590,7 +612,7 @@ impl Shown<'_> {
                     button = button.icon(icon.clone());
                 }
                 if clicked(&button.id_salt("community").show(ui)) {
-                    open_link(ui, &community.url);
+                    self.activate(ui, Some(&community.url));
                 }
             }
             if !info.links.is_empty() {
@@ -601,7 +623,7 @@ impl Shown<'_> {
                             button = button.icon(icon.clone());
                         }
                         if clicked(&button.id_salt(("link", at)).show(ui)) {
-                            open_link(ui, &item.url);
+                            self.activate(ui, Some(&item.url));
                         }
                     }
                 });
@@ -671,10 +693,8 @@ impl Shown<'_> {
                             let contributor = &list[at];
                             let name =
                                 Link::new(contributor.name(mode).into_owned()).tooltip(writer.summary(contributor)).id_salt(("name", at)).show(ui);
-                            if clicked(&name)
-                                && let Some(url) = contributor.profile.as_deref()
-                            {
-                                open_link(ui, url);
+                            if clicked(&name) {
+                                self.activate(ui, contributor.profile.as_deref());
                             }
                         }
                     });
@@ -722,9 +742,7 @@ impl Shown<'_> {
                         }
                     }
                     CollectionEvent::Activate(at) => {
-                        if let Some(url) = list.get(at).and_then(|contributor| contributor.profile.as_deref()) {
-                            open_link(ui, url);
-                        }
+                        self.activate(ui, list.get(at).and_then(|contributor| contributor.profile.as_deref()));
                     }
                     _ => {}
                 }
@@ -793,22 +811,26 @@ impl Shown<'_> {
     }
 }
 
-/// An [`AboutDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, with the app's info and credits. The dialog
-/// answers `Ok(())` when it closes.
+/// An [`AboutDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, with the app's info and credits. A link the
+/// user activates waits in [`take_link`](HostedAbout::take_link) until the app opens it, unless
+/// [`open_links`](HostedAbout::open_links) has the dialog open it; the dialog answers `Ok(())` when it closes.
 ///
 /// ```ignore
 /// host.open(HostedAbout::new(info, credits));
+/// // each pass: if let Some(url) = host.get_mut::<HostedAbout>().and_then(HostedAbout::take_link) { open_url(url) }
 /// ```
 pub struct HostedAbout {
     id: DialogId,
     info: AboutInfo,
     credits: Credits,
     tab: AboutTab,
+    link: Option<String>,
     open: bool,
     licenses: Vec<AboutLicense>,
     app_tabs: Vec<AboutAppTab>,
     layout: AboutLayout,
     column: AboutColumn,
+    open_links: bool,
     #[cfg(feature = "testing")]
     facts: crate::testing::StoryOutput,
 }
@@ -821,11 +843,13 @@ impl HostedAbout {
             info,
             credits,
             tab: AboutTab::default(),
+            link: None,
             open: true,
             licenses: Vec::new(),
             app_tabs: Vec::new(),
             layout: AboutLayout::default(),
             column: AboutColumn::default(),
+            open_links: false,
             #[cfg(feature = "testing")]
             facts: crate::testing::StoryOutput::default(),
         }
@@ -864,6 +888,20 @@ impl HostedAbout {
     pub fn column(mut self, column: AboutColumn) -> Self {
         self.column = column;
         self
+    }
+
+    /// Whether the dialog opens an activated link itself ([`AboutDialog::open_links`]); off by default, when the app
+    /// opens what [`take_link`](Self::take_link) gives.
+    #[must_use]
+    pub fn open_links(mut self, on: bool) -> Self {
+        self.open_links = on;
+        self
+    }
+
+    /// The URL of the link the user activated since the last call, once. The app opens it, unless
+    /// [`open_links`](Self::open_links) had the dialog open it.
+    pub fn take_link(&mut self) -> Option<String> {
+        self.link.take()
     }
 }
 
@@ -937,11 +975,15 @@ impl StackDialog for HostedAbout {
             app_tabs: Some(&mut self.app_tabs[..]),
             layout: self.layout,
             column: self.column,
+            open_links: self.open_links,
         }
         .show(ui);
         #[cfg(feature = "testing")]
         {
             self.facts = crate::contract::Outcome::story_facts(&shown);
+        }
+        if let Some(link) = shown.link {
+            self.link = Some(link);
         }
         shown.closed.map(|_| DialogResult::Ok(()))
     }
