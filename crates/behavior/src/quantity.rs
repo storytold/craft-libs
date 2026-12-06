@@ -61,6 +61,7 @@ pub enum StrictReadError {
     /// The text is not a supported quantity.
     Invalid,
     /// A dot or comma other than the locale's decimal mark followed a number.
+    #[non_exhaustive]
     WrongDecimalSeparator {
         /// The number before the mark, in the reader's base units using its bare factor.
         leading: f64,
