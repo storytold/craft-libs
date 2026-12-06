@@ -170,6 +170,19 @@ fn a_click_on_a_key_reports_it_and_a_drag_does_not() {
     assert!(matches!(dragged.borrow().changes.last(), Some(SelectionChange::Clear)));
 }
 
+/// A lane on its own resolves its marquee: a sweep over two keys selects them, as the lane's own output.
+#[trial]
+fn a_marquee_on_a_lane_on_its_own_selects_the_keys_it_covers() {
+    let (mut fixture, seen) = lane_in(None, None);
+    let (first, second) = (key_at(&fixture, 1.0).rect, key_at(&fixture, 3.0).rect);
+    let from = egui::pos2(first.left() - 10.0, first.top() - 2.0);
+    let to = egui::pos2(second.right() + 10.0, second.bottom() + 2.0);
+    fixture.drag_at(from, to - from);
+    let mut picked: Vec<u64> = seen.borrow().selection.items.iter().map(|id| id.get()).collect();
+    picked.sort_unstable();
+    assert_eq!(picked, vec![1, 2], "the swept keys are selected: {:?}", seen.borrow().changes);
+}
+
 /// How a clip lane on its own stops taking edits mid-drag.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stop {
