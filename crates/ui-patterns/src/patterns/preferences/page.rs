@@ -138,20 +138,23 @@ impl<'a> PreferencesPage<'a> {
                 work.error = None;
                 work.suggestions = SuggestionMemory::default();
             }
-            let matcher = Matcher::new(&env.folder(), work.search.trim());
+            let folder = env.folder();
             let mut out = BodyOut::default();
             let listed: Vec<String>;
             let page = match layout {
                 PreferencesLayout::Paged | PreferencesLayout::Classic => {
                     let collator = env.collator();
                     let order = |a: &str, b: &str| collator.compare(a, b);
-                    let snap = snapshot(&*host, &matcher, &work.selected, (layout == PreferencesLayout::Classic).then_some(&order));
-                    show_body(ui, &mut *host, &snap, &mut work, &Look { words: &words, units: &units, layout }, &mut out);
+                    let order: Option<LabelOrder<'_>> = (layout == PreferencesLayout::Classic).then_some(&order);
+                    let look = Look { words: &words, units: &units, layout };
+                    let snap = show_body(ui, &mut *host, &mut work, &look, &mut out, |host, work| {
+                        snapshot(host, &Matcher::new(&folder, work.search.trim()), &work.selected, order)
+                    });
                     listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
                     snap.shown.map(|page| page.id)
                 }
                 PreferencesLayout::Cards => {
-                    let snap = cards_snapshot(&*host, &matcher);
+                    let snap = cards_snapshot(&*host, &Matcher::new(&folder, work.search.trim()));
                     show_cards(ui, &mut *host, &snap, &mut work, &words, &units, &mut out);
                     listed = snap.shown.iter().map(|page| page.id.clone()).collect();
                     let shown = snap.shown.iter().find(|page| page.id == work.selected).or(snap.shown.first());
@@ -321,16 +324,18 @@ impl DisplayOrder<String> for Pages<'_> {
 
 impl ItemSource<String> for Pages<'_> {}
 
-/// Shows the search field, the page list and the page. `state.search` and `state.selected` change as the user types
-/// and picks; the rows' edits and a press of Reset Section go to `out`.
+/// Shows the search field, the page list and the page, and returns the snapshot `build` made of the host's pages
+/// under the search. `state.search` and `state.selected` change as the user types and picks; the rows' edits and a
+/// press of Reset Section go to `out`. The snapshot is built after the search field's pass, so the suggestion list,
+/// the page list and the keys the field passes on to them all follow the text the field holds now.
 fn show_body<H: PreferencesModel + ?Sized>(
     ui: &mut Ui,
     host: &mut H,
-    snap: &Snapshot,
     state: &mut PreferencesState,
     look: &Look<'_>,
     out: &mut BodyOut,
-) {
+    build: impl FnOnce(&H, &PreferencesState) -> Snapshot,
+) -> Snapshot {
     let words = look.words;
     let list_id = ui.scope_id().with("pages");
     let classic = look.layout == PreferencesLayout::Classic;
@@ -345,13 +350,14 @@ fn show_body<H: PreferencesModel + ?Sized>(
         .drives(driven)
         .show(ui)
         .response;
+    let snap = build(&*host, state);
     if classic {
         state.suggestions.follow(&state.search);
-        show_suggestions(ui, &field, suggestions_id, snap, state, words);
+        show_suggestions(ui, &field, suggestions_id, &snap, state, words);
     }
     let Some(page) = &snap.shown else {
         Notice::new(Tone::Info, words.no_matches.clone()).layout(NoticeLayout::Centred).show(ui);
-        return;
+        return snap;
     };
     let source = Pages(&snap.list);
     let mut sections = SectionList::new(words.pages_label.clone(), &source, page.id.clone()).id(list_id).body_label(page.title.clone());
@@ -370,6 +376,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
     if let Some(key) = picked {
         state.selected = key;
     }
+    snap
 }
 
 /// What the suggestion list under the search field keeps between passes, all for one query: the exact search text it

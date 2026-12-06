@@ -6,8 +6,8 @@ use craft_ui::patterns::preferences::{
     GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
 };
 use craft_ui::runtime::frame::take_output;
-use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Ui};
+use craft_ui::testing::{Fixture, input, trial};
+use egui::{Event, Key, Modifiers, Ui};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -282,6 +282,93 @@ fn the_search_text_alone_decides_the_dismissal_and_the_highlight() {
         }
         let highlight = options(&fixture).1;
         if case.highlight.is_some() && highlight.as_deref() != case.highlight {
+            wrong.push(format!("{}: the highlighted option: {highlight:?}", case.name));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A run of steps from the focused, empty search field that ends with an edit and a key in the same pass, and what
+/// follows: the key acts on the rows of the edited text, never on the rows of the text before it.
+struct SamePassCase {
+    name: &'static str,
+    steps: &'static [Step],
+    /// The typed text, or `None` for a Backspace, then the key, all in one pass.
+    edit: Option<&'static str>,
+    pressed: Key,
+    /// The highlighted option once the pass ran.
+    highlight: &'static str,
+}
+
+#[trial]
+fn a_key_in_the_same_pass_as_an_edit_acts_on_the_edited_text() {
+    use Step::{Press, Type};
+    let cases = [
+        SamePassCase {
+            name: "Grid Colors highlighted, then a space and Enter in one pass",
+            steps: &[Type("grid"), Press(Key::ArrowDown), Press(Key::ArrowDown)],
+            edit: Some(" "),
+            pressed: Key::Enter,
+            highlight: "grid - see all results",
+        },
+        SamePassCase {
+            name: "Gridline Every highlighted, then Backspace and Down in one pass",
+            steps: &[Type("gridl"), Press(Key::ArrowDown)],
+            edit: None,
+            pressed: Key::ArrowDown,
+            highlight: "Grid",
+        },
+        SamePassCase {
+            name: "no results, then Backspace and Down in one pass",
+            steps: &[Type("gridz")],
+            edit: None,
+            pressed: Key::ArrowDown,
+            highlight: "Grid",
+        },
+        SamePassCase {
+            name: "no results, then Backspace and Enter in one pass",
+            steps: &[Type("gridz")],
+            edit: None,
+            pressed: Key::Enter,
+            highlight: "grid - see all results",
+        },
+    ];
+    let mut wrong = Vec::new();
+    for case in cases {
+        let (mut fixture, state, model) = window(PreferencesLayout::Classic);
+        let field = fixture.by_label("Search settings").expect("the search field");
+        fixture.click(&field).settle();
+        for step in case.steps {
+            match *step {
+                Type(text) => {
+                    fixture.type_text(text).settle();
+                }
+                Press(pressed) => key(&mut fixture, pressed),
+                Step::Idle => {
+                    fixture.frame(Vec::new()).settle();
+                }
+            }
+        }
+        let mut pass = vec![match case.edit {
+            Some(text) => input::text(text),
+            None => input::key_press(Key::Backspace, Modifiers::NONE),
+        }];
+        pass.push(input::key_press(case.pressed, Modifiers::NONE));
+        let before = state.borrow().search.clone();
+        fixture.frame(pass);
+        if state.borrow().search == before {
+            wrong.push(format!("{}: the edit did not reach the field", case.name));
+        }
+        let released = |key| Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE };
+        fixture.frame(vec![released(Key::Backspace), released(case.pressed)]).settle();
+        if state.borrow().selected != "general" {
+            wrong.push(format!("{}: the shown page: {}", case.name, state.borrow().selected));
+        }
+        if model.borrow().edits != 0 {
+            wrong.push(format!("{}: values changed: {}", case.name, model.borrow().edits));
+        }
+        let highlight = options(&fixture).1;
+        if highlight.as_deref() != Some(case.highlight) {
             wrong.push(format!("{}: the highlighted option: {highlight:?}", case.name));
         }
     }
