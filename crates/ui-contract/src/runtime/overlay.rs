@@ -136,6 +136,8 @@ pub enum OpenFilter {
     Keys,
     /// Modal layers that wait for the user's answer: every modal layer except a progress window.
     Asks,
+    /// Every modal layer, one contained in a region (an embedded shell's) included.
+    AnyModal,
 }
 
 /// One shown egui layer.
@@ -491,6 +493,7 @@ pub fn any_open(ctx: &Context, filter: OpenFilter) -> bool {
             OpenFilter::Modal => entry.blocks_window(),
             OpenFilter::Keys => entry.takes_keys(),
             OpenFilter::Asks => entry.blocks_window() && entry.role != LayerRole::Progress,
+            OpenFilter::AnyModal => entry.rank.is_modal(),
         })
     })
 }
@@ -501,15 +504,14 @@ pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
 }
 
-/// The popups of the running viewport shown last frame that block nothing, not exiting: menus, lists and dropdowns, and
-/// modals contained in a region; not floating windows or bars. Each one's id, the rect it was opened from (its own rect
-/// for a float) and its rect, in screen space.
+/// The popups of the running viewport shown last frame, not exiting: menus, lists and dropdowns; not modals, floating
+/// windows or bars. Each one's id, the rect it was opened from (its own rect for a float) and its rect, in screen space.
 pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
     with_pass(ctx, |pass| {
         pass.last
             .iter()
-            .filter(|entry| !entry.exiting && (entry.rank == Rank::Popup || entry.rank.is_modal()) && !entry.blocks_window())
+            .filter(|entry| !entry.exiting && entry.rank == Rank::Popup)
             .map(|entry| (entry.id, entry.anchor.unwrap_or(entry.rect), entry.rect))
             .collect()
     })

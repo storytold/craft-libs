@@ -892,9 +892,10 @@ impl<'a, S> AppShell<'a, S> {
             // like they do in body-only mode, while the title and status slots and the body's own parts stay.
             let bars = kept.reveal.chrome_hidden();
             let pointer = pointer::frame(&ctx);
-            // A held button or a modal freezes the reveal; an open popup does when it was not opened from a revealed
-            // panel (`Reveal::track` decides). A floating window or bar, such as a canvas task bar, does not.
-            let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::Modal);
+            // A held button or any modal, one contained in a region included, freezes the reveal; an open popup does
+            // when it was not opened from a revealed panel (`Reveal::track` decides). A floating window or bar, such as a
+            // canvas task bar, does not.
+            let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::AnyModal);
             let popups = open_popups(&ctx);
             let rtl = cx.env.direction().is_rtl();
             // The top strip reveals in body-only mode, but not in Full Screen nor after Tab in Standard: there only the
