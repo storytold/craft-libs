@@ -108,7 +108,7 @@ impl AtomicFs for Faulty {
         }
         if self.refuse_renames {
             if self.plant_old {
-                std::fs::write(from.with_extension("old"), b"an earlier copy")?;
+                std::fs::write(old_path(from), b"an earlier copy")?;
             }
             self.syncs_left.set(self.syncs_after_rename);
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: refused by the share"));
@@ -856,12 +856,14 @@ fn a_failed_copy_into_the_file_keeps_the_old_content_and_the_new() {
     let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
     assert!(!read_only_location(&e), "{e}");
     assert_eq!(sweep_temp_files(&d.0, std::time::Duration::ZERO).unwrap(), 0);
-    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
-    let [tmp, old] = left.as_slice() else { panic!("the old content and the new: {left:?}") };
-    assert!(old.ends_with(".old") && tmp.ends_with(".new"), "{left:?}");
+    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft" && !n.ends_with(".old")).collect();
+    let [tmp] = left.as_slice() else { panic!("the new content: {left:?}") };
+    assert!(tmp.ends_with(".new"), "{left:?}");
+    let old = old_path(&d.0.join(tmp));
     let message = e.to_string();
-    assert!(message.contains(tmp.as_str()) && message.contains(old.as_str()), "{message}");
-    assert_eq!((std::fs::read(d.0.join(old)).unwrap(), std::fs::read(d.0.join(tmp)).unwrap()), (b"original".to_vec(), b"new".to_vec()));
+    assert!(message.contains(tmp.as_str()) && message.contains(&*old.to_string_lossy()), "{message}");
+    assert_eq!((std::fs::read(&old).unwrap(), std::fs::read(d.0.join(tmp)).unwrap()), (b"original".to_vec(), b"new".to_vec()));
+    let _ = std::fs::remove_file(old);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -905,12 +907,14 @@ fn a_copied_recovery_file_survives_a_failed_overwrite_without_hard_links() {
     let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
     assert!(!read_only_location(&e), "{e}");
     assert_eq!(sweep_temp_files(&d.0, std::time::Duration::ZERO).unwrap(), 0);
-    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
-    let [new, old] = left.as_slice() else { panic!("two recovery files: {left:?}") };
-    assert!(new.ends_with(".new") && old.ends_with(".old"), "{left:?}");
-    assert!(e.to_string().contains(new.as_str()) && e.to_string().contains(old.as_str()), "{e}");
+    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft" && !n.ends_with(".old")).collect();
+    let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+    assert!(new.ends_with(".new"), "{left:?}");
+    let old = old_path(&d.0.join(new));
+    assert!(e.to_string().contains(new.as_str()) && e.to_string().contains(&*old.to_string_lossy()), "{e}");
     assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");
-    assert_eq!(std::fs::read(d.0.join(old)).unwrap(), ORIGINAL);
+    assert_eq!(std::fs::read(&old).unwrap(), ORIGINAL);
+    let _ = std::fs::remove_file(old);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -979,12 +983,14 @@ fn a_refused_rename_leaves_a_file_already_at_the_backup_name() {
     std::fs::write(&p, b"original").unwrap();
     let fs = Faulty { refuse_renames: true, plant_old: true, ..Default::default() };
     let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
-    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
-    let [tmp, old] = left.as_slice() else { panic!("the earlier copy and the new content: {left:?}") };
+    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft" && !n.ends_with(".old")).collect();
+    let [tmp] = left.as_slice() else { panic!("the new content: {left:?}") };
     assert!(e.to_string().contains(tmp.as_str()), "{e}");
-    assert_eq!(std::fs::read(d.0.join(old)).unwrap(), b"an earlier copy");
+    let old = old_path(&d.0.join(tmp));
+    assert_eq!(std::fs::read(&old).unwrap(), b"an earlier copy");
     assert_eq!(std::fs::read(d.0.join(tmp)).unwrap(), b"new");
     assert_eq!(std::fs::read(&p).unwrap(), b"original");
+    let _ = std::fs::remove_file(old);
 }
 
 /// A refused rename where the old content cannot be copied aside (no flush works): the file is
@@ -1004,6 +1010,206 @@ fn a_failed_copy_aside_keeps_the_file_and_the_staging_file() {
     assert!(!read_only_location(&e), "{e}");
     assert_eq!(std::fs::read(d.0.join(tmp)).unwrap(), b"new");
     assert_eq!(std::fs::read(&p).unwrap(), b"original", "not overwritten without a copy of it");
+}
+
+/// [`Faulty`] with a hook run after each file it creates, before each rename (the hook may answer
+/// the rename itself) and before each folder flush, and a log of those calls.
+#[cfg(not(target_arch = "wasm32"))]
+type CreatedHook<'a> = Box<dyn Fn(&Path, &File) + 'a>;
+#[cfg(not(target_arch = "wasm32"))]
+type RenamingHook<'a> = Box<dyn Fn(&Path, &Path) -> Option<io::Result<()>> + 'a>;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Hooked<'a> {
+    inner: Faulty,
+    log: std::cell::RefCell<Vec<String>>,
+    created: CreatedHook<'a>,
+    renaming: RenamingHook<'a>,
+    flushing: Box<dyn Fn(&Path) + 'a>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> Hooked<'a> {
+    fn new(inner: Faulty) -> Self {
+        Self { inner, log: Default::default(), created: Box::new(|_, _| ()), renaming: Box::new(|_, _| None), flushing: Box::new(|_| ()) }
+    }
+    fn index(&self, entry: &str) -> Option<usize> {
+        self.log.borrow().iter().position(|e| e == entry)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AtomicFs for Hooked<'_> {
+    fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+        let file = self.inner.create_new(path, permissions)?;
+        self.log.borrow_mut().push(format!("create {}", path.file_name().unwrap_or_default().to_string_lossy()));
+        (self.created)(path, &file);
+        Ok(file)
+    }
+    fn sync(&self, file: &File) -> io::Result<()> {
+        self.inner.sync(file)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        match (self.renaming)(from, to) {
+            Some(r) => r,
+            None => self.inner.rename(from, to),
+        }
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.hard_link(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        self.log.borrow_mut().push("sync_dir".to_owned());
+        (self.flushing)(dir);
+        self.inner.sync_dir(dir)
+    }
+    fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
+        self.inner.set_permissions(file, perms)
+    }
+    #[cfg(unix)]
+    fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+        self.inner.set_group(file, gid)
+    }
+}
+
+/// On Windows the copy of the file as it was goes in the system's temporary folder, not beside the
+/// destination, whose folder's access rules it would take.
+#[cfg(windows)]
+#[test]
+fn the_copy_aside_is_kept_in_the_system_temporary_folder_on_windows() {
+    let tmp = Path::new(r"C:\share\.doc.craft.1-2.craft_tmp");
+    assert_eq!(old_path(tmp), std::env::temp_dir().join(".doc.craft.1-2.old"));
+}
+
+/// A refused rename to a missing or empty file: the folder holding the new content is flushed
+/// before the file is created or overwritten, so a power loss during the copy leaves that content
+/// findable.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_recovery_folder_is_flushed_before_the_file_is_written() {
+    for original in [None, Some(b"".as_slice())] {
+        let d = TempDir::new("flush_recovery");
+        let p = d.0.join("doc.craft");
+        if let Some(bytes) = original {
+            std::fs::write(&p, bytes).unwrap();
+        }
+        let fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+        copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        let log = fs.log.borrow().clone();
+        let flushed = fs.index("sync_dir").unwrap_or(usize::MAX);
+        match original {
+            None => assert!(flushed < fs.index("create doc.craft").unwrap_or(0), "{log:?}"),
+            // An empty file has no copy aside, whose flush would come first: one flush before the
+            // copy and one after it.
+            Some(_) => assert!(log.iter().filter(|e| *e == "sync_dir").count() >= 2, "{log:?}"),
+        }
+    }
+}
+
+/// A refused rename to a missing file that another writer locks as soon as it is created: the
+/// copy waits for the lock and then gives up, leaving that writer's file alone, and the new
+/// content stays and is named.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_created_file_is_locked_before_the_copy() {
+    let d = TempDir::new("lock_created");
+    let p = d.0.join("doc.craft");
+    let holder = std::cell::RefCell::new(None);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    fs.created = Box::new(|path, _| {
+        if path == p {
+            let other = OpenOptions::new().write(true).open(path).unwrap();
+            other.try_lock().unwrap();
+            *holder.borrow_mut() = Some(other);
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!read_only_location(&e), "{e}");
+    // Windows locks are mandatory: let the other writer go before reading the file.
+    assert!(holder.borrow_mut().take().is_some());
+    assert_eq!(std::fs::read(&p).unwrap(), b"", "the other writer's file is not written");
+    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
+    let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+    assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+    assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");
+}
+
+/// A refused rename where the file is moved away and another put at its name while the old
+/// content is copied aside: neither is overwritten, and the new content stays and is named.
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_before_the_copy_is_not_overwritten() {
+    let d = TempDir::new("replaced_before_copy");
+    let p = d.0.join("doc.craft");
+    let moved = d.0.join("moved.craft");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    let swapped = Cell::new(false);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    fs.flushing = Box::new(|_| {
+        if !swapped.get() && names(&d.0).iter().any(|n| n.ends_with(".old")) {
+            swapped.set(true);
+            std::fs::rename(&p, &moved).unwrap();
+            std::fs::write(&p, b"someone else's").unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(swapped.get());
+    assert!(!read_only_location(&e), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"someone else's");
+    assert_eq!(std::fs::read(&moved).unwrap(), ORIGINAL);
+    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n.ends_with(".new") || n.ends_with(".old")).collect();
+    let [new] = left.as_slice() else { panic!("only the new content: {left:?}") };
+    assert!(e.to_string().contains(new.as_str()), "{e}");
+    assert_eq!(std::fs::read(d.0.join(new)).unwrap(), b"new");
+}
+
+/// A refused rename on a volume without hard links, where another writer could create the
+/// recovery name at any moment: the new content never replaces a file at that name.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_recovery_name_never_replaces_another_file() {
+    let d = TempDir::new("recovery_no_replace");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    let planted = std::cell::RefCell::new(None);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, refuse_hard_links: true, ..Default::default() });
+    // A rename to the recovery name finds another writer's file just created there.
+    fs.renaming = Box::new(|from, to| {
+        if to.extension().is_some_and(|ext| ext == "new") {
+            std::fs::write(to, b"another writer's").unwrap();
+            *planted.borrow_mut() = Some(to.to_path_buf());
+            return Some(RealFs.rename(from, to));
+        }
+        None
+    });
+    let _ = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new");
+    if let Some(at) = planted.borrow().as_ref() {
+        assert_eq!(std::fs::read(at).ok().as_deref(), Some(b"another writer's".as_slice()), "the other writer's file was replaced");
+    }
+
+    // Another writer's file is already at the recovery name when the stage is made: it stays, and
+    // so does the destination.
+    let d = TempDir::new("recovery_taken");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    let planted = std::cell::RefCell::new(None);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, refuse_hard_links: true, ..Default::default() });
+    fs.created = Box::new(|path, _| {
+        if path.extension().is_some_and(|ext| ext == "craft_tmp") {
+            let at = path.with_extension("new");
+            std::fs::write(&at, b"another writer's").unwrap();
+            *planted.borrow_mut() = Some(at);
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!read_only_location(&e), "{e}");
+    let at = planted.borrow().clone().unwrap();
+    assert_eq!(std::fs::read(at).unwrap(), b"another writer's");
+    assert_eq!(std::fs::read(&p).unwrap(), ORIGINAL);
 }
 
 /// A folder that takes no staging file but lets the file be written: the content goes through the

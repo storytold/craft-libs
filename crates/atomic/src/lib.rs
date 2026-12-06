@@ -52,11 +52,11 @@
 //!   staged in the system's temporary folder (owner-only) when the destination's folder refuses
 //!   it, and the content is copied into the destination itself when the folder refuses the stage
 //!   or the rename. That copy is not atomic, so the destination as it was is first copied and
-//!   flushed beside the stage (extension `old`). If that copy cannot be made, the destination is
-//!   left as it was and the save fails. If the copy into the destination fails, both copies stay
-//!   and the error names them. A missing folder or a full volume is still an error. On Windows the
-//!   copies in the system's temporary folder take that folder's access rules, which by default
-//!   admit only the user.
+//!   flushed beside the stage (extension `old`; on Windows in the system's temporary folder). If
+//!   that copy cannot be made, the destination is left as it was and the save fails. If the copy
+//!   into the destination fails, both copies stay and the error names them. A missing folder or a
+//!   full volume is still an error. On Windows the copies in the system's temporary folder take
+//!   that folder's access rules, which by default admit only the user.
 //!   [`read_only_location`] tells a location that cannot be written from such a recovery error.
 //! - **Apple Network Shares (macOS)**: `sync_all` issues `F_FULLFSYNC`. Where SMB shares or
 //!   virtual filesystems reject this with `ENOTSUP` or `ENOTTY`, [`sync_file`] falls back to standard
@@ -559,7 +559,9 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
 /// Copy the whole, flushed stage at `tmp` into `target` itself and remove `tmp`: for a folder
 /// that refused the stage or the rename with `refused` (some network shares, a file another
 /// program holds open). This copy is not atomic, so a non-empty `target` is first copied and
-/// flushed beside `tmp` (its extension `old`).
+/// flushed at [`old_path`]. Before `target` is created or truncated, the folder holding the new
+/// content is flushed (Unix), and `target` is checked again to be the file at its name
+/// ([`still_at_name`]).
 ///
 /// - When `target` cannot be opened as the regular file at its name, it is unchanged: `tmp` is
 ///   removed and `refused` returned.
@@ -574,7 +576,7 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
 /// supports file locks; a file another writer keeps locked is left unchanged.
 ///
 /// A missing `target` is created as [`write_new`] creates a file where hard links fail, never
-/// replacing a file that appeared in the meantime. It takes the stage's mode where that differs,
+/// replacing a file that appeared in the meantime, and locked like an existing one before the copy. It takes the stage's mode where that differs,
 /// so a file staged in the system's folder starts owner-only.
 fn write_over(
     fs: &dyn AtomicFs,
@@ -592,6 +594,10 @@ fn write_over(
             let why = format!("{refused}; cannot keep a recovery copy before creating the file; the new content is kept in {}", tmp.display());
             return Err(io::Error::new(refused.kind(), RecoveryError(why)));
         }
+        if let Err(e) = sync_recovery_folder(fs, &new) {
+            let why = format!("{refused}, and the folder of the new content cannot be flushed ({e}); the new content is kept in {}", new.display());
+            return Err(io::Error::new(refused.kind(), RecoveryError(why)));
+        }
         let to = match fs.create_new(target, new_permissions) {
             Ok(to) => to,
             Err(e) => {
@@ -601,6 +607,17 @@ fn write_over(
                 return Err(write_error(e, path, dir, existed));
             }
         };
+        // Another writer that finds the file now opens and locks it before copying: take the lock
+        // first. A file another writer locked already is theirs, and is left as it is.
+        if let Err(e) = lock_for_copy(&to) {
+            #[allow(
+                clippy::drop_non_drop,
+                reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
+            )]
+            drop(to);
+            let why = format!("cannot save {}: {e} (the new content is kept in {})", path.display(), new.display());
+            return Err(io::Error::new(e.kind(), RecoveryError(why)));
+        }
         return match fill_new(fs, &new, to, target, new_permissions) {
             Ok(()) => {
                 let _ = fs.remove(tmp);
@@ -621,10 +638,14 @@ fn write_over(
         let _ = fs.remove(tmp);
         return Err(refused);
     };
-    let old = tmp.with_extension("old");
+    let old = old_path(tmp);
     let new = keep_new(fs, tmp);
     if new == tmp {
         let why = format!("{refused}; cannot keep a recovery copy before overwriting the file; the new content is kept in {}", tmp.display());
+        return Err(io::Error::new(refused.kind(), RecoveryError(why)));
+    }
+    if let Err(e) = sync_recovery_folder(fs, &new) {
+        let why = format!("{refused}, and the folder of the new content cannot be flushed ({e}); the new content is kept in {}", new.display());
         return Err(io::Error::new(refused.kind(), RecoveryError(why)));
     }
     // An empty file has nothing to keep.
@@ -637,6 +658,19 @@ fn write_over(
         drop((from, to));
         let why =
             format!("{refused}, and the file cannot be copied aside before it is overwritten ({e}); the new content is kept in {}", new.display());
+        return Err(io::Error::new(refused.kind(), RecoveryError(why)));
+    }
+    // The name may have been given to another file while the lock and the copy aside were made.
+    if let Err(e) = still_at_name(target, &to) {
+        #[allow(
+            clippy::drop_non_drop,
+            reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes both before the next step"
+        )]
+        drop((from, to));
+        if kept {
+            let _ = fs.remove(&old);
+        }
+        let why = format!("{refused}, and the file changed before it was overwritten ({e}); the new content is kept in {}", new.display());
         return Err(io::Error::new(refused.kind(), RecoveryError(why)));
     }
     let copied = to.seek(SeekFrom::Start(0)).and_then(|_| to.set_len(0)).and_then(|()| io::copy(&mut from, &mut to)).and_then(|_| fs.sync(&to));
@@ -668,6 +702,13 @@ fn write_over(
 /// link put there since its path was resolved, and (Unix) the same file the name holds.
 fn open_in_place(target: &Path) -> io::Result<File> {
     let to = OpenOptions::new().read(true).write(true).open(target)?;
+    still_at_name(target, &to)?;
+    Ok(to)
+}
+
+/// `Ok` when `to` is still the regular file at `target`'s name: not a link put there, and (Unix)
+/// the same file the name holds, with no other name. Windows compares only the kind of file.
+fn still_at_name(target: &Path, to: &File) -> io::Result<()> {
     let at_name = std::fs::symlink_metadata(target)?;
     let opened = to.metadata()?;
     #[cfg(unix)]
@@ -684,7 +725,38 @@ fn open_in_place(target: &Path) -> io::Result<File> {
     if std::os::unix::fs::MetadataExt::nlink(&opened) > 1 {
         return Err(io::Error::other("the file has more than one name"));
     }
-    Ok(to)
+    Ok(())
+}
+
+/// Flush the folder that holds the new content at `new` before the destination is written. A
+/// folder whose volume cannot flush folders (`Unsupported`, `InvalidInput`) is not an error, as
+/// before the destination is written without a copy aside; any other failure is.
+fn sync_recovery_folder(fs: &dyn AtomicFs, new: &Path) -> io::Result<()> {
+    match sync_parent(fs, new) {
+        Err(e) if matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Ok(()),
+        other => other,
+    }
+}
+
+/// Flush the folder that holds `file`, so its name survives a power loss.
+fn sync_parent(fs: &dyn AtomicFs, file: &Path) -> io::Result<()> {
+    match file.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => fs.sync_dir(folder),
+        _ => fs.sync_dir(Path::new(".")),
+    }
+}
+
+/// Where the copy of the file as it was goes for the stage at `tmp`: beside it, with the extension
+/// `old`. On Windows a file created beside the destination takes its folder's access rules, which
+/// can admit more users than the file did, so the copy goes in the system's temporary folder,
+/// which by default admits only the user.
+fn old_path(tmp: &Path) -> PathBuf {
+    let old = tmp.with_extension("old");
+    #[cfg(windows)]
+    if let Some(name) = old.file_name() {
+        return std::env::temp_dir().join(name);
+    }
+    old
 }
 
 /// Lock `to` for the copy, waiting up to about a second for another writer. A volume without
@@ -706,15 +778,13 @@ fn lock_for_copy(to: &File) -> io::Result<()> {
 }
 
 /// Where the new content at `tmp` stays after a failed copy: `tmp` with the extension `new`, given
-/// by a hard link, a rename or a flushed copy, whichever works first (a name already taken is left
-/// alone), so [`sweep_temp_files`] does not remove it. `tmp` itself when none works.
+/// by a hard link or a flushed copy into a newly created file, whichever works first, so
+/// [`sweep_temp_files`] does not remove it. Neither replaces a file that already has the name.
+/// `tmp` itself when neither works.
 fn keep_new(fs: &dyn AtomicFs, tmp: &Path) -> PathBuf {
     let new = tmp.with_extension("new");
     if fs.hard_link(tmp, &new).is_ok() {
         let _ = fs.remove(tmp);
-        return new;
-    }
-    if std::fs::symlink_metadata(&new).is_err() && fs.rename(tmp, &new).is_ok() {
         return new;
     }
     if let Ok(to) = fs.create_new(&new, NewFilePermissions::Private)
@@ -738,10 +808,7 @@ fn keep_old(fs: &dyn AtomicFs, target: &mut File, old: &Path) -> io::Result<()> 
         reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
     )]
     drop(to);
-    let copied = copied.and_then(|()| match old.parent() {
-        Some(folder) if !folder.as_os_str().is_empty() => fs.sync_dir(folder),
-        _ => fs.sync_dir(Path::new(".")),
-    });
+    let copied = copied.and_then(|()| sync_parent(fs, old));
     if copied.is_err() {
         let _ = fs.remove(old);
     }
