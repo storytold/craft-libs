@@ -116,6 +116,7 @@ fn rms_distance(a: &[f32], b: &[f32]) -> f32 {
 pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> usize {
     let ch = chunks(t, p);
     if t.words.is_empty() {
+        t.speakers.clear();
         return 0;
     }
     let one = |t: &mut Transcript| {
@@ -327,6 +328,13 @@ mod tests {
         let mut t = Transcript { words, ..Default::default() };
         assert_eq!(diarize(&audio, &mut t, &Params::default()), 1);
         assert!(t.words.iter().all(|w| w.speaker == Some(0)));
+    }
+
+    #[test]
+    fn a_transcript_without_words_keeps_no_speakers() {
+        let mut t = Transcript { speakers: vec![Speaker { name: "Speaker 1".into() }], ..Default::default() };
+        assert_eq!(diarize(&[], &mut t, &Params::default()), 0);
+        assert!(t.speakers.is_empty(), "the old labels are replaced, as the docs say");
     }
 
     #[test]
