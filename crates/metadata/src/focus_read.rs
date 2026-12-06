@@ -10,6 +10,10 @@
 //! file's bytes (the rest stays zero and its pages are never touched), so every offset and bound the
 //! reader checks is the one it checks on the whole file. Rounds, bytes and the buffer are bounded:
 //! a file that wants more is reported as having no focus point.
+//!
+//! A HEIF (a Sony or Canon `.HIF`, an iPhone `.HEIC`) keeps its Exif in an item: the `meta` box
+//! says where ([`craft_heif::items::exif_ranges`]). It is read the same way, `meta` and then the
+//! item, about 100 KB of an 8 MB a7 V HIF.
 
 use std::io;
 
@@ -54,6 +58,8 @@ pub fn read_header(len: u64, read_at: &mut dyn FnMut(u64, &mut [u8]) -> io::Resu
         jpeg(&mut reader, &head)?
     } else if matches!(Tiff::sniff(&head), Some((_, false))) {
         tiff(&mut reader, head)?
+    } else if craft_heif::items::is_heif(&head) {
+        heif(&mut reader, head)?
     } else {
         None
     };
@@ -156,6 +162,52 @@ fn jpeg_inner(r: &mut Reader, head: &[u8]) -> io::Result<Option<FocusPoint>> {
         i = end;
     }
     Ok(None)
+}
+
+/// A HEIF: its `meta` box, then the Exif item it places, decoded from a buffer of the file's length
+/// holding only those ranges (as [`tiff`] does), so the item is the one a whole-file read picks.
+fn heif(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<FocusPoint>> {
+    budget_is_none(heif_inner(r, head))
+}
+
+fn heif_inner(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<FocusPoint>> {
+    if r.len > MAX_SPARSE_FILE {
+        return Ok(None);
+    }
+    let Ok(len) = usize::try_from(r.len) else { return Ok(None) };
+    let Some((meta_start, meta_end)) = craft_heif::items::meta_extent(&head) else { return Ok(None) };
+    let mut buf = vec![0u8; len];
+    let Some(dst) = buf.get_mut(..head.len()) else { return Ok(None) };
+    dst.copy_from_slice(&head);
+    let mut loaded = Loaded::default();
+    loaded.insert(0, head.len() as u64);
+    let load = |r: &mut Reader, buf: &mut [u8], loaded: &mut Loaded, a: u64, b: u64| -> io::Result<bool> {
+        for (s, e) in loaded.gaps(a, b.min(r.len)) {
+            let bytes = r.fetch(s, e)?;
+            let (Ok(su), Ok(eu)) = (usize::try_from(s), usize::try_from(e)) else { return Ok(false) };
+            let Some(dst) = buf.get_mut(su..eu) else { return Ok(false) };
+            dst.copy_from_slice(&bytes);
+            loaded.insert(s, e);
+        }
+        Ok(true)
+    };
+    // a `meta` of unknown size (to the end of the file) is not one a header read can take
+    if meta_end == u64::MAX || !load(r, &mut buf, &mut loaded, meta_start, meta_end)? {
+        return Ok(None);
+    }
+    let ranges = craft_heif::items::exif_ranges(&buf);
+    if ranges.is_empty() {
+        return Ok(None);
+    }
+    // (at most `MAX_EXIF_RANGES`, widened to the read granularity as the TIFF walk's are)
+    for (a, b) in ranges {
+        let (wa, wb) = ((a / ALIGN) * ALIGN, b.div_ceil(ALIGN).saturating_mul(ALIGN));
+        if !load(r, &mut buf, &mut loaded, wa, wb)? {
+            return Ok(None);
+        }
+    }
+    let exif = craft_heif::items::read(&buf).ok().and_then(|(exif, _)| exif);
+    Ok(exif.and_then(|tiff| crate::read_exif(&tiff).focus))
 }
 
 /// A TIFF raw, decoded from a buffer of its length holding only the ranges [`plan`] asked for.
@@ -461,6 +513,29 @@ mod tests {
             j.extend_from_slice(&[0xff, 0xe2, 0, 2]);
         }
         assert_eq!(read(&j).0.unwrap().focus, None);
+    }
+
+    /// A HEIF whose Exif item lies past the first read: the header read finds the focus point a
+    /// whole-file read finds, from the `meta` box and the item alone, not the picture data.
+    #[test]
+    fn a_heif_focus_point_is_read_from_its_exif_item_alone() {
+        // the synthetic α1 maker note, without sensor data, as the HEIF's Exif
+        let exif = crate::focus::synthetic_arw(3, 0);
+        // noise, so the coded picture (written before the Exif item) is far larger than one read
+        let noise = |x: u32, y: u32| {
+            let h = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(2_246_822_519) >> 24;
+            [h as u16, (h >> 1) as u16, (h >> 2) as u16]
+        };
+        let spec = craft_heif::testdata::Spec { exif: Some(exif.clone()), ..craft_heif::testdata::Spec::new(512, 512, &noise) };
+        let file = craft_heif::testdata::build(&spec);
+        let ranges = craft_heif::items::exif_ranges(&file);
+        assert!(ranges.iter().all(|&(a, _)| a > HEADER_PREFIX), "the Exif item lies past the first read: {ranges:?}");
+        let (r, asked) = read(&file);
+        let r = r.unwrap();
+        let whole = crate::read_exif(&exif).focus;
+        assert!(whole.is_some());
+        assert_eq!(r.focus, whole);
+        assert!(asked < file.len() as u64 / 2, "read {asked} of {} bytes", file.len());
     }
 
     #[test]
