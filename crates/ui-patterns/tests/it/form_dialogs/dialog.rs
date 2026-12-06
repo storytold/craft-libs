@@ -385,6 +385,31 @@ fn a_hosted_dialog_that_previews_is_previewing_before_its_first_pass() {
     assert!(fixture.by_label("Preview").is_none(), "has no Preview box");
 }
 
+#[trial]
+fn a_host_can_remember_the_preview_choice_when_a_dialog_is_cancelled() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let chosen = Arc::new(AtomicBool::new(true));
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let reported = Arc::clone(&chosen);
+    host.borrow_mut().open(
+        HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), |fields| blur(fields).previews(true))
+            .on_preview_changed(move |on| reported.store(on, Ordering::Relaxed)),
+    );
+    fixture.idle(4);
+    let preview = fixture.by_label("Preview").expect("Preview check box");
+    fixture.click(&preview).idle(4);
+    assert!(host.borrow_mut().cancel::<HostedParamDialog>(fixture.ctx()));
+    assert!(!chosen.load(Ordering::Relaxed));
+
+    let dialog = HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), |fields| blur(fields).previews(true));
+    let dialog = if chosen.load(Ordering::Relaxed) { dialog } else { dialog.preview_off() };
+    host.borrow_mut().open(dialog);
+    assert_eq!(on_dialog(&host, |dialog| dialog.is_previewing()), Some(false));
+}
+
 /// Why the host refuses the held OK.
 const REFUSED: &str = "The radius is too large for this layer.";
 
