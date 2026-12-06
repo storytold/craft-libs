@@ -323,13 +323,36 @@ pub enum Fallback {
     SystemSilent,
 }
 
+/// The theme `themes` shows in `mode`: the pair's slot for the mode, where [`crate::APP_DEFAULT`] means the slot of
+/// `defaults.theme`. An id `lookup` doesn't know falls back to that slot, then to the built-in [`crate::SUITE_DEFAULT`],
+/// with an [`Fallback::UnknownTheme`] for each id tried. Pure.
+pub fn theme_for(
+    themes: &ThemePair,
+    mode: Mode,
+    defaults: &AppDefaults,
+    lookup: &mut dyn FnMut(&ThemeId) -> Option<ThemeDef>,
+) -> (ThemeDef, Vec<Fallback>) {
+    let mut notices = Vec::new();
+    let wanted = themes.slot(mode);
+    let default = defaults.theme.slot(mode);
+    let mut candidates = vec![wanted];
+    if default != wanted {
+        candidates.push(default);
+    }
+    for id in candidates.into_iter().filter(|id| !id.is_app_default()) {
+        match lookup(id) {
+            Some(def) => return (def, notices),
+            None => notices.push(Fallback::UnknownTheme(id.clone())),
+        }
+    }
+    (builtins::suite_default().clone(), notices)
+}
+
 /// Resolves `sel` for this app. Pure.
 ///
 /// `System` mode takes `system.mode`, else `fallback_mode`; `System` contrast takes
 /// `system.contrast`, else standard; `System` motion takes `system.reduced_motion`, else full motion. The
-/// theme is the pair's slot for the mode; [`crate::APP_DEFAULT`] means the slot of
-/// `defaults.theme`. An id `lookup` doesn't know falls back to that slot, then to the built-in
-/// [`crate::SUITE_DEFAULT`]. `app` selects the theme's per-app overrides.
+/// theme is [`theme_for`]'s pick for the mode. `app` selects the theme's per-app overrides.
 pub fn resolve_selection(
     sel: &Selection,
     system: SystemAppearance,
@@ -355,23 +378,8 @@ pub fn resolve_selection(
     let appearance =
         Appearance { mode, contrast, size: sel.size, text_size: sel.text_size, reduced_motion: sel.motion.reduced(system.reduced_motion) };
 
-    let wanted = sel.theme.slot(mode);
-    let default = defaults.theme.slot(mode);
-    let mut candidates = vec![wanted];
-    if default != wanted {
-        candidates.push(default);
-    }
-    let mut found = None;
-    for id in candidates.into_iter().filter(|id| !id.is_app_default()) {
-        match lookup(id) {
-            Some(def) => {
-                found = Some(def);
-                break;
-            }
-            None => notices.push(Fallback::UnknownTheme(id.clone())),
-        }
-    }
-    let theme = found.unwrap_or_else(|| builtins::suite_default().clone());
+    let (theme, unknown) = theme_for(&sel.theme, mode, defaults, lookup);
+    notices.extend(unknown);
 
     let resolved = resolve_sized(&theme, appearance, app, &defaults.sizes);
     if resolved.variant_used != mode {

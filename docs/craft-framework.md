@@ -134,6 +134,10 @@ The facade's rules and features are in [3.3](#33-the-craft-facade).
 
 An app that has no eframe `App` of its own implements `ShellApp` and starts with `shell::app::run` (`start_web` on the web), which installs the runtime and drives every frame. Both need the facade's `ui-app` feature.
 
+#### Follow the suite's appearance
+
+An app shows the suite's appearance selection (the theme for each mode, mode, contrast, motion, size and text size, library themes included) through one `craft::ui::shell::SuiteFollow`, built once with `SuiteFollow::open(ctx, AppDefaults)` (the suite folder of [suite-themes.md](suite-themes.md)). On `app::run`, the app returns it from `ShellApp::suite_follow`; the driver syncs it and applies it to the root `frame_input` returned, before each frame. An app with its own eframe `App` calls `follow.sync()` and `follow.apply(ctx, &mut input.root)` in its `embed::before_input` closure. The app's own choice goes in with `set_app_choice` and wins where set; the Appearance page of Preferences works on `follow.client()`. The watcher wakes the app when the folder changes, and a frame with nothing new resolves no tokens. The accent, the app's sizes and its component set stay the app's own.
+
 #### Host the runtime from your own eframe `App`
 
 An app with its own eframe `App` calls the hooks in `craft::ui::shell::embed`. `app::run`'s driver calls the same hooks, so both kinds of app run the same code.
@@ -254,7 +258,7 @@ graph TD
 | `craft-ui-widgets` | 5 | Components: buttons, choices, display, forms, lists, menus, notices, text fields, value drags, pickers, tabs, tables, graphs, bars, level meters, and the layout components `Stack`, `Row`, `Grid` | |
 | `craft-ui-panels` | 5 | Sections, dialogs and the dialog host, docking, rails, and the canvas data patterns read without the canvas | `craft-quit` |
 | `craft-ui-canvas` | 5 and 6 | `Canvas` with its tool host, tools, rulers and navigator; the canvas controls; the full-window dialogs that show a canvas | |
-| `craft-ui-patterns` | 6 | Ready-made dialogs (form dialogs, PDF export), presets, preferences, dock areas and panels | `craft-pdf` (the PDF export dialog) |
+| `craft-ui-patterns` | 6 | Ready-made dialogs (form dialogs, PDF export), presets, preferences, dock areas and panels | `craft-pdf` (the PDF export dialog), `craft-theme-store` (the appearance page) |
 | `craft-ui-shell` | 7 | `AppShell`, the title bar, and with `app` the eframe entry point | `craft-window` |
 | `craft-ui` | | The facade: re-exports the six crates under one root, so `craft_ui::buttons` is `craft_ui_widgets::buttons`. With `testing`, `craft_ui::testing` gathers every crate's test helpers | the six crates |
 
@@ -1684,7 +1688,6 @@ The suite's theme files, machine-local library and shared selection, with a lock
 | `copy` | Import as copy | exists |
 | `selection`, `store` | `selection.json` and the lock and revision protocol; the theme library | exists |
 | `testing` | Fixtures for adapter tests | exists |
-| `ui::appearance` | `AppearancePage`: the whole appearance settings page | planned, step 4 |
 
 #### craft-timeline
 
@@ -1777,7 +1780,7 @@ The derives and macros of the UI library: `Component`, `Props`, `ComponentStyle`
 | `patterns::blend_keys` | Blend-mode key picker | exists |
 | `patterns::form_dialogs` | Form dialogs, among them `PdfExportDialog` over `craft-pdf`'s settings; `FileListPicker`, `FileList`, `FileListMode`, `FileListPickerOutput`, `FileListWords` | exists |
 | `patterns::panels` | `Inspector`, `CommandPalette`, `Tour`, `HistoryPanel`, `ModifierKeysPanel` | exists |
-| `patterns::preferences` | `PreferencesWindow` and its pages | exists |
+| `patterns::preferences` | `PreferencesWindow` and its pages; `appearance`: `AppearancePage` and `ThemeChip` over the suite selection | exists |
 | `patterns::presets` | The preset browser over a generic preset library model | exists |
 
 #### craft-ui-shell

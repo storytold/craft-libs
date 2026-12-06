@@ -1,23 +1,23 @@
-//! "Import as copy": a free id for a theme whose id is taken, and the file with only its id
-//! changed.
+//! "Import as copy": a free id for a library file whose id is taken, and the file with only its
+//! id changed.
 
-use craft_theme::{IdError, ThemeId};
+use craft_theme::IdError;
 use serde_json::Value;
 
-/// The id an "import as copy" gives a theme whose id is taken: `<id>-<n>`, shortening `<id>` so
-/// the result keeps the id length limit. The result is checked against the id rules again.
-pub(crate) fn copy_id(id: &ThemeId, n: u32) -> Result<ThemeId, IdError> {
+/// The id an "import as copy" gives a file whose id is taken: `<id>-<n>`, shortening `<id>` so
+/// the result keeps the id length limit. The result is checked against the id rules again, with `parse`.
+pub(crate) fn copy_id<T>(id: &str, n: u32, parse: impl FnOnce(&str) -> Result<T, IdError>) -> Result<T, IdError> {
     const MAX_ID: usize = 64;
     let suffix = format!("-{n}");
-    let keep = MAX_ID.saturating_sub(suffix.len()).min(id.as_str().len());
+    let keep = MAX_ID.saturating_sub(suffix.len()).min(id.len());
     // Ids are ASCII, so any byte index is a char boundary.
-    let stem = id.as_str().get(..keep).unwrap_or_default();
-    ThemeId::parse_user(&format!("{stem}{suffix}"))
+    let stem = id.get(..keep).unwrap_or_default();
+    parse(&format!("{stem}{suffix}"))
 }
 
 /// `bytes` with every top-level `"id"` member's value replaced by `id`, everything else byte for
-/// byte. `bytes` must be a JSON object that [`craft_theme::format::parse`] accepted.
-pub(crate) fn replace_top_level_id(bytes: &[u8], id: &ThemeId) -> Option<Vec<u8>> {
+/// byte. `bytes` must be a JSON object that a library file parser accepted.
+pub(crate) fn replace_top_level_id(bytes: &[u8], id: &str) -> Option<Vec<u8>> {
     let mut scan = Scanner { bytes, pos: bytes.len() - strip_bom(bytes).len() };
     let mut spans = Vec::new();
     scan.ws();
@@ -44,7 +44,7 @@ pub(crate) fn replace_top_level_id(bytes: &[u8], id: &ThemeId) -> Option<Vec<u8>
             }
         }
     }
-    let replacement = json_string(id.as_str());
+    let replacement = json_string(id);
     let mut out = Vec::with_capacity(bytes.len() + replacement.len());
     let mut at = 0;
     for (start, end) in spans {

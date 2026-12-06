@@ -1,13 +1,13 @@
 //! Stories of the appearance page and the theme chip.
 
 use super::{AppearancePage, ThemeChip};
-use crate::{SelectionChange, SuiteClient};
+use crate::choice::RadioGroup;
+use crate::contract::{Props as _, Show as _, ShowContainer as _};
+use crate::form::FieldGroup;
+use crate::layout_components::Row;
+use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_theme::{ThemeId, builtins};
-use craft_ui::choice::RadioGroup;
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
-use craft_ui::form::FieldGroup;
-use craft_ui::layout_components::Row;
-use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
+use craft_theme_store::{SelectionChange, SuiteClient};
 use egui::Ui;
 
 /// The favourites of the page stories: every third built-in theme after the first.

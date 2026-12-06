@@ -11,6 +11,7 @@ pub(crate) mod options_place;
 pub(crate) mod reveal;
 pub(crate) mod screen_mode;
 pub(crate) mod start;
+pub(crate) mod suite;
 pub(crate) mod title_bar;
 pub(crate) mod window_parts;
 pub(crate) mod windowless_root;

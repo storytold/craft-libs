@@ -189,6 +189,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         env,
         workspace,
         preview,
+        scene_mode,
+        components,
         browser,
         dock,
         themes,
@@ -230,19 +232,23 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         scope,
         preview: *preview,
         app: mock,
+        scene_mode,
+        components,
         opened: Vec::new(),
         variants_out: Vec::new(),
     };
     // Component tabs are documents: they close from their ×.
     let config = DockConfig::default().tab_close_buttons(true);
     DockArea::new(if in_theme { "Theme dock" } else { "Components dock" }, Bind::bound(&mut *dock), specs, &mut content, config).show(ui);
-    let GalleryDock { opened, variants_out, theme: panels, .. } = content;
+    let GalleryDock { mut opened, variants_out, theme: panels, .. } = content;
     let PanelsOutput { sizes, edits, appearance, .. } = panels.into_output();
     if let Some(shown) = appearance {
         env.mode = shown.mode.into();
         env.contrast = shown.contrast.into();
         env.density = shown.size;
     }
+    // A component opened from the theme workspace's Components preview opens in the Components workspace.
+    let to_components = if in_theme { std::mem::take(&mut opened) } else { Vec::new() };
     for type_name in opened {
         let _ = Arc::make_mut(dock).set_visible(PanelId::component(type_name), true, Some(PanelId::Overview), false, |panel| panel.permissions());
     }
@@ -273,6 +279,13 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let component = |panel: &PanelId| matches!(panel, PanelId::Component(_));
     if dock.hidden().iter().any(|(panel, _)| component(panel)) {
         Arc::make_mut(dock).forget_hidden(component);
+    }
+    if !to_components.is_empty() {
+        viewer.workspace = Workspace::Components;
+        for type_name in to_components {
+            let _ = Arc::make_mut(&mut viewer.dock)
+                .set_visible(PanelId::component(type_name), true, Some(PanelId::Overview), false, |panel| panel.permissions());
+        }
     }
     if let Some(sizes) = sizes {
         viewer.set_sizes(sizes);

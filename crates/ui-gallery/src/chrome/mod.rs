@@ -8,6 +8,7 @@ mod options;
 mod overview;
 mod panels;
 mod persist;
+mod scenes;
 mod shell;
 mod variants;
 

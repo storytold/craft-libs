@@ -32,6 +32,7 @@ pub mod dump;
 pub mod edit;
 mod explain;
 pub mod format;
+pub mod icon_pack;
 mod id;
 mod identify;
 pub mod palettes;
@@ -59,6 +60,8 @@ mod edit_tests;
 mod explain_tests;
 #[cfg(test)]
 mod format_tests;
+#[cfg(test)]
+mod icon_pack_tests;
 #[cfg(test)]
 mod palettes_tests;
 #[cfg(test)]
@@ -91,7 +94,7 @@ pub use resolve::{Resolved, resolve, resolve_sized};
 pub use scale::{Duration, Easing, Elevation, Opacity, Radius, Space, Stroke};
 pub use selection::{
     AppChoice, AppDefaults, ComponentSet, ContrastChoice, Fallback, ModeChoice, MotionChoice, Selection, Shown, SuiteChoice, SystemAppearance,
-    ThemePair, resolve_selection,
+    ThemePair, resolve_selection, theme_for,
 };
 pub use stateful::{FlagMask, Flags, Mix, Resolve, StateMix, Stateful};
 pub use theme::{

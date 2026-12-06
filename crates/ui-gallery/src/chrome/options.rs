@@ -2,7 +2,7 @@
 //! layout and the workspace switch at the end.
 
 use crate::viewer::{
-    CONTRASTS, DENSITIES, DIRECTIONS, GalleryCommands, MODES, MOTIONS, Preview, SCALES, SETS, TEXT_SIZES, VariantAxis, Viewer, Workspace,
+    CONTRASTS, DENSITIES, DIRECTIONS, GalleryCommands, MODES, MOTIONS, Preview, SCALES, SCENE_MODES, SETS, TEXT_SIZES, VariantAxis, Viewer, Workspace,
 };
 use craft_behavior::{IconId, Value};
 use craft_ui::bars::{Bar, BarKind};
@@ -15,6 +15,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::Menu;
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
+use craft_ui::shell::ScreenMode;
 use egui::Ui;
 
 /// A select over `entries` in a field with its caption.
@@ -71,13 +72,14 @@ fn variants_menu(ui: &mut Ui, shown: bool, has_target: bool) -> Option<VariantAx
 pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
     let (modes, themes) = (MODES.entries(), viewer.theme_list.select_entries());
     let (previews, workspaces) = (
-        [Entry::new(Preview::App, "App"), Entry::new(Preview::Components, "Components")],
+        [Entry::new(Preview::CanvasApp, "Canvas app"), Entry::new(Preview::Components, "Components")],
         [Entry::new(Workspace::Components, "Components"), Entry::new(Workspace::Theme, "Theme")],
     );
+    let scene_modes = SCENE_MODES.map(|mode| Entry::new(mode, scene_mode_label(mode)));
     let has_target = viewer.browser.target_story().is_some();
     let workspace = viewer.workspace;
     let mut more = None;
-    let Viewer { env, more_open, variants, preview, workspace: shown, picked_theme, show_edits, .. } = viewer;
+    let Viewer { env, more_open, variants, preview, scene_mode, workspace: shown, picked_theme, show_edits, .. } = viewer;
     Bar::new("Appearance", BarKind::Options)
         .trailing(|ui, _| {
             IconButton::command(IconId::new("undo"), GalleryCommands::ResetLayout).show(ui);
@@ -103,7 +105,10 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
                     }
                 }
                 Workspace::Theme => {
-                    choose(ui, "Preview", preview, &previews);
+                    pick(ui, "Preview", preview, &previews);
+                    if *preview != Preview::Components {
+                        Select::new("Shell mode", Bind::bound(&mut *scene_mode), &scene_modes).sizing(Sizing::Content).show(ui);
+                    }
                     ToggleButton::new("Show edits in the editor too", Bind::bound(show_edits)).show(ui);
                 }
             }
@@ -113,5 +118,13 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
         let mut open = viewer.more_open;
         Popover::new("More appearance settings", Bind::bound(&mut open)).opened_by(&more.response).show(ui, |ui, _| more_form(ui, viewer));
         viewer.more_open = open;
+    }
+}
+
+fn scene_mode_label(mode: ScreenMode) -> &'static str {
+    match mode {
+        ScreenMode::Focus => "Focus",
+        ScreenMode::Immersive => "Immersive",
+        _ => "Standard",
     }
 }

@@ -11,7 +11,7 @@ use crate::theme::{
     AppOverrides, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
 };
 use crate::tokens::{ColorToken, KnobShape, RadiusSet, Status, WellShape};
-use crate::{AppId, IconPackId, ThemeId};
+use crate::{AppId, IconPackId, IdError, ThemeId};
 
 /// Parses and validates a theme file. Unknown keys are allowed anywhere except in colour maps, and
 /// kept for [`write`](super::write). Every field error is reported, not
@@ -33,27 +33,7 @@ thread_local! {
 }
 
 fn parse_with(bytes: &[u8], find_cycles: bool) -> Result<ThemeFile, FormatErrors> {
-    let stop = |path: &[&str], kind| Err(FormatErrors(vec![FormatError { path: path.iter().map(|s| (*s).to_owned()).collect(), kind }]));
-    if bytes.len() > MAX_THEME_BYTES {
-        return stop(&[], ErrorKind::TooLarge { len: bytes.len() });
-    }
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let value: Value = match serde_json::from_slice(bytes) {
-        Ok(v) => v,
-        Err(e) => return stop(&[], ErrorKind::Json(e.to_string())),
-    };
-    let Value::Object(raw) = value else { return stop(&[], ErrorKind::NotObject) };
-    match raw.get("schema") {
-        Some(Value::String(s)) if s == SCHEMA => {}
-        Some(Value::String(s)) => return stop(&["schema"], ErrorKind::OtherSchema { schema: s.clone() }),
-        Some(_) => return stop(&["schema"], ErrorKind::WrongType { expected: "a string" }),
-        None => return stop(&["schema"], ErrorKind::Missing),
-    }
-    match raw.get("schema_version").and_then(Value::as_u64) {
-        Some(SCHEMA_VERSION) => {}
-        Some(v) if v > SCHEMA_VERSION => return stop(&["schema_version"], ErrorKind::TooNew { schema_version: v }),
-        _ => return stop(&["schema_version"], ErrorKind::BadSchemaVersion),
-    }
+    let raw = super::read_object(bytes, SCHEMA, SCHEMA_VERSION, MAX_THEME_BYTES)?;
 
     let mut p = Parser::new();
     let theme = p.theme(&raw);
@@ -75,22 +55,22 @@ fn reference_name(s: &str) -> Option<&str> {
 }
 
 /// Collects errors while walking the file; `path` is the position being read.
-pub(super) struct Parser {
-    pub(super) errors: Vec<FormatError>,
+pub(crate) struct Parser {
+    pub(crate) errors: Vec<FormatError>,
     path: Vec<String>,
 }
 
 impl Parser {
-    pub(super) fn new() -> Parser {
+    pub(crate) fn new() -> Parser {
         Parser { errors: Vec::new(), path: Vec::new() }
     }
 
-    fn fail(&mut self, kind: ErrorKind) {
+    pub(crate) fn fail(&mut self, kind: ErrorKind) {
         self.errors.push(FormatError { path: self.path.clone(), kind });
     }
 
     /// Runs `f` with `key` pushed onto the path.
-    fn at<T>(&mut self, key: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+    pub(crate) fn at<T>(&mut self, key: &str, f: impl FnOnce(&mut Self) -> T) -> T {
         self.path.push(key.to_owned());
         let out = f(self);
         self.path.pop();
@@ -136,33 +116,48 @@ impl Parser {
         c
     }
 
-    fn theme(&mut self, raw: &Map<String, Value>) -> Option<ThemeDef> {
-        let id = self.at("id", |p| match raw.get("id") {
+    /// The required `id`, read with `parse`.
+    pub(crate) fn id<T>(&mut self, raw: &Map<String, Value>, parse: impl FnOnce(&str) -> Result<T, IdError>) -> Option<T> {
+        self.at("id", |p| match raw.get("id") {
             None => {
                 p.fail(ErrorKind::Missing);
                 None
             }
-            Some(Value::String(s)) => ThemeId::parse(s).map_err(|e| p.fail(ErrorKind::BadId(e))).ok(),
+            Some(Value::String(s)) => parse(s).map_err(|e| p.fail(ErrorKind::BadId(e))).ok(),
             Some(_) => {
                 p.fail(ErrorKind::WrongType { expected: "a string" });
                 None
             }
-        });
-        let name = self.at("name", |p| match raw.get("name") {
+        })
+    }
+
+    /// The optional display `name`.
+    pub(crate) fn name(&mut self, raw: &Map<String, Value>) -> Option<String> {
+        self.at("name", |p| match raw.get("name") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) => Some(s.clone()),
             Some(_) => {
                 p.fail(ErrorKind::WrongType { expected: "a string" });
                 None
             }
-        });
-        let version = self.at("version", |p| match raw.get("version") {
+        })
+    }
+
+    /// The author's `version`, 1 when absent.
+    pub(crate) fn version(&mut self, raw: &Map<String, Value>) -> u32 {
+        self.at("version", |p| match raw.get("version") {
             None | Some(Value::Null) => 1,
             Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or_else(|| {
                 p.fail(ErrorKind::BadValue { expected: "a non-negative integer" });
                 1
             }),
-        });
+        })
+    }
+
+    fn theme(&mut self, raw: &Map<String, Value>) -> Option<ThemeDef> {
+        let id = self.id(raw, ThemeId::parse);
+        let name = self.name(raw);
+        let version = self.version(raw);
         let variants =
             self.choice(raw, "variants", Variants::Both, &[("both", Variants::Both), ("light", Variants::LightOnly), ("dark", Variants::DarkOnly)]);
         let contrast_intent =

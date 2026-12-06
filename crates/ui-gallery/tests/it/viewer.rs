@@ -7,7 +7,8 @@ use craft_ui_gallery::viewer::{
 };
 
 const COMPONENTS: [PanelId; 6] = [PanelId::Components, PanelId::Stories, PanelId::Properties, PanelId::Inspect, PanelId::Overview, PanelId::Tokens];
-const THEME: [PanelId; 6] = [PanelId::Preview, PanelId::Basics, PanelId::Detail, PanelId::Problems, PanelId::AppSizes, PanelId::Tokens];
+const THEME: [PanelId; 7] =
+    [PanelId::Preview, PanelId::Basics, PanelId::Detail, PanelId::Problems, PanelId::Changes, PanelId::AppSizes, PanelId::Tokens];
 
 /// Regression: a workspace's default layout that held another workspace's panel, or lost one of its own, opened the
 /// gallery with a missing or foreign panel.

@@ -48,27 +48,7 @@ fn path_of(path: &str) -> Vec<String> {
 
 /// Reads and validates a size set file. Every field error is reported, not only the first.
 pub fn parse_sizes(bytes: &[u8]) -> Result<SizeSetFile, FormatErrors> {
-    let stop = |path: &[&str], kind| Err(FormatErrors(vec![FormatError { path: path.iter().map(|s| (*s).to_owned()).collect(), kind }]));
-    if bytes.len() > MAX_THEME_BYTES {
-        return stop(&[], ErrorKind::TooLarge { len: bytes.len() });
-    }
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let value: Value = match serde_json::from_slice(bytes) {
-        Ok(v) => v,
-        Err(e) => return stop(&[], ErrorKind::Json(e.to_string())),
-    };
-    let Value::Object(raw) = value else { return stop(&[], ErrorKind::NotObject) };
-    match raw.get("schema") {
-        Some(Value::String(s)) if s == SIZES_SCHEMA => {}
-        Some(Value::String(s)) => return stop(&["schema"], ErrorKind::OtherSchema { schema: s.clone() }),
-        Some(_) => return stop(&["schema"], ErrorKind::WrongType { expected: "a string" }),
-        None => return stop(&["schema"], ErrorKind::Missing),
-    }
-    match raw.get("schema_version").and_then(Value::as_u64) {
-        Some(SIZES_SCHEMA_VERSION) => {}
-        Some(v) if v > SIZES_SCHEMA_VERSION => return stop(&["schema_version"], ErrorKind::TooNew { schema_version: v }),
-        _ => return stop(&["schema_version"], ErrorKind::BadSchemaVersion),
-    }
+    let raw = super::read_object(bytes, SIZES_SCHEMA, SIZES_SCHEMA_VERSION, MAX_THEME_BYTES)?;
 
     let mut errors = Vec::new();
     let id = match raw.get("id") {

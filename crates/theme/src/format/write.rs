@@ -250,7 +250,7 @@ fn length(v: f32) -> Value {
 }
 
 /// `v` as a JSON number.
-pub(super) fn number(v: f32) -> Value {
+pub(crate) fn number(v: f32) -> Value {
     // Through the shortest decimal form, so 0.1f32 is written 0.1, not 0.10000000149.
     v.to_string().parse::<f64>().ok().and_then(Number::from_f64).map_or(Value::Null, Value::Number)
 }
@@ -270,7 +270,7 @@ fn edge(e: EdgeSeed) -> Value {
 
 /// Two-space pretty JSON with sorted keys, the top level in [`TOP_ORDER`].
 /// Pretty-prints `v`; the keys of the top level are ordered by `top` when given, sorted otherwise.
-pub(super) fn emit(v: &Value, depth: usize, top: Option<&[&str]>, out: &mut String) {
+pub(crate) fn emit(v: &Value, depth: usize, top: Option<&[&str]>, out: &mut String) {
     let pad = |n: usize| "  ".repeat(n);
     match v {
         Value::Object(o) if !o.is_empty() => {

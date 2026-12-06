@@ -20,7 +20,8 @@ mod write;
 #[cfg(test)]
 pub(crate) use parse::CYCLE_SEARCHES;
 pub use parse::parse;
-pub(crate) use parse::parse_builtin;
+pub(crate) use parse::{Parser, parse_builtin};
+pub(crate) use write::{emit, number};
 
 /// Reads an app's size overrides: [`AppSizes::parse`](crate::AppSizes::parse).
 pub fn parse_app_sizes(bytes: &[u8]) -> Result<crate::AppSizes, FormatErrors> {
@@ -48,6 +49,38 @@ const WELLS: &str = "\"square\" or \"round\"";
 const ICON_PACK: &str = "an icon pack id: 2 to 64 of a-z, 0-9, '.', '_' or '-', starting with a-z or 0-9";
 const EDGE: &str = "\"flat\" or {\"bevel\": {\"width\": n}} with n above 0";
 
+/// A file's top-level object: refused without parsing when over `max_bytes`, a leading BOM skipped. Errors here
+/// come alone and are [`FormatErrors::file_level`].
+pub(crate) fn read_json(bytes: &[u8], max_bytes: usize) -> Result<Map<String, Value>, FormatErrors> {
+    let stop = |kind| Err(FormatErrors(vec![FormatError { path: Vec::new(), kind }]));
+    if bytes.len() > max_bytes {
+        return stop(ErrorKind::TooLarge { len: bytes.len(), limit: max_bytes });
+    }
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    match serde_json::from_slice(bytes) {
+        Ok(Value::Object(raw)) => Ok(raw),
+        Ok(_) => stop(ErrorKind::NotObject),
+        Err(e) => stop(ErrorKind::Json(e.to_string())),
+    }
+}
+
+/// [`read_json`] for a file that names its format: `schema` must be `schema`, and `schema_version` at most `version`.
+pub(crate) fn read_object(bytes: &[u8], schema: &'static str, version: u64, max_bytes: usize) -> Result<Map<String, Value>, FormatErrors> {
+    let raw = read_json(bytes, max_bytes)?;
+    let stop = |key: &str, kind| Err(FormatErrors(vec![FormatError { path: vec![key.to_owned()], kind }]));
+    match raw.get("schema") {
+        Some(Value::String(s)) if s == schema => {}
+        Some(Value::String(s)) => return stop("schema", ErrorKind::OtherSchema { schema: s.clone(), expected: schema }),
+        Some(_) => return stop("schema", ErrorKind::WrongType { expected: "a string" }),
+        None => return stop("schema", ErrorKind::Missing),
+    }
+    match raw.get("schema_version").and_then(Value::as_u64) {
+        Some(v) if v == version => Ok(raw),
+        Some(v) if v > version => stop("schema_version", ErrorKind::TooNew { schema_version: v }),
+        _ => stop("schema_version", ErrorKind::BadSchemaVersion),
+    }
+}
+
 /// A parsed theme file: the theme and the JSON it came from, so that [`fn@write`] keeps unknown keys.
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct ThemeFile {
@@ -67,19 +100,23 @@ pub fn to_file(theme: &ThemeDef) -> Result<ThemeFile, FormatErrors> {
 /// What is wrong at one place in a file.
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub enum ErrorKind {
-    /// The file is over [`MAX_THEME_BYTES`].
+    /// The file, or a value with its own limit, is over that limit.
     TooLarge {
-        /// Its size.
+        /// Its size in bytes.
         len: usize,
+        /// The most bytes it may have.
+        limit: usize,
     },
     /// Not JSON; the parser's message.
     Json(String),
     /// The top level is not an object.
     NotObject,
-    /// A `schema` other than [`SCHEMA`], such as the pilot format's `craft-theme`.
+    /// A `schema` other than the one the reader takes, such as the pilot format's `craft-theme` where [`SCHEMA`] is read.
     OtherSchema {
         /// The file's `schema`.
         schema: String,
+        /// The `schema` the reader takes.
+        expected: &'static str,
     },
     /// Written by a newer format than this build reads.
     TooNew {
@@ -164,11 +201,14 @@ impl FormatError {
     /// What is wrong, as a sentence fragment.
     pub fn message(&self) -> String {
         match &self.kind {
-            ErrorKind::TooLarge { len } => format!("file is {len} bytes; the limit is {MAX_THEME_BYTES}"),
+            ErrorKind::TooLarge { len, limit } => {
+                let what = if self.path.is_empty() { "the file is " } else { "" };
+                format!("{what}{len} bytes; the limit is {limit}")
+            }
             ErrorKind::Json(e) => format!("not JSON: {e}"),
             ErrorKind::NotObject => "not a JSON object".to_owned(),
-            ErrorKind::OtherSchema { schema } => format!("schema is {schema:?}, not {SCHEMA:?}"),
-            ErrorKind::TooNew { schema_version } => format!("schema_version {schema_version} is newer than {SCHEMA_VERSION}"),
+            ErrorKind::OtherSchema { schema, expected } => format!("schema is {schema:?}, not {expected:?}"),
+            ErrorKind::TooNew { schema_version } => format!("schema_version {schema_version} is newer than this build reads"),
             ErrorKind::BadSchemaVersion => "not a positive integer".to_owned(),
             ErrorKind::Missing => "missing".to_owned(),
             ErrorKind::WrongType { expected } => format!("expected {expected}"),

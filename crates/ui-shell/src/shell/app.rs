@@ -3,6 +3,7 @@
 //!
 //! Apps with their own eframe `App` call the hooks of [`embed`] instead, as `run`'s driver does.
 
+use super::SuiteFollow;
 use super::embed::{self, CloseDecision};
 use crate::runtime::InstallSpec;
 use crate::runtime::frame::{FrameInput, FrameOutput, request_repaint_after};
@@ -125,6 +126,13 @@ pub trait ShellApp {
 
     /// Receives what the runtime accumulated since the last frame: fired commands, announcements, the chrome toggle.
     fn output(&mut self, _output: FrameOutput) {}
+
+    /// The app's follow of the suite's appearance selection, for an app that shows it: before each frame the driver
+    /// syncs it and applies it to the root [`frame_input`](Self::frame_input) returned. The app builds it once
+    /// (`SuiteFollow::open`) and shows its Appearance page over `SuiteFollow::client`.
+    fn suite_follow(&mut self) -> Option<&mut SuiteFollow> {
+        None
+    }
 }
 
 /// eframe's `App` over a `ShellApp`: an app with its own eframe `App`, calling the hooks of [`embed`] as every such
@@ -137,7 +145,12 @@ impl<A: ShellApp> eframe::App for Driver<A> {
     fn raw_input_hook(&mut self, ctx: &Context, _: &mut crate::runtime::egui::input::RawInput) {
         embed::before_input(ctx, |output| {
             self.app.output(output);
-            self.app.frame_input()
+            let mut input = self.app.frame_input();
+            if let Some(follow) = self.app.suite_follow() {
+                follow.sync();
+                follow.apply(ctx, &mut input.root);
+            }
+            input
         });
     }
 

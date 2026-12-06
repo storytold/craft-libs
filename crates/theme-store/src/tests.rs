@@ -3,10 +3,10 @@
 use craft_ui::testing::trial;
 use std::{fs, path::Path, time::Duration};
 
-use craft_theme::{ComponentSet, ContrastChoice, ModeChoice, MotionChoice, Selection, Size, TextSize, ThemeId, ThemePair};
+use craft_theme::{ComponentSet, ContrastChoice, IconPackId, ModeChoice, MotionChoice, Selection, Size, TextSize, ThemeId, ThemePair};
 
 use crate::{
-    Accepted, FileStamp, Problem, SelectionChange, SelectionError, Store, StoreError, StoreOptions, SuiteDir,
+    Accepted, FileStamp, Op, Problem, SelectionChange, SelectionError, Store, StoreError, StoreOptions, SuiteDir, SuiteWatch,
     testing::{FailAt, FailingFs, SAMPLE_THEME_JSON},
 };
 
@@ -184,4 +184,107 @@ fn a_save_over_a_changed_file_is_refused_and_leaves_it() {
     mine.delete(&id("one")).unwrap();
     assert!(matches!(save(&mut mine, now, 6), Err(StoreError::NotFound(_))));
     assert!(!path.exists());
+}
+
+fn pack_id(s: &str) -> IconPackId {
+    IconPackId::parse(s).unwrap()
+}
+
+/// An icon pack file with one drawing, at `version`.
+fn pack_json(id: &str, version: u32) -> String {
+    format!(r#"{{"schema":"craft-icon-pack","schema_version":1,"id":"{id}","version":{version},"icons":{{"close":"<svg/>"}}}}"#)
+}
+
+#[trial]
+fn imported_packs_are_listed_and_a_copy_gets_a_free_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    for dir in [SuiteDir::at(tmp.path()), SuiteDir::memory()] {
+        let mut store = Store::open(&dir, options());
+        let first = store.import_icon_pack(pack_json("rounded", 1).as_bytes(), false).unwrap();
+        assert!(first.accepted.library_revision > 0);
+        assert!(matches!(store.import_icon_pack(pack_json("rounded", 1).as_bytes(), false), Err(StoreError::IdExists(_))));
+        let copy = store.import_icon_pack(pack_json("rounded", 1).as_bytes(), true).unwrap();
+        assert_eq!(copy.record.pack.id, pack_id("rounded-2"));
+        let listed: Vec<_> = store.icon_packs().entries.into_iter().map(|e| (e.id, e.icons)).collect();
+        assert_eq!(listed, [(pack_id("rounded"), 1), (pack_id("rounded-2"), 1)]);
+        // Packs and themes keep separate folders.
+        assert!(store.library().entries.is_empty());
+    }
+    assert!(tmp.path().join("icons").join("rounded-2.json").exists());
+}
+
+#[trial]
+fn a_pack_a_suite_theme_names_is_not_deleted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = open(tmp.path());
+    store.import_icon_pack(pack_json("rounded", 1).as_bytes(), false).unwrap();
+    store.import(theme_json("one", r#","icon_pack":"rounded""#).as_bytes(), false).unwrap();
+    let base = store.accepted().clone();
+    let base = store.update(&base, SelectionChange::theme_dark(id("one"))).unwrap();
+    assert!(matches!(store.delete_icon_pack(&pack_id("rounded")), Err(StoreError::InUse(_))));
+    assert!(tmp.path().join("icons").join("rounded.json").exists());
+    assert!(matches!(store.delete_icon_pack(&pack_id("craft.lucide")), Err(StoreError::BuiltIn(_))));
+
+    store.update(&base, SelectionChange::theme_dark(id("craft.graphite"))).unwrap();
+    store.delete_icon_pack(&pack_id("rounded")).unwrap();
+    assert!(!tmp.path().join("icons").join("rounded.json").exists());
+    assert!(matches!(store.export_icon_pack(&pack_id("rounded")), Err(StoreError::NotFound(_))));
+}
+
+#[trial]
+fn a_theme_naming_a_missing_pack_imports_with_a_note() {
+    let mut store = Store::open(&SuiteDir::memory(), options());
+    let imported = store.import(theme_json("one", r#","icon_pack":"rounded""#).as_bytes(), false).unwrap();
+    assert_eq!(imported.missing_pack, Some(pack_id("rounded")));
+    store.import_icon_pack(pack_json("rounded", 1).as_bytes(), false).unwrap();
+    let again = store.import(theme_json("two", r#","icon_pack":"rounded""#).as_bytes(), false).unwrap();
+    assert_eq!(again.missing_pack, None);
+    let builtin = store.import(theme_json("three", r#","icon_pack":"craft.tabler""#).as_bytes(), false).unwrap();
+    assert_eq!(builtin.missing_pack, None);
+}
+
+#[trial]
+fn a_pack_save_over_a_changed_file_is_refused_and_leaves_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("icons").join("rounded.json");
+    let mut mine = open(tmp.path());
+    let mut other = open(tmp.path());
+    mine.import_icon_pack(pack_json("rounded", 1).as_bytes(), false).unwrap();
+    let loaded = mine.pack_stamp(&pack_id("rounded")).unwrap().unwrap();
+    let saved = other.save_icon_pack(&pack_id("rounded"), pack_json("rounded", 2).as_bytes(), loaded).unwrap();
+    assert_eq!(saved.record.pack.version, 2);
+    let theirs = fs::read_to_string(&path).unwrap();
+    assert!(matches!(mine.save_icon_pack(&pack_id("rounded"), pack_json("rounded", 3).as_bytes(), loaded), Err(StoreError::Changed(_))));
+    assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
+    // From the stamp the other save returned, the save lands.
+    mine.save_icon_pack(&pack_id("rounded"), pack_json("rounded", 3).as_bytes(), saved.stamp).unwrap();
+    assert_eq!(mine.load_icon_pack(&pack_id("rounded")).unwrap().pack.version, 3);
+}
+
+#[trial]
+fn the_watch_follows_the_packs_the_suite_theme_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = open(tmp.path());
+    store.import_icon_pack(pack_json("rounded", 1).as_bytes(), false).unwrap();
+    store.import(theme_json("one", r#","icon_pack":"rounded""#).as_bytes(), false).unwrap();
+    let base = store.accepted().clone();
+    store.update(&base, SelectionChange::theme_dark(id("one"))).unwrap();
+
+    let watch = SuiteWatch::inline(open(tmp.path()), || {});
+    let versions = |watch: &SuiteWatch| watch.snapshot().active_packs.iter().map(|r| (r.pack.id.clone(), r.pack.version)).collect::<Vec<_>>();
+    assert_eq!(versions(&watch), [(pack_id("rounded"), 1)]);
+    assert_eq!(watch.snapshot().packs.len(), 1);
+
+    // Replaced by another app; the stamp check picks it up without a library change.
+    let stamp = store.pack_stamp(&pack_id("rounded")).unwrap().unwrap();
+    store.save_icon_pack(&pack_id("rounded"), pack_json("rounded", 2).as_bytes(), stamp).unwrap();
+    watch.poll_once(false);
+    assert_eq!(versions(&watch), [(pack_id("rounded"), 2)]);
+
+    // Removed by hand: gone, so the theme draws the default icons.
+    fs::remove_file(tmp.path().join("icons").join("rounded.json")).unwrap();
+    watch.poll_once(false);
+    assert!(versions(&watch).is_empty());
+    watch.request(Op::Rescan);
+    assert!(watch.snapshot().packs.is_empty());
 }

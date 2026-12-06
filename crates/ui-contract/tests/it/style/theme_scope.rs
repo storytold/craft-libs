@@ -196,3 +196,27 @@ fn a_theme_scope_resolves_an_unchanged_definition_once_across_frames() {
     frames.idle(4, show_many);
     assert_eq!(root_token_resolves(&frames.ctx), shown, "regions in use keep their resolves");
 }
+
+/// A scope without the accent shows the theme's own accent under a root that carries the user's; the window around it
+/// keeps the user's.
+#[trial]
+fn a_theme_scope_without_accent_shows_the_themes_own_accent() {
+    let accent = |ui: &Ui| Env::of(ui).tokens.tokens().color(ColorToken::AccentSolid);
+    let fill = |root: RootEnv, scope: Option<ThemeScope>| {
+        let mut frames = Frames::new();
+        frames.root(root);
+        let (mut window, mut inside) = (None, None);
+        frames.frame(Vec::new(), |ui| {
+            window = Some(accent(ui));
+            if let Some(scope) = scope.clone() {
+                Themed::new(scope).id_salt("themed").show(ui, |ui, _| inside = Some(accent(ui)));
+            }
+        });
+        (window.expect("a pass ran"), inside)
+    };
+    let user = Some(craft_theme::AccentSeeds::same(Rgba::rgb(0xff, 0xd8, 0x00)));
+    let (own, _) = fill(RootEnv::new(), None);
+    let (window, inside) = fill(RootEnv::new().accents(user), Some(ThemeScope::new().without_accent()));
+    assert_ne!(window, own, "the root shows the user's accent");
+    assert_eq!(inside, Some(own), "the scope shows the theme's own accent");
+}

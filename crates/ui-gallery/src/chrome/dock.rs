@@ -3,18 +3,17 @@
 use super::inspect::{self, Inspect};
 use super::overview::{self, Centre};
 use super::panels;
+use super::scenes;
 use super::variants::{VariantsEvent, VariantsIn};
-use crate::viewer::{Browser, GalleryCommands, PanelId, Preview};
+use crate::viewer::{Browser, ComponentsPreview, GalleryCommands, PanelId, Preview};
 use craft_behavior::dock::Permissions;
-use craft_theme::variant::Tone;
 use craft_theme_editor::{ThemeList, ThemePanels};
-use craft_ui::contract::Show as _;
 use craft_ui::contract::{BodyCx, Outbox, ShowContainer as _, SizeLimits, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::docking::{DockHeights, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::PanelRow;
-use craft_ui::notices::Notice;
+use craft_ui::shell::ScreenMode;
 use craft_window::policy::WindowKind;
 use egui::Ui;
 
@@ -39,8 +38,12 @@ pub struct GalleryDock<'a> {
     pub scope: Option<ThemeScope>,
     /// What the theme workspace's preview shows.
     pub preview: Preview,
-    /// The mock application the App preview shows.
+    /// The mock application scene A shows.
     pub app: &'a mut crate::mock::MockState,
+    /// The screen mode the scene previews show.
+    pub scene_mode: &'a mut ScreenMode,
+    /// What the Components preview shows.
+    pub components: &'a mut ComponentsPreview,
     /// The components whose tab a panel asked to open in this pass.
     pub opened: Vec<&'static str>,
     /// What the Variants view asked for in this pass.
@@ -49,8 +52,16 @@ pub struct GalleryDock<'a> {
 
 impl GalleryDock<'_> {
     /// The centre tab `tab`'s view of the browser, with the rest of the browser's values the Overview reads.
-    fn centre_body(&mut self, ui: &mut Ui, tab: &PanelId) {
+    pub(super) fn centre_body(&mut self, ui: &mut Ui, tab: &PanelId) {
         let Browser { catalog, filter, selection, story_of, cells, generation, level, followed, .. } = &mut *self.browser;
+        // The Components preview is an Overview over its own level, filter and follow values.
+        let (filter, level, followed) = match tab {
+            PanelId::Preview => {
+                let ComponentsPreview { filter, level, followed } = &mut *self.components;
+                (&*filter, level, followed)
+            }
+            _ => (&*filter, level, followed),
+        };
         let centre = Centre {
             catalog,
             selection,
@@ -64,7 +75,7 @@ impl GalleryDock<'_> {
             variants_out: Outbox::new(&mut self.variants_out),
         };
         match tab {
-            PanelId::Overview => overview::overview(ui, centre, filter, level, followed),
+            PanelId::Overview | PanelId::Preview => overview::overview(ui, centre, filter, level, followed),
             _ => overview::component_tab(ui, centre, tab),
         }
     }
@@ -97,7 +108,7 @@ impl PanelSpecs<PanelId> for GallerySpecs {
         match panel {
             PanelId::Stories => spec.heights(DockHeights::new(80.0).compact(60.0)),
             PanelId::Properties | PanelId::Inspect | PanelId::Tokens => spec.heights(DockHeights::new(240.0).compact(120.0).fill(300.0)),
-            PanelId::Basics | PanelId::Problems | PanelId::Detail | PanelId::AppSizes => spec.heights(DockHeights::new(210.0)),
+            PanelId::Basics | PanelId::Problems | PanelId::Detail | PanelId::AppSizes | PanelId::Changes => spec.heights(DockHeights::new(210.0)),
             // The centre's pages are documents: the dock shows them edge to edge.
             PanelId::Overview | PanelId::Component(_) | PanelId::Preview => spec.window_kind(WindowKind::Document),
             _ => spec,
@@ -113,14 +124,7 @@ impl DockPanels<PanelId> for GalleryDock<'_> {
     fn body(&mut self, panel: &PanelId, ui: &mut Ui, _: &mut BodyCx<'_>) {
         let scope = self.scope.clone();
         match (panel, self.preview) {
-            (PanelId::Preview, preview) => in_scope(ui, scope, |ui| match preview {
-                Preview::App => {
-                    crate::mock::EditorMock::new("Preview", self.app).show(ui);
-                }
-                Preview::Components => {
-                    Notice::new(Tone::Info, "The Controls level comes with the overview.").show(ui);
-                }
-            }),
+            (PanelId::Preview, preview) => in_scope(ui, scope, |ui| scenes::show(self, ui, preview)),
             (PanelId::Components, _) => panels::components(ui, self.browser, &mut self.opened),
             (PanelId::Stories, _) => panels::stories(ui, self.browser),
             (PanelId::Properties, _) => panels::properties(ui, self.browser),

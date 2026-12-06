@@ -71,6 +71,12 @@ pub enum SessionEdit {
         /// The undo step's name.
         label: Arc<str>,
     },
+    /// The draft set back to the saved theme, as one undo step.
+    #[non_exhaustive]
+    RevertAll {
+        /// The undo step's name.
+        label: Arc<str>,
+    },
     /// `change` set back to the saved value, as one undo step.
     #[non_exhaustive]
     Revert {
@@ -107,6 +113,11 @@ impl SessionEdit {
         SessionEdit::Set { edit, label: label.into() }
     }
 
+    /// The draft set back to the saved theme, as one undo step named `label`.
+    pub fn revert_all(label: impl Into<Arc<str>>) -> Self {
+        SessionEdit::RevertAll { label: label.into() }
+    }
+
     /// `change` set back to the saved value, as one undo step named `label`.
     pub fn revert(change: Change, label: impl Into<Arc<str>>) -> Self {
         SessionEdit::Revert { change, label: label.into() }
@@ -134,7 +145,7 @@ pub struct ThemeSession {
     source: ThemeSource,
     /// The file the theme was read from, so the draft is written with its unknown keys; none when read-only.
     file: Option<ThemeFile>,
-    saved: Arc<ThemeDef>,
+    saved: Tracked<Arc<ThemeDef>>,
     draft: Tracked<Arc<ThemeDef>>,
     live: Tracked<Option<Arc<ThemeDef>>>,
     history: EditHistory<Arc<ThemeDef>>,
@@ -149,7 +160,7 @@ impl ThemeSession {
             file,
             history: EditHistory::new(&theme),
             draft: Tracked::new(Arc::clone(&theme)),
-            saved: theme,
+            saved: Tracked::new(theme),
             live: Tracked::new(None),
             gesture: None,
         }
@@ -203,7 +214,7 @@ impl ThemeSession {
     }
 
     /// The theme as saved.
-    pub fn saved(&self) -> &Arc<ThemeDef> {
+    pub fn saved(&self) -> &Tracked<Arc<ThemeDef>> {
         &self.saved
     }
 
@@ -224,7 +235,7 @@ impl ThemeSession {
 
     /// Whether the draft differs from the saved theme.
     pub fn is_dirty(&self) -> bool {
-        !Arc::ptr_eq(&*self.draft, &self.saved) && **self.draft != *self.saved
+        !Arc::ptr_eq(&*self.draft, &*self.saved) && **self.draft != **self.saved
     }
 
     /// Takes in `edit`. A refused Update keeps the last live value; any other refused edit changes nothing.
@@ -266,6 +277,11 @@ impl ThemeSession {
             SessionEdit::Set { edit, label } => {
                 let after = apply(&self.draft, &edit).map_err(EditRefused::Invalid)?;
                 self.replace(Arc::new(after), label);
+            }
+            SessionEdit::RevertAll { label } => {
+                if self.is_dirty() {
+                    self.replace(Arc::clone(&*self.saved), label);
+                }
             }
             SessionEdit::Revert { change, label } => {
                 let after = change.revert(&self.draft).map_err(EditRefused::Invalid)?;
@@ -349,7 +365,7 @@ impl ThemeSession {
         self.file = Some(file);
         self.history = EditHistory::new(&theme);
         self.end_live();
-        self.saved = Arc::clone(&theme);
+        *self.saved = Arc::clone(&theme);
         *self.draft = theme;
         true
     }

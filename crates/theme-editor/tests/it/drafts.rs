@@ -16,7 +16,7 @@ fn a_draft_written_in_one_run_is_restored_in_the_next() {
     let session = sessions.open(library_session());
     let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
     session.edit(SessionEdit::set(pin, "Panel colour")).unwrap();
-    let (edited, saved, id, stamp) = ((***session.draft()).clone(), (**session.saved()).clone(), session.id().clone(), session.stamp());
+    let (edited, saved, id, stamp) = ((***session.draft()).clone(), (***session.saved()).clone(), session.id().clone(), session.stamp());
     {
         let mut drafts = Drafts::open(dir.path()).unwrap();
         let jobs = ManualJobs::new();
@@ -33,7 +33,7 @@ fn a_draft_written_in_one_run_is_restored_in_the_next() {
     let session = &restored[0];
     assert_eq!(session.id(), &id, "the source");
     assert_eq!(session.stamp(), stamp, "the stamp of the base file");
-    assert_eq!(**session.saved(), saved, "the base");
+    assert_eq!(***session.saved(), saved, "the base");
     assert_eq!(***session.draft(), edited, "the draft");
     assert!(session.is_dirty() && session.can_undo(), "the draft is one step over the base");
     let written = session.draft_file().unwrap();
