@@ -2806,9 +2806,10 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn gesture(&self) -> Option<GestureId>`. The first gesture of the running sweep, which a host that groups a sweep's edits as one undo step uses as the id of all of them. `None` between sweeps.
   - `pub fn feed<K: Clone>(&mut self, edit: &EditEvent<ToggleEdit<K>>) -> Option<SweepStep<K>>`. The step for `edit`, if it asks the host for one. `Commit` repeats what its `Update` already applied.
 - `craft_ui::contract::SweepStep`: `pub enum SweepStep<K> { Flip(ToggleEdit<K>), ShowOnly(ToggleEdit<K>), Restore(ToggleEdit<K>), UndoShowOnly(ToggleEdit<K>), Claimed(ToggleEdit<K>) }`. What a host does for one toggle event, from [`SweepApply::feed`].
-- `craft_ui::contract::ThemeScope`: `pub struct ThemeScope`. Token-changing values for a container: the container itself (its surface, header, rules, scroll bars, pads and focus ring), its regions and body, and every layer opened from them resolve their tokens from another theme definition, mode, contrast or density.
+- `craft_ui::contract::ThemeScope`: `pub struct ThemeScope`. Token-changing values for a container: the container itself (its surface, header, rules, scroll bars, pads and focus ring), its regions and body, and every layer opened from them resolve their tokens from another theme definition, accent, mode, contrast or density.
   - `pub fn new() -> Self`. A scope that changes nothing: every value is inherited.
   - `pub fn theme(mut self, def: Arc<ThemeDef>) -> Self`. Resolves from `def`: a draft in a theme editor, a theme in a preview card.
+  - `pub fn accent(mut self, seeds: AccentSeeds) -> Self`. Seeds the accent with `seeds` over whichever theme resolves, as the root's accent does: an app's brand colour on its update prompt.
   - `pub fn mode(mut self, mode: Mode) -> Self`. Resolves in `mode`: a plot that is dark in every theme, a preview of the other mode.
   - `pub fn contrast(mut self, contrast: Contrast) -> Self`. Resolves under `contrast`.
   - `pub fn density(mut self, density: Size) -> Self`. Resolves at the density preset `density`.
@@ -4165,9 +4166,10 @@ One-shot screenshot slots and the facts a screenshot is measured against.
 - `craft_ui::runtime::env::StyleValue`: `pub trait StyleValue: EnvValue + Hash`. Marker for values `style` may read. `Hash`, because the value is folded into the style key.
 - `craft_ui::runtime::env::SystemReader`: re-export of `craft_platform::appearance::SystemReader` (outside these crates).
 - `craft_ui::runtime::env::SystemState`: `pub struct SystemState { pub appearance: SystemAppearance, pub generation: u64 }`. The OS's appearance now, and the generation that rises each time it changes.
-- `craft_ui::runtime::env::ThemeScope`: `pub struct ThemeScope`. Token-changing values for a container: the container itself (its surface, header, rules, scroll bars, pads and focus ring), its regions and body, and every layer opened from them resolve their tokens from another theme definition, mode, contrast or density.
+- `craft_ui::runtime::env::ThemeScope`: `pub struct ThemeScope`. Token-changing values for a container: the container itself (its surface, header, rules, scroll bars, pads and focus ring), its regions and body, and every layer opened from them resolve their tokens from another theme definition, accent, mode, contrast or density.
   - `pub fn new() -> Self`. A scope that changes nothing: every value is inherited.
   - `pub fn theme(mut self, def: Arc<ThemeDef>) -> Self`. Resolves from `def`: a draft in a theme editor, a theme in a preview card.
+  - `pub fn accent(mut self, seeds: AccentSeeds) -> Self`. Seeds the accent with `seeds` over whichever theme resolves, as the root's accent does: an app's brand colour on its update prompt.
   - `pub fn mode(mut self, mode: Mode) -> Self`. Resolves in `mode`: a plot that is dark in every theme, a preview of the other mode.
   - `pub fn contrast(mut self, contrast: Contrast) -> Self`. Resolves under `contrast`.
   - `pub fn density(mut self, density: Size) -> Self`. Resolves at the density preset `density`.

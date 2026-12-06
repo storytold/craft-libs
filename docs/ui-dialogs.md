@@ -50,6 +50,7 @@ Other settings:
 | `backdrop` | What is drawn behind a modal dialog (`runtime::overlay::Backdrop`). |
 | `outer_gesture` | One undo step over the body's edits from open to close: OK commits it, every other close takes the edits back. Modal dialogs only. |
 | `footer` | Content in a footer bar above the buttons. |
+| `theme` | A `ThemeScope` for the frame, body, footer and every layer opened from it: another accent, mode, contrast, density or theme, e.g. an app's brand accent on its update prompt. |
 
 A modal dialog blocks input below it in every window, and a press outside does nothing.
 

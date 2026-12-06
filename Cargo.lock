@@ -1763,6 +1763,7 @@ dependencies = [
  "craft-color-ui",
  "craft-control",
  "craft-control-protocol",
+ "craft-crop-geom",
  "craft-crs",
  "craft-crw",
  "craft-csv",
@@ -1874,6 +1875,7 @@ dependencies = [
  "craft-ora",
  "craft-pages",
  "craft-palette",
+ "craft-pathops",
  "craft-pbr",
  "craft-pcap",
  "craft-pcraft-bundle",
@@ -1939,6 +1941,7 @@ dependencies = [
  "craft-tiff",
  "craft-time",
  "craft-timeline",
+ "craft-trace",
  "craft-tracked",
  "craft-ui",
  "craft-update",
@@ -2314,6 +2317,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-crop-geom"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "craft-crs"
 version = "0.1.0"
 dependencies = [
@@ -2397,8 +2408,8 @@ version = "0.1.0"
 dependencies = [
  "craft-color",
  "craft-color-transform",
+ "craft-crop-geom",
  "craft-develop-model",
- "craft-geom",
  "craft-raw",
  "craft-render-parity",
  "craft-testkit",
@@ -2412,7 +2423,7 @@ dependencies = [
 name = "craft-develop-model"
 version = "0.1.0"
 dependencies = [
- "craft-geom",
+ "craft-crop-geom",
  "craft-metadata",
  "miniz_oxide 0.9.1",
  "proptest",
@@ -2911,8 +2922,11 @@ dependencies = [
 name = "craft-geom"
 version = "0.1.0"
 dependencies = [
+ "craft-testkit",
+ "kurbo",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3658,6 +3672,18 @@ dependencies = [
 [[package]]
 name = "craft-palette"
 version = "0.1.0"
+
+[[package]]
+name = "craft-pathops"
+version = "0.1.0"
+dependencies = [
+ "craft-geom",
+ "craft-testkit",
+ "kurbo",
+ "linesweeper",
+ "proptest",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "craft-pbr"
@@ -4419,6 +4445,8 @@ dependencies = [
 name = "craft-testkit"
 version = "0.1.0"
 dependencies = [
+ "craft-geom",
+ "kurbo",
  "libc",
  "log",
  "png 0.18.1",
@@ -4557,6 +4585,19 @@ dependencies = [
  "serde",
  "serde_json",
  "web-time",
+]
+
+[[package]]
+name = "craft-trace"
+version = "0.1.0"
+dependencies = [
+ "craft-geom",
+ "craft-image-codecs",
+ "image",
+ "kurbo",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
