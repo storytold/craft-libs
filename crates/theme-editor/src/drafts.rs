@@ -93,7 +93,7 @@ impl Drafts {
                 continue;
             }
             let session =
-                std::fs::read(&entry.path).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()).and_then(|record| record.restore());
+                files.read(&entry.path).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()).and_then(|record| record.restore());
             let Some(session) = session else { continue };
             if restored.iter().any(|kept| kept.id() == session.id()) {
                 let _ = self.store.remove(&entry);
