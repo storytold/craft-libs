@@ -169,6 +169,10 @@ impl Bases {
     }
 }
 
+/// The edit target the fields were last shown for ([`TransformFields::edit_target`]).
+#[derive(Clone, Debug, Default)]
+struct ShownTarget(Option<egui::IdSalt>);
+
 /// What the fields report.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -249,6 +253,8 @@ pub struct TransformFields<'a> {
     enabled: bool,
     relative: Option<Bind<'a, bool>>,
     document: Option<craft_behavior::kurbo::Size>,
+    /// The target of the number fields' edits, set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
 }
 
 impl<'a> TransformFields<'a> {
@@ -271,6 +277,7 @@ impl<'a> TransformFields<'a> {
             enabled: true,
             relative: None,
             document: None,
+            edit_target: None,
         }
     }
 
@@ -347,6 +354,15 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// Identifies the target of the number fields' edits, for fields reused across selections or drawings
+    /// ([`NumberField::edit_target`]). Changing the key discards a value typed into a field and not yet committed, with
+    /// its editor Undo/Redo and input-method composition, even when the two bound values are equal, so a later Enter or
+    /// blur does not commit it to the new target. The fields keep their identity and focus.
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
     /// Shows the fields.
     pub fn show(self, ui: &mut Ui) -> TransformFieldsOutput {
         let TransformFields {
@@ -366,6 +382,7 @@ impl<'a> TransformFields<'a> {
             enabled,
             relative,
             document,
+            edit_target,
         } = self;
         let env = Env::of(ui);
         let mut cells = Cells {
@@ -387,6 +404,7 @@ impl<'a> TransformFields<'a> {
             enabled,
             relative,
             document,
+            edit_target,
             out: Out::default(),
         };
         let response = if bar {
@@ -432,6 +450,7 @@ struct Cells<'a> {
     enabled: bool,
     relative: Option<Bind<'a, bool>>,
     document: Option<craft_behavior::kurbo::Size>,
+    edit_target: Option<egui::IdSalt>,
     out: Out,
 }
 
@@ -490,7 +509,16 @@ impl Cells<'_> {
         let relative = self.relative.as_mut().is_some_and(|on| matches!(on.reborrow().read(cx), Some(Mixed::Same(true))));
         let conversion =
             Conversion { rect: self.start, rulers: self.rulers, size: self.size_unit.clone(), linked, document: self.document, relative };
-        Pass { before, conversion, bases: cx.memory::<Bases>().clone(), blank }
+        // A new edit target's fields read its own row and start box: the gestures begun for the old target are forgotten.
+        let shown = cx.memory::<ShownTarget>();
+        let target_changed = shown.0 != self.edit_target;
+        let bases = if !target_changed {
+            cx.memory::<Bases>().clone()
+        } else {
+            shown.0 = self.edit_target;
+            Bases::default()
+        };
+        Pass { before, conversion, bases, blank }
     }
 
     /// Writes `event` to the row and adds it, with the part it came from, to the pass's.
@@ -560,6 +588,9 @@ impl Cells<'_> {
             }
             if menu.is_some() {
                 number = number.own_context_menu();
+            }
+            if let Some(target) = self.edit_target {
+                number = number.edit_target(target);
             }
             let shown = number.show(ui);
             events = shown.edit.events.clone();
@@ -797,8 +828,10 @@ impl Cells<'_> {
 }
 
 /// A field's event as an event of the row. Every value of a gesture is made from the row the gesture began from; a
-/// cancel restores that row. A one-step value that the field's rounding leaves where it was (within `tolerance` of
-/// `current`) is no change.
+/// cancel restores that row only while the fields still hold the gesture's base and the field's cancel restores
+/// something (a new edit target clears the bases, also when the earlier target is shown again; a document that moved
+/// restores nothing). A one-step value that the field's rounding leaves where it was (within `tolerance` of `current`)
+/// is no change.
 fn lift(
     bases: &mut Bases,
     before: &TransformRow,
@@ -823,10 +856,10 @@ fn lift(
             bases.0[slot] = None;
             Some(EditEvent::commit(id, Mixed::Same(origin), conversion.row(&origin, field, value)))
         }
-        EditEvent::Cancel { id, reason, .. } => {
-            let origin = bases.origin(field, id, before);
+        EditEvent::Cancel { id, reason, before: restored, .. } => {
+            let origin = restored.and_then(|_| bases.0[slot].filter(|(of, ..)| *of == id).map(|(_, row, _)| Mixed::Same(row)));
             bases.0[slot] = None;
-            Some(EditEvent::cancel(id, reason, Some(Mixed::Same(origin))))
+            Some(EditEvent::cancel(id, reason, origin))
         }
         EditEvent::Set { after: Some(value), label, doc_key, .. } => {
             if (value - current).abs() < tolerance {
