@@ -1874,3 +1874,34 @@ fn a_dialog_takes_a_least_width_in_points() {
     assert!((600.0..640.0).contains(&wide), "600 points inside the padding: {wide}");
     assert!(width(None) < 600.0, "the default least is narrower: {}", width(None));
 }
+
+/// The dialog's rect, its title's and its first body text's, with the app's `DialogHeaderLook` when `look` names one.
+fn header_rects(look: Option<craft_ui::dialog::DialogHeaderLook>) -> (Rect, Rect, Rect) {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Paste Attributes").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Video Attributes").show(ui);
+        });
+    });
+    if let Some(look) = look {
+        fixture.root_value(look);
+    }
+    fixture.settle();
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let title = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title is shown");
+    let body = fixture.by_label("Video Attributes").expect("the body text").rect;
+    (dialog, title, body)
+}
+
+/// FilmCraft's title bar (`DialogHeaderLook::Band`): the title row a control high, and the body nearer the dialog's top
+/// than under the default ruled title row.
+#[trial]
+fn a_band_header_is_a_control_high_and_tighter_than_the_ruled_one() {
+    let (dialog, title, body) = header_rects(None);
+    let (band_dialog, band_title, band_body) = header_rects(Some(craft_ui::dialog::DialogHeaderLook::Band));
+    let ruled_gap = body.top() - dialog.top();
+    let band_gap = band_body.top() - band_dialog.top();
+    assert!(band_title.height() < title.height(), "the band's title row is shorter: {band_title:?} against {title:?}");
+    assert!(band_gap + 8.0 <= ruled_gap, "the body stands nearer the top: {band_gap} against {ruled_gap}");
+    assert!(band_title.center().y < band_body.top(), "the title stands over the body: {band_title:?} {band_body:?}");
+}

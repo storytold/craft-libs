@@ -622,6 +622,7 @@ pub(crate) fn show_container<C: Container, R>(
         ran |= !cx.memory.is_peek();
         inner = Some(body(ui, cx));
     };
+    held(slot).adapt(&place);
     let mut hooks = crate::contract::body::BodyHooks::of(held(slot), &mut call);
     let mut typed = Typed::owned(slot, &mut *hooks);
     super::run(&mut typed, ui, at, tip, place);
@@ -718,6 +719,7 @@ pub(crate) fn measure_container<C: Container, R>(
     let mut call = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
         body(ui, cx);
     };
+    comp.adapt(&crate::runtime::env::Env::of(ui));
     let mut hooks = crate::contract::body::BodyHooks::of(comp, &mut call);
     measure_shape(comp, ui, None, proposal, None, &mut *hooks, super::MeasureFor::Component)
 }
