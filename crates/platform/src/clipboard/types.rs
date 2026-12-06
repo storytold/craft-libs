@@ -17,6 +17,8 @@ pub const PNG: &str = "image/png";
 pub const SVG: &str = "image/svg+xml";
 /// `application/pdf`.
 pub const PDF: &str = "application/pdf";
+/// `application/postscript`: Encapsulated PostScript. Read on macOS only; a write does not offer it.
+pub const EPS: &str = "application/postscript";
 /// `text/uri-list`: copied files, one `file://` URI per line (CRLF line ends, RFC 2483).
 pub const URI_LIST: &str = "text/uri-list";
 /// Any bitmap the clipboard holds (`image/png`, `image/bmp`, a TIFF on macOS…). A read returns it
