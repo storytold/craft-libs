@@ -139,6 +139,15 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
         };
     }
 
+    // Every slide's id and number are known before any master or slide is read, so a link, a
+    // master's too, can name any slide. Slide n is the file's n-th slide, read or not.
+    let listed: Vec<(&Listed<'a>, SlideId)> =
+        d.slides.iter().filter(|s| s.rec.kind == rt::SLIDE).map_while(|s| Some((s, SlideId(cx.alloc()?)))).collect();
+    for (s, id) in &listed {
+        cx.links.slide_ids.entry(s.slide_id).or_insert(*id);
+        cx.links.slides.push(Some(*id));
+    }
+
     // Main masters first, then title masters as layouts of theirs.
     let mut masters: HashMap<u32, MasterInfo> = HashMap::new();
     for m in d.masters.iter().filter(|m| m.rec.kind == rt::MAIN_MASTER) {
@@ -172,20 +181,30 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
     let title_layouts: HashSet<LayoutId> = masters.values().filter_map(|m| m.layout).collect();
     let layouts: Vec<LayoutTable> = cx.p.masters.iter().map(|m| layout_table(m, &title_layouts)).collect();
     let find = Find { masters: &masters, first_main: first_main.as_ref(), layouts: &layouts, notes_of: &notes_of };
-    // Every slide's id is known before any slide is read, so a link can name a later slide; only
-    // slides that will be read (those with a layout) are numbered. A slide id repeated in the list
-    // names the first slide that has it.
-    let listed: Vec<(&Listed<'a>, SlideId)> = d
-        .slides
-        .iter()
-        .filter(|s| s.rec.kind == rt::SLIDE && slide_layout(&find, &s.rec).is_some())
-        .map_while(|s| Some((s, SlideId(cx.alloc()?))))
-        .collect();
-    for (s, id) in &listed {
-        cx.links.slide_ids.entry(s.slide_id).or_insert(*id);
-        cx.links.slides.push(*id);
+    // A slide with no layout to take is not read. It keeps its number, but a link to it is left
+    // out, on the slides still to read and on the masters already read. A slide id repeated in the
+    // list names the first slide read that has it.
+    let (read, unread): (Vec<_>, Vec<_>) = listed.into_iter().partition(|(s, _)| slide_layout(&find, &s.rec).is_some());
+    if !unread.is_empty() {
+        let gone: HashSet<SlideId> = unread.iter().map(|(_, id)| *id).collect();
+        for slot in &mut cx.links.slides {
+            if slot.is_some_and(|id| gone.contains(&id)) {
+                *slot = None;
+            }
+        }
+        cx.links.slide_ids.retain(|_, id| !gone.contains(id));
+        for (s, id) in &read {
+            cx.links.slide_ids.entry(s.slide_id).or_insert(*id);
+        }
+        for m in &mut cx.p.masters {
+            let m = Arc::make_mut(m);
+            crate::link::drop_slide_links(&mut m.shapes, &gone, 0);
+            for l in &mut m.layouts {
+                crate::link::drop_slide_links(&mut l.shapes, &gone, 0);
+            }
+        }
     }
-    for (s, id) in listed {
+    for (s, id) in read {
         if let Some(slide) = cx.slide(d, s, id, &find) {
             cx.p.slides.push(Arc::new(slide));
         }

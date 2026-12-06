@@ -1383,17 +1383,34 @@ fn ex_hyperlink(id: u32, strings: &[(u16, &str)]) -> Vec<u8> {
 /// object list. With `second`, a copy of the slide follows it as a second slide with that slide id.
 fn file_with_links(second: Option<u32>, shapes: &[Vec<u8>], links: &[Vec<u8>]) -> Presentation {
     let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, shapes)]);
+    let files = Files { master: master(), title_master: None, slide: slide.clone(), second: second.map(|id| (id, slide)) };
+    file_of(&AppDefaults, files, links)
+}
+
+/// The parts of a file for [`file_of`]. With `second`, a slide follows `slide` with that slide id.
+struct Files {
+    master: Vec<u8>,
+    title_master: Option<Vec<u8>>,
+    slide: Vec<u8>,
+    second: Option<(u32, Vec<u8>)>,
+}
+
+/// A file of `files`, with `links` (`ExHyperlinkContainer`s) in the document's object list, read
+/// with `defaults`.
+fn file_of(defaults: &dyn craft_pptx::Defaults, files: Files, links: &[Vec<u8>]) -> Presentation {
+    let Files { master, title_master, slide, second } = files;
     let list = container(rt::EX_OBJ_LIST, 0, &[&[atom(0x040A, 0, &[0; 4])], links].concat());
-    let Some(id) = second else {
-        let (cu, doc, pics) = streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], &[list]);
-        return import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let Some((id, second)) = second else {
+        let (cu, doc, pics) = streams_with_document(0xE391_C05F, 1, master, slide, title_master, &[], &[list]);
+        return crate::import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)]), defaults).unwrap();
     };
-    // As in `a_notes_page_goes_to_one_slide`: persist id 6, added by a second edit, is the copy.
+    // As in `a_notes_page_goes_to_one_slide`: persist id 6, added by a second edit, is the second
+    // slide (a title master, if any, is persist id 5).
     let again = container(rt::SLIDE_LIST_WITH_TEXT, 0, &[atom(rt::SLIDE_PERSIST_ATOM, 0, &le32(&[6, 0, 0, id, 0]))]);
-    let (_, mut stream, pics) = streams_with_document(0xE391_C05F, 1, master(), slide.clone(), None, &[], &[list, again]);
+    let (_, mut stream, pics) = streams_with_document(0xE391_C05F, 1, master, slide, title_master, &[], &[list, again]);
     let first_edit = stream.len() as u32 - 36;
     let copy_at = stream.len() as u32;
-    stream.extend_from_slice(&slide);
+    stream.extend_from_slice(&second);
     let dir_at = stream.len() as u32;
     stream.extend_from_slice(&atom(rt::PERSIST_DIRECTORY, 0, &le32(&[6 | (1 << 20), copy_at])));
     let edit_at = stream.len() as u32;
@@ -1401,7 +1418,7 @@ fn file_with_links(second: Option<u32>, shapes: &[Vec<u8>], links: &[Vec<u8>]) -
     edit.extend_from_slice(&[0; 4]);
     stream.extend_from_slice(&atom(rt::USER_EDIT, 0, &edit));
     let cu = atom(rt::CURRENT_USER, 0, &le32(&[0x14, 0xE391_C05F, edit_at, 0, 0]));
-    import(&build(&[("Current User", &cu), ("PowerPoint Document", &stream), ("Pictures", &pics)])).unwrap()
+    crate::import(&build(&[("Current User", &cu), ("PowerPoint Document", &stream), ("Pictures", &pics)]), defaults).unwrap()
 }
 
 /// A shape with a click action from `info`.
@@ -1410,16 +1427,11 @@ fn clickable(spid: u32, info: Vec<u8>) -> Vec<u8> {
 }
 
 /// A link to a slide of the presentation finds it by the slide id in its location, else by the
-/// slide number there, else by the number in a friendly name "Slide n"; one none of them finds is
-/// left out.
+/// slide number there, else by the number in a friendly name "Slide n" (also when the number
+/// there names no slide); one none of them finds is left out.
 #[test]
 fn a_slide_link_finds_its_slide_by_id_then_number_then_name() {
-    let shapes = [
-        clickable(2049, interactive(0, 0x04, 0, 1, 0x07, 0)),
-        clickable(2050, interactive(0, 0x04, 0, 2, 0x07, 0)),
-        clickable(2051, interactive(0, 0x04, 0, 3, 0x07, 0)),
-        clickable(2052, interactive(0, 0x04, 0, 4, 0x07, 0)),
-    ];
+    let shapes: Vec<Vec<u8>> = (1..=6).map(|link| clickable(2048 + link, interactive(0, 0x04, 0, link, 0x07, 0))).collect();
     const SECOND_ID: u32 = SLIDE_ID + 44;
     let links = [
         // The id names the second slide; the number and the name would name the first.
@@ -1430,6 +1442,9 @@ fn a_slide_link_finds_its_slide_by_id_then_number_then_name() {
         ex_hyperlink(3, &[(0, "Slide 2")]),
         // Nothing names a slide there is.
         ex_hyperlink(4, &[(0, "Slide 9"), (3, "999,9,Slide 9")]),
+        // The number names no slide, past the end or zero: the name names the second slide.
+        ex_hyperlink(5, &[(0, "Slide 2"), (3, "999,9,Slide 2")]),
+        ex_hyperlink(6, &[(0, "Slide 2"), (3, "999,0,Slide 2")]),
     ];
     let p = file_with_links(Some(SECOND_ID), &shapes, &links);
     assert_eq!(p.slides.len(), 2);
@@ -1438,8 +1453,44 @@ fn a_slide_link_finds_its_slide_by_id_then_number_then_name() {
     let jumps: Vec<Option<craft_pptx::text::Action>> = p.slides[0].shapes.iter().map(|s| s.click.as_ref().map(|c| c.action.clone())).collect();
     let slide = |slide| Some(craft_pptx::text::Action::Slide { slide });
     assert_eq!(jumps.iter().filter(|j| **j == slide(first)).count(), 1, "by number: {jumps:?}");
-    assert_eq!(jumps.iter().filter(|j| **j == slide(second)).count(), 2, "by id and by name: {jumps:?}");
-    assert_eq!(jumps.iter().filter(|j| j.is_some()).count(), 3, "a link to no slide is left out: {jumps:?}");
+    assert_eq!(jumps.iter().filter(|j| **j == slide(second)).count(), 4, "by id and by name: {jumps:?}");
+    assert_eq!(jumps.iter().filter(|j| j.is_some()).count(), 5, "a link to no slide is left out: {jumps:?}");
+}
+
+/// Defaults whose master has no layouts: a slide of a main master then has none to take and is not
+/// read, while a slide of a title master takes that master's layout.
+struct NoLayouts;
+
+impl Defaults for NoLayouts {
+    fn master(&self, size: Size, after: u32) -> (Master, u32) {
+        let (mut m, next) = AppDefaults.master(size, after);
+        m.layouts.clear();
+        (m, next)
+    }
+}
+
+/// Slide n is the n-th slide of the file, read or not, and a master's link finds its slide as a
+/// slide's link does. A link to a slide that is not read is left out, on a slide or on a master.
+#[test]
+fn slide_numbers_count_slides_that_are_not_read() {
+    const SECOND_ID: u32 = SLIDE_ID + 44;
+    let to = |link: u32| clickable(1030 + link, interactive(0, 0x04, 0, link, 0x07, 0));
+    let links = [ex_hyperlink(1, &[(0, "Slide 1"), (3, "999,1,Slide 1")]), ex_hyperlink(2, &[(0, "Slide 2"), (3, "999,2,Slide 2")])];
+    let files = Files {
+        master: master_with(&[to(1), to(2)]),
+        title_master: Some(title_master_with(&[])),
+        // Of the main master, which has no layout to give: not read.
+        slide: container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[])]),
+        // Of the title master: read.
+        second: Some((SECOND_ID, container(rt::SLIDE, 0, &[slide_atom(0, TITLE_MASTER_ID, 0x7), drawing(None, &[to(1), to(2)])]))),
+    };
+    let p = file_of(&NoLayouts, files, &links);
+    assert_eq!(p.slides.len(), 1, "only the title master's slide is read");
+    let read = craft_pptx::text::Action::Slide { slide: p.slides[0].id };
+    let on_slide: Vec<_> = p.slides[0].shapes.iter().map(|s| s.click.as_ref().map(|c| c.action.clone())).collect();
+    assert_eq!(on_slide, [None, Some(read.clone())], "slide 1 is not read, slide 2 is the slide read");
+    let on_master: Vec<_> = p.masters[0].shapes.iter().filter_map(|s| s.click.as_ref().map(|c| c.action.clone())).collect();
+    assert_eq!(on_master, [read], "on the master too");
 }
 
 /// A web link with no target keeps its address in the friendly name, ended by a CR.

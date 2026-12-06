@@ -14,10 +14,10 @@
 //! number, else the friendly name's number; a link none of them finds is left out.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use craft_pptx::SlideId;
 use craft_pptx::text::{Action, Hyperlink};
+use craft_pptx::{Shape, SlideId};
 
 use crate::doc::{LinkTarget, cstring_units, rt};
 use crate::record::Rec;
@@ -99,8 +99,9 @@ pub struct Links {
     pub targets: HashMap<u32, LinkTarget>,
     /// Slides by persist `slideId` (`SlidePersistAtom`).
     pub slide_ids: HashMap<u32, SlideId>,
-    /// Slides in order: slide number n is `slides[n - 1]`.
-    pub slides: Vec<SlideId>,
+    /// The file's slides in order, read or not: slide number n is `slides[n - 1]`, `None` for a
+    /// slide that is not read.
+    pub slides: Vec<Option<SlideId>>,
 }
 
 impl Links {
@@ -111,9 +112,35 @@ impl Links {
         if let Some(id) = fields.next().and_then(|f| f.parse::<u32>().ok()).and_then(|id| self.slide_ids.get(&id)) {
             return Some(*id);
         }
-        let number = fields.next().and_then(|f| f.parse::<usize>().ok());
-        let named = || t.friendly.trim().strip_prefix("Slide ")?.trim().parse::<usize>().ok();
-        self.slides.get(number.or_else(named)?.checked_sub(1)?).copied()
+        let numbered = |n: usize| self.slides.get(n.checked_sub(1)?).copied().flatten();
+        let named = || numbered(t.friendly.trim().strip_prefix("Slide ")?.trim().parse::<usize>().ok()?);
+        fields.next().and_then(|f| f.parse::<usize>().ok()).and_then(numbered).or_else(named)
+    }
+}
+
+/// Leaves out every link to a slide in `gone` from `shapes` and their text, groups included: a
+/// master's links are read before it is known which slides are read.
+pub fn drop_slide_links(shapes: &mut [Shape], gone: &HashSet<SlideId>, depth: usize) {
+    let to_gone = |h: &Option<Hyperlink>| matches!(h, Some(Hyperlink { action: Action::Slide { slide }, .. }) if gone.contains(slide));
+    let clear = |h: &mut Option<Hyperlink>| {
+        if to_gone(h) {
+            *h = None;
+        }
+    };
+    for s in shapes {
+        clear(&mut s.click);
+        clear(&mut s.hover);
+        for p in s.text.iter_mut().flat_map(|t| t.paragraphs.iter_mut()) {
+            for props in p.runs.iter_mut().map(|r| &mut r.props).chain([&mut p.end_props]) {
+                clear(&mut props.link);
+                clear(&mut props.hover);
+            }
+        }
+        if depth < crate::record::MAX_DEPTH
+            && let Some(children) = s.children_mut()
+        {
+            drop_slide_links(children, gone, depth + 1);
+        }
     }
 }
 
