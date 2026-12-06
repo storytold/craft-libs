@@ -204,8 +204,7 @@ fn a_compact_field_keeps_its_tight_padding_with_another_role() {
     };
     let ((_, standard), (run, compact)) = (shown(&zeros, build(false)), shown(&zeros, build(true)));
     assert!(compact.width() < standard.width(), "the padding stays tight: {compact:?} against {standard:?}");
-    // Within a pixel of the clip: the box is the digits' measured width, which the laid-out run may exceed by rounding.
-    assert!(run.clip.expand(1.0).contains_rect(run.rect), "the digits are whole: {run:?}");
+    assert!(run.clip.contains_rect(run.rect), "the digits are whole: {run:?}");
 }
 
 /// A `#` prefix of a compact field is set in the caption size whichever call came first.
@@ -220,6 +219,33 @@ fn a_compact_field_sets_its_prefix_in_its_role_in_either_order() {
     };
     let ((first, _), (second, _)) = (shown_run("ff", "#", build(true)), shown_run("ff", "#", build(false)));
     assert!((first.rect.width() - second.rect.width()).abs() < 0.01, "the prefix is the same either way: {first:?} against {second:?}");
-    let caption = shown_run("ff", "#", |ui, text| TextField::new("Hex", Bind::bound(text)).prefix("#").id_salt("prefix").show(ui).response.rect).0;
-    assert!(first.rect.width() < caption.rect.width(), "the compact prefix is smaller than a body one: {first:?} against {caption:?}");
+    let body = shown_run("ff", "#", |ui, text| TextField::new("Hex", Bind::bound(text)).prefix("#").id_salt("prefix").show(ui).response.rect).0;
+    assert!(first.rect.width() < body.rect.width(), "the compact prefix is smaller than a body one: {first:?} against {body:?}");
+}
+
+/// A `#` prefix of a compact monospace field is set at the caption size, not the monospace role's.
+#[trial]
+fn a_compact_monospace_prefix_is_set_smaller_than_a_standard_one() {
+    let build = |compact: bool| {
+        move |ui: &mut egui::Ui, text: &mut String| {
+            let field = TextField::new("Hex", Bind::bound(text)).mono().id_salt("monoprefix");
+            (if compact { field.compact().prefix("#") } else { field.prefix("#") }).show(ui).response.rect
+        }
+    };
+    let ((standard, _), (compact, _)) = (shown_run("ff", "#", build(false)), shown_run("ff", "#", build(true)));
+    assert!(compact.rect.width() < standard.rect.width(), "the compact prefix is smaller: {compact:?} against {standard:?}");
+}
+
+/// A compact field is as narrow as `width_chars` asks, under the field's shortest width in flow layout, and narrower
+/// than a standard one.
+#[trial]
+fn a_compact_field_is_not_held_at_the_shortest_field_width() {
+    let build = |compact: bool| {
+        move |ui: &mut egui::Ui, text: &mut String| {
+            let field = TextField::new("Few", Bind::bound(text)).width_chars(3).id_salt("few");
+            (if compact { field.compact() } else { field }).show(ui).response.rect
+        }
+    };
+    let ((_, standard), (_, compact)) = (shown("000", build(false)), shown("000", build(true)));
+    assert!(compact.width() < standard.width(), "the compact field is narrower: {compact:?} against {standard:?}");
 }
