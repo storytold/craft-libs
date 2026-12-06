@@ -54,6 +54,10 @@ pub struct TrackConfig {
     /// Convenience: create one edit starting at this media time (e.g. AAC encoder delay / priming,
     /// or the first pts of a B-frame stream) spanning the rest of the media.
     pub media_start: Option<i64>,
+    /// Display transformation (`tkhd` matrix), laid out as [`Track::matrix`](crate::isobmff::Track::matrix);
+    /// the identity by default. `[0, 0x10000, 0, -0x10000, 0, 0, height << 16, 0, 0x4000_0000]` shows
+    /// a track of `height` rows turned 90° clockwise.
+    pub matrix: [i32; 9],
     /// `hdlr` name; a sensible default is used when `None`.
     pub handler_name: Option<String>,
     /// Audio pre-roll: puts every sample in a `roll` sample group (`sgpd` + `sbgp`, ISO/IEC
@@ -67,7 +71,16 @@ pub struct TrackConfig {
 impl TrackConfig {
     /// Configuration for `entry` and a media `timescale` in ticks per second, with language `und`, no edits and no handler name.
     pub fn new(entry: SampleEntry, timescale: u32) -> Self {
-        TrackConfig { entry, timescale, language: "und".into(), edits: Vec::new(), media_start: None, handler_name: None, roll_distance: None }
+        TrackConfig {
+            entry,
+            timescale,
+            language: "und".into(),
+            edits: Vec::new(),
+            media_start: None,
+            matrix: boxes::MATRIX,
+            handler_name: None,
+            roll_distance: None,
+        }
     }
 }
 
@@ -350,6 +363,31 @@ mod tests {
         let f = crate::isobmff::open(out.as_slice()).unwrap();
         assert_eq!(f.read_chapters(out.as_slice()).unwrap().len(), crate::isobmff::MAX_CHAPTERS);
         assert_eq!(f.chpl_chapters.len(), crate::isobmff::MAX_CHAPTERS);
+    }
+
+    /// A track's matrix is its own: the other tracks of the file stay upright.
+    #[test]
+    fn a_track_matrix_reads_back_as_its_rotation() {
+        let mut turned = TrackConfig::new(avc_entry(), 12800);
+        turned.matrix = [0, 0x10000, 0, -0x10000, 0, 0, 48 << 16, 0, 0x4000_0000];
+        let configs = [turned.clone(), TrackConfig::new(avc_entry(), 12800)];
+        let sample = WriteSample { data: &[1], duration: 512, composition_offset: 0, is_sync: true };
+        let mut whole = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let mut fragmented = FragmentedWriter::new(Vec::new(), WriterOptions::new(Brand::Mp4));
+        for (i, config) in configs.into_iter().enumerate() {
+            whole.add_track(config.clone()).unwrap();
+            whole.write_sample(i, sample).unwrap();
+            fragmented.add_track(config).unwrap();
+        }
+        for i in 0..2 {
+            fragmented.write_sample(i, sample).unwrap();
+        }
+        for out in [whole.finish().unwrap().into_inner(), fragmented.finish().unwrap()] {
+            let f = crate::isobmff::open(out.as_slice()).unwrap();
+            assert_eq!(f.tracks[0].matrix, turned.matrix);
+            assert_eq!((f.tracks[0].display_rotation(), f.tracks[1].display_rotation()), (Some(1), Some(0)));
+            assert_eq!((f.tracks[0].width, f.tracks[0].height), (64, 48), "the size before the turn");
+        }
     }
 
     /// `roll_distance` puts every sample in one `roll` group; without it, or without samples,

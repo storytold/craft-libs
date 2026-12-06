@@ -298,6 +298,8 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
   `ipcm`/`fpcm` + `pcmC` in MP4. A PCM `write_sample` call can hold any whole number of frames, and the
   track timescale must equal the sample rate.
 - Edit lists: set `TrackConfig::edits` explicitly, or use `media_start` to get a single edit.
+- Rotation: `TrackConfig::matrix` is written to `tkhd`. Copy `Track::matrix` when remuxing, so that video
+  filmed upright on a phone still shows upright.
 - Audio pre-roll: `TrackConfig::roll_distance` puts every sample in a `roll` sample group (`sgpd` +
   `sbgp`). Set -1 for AAC with `media_start` at the priming: Apple's decoders apply that edit only
   when the track has the group.
