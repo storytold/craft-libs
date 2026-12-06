@@ -246,6 +246,7 @@ pub struct PaintBar<'a, M: Value> {
     values: &'a mut PaintValues<M>,
     eraser_mode: Option<&'a mut EraserMode>,
     modes: &'a [Entry<M>],
+    history_greyed: bool,
 }
 
 /// What [`PaintBar::show`] reports.
@@ -268,12 +269,20 @@ pub struct PaintBarOutput<M> {
 impl<'a, M: Value> PaintBar<'a, M> {
     /// The bar of `tool` over `values`.
     pub fn new(tool: PaintTool, values: &'a mut PaintValues<M>) -> Self {
-        PaintBar { tool, values, eraser_mode: None, modes: &[] }
+        PaintBar { tool, values, eraser_mode: None, modes: &[], history_greyed: false }
     }
 
     /// The Eraser's mode, shown for the Eraser tool.
     pub fn eraser_mode(mut self, mode: &'a mut EraserMode) -> Self {
         self.eraser_mode = Some(mode);
+        self
+    }
+
+    /// Shows the Eraser's Erase to History checkbox disabled, with its check mark as `values` holds it, while
+    /// `greyed`: the host cannot erase to history now (its History source has no matching layer, say). The flag
+    /// itself is left as it is, so the checkbox is live again with the same mark once `greyed` is false.
+    pub fn erase_to_history_greyed(mut self, greyed: bool) -> Self {
+        self.history_greyed = greyed;
         self
     }
 
@@ -285,7 +294,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
 
     /// Shows the members.
     pub fn show(self, ui: &mut Ui) -> PaintBarOutput<M> {
-        let PaintBar { tool, values, mut eraser_mode, modes } = self;
+        let PaintBar { tool, values, mut eraser_mode, modes, history_greyed } = self;
         let words = Env::of(ui).words::<PaintBarWords>();
         let eraser = if tool == PaintTool::Eraser { eraser_mode.as_deref().copied().unwrap_or_default() } else { EraserMode::Brush };
         // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
@@ -326,7 +335,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
                 pass.check(ui, &words.auto_erase, true, Some(&words.auto_erase_tip), pass.values.auto_erase, |v, x| v.auto_erase = x);
             }
             if tool == PaintTool::Eraser {
-                pass.check(ui, &words.erase_to_history, true, None, pass.values.erase_to_history, |v, x| v.erase_to_history = x);
+                pass.check(ui, &words.erase_to_history, !history_greyed, None, pass.values.erase_to_history, |v, x| v.erase_to_history = x);
             }
             Divider::vertical().show(ui);
             pass.toggle(ui, PRESSURE, &words.pressure_size, sized, pass.values.pressure_size, |v, x| v.pressure_size = x);

@@ -24,19 +24,21 @@ struct Host {
     cleans: u32,
     /// The range alerts the passes reported.
     alerts: Vec<RangeAlert>,
+    /// The host cannot erase to history now.
+    history_greyed: bool,
 }
 
 fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintValues<u32>)) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     prepare(&mut values);
-    let host = Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new() }));
+    let host = Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new(), history_greyed: false }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Host { values, eraser, edits, cleans, alerts } = &mut *host;
+        let Host { values, eraser, edits, cleans, alerts, history_greyed } = &mut *host;
         let modes = [Entry::new(0u32, "Normal"), Entry::new(1u32, "Multiply")];
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
-            let mut bar = PaintBar::new(tool, &mut *values).modes(&modes);
+            let mut bar = PaintBar::new(tool, &mut *values).modes(&modes).erase_to_history_greyed(*history_greyed);
             if tool == PaintTool::Eraser {
                 bar = bar.eraser_mode(&mut *eraser);
             }
@@ -60,6 +62,34 @@ fn page_to_end(fixture: &mut Fixture) {
 fn disabled(fixture: &Fixture, label: &str) -> bool {
     let target = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
     fixture.tree().is_disabled_key(target.node)
+}
+
+/// A greyed Erase to History is disabled with its stored check mark, a click on it changes nothing, and it is live
+/// again with the same mark once the host can erase to history.
+#[trial]
+fn greyed_erase_to_history_keeps_its_check_mark_and_the_hosts_flag() {
+    let (mut fixture, host) = harness(PaintTool::Eraser, EraserMode::Brush, |v| v.erase_to_history = true);
+    page_to_end(&mut fixture);
+    assert!(!disabled(&fixture, "Erase to History"), "live while the host can erase to history");
+
+    host.borrow_mut().history_greyed = true;
+    fixture.idle(3);
+    let checkbox = fixture.by_label("Erase to History").expect("the greyed checkbox stays in the bar");
+    assert!(disabled(&fixture, "Erase to History"), "greyed while the host cannot erase to history");
+    assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(true)), "the stored check mark stays shown");
+    fixture.click(&checkbox);
+    fixture.idle(3);
+    assert!(host.borrow().values.erase_to_history, "a click on the greyed checkbox leaves the flag");
+    assert!(host.borrow().edits.is_empty(), "a greyed checkbox reports no edit");
+
+    host.borrow_mut().history_greyed = false;
+    fixture.idle(3);
+    let checkbox = fixture.by_label("Erase to History").expect("the checkbox");
+    assert!(!disabled(&fixture, "Erase to History"), "live again");
+    assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(true)), "with the same mark");
+    fixture.click(&checkbox);
+    fixture.idle(3);
+    assert!(!host.borrow().values.erase_to_history, "a click on the live checkbox turns the flag off");
 }
 
 /// The members each tool disables, the smoothing options that wait for an amount, one terminating event per field
