@@ -60,6 +60,9 @@ fn look_around_and_back_references_are_found() {
     assert!(named.group_index("w").is_some());
     // `\K` is refused rather than giving a replacement empty groups.
     assert!(FindPattern::compile(r"(?=a)(a)\Kb", &regex).is_err());
+    // `\G` likewise; the same letters in a comment are text the linear engine skips.
+    assert!(FindPattern::compile(r"(?!\G)(a)", &regex).is_err());
+    assert!(FindPattern::compile("(?x)a # \\K", &regex).is_ok(), "a comment's \\K");
 }
 
 // `(?R)`, which both engines would read as a flag and match something else, is refused; an

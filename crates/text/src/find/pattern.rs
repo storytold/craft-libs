@@ -461,11 +461,6 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
     if marks.recursion {
         return Err(FindError::Regex(RegexError::Recursion));
     }
-    // `\K` moves a match's start past text the backtracking engine must see again to give its
-    // groups for a replacement: refused, as the linear-time engine refuses it.
-    if marks.keep_out {
-        return Err(FindError::Regex(RegexError::Unsupported));
-    }
     let backtracking = |pattern: &str| {
         let flags = if case_insensitive { "(?i)" } else { "" };
         let built = fancy_regex::RegexBuilder::new(&format!("{flags}{pattern}")).backtrack_limit(BACKTRACK_LIMIT).build();
@@ -474,6 +469,10 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
     let regex = match regex::RegexBuilder::new(&pattern).case_insensitive(case_insensitive).build() {
         Ok(regex) => Engine::Linear(regex),
         Err(_) if options.wildcards && !options.regex => return Err(FindError::Wildcards(WildcardError::Refused)),
+        // `\K` and `\G` make a match's groups depend on where the search started, which a
+        // replacement's look-up of them does not know: refused, as the linear-time engine refuses
+        // them. Checked once that engine failed, so the same letters in an `(?x)` comment pass.
+        Err(_) if marks.keep_out || marks.search_start => return Err(FindError::Regex(RegexError::Unsupported)),
         Err(error) => match RegexError::of(&pattern, &error) {
             // Look-around and back-references: the backtracking engine, with its step limit.
             RegexError::Unsupported => backtracking(&pattern)?,
@@ -492,6 +491,8 @@ struct Marks {
     recursion: bool,
     /// `\K`, which keeps the text before it out of the match.
     keep_out: bool,
+    /// `\G`, where the search started.
+    search_start: bool,
     /// `\k<name>`, `\k{name}` or `\k'name'`: a named back-reference.
     named_reference: bool,
 }
@@ -509,6 +510,7 @@ impl Marks {
                     if depth == 0 {
                         let after = chars.peek().map(|(_, a)| *a);
                         marks.keep_out |= next == Some('K');
+                        marks.search_start |= next == Some('G');
                         marks.named_reference |= next == Some('k') && matches!(after, Some('<' | '{' | '\''));
                     }
                 }
