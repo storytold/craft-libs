@@ -84,23 +84,36 @@ impl Reader<'_> {
     /// paragraph that names no style, or one the file lacks, with the default, and one that names
     /// `Normal`, or a style based on it, with that other style (measured in Word for Windows,
     /// wordcraft#8064). So that one takes a free id, unless the file flags it the default too.
+    /// Styles are taken as [`Self::read_styles`] keeps them: a style defined again is its last
+    /// definition, and one with no id isn't kept.
     fn call_the_default_paragraph_style_normal(&mut self, root: &El) {
-        let styles = || root.children("w:style").take(10_000);
-        let normal = styles().find(|s| s.attr("w:styleId") == Some("Normal"));
+        let mut kept: Vec<(&str, &El)> = Vec::new();
+        let mut at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for s in root.children("w:style").take(10_000) {
+            let Some(id) = s.attr("w:styleId").filter(|i| !i.is_empty()) else { continue };
+            match at.get(id) {
+                Some(&i) => kept[i].1 = s,
+                None => {
+                    at.insert(id, kept.len());
+                    kept.push((id, s));
+                }
+            }
+        }
+        let normal = at.get("Normal").map(|&i| kept[i].1);
         if normal.is_some_and(style_is_default) {
             return;
         }
-        let Some(id) = styles()
-            .find(|s| s.attr("w:type") == Some("paragraph") && style_is_default(s))
-            .and_then(|s| s.attr("w:styleId"))
+        let Some(id) = kept
+            .iter()
+            .find(|(_, s)| s.attr("w:type").unwrap_or("paragraph") == "paragraph" && style_is_default(s))
+            .map(|(id, _)| *id)
             .filter(|id| *id != "Normal")
         else {
             return;
         };
         if normal.is_some() {
-            let ids: std::collections::HashSet<&str> = styles().filter_map(|s| s.attr("w:styleId")).collect();
             // Ten thousand styles take at most ten thousand ids.
-            let Some(free) = (0..=10_000).map(|n| format!("Normal{n}")).find(|c| !ids.contains(c.as_str())) else { return };
+            let Some(free) = (0..=10_000).map(|n| format!("Normal{n}")).find(|c| !at.contains_key(c.as_str())) else { return };
             self.pc.alias.insert("Normal".into(), free);
         }
         self.pc.alias.insert(id.to_string(), "Normal".into());

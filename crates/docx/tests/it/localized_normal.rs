@@ -103,3 +103,28 @@ fn a_style_with_the_id_normal_flagged_the_default_stays_normal() {
     assert!(d.styles.get("Normale").is_some());
     assert!(d.styles.get("Normal0").is_none());
 }
+
+/// The styles are taken as the reader keeps them: a style defined again is its last definition,
+/// and one with no id isn't kept, so neither takes `Normal` from the style with that id.
+#[test]
+fn the_default_is_taken_from_the_styles_as_they_are_kept() {
+    let normal = r#"<w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr></w:style>"#;
+    let body = |default: &str, font: &str| {
+        format!(
+            r#"<w:style w:type="paragraph"{default} w:styleId="Body"><w:name w:val="Body"/><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/></w:rPr></w:style>"#
+        )
+    };
+    let font = |d: &Document, id: &str| d.styles.resolve_char(Some(id), &CharProps::default()).font;
+    // The default Body is defined again without the flag: no style but Normal is the default.
+    let d = craft_docx::read(&docx(&format!(r#"{normal}{}{}"#, body(r#" w:default="1""#, "Courier New"), body("", "Times New Roman")))).unwrap();
+    assert_eq!((font(&d, "Normal"), font(&d, "Body")), ("Arial".to_string(), "Times New Roman".to_string()));
+    assert!(d.styles.get("Normal0").is_none());
+    // Defined again with it, it is.
+    let d = craft_docx::read(&docx(&format!(r#"{normal}{}{}"#, body("", "Times New Roman"), body(r#" w:default="1""#, "Courier New")))).unwrap();
+    assert_eq!((font(&d, "Normal"), font(&d, "Normal0")), ("Courier New".to_string(), "Arial".to_string()));
+    // A default with no id isn't kept.
+    let no_id = r#"<w:style w:type="paragraph" w:default="1" w:styleId=""><w:name w:val="Nameless"/></w:style>"#;
+    let d = craft_docx::read(&docx(&format!("{no_id}{normal}"))).unwrap();
+    assert_eq!(font(&d, "Normal"), "Arial");
+    assert!(d.styles.get("Normal0").is_none());
+}
