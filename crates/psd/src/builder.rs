@@ -123,7 +123,7 @@ impl PixelData {
                     value.to_be_bytes()
                 })
                 .collect(),
-            Self::Solid(p) => p.composite_plane(c, 1).repeat(n),
+            Self::Solid(p) => p.composite_plane(c, 1, keep_hidden).repeat(n),
         }
     }
 }
