@@ -244,6 +244,10 @@ pub(super) struct St {
     pub(super) sa: Option<i32>,
     pub(super) sl: Option<i32>,
     pub(super) slmult: Option<bool>,
+    /// A text frame the paragraph's position and size words (`\pvpara`, `\posx`, `\absw`...) describe, which
+    /// the position and size words make real (`frame_on`).
+    pub(super) frame: craft_wordmodel::props::TextFrame,
+    pub(super) frame_on: bool,
     pub(super) li: Option<i32>,
     pub(super) ri: Option<i32>,
     pub(super) fi: Option<i32>,
@@ -278,6 +282,8 @@ impl Default for St {
             sa: None,
             sl: None,
             slmult: None,
+            frame: Default::default(),
+            frame_on: false,
             li: None,
             ri: None,
             fi: None,

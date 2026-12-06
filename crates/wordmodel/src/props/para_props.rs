@@ -428,7 +428,7 @@ pub struct TextFrame {
     pub y: f32,
     /// `left`, `center`, `right`, `inside`, `outside`.
     pub x_align: Option<String>,
-    /// `top`, `center`, `bottom`, `inside`, `outside` (`inline` is no alignment).
+    /// `top`, `center`, `bottom`, `inside`, `outside`, or `inline` (in the line of text, not an offset).
     pub y_align: Option<String>,
     /// `text` (the column), `margin` or `page`.
     pub h_anchor: String,
