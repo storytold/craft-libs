@@ -11,6 +11,7 @@ use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::focus::{FocusRequest, is_focused};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::runtime::memory::with_shown;
+use crate::runtime::pointer::press_state;
 use crate::style::{ComponentStyle, StyleCx};
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderScale, SliderThumb, TrackFace, TrackPress};
@@ -662,7 +663,9 @@ impl Component for SliderField<'_> {
         let edit_target = self.edit_target;
         let can_focus = self.focus_after_slider && cx.resolved.enabled && !cx.resolved.read_only;
         let pending_focus = with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
-            let requested = focus.requested_for.take().is_some_and(|(target, slider)| target == edit_target && is_focused(&cx.core.ctx, slider));
+            let requested = focus.requested_for.take().is_some_and(|(target, slider)| {
+                target == edit_target && press_state(&cx.core.ctx).press.is_none() && is_focused(&cx.core.ctx, slider)
+            });
             if !can_focus {
                 return None;
             }

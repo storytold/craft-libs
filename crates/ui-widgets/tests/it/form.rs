@@ -171,6 +171,26 @@ fn tab_after_a_slider_release_cancels_the_handoff() {
 }
 
 #[trial]
+fn a_pointer_press_after_slider_release_cancels_the_handoff() {
+    use craft_ui::testing::pointer;
+    let mut value = 20.0;
+    let mut next = 5.0;
+    let mut fixture = Fixture::new(move |ui| {
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).focus_after_slider().show(ui);
+        SliderField::new("Other", Bind::bound(&mut next), 0.0..=100.0).show(ui);
+    });
+    fixture.settle();
+    let sliders = fixture.by_role(Role::SLIDER);
+    let (slider, next) = (&sliders[0], &sliders[1]);
+    fixture.press(slider).release(slider);
+    assert_eq!(focused(&fixture), size(Role::SLIDER), "the slider holds focus on release");
+
+    fixture.frame(vec![pointer::moved(next.center()), pointer::press(next.center())]);
+    fixture.release(next).settle();
+    assert_eq!(focused(&fixture), (Some(Role::SLIDER), Some("Other".to_owned())), "the newer press wins");
+}
+
+#[trial]
 fn an_inert_slider_discards_its_pending_number_field_focus() {
     let enabled = Rc::new(Cell::new(true));
     let show_enabled = enabled.clone();
