@@ -109,7 +109,7 @@ fn the_toggle_moves_the_draft_to_the_root_and_back() {
     assert!(gallery.borrow().viewer().show_edits, "the toggle keeps its value");
 }
 
-/// The Variants view of the selected Button, opened on `axis`: the number of its cards.
+/// The Variants view of the selected component, opened on `axis`: the number of its cards.
 fn variants_cards(fixture: &mut Fixture, axis: &str) -> usize {
     let variants = fixture.by_label("Variants").expect("the Variants toggle");
     fixture.click(&variants).settle();
@@ -122,24 +122,33 @@ fn use_buttons(fixture: &Fixture) -> Vec<craft_ui::testing::Target> {
     fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Use")).collect()
 }
 
-fn with_button_selected(settings: &mut GallerySettings) {
+fn with_component_selected(settings: &mut GallerySettings) {
     settings.level = "Controls".to_owned();
-    settings.selected = Catalog::linked().components.iter().find(|component| component.name == "Button").map(|c| c.type_name.to_owned()).unwrap();
+    // One component keeps the Overview behind the view small.
+    settings.filter = "Divider".to_owned();
+    settings.selected = Catalog::linked().components.iter().find(|component| component.name == "Divider").map(|c| c.type_name.to_owned()).unwrap();
 }
 
-/// Variants offers a card per listed theme, two for contrast and two for size; Use on a High card sets the contrast.
+/// Variants offers a card per listed theme.
 #[trial]
-fn variants_by_theme_contrast_and_size() {
-    let (gallery, mut fixture) = shown(None, with_button_selected, Vec2::new(1400.0, 6000.0));
+fn variants_by_theme_has_a_card_per_listed_theme() {
+    let (gallery, mut fixture) = shown(None, with_component_selected, Vec2::new(1400.0, 1400.0));
     let themes = gallery.borrow().viewer().theme_list.iter().count();
     assert_eq!(variants_cards(&mut fixture, "Every theme"), themes);
-    let close = fixture.by_label("Close").expect("the view's Close");
-    fixture.click(&close).settle();
-    assert_eq!(variants_cards(&mut fixture, "Every size (compact, comfortable)"), 2);
-    let close = fixture.by_label("Close").expect("the view's Close");
-    fixture.click(&close).settle();
-    assert_eq!(variants_cards(&mut fixture, "Every contrast (standard, high)"), 2);
+}
 
+/// Variants offers two cards for size.
+#[trial]
+fn variants_by_size_has_two_cards() {
+    let (_gallery, mut fixture) = shown(None, with_component_selected, Vec2::new(1400.0, 1400.0));
+    assert_eq!(variants_cards(&mut fixture, "Every size (compact, comfortable)"), 2);
+}
+
+/// Variants offers two cards for contrast; Use on the High card sets the root's contrast.
+#[trial]
+fn variants_by_contrast_has_two_cards_and_use_sets_the_contrast() {
+    let (gallery, mut fixture) = shown(None, with_component_selected, Vec2::new(1400.0, 1400.0));
+    assert_eq!(variants_cards(&mut fixture, "Every contrast (standard, high)"), 2);
     // The Use button in the High card's header row.
     let title = fixture.texts().iter().find(|run| run.text == "High").expect("the High card's title").rect;
     let high = use_buttons(&fixture)
