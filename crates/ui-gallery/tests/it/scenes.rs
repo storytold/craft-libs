@@ -5,8 +5,7 @@ use craft_behavior::dock::PanelState;
 use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_ui::runtime::access::Role;
 use craft_ui::shell::ScreenMode;
-use craft_ui::shell::app::ShellApp;
-use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
+use craft_ui::testing::{Fixture, MemoRun, app_fixture, last_frame_memo_runs, pointer, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::mock::Panel;
 use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId, Preview, Workspace};
@@ -22,12 +21,7 @@ fn shown(settings: impl FnOnce(&mut GallerySettings)) -> (Rc<RefCell<Gallery>>, 
     settings(&mut saved);
     store.set(saved);
     let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory())));
-    let handle = Rc::clone(&gallery);
-    let mut fixture = Fixture::new(move |ui| {
-        let mut gallery = handle.borrow_mut();
-        gallery.logic(ui.ctx());
-        gallery.ui(ui);
-    });
+    let mut fixture = app_fixture(Rc::clone(&gallery));
     fixture.room(Vec2::new(1600.0, 1000.0)).settle().idle(3);
     (gallery, fixture)
 }
@@ -125,26 +119,39 @@ fn the_shell_mode_switch_changes_the_scene_and_is_saved() {
     assert_eq!(restored.borrow().viewer().scene_mode, ScreenMode::Focus);
 }
 
-/// An idle frame of scene A runs no memoized view, and an idle frame of the Components preview runs what the
-/// Components workspace's own Overview runs over the same level: the preview adds no per-frame work.
+/// An idle frame of scene A runs no memoized view.
 #[trial]
-fn an_idle_frame_of_a_preview_adds_no_memo_view() {
+fn an_idle_frame_of_scene_a_runs_no_memo_view() {
     let (_gallery, mut fixture) = shown(|settings| settings.preview = "app".to_owned());
     let runs = idle_runs(&mut fixture);
     assert!(runs.is_empty(), "an idle frame of scene A ran {runs:?}");
+}
 
-    let preview = |settings: &mut GallerySettings| {
-        settings.preview = "components".to_owned();
-        settings.level = "Controls".to_owned();
-    };
-    let (_gallery, mut fixture) = shown(preview);
-    let in_preview = idle_runs(&mut fixture);
+/// An idle frame of the Components preview runs no memoized view. Button's stories animate a loading spinner without
+/// end, which runs its card in every frame, so the preview is scrolled past the Button cards.
+#[trial]
+fn an_idle_frame_of_the_components_preview_runs_no_memo_view() {
+    let (_gallery, mut fixture) = shown(|settings| settings.preview = "components".to_owned());
+    let body = fixture.by_label("Open").expect("the preview shows cards").rect.center();
+    fixture.frame(vec![pointer::moved(body)]);
+    for _ in 0..4 {
+        fixture.frame(vec![pointer::wheel(-2_000.0)]);
+    }
+    let runs = idle_runs(&mut fixture);
+    assert!(runs.is_empty(), "an idle frame of the Components preview ran {runs:?}");
+}
+
+/// An idle frame of the Components workspace's Overview runs no memoized view; it shows the Slider cards (Button's
+/// spinner runs its card in every frame).
+#[trial]
+fn an_idle_frame_of_the_overview_runs_no_memo_view() {
     let (_gallery, mut fixture) = shown(|settings| {
-        preview(settings);
         settings.workspace = "components".to_owned();
+        settings.level = "Controls".to_owned();
+        settings.filter = "Slider".to_owned();
     });
-    let in_overview = idle_runs(&mut fixture);
-    assert_eq!(in_preview.len(), in_overview.len(), "preview {in_preview:?}, overview {in_overview:?}");
+    let runs = idle_runs(&mut fixture);
+    assert!(runs.is_empty(), "an idle frame of the Overview ran {runs:?}");
 }
 
 /// Scene A shows its parts: the tool rail with a selected tool, the rulers, the document tabs, two dock columns (one

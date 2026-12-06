@@ -10,10 +10,10 @@ use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, Viewer, 
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
-use craft_theme::AppSizes;
-use craft_theme_editor::{Held, PanelsOutput, ThemeLibrary, ThemePanels, parse_sizes};
+use craft_theme::{AppSizes, ThemeId};
+use craft_theme_editor::{Held, PanelsOutput, ThemeLibrary, ThemePanels, ThemeWorkspace, parse_sizes};
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
-use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Tracked};
+use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Revision, Tracked};
 use craft_ui::docking::DockConfig;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::popover::DropVeil;
@@ -21,7 +21,7 @@ use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::commands::{CommandInput, CommandStates};
 use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::WindowKey;
-use craft_ui::runtime::frame::{FrameInput, FrameOutput};
+use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
 use craft_ui::runtime::toast::{self, Toast};
 use craft_ui::shell::AppShell;
 use craft_ui::shell::app::ShellApp;
@@ -168,7 +168,7 @@ fn place_variants(viewer: &mut Viewer) {
 }
 
 /// Undo and Redo of the shown theme's session, while the theme workspace is shown.
-fn step_session(cx: &mut BodyCx<'_>, viewer: &mut Viewer, theme: &craft_theme::ThemeId) {
+fn step_session(cx: &mut BodyCx<'_>, viewer: &mut Viewer, theme: &ThemeId) {
     if viewer.workspace != Workspace::Theme {
         return;
     }
@@ -288,14 +288,38 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         }
     }
     if let Some(sizes) = sizes {
+        let before = viewer.themes.sizes.revision();
         viewer.set_sizes(sizes);
-        // The panels and the window take the new layer in the next pass.
-        ui.ctx().request_repaint();
+        if viewer.themes.sizes.revision() != before {
+            rerun_for_output(ui.ctx(), "the App sizes panel changed the layer the dock showed");
+        }
     }
     if !edits.is_empty() {
+        let before = shown_models(&viewer.themes, &theme);
         viewer.themes.apply(&theme, edits);
-        // The draft scope was taken before the dock: the preview and the panels show the edits in the next pass.
-        ui.ctx().request_repaint();
+        if shown_models(&viewer.themes, &theme) != before {
+            rerun_for_output(ui.ctx(), "the theme panels' edits changed the draft the dock showed");
+        }
+    }
+}
+
+/// The revisions of what the dock shows of the session of `theme`: its draft, its live value and the refusal.
+fn shown_models(themes: &ThemeWorkspace, theme: &ThemeId) -> Option<(Revision, Revision, Revision)> {
+    let session = themes.sessions.get(theme)?;
+    Some((session.draft().revision(), session.live().revision(), themes.refused.revision()))
+}
+
+/// The theme panels' output changed a model the dock read earlier in this pass (the draft and live value the preview
+/// and the panels show, the refusal, the app layer): the pass runs again, so the frame shows the change. The runtime
+/// reruns a pass only for a write through a binding something read earlier; the host writes these models by
+/// `DerefMut` after the dock, from the panels' outboxes, so it asks itself. The frame's last pass cannot be
+/// discarded, and the next frame shows it. The window's root takes the change in the next frame either way: its
+/// environment is the frame's input.
+fn rerun_for_output(ctx: &egui::Context, reason: &'static str) {
+    if frame::discardable(ctx) {
+        frame::discard_pass(ctx, reason);
+    } else {
+        ctx.request_repaint();
     }
 }
 

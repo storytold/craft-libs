@@ -2,12 +2,11 @@
 //! contrast and size.
 
 use craft_settings::{Location, OpenOptions, SettingsStore};
-use craft_theme::ContrastChoice;
+use craft_theme::{Appearance, ColorToken, Contrast, ContrastChoice, Mode, Size, TextSize, ThemeId};
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::runtime::access::Role;
-use craft_ui::shell::app::ShellApp;
 use craft_ui::testing::style::root_token_resolves;
-use craft_ui::testing::{Fixture, MemoRun, input, last_frame_derived_builds, last_frame_memo_runs, trial};
+use craft_ui::testing::{Fixture, MemoRun, app_fixture, input, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_runs, pointer, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings};
 use egui::Vec2;
@@ -36,55 +35,9 @@ fn shown(dir: Option<&Path>, settings: impl FnOnce(&mut GallerySettings), room: 
         None => SuiteClient::memory(),
     };
     let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(store, &report), suite)));
-    let handle = Rc::clone(&gallery);
-    let mut fixture = Fixture::new(move |ui| {
-        let mut gallery = handle.borrow_mut();
-        gallery.logic(ui.ctx());
-        gallery.ui(ui);
-    });
+    let mut fixture = app_fixture(Rc::clone(&gallery));
     fixture.room(room).settle();
     (gallery, fixture)
-}
-
-/// The toggle's value changes with each click and survives a switch to the components workspace.
-#[trial]
-fn the_toggle_keeps_its_value_across_the_workspace_switch() {
-    let tmp = tempfile::tempdir().unwrap();
-    Store::open(&SuiteDir::at(tmp.path()), StoreOptions::new("test 1.0")).import(theme_json("mine").as_bytes(), false).unwrap();
-    let (gallery, mut fixture) = shown(
-        Some(tmp.path()),
-        |settings| {
-            settings.theme = "mine".to_owned();
-            settings.workspace = "theme".to_owned();
-        },
-        Vec2::new(1400.0, 900.0),
-    );
-    fixture.idle(4).settle();
-    assert!(!gallery.borrow().viewer().show_edits);
-
-    let toggle = fixture.by_label(TOGGLE).expect("the toggle in the theme workspace");
-    fixture.click(&toggle).settle();
-    assert!(gallery.borrow().viewer().show_edits);
-
-    let toggle = fixture.by_label(TOGGLE).expect("the toggle");
-    fixture.click(&toggle).settle();
-    assert!(!gallery.borrow().viewer().show_edits);
-
-    // On again, then to the components workspace: the root holds the saved theme there, and the toggle stays on.
-    let toggle = fixture.by_label(TOGGLE).expect("the toggle");
-    fixture.click(&toggle).settle();
-    assert!(gallery.borrow().viewer().show_edits);
-    // "Components" is also a Preview choice; the workspace switch is the one at the bar's end.
-    let switch = fixture
-        .texts()
-        .iter()
-        .filter(|run| run.text == "Components")
-        .max_by(|a, b| a.rect.center().x.total_cmp(&b.rect.center().x))
-        .expect("the workspace choice")
-        .rect
-        .center();
-    fixture.click_at(switch).settle();
-    assert!(gallery.borrow().viewer().show_edits, "the toggle keeps its value");
 }
 
 /// The Variants view of the selected component, opened on `axis`: the number of its cards.
@@ -138,41 +91,29 @@ fn variants_by_contrast_has_two_cards_and_use_sets_the_contrast() {
     assert_eq!(gallery.borrow().viewer().env.contrast, ContrastChoice::High);
 }
 
-// The trials below edit `surface.panel` through the Detail editor and read the fills the gallery paints. The fixture
-// does not run the shell driver, so each pass gives its root the viewer's environment, as the driver does.
-
-const EDITED: egui::Color32 = egui::Color32::from_rgb(0x33, 0x66, 0x99);
+// The trials below edit `surface.panel` through the Detail editor and read the fills the gallery paints.
 
 type Shown = (Rc<RefCell<Gallery>>, Fixture);
-
-/// Gives the fixture's root the viewer's environment and runs the frames that take it in.
-fn sync_root(gallery: &Rc<RefCell<Gallery>>, fixture: &mut Fixture) {
-    for _ in 0..2 {
-        let env = gallery.borrow().viewer().env.clone();
-        fixture.root(env).frame(Vec::new());
-    }
-}
 
 /// The gallery in the theme workspace over the library theme "mine" in Dark, the toggle as given.
 fn theme_workspace(tmp: &Path, show_edits: bool) -> Shown {
     Store::open(&SuiteDir::at(tmp), StoreOptions::new("test 1.0")).import(theme_json("mine").as_bytes(), false).unwrap();
-    let (gallery, mut fixture) = shown(
+    shown(
         Some(tmp),
         |settings| {
             settings.theme = "mine".to_owned();
             settings.workspace = "theme".to_owned();
             settings.mode = "dark".to_owned();
             settings.show_edits = show_edits;
+            // Full motion whatever the host's reduced-motion setting: popovers fade in and out.
+            settings.motion = "full".to_owned();
         },
         Vec2::new(1400.0, 900.0),
-    );
-    fixture.idle(4).settle();
-    sync_root(&gallery, &mut fixture);
-    (gallery, fixture)
+    )
 }
 
-/// Opens the Detail tab, picks `surface.panel` in Tokens (filtered to it) and opens its pin popover.
-fn open_pin(fixture: &mut Fixture) {
+/// Opens the Detail tab and picks `surface.panel` in Tokens (filtered to it).
+fn pick_surface(fixture: &mut Fixture) {
     let tab = fixture.by_label("Detail").expect("the Detail tab");
     fixture.click(&tab);
     let filter = fixture.by_label("Filter by path").expect("the Tokens filter");
@@ -187,8 +128,43 @@ fn open_pin(fixture: &mut Fixture) {
         .rect
         .center();
     fixture.click_at(row);
+}
+
+/// Picks `surface.panel` and opens its pin popover in Detail.
+fn open_pin(fixture: &mut Fixture) {
+    pick_surface(fixture);
     let well = fixture.by_label("Pin colour").expect("the pin well in Detail");
     fixture.click(&well);
+}
+
+/// The token `surface.panel` follows in the trials that need a committed edit: far from it in Dark, so the fills tell
+/// the two apart.
+const FOLLOWED: ColorToken = ColorToken::SurfaceInverse;
+
+/// Makes `surface.panel` follow [`FOLLOWED`] in Detail's editor: one committed edit, from the Follow select.
+fn follow_surface(fixture: &mut Fixture) {
+    pick_surface(fixture);
+    follow(fixture, FOLLOWED);
+}
+
+/// Makes the picked token follow `token`, from Detail's Follow select.
+fn follow(fixture: &mut Fixture, token: ColorToken) {
+    let select = fixture.by_label("Follow another token").expect("the Follow select in Detail");
+    fixture.click(&select);
+    let option = fixture.by_label(token.path()).expect("the token in the select's list");
+    fixture.click(&option);
+}
+
+/// [`FOLLOWED`]'s colour in the saved theme, as the gallery shows it (Dark, standard contrast): what `surface.panel`
+/// paints once it follows that token.
+fn followed(gallery: &Rc<RefCell<Gallery>>) -> egui::Color32 {
+    let gallery = gallery.borrow();
+    let id = ThemeId::parse_user("mine").expect("a library id");
+    let saved = gallery.viewer().themes.sessions.get(&id).expect("the library theme is open").saved();
+    let appearance =
+        Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: true };
+    let [r, g, b, a] = craft_theme::resolve(saved, appearance, None).tokens.color(FOLLOWED).0;
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
 /// Focuses the open popover's hex field with its text selected; the edit commits as soon as the typed colour is whole
@@ -209,30 +185,18 @@ fn commit_hex(fixture: &mut Fixture) {
     fixture.frame(vec![input::key_press(egui::Key::Enter, egui::Modifiers::NONE)]);
 }
 
-/// Pins `surface.panel` to `EDITED` in Detail's editor as one committed edit, and closes the popover.
-fn edit_surface((gallery, fixture): &mut Shown) {
-    open_pin(fixture);
-    focus_hex(fixture);
-    type_hex(fixture);
-    commit_hex(fixture);
-    fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
-    sync_root(gallery, fixture);
-}
-
-fn toggle((gallery, fixture): &mut Shown) {
+fn toggle(fixture: &mut Fixture) {
     let toggle = fixture.by_label(TOGGLE).expect("the toggle");
     fixture.click(&toggle);
-    sync_root(gallery, fixture);
 }
 
 const BAR: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1400.0, 37.0));
 
-/// The fills painted inside `region`: the rect's area and colour, largest first.
-fn fills(fixture: &mut Fixture, region: egui::Rect) -> Vec<(f32, egui::Color32)> {
-    let mut found: Vec<_> = fixture
-        .frame_clipped_shapes()
+/// The fills of `shapes` inside `region`: the rect's area and colour, largest first.
+fn fills_in(shapes: impl IntoIterator<Item = egui::Shape>, region: egui::Rect) -> Vec<(f32, egui::Color32)> {
+    let mut found: Vec<_> = shapes
         .into_iter()
-        .filter_map(|(_, shape)| match shape {
+        .filter_map(|shape| match shape {
             egui::Shape::Rect(rect) if rect.fill.a() == 255 && region.contains_rect(rect.rect) && rect.rect.area() > 2_000.0 => {
                 Some((rect.rect.area(), rect.fill))
             }
@@ -243,9 +207,21 @@ fn fills(fixture: &mut Fixture, region: egui::Rect) -> Vec<(f32, egui::Color32)>
     found
 }
 
+/// The fills an idle frame paints inside `region`, largest first.
+fn fills(fixture: &mut Fixture, region: egui::Rect) -> Vec<(f32, egui::Color32)> {
+    fills_in(fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape), region)
+}
+
 /// The chrome's `surface.panel`: the fill of the options bar, the largest shape in it.
 fn chrome(fixture: &mut Fixture) -> egui::Color32 {
     fills(fixture, BAR).first().expect("the options bar paints a fill").1
+}
+
+/// The rect of the Preview panel's body: the dock tab's panel.
+fn preview_rect(fixture: &Fixture) -> egui::Rect {
+    let tab = fixture.by_label("Preview").expect("the Preview tab").rect;
+    let window = fixture.shown();
+    egui::Rect::from_min_max(egui::pos2(tab.left(), tab.bottom()), egui::pos2(window.right(), window.bottom()))
 }
 
 fn components_workspace(fixture: &mut Fixture) {
@@ -265,29 +241,35 @@ fn components_workspace(fixture: &mut Fixture) {
 #[trial]
 fn the_root_holds_the_draft_only_while_the_toggle_is_on_in_the_theme_workspace() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut shown = theme_workspace(tmp.path(), false);
-    let saved = chrome(&mut shown.1);
-    edit_surface(&mut shown);
-    assert_eq!(chrome(&mut shown.1), saved, "toggle off: the chrome shows the saved colour");
-    toggle(&mut shown);
-    assert_eq!(chrome(&mut shown.1), EDITED, "toggle on: the chrome shows the draft");
-    components_workspace(&mut shown.1);
-    sync_root(&shown.0, &mut shown.1);
-    assert!(shown.0.borrow().viewer().show_edits, "the toggle keeps its value");
-    assert_eq!(chrome(&mut shown.1), saved, "the components workspace shows the saved colour");
+    let (gallery, mut fixture) = theme_workspace(tmp.path(), false);
+    let saved = chrome(&mut fixture);
+    let edited = followed(&gallery);
+    assert_ne!(edited, saved, "the followed token paints another colour");
+    follow_surface(&mut fixture);
+    assert_eq!(chrome(&mut fixture), saved, "toggle off: the chrome shows the saved colour");
+    toggle(&mut fixture);
+    assert_eq!(chrome(&mut fixture), edited, "toggle on: the chrome shows the draft");
+    toggle(&mut fixture);
+    assert_eq!(chrome(&mut fixture), saved, "toggle off again: the chrome shows the saved colour");
+    toggle(&mut fixture);
+    components_workspace(&mut fixture);
+    assert!(gallery.borrow().viewer().show_edits, "the toggle keeps its value");
+    assert_eq!(chrome(&mut fixture), saved, "the components workspace shows the saved colour");
 }
 
-/// Toggling puts the edit in the chrome and takes it out.
+/// With the toggle off, a committed edit shows in the Preview body and not in the chrome around it.
 #[trial]
-fn the_toggle_puts_the_edit_in_the_chrome_and_takes_it_out() {
+fn with_the_toggle_off_the_preview_shows_the_edit_and_the_chrome_does_not() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut shown = theme_workspace(tmp.path(), false);
-    let saved = chrome(&mut shown.1);
-    edit_surface(&mut shown);
-    toggle(&mut shown);
-    assert_eq!(chrome(&mut shown.1), EDITED);
-    toggle(&mut shown);
-    assert_eq!(chrome(&mut shown.1), saved);
+    let (gallery, mut fixture) = theme_workspace(tmp.path(), false);
+    let saved = chrome(&mut fixture);
+    let edited = followed(&gallery);
+    let preview = preview_rect(&fixture);
+    assert!(fills(&mut fixture, preview).iter().all(|(_, fill)| *fill != edited), "the saved theme paints no such fill in the Preview body");
+    follow_surface(&mut fixture);
+    let in_preview = fills(&mut fixture, preview);
+    assert!(in_preview.iter().any(|(_, fill)| *fill == edited), "the Preview body paints the edit: {in_preview:?}");
+    assert_eq!(chrome(&mut fixture), saved, "the chrome shows the saved colour");
 }
 
 /// The views that may run in a commit frame: the preview's (cards and the mock) and the theme panels keyed on the
@@ -299,6 +281,41 @@ fn ran(fixture: &Fixture) -> Vec<&'static str> {
     last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(ty, _, _)| ty).collect()
 }
 
+/// The views the shown pass of the last frame ran, its real runs: a frame whose edit reruns the pass shows its last.
+fn shown_ran(fixture: &Fixture) -> Vec<&'static str> {
+    last_pass_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(ty, _, _)| ty).collect()
+}
+
+/// The views of the theme dock's panel column: its tab rows and bars, and the theme panels in it.
+const IN_THE_THEME_DOCK: [&str; 7] = [
+    "::TabRow<'_, craft_ui_gallery::viewer::layout::PanelId>",
+    "::BarProps<'_, craft_ui_gallery::viewer::layout::PanelId>",
+    "::TokensProps<",
+    "::DetailProps<",
+    "::ProblemsProps<",
+    "::BasicsProps<",
+    "::ChangesProps<",
+];
+
+/// The views the discarded passes of the last frame ran: its runs less the shown pass's, by view.
+fn discarded_runs(fixture: &Fixture) -> Vec<&'static str> {
+    let mut shown: Vec<_> =
+        last_pass_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(ty, id, _)| (ty, id)).collect();
+    let mut discarded = Vec::new();
+    for (ty, id, run) in last_frame_memo_runs(fixture.ctx()) {
+        if run != MemoRun::Ran {
+            continue;
+        }
+        match shown.iter().position(|seen| *seen == (ty, id)) {
+            Some(at) => {
+                shown.swap_remove(at);
+            }
+            None => discarded.push(ty),
+        }
+    }
+    discarded
+}
+
 /// The frames of a proposal and its commit run the preview and panels keyed on the draft, and no options-bar or
 /// dock-tab view.
 #[trial]
@@ -307,41 +324,88 @@ fn a_draft_change_runs_only_the_preview_and_the_views_keyed_on_the_draft() {
     let (_gallery, mut fixture) = theme_workspace(tmp.path(), false);
     open_pin(&mut fixture);
     focus_hex(&mut fixture);
-    // The frames from the proposal to the one after the commit: the preview runs in them, and in none of them a view of
-    // the options bar or a dock tab.
     let mut seen = Vec::new();
     type_hex(&mut fixture);
-    seen.extend(ran(&fixture));
+    seen.extend(shown_ran(&fixture));
     commit_hex(&mut fixture);
-    seen.extend(ran(&fixture));
-    fixture.frame(Vec::new());
-    seen.extend(ran(&fixture));
+    seen.extend(shown_ran(&fixture));
+    assert_eq!(fixture.passes(), 2, "the commit frame discards one pass: the edit lands after the dock read the draft");
+    let discarded = discarded_runs(&fixture);
+    for ty in &discarded {
+        assert!(IN_THE_THEME_DOCK.iter().any(|name| ty.contains(name)), "{ty} ran in the commit frame's discarded pass");
+    }
     assert!(seen.iter().any(|ty| ty.contains("::StoryProps<") || ty.contains("craft_ui_gallery::mock::")), "the preview ran: {seen:?}");
     for ty in &seen {
         assert!(KEYED_ON_THE_DRAFT.iter().any(|name| ty.contains(name)), "{ty} ran while the draft changed");
     }
 }
 
-/// A new draft costs one root resolve when it first shows (the first proposal of a gesture); its commit and idle
-/// frames cost none, with the toggle off and on.
+/// The frame after a commit runs no memoized view in one pass, and neither does an idle frame once the popover's close
+/// has settled: no timer of the closed popover or of the field that had the focus wakes the panels.
 #[trial]
-fn each_new_draft_costs_one_root_resolve_and_its_commit_and_idle_frames_none() {
+fn the_frames_after_a_commit_run_no_view() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_gallery, mut fixture) = theme_workspace(tmp.path(), false);
+    open_pin(&mut fixture);
+    focus_hex(&mut fixture);
+    type_hex(&mut fixture);
+    commit_hex(&mut fixture);
+    fixture.frame(Vec::new());
+    assert!(ran(&fixture).is_empty(), "the frame after the commit ran {:?}", ran(&fixture));
+    assert_eq!(fixture.passes(), 1, "the frame after the commit runs one pass");
+    // The popover fades out inside the Detail panel, which runs while it does. Once it is gone, with the pointer
+    // resting where the hex field was, no timer is left: not the field's caret, not a hover or tooltip delay.
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+    let mut frames = 0;
+    while !(ran(&fixture).is_empty() && fixture.passes() == 1 && !fixture.repaint_requested()) {
+        assert!(frames < 30, "the close settles within half a second: the last frame ran {:?}", ran(&fixture));
+        fixture.frame(Vec::new());
+        frames += 1;
+    }
+    assert_eq!(fixture.repaint_delay(), None, "once the close has settled, nothing waits for a later frame");
+    fixture.advance(2.0).frame(Vec::new());
+    assert!(ran(&fixture).is_empty(), "a frame two seconds later ran {:?}", ran(&fixture));
+    assert_eq!(fixture.passes(), 1, "a frame two seconds later runs one pass");
+    assert!(!fixture.repaint_requested(), "a frame two seconds later asks for no repaint");
+}
+
+/// A new draft costs one root resolve when it first shows and none in the idle frames after it, with the toggle off and
+/// on. With the toggle on the draft is the window's root, which takes it in the frame after the edit: the root's
+/// environment is the frame's input.
+#[trial]
+fn each_new_draft_costs_one_root_resolve_and_its_idle_frames_none() {
     for show_edits in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
-        let mut shown = theme_workspace(tmp.path(), show_edits);
-        open_pin(&mut shown.1);
-        focus_hex(&mut shown.1);
-        shown.1.settle();
-        sync_root(&shown.0, &mut shown.1);
-        let before = root_token_resolves(shown.1.ctx());
-        type_hex(&mut shown.1);
-        sync_root(&shown.0, &mut shown.1);
-        let proposed = root_token_resolves(shown.1.ctx());
-        assert_eq!(proposed, before + 1, "toggle {show_edits}: the new draft resolves once");
-        commit_hex(&mut shown.1);
-        sync_root(&shown.0, &mut shown.1);
-        assert_eq!(root_token_resolves(shown.1.ctx()), proposed, "toggle {show_edits}: its commit resolves nothing");
-        shown.1.frame(Vec::new());
-        assert_eq!(root_token_resolves(shown.1.ctx()), proposed, "toggle {show_edits}: an idle frame resolves nothing");
+        let (_gallery, mut fixture) = theme_workspace(tmp.path(), show_edits);
+        let before = root_token_resolves(fixture.ctx());
+        follow_surface(&mut fixture);
+        fixture.frame(Vec::new());
+        let followed = root_token_resolves(fixture.ctx());
+        assert_eq!(followed, before + 1, "toggle {show_edits}: the new draft resolves once");
+        fixture.frame(Vec::new());
+        assert_eq!(root_token_resolves(fixture.ctx()), followed, "toggle {show_edits}: an idle frame after it resolves nothing");
     }
+}
+
+#[trial]
+fn a_popover_drag_moves_the_chrome_each_frame_and_builds_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_gallery, mut fixture) = theme_workspace(tmp.path(), true);
+    open_pin(&mut fixture);
+    let area = fixture.by_label("Saturation and brightness").expect("the popover's colour area");
+    let mut at = area.rect.left_top() + area.rect.size() * 0.2;
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    let mut chromes = Vec::new();
+    for step in 0..3 {
+        at += area.rect.size() * 0.15;
+        let shapes = fixture.frame_shapes_with(vec![pointer::moved(at)]);
+        assert!(last_frame_derived_builds(fixture.ctx()).is_empty(), "update {step} built {:?}", last_frame_derived_builds(fixture.ctx()));
+        chromes.push(fills_in(shapes, BAR).first().expect("the options bar paints a fill").1);
+    }
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(at)]);
+    chromes.push(fills_in(shapes, BAR).first().expect("the options bar paints a fill").1);
+    for pair in chromes.windows(2) {
+        assert_ne!(pair[0], pair[1], "the chrome takes each update's colour: {chromes:?}");
+    }
+    fixture.frame(vec![pointer::release(at)]);
 }

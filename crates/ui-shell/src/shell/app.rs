@@ -135,6 +135,45 @@ pub trait ShellApp {
     }
 }
 
+/// What the driver gives the runtime before each frame: `app` takes `output`, what the runtime accumulated since the
+/// last frame, and returns the frame's input, with the suite's appearance selection applied to its root when the app
+/// follows it. `run`'s driver and the testing fixture over an app (`fixture`) both give it.
+fn frame_input_of<A: ShellApp>(app: &mut A, ctx: &Context, output: FrameOutput) -> FrameInput {
+    app.output(output);
+    let mut input = app.frame_input();
+    if let Some(follow) = app.suite_follow() {
+        follow.sync();
+        follow.apply(ctx, &mut input.root);
+    }
+    input
+}
+
+/// What the driver runs before each pass's UI: the app's logic, its tick (a frame at the instant it names) and the
+/// root window's close path.
+fn logic_of<A: ShellApp>(app: &mut A, ctx: &Context) {
+    app.logic(ctx);
+    let now = crate::runtime::motion::now();
+    if let Some(due) = app.tick(now) {
+        request_repaint_after(ctx, due.saturating_duration_since(now).as_secs_f64());
+    }
+    embed::logic(ctx, || app.close_requested());
+}
+
+/// A fixture over `app`, driven as `run` drives it: each frame takes its input from the app ([`ShellApp::output`],
+/// [`ShellApp::frame_input`], the suite follow), and each pass runs the app's logic, tick and close path, then
+/// [`ShellApp::ui`]. The app stays readable from the test.
+#[cfg(feature = "testing")]
+pub fn fixture<A: ShellApp + 'static>(app: std::rc::Rc<std::cell::RefCell<A>>) -> crate::testing::Fixture {
+    let shown = std::rc::Rc::clone(&app);
+    let mut fixture = crate::testing::Fixture::new(move |ui| {
+        let mut app = shown.borrow_mut();
+        logic_of(&mut *app, ui.ctx());
+        app.ui(ui);
+    });
+    fixture.app_input(move |ctx, output| frame_input_of(&mut *app.borrow_mut(), ctx, output));
+    fixture
+}
+
 /// eframe's `App` over a `ShellApp`: an app with its own eframe `App`, calling the hooks of [`embed`] as every such
 /// app does.
 struct Driver<A> {
@@ -143,24 +182,11 @@ struct Driver<A> {
 
 impl<A: ShellApp> eframe::App for Driver<A> {
     fn raw_input_hook(&mut self, ctx: &Context, _: &mut crate::runtime::egui::input::RawInput) {
-        embed::before_input(ctx, |output| {
-            self.app.output(output);
-            let mut input = self.app.frame_input();
-            if let Some(follow) = self.app.suite_follow() {
-                follow.sync();
-                follow.apply(ctx, &mut input.root);
-            }
-            input
-        });
+        embed::before_input(ctx, |output| frame_input_of(&mut self.app, ctx, output));
     }
 
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        self.app.logic(ctx);
-        let now = crate::runtime::motion::now();
-        if let Some(due) = self.app.tick(now) {
-            request_repaint_after(ctx, due.saturating_duration_since(now).as_secs_f64());
-        }
-        embed::logic(ctx, || self.app.close_requested());
+        logic_of(&mut self.app, ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {

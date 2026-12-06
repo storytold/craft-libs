@@ -1,9 +1,9 @@
 //! The Basics panel: the theme's name, variants and contrast intent, its six seeds, its shape and its icon set, each
 //! edited as the session's edits.
 
-use crate::editing::{EditLayer, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, session_edits};
+use crate::editing::{EditLayer, HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, session_edits};
 use crate::session::SessionEdit;
-use craft_color_ui::ui::{ColorPopover, PickedColor};
+use craft_color_ui::ui::ColorPopover;
 use craft_theme::edit::{Edit, Key, Meta, Seed, ShapeField, ShapeValue, Value, read, seed_of};
 use craft_theme::{
     ContrastIntent, Edge, EdgeSeed, Explained, IconPackId, KnobShape, RESERVED_PREFIX, RadiusOffset, RadiusSet, Rgba, Size, ThemeDef, Variants,
@@ -15,6 +15,7 @@ use craft_ui::form::{Field, Help};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSet;
+use craft_ui::runtime::memory::Remember as _;
 use craft_ui::sections::Section;
 use craft_ui::text::{NumberField, TextField};
 use egui::Ui;
@@ -161,8 +162,8 @@ impl Form<'_> {
                 };
                 let shows = |key: &Key| matches!(key, Key::Seed(s) | Key::ModeSeed(_, s) if *s == seed);
                 self.field(ui, name, help, shows, |ui| {
-                    Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                        let picked = ColorPopover::new(name, Bind::given(PickedColor::rgb(current.into()))).show(ui);
+                    Row::new().gap(Gap::Item).show(ui, |ui, cx| {
+                        let picked = ColorPopover::new(name, Bind::bound(cx.memory::<HeldColor>().of(current))).show(ui);
                         out.extend(color_edits(&picked.events, &format!("{name} seed"), |color| match own {
                             Some(_) => Edit::SetModeSeed { mode, seed, color: Some(color) },
                             None => Edit::SetSeed { seed, color },

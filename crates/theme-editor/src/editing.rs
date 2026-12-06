@@ -120,6 +120,23 @@ pub(crate) fn session_edits<T>(events: &EditEvents<T>, label: &str, edit: impl F
     out
 }
 
+/// The colour a colour popover over a theme colour binds, held in the popover's container memory: the picker's own
+/// colour while its 8-bit sRGB is the theme's, so the model values it edits stay with it and a running gesture sees
+/// its proposal echoed back (the theme keeps 8 bits a channel), else the theme's colour.
+#[derive(Clone, Default)]
+pub(crate) struct HeldColor(Option<PickedColor>);
+
+impl HeldColor {
+    /// The binding's place for the theme colour `shown`.
+    pub(crate) fn of(&mut self, shown: Rgba) -> &mut PickedColor {
+        let held = self.0.get_or_insert_with(|| PickedColor::rgb(shown.into()));
+        if Rgba::from(held.color) != shown {
+            *held = PickedColor::rgb(shown.into());
+        }
+        held
+    }
+}
+
 /// The session edits of a colour control's `events`, each colour made an edit by `edit`.
 pub(crate) fn color_edits(events: &EditEvents<PickedColor>, label: &str, edit: impl Fn(Rgba) -> Edit) -> Vec<SessionEdit> {
     session_edits(events, label, |picked| Some(edit(Rgba::from(picked.color))))

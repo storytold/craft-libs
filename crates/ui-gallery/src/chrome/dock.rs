@@ -82,17 +82,12 @@ impl GalleryDock<'_> {
 }
 
 /// Runs `add` in a container that resolves its tokens under `scope` when there is one. It sits at the dock body,
-/// outside every memoized view, so the views under it key on the scope's theme.
-fn in_scope(ui: &mut Ui, scope: Option<ThemeScope>, add: impl FnOnce(&mut Ui)) {
+/// outside every memoized view, so the views under it key on the scope's theme. The container may run its body more
+/// than once in a pass (a measuring run before the real one), and each run shows `add`.
+fn in_scope(ui: &mut Ui, scope: Option<ThemeScope>, mut add: impl FnMut(&mut Ui)) {
     match scope {
         Some(scope) => {
-            // The container's body is an `FnMut` that runs once here.
-            let mut add = Some(add);
-            Stack::new().fill().theme(scope).show(ui, |ui, _| {
-                if let Some(add) = add.take() {
-                    add(ui);
-                }
-            });
+            Stack::new().fill().theme(scope).show(ui, |ui, _| add(ui));
         }
         None => add(ui),
     }

@@ -206,8 +206,10 @@ impl Viewer {
 
     /// Makes `sizes` the theme workspace's app layer and the sizes the window resolves with, in one step.
     pub fn set_sizes(&mut self, sizes: AppSizes) {
-        self.env.sizes = Arc::new(sizes.clone());
-        *self.themes.sizes = sizes;
+        if *self.themes.sizes != sizes {
+            self.env.sizes = Arc::new(sizes.clone());
+            *self.themes.sizes = sizes;
+        }
     }
 
     /// The id of the shown theme, with its session opened: a built-in theme's on first show; another theme's session

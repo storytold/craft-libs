@@ -5,12 +5,14 @@ use craft_behavior::Mixed;
 use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_theme::{AppSizes, ContrastChoice, ContrastIntent, Size, ThemeId};
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft_ui::runtime::pending::finish_jobs;
 use craft_ui::shell::app::ShellApp;
-use craft_ui::testing::{Fixture, Frames, last_frame_derived_builds, pointer, trial};
+use craft_ui::testing::{Frames, app_fixture, last_frame_derived_builds, pointer, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 const SIZES: &str = r#"{ "all": { "size.control.md": 40 } }"#;
 
@@ -57,12 +59,7 @@ fn an_edit_in_basics_reaches_the_open_session_and_undoes_from_the_shell() {
     settings_store.set(settings);
     let suite = SuiteClient::new(SuiteWatch::inline(store(), || {}));
     let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), suite)));
-    let shown = Rc::clone(&gallery);
-    let mut fixture = Fixture::new(move |ui| {
-        let mut gallery = shown.borrow_mut();
-        gallery.logic(ui.ctx());
-        gallery.ui(ui);
-    });
+    let mut fixture = app_fixture(Rc::clone(&gallery));
     fixture.room(egui::vec2(1400.0, 900.0)).settle();
     let id = ThemeId::parse_user("mine").unwrap();
     let intent = |gallery: &Gallery| {
@@ -91,21 +88,22 @@ fn a_click_on_an_appearance_row_of_problems_sets_the_windows_contrast_and_densit
     settings.workspace = "theme".to_owned();
     settings_store.set(settings);
     let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), SuiteClient::memory())));
-    let shown = Rc::clone(&gallery);
-    let mut fixture = Fixture::new(move |ui| {
-        let mut gallery = shown.borrow_mut();
-        gallery.logic(ui.ctx());
-        gallery.ui(ui);
-    });
+    let mut fixture = app_fixture(Rc::clone(&gallery));
     fixture.room(egui::vec2(1400.0, 900.0)).settle();
     let tab = fixture.by_label("Problems").expect("the Problems tab is in the dock");
-    fixture.click(&tab).settle();
-    let row = fixture
-        .texts()
-        .iter()
-        .find(|painted| painted.text.ends_with(", High contrast, Comfortable"))
-        .expect("Problems lists a High, Comfortable row")
-        .rect
+    fixture.click(&tab);
+    // The table's rows come from the contrast job, which runs on the host's lanes.
+    assert!(finish_jobs(fixture.ctx(), Duration::from_secs(10)), "the contrast job finishes");
+    fixture.settle();
+    // A row's name is whole where its text is cut short to fit the column. The theme's own rows come first, in view;
+    // the apps' rows follow.
+    let tree = fixture.tree();
+    let row = tree
+        .keys()
+        .into_iter()
+        .find(|key| tree.name_of(*key) == Some("Light, High contrast, Comfortable"))
+        .and_then(|key| fixture.target(key))
+        .expect("Problems lists the theme's High, Comfortable row")
         .center();
     fixture.click_at(row).settle();
     let input = gallery.borrow_mut().frame_input();

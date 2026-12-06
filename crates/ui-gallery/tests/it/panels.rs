@@ -4,12 +4,13 @@ use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace as Dock};
 use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_ui::runtime::access::Role;
-use craft_ui::shell::app::ShellApp;
-use craft_ui::testing::{Fixture, MemoRun, input, last_frame_memo_runs, pointer, trial};
+use craft_ui::testing::{Fixture, MemoRun, app_fixture, input, last_frame_memo_runs, pointer, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId, default_components, save_layout};
 use egui::{Event, Vec2};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 /// The panel bodies by their props types.
 const PANELS: [(&str, &str); 6] = [
@@ -50,8 +51,8 @@ fn fixture(filter: &str, selected: &str, dock: &Dock<PanelId>) -> Fixture {
         .map(|component| component.type_name.to_owned())
         .unwrap_or_default();
     store.set(settings);
-    let mut gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory());
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory());
+    let mut fixture = app_fixture(Rc::new(RefCell::new(gallery)));
     fixture.room(Vec2::new(1400.0, 900.0)).settle().idle(3);
     fixture
 }

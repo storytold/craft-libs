@@ -1,10 +1,10 @@
 //! The editor of the picked colour token in the shown layer: pin it to a colour, make it follow another token, or
 //! reset it to its derived value.
 
-use crate::editing::{EditLayer, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, session_edits};
+use crate::editing::{EditLayer, HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, session_edits};
 use crate::session::SessionEdit;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
-use craft_color_ui::ui::{ColorPopover, PickedColor};
+use craft_color_ui::ui::ColorPopover;
 use craft_theme::edit::{self, Edit, Key, Value};
 use craft_theme::{ColorOrigin, ColorToken, Rgba, ThemeDef};
 use craft_ui::buttons::Button;
@@ -12,6 +12,7 @@ use craft_ui::contract::{Bind, Entry, Pattern, Props, Show as _, ShowContainer a
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::pickers::Select;
+use craft_ui::runtime::memory::Remember as _;
 use craft_ui::sections::Section;
 use egui::Ui;
 
@@ -53,9 +54,8 @@ impl<'a> TokenEditor<'a> {
 
             // The well follows a gesture: a pin held by the shown layer wins over the explained value.
             let shown = held.and_then(|entry| entry.color).unwrap_or(origin.value);
-            let mut picked = PickedColor::rgb(shown.into());
-            Field::new("Pin to a colour").show(ui, |ui, _| {
-                let well = ColorPopover::new("Pin colour", Bind::bound(&mut picked)).wide().show(ui);
+            Field::new("Pin to a colour").show(ui, |ui, cx| {
+                let well = ColorPopover::new("Pin colour", Bind::bound(cx.memory::<HeldColor>().of(shown))).wide().show(ui);
                 if editable {
                     edits.extend(color_edits(&well.events, "Pin colour", |color: Rgba| Edit::SetPin { slot: slot.clone(), mode, token, color }));
                 }

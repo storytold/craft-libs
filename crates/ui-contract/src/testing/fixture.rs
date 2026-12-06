@@ -254,6 +254,17 @@ impl Fixture {
         self
     }
 
+    /// Every following frame takes its input from `app`, as an app's driver gives it (`embed::before_input`): `app`
+    /// gets what the runtime accumulated since the last frame and returns the frame's input, in place of the root
+    /// values, commands and host the fixture's own setters hold.
+    pub fn app_input(
+        &mut self,
+        app: impl FnMut(&egui::Context, crate::runtime::frame::FrameOutput) -> crate::runtime::frame::FrameInput + 'static,
+    ) -> &mut Self {
+        self.frames.app_input(app);
+        self
+    }
+
     /// The root values of every following frame, whole: the env an app's settings restore.
     pub fn root(&mut self, root: RootEnv) -> &mut Self {
         self.set_root(|held| *held = root)
