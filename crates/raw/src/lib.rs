@@ -388,10 +388,11 @@ pub enum RawFormat {
     Erf,
     /// Mamiya MEF: an uncompressed 12-bit packed CFA sub-IFD (`vendor::mef`).
     Mef,
-    /// Light LRI (L16): `LELR` blocks of protocol-buffers messages and packed 10-bit module captures (`lri`).
-    Lri,
     /// Another TIFF-based raw (3FR, IIQ, ERF, KDC, DCR, MOS, …).
     OtherTiff,
+    /// Light LRI (L16): `LELR` blocks of protocol-buffers messages and packed 10-bit module captures (`lri`). Last, so
+    /// the variants before it keep their serde indices.
+    Lri,
 }
 
 impl RawFormat {
