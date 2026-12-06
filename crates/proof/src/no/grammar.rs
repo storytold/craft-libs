@@ -36,8 +36,12 @@
 //!   abbreviations (`f.eks.`, `bl.a.`, `kl.`, `nr.`), dates (`17. mai`), initials and dialogue
 //!   (`– Kommer du? spurte hun.`).
 //!
-//! No agreement, word-order or comma rule yet: those need word classes the dictionaries don't
-//! carry.
+//! - **Agreement in noun phrases** ([`agreement`]): the indefinite article (`en hus` → `et hus`)
+//!   and a possessive after a definite noun (`bilen ditt` → `bilen din`), with gender read from
+//!   the dictionary's definite forms.
+//!
+//! No adjective agreement, word-order or comma rule yet: those need word classes the dictionaries
+//! don't carry.
 
 use super::Variety;
 use crate::affix::AffixDict;
@@ -1051,6 +1055,7 @@ pub fn check_in_with(text: &str, lang: ProofLang, d: &AffixDict) -> Vec<Issue> {
     abbreviations(text, &ws, v, lang, &mut out);
     genitive_apostrophes(text, &ws, v, lang, &mut out);
     infinitive::check(text, &ws, v, lang, d, &mut out);
+    agreement::check(text, &ws, v, lang, d, &mut out);
     object_after_preposition(text, &ws, v, lang, &mut out);
     split_compounds(text, &ws, v, lang, d, &mut out);
     spaces(text, v, lang, &mut out);
@@ -1060,6 +1065,7 @@ pub fn check_in_with(text: &str, lang: ProofLang, d: &AffixDict) -> Vec<Issue> {
     out
 }
 
+mod agreement;
 mod infinitive;
 #[cfg(test)]
 mod test_dict;

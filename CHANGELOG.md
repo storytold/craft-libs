@@ -22,6 +22,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   dictionary knows both (`begynte å leser` → `å lese`, `å tenkte` → `å tenke`); `å` between two names is `og`; and a
   missing `å` is added after a verb that takes one when the dictionary shows the next word is a verb
   (`foretrekker lese` → `foretrekker å lese`; `liker kaffe` stays quiet).
+- Norwegian agreement in noun phrases: the indefinite article takes the gender of its noun, read from the dictionary's
+  definite forms (`en hus` → `et hus`, `et bil` → `en bil`, `ei eple` → `et eple`; Nynorsk `ein`/`ei`/`eit`), and a
+  possessive after a definite noun agrees with it when it ends the phrase (`bilen ditt` → `bilen din`, `huset min` →
+  `huset mitt`, `bilene min` → `bilene mine`). A noun of both genders or neither, a present-tense verb, or a function
+  word stays quiet. Off without a dictionary.
 - `AffixDict::is_listed`: is a word a stem or an affixed form the dictionary lists, without compounding?
 - `ProofLang::from_tag` reads `no`, `nor` and `nob` as Bokmål and `nno` as Nynorsk, keeping the region (`no-NO` →
   `nb-no`), so older documents reach the `nb` and `nn` packs instead of looking for a `no` one. Bokmål still finds a

@@ -296,3 +296,53 @@ fn a_missing_aa_before_an_infinitive() {
     }
     assert!(check_in_with("Vi begynte danse.", nb(), &AffixDict::default()).is_empty());
 }
+
+/// Each agreement issue as the text it covers and its suggestions, against the test dictionary.
+fn agreement(text: &str, lang: ProofLang) -> Vec<(String, Vec<String>)> {
+    let d = super::test_dict::dictionary();
+    check_in_with(text, lang, &d)
+        .into_iter()
+        .filter(|i| i.message.contains("kjønn") || i.message.contains("samsvar"))
+        .map(|i| (text.get(i.start..i.end).unwrap().to_string(), i.suggestions))
+        .collect()
+}
+
+#[test]
+fn the_indefinite_article_takes_the_gender_of_its_noun() {
+    for (text, lang, covered, fix) in [
+        ("Vi kjøpte en hus.", nb(), "en hus", "et hus"),
+        ("Det er et bil.", nb(), "et bil", "en bil"),
+        ("Hun spiste ei eple.", nb(), "ei eple", "et eple"),
+        ("En hus ble solgt.", nb(), "En hus", "Et hus"),
+        ("Dei kjøpte ein hus.", nn(), "ein hus", "eit hus"),
+    ] {
+        let found = agreement(text, lang);
+        assert!(found.iter().any(|(c, f)| c == covered && f.first().map(String::as_str) == Some(fix)), "{text}: {found:?}");
+    }
+    // Nynorsk: the definite form doesn't tell `ein` from `ei`, so both are offered.
+    let found = agreement("Dei såg eit bil.", nn());
+    assert!(found.iter().any(|(_, f)| f.contains(&"ein bil".to_string()) && f.contains(&"ei bil".to_string())), "{found:?}");
+    // A noun of both genders or none, and a present-tense verb after `en` ("one").
+    for text in ["Vi kjøpte et hus.", "Det er en bil.", "Det var et bad.", "Det var en bad.", "Som en bor i byen, vet en det."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+    assert!(check_in_with("Vi kjøpte en hus.", nb(), &AffixDict::default()).is_empty());
+    // A present-tense verb isn't a noun, even if its "en"/"et" pattern would otherwise match.
+    assert!(agreement("Vi så et hopper i hagen.", nb()).is_empty());
+    // A function word after the article isn't a noun either.
+    assert!(agreement("Det er et flere.", nb()).is_empty());
+}
+
+#[test]
+fn a_possessive_after_a_definite_noun_agrees_with_it() {
+    for (text, covered, fix) in
+        [("Jeg lånte bilen ditt.", "ditt", "din"), ("Huset min er stort.", "min", "mitt"), ("Bilene vår er fine.", "vår", "våre")]
+    {
+        let found = agreement(text, nb());
+        assert!(found.iter().any(|(c, f)| c == covered && f.first().map(String::as_str) == Some(fix)), "{text}: {found:?}");
+    }
+    // Agreeing, and a possessive before another noun, which it belongs to.
+    for text in ["Jeg lånte bilen din.", "Huset mitt er stort.", "Han kastet min ball.", "Bilene våre er fine."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+}

@@ -1,8 +1,8 @@
 //! A tiny synthetic Norwegian Hunspell dictionary for the særskriving tests, written for these
 //! tests (not taken from any real dictionary). It compounds by flag (`Z`), so it accepts
 //! `fotsekk` by compounding while listing only some compounds itself (`fotball`, `datamaskin`,
-//! `barnehage`, `stormann`, `fritid`, `lesebok`, `engang`), and a few verb forms for the `å`/`og`
-//! tests.
+//! `barnehage`, `stormann`, `fritid`, `lesebok`, `engang`), a few verb forms for the `å`/`og`
+//! tests, and common (`A`, `C`) and neuter (`B`, `D`) nouns for the agreement tests.
 
 use crate::affix::AffixDict;
 
@@ -14,9 +14,20 @@ SFX A Y 3
 SFX A 0 en .
 SFX A 0 er .
 SFX A 0 ene .
+SFX B Y 2
+SFX B 0 et .
+SFX B 0 ene .
+SFX C Y 3
+SFX C 0 n .
+SFX C 0 r .
+SFX C 0 ne .
+SFX D Y 3
+SFX D 0 t .
+SFX D 0 r .
+SFX D 0 ne .
 ";
 
-const DIC: &str = "54
+const DIC: &str = "68
 fot/AZ
 ball/AZ
 fotball/A
@@ -24,8 +35,8 @@ data/Z
 maskin/AZ
 datamaskin/A
 sekk/AZ
-hage/AZ
-barnehage/A
+hage/CZ
+barnehage/C
 barn/Z
 stor
 mann/AZ
@@ -71,6 +82,20 @@ skriver
 kaster
 kastet
 kaste
+hus/B
+bil/A
+eple/D
+bad
+baden
+badet
+bo
+bor
+kast/B
+hoppe
+hopper
+hopperen
+flere
+fleren
 ";
 
 pub(super) fn dictionary() -> AffixDict {
