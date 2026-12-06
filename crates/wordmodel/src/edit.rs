@@ -1111,12 +1111,17 @@ impl Document {
             notes.insert(*id, self.add_part(part.kind, Vec::new()));
         }
         let mut comments = BTreeMap::new();
-        let mut next_comment = self.comments.keys().next_back().map_or(0, |k| k.saturating_add(1));
+        // Ids past our largest, then, when they run out at u32::MAX (a file can use any id), the
+        // free ones below it: each once, never one of ours. Our ids are copied, as the loop adds
+        // parts to this document.
+        let used_comments: Vec<u32> = self.comments.keys().copied().collect();
+        let first_comment = used_comments.last().and_then(|k| k.checked_add(1)).unwrap_or(0);
+        let mut free_comments = (first_comment..=u32::MAX).chain(0..first_comment).filter(|id| used_comments.binary_search(id).is_err());
         for (id, c) in &src.comments {
             if src.parts.get(&c.part).is_some_and(|p| p.kind == PartKind::Comment) {
+                let Some(new_comment) = free_comments.next() else { break };
                 notes.insert(c.part, self.add_part(PartKind::Comment, Vec::new()));
-                comments.insert(*id, next_comment);
-                next_comment = next_comment.saturating_add(1);
+                comments.insert(*id, new_comment);
             }
         }
         let boxes: BTreeMap<u32, Part> = src.parts.iter().filter(|(_, p)| p.kind == PartKind::TextBox).map(|(k, p)| (*k, p.clone())).collect();

@@ -871,6 +871,40 @@ fn adopting_a_document_renumbers_what_it_refers_to() {
 }
 
 #[test]
+fn adopted_comments_take_free_ids_once_ours_reach_the_largest() {
+    use crate::Comment;
+    // A file can use any comment id, u32::MAX included. Ours end at it, or one short of it.
+    for high in [u32::MAX, u32::MAX - 1] {
+        let mut ours = doc(&["ours"]);
+        for (id, who) in [(0, "Us"), (high, "Us too")] {
+            let part = ours.add_part(PartKind::Comment, Vec::new());
+            ours.comments.insert(id, Comment { author: who.into(), part, ..Comment::default() });
+        }
+        let mut theirs = doc(&["theirs"]);
+        for (id, who) in [(0, "Them"), (1, "Them too")] {
+            let part = theirs.add_part(PartKind::Comment, Vec::new());
+            theirs.comments.insert(id, Comment { author: who.into(), part, ..Comment::default() });
+            theirs.insert_object(&Pos::body(0, 0), InlineObject::CommentStart { id }, &CharProps::default()).unwrap();
+        }
+
+        let frag = ours.adopt(theirs);
+        let Some(Block::Para(p)) = frag.blocks.first() else { panic!() };
+        let mut anchored: Vec<&str> = p
+            .objects
+            .iter()
+            .filter_map(|o| match o {
+                InlineObject::CommentStart { id } => ours.comments.get(id).map(|c| c.author.as_str()),
+                _ => None,
+            })
+            .collect();
+        anchored.sort_unstable();
+        assert_eq!(anchored, ["Them", "Them too"], "our largest id {high}");
+        assert_eq!(ours.comments.len(), 4, "our largest id {high}");
+        assert_eq!(ours.comments[&high].author, "Us too");
+    }
+}
+
+#[test]
 fn a_kept_character_style_leaves_what_it_doesnt_set_to_the_paragraph_style() {
     use crate::styles::{Style, StyleKind, StyleSheet};
     let mut ours = doc(&["ours"]);
