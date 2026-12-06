@@ -49,9 +49,7 @@ fn star_fixed_fields_start_empty_enable_and_keep_their_choices_when_disabled_aga
 
 #[trial]
 fn opted_in_preview_fields_edit_thickness_request_color_and_restore_default() {
-    let mut paths = craft_draw::ui::PathOptionsSettings::default();
-    paths.thickness = Some(1.0);
-    paths.color = Some([19, 47, 83]);
+    let paths = craft_draw::ui::PathOptionsSettings { thickness: Some(1.0), color: Some([19, 47, 83]), ..Default::default() };
     let value = StarGearOptions { path_options: Some(paths), ..Default::default() };
     let state = Rc::new(RefCell::new((value, false, None)));
     let shown = Rc::clone(&state);
@@ -82,8 +80,7 @@ fn opted_in_preview_fields_edit_thickness_request_color_and_restore_default() {
 /// Corrupt stored preview widths must not turn idle popup passes into preference writes.
 #[trial]
 fn star_gear_idle_nan_preview_does_not_emit_edits_but_real_controls_still_do() {
-    let mut paths = craft_draw::ui::PathOptionsSettings::default();
-    paths.thickness = Some(f32::NAN);
+    let paths = craft_draw::ui::PathOptionsSettings { thickness: Some(f32::NAN), ..Default::default() };
     let value = StarGearOptions { path_options: Some(paths), ..Default::default() };
     let state = Rc::new(RefCell::new((value, false, 0usize)));
     let shown = Rc::clone(&state);
@@ -124,8 +121,7 @@ fn disabled_preview_thickness_is_empty_and_typed_clamps_report_an_alert() {
     let width = fixture.by_label("Thickness").unwrap();
     assert!(fixture.tree().is_disabled_key(width.node));
     assert!(fixture.tree().numeric_of(width.node).is_none_or(|number| number.value.is_none()), "unavailable preview has no made-up width");
-    let mut options = craft_draw::ui::PathOptionsSettings::default();
-    options.thickness = Some(2.0);
+    let options = craft_draw::ui::PathOptionsSettings { thickness: Some(2.0), ..Default::default() };
     state.borrow_mut().0.path_options = Some(options);
     fixture.settle();
     let width = fixture.by_label("Thickness").unwrap();
@@ -135,8 +131,7 @@ fn disabled_preview_thickness_is_empty_and_typed_clamps_report_an_alert() {
 
 #[trial]
 fn default_preview_color_is_not_mixed_and_host_color_seeds_the_picker() {
-    let mut value = StarGearOptions::default();
-    value.path_options = Some(craft_draw::ui::PathOptionsSettings::default());
+    let value = StarGearOptions { path_options: Some(craft_draw::ui::PathOptionsSettings::default()), ..Default::default() };
     let expected = craft_theme::Srgba::from(craft_theme::Rgba::rgb(29, 71, 113));
     let state = Rc::new(RefCell::new((value, true, None)));
     let shown = Rc::clone(&state);
