@@ -491,8 +491,9 @@ impl OutlineDraft {
         let reach = self.close_reach(zoom) / zoom;
         let off = at.at - self.points[0];
         if self.reach.square {
-            // A hair over the reach, so an offset of exactly the reach counts after the screen-to-document round trip.
-            let reach = reach * (1.0 + 1e-9);
+            // A thousandth of a screen point over the reach, so an offset of exactly the reach counts after the
+            // screen-to-document round trip in `f32` screen points.
+            let reach = reach + 1e-3 / zoom;
             off.x.abs() <= reach && off.y.abs() <= reach
         } else {
             off.hypot() < reach
