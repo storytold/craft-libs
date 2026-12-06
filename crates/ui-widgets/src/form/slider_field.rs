@@ -8,7 +8,7 @@ use crate::contract::{
     SideLabel, Sizing, Validity, WordSetCx as _,
 };
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
-use crate::runtime::focus::FocusRequest;
+use crate::runtime::focus::{FocusRequest, is_focused};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::runtime::memory::with_shown;
 use crate::style::{ComponentStyle, StyleCx};
@@ -25,7 +25,7 @@ const LONG_STEP: f64 = 1.0;
 
 #[derive(Clone, Default)]
 struct PointerFocus {
-    requested_for: Option<Option<egui::IdSalt>>,
+    requested_for: Option<(Option<egui::IdSalt>, egui::Id)>,
     revision: u64,
 }
 
@@ -662,7 +662,7 @@ impl Component for SliderField<'_> {
         let edit_target = self.edit_target;
         let can_focus = self.focus_after_slider && cx.resolved.enabled && !cx.resolved.read_only;
         let pending_focus = with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
-            let requested = focus.requested_for.take() == Some(edit_target);
+            let requested = focus.requested_for.take().is_some_and(|(target, slider)| target == edit_target && is_focused(&cx.core.ctx, slider));
             if !can_focus {
                 return None;
             }
@@ -714,7 +714,9 @@ impl Component for SliderField<'_> {
         // The stacked field paints before the slider. Request focus the next time both parts have
         // the value committed on release, so the editor selects the current value rather than the old one.
         if pointer_released {
-            with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| focus.requested_for = Some(edit_target));
+            with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
+                focus.requested_for = Some((edit_target, dragged.response.id));
+            });
             cx.core.ctx.request_repaint();
         }
         self.out_of_range = typed.out_of_range.clone();

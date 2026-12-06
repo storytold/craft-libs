@@ -154,6 +154,23 @@ fn slider_pointer_focus_can_hand_off_to_the_number_field() {
 }
 
 #[trial]
+fn tab_after_a_slider_release_cancels_the_handoff() {
+    let mut value = 20.0;
+    let mut other_value = Some(5.0);
+    let mut fixture = Fixture::new(move |ui| {
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).focus_after_slider().show(ui);
+        NumberField::new("Other", Bind::bound(&mut other_value)).show(ui);
+    });
+    fixture.settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    fixture.press(&slider).release(&slider);
+    assert_eq!(focused(&fixture), size(Role::SLIDER), "the slider holds focus on release");
+
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), other("Other"), "the later Tab move wins");
+}
+
+#[trial]
 fn an_inert_slider_discards_its_pending_number_field_focus() {
     let enabled = Rc::new(Cell::new(true));
     let show_enabled = enabled.clone();
