@@ -85,7 +85,8 @@ pub(crate) struct FooterSlotOf {
 /// it, whether the view runs in a least measure, the
 /// axes a scrolling body leaves unbounded, whether it fills a beside label's cell, whether its leaves fit the view's
 /// room (`Scoped::view_fits`), and where the view stands in that body's flow: whether it starts the flow, after a rule
-/// or not (`layout::flow_start`), and the gap a `Stack` body leaves before it (`Scoped::flow_gap`). For a view whose
+/// or not (`layout::flow_start`), the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and the width of the
+/// `Grid` cell it takes (`Scoped::view_cell`). For a view whose
 /// content fills the shared axis it also holds the share of one weight the body gives its filling children
 /// (`Flow::with_share`), and for a view whose children take their slots on the row line, the centre and height of that
 /// line (`Flow::on_line`): a new share or a moved line runs the view. A measuring run of a
@@ -109,16 +110,52 @@ pub(crate) struct Flow {
     start: Option<bool>,
     /// The bits of the gap, so the facts compare exactly.
     gap: Option<u32>,
+    /// The width bits and content sizing of the `Grid` cell the view takes (`Scoped::view_cell`).
+    cell: Option<(u32, bool)>,
     /// The bits of the centre and height of the row line a memoized view's children take their slots on
     /// (`Flow::on_line`), so a moved line runs the view.
     line: Option<(u32, u32)>,
+    /// The bits of the height of the wrapping row's line the view's direct children take (`Scoped::view_line`), so a
+    /// line of another height runs the view.
+    wrap_line: Option<u32>,
+}
+
+/// The line of a wrapping row a memoized view goes on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewLine {
+    /// The view whose content takes the line: its direct children are counted for it (`lazy::ContentFacts`).
+    pub view: Id,
+    /// The line's height, while every direct child stayed on the content's first line (`lazy::content_facts`);
+    /// `None` otherwise and before a pass planned the line.
+    pub height: Option<f32>,
+}
+
+/// The resolved width of a memoized view's grid cell and whether its content can widen it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewCell {
+    /// The width resolved for the cell before the view's content runs.
+    pub width: f32,
+    /// Whether the column lets the child widen its cell.
+    pub content: bool,
 }
 
 impl Flow {
+    /// The width of the grid cell whose span the view's direct children take.
+    pub(crate) fn cell_width(self) -> Option<f32> {
+        self.cell.map(|(width, _)| f32::from_bits(width))
+    }
+
     /// These facts for a view that stands at `start` in the flow of the body around it (`layout::flow_start`), with
-    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`).
-    pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>) -> Flow {
-        Flow { start, gap: gap.map(f32::to_bits), ..self }
+    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the width and content sizing of the
+    /// `Grid` cell it takes (`layout::view_cell_width`).
+    pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<ViewCell>) -> Flow {
+        Flow { start, gap: gap.map(f32::to_bits), cell: cell.map(|cell| (cell.width.to_bits(), cell.content)), ..self }
+    }
+
+    /// These facts for a view whose direct children take the height `line` of the wrapping row's line it goes on
+    /// (`layout::view_line`).
+    pub(crate) fn on_wrap_line(self, line: Option<ViewLine>) -> Flow {
+        Flow { wrap_line: line.and_then(|line| line.height).map(f32::to_bits), ..self }
     }
 
     /// These facts for a view whose content fills the axis the body shares, with `share` the share of one weight the
@@ -218,6 +255,13 @@ pub struct Scoped {
     /// (`layout::open_view_flow`), and each one follows the gap a `Stack` body left before the view (`stack_gap`), as
     /// the same children shown in that body without the view would.
     pub(crate) view_flow: Option<Id>,
+    /// The width and content sizing of the `Grid` cell a memoized view takes: the scope's direct children take that
+    /// width, widened for their content in a content column (`layout::take_in_flow`).
+    pub(crate) view_cell: Option<ViewCell>,
+    /// The view and optional height of the wrapping row line it goes on, in this pass's measuring run. The scope's
+    /// direct children take the height while all stay on their first line, at its middle when they are one line, as
+    /// they do shown in the row without the view (`layout::place_in_cell`, `layout::view_line`).
+    pub(crate) view_line: Option<ViewLine>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
     pub(crate) after_rule: bool,
@@ -562,6 +606,8 @@ impl Scoped {
         self.first_line = None;
         self.flow_body = None;
         self.view_flow = None;
+        self.view_cell = None;
+        self.view_line = None;
         self.column_row = false;
         self.fill_body = None;
         self.fill_share = None;
@@ -584,6 +630,8 @@ impl Scoped {
             || self.first_line.is_some()
             || self.flow_body.is_some()
             || self.view_flow.is_some()
+            || self.view_cell.is_some()
+            || self.view_line.is_some()
             || self.column_row
             || self.fill_body.is_some()
             || self.fill_share.is_some()
@@ -610,9 +658,19 @@ impl Scoped {
     ///
     /// `fills` is the body's measuring axis for separate content-fill bookkeeping (`layout::view_fill_axis`).
     /// `flow` is the flow the content's direct children go on with (`view_flow`, from `layout::open_view_flow`): they
-    /// keep the gap a `Stack` body around the view leaves before it. `on_line` says whether they take their own slots on
-    /// the line of the row around the view (`contract::lazy::children_on_line`).
-    pub(crate) fn start_view_room(&mut self, view: Id, flow: Option<Id>, fills: Option<craft_behavior::Axis>, on_line: bool) {
+    /// keep the gap a `Stack` body around the view leaves before it. `cell` is the width and content sizing of the
+    /// `Grid` cell the view takes (`view_cell`, from `layout::view_cell_width`): its direct children take that width,
+    /// widened for their content in a content column. `wrap_line` is the line of a wrapping row the view goes on
+    /// (`view_line`, from `layout::view_line`): its direct children take its height while all stay on their first line.
+    /// `on_line` says whether they take their own slots on the line of the row around the view
+    /// (`contract::lazy::children_on_line`).
+    pub(crate) fn start_view_room(
+        &mut self,
+        view: Id,
+        (flow, cell, wrap_line): (Option<Id>, Option<ViewCell>, Option<ViewLine>),
+        fills: Option<craft_behavior::Axis>,
+        on_line: bool,
+    ) {
         let fits = self.view_fits();
         let row_unit = matches!(self.shrink, Some(Shrink::Count(_) | Shrink::Least(_) | Shrink::Apply(_)));
         let shares = self.shares();
@@ -632,6 +690,8 @@ impl Scoped {
         (self.content_column, self.given_column, self.egui_cell) = (content_column, given_column, egui_cell);
         self.row_line = line;
         self.view_flow = flow;
+        self.view_cell = cell;
+        self.view_line = wrap_line;
         self.stack_gap = flow.zip(gap);
         self.fill_view = shares.map(|axis| (view, axis));
         if shares.is_some() {
@@ -734,7 +794,9 @@ impl Scoped {
             egui_cell: self.egui_cell,
             start: None,
             gap: None,
+            cell: None,
             line: None,
+            wrap_line: None,
         }
     }
 
@@ -892,6 +954,8 @@ impl Env {
                 flow_body: None,
                 stack_gap: None,
                 view_flow: None,
+                view_cell: None,
+                view_line: None,
                 after_rule: false,
                 column_row: false,
                 bracket: None,

@@ -9,7 +9,7 @@ use craft_behavior::IconId;
 use craft_i18n::Direction;
 use craft_theme::{IconPackId, Srgba};
 use egui::emath::GuiRounding as _;
-use egui::{Color32, Painter, Rect, vec2};
+use egui::{Color32, Painter, Rect, pos2, vec2};
 use std::any::Any;
 
 pub use super::svg_set::IconSet;
@@ -358,7 +358,15 @@ impl SvgIcon {
     /// stroke, so all its requests share one.
     fn pixels(&self, side: f32, ppp: f32) -> (u32, u32) {
         let px = (side * ppp).round().max(1.0) as u32;
-        let stroke_px = if svg_set::entry_stroke_width(self.entry, self.set).is_some() { (self.stroke * ppp * 64.0).round() as u32 } else { 0 };
+        self.pixels_of(px, px, ppp)
+    }
+
+    /// The image's side `px` and its stroke in 64ths of a pixel at `ppp`, for an icon whose side was `full` pixels
+    /// before it was fitted to `px`. The stroke shrinks with the side, so it stays the same share of it.
+    fn pixels_of(&self, px: u32, full: u32, ppp: f32) -> (u32, u32) {
+        let scale = px as f32 / full.max(1) as f32;
+        let stroke_px =
+            if svg_set::entry_stroke_width(self.entry, self.set).is_some() { (self.stroke * ppp * scale * 64.0).round() as u32 } else { 0 };
         (px, stroke_px)
     }
 
@@ -374,21 +382,27 @@ impl SvgIcon {
     }
 
     /// Paints every layer of the icon in `color` centred in `square`, on whole pixels: a one-ink silhouette (a
-    /// cursor's icon).
+    /// cursor's icon). The icon keeps its side in pixels wherever `square` starts, so it can reach past a `square`
+    /// with fractional bounds by up to a pixel.
     pub(crate) fn paint(&self, painter: &Painter, square: Rect, color: Color32) {
-        self.paint_layers(painter, square, LayerInks::Single(color));
+        self.paint_in(painter, square, LayerInks::Single(color), false);
     }
 
-    /// Paints the icon centred in `square`, on whole pixels. Layered app icons paint consecutive colour runs in
-    /// document order; single-ink and catalog icons paint one silhouette. Empty runs paint no quad.
+    /// Paints the icon centred in `square`, on whole pixels inside it. Layered app icons paint consecutive colour runs
+    /// in document order; single-ink and catalog icons paint one silhouette. Empty runs paint no quad.
     /// An app icon's fill (`AppIcons::with_fills`) paints underneath in its own colour whatever the inks.
     pub(crate) fn paint_layers(&self, painter: &Painter, square: Rect, inks: LayerInks) {
+        self.paint_in(painter, square, inks, true);
+    }
+
+    /// Paints the icon as `paint_layers` does. With `fit` the icon stays inside `square`; without it, it keeps the
+    /// side `square`'s width rounds to.
+    fn paint_in(&self, painter: &Painter, square: Rect, inks: LayerInks, fit: bool) {
         let ctx = painter.ctx();
         let ppp = ctx.pixels_per_point();
-        let (px, stroke_px) = self.pixels(square.width(), ppp);
-        let side = px as f32 / ppp;
-        let min = (square.center() - vec2(side, side) / 2.0).round_to_pixels(ppp);
-        let rect = Rect::from_min_size(min, vec2(side, side));
+        let (rect, px) = if fit { snapped(square, ppp) } else { centred(square, ppp) };
+        let full = (square.width() * ppp).round().max(1.0) as u32;
+        let (px, stroke_px) = self.pixels_of(px, full, ppp);
         if let Some((svg, [r, g, b, a])) = svg_set::fill_of(self.entry) {
             // The fill's key type keeps its texture apart from the layers'.
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, true);
@@ -400,7 +414,7 @@ impl SvgIcon {
         let paint = |layer, color| {
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, layer);
             let drawn = || {
-                let image = self.layer(square.width(), ppp, layer);
+                let image = svg_set::rasterise_entry(self.entry, self.set, px, stroke_px as f32 / 64.0, self.mirrored, layer);
                 (!image.pixels.iter().all(|pixel| pixel.a() == 0)).then_some(image)
             };
             let Some(tex) = TextureCache::packed_if(ctx, key, drawn) else {
@@ -424,6 +438,31 @@ impl SvgIcon {
             }
         }
     }
+}
+
+/// The whole-pixel square centred on `square` at `ppp` whose side is `square`'s width rounded to pixels, with that
+/// side in pixels.
+fn centred(square: Rect, ppp: f32) -> (Rect, u32) {
+    let px = (square.width() * ppp).round().max(1.0);
+    let side = px / ppp;
+    let min = (square.center() - vec2(side, side) / 2.0).round_to_pixels(ppp);
+    (Rect::from_min_size(min, vec2(side, side)), px as u32)
+}
+
+/// The whole-pixel square an icon paints in for `square` at `ppp`, with its side in pixels. The side is `square`'s
+/// width rounded to pixels, but no more than the whole pixels inside `square` on either axis, and the square is
+/// centred and then moved so it stays inside them. A `square` that holds no whole pixel still paints one pixel, the one nearest its centre.
+fn snapped(square: Rect, ppp: f32) -> (Rect, u32) {
+    let (lo, hi) = ((square.min.to_vec2() * ppp).ceil(), (square.max.to_vec2() * ppp).floor());
+    let room = (hi - lo).min_elem().max(1.0);
+    let px = (square.width() * ppp).round().clamp(1.0, room);
+    let place = |center: f32, lo: f32, hi: f32| {
+        let at = (center * ppp - px / 2.0).round();
+        if hi - px >= lo { at.clamp(lo, hi - px) } else { at }
+    };
+    let center = square.center();
+    let min = pos2(place(center.x, lo.x, hi.x), place(center.y, lo.y, hi.y)) / ppp;
+    (Rect::from_min_size(min, vec2(px, px) / ppp), px as u32)
 }
 
 /// The inks an icon paints in; fixed parts retain their drawn colours in the layered look.
