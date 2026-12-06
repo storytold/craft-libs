@@ -2,7 +2,7 @@
 //! it asks for one.
 
 use craft_theme::ControlSize;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::testing::layout::in_region;
