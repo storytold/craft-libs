@@ -615,3 +615,28 @@ fn about_stays_inside_a_small_window_on_contributors_and_comes_back_to_the_middl
     let back = dialog(&fixture);
     assert!((back.center().y - screen.center().y).abs() < 1.0, "back on About the dialog is centred again: {back:?} in {screen:?}");
 }
+
+/// The Contributors tab's controls hold each label with the control it names: when the row wraps, "Show" and "Sort"
+/// stay on the line of their control and never sit alone above it.
+#[trial]
+fn contributors_labels_stay_on_the_line_of_their_control() {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &CREDITS).tab(Bind::given(AboutTab::Contributors)).show(ui);
+    });
+    fixture.room(Vec2::new(800.0, 1000.0)).idle(30);
+    let label = |text: &str| {
+        fixture.texts().iter().find(|painted| painted.text == text).map(|painted| painted.rect).unwrap_or_else(|| panic!("the {text} label"))
+    };
+    let sort = fixture.by_label("Sort").expect("the Sort list").rect;
+    let show = fixture.by_label("Username").expect("the Show control").rect;
+    assert!(
+        label("Sort").center().y > sort.top() && label("Sort").center().y < sort.bottom(),
+        "Sort is on its list's line: {:?} against {sort:?}",
+        label("Sort")
+    );
+    assert!(
+        label("Show").center().y > show.top() && label("Show").center().y < show.bottom(),
+        "Show is on its control's line: {:?} against {show:?}",
+        label("Show")
+    );
+}

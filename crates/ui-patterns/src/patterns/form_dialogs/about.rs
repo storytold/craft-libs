@@ -543,20 +543,25 @@ impl Shown<'_> {
         let views = [Entry::new(false, words.grab_bag.clone()), Entry::new(true, words.table.clone())];
         let sorts: Vec<Entry<ContributorSort>> = ContributorSort::ALL.iter().map(|key| Entry::new(*key, key.labels(words).0.clone())).collect();
         Stack::new().show(ui, |ui, _| {
+            // Each label stays with the control it names: the groups wrap, not their pieces.
             Row::new().wrap(true).show(ui, |ui, _| {
-                Text::new(words.show.clone()).show(ui);
-                Segmented::new(words.show.clone(), Bind::bound(&mut work.names), &names).show(ui);
+                Row::new().show(ui, |ui, _| {
+                    Text::new(words.show.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                    Segmented::new(words.show.clone(), Bind::bound(&mut work.names), &names).show(ui);
+                });
                 Divider::vertical().show(ui);
-                Text::new(words.sort.clone()).show(ui);
-                let before = work.sort;
-                Select::new(words.sort.clone(), Bind::bound(&mut work.sort), &sorts).show(ui);
-                if work.sort != before {
-                    work.descending = !work.sort.default_ascending();
-                }
-                let icon = IconId::new(if work.descending { "chevron_down" } else { "chevron_up" });
-                if clicked(&IconButton::new(icon).label(words.reverse.clone()).show(ui)) {
-                    work.descending = !work.descending;
-                }
+                Row::new().show(ui, |ui, _| {
+                    Text::new(words.sort.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                    let before = work.sort;
+                    Select::new(words.sort.clone(), Bind::bound(&mut work.sort), &sorts).show(ui);
+                    if work.sort != before {
+                        work.descending = !work.sort.default_ascending();
+                    }
+                    let icon = IconId::new(if work.descending { "chevron_down" } else { "chevron_up" });
+                    if clicked(&IconButton::new(icon).label(words.reverse.clone()).show(ui)) {
+                        work.descending = !work.descending;
+                    }
+                });
                 Divider::vertical().show(ui);
                 Segmented::new(words.view.clone(), Bind::bound(&mut work.table), &views).show(ui);
             });
