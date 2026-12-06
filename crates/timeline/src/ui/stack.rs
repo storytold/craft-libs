@@ -739,7 +739,7 @@ impl<'a> TrackStack<'a> {
         self
     }
 
-    /// The video pane of a video editor ([`TimelineLook::Video`](super::TimelineLook::Video)): as
+    /// The video pane of a video editor ([`TimelineLook::Video`]): as
     /// [`anchored_at_end`](Self::anchored_at_end), and its rows sit against the divider at the pane's end, and its
     /// scroll range holds one empty track of room above the top row, where a drop adds a track.
     #[must_use]
