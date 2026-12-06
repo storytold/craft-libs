@@ -11,4 +11,5 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+encoding_rs = { workspace = true }
 thiserror = { workspace = true }
