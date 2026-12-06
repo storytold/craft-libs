@@ -17,6 +17,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   word (`fot ball` → `fotball`, `barne hage` → `barnehage`). A compound the dictionary only builds from parts, a phrase
   with a function word or a common adjective (`en stor mann`), an infinitive after `å` or a modal verb and names stay
   quiet. `no::grammar::check_in_with` takes the dictionary to use.
+- Norwegian `å` and `og`: `og` before an infinitive after a verb that takes one, an adjective, `for` or `uten` is flagged
+  as `å` (`liker og danse`, `lett og lage`, `for og se`); a finite verb after `å` gets its infinitive when the
+  dictionary knows both (`begynte å leser` → `å lese`, `å tenkte` → `å tenke`); and `å` between two names is `og`.
 - `AffixDict::is_listed`: is a word a stem or an affixed form the dictionary lists, without compounding?
 - `ProofLang::from_tag` reads `no`, `nor` and `nob` as Bokmål and `nno` as Nynorsk, keeping the region (`no-NO` →
   `nb-no`), so older documents reach the `nb` and `nn` packs instead of looking for a `no` one. Bokmål still finds a

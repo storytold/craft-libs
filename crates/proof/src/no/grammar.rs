@@ -16,8 +16,10 @@
 //! - **Genitive without an apostrophe** (`Ola's` → `Olas`), and only an apostrophe after `s`,
 //!   `x` and `z` (`Hans's` → `Hans'`). Capitals-only words, names with an inner capital
 //!   (`McDonald's`) and English contractions (`it's`) stay quiet.
-//! - **`og` between two verbs in the same form** after a verb of position (`sitter å leser` →
-//!   `sitter og leser`). The infinitive marker `å` never comes before a present-tense verb.
+//! - **`å` and `og`** ([`infinitive`]): `og` joins two verbs in the same form (`sitter å leser` →
+//!   `sitter og leser`) and two names (`Petra å Petter`); `å` marks an infinitive (`liker og
+//!   danse` → `liker å danse`, `for og se`), and the verb after it is one (`begynte å leser` →
+//!   `å lese`; with a dictionary).
 //! - **Object form after a preposition** in Bokmål, where the pronoun ends the phrase (`med de.`
 //!   → `med dem.`, `hos jeg,` → `hos meg,`). `han` is an accepted object form; `være på du` is
 //!   an idiom.
@@ -316,40 +318,6 @@ fn genitive_apostrophes(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
             (fixed.clone(), say(v, &format!("Genitiv skrives uten apostrof: «{fixed}»"), &format!("Genitiv skrivast utan apostrof: «{fixed}»")))
         };
         out.push(issue(*a, *b, message, vec![fixed], lang));
-    }
-}
-
-/// Verbs of position followed by `og` and a second verb in the same form (`sitter og leser`).
-const POSITIONAL: &[&str] = &[
-    "sitter", "satt", "står", "sto", "stod", "ligger", "lå", "går", "gikk", // Bokmål
-    "sit", "sat", "ligg", "låg", "gjekk", // Nynorsk
-];
-
-/// Adverbs ending in `-er` that may stand between `å` and an infinitive (`å heller lese`).
-const ADVERBS_IN_ER: &[&str] = &["heller", "etter", "under", "over", "lenger", "sammen", "nesten", "aller", "ellers", "derfor", "seinare"];
-
-/// `sitter å leser` → `sitter og leser`: `å` marks an infinitive, never a present-tense verb.
-fn og_after_position(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
-    for t in ws.windows(3) {
-        let [(a0, b0), (a1, b1), (a2, b2)] = t else { continue };
-        let (Some(w0), Some(g0), Some(w1), Some(g1), Some(w2)) =
-            (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1), text.get(*b1..*a2), text.get(*a2..*b2))
-        else {
-            continue;
-        };
-        if g0 != " " || g1 != " " || w1 != "å" || !POSITIONAL.contains(&w0.to_lowercase().as_str()) {
-            continue;
-        }
-        let present = w2.ends_with("er") || (v == Variety::Nynorsk && w2.ends_with("ar"));
-        if w2.chars().count() < 4 || !w2.chars().all(char::is_lowercase) || !present || ADVERBS_IN_ER.contains(&w2) {
-            continue;
-        }
-        let message = say(
-            v,
-            &format!("«og» binder sammen to verb i samme form: «{w0} og {w2}»"),
-            &format!("«og» bind saman to verb i same form: «{w0} og {w2}»"),
-        );
-        out.push(issue(*a1, *b1, message, vec!["og".into()], lang));
     }
 }
 
@@ -1082,7 +1050,7 @@ pub fn check_in_with(text: &str, lang: ProofLang, d: &AffixDict) -> Vec<Issue> {
     fixed_expressions(text, &ws, v, lang, &mut out);
     abbreviations(text, &ws, v, lang, &mut out);
     genitive_apostrophes(text, &ws, v, lang, &mut out);
-    og_after_position(text, &ws, v, lang, &mut out);
+    infinitive::check(text, &ws, v, lang, d, &mut out);
     object_after_preposition(text, &ws, v, lang, &mut out);
     split_compounds(text, &ws, v, lang, d, &mut out);
     spaces(text, v, lang, &mut out);
@@ -1092,6 +1060,7 @@ pub fn check_in_with(text: &str, lang: ProofLang, d: &AffixDict) -> Vec<Issue> {
     out
 }
 
+mod infinitive;
 #[cfg(test)]
 mod test_dict;
 #[cfg(test)]

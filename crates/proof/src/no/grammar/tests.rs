@@ -227,3 +227,53 @@ fn særskriving_stays_quiet_where_two_words_are_a_phrase() {
     // Without a dictionary the rule is off.
     assert!(check_in_with("Vi spilte fot ball i går.", nb(), &AffixDict::default()).is_empty());
 }
+
+/// Each `å`/`og` issue (the ones whose fix is `å`, `og` or an infinitive) as the text it covers
+/// and its fix, against the test dictionary.
+fn aa_og(text: &str, lang: ProofLang) -> Vec<(String, String)> {
+    let d = super::test_dict::dictionary();
+    check_in_with(text, lang, &d)
+        .into_iter()
+        .filter(|i| i.message.contains("«å»") || i.message.contains("«og»"))
+        .map(|i| (text.get(i.start..i.end).unwrap().to_string(), i.suggestions.first().cloned().unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn an_infinitive_takes_aa_not_og() {
+    for (text, lang) in
+        [("Jeg liker og danse.", nb()), ("Desserten er lett og lage.", nb()), ("De gikk dit for og se.", nb()), ("Eg likar og dansa.", nn())]
+    {
+        assert_eq!(aa_og(text, lang), [("og".to_string(), "å".to_string())], "{text}");
+    }
+    // The form alone is enough without a dictionary.
+    assert!(fixes("Jeg liker og danse.", nb(), "og", "å"));
+    for text in ["Han prøver og feiler.", "Jeg liker og hater det.", "Vi stemte for og imot.", "Jeg liker kaffe og te."] {
+        assert!(aa_og(text, nb()).is_empty(), "{text}: {:?}", aa_og(text, nb()));
+    }
+}
+
+#[test]
+fn the_verb_after_aa_is_an_infinitive() {
+    for (text, lang, covered, fix) in [
+        ("Hun begynte å leser boka.", nb(), "leser", "lese"),
+        ("Bruk tid på å tenkte.", nb(), "tenkte", "tenke"),
+        ("Vi lærte å danset.", nb(), "danset", "danse"),
+        ("Ho byrja å snakkar.", nn(), "snakkar", "snakka"),
+    ] {
+        assert_eq!(aa_og(text, lang), [(covered.to_string(), fix.to_string())], "{text}");
+    }
+    // After a verb of position the fix is `og`, once.
+    assert_eq!(aa_og("De sitter å leser.", nb()), [("å".to_string(), "og".to_string())]);
+    for text in ["Hun begynte å lese boka.", "Den lille å renner forbi.", "Han lovte å heller vente."] {
+        assert!(aa_og(text, nb()).is_empty(), "{text}: {:?}", aa_og(text, nb()));
+    }
+    // Without a dictionary the finite form can't be told from other words.
+    assert!(check_in_with("Hun begynte å leser boka.", nb(), &AffixDict::default()).is_empty());
+}
+
+#[test]
+fn og_joins_two_names() {
+    assert_eq!(aa_og("Jeg traff Petra å Petter i går.", nb()), [("å".to_string(), "og".to_string())]);
+    assert!(aa_og("Prøv å Google det.", nb()).is_empty());
+}
