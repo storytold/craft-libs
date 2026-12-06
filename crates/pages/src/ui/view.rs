@@ -1222,7 +1222,10 @@ fn run_pass(
             .map(|&page| {
                 let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
                 let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
-                let picture = ask(page, rect.width().max(rect.height()), Priority::VISIBLE);
+                // The side from the page's unsnapped size: gapless pages snap both edges, so their size in pixels
+                // changes by one as the view scrolls, and each change would ask for a new picture.
+                let unsnapped = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, None, state.page_gaps).size();
+                let picture = ask(page, unsnapped.x.max(unsnapped.y), Priority::VISIBLE);
                 let picture_revision = matches!(picture, TextureState::Ready(_)).then(|| source.page_revision(page)).flatten();
                 let mut placed = PlacedPage::new(page, rect, drawn.scale * ratio, band).showing(picture);
                 placed.picture_revision = picture_revision;
