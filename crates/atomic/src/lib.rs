@@ -276,7 +276,7 @@ impl WriteOptions {
         path: &Path,
         write_fn: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<()> {
-        replace_with_options(fs, retry, path, self.new_file_permissions, write_fn, &no_check)
+        replace_with_options(fs, retry, path, self.new_file_permissions, write_fn, None)
     }
 
     /// [`write_new`] with this new-file permission policy; never replaces an existing file.
@@ -296,7 +296,7 @@ impl WriteOptions {
 
     /// Stream exclusive creation through an injected filesystem with this policy.
     pub fn write_new_with_custom(self, fs: &dyn AtomicFs, path: &Path, write_fn: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-        create_with_options(fs, path, self.new_file_permissions, write_fn, &no_check)
+        create_with_options(fs, path, self.new_file_permissions, write_fn, None)
     }
 }
 
@@ -326,10 +326,12 @@ pub fn atomic_write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, b
 }
 
 /// [`atomic_write_with`] with `check`, which is called with the file that will be written (the
-/// file a symbolic link names) before the temporary file is created, and again after the
-/// temporary file is filled and flushed, right before each attempt to rename it over that file
-/// (a held file retries the rename on Windows). An error from
-/// `check` is returned as it is: the temporary file is removed and `path` is left unchanged. Use
+/// file a symbolic link names, in its folder with the folder's links resolved again at each call;
+/// a folder that cannot be resolved is returned as an error) before the
+/// temporary file is created, and again after the temporary file is filled and flushed, right
+/// before each attempt to rename it over that file (a held file retries the rename on Windows).
+/// An error from `check` is returned as it is and `path` is left unchanged. Removing the temporary
+/// file is best effort: if that removal fails, the temporary file stays beside `path`. Use
 /// it to stop a save that was canceled while it was written, or to ask again whether the file may
 /// still be written.
 pub fn atomic_write_checked(
@@ -337,33 +339,27 @@ pub fn atomic_write_checked(
     write_fn: impl FnOnce(&mut File) -> io::Result<()>,
     check: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    replace_with_options(&RealFs, RenameRetry::platform(), path, NewFilePermissions::default(), write_fn, &check)
+    replace_with_options(&RealFs, RenameRetry::platform(), path, NewFilePermissions::default(), write_fn, Some(&check))
 }
-
-/// A check that allows every write.
-fn no_check(_: &Path) -> io::Result<()> {
-    Ok(())
-}
-
 /// The replace path behind every `atomic_write*` function: stage the new content beside the
 /// target, then rename it over the target.
 fn replace(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    replace_with_options(fs, retry, path, NewFilePermissions::default(), fill, &no_check)
+    replace_with_options(fs, retry, path, NewFilePermissions::default(), fill, None)
 }
 
-/// `check` is called with the resolved target before staging and again after the stage is
-/// flushed, right before the rename (see [`atomic_write_checked`]).
+/// `check`, when given, is called with the resolved target before staging and again after the
+/// stage is flushed, right before the rename (see [`atomic_write_checked`]).
 fn replace_with_options(
     fs: &dyn AtomicFs,
     retry: RenameRetry,
     path: &Path,
     new_permissions: NewFilePermissions,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
-    check: &dyn Fn(&Path) -> io::Result<()>,
+    check: Option<Check<'_>>,
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
-    check(&target)?;
+    run_check(check, &dir, &name)?;
     let existing = std::fs::metadata(&target).ok();
     let existed = existing.is_some();
     if existing.as_ref().is_some_and(|m| m.is_file()) {
@@ -373,7 +369,7 @@ fn replace_with_options(
     let tmp = stage(fs, &dir, &name, path, existing.as_ref().map(|m| (target.as_path(), m)), new_permissions, fill)?;
     // Checked before every rename attempt, retries included; a refusal is never retried.
     let refused = std::cell::Cell::new(None);
-    let renamed = retry_rename(retry, || match check(&target) {
+    let renamed = retry_rename(retry, || match run_check(check, &dir, &name) {
         Ok(()) => fs.rename(&tmp, &target),
         Err(e) => {
             refused.set(Some(e));
@@ -420,6 +416,18 @@ fn split(target: &Path, path: &Path) -> io::Result<(PathBuf, String)> {
         _ => PathBuf::from("."),
     };
     Ok((dir, name.to_string_lossy().into_owned()))
+}
+
+/// A caller's check on the file about to be put in place.
+type Check<'a> = &'a dyn Fn(&Path) -> io::Result<()>;
+
+/// Calls a caller's check, when there is one, with the target in its folder with the folder's
+/// links resolved at the time of the call. A folder that cannot be resolved is an error.
+fn run_check(check: Option<Check<'_>>, dir: &Path, name: &str) -> io::Result<()> {
+    match check {
+        Some(check) => check(&std::fs::canonicalize(dir)?.join(name)),
+        None => Ok(()),
+    }
 }
 
 /// Give `perms` the replaced file's group, or drop its group bits when the stage cannot join
@@ -701,16 +709,17 @@ pub fn write_new_custom(fs: &dyn AtomicFs, path: &Path, bytes: &[u8]) -> io::Res
 /// and flushing it, right before creating the hard link. On volumes without hard links, `check`
 /// is called again right before creating the destination for the copy. Once the copy starts,
 /// `check` does not stop it. A check error removes any temporary file, leaves the destination
-/// unchanged, and is returned unchanged.
+/// unchanged, and is returned unchanged. As in [`atomic_write_checked`], `check` gets the target
+/// with its folder's links resolved, and removing the temporary file is best effort.
 pub fn write_new_checked(path: &Path, write_fn: impl FnOnce(&mut File) -> io::Result<()>, check: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
-    create_with_options(&RealFs, path, NewFilePermissions::default(), write_fn, &check)
+    create_with_options(&RealFs, path, NewFilePermissions::default(), write_fn, Some(&check))
 }
 
 /// The create path behind every `write_new*` function: stage the content beside the target,
 /// then give it the target's name with a hard link, which fails rather than replace a file that
 /// appeared in the meantime. Volumes without hard links get a copy into a newly created file.
 fn create(fs: &dyn AtomicFs, path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    create_with_options(fs, path, NewFilePermissions::default(), fill, &no_check)
+    create_with_options(fs, path, NewFilePermissions::default(), fill, None)
 }
 
 /// `check` is called as in [`replace_with_options`], the second time right before the link.
@@ -719,17 +728,17 @@ fn create_with_options(
     path: &Path,
     new_permissions: NewFilePermissions,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
-    check: &dyn Fn(&Path) -> io::Result<()>,
+    check: Option<Check<'_>>,
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
-    check(&target)?;
+    run_check(check, &dir, &name)?;
     if target.exists() {
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
     }
 
     let tmp = stage(fs, &dir, &name, path, None, new_permissions, fill)?;
-    if let Err(e) = check(&target) {
+    if let Err(e) = run_check(check, &dir, &name) {
         let _ = fs.remove(&tmp);
         return Err(e);
     }
@@ -737,7 +746,7 @@ fn create_with_options(
     // Where hard links fail, the copy creates the file: checked again right before it.
     let mut refused = None;
     let placed = match fs.hard_link(&tmp, &target) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match check(&target) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &name) {
             Ok(()) => copy_new(fs, &tmp, &target, new_permissions),
             Err(e) => {
                 refused = Some(e);

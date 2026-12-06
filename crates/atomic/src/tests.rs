@@ -773,8 +773,14 @@ fn a_save_canceled_while_the_rename_is_retried_keeps_the_original() {
         cancel.set(fs.renames.get() > 0);
         cancel_check(&cancel, &calls)(target)
     };
-    let e =
-        replace_with_options(&fs, RenameRetry { attempts: 3, first_delay_ms: 0 }, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), &check);
+    let e = replace_with_options(
+        &fs,
+        RenameRetry { attempts: 3, first_delay_ms: 0 },
+        &p,
+        NewFilePermissions::default(),
+        |f| f.write_all(b"new"),
+        Some(&check),
+    );
     assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "the check's error is returned as it is");
     assert_eq!(fs.renames.get(), 1);
     assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
@@ -793,8 +799,14 @@ fn a_refused_check_is_not_retried_as_a_held_file() {
         calls.set(calls.get() + 1);
         if calls.get() > 1 { Err(io::Error::new(io::ErrorKind::PermissionDenied, "no longer allowed")) } else { Ok(()) }
     };
-    let e =
-        replace_with_options(&fs, RenameRetry { attempts: 3, first_delay_ms: 0 }, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), &check);
+    let e = replace_with_options(
+        &fs,
+        RenameRetry { attempts: 3, first_delay_ms: 0 },
+        &p,
+        NewFilePermissions::default(),
+        |f| f.write_all(b"new"),
+        Some(&check),
+    );
     assert_eq!(e.map_err(|e| e.to_string()), Err("no longer allowed".to_string()));
     assert_eq!(calls.get(), 2);
     assert_eq!(fs.renames.get(), 0);
@@ -814,7 +826,7 @@ fn a_new_file_canceled_before_its_copy_is_not_created() {
         cancel.set(fs.events.borrow().contains(&"hard_link"));
         cancel_check(&cancel, &calls)(target)
     };
-    let e = create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), &check);
+    let e = create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check));
     assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "the check's error is returned as it is");
     assert_eq!(calls.get(), 3);
     assert!(!p.exists());
@@ -828,7 +840,7 @@ fn a_checked_new_file_is_copied_where_hard_links_fail() {
     let p = d.0.join("doc.craft");
     let fs = Faulty { no_hard_links: true, ..Default::default() };
     let (cancel, calls) = (Cell::new(false), Cell::new(0));
-    assert!(create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), &cancel_check(&cancel, &calls)).is_ok());
+    assert!(create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&cancel_check(&cancel, &calls))).is_ok());
     assert_eq!(calls.get(), 3);
     assert_eq!(std::fs::read(&p).ok(), Some(b"new".to_vec()));
     assert_no_temp(&d.0);
@@ -866,4 +878,27 @@ fn a_new_file_canceled_while_it_is_written_is_not_created() {
     assert_eq!(calls.get(), 2);
     assert!(!p.exists());
     assert_no_temp(&d.0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_check_gets_the_target_with_folder_links_resolved() {
+    let d = TempDir::new("checked_folder_link");
+    let real = d.0.join("real");
+    std::fs::create_dir(&real).ok();
+    let linked = d.0.join("linked");
+    std::os::unix::fs::symlink(&real, &linked).ok();
+    let want = std::fs::canonicalize(&real).map(|r| r.join("doc.craft")).ok();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |target: &Path| {
+        seen.borrow_mut().push(target.to_path_buf());
+        Ok(())
+    };
+    assert!(atomic_write_checked(&linked.join("doc.craft"), |f| f.write_all(b"new"), check).is_ok());
+    assert!(write_new_checked(&linked.join("new.craft"), |f| f.write_all(b"new"), check).is_ok());
+    let want_new = want.as_ref().and_then(|w| w.parent()).map(|r| r.join("new.craft"));
+    let seen = seen.into_inner();
+    assert!(seen.len() >= 4);
+    assert!(seen.iter().take(2).all(|s| Some(s) == want.as_ref()), "{seen:?}");
+    assert!(seen.iter().skip(2).all(|s| Some(s) == want_new.as_ref()), "{seen:?}");
 }
