@@ -352,3 +352,27 @@ fn object_placement_follows_hancoms_files() {
     let got: Vec<String> = (0..4).map(wrap).collect();
     assert_eq!(got, ["SQUARE", "TOP_AND_BOTTOM", "BEHIND_TEXT", "IN_FRONT_OF_TEXT"]);
 }
+
+/// Two things the viewer showed (2026-12-06): an underline of kind 2 is drawn through the middle
+/// of the characters, so it reads as a strikeout; a line height other than a percentage is stored
+/// doubled, like the margins (a least height of 6000 was drawn 30pt apart).
+#[test]
+fn hwp5_center_underlines_and_doubled_line_heights() {
+    let mut cs = vec![0u8; 74];
+    cs[42..46].copy_from_slice(&1000u32.to_le_bytes());
+    cs[46..50].copy_from_slice(&(2u32 << 2).to_le_bytes()); // underline kind 2, solid
+    let mut ps = vec![0u8; 54];
+    ps[46..50].copy_from_slice(&3u32.to_le_bytes()); // least
+    ps[50..54].copy_from_slice(&6000u32.to_le_bytes());
+    let mut doc_info = record(read::CHAR_SHAPE, 0, &cs);
+    doc_info.extend(record(read::PARA_SHAPE, 0, &ps));
+    let mut head = b"HWP Document File".to_vec();
+    head.resize(256, 0);
+    let bytes = compound(&[("FileHeader", &head), ("DocInfo", &doc_info), ("BodyText/Section0", &[])]);
+    let rebuilt = read::open(&bytes).unwrap();
+    let cp = rebuilt.header.iter("hh:charPr").next().expect("a character shape");
+    assert!(cp.find("hh:strikeout").is_some() && cp.find("hh:underline").is_none(), "{cp:?}");
+    let pp = rebuilt.header.iter("hh:paraPr").next().expect("a paragraph shape");
+    let ls = pp.find("hh:lineSpacing").and_then(|l| l.get("value")).unwrap_or("");
+    assert_eq!(ls, "3000", "{pp:?}");
+}
