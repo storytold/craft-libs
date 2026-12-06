@@ -94,7 +94,7 @@ pub(super) struct PageOutput {
     pub contour_action: Option<ContourAction>,
     /// A click on a contour field's thumbnail: the key `"{instance id}/{parameter key}"` and the contour.
     pub edit_contour: Option<ContourRequest>,
-    /// Make Default: the page's shown values (the defaults under the instance's).
+    /// Make Default: the page's shown values (the defaults under the instance's), with Custom for a Method the instance lacks.
     pub make_default: Option<StyleParams>,
     /// Reset to Default was pressed.
     pub reset_to_default: bool,
@@ -116,7 +116,8 @@ pub(super) struct PageOutput {
 /// - `Gradient`: a `GradientEditor` under a `Select` of the host's gradient presets (none without presets), with Custom
 ///   first while the stops match no preset; a pick is one edit of the stops, an editor click on a stop's colour reports
 ///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`.
-/// - `GradientMethod`: Smooth, Perceptual, Linear, Classic, with Custom first while the value names none of them.
+/// - `GradientMethod`: Perceptual, Linear, Classic, Smooth, with Custom first while the value names none of them (an
+///   imported gradient without a method, kept as it is until one is picked).
 /// - `Pattern`: a `PresetPicker` over `patterns`; an empty value shows the first pattern and reports it as
 ///   `fill_default`, not as an edit.
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
@@ -145,11 +146,23 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
                 out.reset_to_default = true;
             }
             if clicked(&Button::new(input.words.make_default.clone()).id_salt("make").show(ui)) {
-                out.make_default = Some(shown.clone());
+                out.make_default = Some(made_default(input, &shown));
             }
         });
     });
     out
+}
+
+/// The values Make Default saves: the page's shown values, except that a Method field the instance holds no value for
+/// saves the Custom it shows (the field reads the instance's own value), not the spec's default method under it.
+fn made_default(input: &PageInput<'_>, shown: &StyleParams) -> StyleParams {
+    let mut made = shown.clone();
+    for field in &input.spec.fields {
+        if matches!(field.kind, FieldKind::GradientMethod) && input.instance.params.get(&field.key).is_none() {
+            made.set(field.key.to_string(), StyleValue::Text("custom".to_owned()));
+        }
+    }
+    made
 }
 
 /// The label of `field`: the installed word for a built-in key, else the spec's own.
@@ -300,14 +313,15 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             }
         }
         FieldKind::GradientMethod => {
-            const METHODS: [&str; 4] = ["smooth", "perceptual", "linear", "classic"];
-            let stored = text_of(shown.get(key)).unwrap_or("custom");
+            const METHODS: [&str; 4] = ["perceptual", "linear", "classic", "smooth"];
+            // The instance's own value, not the default under it: an overlay without a method keeps Custom.
+            let stored = text_of(input.instance.params.get(key)).unwrap_or("custom");
             let current = if METHODS.contains(&stored) { stored } else { "custom" };
             let mut entries = Vec::new();
             if current == "custom" {
                 entries.push(Entry::new("custom".to_owned(), words.custom.clone()));
             }
-            for (value, text) in METHODS.into_iter().zip([&words.smooth, &words.perceptual, &words.linear, &words.classic]) {
+            for (value, text) in METHODS.into_iter().zip([&words.perceptual, &words.linear, &words.classic, &words.smooth]) {
                 entries.push(Entry::new(value.to_owned(), text.clone()));
             }
             if let Some(response) = pick(ui, key, &label, current, &entries) {
