@@ -276,6 +276,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// whichever codec the field reads with: a rotation angle or an offset from a neutral value.
     #[prop(flag)]
     explicit_plus: bool,
+    /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
+    #[prop]
+    leading_plus_absolute: bool,
     /// The number the held name stands for: while the value is a name, the field shows this number in parentheses in
     /// place of the name's label; the presets row keeps the label.
     #[prop(quantity = "field value")]
@@ -375,6 +378,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_only: false,
             fixed_decimals: None,
             explicit_plus: false,
+            leading_plus_absolute: false,
             name_number: None,
             max_decimals: None,
             lengths: None,
@@ -599,6 +603,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
+        let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         if self.explicit_plus { codec.explicit_plus() } else { codec }
     }
 
