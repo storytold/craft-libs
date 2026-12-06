@@ -349,11 +349,12 @@ fn whole_percent_typing_leaves_smoothing_as_it_was() {
 }
 
 /// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5.5"
-/// in Opacity or Flow keeps its separator and reads as the bar without the filter reads it, never as 55.
+/// in Opacity or Flow, over 42 %, keeps its separator and reads as the bar without the filter reads it, never as 55.
 #[trial]
 fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
+    const START: f64 = 0.42;
     let entered = |label: &str, whole: bool, events: &dyn Fn() -> Vec<Vec<Event>>| {
-        let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, whole, 0.07);
+        let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, whole, START);
         let field = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
         fixture.click(&field);
         fixture.key(Key::A, Modifiers::COMMAND);
@@ -377,6 +378,7 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
         for (how, events) in [("paste", &paste as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose)] {
             let filtered = entered(label, true, events);
             let unfiltered = entered(label, false, events);
+            assert!((filtered - START).abs() > 1e-9, "{label} {how} of 5.5 changed the value: {filtered}");
             assert!(filtered < 0.1, "{label} {how} of 5.5 dropped the separator: {filtered}");
             assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how}: {filtered} != {unfiltered} without the filter");
         }

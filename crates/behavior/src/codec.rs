@@ -62,10 +62,17 @@ pub trait Codec {
         true
     }
 
-    /// Whether a key typed into a part that refuses keys (`TextOptions::refuse_keys`) reaches its text. Only typed
-    /// keys meet this test: pasted and composed text meets [`filter`](Self::filter) alone. The default is `filter`.
+    /// The rule a typed key meets on top of [`filter`](Self::filter) in a part that refuses keys
+    /// (`TextOptions::refuse_keys`); pasted and composed text never meets it. The default takes every key.
+    fn key_rule(&self, _c: char) -> bool {
+        true
+    }
+
+    /// Whether a key typed into a part that refuses keys (`TextOptions::refuse_keys`) reaches its text: it passes
+    /// [`filter`](Self::filter) and [`key_rule`](Self::key_rule), so a typed key is never taken that the draft would
+    /// then drop. Codecs implement those two, not this.
     fn takes_key(&self, c: char) -> bool {
-        self.filter(c)
+        self.filter(c) && self.key_rule(c)
     }
 
     /// Whether a paste the codec reads whole replaces the field's text, wherever the caret is.
@@ -114,8 +121,8 @@ impl<C: Codec + ?Sized> Codec for &C {
         (**self).filter(c)
     }
 
-    fn takes_key(&self, c: char) -> bool {
-        (**self).takes_key(c)
+    fn key_rule(&self, c: char) -> bool {
+        (**self).key_rule(c)
     }
 
     fn whole_paste(&self, pasted: &str) -> bool {
@@ -513,13 +520,10 @@ impl Codec for NumberCodec {
         !self.zoom || crate::quantity::digit(c).is_some() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
     }
 
-    /// A whole-percent field takes typed digits of any script the reader reads, `-` and `%`; a pasted or composed
-    /// decimal keeps its separator and reads as on any field.
-    fn takes_key(&self, c: char) -> bool {
-        if self.whole_percent {
-            return crate::quantity::digit(c).is_some() || c == '-' || c == '%';
-        }
-        self.filter(c)
+    /// A whole-percent field takes typed digits of any script the reader reads, `-` and `%`, of what
+    /// [`filter`](Codec::filter) takes; a pasted or composed decimal keeps its separator and reads as on any field.
+    fn key_rule(&self, c: char) -> bool {
+        !self.whole_percent || crate::quantity::digit(c).is_some() || c == '-' || c == '%'
     }
 
     fn sample(&self, _current: &Option<f64>) -> Cow<'_, str> {
