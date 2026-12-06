@@ -63,6 +63,7 @@ fn sub_row_group<K>(key: &LayerRowKey<K>) -> Option<SubRowGroup> {
     match key {
         LayerRowKey::Effects(..) => Some(SubRowGroup::Effects),
         LayerRowKey::Filters(..) => Some(SubRowGroup::SmartFilters),
+        LayerRowKey::MaskEffects(..) => todo!("ly.F3"),
         LayerRowKey::Layer(_) | LayerRowKey::Mask(..) => None,
     }
 }

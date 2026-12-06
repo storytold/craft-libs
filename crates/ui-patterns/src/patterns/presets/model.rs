@@ -8,6 +8,7 @@ pub use library::{GroupPath, PresetChange, PresetError, PresetGroup, PresetId, P
 
 use crate::list::ThumbAspect;
 use crate::primitives::{FacePaint, IconSpec};
+use crate::tile_grid::TileBadge;
 use craft_behavior::IconId;
 use std::fmt;
 
@@ -147,6 +148,8 @@ pub struct PresetRow<K> {
     /// The name the browser's Find also matches, beside the label: a library item's stored name beside its shown,
     /// translated name.
     pub search_name: Option<String>,
+    /// Corner badges on a grid tile; the list shows them as glyph or text trailing marks.
+    pub badges: Vec<TileBadge>,
 }
 
 /// What the row menu of a browser or picker shows.
@@ -178,7 +181,15 @@ impl<K> PresetRow<K> {
             accessible_name: None,
             trailing: Vec::new(),
             search_name: None,
+            badges: Vec::new(),
         }
+    }
+
+    /// Adds a corner badge: on a grid tile, and as a glyph or text trailing mark in the list.
+    #[must_use]
+    pub fn badge(self, badge: TileBadge) -> Self {
+        let _ = badge;
+        todo!("as.F7")
     }
 
     /// A group or folder at `depth`.

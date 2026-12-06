@@ -77,8 +77,9 @@ impl FakeLayers {
         smart.has_smart_filters = true;
         tree.push(6, None, smart, false);
         tree.layers[5].smart_filters = Some(SubRows {
-            header: SubRow { mask: true, ..SubRow::new("Smart Filters") },
+            header: Some(SubRow { mask: true, ..SubRow::new("Smart Filters") }), // P3(layers-w1): ly.F4
             items: vec![sub_row("Gaussian Blur"), sub_row("Sharpen")],
+            reorderable: false,
         });
         let mut styled = LayerInfo::new("Styled", LayerKind::Pixel);
         styled.has_effects = true;
@@ -152,8 +153,9 @@ impl FakeLayers {
         );
         tree.layer_mut(backdrop).effects_open = true;
         tree.layer_mut(backdrop).smart_filters = Some(SubRows {
-            header: SubRow { mask: true, ..SubRow::new("Smart Filters") },
+            header: Some(SubRow { mask: true, ..SubRow::new("Smart Filters") }), // P3(layers-w1): ly.F4
             items: vec![sub_row("Gaussian Blur"), SubRow { on: false, ..sub_row("Unsharp Mask") }, sub_row("Camera Raw Filter")],
+            reorderable: false,
         });
         let glow = tree.add(Some(photo), named("Glow", LayerKind::Pixel, |i| i.has_effects = true), false);
         tree.layer_mut(glow).effects_open = true;
@@ -414,6 +416,11 @@ impl LayerTree for FakeLayers {
         self.layer(id).is_some_and(|layer| layer.effects_open)
     }
 
+    // P3(layers-w1): ly.F1
+    fn sub_rows_open(&self, id: &u32, _group: SubRowGroup) -> bool {
+        self.effects_open(id)
+    }
+
     fn order_revision(&self) -> Option<u64> {
         self.order
     }
@@ -442,6 +449,7 @@ impl LayerTree for FakeLayers {
         match group {
             SubRowGroup::Effects => layer.effects.clone(),
             SubRowGroup::SmartFilters => layer.smart_filters.clone(),
+            SubRowGroup::MaskEffects => None, // P3(layers-w1): ly.F2
         }
     }
 

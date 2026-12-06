@@ -145,7 +145,8 @@ pub(super) fn map_events<T: LayerTree>(
                 {
                     let text = after.name.trim();
                     if !text.is_empty() && text != tree.info(id).name {
-                        events.push(LayersEvent::Rename { layer: id.clone(), text: text.to_owned() });
+                        // P3(layers-w1): ly.F15
+                        events.push(LayersEvent::Rename { row: LayerRowKey::Layer(id.clone()), text: text.to_owned() });
                     }
                 }
             }

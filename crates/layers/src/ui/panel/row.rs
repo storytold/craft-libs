@@ -82,6 +82,7 @@ pub(super) fn build_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, key: &Lay
         LayerRowKey::Layer(id) => layer_row(cx, id),
         LayerRowKey::Effects(id, index) => sub_row(cx, id, SubRowGroup::Effects, *index),
         LayerRowKey::Filters(id, index) => sub_row(cx, id, SubRowGroup::SmartFilters, *index),
+        LayerRowKey::MaskEffects(..) => todo!("ly.F3"),
         LayerRowKey::Mask(id, _) => ListRow::new(cx.tree.info(id).name).layer(true),
     }
 }
@@ -155,6 +156,7 @@ fn sub_row_description(words: &LayersPanelWords, group: SubRowGroup, layer_name:
     let pattern = match group {
         SubRowGroup::Effects => &words.effect_of,
         SubRowGroup::SmartFilters => &words.smart_filter_of,
+        SubRowGroup::MaskEffects => todo!("ly.F2"),
     };
     craft_i18n::fmt(pattern.as_str(), &[("layer", layer_name)])
 }
@@ -393,7 +395,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         row = row.trailing_icon(IconSpec::svg(IconId::new("warning")), warning);
     }
     if let Some(cell) = cx.trailing {
-        row = cell.add(row, id, &info);
+        // P3(layers-w1): ly.F9 (the cell is built for layer rows only until sub-rows carry one)
+        row = cell.add(row, &LayerRowKey::Layer(id.clone()), &info);
     }
     row.description(row_description(words, &info, active.then_some(cx.selection.target)))
 }
@@ -401,7 +404,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
 fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> ListRow<'r> {
     let rows = cx.tree.sub_rows(id, group);
     let sub = rows.and_then(|rows| match index {
-        None => Some(rows.header),
+        None => rows.header, // P3(layers-w1): ly.F4
         Some(at) => rows.items.into_iter().nth(at),
     });
     let Some(sub) = sub else { return ListRow::new("").layer(true) };

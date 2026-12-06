@@ -26,6 +26,7 @@ pub(crate) use row::FX_BADGE;
 
 use std::cell::{Cell, RefCell};
 
+use craft_theme::LabelColor;
 use craft_ui::contract::{
     Bind, CommandSet as _, Commands as _, Entry, MemoProps, MemoView, NoValue, Outbox, Outcome, Show, ShowContainer as _, Tracked,
 };
@@ -35,7 +36,7 @@ use craft_ui::menu::MenuRow;
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::Remember as _;
-use egui::{Response, Ui};
+use egui::{Rect, Response, Ui};
 
 use body::{LayerRows, ToggleSweeps, reveal_plan, show_body, start_rename};
 use context::{HostCell, HostDrop, HostDrops, PanelContext, ThumbHost, TrailingCell};
@@ -105,6 +106,7 @@ craft_ui::words! {
         filter_options: "layersPanel.filterOptions" = "Filter Options";
         row_menu: "layersPanel.rowMenu" = "Layer";
         label_color_menu: "layersPanel.labelColorMenu" = "Label Color";
+        remove_row: "layersPanel.removeRow" = "Remove {row}";
     }
 }
 
@@ -142,6 +144,39 @@ impl<Id> Session<Id> {
 
 /// The host's footer (`LayersPanel::footer`).
 type FooterFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
+
+/// What fills the panel's footer slot ([`LayersPanel::footer`]).
+#[non_exhaustive]
+pub enum LayersFooter<'a> {
+    /// The panel's own buttons.
+    Own,
+    /// The host's content: the panel reports no `Footer` or `FooterDrop` and never calls `LayerTree::footer`.
+    Host(Box<dyn FnMut(&mut Ui) + 'a>),
+    /// No footer region at all.
+    Off,
+}
+
+/// What happens to the host cell of a row when the name gets narrow ([`LayersPanel::trailing_fit`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TrailingFit {
+    /// The host cell stays and the name gets narrower.
+    #[default]
+    Kept,
+    /// The host cell drops before the name gets narrower than its least width.
+    DropsFirst,
+}
+
+/// What Alt and Alt+Shift on an eye do ([`LayersPanel::eye_alt`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum EyeAlt {
+    /// Show only that layer.
+    #[default]
+    ShowOnly,
+    /// Report `LayersEvent::CellClick` for the host to handle.
+    Host,
+}
 
 /// The Layers panel over the app's [`LayerTree`].
 ///
@@ -238,6 +273,8 @@ pub struct LayersOutput<Id> {
     /// The layer whose row is under the pointer, for the app's canvas outline of it (PhotoCraft's Move tool); `None`
     /// over an effects or Smart Filter row and away from the rows.
     pub hovered: Option<Id>,
+    /// The rect the row menu the panel reported opened on, for the host's popover placement.
+    pub menu_anchor: Option<Rect>,
     /// Key focus is in the rows this pass.
     pub focused: bool,
     /// The pass's real run applied its one-time requests ([`start_rename`](LayersPanel::start_rename),
@@ -370,9 +407,31 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
 
     /// The host's footer, in the panel's footer slot in place of the panel's own buttons: the panel then reports no
     /// `Footer` or `FooterDrop` and never calls `LayerTree::footer`.
-    pub fn footer(mut self, footer: impl FnMut(&mut Ui) + 'a) -> Self {
-        self.footer = Some(Box::new(footer));
+    pub fn footer(mut self, footer: LayersFooter<'a>) -> Self {
+        // P3(layers-w1): ly.F12 (`Off` is not honoured yet)
+        self.footer = match footer {
+            LayersFooter::Host(footer) => Some(footer),
+            LayersFooter::Own | LayersFooter::Off => None,
+        };
         self
+    }
+
+    /// Whether the host cell of a row drops before the name gets narrower than its least width.
+    pub fn trailing_fit(self, fit: TrailingFit) -> Self {
+        let _ = fit;
+        todo!("ly.F10")
+    }
+
+    /// What Alt and Alt+Shift on an eye do.
+    pub fn eye_alt(self, alt: EyeAlt) -> Self {
+        let _ = alt;
+        todo!("ly.F11")
+    }
+
+    /// The label colours the row menu offers after "None"; `LabelColor::ALL` without it.
+    pub fn label_colors(self, colors: &'a [LabelColor]) -> Self {
+        let _ = colors;
+        todo!("ly.F13")
     }
 
     /// Delete or Backspace in the rows reports [`LayersEvent::Delete`]; off by default.
@@ -392,7 +451,11 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// The host's component at each layer row's trailing end, after the indicators and never dropped for the name
     /// (Illustrator's target circle, a selection square): `build` makes the layer's component and `output` gets what
     /// it reports, with the layer, in the pass it is shown.
-    pub fn trailing<C: Show + 'a>(mut self, build: impl Fn(&T::Id, &LayerInfo) -> C + 'a, output: impl FnMut(&T::Id, C::Output) + 'a) -> Self {
+    pub fn trailing<C: Show + 'a>(
+        mut self,
+        build: impl Fn(&LayerRowKey<T::Id>, &LayerInfo) -> Option<C> + 'a,
+        output: impl FnMut(&LayerRowKey<T::Id>, C::Output) + 'a,
+    ) -> Self {
         self.trailing = Some(Box::new(HostCell { build, output: RefCell::new(output), component: PhantomData }));
         self
     }
@@ -414,8 +477,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
 
     /// Opens the rename field of `layer`'s row this pass, where the layer is renamable: the app calls
     /// it in the pass it handles its Rename Layer command from the row menu.
-    pub fn start_rename(mut self, layer: T::Id) -> Self {
-        self.rename = Some(layer);
+    pub fn start_rename(mut self, row: LayerRowKey<T::Id>) -> Self {
+        // P3(layers-w1): ly.F14 (a sub-row renames through its layer until the writer widens `rename`)
+        self.rename = Some(row.layer().clone());
         self
     }
 
@@ -570,7 +634,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         let mut events = events.into_inner();
         let (body, drop_preview, hovered, focused) = shown.inner.unwrap_or_default();
         events.extend(body);
-        LayersOutput { events, drop_preview, hovered, focused, requests_taken, response: shown.output }
+        LayersOutput { events, drop_preview, hovered, menu_anchor: None, focused, requests_taken, response: shown.output }
     }
 }
 

@@ -17,7 +17,7 @@
 //! and the row paints their kind tile; solid and gradient fills answer a small `Ready` picture.
 //! The revision covers pixels only, so a selection-only step keeps the thumbnails.
 
-use super::tree::LayerPart;
+use super::tree::{LayerPart, SubRowGroup};
 
 /// What a layer's thumbnail frames (Panel Options › Thumbnail Contents; the panel menu's Clip
 /// Thumbnails to Layer Bounds is the same setting).
@@ -45,6 +45,13 @@ pub enum LayerThumbKind {
     SmartFilterMask,
     /// A frame's content.
     FrameContent,
+    /// The picture of a sub-row: the `index`-th item of `group`.
+    SubRow {
+        /// The sub-row group.
+        group: SubRowGroup,
+        /// The item's index in the group.
+        index: usize,
+    },
 }
 
 /// The key of one thumbnail: the layer, which picture, and the frame. Changing Thumbnail Contents
@@ -84,6 +91,12 @@ impl<L> LayerThumb<L> {
     /// A frame's content, framed by `contents`.
     pub fn frame_content(layer: L, contents: ThumbContents) -> Self {
         Self { layer, kind: LayerThumbKind::FrameContent, contents }
+    }
+
+    /// The picture of the `index`-th item of `group` of `layer`.
+    pub fn sub_row(layer: L, group: SubRowGroup, index: usize) -> Self {
+        let _ = (layer, group, index);
+        todo!("ly.F8")
     }
 
     /// The thumbnail of `part`: [`pixels`](Self::pixels) for [`LayerPart::Pixels`] and a frame's

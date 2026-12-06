@@ -2,11 +2,12 @@
 
 use std::ops::RangeInclusive;
 
+use craft_behavior::IconId;
 use craft_theme::{Rgba, Srgba};
 use egui::{Response, Ui};
 
 use crate::contract::{Entry, NoValue, Outcome};
-use crate::runtime::env::{LengthUnits, UnitKind};
+use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::runtime::requests::ColorRequest;
 
 /// A setting's value as it crosses the boundary between the window and the host.
@@ -45,9 +46,18 @@ pub struct PageSpec<'a> {
     pub custom: bool,
     /// Whether the page offers Reset Section.
     pub resettable: bool,
+    /// The icon the page list row draws before the title.
+    pub icon: Option<IconId>,
 }
 
 impl<'a> PageSpec<'a> {
+    /// Sets the icon the page list row draws before the title.
+    #[must_use]
+    pub fn icon(self, icon: IconId) -> Self {
+        let _ = icon;
+        todo!("ch.F6")
+    }
+
     /// Whether the page offers Reset Section (default true).
     #[must_use]
     pub fn resettable(mut self, resettable: bool) -> Self {
@@ -57,13 +67,13 @@ impl<'a> PageSpec<'a> {
 
     /// A plain page of one untitled group.
     pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
-        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false, resettable: true }
+        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false, resettable: true, icon: None }
     }
 
     /// A page the host draws ([`PreferencesModel::custom_page`]). Its [`group`](PageSpec::group)s follow the host's
     /// part, drawn and searched as a plain page's groups are.
     pub fn custom(id: &'a str, title: &'a str) -> Self {
-        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true }
+        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true, icon: None }
     }
 
     /// Adds `group` under a custom page's own part, where the search sees its rows.
@@ -390,6 +400,10 @@ pub trait PreferencesModel {
 pub trait PreferencesDraft: PreferencesModel {
     /// Whether the draft differs from the saved settings: enables Apply.
     fn differs(&self) -> bool;
+    /// `Some(reason)` disables OK and Apply, and shows `reason` as OK's disabled reason and an inline notice.
+    fn ok_blocked(&self) -> Option<Label> {
+        None
+    }
     /// Whether OK may close the window.
     fn can_ok(&self) -> bool {
         true

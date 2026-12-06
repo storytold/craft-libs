@@ -123,6 +123,7 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
             LayerRowKey::Layer(id) | LayerRowKey::Mask(id, _) => Some(Cow::Owned(self.tree.info(id).name)),
             LayerRowKey::Effects(id, index) => sub_label(self.tree, id, SubRowGroup::Effects, *index),
             LayerRowKey::Filters(id, index) => sub_label(self.tree, id, SubRowGroup::SmartFilters, *index),
+            LayerRowKey::MaskEffects(..) => todo!("ly.F3"),
         }
     }
 
@@ -150,7 +151,7 @@ impl<T: LayerTree> ItemSource<LayerRowKey<T::Id>> for LayerRows<'_, T> {
 fn sub_label<T: LayerTree>(tree: &T, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> Option<Cow<'static, str>> {
     let rows = tree.sub_rows(id, group)?;
     let row = match index {
-        None => rows.header,
+        None => rows.header?, // P3(layers-w1): ly.F4
         Some(at) => rows.items.into_iter().nth(at)?,
     };
     Some(Cow::Owned(row.label))
@@ -159,7 +160,7 @@ fn sub_label<T: LayerTree>(tree: &T, id: &T::Id, group: SubRowGroup, index: Opti
 fn sub_on<T: LayerTree>(tree: &T, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> bool {
     let Some(rows) = tree.sub_rows(id, group) else { return false };
     match index {
-        None => rows.header.on,
+        None => rows.header.is_some_and(|header| header.on), // P3(layers-w1): ly.F4
         Some(at) => rows.items.get(at).is_some_and(|row| row.on),
     }
 }

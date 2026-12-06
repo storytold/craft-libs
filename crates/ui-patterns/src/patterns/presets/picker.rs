@@ -30,7 +30,7 @@ use crate::runtime::focus::Initial;
 use crate::runtime::memory::StageAccess;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, UiTokens};
-use crate::tile_grid::TileZoom;
+use crate::tile_grid::{CaptionPlace, TileZoom};
 use craft_behavior::{
     EditEvent, EditEvents, HitLevel, HitPriority, Intent, Metrics, Mixed, NumberCodec, PartKey, PressPhase, Selection, Sense, Value,
 };
@@ -72,6 +72,8 @@ pub enum PickerField {
     /// on no field well (the hover fill shows under the pointer and while the presets are open). A brush preset's tip
     /// over its size in an options bar.
     Chip,
+    /// A slot card: the thumbnail and name with the host's clear and reset end parts.
+    Card,
 }
 
 /// The style of a preset picker's field: the field well and the focus edge; the face carries the padding.
@@ -115,6 +117,10 @@ pub struct PresetPickerOutput<K> {
     pub detach: bool,
     /// The modifiers the pick carried; `Mods::NONE` when nothing was picked.
     pub mods: Mods,
+    /// The clear part of a [`PickerField::Card`] was activated in this pass.
+    pub cleared: bool,
+    /// The reset part of a [`PickerField::Card`] was activated in this pass.
+    pub reset: bool,
 }
 
 impl<K: Value> Outcome for PresetPickerOutput<K> {
@@ -245,6 +251,12 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// Edge grips resize the popover, and the size the user leaves it at is saved under this key.
     #[prop]
     resizable: Option<SaveKey>,
+    /// The grid's caption place in the popover's browser; `None` keeps the browser's rule.
+    #[prop]
+    caption_place: Option<CaptionPlace>,
+    /// The most rows the popover's browser shows before it scrolls.
+    #[prop]
+    max_rows: Option<u16>,
     opened_at: Option<(Pos2, Bind<'a, bool>)>,
 }
 
@@ -292,6 +304,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             face_thumb: self.face_thumb.clone(),
             columns: self.columns,
             resizable: self.resizable.clone(),
+            caption_place: self.caption_place,
+            max_rows: self.max_rows,
             opened_at: self.opened_at.as_mut().map(|(at, open)| (*at, open.reborrowed())),
         }
     }
@@ -336,8 +350,43 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             face_thumb: None,
             columns: 6,
             resizable: None,
+            caption_place: None,
+            max_rows: None,
             opened_at: None,
         }
+    }
+
+    /// The one open-state binding: a host `true` opens the popover this pass and every close writes `false`; unbound,
+    /// the picker keeps its own open state.
+    pub fn opened(self, open: Bind<'a, bool>) -> Self {
+        let _ = open;
+        todo!("pp.F4")
+    }
+
+    /// Places the popover at `at`, a point in the parent's layer space, and shows no field; the open state goes
+    /// through [`opened`](Self::opened).
+    pub fn at(self, at: Pos2) -> Self {
+        let _ = at;
+        todo!("as.F18")
+    }
+
+    /// A line of detail text on the card face.
+    pub fn detail(self, text: impl Into<Label>) -> Self {
+        let _ = text;
+        todo!("ct.C26")
+    }
+
+    /// Adds the card's clear part named `name`; its activation sets `cleared` and neither opens the popover nor changes
+    /// the value.
+    pub fn clear_part(self, name: impl Into<Label>) -> Self {
+        let _ = name;
+        todo!("ct.C26")
+    }
+
+    /// Adds the card's reset part, enabled while `changed`; its activation sets `reset`.
+    pub fn reset_part(self, changed: bool) -> Self {
+        let _ = changed;
+        todo!("ct.C26")
     }
 
     /// Opens the popover at `at`, a point in the parent's layer space, while `open` is true, and shows no field: the
@@ -395,6 +444,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             face_thumb,
             columns,
             resizable,
+            // P3(assets-w2): as.F12
+            caption_place: _,
+            max_rows: _,
             mut opened_at,
         } = self;
         let name: Arc<str> = Arc::from(label.as_str());
@@ -521,6 +573,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 create: false,
                 detach: false,
                 mods: Mods::NONE,
+                cleared: false,
+                reset: false,
             };
             let mut pick: Option<(K, bool)> = None;
             if let Some(browsed) = browsed {
@@ -574,6 +628,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 create: false,
                 detach: false,
                 mods: Mods::NONE,
+                cleared: false,
+                reset: false,
             },
         }
     }

@@ -30,7 +30,7 @@ impl<Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static> Copy for ThumbHos
 /// The host's component at each layer row's trailing end (`LayersPanel::trailing`), with its output handed back.
 pub(super) trait TrailingCell<Id> {
     /// Adds the cell of the layer `id` to its row.
-    fn add<'r>(&'r self, row: ListRow<'r>, id: &Id, info: &LayerInfo) -> ListRow<'r>;
+    fn add<'r>(&'r self, row: ListRow<'r>, key: &LayerRowKey<Id>, info: &LayerInfo) -> ListRow<'r>;
 }
 
 /// A [`TrailingCell`] of the host's `build` and `output`.
@@ -40,10 +40,13 @@ pub(super) struct HostCell<C, B, O> {
     pub(super) component: PhantomData<fn() -> C>,
 }
 
-impl<Id: Clone + 'static, C: Show, B: Fn(&Id, &LayerInfo) -> C, O: FnMut(&Id, C::Output)> TrailingCell<Id> for HostCell<C, B, O> {
-    fn add<'r>(&'r self, row: ListRow<'r>, id: &Id, info: &LayerInfo) -> ListRow<'r> {
-        let layer = id.clone();
-        row.trailing_field((self.build)(id, info), move |shown| (self.output.borrow_mut())(&layer, shown))
+impl<Id: Clone + 'static, C: Show, B: Fn(&LayerRowKey<Id>, &LayerInfo) -> Option<C>, O: FnMut(&LayerRowKey<Id>, C::Output)> TrailingCell<Id>
+    for HostCell<C, B, O>
+{
+    fn add<'r>(&'r self, row: ListRow<'r>, key: &LayerRowKey<Id>, info: &LayerInfo) -> ListRow<'r> {
+        let Some(cell) = (self.build)(key, info) else { return row };
+        let key = key.clone();
+        row.trailing_field(cell, move |shown| (self.output.borrow_mut())(&key, shown))
     }
 }
 

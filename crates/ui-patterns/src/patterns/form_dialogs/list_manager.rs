@@ -37,6 +37,7 @@ craft_ui::words! {
         delete: "listManager.delete" = "Delete";
         options: "listManager.options" = "Options…";
         description: "listManager.description" = "Description";
+        name_taken: "listManager.nameTaken" = "Another entry already has this name";
     }
 }
 

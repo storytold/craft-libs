@@ -198,6 +198,9 @@ fn app_move<K: Clone + 'static>(mv: ReorderMove<BrowserKey>) -> Option<ReorderMo
     })
 }
 
+/// The host's part of the row menu: a body drawn for the target row.
+pub type RowBodyFn<'a, K> = Box<dyn Fn(&mut Ui, &K) + 'a>;
+
 type RowItemsFn<'a, K> = Box<dyn Fn(&K) -> Vec<Entry<String>> + 'a>;
 
 /// The host's rows of the row menu for a target ([`PresetBrowser::row_items`]).
@@ -409,6 +412,16 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
     #[prop(func = "Fn(&K) -> Vec<Entry<String>>")]
     row_items: Option<RowItems<'a, K>>,
+    /// The host's part of the row menu, drawn for the target row: after the standard rows (or alone with
+    /// `PresetRowMenu::Host`).
+    #[prop(boxed = "Fn(&mut Ui, &K) + 'a")]
+    row_body: Option<RowBodyFn<'a, K>>,
+    /// The grid's caption place; `None` keeps the rule of captions below when a row has one.
+    #[prop]
+    caption_place: Option<CaptionPlace>,
+    /// The presets in use, which get the current ring.
+    #[prop]
+    current: Vec<K>,
     /// Presets drag out as `ListDrag<K>`, without reorder or a drop zone.
     #[prop]
     drags: bool,
@@ -488,6 +501,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             band: None,
             row_menu: PresetRowMenu::Standard,
             row_items: None,
+            row_body: None,
+            caption_place: None,
+            current: Vec::new(),
             drags: false,
             group_heads: GroupHeads::Titled,
             view_lock: None,
@@ -518,6 +534,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     pub fn drag_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(&ListDrag<K>) -> Option<P> + Send + Sync + 'static) -> Self {
         self.payloads.push(DragPayload::new(move |drag: &ListDrag<BrowserKey>| map(&app_drag(drag)?)));
         self
+    }
+
+    /// An item drag of a preset shows `map` of it by the pointer, on the grid and the list.
+    pub fn drag_picture(self, map: impl Fn(&ListDrag<K>) -> Option<egui::TextureId> + Send + Sync + 'static) -> Self {
+        let _ = map;
+        todo!("as.F10")
     }
 
     /// The id of the browser's list, the `ListDrag::list` of its drags: a footer action accepts only drags from its own
@@ -839,6 +861,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             mut band,
             row_menu,
             row_items,
+            // P3(assets-w2): as.F9, as.F6, as.F8
+            row_body: _,
+            caption_place: _,
+            current: _,
             drags,
             group_heads,
             view_lock,

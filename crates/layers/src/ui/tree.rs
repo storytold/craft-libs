@@ -62,6 +62,9 @@ pub trait LayerTree: PlainData {
     /// Whether a layer shows its effects and Smart Filter rows (one flag for both, PhotoCraft).
     fn effects_open(&self, id: &Self::Id) -> bool;
 
+    /// Whether a group's sub-rows show; read by the display order, the `fx` disclosure and the effects-open event.
+    fn sub_rows_open(&self, id: &Self::Id, group: SubRowGroup) -> bool;
+
     /// A number that changes whenever an answer the display order is built from changes: [`children`](Self::children),
     /// [`is_open`](Self::is_open), [`effects_open`](Self::effects_open) and the number of each layer's
     /// [`sub_rows`](Self::sub_rows). With it, the panel builds the display order again only when this number, the filter
@@ -206,6 +209,14 @@ pub struct LayerInfo {
     /// Whether the row shows a thumbnail; false shows the kind glyph (or `icon`) where it would be and keeps the
     /// thumbnail row's height.
     pub thumbnail: bool,
+    /// A second line under the row's label.
+    pub detail: Option<String>,
+    /// Whether the row shows an empty add-mask well.
+    pub mask_slot: bool,
+    /// Whether the layer is soloed: the row's outline and eye show in the warning tone.
+    pub soloed: bool,
+    /// The named thumbnails that carry a disclosure badge for the sub-row group they open.
+    pub stack_thumbs: Vec<(LayerPart, SubRowGroup)>,
 }
 
 /// What the eye cell of a layer row shows while the layer is on: `eye`, `eye_outline` or `layer_template`. Off is
@@ -256,6 +267,10 @@ impl LayerInfo {
             italic: false,
             underline: LabelUnderline::default(),
             thumbnail: true,
+            detail: None,
+            mask_slot: false,
+            soloed: false,
+            stack_thumbs: Vec::new(),
         }
     }
 
@@ -370,6 +385,8 @@ pub struct MaskInfo {
     /// Whether the chain before the mask thumbnail shows linked (an unlinked chain shows only on
     /// hover).
     pub linked: bool,
+    /// Whether the mask is the view: its thumbnail is outlined in the warning tone.
+    pub in_view: bool,
 }
 
 /// A layer's locks. Start from `LayerLocks::default()` (nothing locked) and set the fields that are on.
@@ -391,7 +408,7 @@ pub struct LayerLocks {
 impl MaskInfo {
     /// A mask of `part` that is `enabled` and `linked` or not.
     pub fn new(part: LayerPart, enabled: bool, linked: bool) -> Self {
-        Self { part, enabled, linked }
+        Self { part, enabled, linked, in_view: false }
     }
 }
 
@@ -476,13 +493,19 @@ pub enum LayerRowKey<Id> {
     /// A mask thumbnail being dragged: a drag payload only, never a row. The footer's Delete
     /// and the rows of other layers take it.
     Mask(Id, LayerPart),
+    /// A row of the mask-effects group of a layer: `None` is the header row, `Some(i)` the `i`-th item.
+    MaskEffects(Id, Option<usize>),
 }
 
 impl<Id> LayerRowKey<Id> {
     /// The layer the row belongs to.
     pub fn layer(&self) -> &Id {
         match self {
-            LayerRowKey::Layer(id) | LayerRowKey::Effects(id, _) | LayerRowKey::Filters(id, _) | LayerRowKey::Mask(id, _) => id,
+            LayerRowKey::Layer(id)
+            | LayerRowKey::Effects(id, _)
+            | LayerRowKey::Filters(id, _)
+            | LayerRowKey::Mask(id, _)
+            | LayerRowKey::MaskEffects(id, _) => id,
         }
     }
 
@@ -493,29 +516,40 @@ impl<Id> LayerRowKey<Id> {
 }
 
 /// Which sub-rows of a layer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
 #[non_exhaustive]
 pub enum SubRowGroup {
     /// The "Effects" row and one row per effect.
     Effects,
     /// The "Smart Filters" row and one row per filter.
     SmartFilters,
+    /// The mask's effects, listed after `Effects`.
+    MaskEffects,
 }
 
 /// The effects or Smart Filter rows of a layer: a header row, then the items, top first.
 #[derive(Clone, Debug, PartialEq, PlainData)]
 #[non_exhaustive]
 pub struct SubRows {
-    /// The "Effects" or "Smart Filters" row; its eye shows or hides them all.
-    pub header: SubRow,
+    /// The "Effects" or "Smart Filters" row; its eye shows or hides them all. `None` lists the items at the header's
+    /// depth.
+    pub header: Option<SubRow>,
     /// One row per effect or filter, top first.
     pub items: Vec<SubRow>,
+    /// Whether the items drag within the group (`LayersEvent::SubRows`).
+    pub reorderable: bool,
 }
 
 impl SubRows {
-    /// A `header` row and its `items`.
+    /// A `header` row and its `items`; not reorderable.
     pub fn new(header: SubRow, items: Vec<SubRow>) -> Self {
-        Self { header, items }
+        Self { header: Some(header), items, reorderable: false }
+    }
+
+    /// A group of `items` with no header row; not reorderable.
+    pub fn headless(items: Vec<SubRow>) -> Self {
+        let _ = items;
+        todo!("ly.F4")
     }
 }
 
@@ -539,12 +573,28 @@ pub struct SubRow {
     /// [`LayersEvent::Activate`](super::panel::LayersEvent::Activate) on
     /// [`ActivateOn::Options`](super::panel::ActivateOn::Options).
     pub options: bool,
+    /// Whether the row shows a picture thumbnail one size step below the panel's.
+    pub picture: bool,
+    /// Whether the row's label renames in place.
+    pub renamable: bool,
+    /// Whether the row has a remove part, which reports `LayersEvent::Delete`.
+    pub removable: bool,
 }
 
 impl SubRow {
     /// An "on" row with an eye, no icon, no mask thumbnail and no options button, reading `label`.
     pub fn new(label: impl Into<String>) -> Self {
-        Self { label: label.into(), on: true, eye_shown: true, icon: None, mask: false, options: false }
+        Self {
+            label: label.into(),
+            on: true,
+            eye_shown: true,
+            icon: None,
+            mask: false,
+            options: false,
+            picture: false,
+            renamable: false,
+            removable: false,
+        }
     }
 }
 

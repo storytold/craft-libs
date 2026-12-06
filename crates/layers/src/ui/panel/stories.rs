@@ -8,10 +8,10 @@ use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
-use super::{LayerRowLook, LayersOutput, LayersPanel};
+use super::{LayerRowLook, LayersFooter, LayersOutput, LayersPanel};
 use crate::ui::filter::{FilterBy, LayerFilter};
 use crate::ui::mock::FakeLayers;
-use crate::ui::tree::{LayerInfo, LayerPart, LayerSelection};
+use crate::ui::tree::{LayerInfo, LayerPart, LayerRowKey, LayerSelection};
 use craft_behavior::IconId;
 use craft_ui::display::Icon;
 use craft_ui::primitives::IconSpec;
@@ -61,7 +61,8 @@ fn layers_panel_filtered(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
 fn layers_panel_target_cell(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tree = selected();
-    let target = |_: &u32, info: &LayerInfo| Icon::new(IconSpec::svg(IconId::new(if info.visible { "target" } else { "circle" })));
+    // P3(layers-w1): ly.F9
+    let target = |_: &LayerRowKey<u32>, info: &LayerInfo| Some(Icon::new(IconSpec::svg(IconId::new(if info.visible { "target" } else { "circle" }))));
     let shown = LayersPanel::new(&Tracked::new(tree)).trailing(target, |_, _| {}).show(ui);
     with_readout(data, shown)
 }
@@ -90,7 +91,7 @@ fn layers_panel_host_footer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let footer = |ui: &mut Ui| {
         let _ = Icon::new(IconSpec::svg(IconId::new("folder"))).show(ui);
     };
-    let shown = LayersPanel::new(&Tracked::new(tree)).footer(footer).show(ui);
+    let shown = LayersPanel::new(&Tracked::new(tree)).footer(LayersFooter::Host(Box::new(footer))).show(ui); // P3(layers-w1): ly.F12
     with_readout(data, shown)
 }
 
