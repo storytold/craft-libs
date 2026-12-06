@@ -2060,3 +2060,36 @@ fn a_roomy_param_dialog_stands_its_rows_further_in() {
     let (standard, roomy) = (caption_inset(false), caption_inset(true));
     assert!(roomy >= standard + 4.0, "the roomy margin reaches the rows: {roomy} against {standard}");
 }
+
+/// The left edges of a form dialog's "Name" and "Audio File Format" captions, with `CaptionAlign::Start` set for the
+/// dialog's rows when `start`.
+fn caption_lefts(start: bool) -> (f32, f32) {
+    let fields = Rc::new(RefCell::new(DialogFields::from_pairs([("name", "Main Edit"), ("format", "wav")])));
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = vec![Param::new("name", "Name", ParamKind::text("")), Param::new("format", "Audio File Format", ParamKind::text(""))];
+        let mut held = fields.borrow_mut();
+        let dialog = ParamDialog::new("aaf", "AAF Export Settings", rows).values(Bind::bound(&mut *held));
+        let dialog = if start {
+            dialog.env(|values| {
+                values.set(craft_ui::contract::CaptionAlign::Start);
+            })
+        } else {
+            dialog
+        };
+        dialog.show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 900.0));
+    fixture.settle();
+    let left = |text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect.left()).expect("the caption is painted");
+    (left("Name"), left("Audio File Format"))
+}
+
+/// A param dialog's own app values reach its rows: `CaptionAlign::Start` starts every caption at the row start, where
+/// the app's default stands the shorter one against its control.
+#[trial]
+fn a_param_dialogs_own_values_reach_its_rows() {
+    let (name, format) = caption_lefts(false);
+    assert!(name > format + 1.0, "by default the shorter caption stands against its control: {name} {format}");
+    let (name, format) = caption_lefts(true);
+    assert!((name - format).abs() <= 0.5, "under the dialog's Start the captions start together: {name} {format}");
+}
