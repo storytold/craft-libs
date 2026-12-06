@@ -126,13 +126,20 @@ const LAYERED_SET: AppIcons = AppIcons { name: "t19-layers", stroke_width: None,
 const PLAIN_NAME: &str = concat!("zz_t19_", "plain");
 const PLAIN_SET: AppIcons = AppIcons { name: "t19-plain", stroke_width: None, icons: &[(PLAIN_NAME, DISC)], fills: &[] };
 
-/// The texture and tint of every textured shape `shapes` holds, in paint order.
-fn textured(shapes: &[Shape]) -> Vec<(TextureId, Color32)> {
+/// The texture, UV sub-rectangle, and tint of every textured shape `shapes` holds, in paint order.
+fn textured(shapes: &[Shape]) -> Vec<(TextureId, Rect, Color32)> {
     shapes
         .iter()
         .filter_map(|shape| match shape {
-            Shape::Rect(rect) if shape.texture_id() != TextureId::default() => Some((shape.texture_id(), rect.fill)),
-            Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => mesh.vertices.first().map(|vertex| (mesh.texture_id, vertex.color)),
+            Shape::Rect(rect) => {
+                let brush = rect.brush.as_ref().filter(|b| b.fill_texture_id != TextureId::default())?;
+                Some((brush.fill_texture_id, brush.uv, rect.fill))
+            }
+            Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => {
+                let first = mesh.vertices.first()?;
+                let uv = mesh.vertices.iter().fold(Rect::from_min_max(first.uv, first.uv), |acc, v| acc.union(Rect::from_min_max(v.uv, v.uv)));
+                Some((mesh.texture_id, uv, first.color))
+            }
             _ => None,
         })
         .collect()
@@ -163,7 +170,7 @@ fn an_accent_part_on_a_dark_surface_paints_in_the_icons_ink() {
             let env = DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: surface, mark: FlagMark::default() };
             Draw::new(ui.painter(), &record, env).icon(rect, &spec);
         });
-        textured(&shapes).into_iter().map(|(_, tint)| tint).collect::<Vec<_>>()
+        textured(&shapes).into_iter().map(|(_, _, tint)| tint).collect::<Vec<_>>()
     };
     let on = ink_color(&tokens, Ink::OnDark);
     // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: the trial expects the white tint that leaves them unchanged)
@@ -196,20 +203,26 @@ fn an_accent_part_paints_in_the_accent_ink_a_fixed_part_as_drawn_and_both_take_t
     let enabled_in_the_disabled_colour = paint(LAYERED_NAME, DataMode::Full, off);
 
     assert_eq!(enabled.len(), 3, "an app icon paints its ink, accent and fixed layers, got {enabled:?}");
-    let [(ink_layer, ink_tint), (accent_layer, accent_tint), (fixed_layer, fixed_tint)] = enabled[..] else { return };
+    let [(ink_tex, ink_uv, ink_tint), (accent_tex, accent_uv, accent_tint), (fixed_tex, fixed_uv, fixed_tint)] = enabled[..] else {
+        return;
+    };
+    let ink_layer = (ink_tex, ink_uv);
+    let accent_layer = (accent_tex, accent_uv);
+    let fixed_layer = (fixed_tex, fixed_uv);
     assert_eq!(ink_tint, ink, "the plain parts read in the icon's colour");
     assert_eq!(accent_tint, rgba_color(tokens.color.accent.solid), "the accent parts read in the accent ink");
     assert_ne!(accent_tint, ink_tint);
     // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: the trial expects the white tint that leaves them unchanged)
     assert_eq!(fixed_tint, Color32::WHITE, "the fixed parts keep the colours they are drawn in");
-    assert!(ink_layer != accent_layer && accent_layer != fixed_layer && ink_layer != fixed_layer, "each layer is its own texture");
+    assert!(ink_layer != accent_layer && accent_layer != fixed_layer && ink_layer != fixed_layer, "each layer has its own texture region");
 
     assert_eq!(disabled.len(), 1, "a disabled app icon paints one silhouette, got {disabled:?}");
-    let [(silhouette, tint)] = disabled[..] else { return };
+    let [(silhouette_tex, silhouette_uv, tint)] = disabled[..] else { return };
+    let silhouette = (silhouette_tex, silhouette_uv);
     assert_eq!(tint, ink, "the silhouette takes the component's one ink");
-    assert!(enabled.iter().all(|(texture, _)| *texture != silhouette), "the silhouette has its own texture");
+    assert!(enabled.iter().all(|(tex, uv, _)| (*tex, *uv) != silhouette), "the silhouette has its own texture");
 
-    let tints: Vec<Color32> = enabled_in_the_disabled_colour.iter().map(|(_, tint)| *tint).collect();
+    let tints: Vec<Color32> = enabled_in_the_disabled_colour.iter().map(|(_, _, tint)| *tint).collect();
     // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: the trial expects the white tint that leaves them unchanged)
     assert_eq!(tints, [off, rgba_color(tokens.color.accent.solid), Color32::WHITE], "an enabled icon in the disabled colour keeps its layers");
 
@@ -270,14 +283,14 @@ fn an_app_icons_parts_paint_in_document_order_and_on_and_off_parts_only_in_their
     let uploads = RefCell::new(Vec::new());
     let mut paint = |name: &'static str, mode| icon_quads(&mut frames, &tokens, ink, name, mode, &uploads);
     let enabled = paint(ORDERED_NAME, DataMode::Full);
-    let tints = enabled.iter().map(|(_, tint)| *tint).collect::<Vec<_>>();
+    let tints = enabled.iter().map(|(_, _, tint)| *tint).collect::<Vec<_>>();
     assert_eq!(tints.len(), 3, "the ordered icon paints three runs, got {tints:?}");
     let [first, fixed, last] = tints[..] else { return };
     assert_eq!([first, last], [ink, ink], "the ink runs take the ink");
     assert!(keeps_colours(fixed, ink), "the fixed run's tint keeps the colours it is drawn in: {fixed:?}");
     let disabled = paint(ORDERED_NAME, DataMode::Dimmed);
     assert_eq!(disabled.len(), 1);
-    assert!(enabled.iter().all(|(texture, _)| *texture != disabled[0].0));
+    assert!(enabled.iter().all(|(texture, uv, _)| (*texture, *uv) != (disabled[0].0, disabled[0].1)));
     let ordered = icon(ORDERED_NAME);
     assert!(ordered.is_some(), "the ordered icon must register");
     let Some(ordered) = ordered else { return };
@@ -286,8 +299,17 @@ fn an_app_icons_parts_paint_in_document_order_and_on_and_off_parts_only_in_their
         .enumerate()
         .map(|(run, class)| ordered.layer(24.0, 1.0, Layer::Run { run: run as u16, class }))
         .collect::<Vec<_>>();
-    for ((texture, _), expected) in enabled.iter().zip(&runs) {
-        assert!(uploads.borrow().iter().any(|(id, image)| id == texture && image.as_ref() == expected), "the painted textures follow document order");
+    let page_size = |texture: TextureId| {
+        uploads.borrow().iter().find_map(|(id, pos, img)| (*id == texture && pos.is_none()).then_some(img.size)).unwrap_or([512, 512])
+    };
+    for ((texture, uv, _), expected) in enabled.iter().zip(&runs) {
+        let [pw, ph] = page_size(*texture);
+        let px = (uv.min.x * pw as f32).round() as usize;
+        let py = (uv.min.y * ph as f32).round() as usize;
+        assert!(
+            uploads.borrow().iter().any(|(id, pos, image)| id == texture && *pos == Some([px, py]) && image.as_ref() == expected),
+            "the painted textures follow document order"
+        );
     }
     assert!(texel(&runs[0], 3, 14).a() > 0 && texel(&runs[0], 3, 3).a() == 0);
     assert!(texel(&runs[1], 12, 14).r() > texel(&runs[1], 12, 14).g());
@@ -413,14 +435,16 @@ fn keeps_colours(tint: Color32, ink: Color32) -> bool {
 }
 
 /// The textured quads `name` paints in `mode` under `ink`, first to last; the images they upload go to `uploads`.
+type TextureUploads = RefCell<Vec<(TextureId, Option<[usize; 2]>, std::sync::Arc<ColorImage>)>>;
+
 fn icon_quads(
     frames: &mut Frames,
     tokens: &UiTokens,
     ink: Color32,
     name: &'static str,
     mode: DataMode,
-    uploads: &RefCell<Vec<(TextureId, std::sync::Arc<ColorImage>)>>,
-) -> Vec<(TextureId, Color32)> {
+    uploads: &TextureUploads,
+) -> Vec<(TextureId, Rect, Color32)> {
     let spec = IconSpec::svg(IconId::from(std::borrow::Cow::Borrowed(name))).color(StyleColor(ink));
     let record = RefCell::new(PaintRecord::default());
     frames.frame(Vec::new(), |ui| {
@@ -430,11 +454,11 @@ fn icon_quads(
     let Some(output) = frames.take_paint() else { return Vec::new() };
     let shapes = output.shapes.iter().map(|clipped| clipped.shape.clone()).collect::<Vec<_>>();
     let quads = textured(&shapes);
-    for (texture, _) in &quads {
+    for (texture, _, _) in &quads {
         if let Some(deltas) = output.textures_delta.set.get(texture) {
             for delta in deltas {
                 let egui::ImageData::Color(image) = &delta.image;
-                uploads.borrow_mut().push((*texture, std::sync::Arc::clone(image)));
+                uploads.borrow_mut().push((*texture, delta.pos, std::sync::Arc::clone(image)));
             }
         }
     }
@@ -446,7 +470,7 @@ fn icon_quads(
 fn painted(name: &'static str, color: Color32) -> Vec<Color32> {
     let Some(svg) = icon(name) else { return Vec::new() };
     let square = Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0));
-    textured(&Frames::new().frame_shapes(|ui| svg.paint(ui.painter(), square, color))).into_iter().map(|(_, tint)| tint).collect()
+    textured(&Frames::new().frame_shapes(|ui| svg.paint(ui.painter(), square, color))).into_iter().map(|(_, _, tint)| tint).collect()
 }
 
 #[trial]
