@@ -144,7 +144,7 @@ pub(crate) fn read(data: &[u8], sound: impl FnOnce(u32) -> Option<MediaId>) -> O
 pub(crate) fn write(t: Option<&Transition>, hidden: bool, sound: Option<u32>) -> Written {
     let mut b = vec![0u8; 16];
     let mut flags = if hidden { HIDDEN } else { 0 };
-    let (mut dropped, mut sound_dropped, mut rounded, mut shortened) = (false, false, false, false);
+    let (mut dropped, mut sound_dropped, mut rounded, mut shortened, mut cut) = (false, false, false, false, false);
     match t {
         None => flags |= MANUAL_ADVANCE,
         Some(t) => {
@@ -152,6 +152,8 @@ pub(crate) fn write(t: Option<&Transition>, hidden: bool, sound: Option<u32>) ->
                 dropped = true;
                 (0, 0)
             });
+            // A plain cut has the effect of no transition, so it reads back as none.
+            cut = t.kind == "cut" && (ty, dir) == (0, 0);
             b[8] = dir;
             b[9] = ty;
             if t.advance_on_click {
@@ -186,15 +188,16 @@ pub(crate) fn write(t: Option<&Transition>, hidden: bool, sound: Option<u32>) ->
         }
     }
     b[10..12].copy_from_slice(&flags.to_le_bytes());
-    Written { info: b, dropped, sound: sound_dropped, rounded, shortened }
+    Written { info: b, dropped, sound: sound_dropped, rounded, shortened, cut }
 }
 
 /// A slide show info atom's body, and what of the transition it could not hold: the effect, the
-/// sound, the exact length, a wait past a day.
+/// sound, the exact length, a wait past a day, a plain cut.
 pub(crate) struct Written {
     pub info: Vec<u8>,
     pub dropped: bool,
     pub sound: bool,
     pub rounded: bool,
     pub shortened: bool,
+    pub cut: bool,
 }

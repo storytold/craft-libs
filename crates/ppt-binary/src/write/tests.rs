@@ -1303,3 +1303,163 @@ fn cell_rectangles_on_top_of_each_other_stay_a_group() {
     let t = crate::table::from_shapes(&[under, right[0].clone(), tall, right[1].clone()], None).expect("a table");
     assert!(t.n_rows() == 2 && t.rows[1].cells[0].v_merge, "{:?}", t.rows);
 }
+
+#[test]
+fn unknown_presets_and_non_solid_lines_are_named() {
+    let mut p = deck();
+    let rect = Arc::make_mut(&mut p.slides[0]).shapes.iter_mut().find(|sh| sh.id == ShapeId(1003)).unwrap();
+    rect.geom = craft_pptx::Geom::Preset { name: "aPresetFromTheFuture".into(), adj: vec![] };
+    let mut line = Line::solid(ColorRef::rgb(Rgba::rgb(0, 0, 0)), 2.0);
+    let stop = |pos: f64, r: u8| craft_pptx::style::GradientStop { pos, color: ColorRef::rgb(Rgba::rgb(r, 0, 0)) };
+    line.fill = Some(Fill::Gradient(craft_pptx::style::Gradient {
+        stops: vec![stop(0.0, 255), stop(1.0, 0)],
+        shape: None,
+        flip: None,
+        rotate_with_shape: Some(true),
+        tile: [0.0; 4],
+    }));
+    rect.line = Some(line);
+    let (_, lost) = crate::export_report(&p).unwrap();
+    for want in ["(written as rectangles): aPresetFromTheFuture", "gradient, pattern and picture lines"] {
+        assert!(lost.iter().any(|l| l.contains(want)), "{want}: {lost:?}");
+    }
+}
+
+#[test]
+fn gradient_settings_the_format_cannot_hold_are_named() {
+    use craft_pptx::style::{Gradient, GradientFlip, GradientShape, GradientStop};
+    let stops = vec![
+        GradientStop { pos: 0.0, color: ColorRef::rgb(Rgba::rgb(255, 0, 0)) },
+        GradientStop { pos: 1.0, color: ColorRef::rgb(Rgba::rgb(0, 0, 255)) },
+    ];
+    let plain = Gradient {
+        stops,
+        shape: Some(GradientShape::Linear { angle: 90.0, scaled: true }),
+        flip: Some(GradientFlip::None),
+        rotate_with_shape: Some(true),
+        tile: [0.0; 4],
+    };
+    let path = |focus| Some(GradientShape::Path { path: "circle".into(), focus });
+    let cases = [
+        (Gradient { flip: Some(GradientFlip::X), ..plain.clone() }, "gradient flips and tile boxes"),
+        (Gradient { tile: [0.0, 0.0, -1.0, -1.0], ..plain.clone() }, "gradient flips and tile boxes"),
+        (Gradient { rotate_with_shape: Some(false), ..plain.clone() }, "keep their angle when the shape turns"),
+        (Gradient { shape: path([0.0, 0.0, 1.0, 1.0]), ..plain.clone() }, "path gradients centred off the middle"),
+        (Gradient { shape: Some(GradientShape::Linear { angle: 45.0, scaled: true }), ..plain.clone() }, "scaled linear gradient angles"),
+    ];
+    let with = |g: Gradient| {
+        let mut p = deck();
+        let rect = Arc::make_mut(&mut p.slides[0]).shapes.iter_mut().find(|sh| sh.id == ShapeId(1003)).unwrap();
+        rect.fill = Some(Fill::Gradient(g));
+        crate::export_report(&p).unwrap().1
+    };
+    for (g, want) in cases {
+        let lost = with(g);
+        assert!(lost.iter().any(|l| l.contains(want)), "{want}: {lost:?}");
+    }
+    // Scaling a right angle and a centred path change nothing.
+    assert!(with(plain.clone()).is_empty());
+    assert!(with(Gradient { shape: path([0.5; 4]), ..plain }).is_empty());
+}
+
+#[test]
+fn long_shape_names_are_cut_outside_a_surrogate_pair() {
+    let mut p = deck();
+    let rect = Arc::make_mut(&mut p.slides[0]).shapes.iter_mut().find(|sh| sh.id == ShapeId(1003)).unwrap();
+    rect.name = format!("{}\u{1F600}", "n".repeat(1023));
+    rect.descr = format!("{}\u{1F600}tail", "d".repeat(1022));
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("shape names and descriptions past 1024")), "{lost:?}");
+    let back = read(&bytes);
+    let sh = find(&back.slides[0], |sh| sh.name.starts_with('n'));
+    assert_eq!(sh.name, "n".repeat(1023), "the half pair at the limit is left out");
+    assert_eq!(sh.descr, format!("{}\u{1F600}", "d".repeat(1022)));
+}
+
+#[test]
+fn bullets_the_format_cannot_hold_are_named() {
+    let bullet_of = |char: &str| {
+        let mut p = deck();
+        let tb = Arc::make_mut(&mut p.slides[0]).shapes.iter_mut().find(|sh| sh.id == ShapeId(1002)).unwrap();
+        tb.text.as_mut().unwrap().paragraphs[1].props.bullet = Some(Bullet::Char { char: char.into() });
+        let (bytes, lost) = crate::export_report(&p).unwrap();
+        let back = read(&bytes);
+        let t = find(&back.slides[0], |sh| sh.name == "Shape 1002").text.clone().unwrap();
+        (t.paragraphs[1].props.bullet.clone(), lost)
+    };
+    let (bullet, lost) = bullet_of("\u{1F600}");
+    assert_eq!(bullet, Some(Bullet::Char { char: "•".into() }));
+    assert!(lost.iter().any(|l| l.contains("past U+FFFF")), "{lost:?}");
+    let (bullet, lost) = bullet_of("»>");
+    assert_eq!(bullet, Some(Bullet::Char { char: "»".into() }));
+    assert!(lost.iter().any(|l| l.contains("more than one character")), "{lost:?}");
+}
+
+#[test]
+fn a_slide_show_set_to_a_missing_custom_show_is_named() {
+    let mut p = deck();
+    p.show.custom_show = Some("Gone".into());
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("custom show the presentation lacks")), "{lost:?}");
+    assert_eq!(read(&bytes).show.custom_show, None);
+}
+
+#[test]
+fn notes_text_takes_the_notes_masters_scheme_colours() {
+    let mut p = deck();
+    let mut nm = (*p.masters[0]).clone();
+    nm.shapes.clear();
+    nm.layouts.clear();
+    nm.theme.colors.colors = [Rgba::rgb(9, 99, 199); 12];
+    p.notes_master = Some(Arc::new(nm));
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.notes = TextBody {
+        paragraphs: vec![Paragraph {
+            runs: vec![Run::with("Note", RunProps { fill: Some(Fill::solid(ColorRef::rgb(Rgba::rgb(1, 2, 3)))), ..Default::default() })],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut bytes = crate::export(&p).unwrap();
+    // The run's colour as the second scheme colour (text), as PowerPoint writes it.
+    let at = bytes.windows(4).position(|w| w == [1, 2, 3, 0xFE]).unwrap();
+    assert!(!bytes[at + 4..].windows(4).any(|w| w == [1, 2, 3, 0xFE]), "one notes run colour");
+    bytes[at..at + 4].copy_from_slice(&[1, 0, 0, 0x08]);
+    let back = read(&bytes);
+    let run = &back.slides[0].notes.paragraphs[0].runs[0];
+    assert_eq!(run.props.fill, Some(Fill::solid(ColorRef::rgb(Rgba::rgb(9, 99, 199)))));
+}
+
+#[test]
+fn long_sound_names_are_cut_outside_a_surrogate_pair() {
+    let mut p = deck();
+    let stem = format!("{}\u{1F600}", "s".repeat(254));
+    let chime = p.add_media(&format!("{stem}.wav"), "audio/wav", wav(8)).unwrap();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.transition = Some(craft_pptx::Transition { kind: "fade".into(), duration_ms: 750, sound: Some(chime), ..Default::default() });
+    let back = read(&crate::export(&p).unwrap());
+    let media = back.media(back.slides[0].transition.as_ref().unwrap().sound.unwrap()).unwrap();
+    assert!(media.name.starts_with(&"s".repeat(254)), "{}", media.name);
+    assert!(!media.name.contains('\u{FFFD}') && !media.name.contains('\u{1F600}'), "the half pair at the limit is left out: {}", media.name);
+}
+
+#[test]
+fn a_plain_cut_transition_is_named() {
+    let mut p = deck();
+    let cut = |option: &str| craft_pptx::Transition {
+        kind: "cut".into(),
+        option: option.into(),
+        duration_ms: 500,
+        advance_on_click: true,
+        ..Default::default()
+    };
+    Arc::make_mut(&mut p.slides[0]).transition = Some(cut(""));
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("plain cut")), "{lost:?}");
+    assert_eq!(read(&bytes).slides[0].transition, None);
+    // Through black has an effect of its own.
+    Arc::make_mut(&mut p.slides[0]).transition = Some(cut("throughBlack"));
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.is_empty(), "{lost:?}");
+    assert_eq!(read(&bytes).slides[0].transition.as_ref().map(|t| t.option.as_str()), Some("throughBlack"));
+}
