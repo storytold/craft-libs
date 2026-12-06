@@ -111,6 +111,40 @@ fn cmyk_builder_inverts_ink() {
 }
 
 #[test]
+fn gray_and_cmyk_composites_are_matted_on_white() {
+    // Gray: black at half coverage, then fully transparent black.
+    let gray = vec![0, 128, 0, 0];
+    let mut b = PsdBuilder::new(2, 1).color_mode(ColorMode::Grayscale);
+    b.push_layer(LayerSpec::new("g", 0, 0, 2, 1, PixelData::GrayA8(gray.clone())));
+    b.composite(PixelData::GrayA8(gray));
+    let f = built(&b);
+    // Stored over white: a middle gray where half covered, the color kept where transparent.
+    assert_eq!(&f.decode_merged().unwrap()[..2], &[127, 0]);
+    assert_eq!(f.composite_rgba8().unwrap().data, [0, 0, 0, 128, 0, 0, 0, 0], "the matte comes off");
+    let p = f.composite_f32().unwrap().data[0];
+    assert!(p[..3].iter().all(|c| c.abs() < 0.01) && (p[3] - 128.0 / 255.0).abs() < 1e-6, "{p:?}");
+
+    // CMYK: black ink at half coverage, as ink on white paper (stored inverted).
+    let ink = vec![0, 0, 0, 255, 128];
+    let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Cmyk);
+    b.push_layer(LayerSpec::new("c", 0, 0, 1, 1, PixelData::Cmyka8(ink.clone())));
+    b.composite(PixelData::Cmyka8(ink));
+    let f = built(&b);
+    assert_eq!(&f.decode_merged().unwrap()[..4], &[255, 255, 255, 127], "half the ink");
+    assert_eq!(f.composite_rgba8().unwrap().data, [0, 0, 0, 128], "full black under half alpha");
+    let p = f.composite_f32().unwrap().data[0];
+    assert!(p[..3].iter().all(|c| c.abs() < 0.01), "{p:?}");
+
+    // 16-bit gray is matted at its own depth.
+    let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Grayscale).depth(16);
+    b.push_layer(LayerSpec::new("g", 0, 0, 1, 1, PixelData::GrayA16(vec![0, 32768])));
+    b.composite(PixelData::GrayA16(vec![0, 32768]));
+    let f = built(&b);
+    assert_eq!(&f.decode_merged().unwrap()[..2], &32767u16.to_be_bytes());
+    assert_eq!(f.composite_rgba8().unwrap().data, [0, 0, 0, 128]);
+}
+
+#[test]
 fn cmyk16_builder() {
     let px = vec![0u16, 0, 0, 0, 65535];
     let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Cmyk).depth(16);
