@@ -450,7 +450,7 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     let off = cx.variant_look();
     let (icon, text) = (&cx.tokens.size.icon, &cx.tokens.color.text);
     let (side, rest) = match cx.glyph_role() {
-        GlyphRole::Tool => (icon.md, None),
+        GlyphRole::Tool | GlyphRole::Header => (icon.md, None),
         GlyphRole::ToolRail => (icon.lg, Some(text.muted)),
         GlyphRole::PanelRail => (cx.glyph(), Some(text.faint)),
         GlyphRole::Compact | GlyphRole::Lead => (icon.glyph_sm, None),
@@ -459,7 +459,12 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     let fixed = matches!(cx.glyph_role(), GlyphRole::Compact | GlyphRole::Lead);
     let side = if fixed { side } else { super::small_icon(cx, side) };
     // A lead slot's button is its glyph's square: the slot before a field's label is a glyph wide.
-    let square = if cx.glyph_role() == GlyphRole::Lead { side } else { super::row_height(cx, cx.control().height) };
+    let square = match cx.glyph_role() {
+        GlyphRole::Lead => side,
+        // A header's quick action stands its glyph and a control's padding on each side.
+        GlyphRole::Header => side + 2.0 * cx.tokens.space.pad.control,
+        _ => super::row_height(cx, cx.control().height),
+    };
     let mut ink = off.text.clone();
     if let Some(rest) = rest {
         ink.off.rest = cx.color(rest);

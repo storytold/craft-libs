@@ -45,6 +45,9 @@ pub enum GlyphRole {
     /// `size.icon.glyph_sm`, and the button is that glyph's square, so the slot stays a glyph wide; a toggle there
     /// shows on by lighting its glyph in the accent ink.
     Lead,
+    /// The quick actions at the end of an app's header bar, roomier than a control's (FilmCraft's): `size.icon.md`,
+    /// and the button is that glyph's square with `space.pad.control` round it.
+    Header,
 }
 
 /// What `fn style` gets. Tokens are read here and nowhere else.

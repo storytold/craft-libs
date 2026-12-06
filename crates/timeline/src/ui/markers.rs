@@ -220,6 +220,9 @@ pub struct MarkerStripStyle {
     /// The width of a range marker's end cap.
     cap: f32,
     radius: CornerRadius,
+    /// The flag's point: its sides at 45 degrees under [`TimelineLook::Video`](super::TimelineLook::Video), as
+    /// production's flags, else at [`MARKER_POINT`] of the height.
+    square_tip: bool,
 }
 
 /// A marker drag under way: which marker, whether it sets the duration, and the marker's start and duration when it
@@ -378,10 +381,11 @@ impl<'a> MarkerStrip<'a> {
         (left >= clip.left()).then_some(left)
     }
 
-    /// The flag's outline: a tab `width` wide pointing down at `x`, `height` tall from `top`.
-    fn flag(x: f32, top: f32, width: f32, height: f32) -> Vec<Pos2> {
+    /// The flag's outline: a tab `width` wide pointing down at `x`, `height` tall from `top`, its point at
+    /// [`MARKER_POINT`] of the height, or with `square_tip` with sides at 45 degrees.
+    fn flag(x: f32, top: f32, width: f32, height: f32, square_tip: bool) -> Vec<Pos2> {
         let half = width / 2.0;
-        let point = top + height * MARKER_POINT;
+        let point = if square_tip { top + (height - half).max(0.0) } else { top + height * MARKER_POINT };
         vec![pos2(x - half, top), pos2(x + half, top), pos2(x + half, point), pos2(x, top + height), pos2(x - half, point)]
     }
 }
@@ -412,6 +416,7 @@ impl Component for MarkerStrip<'_> {
             cap_gap: tokens.space.gap.tight,
             cap: tokens.stroke.medium,
             radius: cx.field().radius,
+            square_tip: cx.env::<super::TimelineLook>() == super::TimelineLook::Video,
         }
     }
 
@@ -625,7 +630,7 @@ impl Component for MarkerStrip<'_> {
         for &(marker, start, length) in &placed {
             let x = axis.x_of(start, rect.left());
             let color = DataColor::new(paint_of(marker));
-            draw.data_fill(&PaintShape::Polygon(Self::flag(x, rect.top(), style.flag_width, height)), color);
+            draw.data_fill(&PaintShape::Polygon(Self::flag(x, rect.top(), style.flag_width, height, style.square_tip)), color);
             if length > Tick::ZERO {
                 let end = axis.x_of(start + length, rect.left());
                 let cap = Rect::from_min_max(pos2(end - style.cap / 2.0, rect.top()), pos2(end + style.cap / 2.0, rect.top() + height));
@@ -640,7 +645,7 @@ impl Component for MarkerStrip<'_> {
             if let Some(at) = pulled.at {
                 let x = axis.x_of(at, rect.left());
                 draw.data_fill(
-                    &PaintShape::Polygon(Self::flag(x, rect.top(), style.flag_width, height)),
+                    &PaintShape::Polygon(Self::flag(x, rect.top(), style.flag_width, height, style.square_tip)),
                     DataColor::new(tint(MarkerColor::default())),
                 );
             }
