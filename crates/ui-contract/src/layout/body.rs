@@ -758,6 +758,9 @@ pub(crate) fn report_shrink(
     whole_least: Option<(f32, f32)>,
     (cut_first, rank): (bool, Option<u8>),
 ) {
+    if let Some((_, least)) = whole_least {
+        layout_memory::emit_unit_least(ctx, leaf, ideal, least);
+    }
     let (whole, least) = whole_least.map_or((ideal, ideal), |(whole, least)| (whole.min(ideal), least.min(ideal)));
     let widths = ShrinkUnit { ideal, least: least.min(whole) };
     let leaf = Reported { leaf, took, widths, whole, body: whole_least.is_none(), cut_first, rank, levels: Vec::new() };
@@ -1131,6 +1134,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         inner
     };
     if !measure::active(&ctx) {
+        layout_memory::touch_leasts(&ctx, id);
         return child::block(ui, None, layout, |ui| sweep(ui, Shrink::Apply(id), &mut body)).0;
     }
     let room = shrink_room(ui, place);
@@ -1162,17 +1166,34 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     });
     let again = again || probe;
     if probe {
-        #[cfg(feature = "testing")]
-        measure::count_least(&ctx, id);
-        pass_state::with::<LeastReports, _>(&ctx, |reports| reports.0.insert(id, IdMap::default()));
-        crate::contract::keeping_ids(&ctx, || {
-            layout_memory::probing(&ctx, || {
-                let mut least = laid_out_child(ui, layout);
-                sweep(&mut least, Shrink::Least(id), &mut body);
-            });
-            ((), true)
-        });
-        let leasts = pass_state::with::<LeastReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
+        // The leasts a probe found serve again while nothing they depend on changed: the row's room and inputs, its
+        // units' ideal and least widths, and its body units' content as their measuring runs in the counting sweep
+        // found it. Content that shows only in the probe is not part of that, so leasts it took part in are not kept.
+        let units: Vec<(Id, f32, f32, bool)> = leaves.iter().map(|leaf| (leaf.leaf, leaf.widths.ideal, leaf.widths.least, leaf.body)).collect();
+        let key = layout_memory::least_key(&ctx, (room, fixed), inherited, &units);
+        let kept = key.as_ref().and_then(|key| layout_memory::kept_leasts(&ctx, id, key));
+        let leasts = match kept {
+            Some(leasts) => leasts,
+            None => {
+                #[cfg(feature = "testing")]
+                measure::count_least(&ctx, id);
+                pass_state::with::<LeastReports, _>(&ctx, |reports| reports.0.insert(id, IdMap::default()));
+                let bodies: Vec<Id> = leaves.iter().filter(|leaf| leaf.body).map(|leaf| leaf.leaf).collect();
+                let seen = crate::contract::keeping_ids(&ctx, || {
+                    let seen = layout_memory::probing(&ctx, || {
+                        let mut least = laid_out_child(ui, layout);
+                        sweep(&mut least, Shrink::Least(id), &mut body);
+                        layout_memory::probe_seen(&ctx, &bodies)
+                    });
+                    (seen, true)
+                });
+                let leasts = pass_state::with::<LeastReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
+                if let Some(key) = key.filter(|key| key.covers(&seen)) {
+                    layout_memory::keep_leasts(&ctx, id, key, leasts.clone());
+                }
+                leasts
+            }
+        };
         for leaf in leaves.iter_mut().filter(|leaf| leaf.body) {
             if let Some(least) = leasts.get(&leaf.leaf) {
                 leaf.widths.least = least.min(leaf.widths.ideal);

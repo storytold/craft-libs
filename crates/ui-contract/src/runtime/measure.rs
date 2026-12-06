@@ -109,6 +109,8 @@ struct RowBuilds {
 struct LeastRuns {
     pass: u64,
     runs: Vec<(Id, u32)>,
+    /// How many such sweeps all the passes so far ran.
+    total: u64,
 }
 
 /// Runs `f` as a measuring run, for code outside the framework that measures before it shows (an app that sizes a rect
@@ -465,8 +467,9 @@ pub(crate) fn count_least(ctx: &Context, id: Id) {
     let pass = ctx.cumulative_pass_nr();
     store::with::<LeastRuns, _>(ctx, |log| {
         if log.pass != pass {
-            *log = LeastRuns { pass, runs: Vec::new() };
+            *log = LeastRuns { pass, runs: Vec::new(), total: log.total };
         }
+        log.total += 1;
         match log.runs.iter_mut().find(|(row, _)| *row == id) {
             Some((_, count)) => *count += 1,
             None => log.runs.push((id, 1)),
@@ -478,6 +481,12 @@ pub(crate) fn count_least(ctx: &Context, id: Id) {
 #[cfg(feature = "testing")]
 pub fn least_runs(ctx: &Context) -> Vec<(Id, u32)> {
     store::with::<LeastRuns, _>(ctx, |log| log.runs.clone())
+}
+
+/// How many sweeps that ask a row's body units for their least widths all the passes so far ran.
+#[cfg(feature = "testing")]
+pub fn least_runs_total(ctx: &Context) -> u64 {
+    store::with::<LeastRuns, _>(ctx, |log| log.total)
 }
 
 /// How a memoized view, or a scrolled `Lazy` child, took part in a pass.

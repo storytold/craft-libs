@@ -142,6 +142,166 @@ fn a_nested_body_can_have_different_children_in_its_least_probe() {
     assert!(saw.iter().any(|width| width.is_finite()) && saw.iter().any(|width| !width.is_finite()), "observed {saw:?}");
 }
 
+/// A leaf whose ideal and least widths the test sets.
+#[derive(Component)]
+struct Demand {
+    #[common]
+    common: Common,
+    widths: Rc<Cell<(f32, f32)>>,
+}
+
+impl Component for Demand {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: DemandStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let (ideal, least) = self.widths.get();
+        Vec2::new(if cx.proposal == Proposal::Min { least } else { ideal }, LINE)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// The width the short row of `nested_short_rows` gets: less than its units ask for, more than their leasts.
+const ROOM: f32 = 280.0;
+
+/// A page holding a short row and, under it, a block `below` tall. The row holds a row that holds a `Demand` and a row
+/// holding one in turn, beside a block; the middle row also holds a block `unbounded` wide when it runs with no room.
+/// Returns the rects the real run gave the `Demand`s and the row's block.
+fn nested_short_rows(widths: Rc<Cell<(f32, f32)>>, below: Rc<Cell<f32>>, unbounded: Rc<Cell<f32>>) -> (Fixture, Rc<RefCell<Vec<Rect>>>) {
+    let rects = Rc::new(RefCell::new(Vec::new()));
+    let shown = Rc::clone(&rects);
+    let fixture = Fixture::new(move |ui| {
+        let seen = RefCell::new(Vec::new());
+        let note = |ui: &Ui, rect: Rect| {
+            if !is_measuring(ui.ctx()) {
+                seen.borrow_mut().push(rect);
+            }
+        };
+        Panel::new().layout(BodyLayout::stack()).sizing(Sizing::FillWidth).id_salt("page").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+                Panel::new().layout(BodyLayout::row()).id_salt("middle").show(ui, |ui, _| {
+                    if !ui.available_rect_before_wrap().width().is_finite() && unbounded.get() > 0.0 {
+                        Block::new(Vec2::new(unbounded.get(), LINE)).show(ui);
+                    }
+                    let a = Demand { common: Common::new(), widths: Rc::clone(&widths) }.id_salt("a").show(ui).rect;
+                    note(ui, a);
+                    Panel::new().layout(BodyLayout::row()).id_salt("inner").show(ui, |ui, _| {
+                        let b = Demand { common: Common::new(), widths: Rc::clone(&widths) }.id_salt("b").show(ui).rect;
+                        note(ui, b);
+                    });
+                });
+                let block = Block::new(Vec2::new(180.0, LINE)).show(ui).rect;
+                note(ui, block);
+            });
+            Block::new(Vec2::new(40.0, below.get())).show(ui);
+        });
+        *shown.borrow_mut() = seen.into_inner();
+    });
+    (fixture, rects)
+}
+
+#[trial]
+fn a_short_row_takes_its_kept_leasts_while_its_units_are_unchanged() {
+    let (widths, below) = (Rc::new(Cell::new((100.0, 10.0))), Rc::new(Cell::new(LINE)));
+    let (mut fixture, _) = nested_short_rows(Rc::clone(&widths), Rc::clone(&below), Rc::new(Cell::new(0.0)));
+    let probes = |fixture: &Fixture| craft_ui::testing::shrink_least_runs_total(fixture.ctx());
+    fixture.room(Vec2::new(ROOM, 300.0)).settle();
+    let first = probes(&fixture);
+    assert!(first > 0, "the first measure probes the row's leasts");
+    below.set(2.0 * LINE);
+    fixture.idle(1).settle();
+    assert_eq!(probes(&fixture), first, "the page measures again with the row's units unchanged, and the row takes its kept leasts");
+    widths.set((100.0, 12.0));
+    below.set(LINE);
+    fixture.idle(1).settle();
+    assert!(probes(&fixture) > first, "a unit whose content measures otherwise probes again");
+}
+
+#[trial]
+fn kept_leasts_lay_out_a_short_row_as_a_fresh_probe_does() {
+    let (below, unbounded) = (Rc::new(Cell::new(LINE)), Rc::new(Cell::new(0.0)));
+    let (mut fixture, rects) = nested_short_rows(Rc::new(Cell::new((100.0, 10.0))), Rc::clone(&below), Rc::clone(&unbounded));
+    fixture.room(Vec2::new(ROOM, 300.0)).settle();
+    below.set(2.0 * LINE);
+    fixture.idle(1).settle();
+    let kept = rects.borrow().clone();
+    craft_ui::testing::forget_measurements(fixture.ctx());
+    fixture.idle(1).settle();
+    let [_, _, block] = kept[..] else { panic!("three rects: {kept:?}") };
+    assert!(block.max.x <= ROOM + SLACK, "the row narrows the middle row to fit: {kept:?}");
+    assert_eq!(kept, *rects.borrow(), "the kept leasts give the rects a fresh probe gives");
+}
+
+#[trial]
+fn kept_leasts_follow_content_that_shows_only_with_no_room() {
+    // The middle row's least with the wide block is more than the room the row leaves it, and with the narrow one less.
+    let (below, unbounded) = (Rc::new(Cell::new(LINE)), Rc::new(Cell::new(90.0)));
+    let (mut fixture, rects) = nested_short_rows(Rc::new(Cell::new((100.0, 10.0))), Rc::clone(&below), Rc::clone(&unbounded));
+    fixture.room(Vec2::new(ROOM, 300.0)).settle();
+    unbounded.set(20.0);
+    below.set(2.0 * LINE);
+    fixture.idle(1).settle();
+    let kept = rects.borrow().clone();
+    craft_ui::testing::forget_measurements(fixture.ctx());
+    fixture.idle(1).settle();
+    let [_, _, block] = kept[..] else { panic!("three rects: {kept:?}") };
+    assert!(block.max.x <= ROOM + SLACK, "the row narrows the middle row to fit: {kept:?}");
+    assert_eq!(kept, *rects.borrow(), "the kept leasts give the rects a fresh probe gives");
+}
+
+#[trial]
+fn kept_leasts_follow_content_that_starts_showing_only_with_no_room() {
+    let (below, unbounded) = (Rc::new(Cell::new(LINE)), Rc::new(Cell::new(0.0)));
+    let (mut fixture, rects) = nested_short_rows(Rc::new(Cell::new((100.0, 10.0))), Rc::clone(&below), Rc::clone(&unbounded));
+    fixture.room(Vec2::new(ROOM, 300.0)).settle();
+    unbounded.set(50.0);
+    below.set(2.0 * LINE);
+    fixture.idle(1).settle();
+    let kept = rects.borrow().clone();
+    craft_ui::testing::forget_measurements(fixture.ctx());
+    fixture.idle(1).settle();
+    let [_, _, block] = kept[..] else { panic!("three rects: {kept:?}") };
+    assert!(block.max.x <= ROOM + SLACK, "the row narrows the middle row to fit: {kept:?}");
+    assert_eq!(kept, *rects.borrow(), "the kept leasts give the rects a fresh probe gives");
+}
+
+#[trial]
+fn a_short_row_probes_again_when_only_a_direct_leaf_least_changes() {
+    let (side, below) = (Rc::new(Cell::new((180.0, 180.0))), Rc::new(Cell::new(LINE)));
+    let (page_side, page_below) = (Rc::clone(&side), Rc::clone(&below));
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().layout(BodyLayout::stack()).sizing(Sizing::FillWidth).id_salt("page").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+                Panel::new().layout(BodyLayout::row()).id_salt("middle").show(ui, |ui, _| {
+                    Demand { common: Common::new(), widths: Rc::new(Cell::new((150.0, 10.0))) }.id_salt("a").show(ui);
+                });
+                Demand { common: Common::new(), widths: Rc::clone(&page_side) }.id_salt("side").show(ui);
+            });
+            Block::new(Vec2::new(40.0, page_below.get())).show(ui);
+        });
+    });
+    let probes = |fixture: &Fixture| craft_ui::testing::shrink_least_runs_total(fixture.ctx());
+    fixture.room(Vec2::new(ROOM, 300.0)).settle();
+    let first = probes(&fixture);
+    assert!(first > 0, "the first measure probes the row's leasts");
+    side.set((180.0, 150.0));
+    below.set(2.0 * LINE);
+    fixture.idle(1).settle();
+    assert!(probes(&fixture) > first, "a direct leaf whose least alone changed makes the row probe again");
+}
+
 /// How many ideal measures a `Wrap` answered in measuring runs, without a room and in one.
 #[derive(Default)]
 struct Measures {
