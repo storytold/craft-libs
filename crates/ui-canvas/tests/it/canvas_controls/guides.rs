@@ -100,6 +100,36 @@ fn a_command_press_takes_a_guide_when_the_guides_are_not_interactive() {
     assert_eq!(fixture.tool().presses, 3, "the press reaches the tool");
 }
 
+#[trial]
+fn shift_dragging_new_and_existing_guides_respects_master_snap() {
+    let mut options = SnapOptions::default();
+    for (created, moved) in [(300.0, 330.0), (303.0, 327.0)] {
+        let guides: Shared<Vec<Guide>> = Rc::default();
+        let shown = Rc::clone(&guides);
+        let view = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&view);
+        let snap = Snap::new(Arc::new(SnapTargets::new()), options);
+        let origin = Rc::new(RefCell::new(Point::ZERO));
+        let mut fixture = ToolFixture::with_rulers("Document", Recorder::default(), view_at(1.0), snap, origin, move |ui, cx| {
+            seen.set(craft_ui::canvas::canvas_space(&cx.env).map(|space| space.view));
+            let _ = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *shown.borrow_mut())).interactive(true).bounds(BOUNDS).show_at(ui, cx.rect);
+        });
+        fixture.fixture().room(Vec2::new(700.0, 500.0)).settle();
+        let document = view.get().expect("the guide control has a canvas view");
+        let screen = |x, y| document.to_screen(Point::new(x, y));
+        let top = pos2(screen(300.0, 303.0).x, fixture.canvas().rect.min.y + 4.0);
+
+        drag_with(&mut fixture, Modifiers::SHIFT, top, screen(300.0, 303.0));
+        let created_guide = at(&guides, Axis::X, created).expect("ruler drag follows the master Snap switch");
+
+        drag_with(&mut fixture, Modifiers::SHIFT, screen(400.0, created), screen(400.0, 327.0));
+        let moved_guide = at(&guides, Axis::X, moved).expect("an existing guide follows the same switch");
+        assert_eq!(moved_guide.key, created_guide.key);
+        assert_eq!(guides.borrow().len(), 1);
+        options.on = false;
+    }
+}
+
 // A guide drag's reading comes from the note on the guides' running gesture, read by the canvas id outside the pass:
 // the dragged guide's axis and position while the drag runs, nothing once the release commits it or Escape cancels it.
 #[trial]
