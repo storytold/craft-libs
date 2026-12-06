@@ -967,6 +967,11 @@ impl FooterBar {
             // places that group by its probes.
             self.props.layout = self.props.layout.clone().wrap(true);
         }
+        if matches!(content, Content::Buttons(_)) && !column && leading.is_some() {
+            // The leading controls hold the start edge; the buttons' group stands at the end edge, the room between them
+            // held in the flow (`show_end_group`).
+            self.props.layout = self.props.layout.clone().align(RowAlign::Start);
+        }
         if matches!(content, Content::Buttons(_)) && !column && leading.is_none() && Env::of(ui).get::<DialogFooterLook>() == DialogFooterLook::Start
         {
             // The row of buttons stands at the start edge, across the width the dialog gives it: it wraps only where
@@ -1009,7 +1014,7 @@ impl FooterBar {
                     }
                     show_actions(ui, actions, 0..start, &mut shown, base, key);
                     if start < actions.len() {
-                        show_end_group(ui, bar, end, |ui| show_actions(ui, actions, from_end(), &mut shown, base, key));
+                        show_end_group(ui, bar, end, false, |ui| show_actions(ui, actions, from_end(), &mut shown, base, key));
                     }
                 } else {
                     show_actions(ui, actions, from_end(), &mut shown, None, key);
@@ -1118,7 +1123,7 @@ impl FooterBar {
                     if !probe {
                         led = Some(ran);
                     }
-                    show_end_group(ui, bar, end, |ui| place(ui, &mut shown, base, probe));
+                    show_end_group(ui, bar, end, true, |ui| place(ui, &mut shown, base, probe));
                 } else {
                     place(ui, &mut shown, None, false);
                 }
@@ -1303,7 +1308,11 @@ fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading:
 /// Shows the end group of a bar with leading controls, `body`, in a row that fills the rest of the bar's line and sits
 /// at its end edge, as `end` lays it out. The probe takes the group's place on one line instead: as long as the group
 /// is on one line, measured, with nothing shown.
-fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: impl FnMut(&mut Ui)) {
+///
+/// With `held_apart`, a group on one line keeps the room between itself and the leading controls in the bar's flow in
+/// the real run, as wide as the line leaves past the group's width last pass: a bar its dialog sizes from its content gives a filling
+/// row no more than its own width, so without it the group and the leading controls would stand together at one edge.
+fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: bool, mut body: impl FnMut(&mut Ui)) {
     match end {
         EndGroup::Probe(ran_past, _) => {
             let room = ui.max_rect();
@@ -1331,7 +1340,23 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: im
             });
         }
         EndGroup::Show { wraps } => {
-            Row::new().fill_width().align(RowAlign::End).wrap(wraps).show(ui, |ui, _| body(ui));
+            let width_id = bar.id.with("footer.end_width");
+            // Only the real run holds the room: a measuring run that held it would widen a dialog sized from its content
+            // to the room it was offered, pass after pass.
+            if held_apart && !wraps && !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx()) {
+                let last = ui.ctx().data(|data| data.get_temp::<f32>(width_id)).unwrap_or(0.0);
+                let room = ui.max_rect().right() - ui.cursor().left();
+                let gap = ui.spacing().item_spacing.x;
+                let apart = room - last - gap;
+                if room.is_finite() && last > 0.0 && apart > 0.5 {
+                    let _ = crate::layout::place_in_flow(ui, Vec2::new(apart, 0.0));
+                }
+            }
+            let shown = Row::new().fill_width().align(RowAlign::End).wrap(wraps).show(ui, |ui, _| body(ui));
+            if held_apart && !ui.is_sizing_pass() {
+                let width = shown.output.rect.width();
+                ui.ctx().data_mut(|data| data.insert_temp(width_id, width));
+            }
         }
     }
 }
