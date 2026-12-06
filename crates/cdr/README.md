@@ -29,13 +29,30 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Uniform transparency (version 13 on) and its merge mode | the shape's opacity and blend mode |
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
 | Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. A bitmap that several objects show is read once |
+| Artistic and paragraph text of versions 7 to 15 (`txsm`), with the fonts (`font`) and the font, size and alignment each paragraph's style gives | text from a point, or in a frame of its width and height; paragraphs with their alignment; runs of characters with their font name, size, weight, italic, fill and outline |
 
-Text, bitmaps before version 6 and in other color models, linked groups (blends, contours, brush
-strokes), B-spline curves, fountain, pattern, texture and PostScript fills, outline arrowheads,
-lenses, transparency other than uniform transparency of version 13 and later, merge modes without
-a VectorCraft blend mode, and groups that a bitmap would clip are not read; the drawing's
-`warnings` name each kind it held. Drawings of versions after 27 are refused, and so are packages
-that are encrypted, ZIP64 archives or split across files.
+In text, a byte reads in the code page of its font's character set, and a carriage return becomes
+a line break. The symbol set (2) reads its bytes from 0x80 as the private-use characters U+F080 to
+U+F0FF. The multibyte sets (Japanese, Korean and Chinese) are not decoded: their bytes from 0x80
+read as Windows-1252, with the unsupported-objects warning, also in a font name before version 12.
+A size that is not above 0, in a character style or a paragraph style, is damage. Paragraph spacing
+and the case (all capitals, small capitals) are not read and not reported. Tabs, bullets,
+hyphenation, drop caps, indents, underlines, overlines, strikethrough, superscript and subscript
+are not read and are reported with the unsupported-objects warning. Text set along a path is read
+as straight text, and characters that their style turns or shifts are read in place, with the
+unsupported-objects warning; a text object whose list holds no `txsm` chunk is left out with that
+warning.
+
+Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
+linked groups (blends, contours, brush strokes), B-spline curves, fountain, pattern, texture and
+PostScript fills, outline arrowheads, lenses, transparency other than uniform transparency of
+version 13 and later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a
+text object would clip are not read; the drawing's
+`warnings` name each kind it held. Its `left_out` counts the text, bitmaps, linked groups and
+objects of other types left out, and the clipping containers, bitmaps and text objects that lost
+what they clip: a bitmap or text object counts there when it names a group to clip that holds
+objects, whether the object itself is read or left out. Drawings of versions after 27 are refused,
+and so are packages that are encrypted, ZIP64 archives or split across files.
 
 VectorCraft reads a uniform transparency's stored value as the transparency in percent (0 opaque,
 100 clear), and a winding flag other than 0 as the nonzero fill rule. These are VectorCraft's own
@@ -104,8 +121,8 @@ sizes, layers with their names, groups, and curves with uniform fills and outlin
 holds differently from the drawing is reported, as below. Rectangles and ellipses are
 written as curves, and a clipping container as a group of its fill, the objects it clips
 (unclipped) and its outline. A rounded rectangle scaled differently along its two sides gets round
-corners, not stretched ones. Hidden layers, groups and shapes, guide and grid layers, guidelines
-and master layers are left out; opacity, blend modes, fill rules and locked states are not
+corners, not stretched ones. Hidden layers, groups and shapes, guide and grid layers, guidelines,
+master layers and text are left out; opacity, blend modes, fill rules and locked states are not
 written, desktop layers are written as drawing layers, and a spot color with no name opens as a
 process color; every use of a named spot color takes the look of its use at the strongest tint
 among the uses whose look is known. Each color entry holds the color twice: as the property list
@@ -189,9 +206,9 @@ shorter side (a radius within that is written as half), a color value, tint or o
 to 1, more than 10 dash lengths, a negative one or one that rounds past 65,535, a pattern whose
 lengths all round to 0, a name longer than 256 UTF-16 units or holding a NUL, a spot color without
 a name, at a tint that rounds to 0 percent or at a tint too low for its look to read back within
-one step of 1/255, objects on the master page's grid layer, and a guideline at the edge of the
+one step of 1/255, objects on the master page's grid layer, a guideline at the edge of the
 coordinate range with no room for a second point on it whose rounded coordinates lie within 1
-degree of its angle.
+degree of its angle, and text.
 
 ## Provenance
 
@@ -205,8 +222,8 @@ The test inputs are synthetic drawings built by `src/synth.rs` and `src/synth_cm
 
 `Limits` bounds the input size, the bytes inflated from compressed lists and package members, the
 size of one package member, the number of members, the nesting depth, the chunk count, the
-objects, the coordinates, the outline dashes, the bytes that one bitmap decodes to, and the bytes
-that all bitmaps of one read decode to, masks included. A bitmap's sizes are checked against its record's
+objects, the coordinates, the outline dashes, the bytes that one bitmap decodes to, the bytes
+that all bitmaps of one read decode to, masks included, and the paragraphs, characters and character styles of text of one read. A bitmap's sizes are checked against its record's
 bytes and these limits before its pixels are decoded. Past a limit the reader stops with an
 error or leaves the rest out with a warning; it does not recurse and does not panic. Each record
 of a version 1 or 2 file counts toward the chunk count, and the transform entries of a version 3
