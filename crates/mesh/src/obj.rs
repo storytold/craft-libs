@@ -160,6 +160,43 @@ fn index(token: &str, len: usize) -> Option<u32> {
     (0..len).contains(&value).then(|| u32::try_from(value).ok()).flatten()
 }
 
+/// The entries of one pool that the corners of `parts` use (`of` picks the pool's index from a
+/// corner), each once and in pool order. `table` is `NONE` for every entry of the pool before the
+/// call; afterwards `table[entry]` is the entry's place in the returned list. Call [`release`]
+/// when the places have been read.
+fn number_used(table: &mut Vec<u32>, pool: usize, parts: &[Part], of: fn(&Corner) -> u32) -> Vec<u32> {
+    if table.len() < pool {
+        table.resize(pool, NONE);
+    }
+    let mut used = Vec::new();
+    for i in parts.iter().flat_map(|p| p.corners.iter().map(of)) {
+        if i != NONE
+            && let Some(slot) = table.get_mut(i as usize)
+            && *slot == NONE
+        {
+            // Marked as seen; the place comes after the sort.
+            *slot = 0;
+            used.push(i);
+        }
+    }
+    used.sort_unstable();
+    for (place, i) in used.iter().enumerate() {
+        if let Some(slot) = table.get_mut(*i as usize) {
+            *slot = place as u32;
+        }
+    }
+    used
+}
+
+/// Sets the entries [`number_used`] numbered back to `NONE`, leaving the rest of the table alone.
+fn release(table: &mut [u32], used: &[u32]) {
+    for i in used {
+        if let Some(slot) = table.get_mut(*i as usize) {
+            *slot = NONE;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Object {
     name: String,
@@ -201,6 +238,11 @@ struct Reader<'a> {
     parts: usize,
     bad_lines: usize,
     data_bytes: usize,
+    /// The corners of the face line being read, kept between lines so no line allocates.
+    scratch: Vec<Corner>,
+    /// Per pool (positions, normals, UVs), as long as the pool: `NONE` except while `finish`
+    /// numbers the entries one object uses. Kept between objects, so no object scans a pool.
+    remap: [Vec<u32>; 3],
 }
 
 const NAN3: [f64; 3] = [f64::NAN; 3];
@@ -346,7 +388,14 @@ impl Reader<'_> {
     }
 
     fn face<'a>(&mut self, rest: impl Iterator<Item = &'a str>) -> Result<()> {
-        let mut corners = Vec::new();
+        let mut corners = std::mem::take(&mut self.scratch);
+        corners.clear();
+        let result = self.face_corners(rest, &mut corners);
+        self.scratch = corners;
+        result
+    }
+
+    fn face_corners<'a>(&mut self, rest: impl Iterator<Item = &'a str>, corners: &mut Vec<Corner>) -> Result<()> {
         let mut invalid = false;
         for token in rest {
             // Check before collecting tokens or corners: one line can hold millions of them.
@@ -377,7 +426,7 @@ impl Reader<'_> {
         if corners.len() != 3 || !part.face_sizes.is_empty() {
             part.face_sizes.push(corners.len() as u32);
         }
-        part.corners.extend(corners);
+        part.corners.extend_from_slice(corners);
         Ok(())
     }
 
@@ -386,7 +435,15 @@ impl Reader<'_> {
         let Some(key) = it.next() else { return Ok(()) };
         let after = line.get(key.len()..).unwrap_or("").trim();
         match key {
-            "v" => self.vertex(&it.take(6).collect::<Vec<_>>())?,
+            "v" => {
+                let mut tokens = [""; 6];
+                let mut n = 0;
+                for (slot, tok) in tokens.iter_mut().zip(it) {
+                    *slot = tok;
+                    n += 1;
+                }
+                self.vertex(tokens.get(..n).unwrap_or_default())?;
+            }
             "vt" => {
                 self.pool_room(self.vt.len(), "texture coordinates")?;
                 // `vt u` alone is a 1D coordinate; OBJ's v axis points up the image.
@@ -437,17 +494,17 @@ impl Reader<'_> {
             }
             let mut mesh = Mesh { name: object.name, parts: object.parts, ..Mesh::default() };
             // The file's order is kept within each pool.
-            let used = |of: fn(&Corner) -> u32| {
-                let mut u: Vec<u32> = mesh.parts.iter().flat_map(|p| p.corners.iter().map(of)).filter(|i| *i != NONE).collect();
-                u.sort_unstable();
-                u.dedup();
-                u
-            };
-            let (pu, nu, tu) = (used(|c| c.position), used(|c| c.normal), used(|c| c.uv));
-            let place = |u: &[u32], i: u32| if i == NONE { NONE } else { u.binary_search(&i).map_or(NONE, |k| k as u32) };
+            let [pt, nt, ut] = &mut self.remap;
+            let pu = number_used(pt, self.v.len(), &mesh.parts, |c| c.position);
+            let nu = number_used(nt, self.vn.len(), &mesh.parts, |c| c.normal);
+            let tu = number_used(ut, self.vt.len(), &mesh.parts, |c| c.uv);
+            let place = |table: &[u32], i: u32| if i == NONE { NONE } else { table.get(i as usize).copied().unwrap_or(NONE) };
             for c in mesh.parts.iter_mut().flat_map(|p| p.corners.iter_mut()) {
-                *c = Corner { position: place(&pu, c.position), normal: place(&nu, c.normal), uv: place(&tu, c.uv) };
+                *c = Corner { position: place(pt.as_slice(), c.position), normal: place(nt.as_slice(), c.normal), uv: place(ut.as_slice(), c.uv) };
             }
+            release(pt, &pu);
+            release(nt, &nu);
+            release(ut, &tu);
             mesh.positions = pu.iter().map(|i| self.v.get(*i as usize).copied().unwrap_or_default()).collect();
             if colored {
                 mesh.colors = pu.iter().map(|i| self.colors.get(*i as usize).copied().unwrap_or([1.0; 4])).collect();
@@ -504,6 +561,8 @@ pub fn read_with_options(bytes: &[u8], limits: &Limits, resolve: Resolver, optio
         parts: 0,
         bad_lines: 0,
         data_bytes: 0,
+        scratch: Vec::new(),
+        remap: [Vec::new(), Vec::new(), Vec::new()],
     };
     // A line ending in `\` continues on the next.
     let mut joined = String::new();

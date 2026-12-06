@@ -375,3 +375,128 @@ fn write_with_mtl_links_library_and_clearcoat_maps() {
     assert!(obj.contains("mtllib cube.mtl\n"));
     assert!(mtl.contains("map_Pc coat.png\n") && mtl.contains("map_Pcr coat.png\n"), "{mtl}");
 }
+
+/// A small deterministic generator, so the test needs no dependency.
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % n
+    }
+
+    /// Entry `i` of a pool of `len` entries, written 1-based or counted back from the end.
+    fn reference(&mut self, i: usize, len: usize) -> String {
+        if self.below(2) == 0 { (i + 1).to_string() } else { (i as i64 - len as i64).to_string() }
+    }
+}
+
+#[test]
+fn each_object_keeps_the_pool_entries_it_uses_in_file_order() {
+    use std::fmt::Write as _;
+    // (objects, new pool entries before each object, faces per object, has vt, has vn, group and
+    // material changes): one object on a sparse part of a big pool, objects that share and
+    // interleave entries of one pool, corners that name fewer pools than exist, many small
+    // objects, and objects whose faces fall into several parts that share pool entries.
+    let cases = [
+        (1, 1000, 40, true, true, false),
+        (4, 30, 60, true, true, false),
+        (3, 20, 30, false, false, false),
+        (3, 20, 30, true, false, false),
+        (3, 20, 30, false, true, false),
+        (300, 10, 2, true, true, false),
+        (1, 1000, 80, true, true, true),
+        (4, 30, 60, true, true, true),
+        (50, 10, 6, true, false, true),
+    ];
+    for (case, (objects, fresh, faces, has_vt, has_vn, parted)) in cases.into_iter().enumerate() {
+        let mut rng = Lcg(case as u64 + 1);
+        let mut text = String::new();
+        // The parts each object writes, in the order they begin, as (group, material) and
+        // corners that are 0-based entries of the whole file's pools. A group and a material stay
+        // selected from one object to the next.
+        type Key = (Option<usize>, Option<usize>);
+        let mut written: Vec<Vec<(Key, Vec<Corner>)>> = Vec::new();
+        let mut key: Key = (None, None);
+        let (mut nv, mut nvt, mut nvn) = (0usize, 0usize, 0usize);
+        for o in 0..objects {
+            writeln!(text, "o object{o}").unwrap();
+            for _ in 0..fresh {
+                writeln!(text, "v {nv} {} {}", nv * 2, -(nv as i64)).unwrap();
+                nv += 1;
+                if has_vt {
+                    writeln!(text, "vt {nvt} 0.25").unwrap();
+                    nvt += 1;
+                }
+                if has_vn {
+                    writeln!(text, "vn {nvn} 0 1").unwrap();
+                    nvn += 1;
+                }
+            }
+            let mut parts: Vec<(Key, Vec<Corner>)> = Vec::new();
+            for _ in 0..faces {
+                if parted && rng.below(3) == 0 {
+                    key.1 = Some(rng.below(3));
+                    writeln!(text, "usemtl m{}", key.1.unwrap_or(0)).unwrap();
+                }
+                if parted && rng.below(4) == 0 {
+                    key.0 = Some(rng.below(2));
+                    writeln!(text, "g g{}", key.0.unwrap_or(0)).unwrap();
+                }
+                text.push('f');
+                let mut corners = Vec::new();
+                for _ in 0..3 + rng.below(2) {
+                    let position = rng.below(nv);
+                    let form = rng.below(4);
+                    let uv = (has_vt && form & 1 == 1).then(|| rng.below(nvt));
+                    let normal = (has_vn && form & 2 == 2).then(|| rng.below(nvn));
+                    let mut token = rng.reference(position, nv);
+                    if uv.is_some() || normal.is_some() {
+                        token.push('/');
+                        token.push_str(&uv.map(|i| rng.reference(i, nvt)).unwrap_or_default());
+                    }
+                    if let Some(i) = normal {
+                        token.push('/');
+                        token.push_str(&rng.reference(i, nvn));
+                    }
+                    write!(text, " {token}").unwrap();
+                    corners.push(Corner { position: position as u32, normal: normal.map_or(NONE, |i| i as u32), uv: uv.map_or(NONE, |i| i as u32) });
+                }
+                text.push('\n');
+                match parts.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, part)) => part.extend(corners),
+                    None => parts.push((key, corners)),
+                }
+            }
+            written.push(parts);
+        }
+        let scene = parse(text.as_bytes()).unwrap();
+        scene.validate().unwrap();
+        assert!(scene.warnings.is_empty(), "case {case}: {:?}", scene.warnings);
+        assert_eq!(scene.meshes.len(), objects, "case {case}");
+        for (k, (mesh, parts)) in scene.meshes.iter().zip(&written).enumerate() {
+            // The reference: sort the entries each pool uses over all parts of the object and
+            // number them by rank.
+            let all: Vec<Corner> = parts.iter().flat_map(|(_, c)| c.iter().copied()).collect();
+            let used = |of: fn(&Corner) -> u32| {
+                let mut u: Vec<u32> = all.iter().map(of).filter(|i| *i != NONE).collect();
+                u.sort_unstable();
+                u.dedup();
+                u
+            };
+            let (pu, nu, tu) = (used(|c| c.position), used(|c| c.normal), used(|c| c.uv));
+            let rank = |u: &[u32], i: u32| if i == NONE { NONE } else { u.binary_search(&i).unwrap() as u32 };
+            let at = format!("case {case}, object {k}");
+            assert_eq!(mesh.parts.len(), parts.len(), "{at}");
+            for (part, (_, corners)) in mesh.parts.iter().zip(parts) {
+                let expected: Vec<Corner> =
+                    corners.iter().map(|c| Corner { position: rank(&pu, c.position), normal: rank(&nu, c.normal), uv: rank(&tu, c.uv) }).collect();
+                assert_eq!(part.corners, expected, "{at}");
+            }
+            assert_eq!(mesh.positions, pu.iter().map(|&i| [i as f64, i as f64 * 2.0, -(i as f64)]).collect::<Vec<_>>(), "{at}");
+            assert_eq!(mesh.normals, nu.iter().map(|&i| [i as f64, 0.0, 1.0]).collect::<Vec<_>>(), "{at}");
+            let uvs: Vec<[f32; 2]> = tu.iter().map(|&i| [i as f32, 0.75]).collect();
+            assert_eq!(mesh.uv_sets.first().cloned().unwrap_or_default(), uvs, "{at}");
+        }
+    }
+}
