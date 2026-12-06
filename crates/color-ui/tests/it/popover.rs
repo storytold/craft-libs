@@ -96,17 +96,7 @@ fn a_window_popover_stands_beside_its_panel_moves_by_its_title_resizes_to_a_reme
     let clicked_title = window(&fixture).expect("a click on the title keeps the window");
     assert!((clicked_title.min - opened.min).abs().max_elem() < SLACK, "a click on the title moves nothing: {opened:?} -> {clicked_title:?}");
     let by = vec2(-120.0, 50.0);
-    fixture.drag_hold_at(title.center(), by);
-    eprintln!(
-        "DIAG a_window_popover_stands_beside_its_panel_moves_by_its_title_resizes_to_a_remembered_size_and_drops_a_field_draft_on_close: held {:?} (opened {opened:?})",
-        window(&fixture)
-    );
-    fixture.release_at(title.center() + by);
-    eprintln!(
-        "DIAG a_window_popover_stands_beside_its_panel_moves_by_its_title_resizes_to_a_remembered_size_and_drops_a_field_draft_on_close: released {:?}",
-        window(&fixture)
-    );
-    fixture.idle(2);
+    fixture.drag(&title, by).idle(2);
     let moved = window(&fixture).expect("the window stays open through its move");
     assert!((moved.min - (opened.min + by)).abs().max_elem() < SLACK, "the title drag moves the window by the pointer's travel: {opened:?} -> {moved:?}");
     assert!((moved.size() - opened.size()).abs().max_elem() < SLACK, "the move keeps the size: {opened:?} -> {moved:?}");
