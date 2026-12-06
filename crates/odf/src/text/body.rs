@@ -859,9 +859,11 @@ impl Body<'_> {
         if self.sections + 1 >= MAX_SECTIONS {
             return false;
         }
-        // A section ends on a paragraph: after a table, an empty one (as Word writes it).
+        // A section ends on a paragraph: after a table, an empty one (as Word writes it). The file
+        // has none there: its markup as read is nothing, so a save writes none either (a paragraph
+        // more is a line more, and the pages after it move).
         if !matches!(body.last(), Some(FBlock::Para(p)) if p.section.is_none()) {
-            body.push(FBlock::Para(Para::default()));
+            body.push(FBlock::Para(Para { kept: Some(std::sync::Arc::from("")), ..Default::default() }));
         }
         if let Some(FBlock::Para(p)) = body.last_mut() {
             p.section = Some(Box::new(std::mem::replace(&mut self.sec, next)));
