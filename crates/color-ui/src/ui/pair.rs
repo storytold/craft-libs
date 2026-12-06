@@ -369,7 +369,9 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
     /// The buttons' rects in logical coordinates from the pair's start edge: default colours at the start, swap at the
     /// end, over the wells or under them.
     fn button_rects(&self, style: &SwatchPairStyle, width: f32) -> [Rect; 2] {
-        let buttons = style.buttons * self.scale(style, width);
+        // Two buttons share the pair's width: a theme whose control icon is wider than half the pair shrinks them so
+        // their hit targets do not overlap.
+        let buttons = (style.buttons * self.scale(style, width)).min(self.width_in(style, width) / 2.0);
         let side = Vec2::splat(buttons);
         let (well, step) = self.fitted(style, width);
         let top = if style.buttons_below { well + step + 2.0 * self.edge(style) } else { 0.0 };
