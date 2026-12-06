@@ -177,15 +177,7 @@ impl Component for LabelLeaf {
             name: {
                 let text = &cx.tokens.color.text;
                 let caption = if cx.env::<CaptionInk>() == CaptionInk::Normal { text.normal } else { text.muted };
-                // The label stays clickable, so the muted ink must still pass text contrast on every surface a label sits on;
-                // in a theme where it would not, the label keeps the full ink.
-                let min = craft_theme::text_contrast_min(cx.contrast());
-                let legible = |ink| {
-                    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup]
-                        .iter()
-                        .all(|&kind| craft_theme::contrast_ratio(ink, craft_theme::Rgba::from(cx.surface(kind).fill)) >= min)
-                };
-                let muted = cx.env::<AfterInk>() == AfterInk::Muted && legible(text.muted);
+                let muted = cx.after_ink_is_muted();
                 let after = if muted { text.muted } else { text.normal };
                 let (role, ink) = if key.after { (TypeRole::Body, after) } else { (TypeRole::Label, caption) };
                 let neutral = cx.env::<LinkLabelInk>() == LinkLabelInk::Neutral;
@@ -469,4 +461,18 @@ fn inked(text: &str, ink: Option<StyleColor>) -> TextRun<'_> {
 #[doc(hidden)]
 pub fn colon_of(words: &CommonWords) -> String {
     words.caption.fill(&[("caption", "")])
+}
+
+impl StyleCx<'_> {
+    /// Whether text after a control takes `text.muted` under [`AfterInk::Muted`]. The text stays clickable, so a theme
+    /// whose muted ink falls below text contrast on chrome, background, panel, dialog or popup keeps `text.normal`.
+    pub fn after_ink_is_muted(&self) -> bool {
+        let min = craft_theme::text_contrast_min(self.contrast());
+        let legible = |ink| {
+            [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup]
+                .iter()
+                .all(|&kind| craft_theme::contrast_ratio(ink, craft_theme::Rgba::from(self.surface(kind).fill)) >= min)
+        };
+        self.env::<AfterInk>() == AfterInk::Muted && legible(self.tokens.color.text.muted)
+    }
 }
