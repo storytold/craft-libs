@@ -508,6 +508,12 @@ pub fn animation_info(effect: &str, class: AnimClass) -> Option<&'static Animati
     ANIMATIONS.iter().find(|a| a.0 == effect && a.2 == class).or_else(|| ANIMATIONS.iter().find(|a| a.0 == effect))
 }
 
+/// How long one play of an effect lasts: Appear and Disappear take one millisecond, whatever
+/// their duration says, as their written time nodes do.
+pub fn played_ms(a: &Animation) -> u32 {
+    if animation_info(&a.effect, a.class).is_some_and(|i| i.4 == 0) { 1 } else { a.duration_ms }
+}
+
 /// The path of a motion-path preset beyond Lines, Arcs, Turns, Shapes and Loops, in slide
 /// fractions from the shape's position (our path syntax: `M`, `L`, `Z`, ending in `E`).
 /// `None` for an effect that isn't one of these presets.

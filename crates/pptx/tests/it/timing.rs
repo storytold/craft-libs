@@ -194,3 +194,18 @@ fn a_linked_effect_sound_is_left_out() {
     assert_eq!(q.slides[0].animations.len(), 1);
     assert_eq!(q.slides[0].animations[0].sound, None);
 }
+
+#[test]
+fn an_after_previous_appear_keeps_its_delay() {
+    // Appear plays for a millisecond whatever its duration says, so the next step waits that long.
+    let mut p = deck();
+    let shape = p.slides[0].shapes[0].id;
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.animations.clear();
+    for (start, delay_ms) in [(AnimStart::OnClick, 0), (AnimStart::WithPrevious, 100), (AnimStart::AfterPrevious, 200)] {
+        s.animations.push(Animation { shape, effect: "appear".into(), start, delay_ms, ..Default::default() });
+    }
+    let q = craft_pptx::import(&craft_pptx::export(&p, &Plain).unwrap(), &Plain).unwrap();
+    let starts: Vec<_> = q.slides[0].animations.iter().map(|a| (a.start, a.delay_ms)).collect();
+    assert_eq!(starts, [(AnimStart::OnClick, 0), (AnimStart::WithPrevious, 100), (AnimStart::AfterPrevious, 200)]);
+}

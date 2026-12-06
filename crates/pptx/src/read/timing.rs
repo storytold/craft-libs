@@ -110,7 +110,7 @@ fn collect<'a>(e: &'a El, at: At, groups: &mut usize, out: &mut Vec<Found<'a>>, 
 /// How long an effect holds back an After Previous one, as the show timeline counts it.
 fn span_ms(a: &Animation) -> u32 {
     let iterations = if a.repeat == u32::MAX || a.repeat <= 1 { 1 } else { a.repeat.min(1_000) };
-    a.duration_ms.saturating_mul(if a.auto_reverse { 2 } else { 1 }).saturating_mul(iterations)
+    crate::anim::played_ms(a).saturating_mul(if a.auto_reverse { 2 } else { 1 }).saturating_mul(iterations)
 }
 
 /// Start times (ms after the click) that the flat effect list plays at, effect after effect.
