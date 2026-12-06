@@ -1898,6 +1898,7 @@ dependencies = [
  "craft-print",
  "craft-proof",
  "craft-proto",
+ "craft-prproj",
  "craft-ps",
  "craft-psd",
  "craft-pst",
