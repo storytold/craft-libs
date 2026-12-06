@@ -175,6 +175,18 @@ fn settings_written_by_wordcraft_keep_no_original() {
     assert_eq!(text(&save(&back), "word/settings.xml"), text(&save(&doc), "word/settings.xml"));
 }
 
+#[test]
+fn a_merge_that_wouldnt_be_xml_gives_way_to_the_settings_the_model_writes() {
+    // The merge copies the settings the model doesn't hold byte for byte. One with an end tag
+    // that doesn't match its start (which the reader reads past) would make the saved part
+    // something that isn't XML.
+    let damaged = format!(r#"<w:settings xmlns:w="{W}"><w:zoom w:percent="120"/><w:proofState w:spelling="clean"></w:proofStat></w:settings>"#);
+    let files = save(&craft_docx::read(&with_settings(&damaged)).unwrap());
+    let saved =
+        craft_xml::Options::default().strict().parse(&files["word/settings.xml"]).unwrap_or_else(|e| panic!("the saved settings aren't XML: {e}"));
+    assert_eq!(saved.child("w:zoom").and_then(|z| z.attr("w:percent")), Some("120"), "the model's own settings are still saved");
+}
+
 /// Gap #5: `w:doNotTrackMoves` (ECMA-376 §17.15.1.29) turns Track moves off; it is read, written
 /// back right after `w:trackRevisions` (in a merged part and a generated one), and left out
 /// while moves are tracked.
