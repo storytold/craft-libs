@@ -782,6 +782,38 @@ fn a_wrapped_caption_sets_a_long_name_on_two_lines() {
     assert_eq!(short_tile.height(), tile.height(), "the band keeps both lines whatever the name");
 }
 
+/// A wrapped caption keeps a line for the detail under the name's lines, so a two-line name and its detail both stay
+/// inside the tile, and the band grows by that line over a wrapped caption without a detail.
+#[trial]
+fn a_wrapped_caption_keeps_room_for_its_detail_line() {
+    let shown = |detail: Option<&'static str>| {
+        let mut frames = Frames::new();
+        let mut tile = Rect::NOTHING;
+        for _ in 0..3 {
+            frames.frame(Vec::new(), |ui| {
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 300.0));
+                tile = in_region(ui, region, |ui| {
+                    let tile = Tile::new("Sample deck: Northern Lights over the harbour")
+                        .caption(CaptionPlace::BelowWrapped)
+                        .thumb(ThumbAspect::new(16, 9), |_, _| {});
+                    let tile = match detail {
+                        Some(detail) => tile.detail(detail),
+                        None => tile,
+                    };
+                    tile.show(ui).response.rect
+                });
+            });
+        }
+        let detail = detail.and_then(|detail| frames.texts().iter().find(|line| line.text == detail).map(|line| line.rect));
+        (tile, detail)
+    };
+    let (plain, _) = shown(None);
+    let (tile, detail) = shown(Some("00:00:12:00"));
+    let detail = detail.expect("the detail is painted");
+    assert!(tile.contains_rect(detail), "the detail is inside the tile: {detail:?} in {tile:?}");
+    assert!(tile.height() > plain.height(), "the band grows by the detail line: {tile:?} against {plain:?}");
+}
+
 /// A body caption sets the name of a tile that is not a card taller than the default small caption, and the tile
 /// grows its caption band to hold it, so the name stays inside the tile.
 #[trial]

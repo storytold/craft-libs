@@ -328,8 +328,8 @@ impl Sizes {
         match place {
             CaptionPlace::Below | CaptionPlace::BelowInline | CaptionPlace::BelowWrapped => {
                 let gaps = if self.card { self.inset } else { 2.0 * self.tight };
-                // An inline caption sets the detail beside the name.
-                let detail_line = detail && place == CaptionPlace::Below;
+                // An inline caption sets the detail beside the name; the others set it on a line under the name.
+                let detail_line = detail && place != CaptionPlace::BelowInline;
                 gaps + self.name_line + if detail_line { self.detail_line } else { 0.0 }
             }
             _ => 0.0,
