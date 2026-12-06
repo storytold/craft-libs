@@ -137,8 +137,8 @@ pub enum RenderQueueLook {
     #[default]
     Standard,
     /// FilmCraft's: each item's name wraps over its status line, Up, Down, Cancel or Retry and Remove stand in a line
-    /// under it, the status carries the time left and the status's tone, the rows alternate their fill, and the
-    /// footer's three buttons are plain alike.
+    /// under it, the status carries the time left and the status's tone, each item is a card lifted off the column, and
+    /// the footer's three buttons are plain alike.
     Stacked,
 }
 
@@ -354,6 +354,10 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
     } else {
         // A queue item's name wraps inside the column, as its buttons stand on their own line under it.
         row = row.label_field(Text::new(name), |_| {});
+        // In the stacked look each item is a card lifted off the column with a gap between, as FilmCraft's queue drew it.
+        if stacked {
+            row = row.progress_layout(ProgressLayout::Card);
+        }
     }
     if let Some(key) = &row_key {
         row = row.automation_key(key.clone());

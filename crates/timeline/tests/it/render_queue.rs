@@ -181,3 +181,29 @@ fn the_jobs_variant_hides_finished_rows_and_cancels_only_running_ones() {
         }
     }
 }
+
+/// In the stacked look each queue item is a card lifted off the column, the first item too, where rows that only
+/// alternate their fill leave the first one bare.
+#[trial]
+fn a_stacked_queue_shows_its_first_item_as_a_card() {
+    let (mut fixture, _) =
+        fixture(vec![item(1, RenderStatus::Ready), item(2, RenderStatus::Ready)], RenderQueueStyle::Queue, RenderQueueLook::Stacked);
+    let up = target(&fixture, "k.item.1.up").rect.center();
+    fn flat(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flat(shape, out)),
+            shape => out.push(shape),
+        }
+    }
+    let mut shapes = Vec::new();
+    fixture.frame_shapes().into_iter().for_each(|shape| flat(shape, &mut shapes));
+    let card = shapes.iter().any(|shape| match shape {
+        // The card: a fill round the item's lines and buttons, shorter than the list.
+        egui::Shape::Rect(rect) => rect.fill.a() > 0 && rect.rect.contains(up) && (30.0..200.0).contains(&rect.rect.height()),
+        egui::Shape::Path(path) => {
+            path.fill.a() > 0 && path.visual_bounding_rect().contains(up) && (30.0..200.0).contains(&path.visual_bounding_rect().height())
+        }
+        _ => false,
+    });
+    assert!(card, "a filled card stands under the first item's buttons");
+}
