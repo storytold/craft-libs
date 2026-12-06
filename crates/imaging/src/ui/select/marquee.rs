@@ -275,9 +275,10 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
         {
             return cursor;
         }
-        // Elsewhere a Cmd press goes to the Move tool, so its cursor shows.
+        // Elsewhere a Cmd press goes to the Move tool, so its cursor shows; the precise cursor keeps its crosshair.
         if tool.press.is_none()
-            && let Some(cursor) = cmd_move_cursor(probe, cx.mods)
+            && !cx.precise()
+            && let Some(cursor) = cmd_move_cursor(probe, place.doc(pointer.pos), cx.mods)
         {
             return cursor;
         }

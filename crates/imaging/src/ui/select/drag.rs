@@ -108,11 +108,13 @@ pub fn cursor_over(
     })
 }
 
-/// The cursor Cmd shows away from the selection, where the press goes to the temporary Move tool: that tool's cursor
-/// (the arrow with the Move icon), and for Cmd+Alt the move-duplicate cursor the selection shows inside. `None` without
-/// Cmd, and over a layer with no pixels to cut, where the tool keeps its own cursor (not measured there).
-pub(super) fn cmd_move_cursor(probe: &dyn SelectionProbe, mods: Mods) -> Option<Cursor> {
-    if !mods.cmd || probe.uncut_layer_cursor().is_some() {
+/// The cursor Cmd shows at `at` away from the selection, where the press goes to the temporary Move tool: that tool's
+/// cursor (the arrow with the Move icon), and for Cmd+Alt the move-duplicate cursor the selection shows inside. `None`
+/// without Cmd, inside the selection (on a floating piece, when there is one), which keeps the tool's cursors there, and
+/// over a layer with no pixels to cut, where the tool keeps its own cursor (not measured there).
+pub(super) fn cmd_move_cursor(probe: &dyn SelectionProbe, at: Point, mods: Mods) -> Option<Cursor> {
+    let inside = if probe.floating() { probe.on_floating(at) } else { probe.inside_selection(at) };
+    if !mods.cmd || inside || probe.uncut_layer_cursor().is_some() {
         return None;
     }
     Some(if mods.alt {

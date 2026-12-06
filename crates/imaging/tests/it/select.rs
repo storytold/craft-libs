@@ -1173,6 +1173,43 @@ fn cmd_outside_the_selection_shows_the_move_tools_cursor_on_the_selection_tools(
     assert!(!moves(&lasso_cursor(&mut open, Modifiers::COMMAND)), "an open magnetic outline keeps its own cursor under Cmd");
 }
 
+// The Move tool's cursor for Cmd is only for outside the selection: inside it, Cmd+Shift+Alt (no cut, no duplicate)
+// keeps the tool's cursor rather than the move-duplicate one, and so does Cmd+Shift over a floating piece. The
+// Marquee keeps its crosshair under the precise cursor (photocraft#19882).
+#[trial]
+fn cmd_inside_the_selection_and_the_precise_cursor_keep_the_tools_cursor() {
+    use craft_behavior::{Cursor, CursorIcon, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn moves_or_duplicates(cursor: &Option<Cursor>) -> bool {
+        matches!(cursor, Some(Cursor::Painted(PaintedCursor::PointerTool { icon, .. })) if *icon == ToolIcon::Move.icon())
+            || matches!(cursor, Some(Cursor::Painted(PaintedCursor::Badged { base: CursorIcon::Default, .. })))
+    }
+    let everywhere = Rect::new(-1.0e4, -1.0e4, 1.0e4, 1.0e4);
+    let all = Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::ALT;
+    let cursor = lasso_cursor(&mut rig("Lasso", LassoTool::new(), Fake::selected(everywhere)), all);
+    assert!(!moves_or_duplicates(&cursor), "Lasso, Cmd+Shift+Alt inside: the tool's cursor: {cursor:?}");
+    let cursor = lasso_cursor(&mut rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::selected(everywhere)), all);
+    assert!(!moves_or_duplicates(&cursor), "Marquee, Cmd+Shift+Alt inside: the tool's cursor: {cursor:?}");
+    let piece = || Fake::floating(everywhere, everywhere);
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let cursor = lasso_cursor(&mut rig("Lasso", LassoTool::new(), piece()), shift);
+    assert!(!moves_or_duplicates(&cursor), "Lasso, Cmd+Shift on a floating piece: the tool's cursor: {cursor:?}");
+    let cursor = lasso_cursor(&mut rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), piece()), shift);
+    assert!(!moves_or_duplicates(&cursor), "Marquee, Cmd+Shift on a floating piece: the tool's cursor: {cursor:?}");
+    let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty());
+    let ctx = marquee.fixture().ctx().clone();
+    craft_ui::runtime::windows::WindowHost::of(&ctx).set_caps_lock(Some(true));
+    for mods in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::ALT] {
+        let cursor = lasso_cursor(&mut marquee, mods);
+        let crosshair = matches!(
+            cursor,
+            Some(Cursor::System(CursorIcon::Crosshair) | Cursor::Painted(PaintedCursor::Badged { base: CursorIcon::Crosshair, .. }))
+        );
+        assert!(crosshair, "Marquee, precise cursor, {mods:?}: the crosshair stays: {cursor:?}");
+    }
+    craft_ui::runtime::windows::WindowHost::of(&ctx).set_caps_lock(Some(false));
+}
+
 // The lassos show an arrow with its tip where the outline starts and the tool's icon below right of it, as the reference
 // application does; the operation's badge rides at the icon's lower right. With the icon alone on the pointer, its
 // empty top-left corner was the hotspot, so the outline began beside the icon (photocraft#16671).

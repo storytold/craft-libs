@@ -77,7 +77,8 @@ pub(super) fn cursor(shown: &LassoCursor<'_>, probe: &dyn SelectionProbe, cx: &T
         return badge.map_or(CursorIcon::Crosshair.into(), |badge| PaintedCursor::badged(CursorIcon::Crosshair, badge).into());
     }
     if !draft.is_open()
-        && let Some(cursor) = cmd_move_cursor(probe, cx.mods)
+        && let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx))
+        && let Some(cursor) = cmd_move_cursor(probe, place.doc(pointer.pos), cx.mods)
     {
         return cursor;
     }

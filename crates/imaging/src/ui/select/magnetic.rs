@@ -491,8 +491,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         // With no outline open, a Cmd press outside the selection goes to the Move tool, so its cursor shows.
         if tool.outline.is_none()
             && let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx))
-            && !self.probe.inside_selection(place.doc(pointer.pos))
-            && let Some(cursor) = cmd_move_cursor(self.probe, cx.mods)
+            && let Some(cursor) = cmd_move_cursor(self.probe, place.doc(pointer.pos), cx.mods)
         {
             return cursor;
         }
