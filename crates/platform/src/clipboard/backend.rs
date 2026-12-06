@@ -196,9 +196,10 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 /// answers [`ClipboardError::Unavailable`] and [`unreadable`](Self::unreadable) turns true; a read of
 /// copied files that finds no list on offer is one of them. After a failure the handle is opened
 /// again at most once a second ([`Reopen`], asked as [`Asker::User`]), and the outage is logged once
-/// for every `SystemClipboard` in the process. On Wayland a
-/// bitmap arboard can't read (it asks for `image/png` only; a screenshot tool may offer only
-/// `image/jpeg` or `image/bmp`, storytold/photocraft#2546) reads as `None`.
+/// for every `SystemClipboard` in the process. On Linux and the BSDs arboard reads a bitmap only as
+/// `image/png`; one offered only as `image/jpeg`, `image/bmp` or another type (a screenshot tool or an
+/// image viewer, storytold/photocraft#2546) is read with the [`decoder`](Self::decoder), and reads as
+/// `None` without one.
 ///
 /// A write puts every flavour it can hold on the clipboard as one offer, tagged with a token that
 /// is unique to this `SystemClipboard`, so [`owns`](ClipboardBackend::owns) can tell its copy from
@@ -241,7 +242,10 @@ impl SystemClipboard {
 
     /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which hands the
     /// platform pixels only. Without one, a PNG flavor gives a write no bitmap: that comes from an `RGBA8` flavor, if
-    /// there is one. A write of pixels may still offer them as PNG (on Wayland this crate encodes it).
+    /// there is one. A write of pixels may still offer them as PNG (on Wayland this crate encodes it). On Linux and the
+    /// BSDs it also decodes a bitmap another program offers in a type other than PNG (`image/jpeg`, `image/bmp`…) for
+    /// [`read_image`](ClipboardBackend::read_image); it returns `None` for bytes it can't read, and should bound what
+    /// it allocates, since the bytes come from another program.
     pub fn decoder(mut self, decode: impl Fn(&[u8]) -> Option<ClipboardImage> + Send + 'static) -> Self {
         self.decode = Some(Box::new(decode));
         self
@@ -365,7 +369,14 @@ impl ClipboardBackend for SystemClipboard {
 
     // pc: apps/photocraft/src/services.rs:714 clipboard_get_image, :536 wayland_clipboard_image, :601 clipboard_read
     fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
-        let Some(image) = present(self.open()?.get_image(), false)? else { return Ok(None) };
+        let Some(image) = present(self.open()?.get_image(), false)? else {
+            // arboard reads only PNG on Linux and the BSDs; another bitmap type on offer is read with the app's decoder.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if let Some(decode) = self.decode.as_ref() {
+                return offer::read_other_bitmap(&mut self.offer, decode, limit);
+            }
+            return Ok(None);
+        };
         if image.bytes.len() as u64 > limit {
             return Err(ClipboardError::TooLarge { limit });
         }

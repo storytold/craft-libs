@@ -218,6 +218,38 @@ pub(super) fn read_gnome_copied_files(offer: &mut Offer, limit: u64) -> Result<O
     platform::file_list(&mut offer.state, super::types::GNOME_COPIED_FILES, limit)
 }
 
+/// The bitmap on offer in a format arboard does not read, as `decode` reads it: the first `image/*` type other than
+/// PNG and SVG, in the order the source offers them, that decodes (a screenshot tool or an image viewer may offer
+/// only `image/jpeg`, `image/bmp` or `image/webp`). Each type's read takes at most `limit` bytes, and the pixels
+/// must fit `limit` too. Linux and the BSDs only: arboard asks for PNG alone there.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn read_other_bitmap(offer: &mut Offer, decode: &Decode, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+    let offered = formats(offer);
+    other_bitmap(&offered, |mime| platform::encoded(&mut offer.state, mime, limit), decode, limit)
+}
+
+/// [`read_other_bitmap`] over the type names `offered`, reading a type's bytes with `read`.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn other_bitmap(
+    offered: &[String],
+    mut read: impl FnMut(&str) -> Result<Option<Vec<u8>>, ClipboardError>,
+    decode: &Decode,
+    limit: u64,
+) -> Result<Option<ClipboardImage>, ClipboardError> {
+    let other = |name: &&String| {
+        let name = name.to_ascii_lowercase();
+        name.starts_with("image/") && name != PNG && name != SVG
+    };
+    for name in offered.iter().filter(other) {
+        let Some(image) = read(name)?.and_then(|bytes| decode(&bytes)) else { continue };
+        if image.rgba.len() as u64 > limit {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        return Ok(Some(image));
+    }
+    Ok(None)
+}
+
 /// The MIME names of the formats on offer.
 pub(super) fn formats(offer: &mut Offer) -> Vec<String> {
     platform::formats(&mut offer.state)

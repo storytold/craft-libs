@@ -238,6 +238,26 @@ fn a_read_finds_the_offered_spelling_of_a_type() {
     assert_eq!(offered_name(&offered, PDF), None);
 }
 
+// A bitmap arboard can't read (offered as JPEG, BMP, WebP…, not PNG) is read in the source's order
+// and the first type the app's decoder reads is the picture; PNG, SVG and the other formats are not
+// read, nor the types after the one that decoded.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_bitmap_offered_in_another_type_is_the_first_one_that_decodes() {
+    use super::other_bitmap;
+    use crate::clipboard::types::ClipboardImage;
+    let offered = ["text/plain", "image/png", "image/svg+xml", "IMAGE/WEBP", "image/jpeg", "image/bmp"].map(String::from);
+    let mut asked = Vec::new();
+    let read = |mime: &str| {
+        asked.push(mime.to_owned());
+        Ok(Some(mime.as_bytes().to_vec()))
+    };
+    let decode: super::Decode = Box::new(|bytes: &[u8]| (bytes == b"image/jpeg").then(|| ClipboardImage { width: 1, height: 1, rgba: vec![9; 4] }));
+    let image = other_bitmap(&offered, read, &decode, 1 << 20).expect("read").expect("a picture");
+    assert_eq!(image.rgba, vec![9; 4]);
+    assert_eq!(asked, ["IMAGE/WEBP", "image/jpeg"]);
+}
+
 // A Wayland copy of a bitmap given as pixels only still offers its SVG and PDF: the pixels go on
 // offer as a whole PNG, beside the SVG, the PDF and the owner marker. A PNG the caller gave is
 // offered as given.
