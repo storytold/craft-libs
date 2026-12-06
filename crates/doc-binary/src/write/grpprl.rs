@@ -400,6 +400,7 @@ pub(crate) fn lcid(tag: &str) -> Option<u16> {
         "fa-ir" | "fa" => 0x0429,
         "vi-vn" | "vi" => 0x042A,
         "hi-in" | "hi" => 0x0439,
+        "gu-in" | "gu" => 0x0447,
         "ne-np" | "ne" => 0x0461,
         "zh-cn" | "zh" => 0x0804,
         "de-ch" => 0x0807,
