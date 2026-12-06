@@ -450,3 +450,22 @@ fn hwp5_center_underlines_and_doubled_line_heights() {
     let ls = pp.find("hh:lineSpacing").and_then(|l| l.get("value")).unwrap_or("");
     assert_eq!(ls, "3000", "{pp:?}");
 }
+
+/// A new file's least line height reads back as written (stored doubled, like the margins).
+#[test]
+fn a_new_files_least_line_height_reads_back() {
+    let mut p = craft_wordmodel::Paragraph::with_text("줄", craft_wordmodel::CharProps { size: Some(10.0), ..Default::default() });
+    // more than five times the font size: written as a least height, not a percentage
+    p.props.line_spacing = Some(craft_wordmodel::props::LineSpacing::AtLeast(60.0));
+    let mut doc = craft_wordmodel::Document::from_text("");
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    let rebuilt = read::open(&crate::write(&doc).unwrap()).unwrap();
+    let least: Vec<i64> = rebuilt
+        .header
+        .iter("hh:lineSpacing")
+        .filter(|l| l.get("type") == Some("AT_LEAST"))
+        .filter_map(|l| l.get("value").and_then(|v| v.parse().ok()))
+        .collect();
+    // 60 pt is 6000 HWPUNIT
+    assert!(least.iter().any(|v| (v - 6000).abs() <= 2), "{least:?}");
+}
