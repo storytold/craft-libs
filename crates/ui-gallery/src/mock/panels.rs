@@ -16,12 +16,12 @@ use craft_ui::canvas::{
 use craft_ui::canvas_controls::{Guides, Marquee};
 use craft_ui::choice::Swatch;
 use craft_ui::contract::{
-    Bind, BodyCx, CollectionEvent, ColumnKind, ColumnSpec, MemoProps, MemoView, Props as _, Remember as _, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _, SweepApply, SweepStep, ToggleColumn, WordSetCx as _,
+    Bind, BodyCx, CollectionEvent, ColumnKind, ColumnSpec, LabelScheme, MemoProps, MemoView, Props as _, Remember as _, Scroll, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _, SweepApply, SweepStep, ToggleColumn, WordSetCx as _,
 };
 use craft_ui::contract::{SizeLimits, Tracked};
 use craft_ui::docking::{DockGrid, DockPanels, GroupAt, PanelSpec, PanelSpecs};
-use craft_ui::form::{Field, SliderField};
+use craft_ui::form::{Field, FieldGroup, SliderField};
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{ListRow, ToggleCell};
 use craft_ui::patterns::canvas::NavigatorPanel;
@@ -321,17 +321,20 @@ fn properties(ui: &mut Ui, document: &mut Document, opacity: &mut f64, hardness:
     let layer = &mut document.layers[at];
     let bounds = layer.bounds;
     let mut edited = [bounds.x0, bounds.y0, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0].map(|value| Some(f64::from(value)));
-    Stack::new().show(ui, |ui, _| {
-        Field::new("Fill").show(ui, |ui, _| {
-            Swatch::new("Fill colour", Srgba::from(layer.color)).show(ui);
-        });
-        SliderField::new("Opacity", Bind::bound(&mut *opacity), 0.0..=100.0).show(ui);
-        SliderField::new("Hardness", Bind::bound(&mut *hardness), 0.0..=100.0).show(ui);
-        for (value, name) in edited.iter_mut().zip(["X", "Y", "Width", "Height"]) {
-            Field::new(name).show(ui, |ui, _| {
-                NumberField::new(name, Bind::bound(&mut *value)).unit("px").show(ui);
+    // The body scrolls when the window is smaller than its content, as a docked panel does.
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        FieldGroup::new("Layer").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            Field::new("Fill").show(ui, |ui, _| {
+                Swatch::new("Fill colour", Srgba::from(layer.color)).show(ui);
             });
-        }
+            SliderField::new("Opacity", Bind::bound(&mut *opacity), 0.0..=100.0).show(ui);
+            SliderField::new("Hardness", Bind::bound(&mut *hardness), 0.0..=100.0).show(ui);
+            for (value, name) in edited.iter_mut().zip(["X", "Y", "Width", "Height"]) {
+                Field::new(name).show(ui, |ui, _| {
+                    NumberField::new(name, Bind::bound(&mut *value)).unit("px").show(ui);
+                });
+            }
+        });
     });
     let [x, y, width, height] = edited.map(|value| value.map_or(0, |value| value.round() as i32));
     let next = PixelRect::new(x, y, x + width.max(1), y + height.max(1));

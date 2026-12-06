@@ -114,8 +114,9 @@ fn the_shell_mode_switch_changes_the_scene_and_is_saved() {
         fixture.by_role(Role::TAB).into_iter().any(|tab| fixture.tree().name_of(tab.node).is_some_and(|name| name.starts_with("Landscape.psd")))
     };
     assert!(tabs(&fixture), "Standard shows the document tabs");
-    let focus = fixture.texts().iter().find(|run| run.text == "Focus").expect("the Focus choice").rect.center();
-    fixture.click_at(focus).settle();
+    let options = open_select(&mut fixture, "Shell mode");
+    assert_eq!(options, ["Standard", "Focus", "Immersive"]);
+    pick_option(&mut fixture, "Focus");
     assert_eq!(gallery.borrow().viewer().scene_mode, ScreenMode::Focus);
     assert!(!tabs(&fixture), "Focus hides the document tabs");
     let saved = GallerySettings::of(gallery.borrow().viewer());
@@ -178,6 +179,16 @@ fn scene_a_shows_its_parts() {
     assert!(!fixture.by_role(Role::SLIDER).is_empty(), "a slider");
     assert!(fixture.by_role(Role::SPIN_BUTTON).len() >= 4, "number fields");
     assert!(fixture.texts().iter().any(|run| run.text == "1200"), "the Width field shows its value");
+    let left = |name: &str| {
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|field| tree.name_of(field.node) == Some(name))
+            .unwrap_or_else(|| panic!("the {name} field"));
+        field.rect.left()
+    };
+    let lefts = ["X", "Y", "Width", "Height"].map(left);
+    assert!(lefts.iter().all(|left| (left - lefts[0]).abs() < 1.0), "the bounds fields start at one edge: {lefts:?}");
 
     let gallery = gallery.borrow();
     let mock = &gallery.viewer().mock;

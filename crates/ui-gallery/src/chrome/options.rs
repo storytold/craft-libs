@@ -107,7 +107,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
                 Workspace::Theme => {
                     pick(ui, "Preview", preview, &previews);
                     if *preview != Preview::Components {
-                        choose(ui, "Shell mode", scene_mode, &scene_modes);
+                        Select::new("Shell mode", Bind::bound(&mut *scene_mode), &scene_modes).sizing(Sizing::Content).show(ui);
                     }
                     ToggleButton::new("Show edits in the editor too", Bind::bound(show_edits)).show(ui);
                 }

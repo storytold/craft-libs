@@ -32,7 +32,7 @@ const CANVAS_SHARE: f32 = 0.8;
 const FLOAT_AT: (f32, f32) = (140.0, 120.0);
 
 /// The size of the floating Properties window, in points.
-const FLOAT_SIZE: (f32, f32) = (300.0, 300.0);
+const FLOAT_SIZE: (f32, f32) = (300.0, 340.0);
 
 /// The width of the dock that holds the toolbar: room for its column at two steps.
 const TOOLS_DOCK_WIDTH: f32 = 120.0;
