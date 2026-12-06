@@ -185,7 +185,8 @@ impl Frames {
         self.latched = mods;
     }
 
-    /// The window in which the app's own egui code shows a modal in every following frame (`FrameInput::app_modal`).
+    /// The window in which the app's own egui code shows a modal in every following root frame (`FrameInput::app_modal`).
+    /// A child-window frame from `frame_in_viewport` uses the value the last root frame took.
     pub fn app_modal(&mut self, viewport: Option<egui::ViewportId>) {
         self.app_modal = viewport;
     }

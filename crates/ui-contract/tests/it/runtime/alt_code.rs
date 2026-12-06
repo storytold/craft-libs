@@ -305,6 +305,24 @@ fn an_alt_release_with_a_focus_loss_is_no_lone_alt() {
     }
 }
 
+/// Alt+Tab away and back with Alt still down: the platform reports Alt held again when the focus returns, before or
+/// after the focus event, or while the window is still away. That hold began in another window, so its release is no
+/// lone Alt, and the next lone Alt still is one.
+#[trial]
+fn an_alt_held_into_a_window_that_gets_the_focus_back_is_no_lone_alt() {
+    let lost = || Event::WindowFocused(false);
+    let back = || Event::WindowFocused(true);
+    for comes_back in [vec![vec![alt(true), back()]], vec![vec![back(), alt(true)]], vec![vec![alt(true)], vec![back()]]] {
+        let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+        let mut frames = vec![vec![alt(true)], vec![alt(false), lost()]];
+        frames.extend(comes_back.clone());
+        frames.push(vec![alt(false)]);
+        assert!(!session.send(frames).lone_alt, "Alt held back in with {comes_back:?}, then let go: no lone Alt");
+        let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+        assert!(lone.lone_alt, "a lone Alt after coming back with {comes_back:?} alerts");
+    }
+}
+
 /// An app modal in another window drops the held window's input, Alt's release and its focus loss (Alt+Tab) among it.
 /// The Alt hold ends with them, so the first modifier change after the modal closes is no lone Alt, and the next lone
 /// Alt still is one.
