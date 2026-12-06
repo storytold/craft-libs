@@ -367,6 +367,13 @@ pub(crate) fn para_key(rp: &ResolvedPara, font_size: f32) -> ParaKey {
         // ran lines together in table cells (viewer).
         LineSpacing::Exactly(pt) if font_size > 0.0 && pt.is_finite() => ("PERCENT", ((pt / font_size * 100.0).round() as i64).clamp(50, 500)),
         LineSpacing::Exactly(pt) => ("FIXED", hu(pt).max(100)),
+        // A least line height as a percentage too while one fits (HWP's percentages grow lines to
+        // fit taller text and objects, as a least height does): the reader turns a percentage of a
+        // paragraph holding objects into a least height, and HWP's least kind drew such
+        // paragraphs' lines about three times as far apart (viewer).
+        LineSpacing::AtLeast(pt) if font_size > 0.0 && pt.is_finite() && pt.max(font_size) / font_size <= 5.0 => {
+            ("PERCENT", ((pt.max(font_size) / font_size * 100.0).round() as i64).clamp(100, 500))
+        }
         LineSpacing::AtLeast(pt) => ("AT_LEAST", hu(pt.max(font_size)).max(100)),
     };
     let before = if rp.before_auto { craft_wordmodel::resolve::AUTO_SPACING } else { rp.space_before };

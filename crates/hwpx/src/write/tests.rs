@@ -699,3 +699,27 @@ fn new_hwpx_page_numbers_keep_their_format() {
     let formats: Vec<&str> = section.split("numType=\"PAGE\"><hp:autoNumFormat type=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
     assert_eq!(formats, ["ROMAN_SMALL", "LATIN_CAPITAL", "DIGIT"], "{section}");
 }
+
+/// A least line height that a percentage of the font size can hold is written as that percentage
+/// (the reader makes one of a percentage in a paragraph holding objects), not as HWP's least
+/// kind, which Hancom drew far wider.
+#[test]
+fn new_hwpx_least_line_heights_are_written_as_percentages() {
+    let mut doc = craft_wordmodel::Document::from_text("본문");
+    if let Some(craft_wordmodel::Block::Para(p)) = doc.body.first_mut().map(std::sync::Arc::make_mut) {
+        for r in &mut p.runs {
+            r.props.size = Some(12.0);
+        }
+        p.props.line_spacing = Some(craft_wordmodel::props::LineSpacing::AtLeast(16.56));
+    }
+    let (bytes, _) = new_hwpx(&doc).unwrap();
+    let head = zip_part(&bytes, "Contents/header.xml");
+    assert!(!head.contains("type=\"AT_LEAST\""), "{head}");
+    let back = crate::read(&bytes).unwrap();
+    let p = back.body.iter().find_map(|b| b.as_para()).unwrap();
+    let line = match p.props.line_spacing {
+        Some(craft_wordmodel::props::LineSpacing::Exactly(v) | craft_wordmodel::props::LineSpacing::AtLeast(v)) => v,
+        other => panic!("{other:?}"),
+    };
+    assert!((line - 16.56).abs() < 0.2, "{line}");
+}
