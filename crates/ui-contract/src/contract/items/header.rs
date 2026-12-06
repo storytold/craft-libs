@@ -6,6 +6,7 @@ use crate::contract::collection::{
     CollectionEvent, CollectionProps, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRequest, ColumnSort, ColumnSpec, HeaderMenuRequest,
     ToggleColumn,
 };
+use crate::contract::cx::CxCore;
 use crate::contract::reorder::{self, Gap};
 use crate::contract::{
     Collection, Common, Component, Cx, DragPreview, DropMark, DropTarget, Focus as _, MeasureCx, PaintUi, PartsCx, Pointer as _, Props as _, Role,
@@ -205,6 +206,12 @@ pub(super) struct Header {
 
 fn hash_of(key: &ColumnKey) -> u64 {
     super::key_hash(key)
+}
+
+/// The part of `rect` inside `into` across: a span outside it keeps its place at the nearer edge with no width.
+fn clamp_x(rect: Rect, into: Rect) -> Rect {
+    let x = rect.min.x.clamp(into.min.x, into.max.x);
+    Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, into.max.x), rect.y_range())
 }
 
 impl Header {
@@ -414,10 +421,7 @@ impl Header {
         let left = if rtl { area.max.x + offset - wide } else { area.min.x - offset };
         let mut flow = Flow::new(Rect::from_min_size(Pos2::new(left, area.min.y), Vec2::new(wide, self.height)), rtl);
         // The part of `rect` in view: a cell scrolled out keeps its place in the header's roving group with no area.
-        let shown = |rect: Rect| {
-            let x = rect.min.x.clamp(view.min.x, view.max.x);
-            Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, view.max.x), rect.y_range())
-        };
+        let shown = |rect: Rect| clamp_x(rect, view);
         let words = pcx.words::<HeaderWords>();
         for (at, (spec, width)) in self.specs.iter().zip(widths).enumerate() {
             let (rect, rest) = flow.take_start(width);
@@ -437,12 +441,15 @@ impl Header {
             if let Some(tip) = spec.tip.clone().or_else(|| words.tip(spec.sortable && !hosted, spec.movable && !hosted, spec.resizable)) {
                 part.tooltip(tip);
             }
+            // The span from `start` to `end` kept inside the cell, so the grip and the remove control of a column
+            // narrower than them stay out of the cell before it.
+            let within = |start: f32, end: f32| clamp_x(Rect::from_x_y_ranges(start..=end, rect.y_range()), rect);
+            // Every removable column keeps a strip at its end outside the remove control, at most half its width; a
+            // resizable one's grip is that strip, so the two press areas do not overlap.
+            let reserve = if spec.remove.is_some() { grip.min(rect.width() / 2.0) } else { grip };
             if spec.resizable {
-                let edge = if rtl {
-                    Rect::from_min_size(rect.min, Vec2::new(grip, rect.height()))
-                } else {
-                    Rect::from_min_max(Pos2::new(rect.max.x - grip, rect.min.y), rect.max)
-                };
+                let grip = reserve;
+                let edge = if rtl { within(rect.min.x, rect.min.x + grip) } else { within(rect.max.x - grip, rect.max.x) };
                 pcx.part(GRIP.at(hash), shown(edge))
                     .sense(Sense::DRAG | Sense::CLICK)
                     .priority(HitPriority::new(HitLevel::Body, 1))
@@ -450,13 +457,9 @@ impl Header {
                     .pointer_only("Resize Column… resizes from the keyboard");
             }
             let remove = spec.remove.as_ref().map(|remove| {
-                let side = self.height.min(rect.width());
-                let end = if rtl { rect.min.x + grip } else { rect.max.x - grip };
-                let place = if rtl {
-                    Rect::from_min_max(Pos2::new(end, rect.min.y), Pos2::new(end + side, rect.max.y))
-                } else {
-                    Rect::from_min_max(Pos2::new(end - side, rect.min.y), Pos2::new(end, rect.max.y))
-                };
+                let side = self.height.min(rect.width() - reserve);
+                let end = if rtl { rect.min.x + reserve } else { rect.max.x - reserve };
+                let place = if rtl { within(end, end + side) } else { within(end - side, end) };
                 pcx.part(REMOVE.at(hash), shown(place))
                     .sense(Sense::CLICK | Sense::FOCUS)
                     .focusable()
@@ -594,18 +597,17 @@ impl Header {
 
     /// Step 9: presses on the header parts, the header's keys and its commands. Returns whether the header holds
     /// the keys this pass, so the rows take none.
-    pub(super) fn update<C: Collection>(&mut self, cx: &mut Cx<'_, C>, id: Id, rtl: bool) -> bool {
+    pub(super) fn update(&mut self, cx: &mut CxCore<'_>, id: Id, rtl: bool) -> bool {
         if self.cells.is_empty() {
             return false;
         }
-        let ctx = cx.core.ctx.clone();
+        let ctx = cx.ctx.clone();
         commands::register_instance(&ctx, ColumnCommands::SCOPE, id);
         let active =
             cx.active_part().filter(|part| part.key == HEADER).and_then(|part| self.cells.iter().position(|cell| Some(cell.hash) == part.index));
-        let keyed = active.is_some() && (cx.core.intents.take(Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key));
+        let keyed = active.is_some() && (cx.intents.take(Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key));
         let remove_at = cx.active_part().filter(|part| part.key == REMOVE).and_then(|part| part.index);
-        let keyed_remove =
-            remove_at.is_some() && (cx.core.intents.take(Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key));
+        let keyed_remove = remove_at.is_some() && (cx.intents.take(Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key));
         for at in 0..self.cells.len() {
             let (rect, hash, spec) = (self.cells[at].rect, self.cells[at].hash, self.cells[at].spec);
             let (key, sortable, movable, resizable) = {
@@ -661,7 +663,7 @@ impl Header {
                     _ => {}
                 }
             }
-            if active == Some(at) && cx.core.intents.take(Intent::ContextMenu) {
+            if active == Some(at) && cx.intents.take(Intent::ContextMenu) {
                 self.ask_menu(&ctx, Some(key.clone()), rect.left_bottom());
             }
             if active == Some(at) {
@@ -688,8 +690,8 @@ impl Header {
 
     /// Ctrl or Cmd with Left or Right on the focused header at `at` moves its column one place that way, as the move
     /// commands do.
-    fn lead_moves<C: Collection>(&mut self, cx: &mut Cx<'_, C>, at: usize, rtl: bool) {
-        while let Some((mv, mods)) = cx.core.intents.take_move_where(|mv, mods| craft_behavior::lead_step(mv, mods).is_some()) {
+    fn lead_moves(&mut self, cx: &mut CxCore<'_>, at: usize, rtl: bool) {
+        while let Some((mv, mods)) = cx.intents.take_move_where(|mv, mods| craft_behavior::lead_step(mv, mods).is_some()) {
             let command =
                 if craft_behavior::lead_step(mv, mods) == Some(NavMove::Back) { ColumnCommands::MoveLeft } else { ColumnCommands::MoveRight };
             if self.allowed(command, at, rtl) {
@@ -762,7 +764,7 @@ impl Header {
     /// The keyboard resize the `Resize` command starts: Forward widens, Back narrows, Enter or Escape ends it.
     /// The drop target of this collection's own header drag: the gap mark while the drag is over the header, the move
     /// on release.
-    fn column_drop<C: Collection>(&mut self, cx: &mut Cx<'_, C>, id: Id, rtl: bool) {
+    fn column_drop(&mut self, cx: &mut CxCore<'_>, id: Id, rtl: bool) {
         let Some((drag, at)) = cx.dragging::<ColumnDrag>().filter(|(drag, _)| drag.table == id) else { return };
         let target = ColumnGap(self.gap_at(at, rtl));
         if let Some(gap) = cx.drop_target::<ColumnDrag, _>(&target)
@@ -772,27 +774,27 @@ impl Header {
         }
     }
 
-    fn keyboard_resize<C: Collection>(&mut self, cx: &mut Cx<'_, C>) {
+    fn keyboard_resize(&mut self, cx: &mut CxCore<'_>) {
         let Some(key) = self.memory.resizing.clone() else { return };
         let Some(at) = self.cell_at(&key).filter(|_| cx.is_focused()) else {
             self.memory.resizing = None;
             return;
         };
         let shown = self.cells[at].rect.width();
-        while let Some((step, _)) = cx.core.intents.take_move() {
+        while let Some((step, _)) = cx.intents.take_move() {
             match step {
                 NavMove::Forward => self.resize(&key, shown + self.step, shown),
                 NavMove::Back => self.resize(&key, shown - self.step, shown),
                 _ => {}
             }
         }
-        if cx.core.intents.take(Intent::Submit) || cx.core.intents.take(Intent::Cancel) {
+        if cx.intents.take(Intent::Submit) || cx.intents.take(Intent::Cancel) {
             self.memory.resizing = None;
         }
     }
 
-    fn commands<C: Collection>(&mut self, cx: &mut Cx<'_, C>, id: Id, active: Option<usize>, rtl: bool) {
-        let ctx = cx.core.ctx.clone();
+    fn commands(&mut self, cx: &mut CxCore<'_>, id: Id, active: Option<usize>, rtl: bool) {
+        let ctx = cx.ctx.clone();
         if let Some((_, asked)) = &self.memory.menu
             && crate::runtime::egui::pass::root_frame_nr(&ctx) > *asked + 1
             && !crate::runtime::overlay::any_open(&ctx, crate::runtime::overlay::OpenFilter::Keys)
@@ -800,7 +802,7 @@ impl Header {
             self.memory.menu = None;
         }
         let target = active.or_else(|| self.menu_target());
-        let chain = cx.core.env.command_chain().pushed(ColumnCommands::SCOPE, id);
+        let chain = cx.env.command_chain().pushed(ColumnCommands::SCOPE, id);
         for command in ColumnCommands::ALL {
             let enabled = target.is_some_and(|at| self.allowed(command, at, rtl));
             commands::publish_for(&ctx, &chain, &CommandRef::from(command), CommandState::new().enabled(enabled));
@@ -861,9 +863,9 @@ impl Header {
     }
 
     /// Step 16: the header cells as `ColumnHeader` sub-nodes.
-    pub(super) fn report<C: Collection>(&self, ctx: &Context, id: Id, cx: &Cx<'_, C>) {
+    pub(super) fn report(&self, ctx: &Context, id: Id, cx: &CxCore<'_>) {
         let focused = self.focused(cx);
-        let names: Vec<String> = self.cells.iter().map(|cell| cx.core.env.resolve(&self.specs[cell.spec].header).as_str().to_owned()).collect();
+        let names: Vec<String> = self.cells.iter().map(|cell| cx.env.resolve(&self.specs[cell.spec].header).as_str().to_owned()).collect();
         let cells: Vec<HeaderCell<'_>> = self
             .cells
             .iter()
@@ -878,11 +880,13 @@ impl Header {
                 sort: self.sort_of(&self.specs[cell.spec].key),
             })
             .collect();
-        report_header(ctx, id, cx.core.resolved.enabled, &cells);
+        // The cells and remove controls show only in the header's view, as `paint` clips them.
+        let clip = self.view.map_or(cx.clip, |view| cx.clip.intersect(view));
+        report_header(ctx, id, (cx.resolved.enabled, clip), &cells);
         for cell in &self.cells {
             let (Some(rect), Some(remove)) = (cell.remove, &self.specs[cell.spec].remove) else { continue };
-            let name = cx.core.env.resolve(&remove.name).as_str().to_owned();
-            let enabled = cx.core.resolved.enabled && remove.enabled;
+            let name = cx.env.resolve(&remove.name).as_str().to_owned();
+            let enabled = cx.resolved.enabled && remove.enabled;
             let part = REMOVE.at(cell.hash);
             let mut node = SubNode::new(part, Role::BUTTON);
             node.name = Name::Text(name.clone());
@@ -893,6 +897,7 @@ impl Header {
                     component: "Collection",
                     node: &node,
                     rect,
+                    clip,
                     enabled,
                     focusable: enabled,
                     clickable: enabled,
@@ -906,7 +911,7 @@ impl Header {
     }
 
     /// The display position of the header part that holds focus.
-    pub(super) fn focused<C: Collection>(&self, cx: &Cx<'_, C>) -> Option<usize> {
+    pub(super) fn focused(&self, cx: &CxCore<'_>) -> Option<usize> {
         cx.active_part().filter(|part| part.key == HEADER).and_then(|part| self.cells.iter().position(|cell| Some(cell.hash) == part.index))
     }
 
@@ -926,7 +931,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     pub(super) fn header_step(&mut self, cx: &mut Cx<'_, C>) -> bool {
         let (id, rtl) = (cx.core.id, cx.core.flow.is_rtl());
         self.header.asked = false;
-        let held = self.header.update(cx, id, rtl);
+        let held = self.header.update(cx.core, id, rtl);
         self.take_column_events();
         cx.core.header = self.header.facts(rtl);
         held
@@ -1015,7 +1020,8 @@ impl HeaderText<'_> {
         let Some(mark) = self.remove else { return };
         let draw = ui.draw();
         let draw = if mark.enabled { draw } else { draw.data(DataMode::Inactive) };
-        draw.icon(Rect::from_center_size(mark.rect.center(), Vec2::splat(cx.style.mark)), &IconSpec::svg(IconId::new("close")));
+        let side = cx.style.mark.min(mark.rect.width()).min(mark.rect.height());
+        draw.icon(Rect::from_center_size(mark.rect.center(), Vec2::splat(side)), &IconSpec::svg(IconId::new("close")));
     }
 
     /// The line of the column's end edge, inside the cell `rect`: the grip's line under the pointer and while dragged,

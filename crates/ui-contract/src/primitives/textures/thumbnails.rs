@@ -21,7 +21,8 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ThumbRequest {
-    /// The longest side of the picture, in pixels: a multiple of 16.
+    /// The longest side of the picture, in pixels: a multiple of 16 ([`for_cell`](Self::for_cell)), or the exact
+    /// side of a picture shown texel for texel ([`exact`](Self::exact)).
     pub side: u32,
     /// Pixels per point of the screen it shows on.
     pub pixels_per_point: f32,
@@ -46,6 +47,16 @@ impl ThumbRequest {
         let pixels = points * pixels_per_point;
         let steps = if pixels.is_finite() { (pixels / SIZE_STEP as f32).ceil().max(1.0) as u32 } else { 1 };
         let side = steps.saturating_mul(SIZE_STEP).min(MAX_TEXTURE / SIZE_STEP * SIZE_STEP);
+        ThumbRequest { side, pixels_per_point, region: None }
+    }
+
+    /// The request for a picture shown texel for texel, `points` long on its longer side on a screen of
+    /// `pixels_per_point`: the side is that length in whole pixels, at least 1 and at most `MAX_TEXTURE`. A page view
+    /// asks this way, since a [`for_cell`](Self::for_cell) side up to 15 pixels longer would be scaled down onto the
+    /// page and blur its text; each pixel the length changes asks for a new picture.
+    pub fn exact(points: f32, pixels_per_point: f32) -> ThumbRequest {
+        let pixels = points * pixels_per_point;
+        let side = if pixels.is_finite() { pixels.round().clamp(1.0, MAX_TEXTURE as f32) as u32 } else { 1 };
         ThumbRequest { side, pixels_per_point, region: None }
     }
 
@@ -341,8 +352,9 @@ impl<K: TextureKey> Thumbnails<K> {
     ///
     /// In order: the request's side is lowered to `max_side` (rounded down to 16); the revision is
     /// `source.revision(key, request)` combined with the side and the region; the loader is asked and its answer
-    /// returned when it has one. Otherwise, while [held](Self::hold) or past the pass's render budget, the key's
-    /// stand-in is returned as `Loading` (past the budget with a repaint request). Otherwise `source.render`:
+    /// returned when it has one. Otherwise, in a measuring run, while [held](Self::hold) or past the pass's render
+    /// budget, the key's stand-in is returned as `Loading` (past the budget with a repaint request). Otherwise
+    /// `source.render`:
     /// `Ready` is put in the store (counted against the budget), `Blank` is stored as `Empty`, and `Later` is
     /// submitted at `priority` (counted against the budget when the loader's jobs run inline, on this thread).
     pub fn state(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
@@ -375,6 +387,12 @@ impl<K: TextureKey> Thumbnails<K> {
             return state;
         }
         let stand_in = || TextureState::Loading { stand_in: self.loader.cache().state(ctx, key, revision).shown(), waited: None };
+        // A measuring run can ask at a size the real run never shows, and a `Ready` picture is rendered and uploaded
+        // by the asking: the real run makes it, once per revision. A component may ask in a measuring run, so this is
+        // not `measure::effect`, whose record the purity probe reports.
+        if crate::runtime::measure::active(ctx) {
+            return stand_in();
+        }
         {
             let mut inner = self.lock();
             let frame = pass::root_frame_nr(ctx);
