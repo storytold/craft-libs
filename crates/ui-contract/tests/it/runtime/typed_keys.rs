@@ -9,10 +9,11 @@ use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::runtime::commands::{AppCatalog, Binding, ChromeCommand, CommandDef, CommandInput, CommandSet as _, EditCommands, Scope, TypingRule};
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::runtime::windows::{KeyEquivalent, WindowHost};
 use craft_ui::testing::focus::{Stop, intents_of, key_release, named_id, register_stop, widget};
 use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::{Frames, trial};
-use egui::{Event, ImeEvent, Key, Modifiers, Ui};
+use egui::{Event, ImeEvent, Key, Modifiers, Ui, ViewportId};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -99,6 +100,22 @@ fn a_second_press_of_a_held_key_runs_no_shortcut_again() {
     assert!(!ran(&mut frames, &mut show, &field, vec![key_press(Key::S, Modifiers::NONE)]), "a second press with S still down is a repeat");
     frames.frame(vec![key_release(Key::S, Modifiers::NONE)], &mut show);
     assert!(ran(&mut frames, &mut show, &field, vec![key_press(Key::S, Modifiers::NONE)]), "a press after the release runs it again");
+}
+
+/// A key equivalent the platform's menu took runs its shortcut each time it comes: egui-winit drops the key-up of a
+/// key whose press it never saw, so the press the filter puts back carries its release. Guards against a press left
+/// down, which made every later press of the chord a repeat that ran nothing until the window lost focus.
+#[trial]
+fn a_menu_key_equivalent_runs_its_shortcut_every_time() {
+    let field = RefCell::new(Field::default());
+    let chord = Chord::new(Mods::CMD, ChordKey::S);
+    let mut frames = frames_for(chord);
+    let mut show = window(&field);
+    settle(&mut frames, &mut show, false);
+    for nth in ["first", "second"] {
+        WindowHost::of(&frames.ctx).key_equivalent(ViewportId::ROOT, KeyEquivalent::Press(chord));
+        assert!(ran(&mut frames, &mut show, &field, vec![Event::ModifiersChanged(Modifiers::COMMAND)]), "the {nth} Cmd+S from the menu ran");
+    }
 }
 
 /// In a focused field, a bound Alt chord that an input method types through (its commit follows the press) is typing:

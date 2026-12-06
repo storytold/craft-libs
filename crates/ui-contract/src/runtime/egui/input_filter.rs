@@ -67,13 +67,16 @@ fn drop_window_input(ctx: &Context, input: &mut egui::RawInput) {
     input.dropped_files.clear();
 }
 
-/// Puts the press of `chord` ahead of its key-up when that is already in the input, else last; `tap` adds the
-/// release right after it.
+/// Puts the press of `chord` ahead of its key-up when that is already in the input, else last with its release right
+/// after it; `tap` adds the release right after it either way. A key-up that is not in the input yet never comes:
+/// egui-winit sends a key's release only after its press, and the menu took the press, so the key would stay down
+/// until the window lost focus and its next presses would be repeats, which run no shortcut.
 fn insert_press(input: &mut egui::RawInput, chord: Chord, platform: craft_keymap::Platform, tap: bool) {
     let (key, modifiers) = (chord.key.to_egui(), egui_modifiers(chord.mods, platform));
-    let at = input.events.iter().position(|e| matches!(e, Event::Key { key: up, pressed: false, .. } if *up == key)).unwrap_or(input.events.len());
+    let up = input.events.iter().position(|e| matches!(e, Event::Key { key: up, pressed: false, .. } if *up == key));
+    let at = up.unwrap_or(input.events.len());
     input.events.insert(at, key_press(key, modifiers));
-    if tap {
+    if tap || up.is_none() {
         input.events.insert(at + 1, key_release(key, modifiers));
     }
 }

@@ -41,7 +41,8 @@ pub struct WindowFacts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KeyEquivalent {
-    /// The press of `chord`. The platform delivers the key-up itself.
+    /// The press of `chord`, from a key held down. Its key-up goes with it when the window's input holds it, else its
+    /// release is added: egui-winit drops the key-up of a key whose press the menu took.
     Press(Chord),
     /// A press and its release of `chord`: a click that stands for the key, so no key-up follows.
     Tap(Chord),
