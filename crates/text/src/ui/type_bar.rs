@@ -17,9 +17,7 @@ use craft_ui::runtime::env::Env;
 use egui::{Response, Ui};
 
 use crate::ui::character::paragraph::{align_toggles, direction_toggles};
-use crate::ui::character::rows::{
-    LengthRow, Lengths, family_field, hidden_side, mark, mixed, number_change, select_row, size_menu, string_entries, toggle_row,
-};
+use crate::ui::character::rows::{LengthRow, Lengths, family_field, hidden_side, mark, mixed, number_change, size_menu, string_entries, toggle_row};
 use crate::ui::character::{
     COLOR_KEY, CharacterChange, CharacterValues, CharacterWords, ParagraphChange, ParagraphValues, ParagraphWords, SIZE_RANGE,
 };
@@ -191,8 +189,15 @@ impl<'a> TypeBar<'a> {
             rested_family = family.rested;
             edits.extend(family.edits.into_iter().map(|event| event.map(TypeBarChange::Character)));
 
-            let style = select_row(ui, &bar_words.style, hidden_side(), mixed(character.style.clone()), &style_entries, None, CharacterChange::Style);
-            edits.extend(style.into_iter().map(|event| event.map(TypeBarChange::Character)));
+            // Once the style select has focus, the wheel leaves the style alone; the keys and the list still pick.
+            let style = Field::new(bar_words.style.clone()).side(hidden_side()).show(ui, |ui, _| {
+                Select::new(bar_words.style.clone(), Bind::given(mixed(character.style.clone())), &style_entries)
+                    .placeholder("—")
+                    .no_wheel_when_focused()
+                    .show(ui)
+                    .events
+            });
+            edits.extend(style.inner.unwrap_or_default().map(|style| TypeBarChange::Character(CharacterChange::Style(style))));
 
             // The size glyph the Character panel's size row shows.
             let side = mark(GlyphLabel::text("tT"), None, FieldLayout::Inside);

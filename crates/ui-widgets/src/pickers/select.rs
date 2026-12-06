@@ -110,7 +110,8 @@ impl<'a> HeaderMenu<'a> {
 /// value, Enter or a click picks, and Escape, Alt+Up or a press outside close it and put the value back. Closed, the
 /// arrow keys, Home and End step the pick through the stepped entries ([`Entry::stepped`]), and so does the wheel over
 /// the field, open or closed, one entry a notch; from a value that is none of them, forward lands on the first and back
-/// on the last. The field is as wide as its widest entry, placeholder or mixed word, at least a field length, so it
+/// on the last; with [`no_wheel_when_focused`](Select::no_wheel_when_focused) the wheel steps it only while the select
+/// has no focus. The field is as wide as its widest entry, placeholder or mixed word, at least a field length, so it
 /// keeps its width whichever is shown. A content-sized select fits that widest face, up to a field length; a longer one
 /// elides. A [`number_cell`](Select::number_cell) select is one number cell wide, as a number field is. A wheel run is
 /// one edit gesture, committed when the wheel gesture ends; over the open list it takes over the entry the keys
@@ -173,6 +174,10 @@ pub struct Select<'a, T: Value + 'static> {
     /// and `Sizing::Content` give.
     #[prop(flag)]
     number_cell: bool,
+    /// The wheel leaves the pick alone while the select has focus or its list is open; over the field without
+    /// focus it steps the pick as usual. The keys still step it.
+    #[prop(flag)]
+    no_wheel_when_focused: bool,
     /// How the closed box looks and how wide it is.
     #[style_key]
     #[prop]
@@ -200,6 +205,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             preview: false,
             header_menu: None,
             number_cell: false,
+            no_wheel_when_focused: false,
             look: SelectLook::Field,
         }
         .label(label)
@@ -397,12 +403,15 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         }
         // The wheel steps the pick over the field with the list open or closed, one stop a notch, down for a step
         // forward (as a combo box and a tab strip step); a run over the open list takes over the rows the keys
-        // previewed. The end share of the gesture has no scroll and commits the run.
+        // previewed. The end share of the gesture has no scroll and commits the run. A select that keeps the wheel out
+        // while it has focus takes the notches and drops them.
+        let wheel_held = self.no_wheel_when_focused && (cx.is_focused() || list.is_open(cx));
         if let Some(wheel) = cx.take_wheel() {
             if matches!(wheel.phase, WheelPhase::End) {
                 cx.wheel_run(wheel.phase, None);
-            } else if let StepResult::Set(along) =
-                wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, &wheel, cx.env.direction().is_rtl())
+            } else if !wheel_held
+                && let StepResult::Set(along) =
+                    wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, &wheel, cx.env.direction().is_rtl())
                 && along != 0.0
             {
                 let mut to = self.position(cx.value());
