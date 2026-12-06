@@ -182,8 +182,10 @@ the five cuts take about 3 MB together.
   (U+3000–303F), kana (U+3040–30FF, U+31F0–31FF) and full-width forms (U+FF00–FFEF), and keeps
   every layout feature, so vertical forms (`vert`) still work. Every face gets the characters of
   every catalog, so a Japanese label in a Chinese catalog still draws. The cuts are written to
-  `OUT_DIR/craft-fonts-ui/` and embedded from there; the same inputs give the same bytes, for
-  reproducible releases. Cutting all five faces takes well under a second.
+  a separate directory for each generated table under `OUT_DIR/craft-fonts-ui/` and embedded
+  from there. Optional builds reuse a verified cut when the source bytes, face and character set
+  match. Required builds cut the faces fresh. The same inputs give the same bytes for reproducible
+  releases.
 - Without `subset_to`, or with an empty catalog list, `for_ui()` leaves the interface faces out
   with a `cargo::warning`: a full CJK face is never embedded for the interface by accident. A
   checkout whose manifest has no interface face is a `cargo::warning` too. With `CRAFT_FONTS_REQUIRED=1` that

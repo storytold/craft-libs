@@ -194,6 +194,69 @@ fn checkout(scratch: &Scratch, faces: &[(&str, &str, &str, Vec<u8>)]) -> PathBuf
     dir
 }
 
+#[cfg(feature = "subset")]
+#[test]
+fn a_verified_cut_skips_the_subsetter_and_rebuilds_stale_output() {
+    let scratch = Scratch::new("subset-cache-hit");
+    let out = scratch.0.join("font.ttf");
+    let calls = std::cell::Cell::new(0);
+    let cut = || {
+        calls.set(calls.get() + 1);
+        Ok(b"cut font".to_vec())
+    };
+    let run = |key| crate::embed::write_cut(&out, key, cut).unwrap();
+    let digest = run(Some("first"));
+    assert_eq!(run(Some("first")), digest);
+    assert_eq!(calls.get(), 1, "the second call should reuse the cut");
+
+    assert_eq!(run(Some("other")), digest);
+    assert_eq!(calls.get(), 2, "a different key should cut again");
+    std::fs::write(&out, b"bad font").unwrap();
+    assert_eq!(run(Some("other")), digest);
+    assert_eq!(calls.get(), 3, "the cached output's content changed");
+    std::fs::remove_file(out.with_added_extension("subset.sha256")).unwrap();
+    assert_eq!(run(Some("other")), digest);
+    assert_eq!(calls.get(), 4, "the cache record is missing");
+
+    assert_eq!(run(None), digest);
+    assert_eq!(calls.get(), 5, "a required build should cut again");
+}
+
+#[cfg(feature = "subset")]
+#[test]
+fn catalog_cuts_follow_the_source_and_keep_generated_tables_separate() {
+    let scratch = Scratch::new("subset-cache-inputs");
+    let font = include_bytes!("../tests/fixture/subset/Tiny-glyf.ttf");
+    let dir = checkout(&scratch, &[("Tiny", "Jpan", "ui", font.to_vec())]);
+    let out = scratch.0.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let catalog = scratch.0.join("catalog.txt");
+    let run = |table: &str, required| {
+        let env = Env { dir: Some(dir.clone().into()), required: None, out_dir: Some(out.clone().into()) };
+        let mut cargo = Vec::new();
+        Embed::new().required(required).subset_to([&catalog]).run(&env, Path::new(table), &mut cargo).unwrap();
+        let cut = out.join("craft-fonts-ui").join(table).join("0.ttf");
+        (std::fs::read(cut).unwrap(), std::fs::read_to_string(out.join(table)).unwrap())
+    };
+    std::fs::write(&catalog, "一").unwrap();
+    let (first, table) = run("first.rs", false);
+    std::fs::write(&catalog, "一一").unwrap();
+    assert_eq!(run("first.rs", false), (first.clone(), table));
+    assert_eq!(run("fresh.rs", true).0, first);
+
+    std::fs::write(&catalog, "一丁").unwrap();
+    let second = run("second.rs", false).0;
+    assert!(!Cmap::read(&first, 0).unwrap().covers('丁'));
+    assert!(Cmap::read(&second, 0).unwrap().covers('丁'));
+    assert_eq!(std::fs::read(out.join("craft-fonts-ui/first.rs/0.ttf")).unwrap(), first);
+    assert_eq!(run("first.rs", false).0, second, "new characters must invalidate the cut");
+
+    let changed = craft_font_subset::cut_face(font, 0, &[u32::from('一')].into_iter().collect()).unwrap();
+    std::fs::write(dir.join("fonts/0.ttf"), changed).unwrap();
+    let recut = run("first.rs", false).0;
+    assert!(!Cmap::read(&recut, 0).unwrap().covers('丁'), "changed font bytes must invalidate the cut even without a manifest digest");
+}
+
 fn warnings(r: &Run) -> Vec<String> {
     r.cargo.iter().filter(|l| l.starts_with("cargo::warning")).cloned().collect()
 }
