@@ -37,6 +37,8 @@ impl Rerun {
 struct Asked {
     pass: u64,
     reasons: Vec<Rerun>,
+    /// Whether egui was also asked for the discard directly, with a reason none of `reasons` gives (`note_foreign`).
+    foreign: bool,
 }
 
 fn asked_id(ctx: &Context) -> egui::Id {
@@ -55,15 +57,28 @@ pub(crate) fn request_discard(ctx: &Context, rerun: Rerun) {
     log::debug!(target: RERUN_LOG, "pass {} asks for a rerun: {rerun:?}", running_pass(ctx));
     let (id, pass) = (asked_id(ctx), running_pass(ctx));
     super::memory::locked(ctx, |data| {
-        let asked = data.get_temp_mut_or(id, Asked { pass, reasons: Vec::new() });
+        let asked = data.get_temp_mut_or(id, Asked { pass, reasons: Vec::new(), foreign: false });
         if asked.pass != pass {
-            *asked = Asked { pass, reasons: Vec::new() };
+            *asked = Asked { pass, reasons: Vec::new(), foreign: false };
         }
         if !asked.reasons.contains(&rerun) {
             asked.reasons.push(rerun);
         }
     });
     ctx.request_discard(rerun.reason());
+}
+
+/// At the end of the running pass, notes whether egui was asked for a discard directly, with a reason the pass's own
+/// asks (`request_discard`) do not give.
+pub(crate) fn note_foreign(ctx: &Context) {
+    let (id, pass) = (asked_id(ctx), running_pass(ctx));
+    let asked = super::memory::peek_clone::<Asked>(ctx, id).filter(|asked| asked.pass == pass);
+    let Some(asked) = asked else { return };
+    let craft = |reason: &str| asked.reasons.iter().any(|rerun| reason == rerun.reason());
+    let foreign = ctx.output(|output| output.request_discard_reasons.iter().any(|cause| !craft(&cause.reason)));
+    if foreign {
+        super::memory::locked(ctx, |data| data.get_temp_mut_or(id, asked.clone()).foreign = true);
+    }
 }
 
 /// Why the running pass runs again: `None` in a frame's first pass, else the reasons the discarded pass asked for
@@ -75,6 +90,12 @@ pub(crate) fn rerun_reasons(ctx: &Context) -> Option<Vec<Rerun>> {
     let (id, pass) = (asked_id(ctx), running_pass(ctx));
     let asked = super::memory::peek_clone::<Asked>(ctx, id);
     Some(asked.filter(|asked| asked.pass + 1 == pass).map(|asked| asked.reasons).unwrap_or_default())
+}
+
+/// Whether the pass the running one reruns also asked egui for its discard directly (`note_foreign`).
+pub(crate) fn rerun_has_foreign(ctx: &Context) -> bool {
+    let (id, pass) = (asked_id(ctx), running_pass(ctx));
+    super::memory::peek_clone::<Asked>(ctx, id).is_some_and(|asked| asked.pass + 1 == pass && asked.foreign)
 }
 
 /// Whether a discard requested in the running pass would be honoured: egui runs at most `Options::max_passes` passes a

@@ -177,6 +177,9 @@ impl Lazy {
             crate::layout::count_content_fill(&ctx, &env, content_fills);
             let fills = fills.filter(|_| !real);
             let took = place_unit(ui, &env, (shrink, fills, false), id, rect);
+            if let Some((reads, sensed)) = lazy::kept_reads(&ctx, id) {
+                layout_memory::note_replayed(&ctx, &reads, sensed);
+            }
             let kept = if real {
                 layout_memory::backstop(&ctx, id, size);
                 let kept = lazy::replay_settled(&ctx, id, &shift);
