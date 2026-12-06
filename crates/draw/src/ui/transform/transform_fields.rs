@@ -637,10 +637,13 @@ impl Cells<'_> {
                 Entry::new(choice, label.clone())
             })
             .collect();
-        let shown = Select::new(words.interpolation.clone(), bind.reborrowed(), &entries).enabled(self.enabled).show(ui);
-        if let Some(choice) = shown.value().copied() {
-            self.out.interpolation = Some(choice);
-        }
+        let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::caption(words.interpolation.clone())));
+        Field::new(words.interpolation.clone()).side(side).sizing(Form::Bar.sizing()).enabled(self.enabled).show(ui, |ui, _| {
+            let shown = Select::new(words.interpolation.clone(), bind.reborrowed(), &entries).enabled(self.enabled).show(ui);
+            if let Some(choice) = shown.value().copied() {
+                self.out.interpolation = Some(choice);
+            }
+        });
     }
 
     /// The panel form: one grid whose two field columns fill the width, with the link's column between them. W, the
