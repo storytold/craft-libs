@@ -4,7 +4,7 @@ use crate::contract::PaneEdge;
 use crate::runtime::env::RevealEdge;
 use crate::runtime::frame::ChromeToggle;
 use crate::shell::{ScreenMode, Slot};
-use egui::{Pos2, Rect, pos2};
+use egui::{Id, Pos2, Rect, pos2};
 
 /// The width of the strip along a window edge where the pointer reveals the edge's hidden slots.
 pub(crate) const EDGE_REVEAL_STRIP: f32 = 8.0;
@@ -30,6 +30,8 @@ pub(crate) struct Reveal {
     edges: [bool; 3],
     deadlines: [Option<f64>; 3],
     shown: Vec<(RevealEdge, Rect)>,
+    /// The popups opened from an edge the pointer just hid, for the shell to close.
+    closing: Vec<Id>,
     /// The edge a reveal request pinned, with the pointer the pinning pass saw: the pin holds while the pointer stays
     /// the same.
     pinned: Option<(RevealEdge, Option<Option<Pos2>>)>,
@@ -51,11 +53,13 @@ pub(crate) struct Tracking {
 
 /// Where the pointer is; the strips it reveals from are [`EDGE_REVEAL_STRIP`] wide.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Aim {
+pub(crate) struct Aim<'a> {
     /// The pointer position in the window.
     pub(crate) pointer: Option<Pos2>,
-    /// A button is held or a popup is open.
+    /// A button is held or a modal layer is open.
     pub(crate) frozen: bool,
+    /// The open popups: each one's id, the rect it was opened from and its rect.
+    pub(crate) popups: &'a [(Id, Rect, Rect)],
     /// The shell's rect.
     pub(crate) window: Rect,
     /// Start and end are mirrored.
@@ -77,10 +81,10 @@ impl Tracking {
     }
 }
 
-impl Aim {
+impl<'a> Aim<'a> {
     /// The pointer and the strips for one pass.
-    pub(crate) const fn new(pointer: Option<Pos2>, frozen: bool, window: Rect, rtl: bool) -> Self {
-        Aim { pointer, frozen, window, rtl }
+    pub(crate) const fn new(pointer: Option<Pos2>, frozen: bool, popups: &'a [(Id, Rect, Rect)], window: Rect, rtl: bool) -> Self {
+        Aim { pointer, frozen, popups, window, rtl }
     }
 }
 
@@ -197,8 +201,10 @@ impl Reveal {
         self.edges[at(edge)]
     }
 
-    /// Updates the reveal at the start of a pass. A held button or an open popup freezes the edge reveal and a pinned
-    /// edge: they neither start nor end. Hidden panels reveal from the start and end strips as body-only mode does; the
+    /// Updates the reveal at the start of a pass. A held button, an open modal or a popup opened from outside the
+    /// revealed panels freezes the edge reveal and a pinned edge: they neither start nor end. A popup opened from a
+    /// revealed panel, or from such a popup, is part of its edge: the pointer over it holds the edge, and when the edge
+    /// hides it is queued to close (see [`take_closing`](Self::take_closing)). Hidden panels reveal from the start and end strips as body-only mode does; the
     /// top strip reveals only where `mode.top` says so. Returns the earliest pending pointer transition as a delay for
     /// the next viewport repaint.
     pub(crate) fn track(&mut self, mode: Tracking, aim: Aim, delay_sides: bool, screen: ScreenMode, now: f64) -> Option<f64> {
@@ -211,7 +217,8 @@ impl Reveal {
             self.cancel_dwell();
             return None;
         }
-        if aim.frozen {
+        let owners = self.popup_edges(aim.popups);
+        if aim.frozen || owners.iter().any(Option::is_none) {
             self.cancel_dwell();
             return None;
         }
@@ -237,14 +244,18 @@ impl Reveal {
         }
         let pointer = aim.pointer.filter(|point| aim.window.contains(*point));
         let mut next: Option<f64> = None;
+        let before = self.edges;
         for edge in EDGES {
             let index = at(edge);
             // Where the top strip does not reveal, a top reveal a command started still holds while the pointer is
             // over its bars.
             let starts = mode.top || edge != RevealEdge::Top;
             let in_zone = starts && pointer.is_some_and(|point| strip(aim.window, edge, aim.rtl).contains(point));
-            let over_slot =
-                self.edges[index] && pointer.is_some_and(|point| self.shown.iter().any(|(shown, rect)| *shown == edge && rect.contains(point)));
+            let over_slot = self.edges[index]
+                && pointer.is_some_and(|point| {
+                    self.shown.iter().any(|(shown, rect)| *shown == edge && rect.contains(point))
+                        || aim.popups.iter().zip(&owners).any(|((_, _, rect), owner)| *owner == Some(edge) && rect.contains(point))
+                });
             let wanted = (edge != RevealEdge::Top || mode.only) && (in_zone || over_slot);
             if !delay_sides || edge == RevealEdge::Top || pinned_edge == Some(edge) {
                 self.edges[index] = wanted;
@@ -253,7 +264,42 @@ impl Reveal {
                 next = Some(next.map_or(remaining, |earliest| earliest.min(remaining)));
             }
         }
+        for ((id, _, _), owner) in aim.popups.iter().zip(&owners) {
+            if owner.is_some_and(|edge| before[at(edge)] && !self.edges[at(edge)]) {
+                self.closing.push(*id);
+            }
+        }
         next
+    }
+
+    /// The revealed edge each of `popups` was opened from: from a panel of it, or from a popup opened from it; `None`
+    /// for a popup opened from anywhere else.
+    fn popup_edges(&self, popups: &[(Id, Rect, Rect)]) -> Vec<Option<RevealEdge>> {
+        let mut owners: Vec<Option<RevealEdge>> = vec![None; popups.len()];
+        loop {
+            let mut found = false;
+            for index in 0..popups.len() {
+                if owners[index].is_some() {
+                    continue;
+                }
+                let from = popups[index].1.center();
+                let panel = EDGES.into_iter().find(|edge| self.edges[at(*edge)] && self.shown.iter().any(|(shown, rect)| shown == edge && rect.contains(from)));
+                let owner = panel.or_else(|| popups.iter().zip(&owners).find_map(|((_, _, rect), owner)| owner.filter(|_| rect.contains(from))));
+                if owner.is_some() {
+                    owners[index] = owner;
+                    found = true;
+                }
+            }
+            if !found {
+                return owners;
+            }
+        }
+    }
+
+    /// The popups opened from an edge the pointer hid since the last call; the shell closes them, so nothing in them
+    /// is chosen.
+    pub(crate) fn take_closing(&mut self) -> Vec<Id> {
+        std::mem::take(&mut self.closing)
     }
 
     fn track_delay(&mut self, index: usize, edge: RevealEdge, wanted: bool, screen: ScreenMode, now: f64) -> Option<f64> {

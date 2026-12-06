@@ -28,7 +28,7 @@ use crate::runtime::env::{AppValues, BodyMode, Env, Label, RevealEdge, ShellCx, 
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::frame::{note_shell, request_repaint_after, shell_root, take_chrome_toggles};
 use crate::runtime::memory::{self, sub};
-use crate::runtime::overlay::{OpenFilter, any_open};
+use crate::runtime::overlay::{CloseReason, OpenFilter, any_open, open_popups, request_close};
 use crate::runtime::pointer;
 use crate::runtime::windows::{WindowAction, WindowHost};
 use crate::shell::Slot;
@@ -892,7 +892,10 @@ impl<'a, S> AppShell<'a, S> {
             // like they do in body-only mode, while the title and status slots and the body's own parts stay.
             let bars = kept.reveal.chrome_hidden();
             let pointer = pointer::frame(&ctx);
-            let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::Keys);
+            // A held button or a modal freezes the reveal; an open popup does when it was not opened from a revealed
+            // panel (`Reveal::track` decides).
+            let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::Modal);
+            let popups = open_popups(&ctx);
             let rtl = cx.env.direction().is_rtl();
             // The top strip reveals in body-only mode, but not in Full Screen nor after Tab in Standard: there only the
             // start and end edges do, and the bars come back with Tab.
@@ -901,12 +904,16 @@ impl<'a, S> AppShell<'a, S> {
                 kept.reveal.cancel_dwell();
             } else if let Some(delay) = kept.reveal.track(
                 Tracking::new(only || bars, top, allow_reveal, edge_reveal),
-                Aim::new(pointer.pos, frozen, cx.rect, rtl),
+                Aim::new(pointer.pos, frozen, &popups, cx.rect, rtl),
                 delay_side_reveal,
                 mode,
                 ctx.input(|input| input.time),
             ) {
                 request_repaint_after(&ctx, delay);
+            }
+            // A list or menu opened in a panel the pointer hid closes with it, choosing nothing.
+            for popup in kept.reveal.take_closing() {
+                request_close(&ctx, popup, CloseReason::Requested);
             }
 
             // Every shown slot's rect and the body's, before any slot runs. Slots that a reveal shows in body-only mode
