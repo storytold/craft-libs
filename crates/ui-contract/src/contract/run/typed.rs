@@ -355,8 +355,16 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.parts_value.as_deref() != self.cx.shown.as_deref()
     }
 
+    fn refresh_text_target(&mut self, step: &crate::contract::text::TextStep) -> bool {
+        crate::contract::text::refresh_target(self.comp, self.cx, step)
+    }
+
+    fn block_edit_target_scrub(&mut self) {
+        steps::block_edit_target_scrub(self.comp, self.cx);
+    }
+
     fn text(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32) {
-        crate::contract::text::run(self.cx, ui, step, keys, rtl, ink, underline);
+        crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline));
     }
 
     fn editor(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse) {

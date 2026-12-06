@@ -28,7 +28,7 @@ screen = ["dep:zbus", "zbus?/blocking-api", "dep:futures-lite", "dep:async-io", 
 # `clipboard`: the clipboard handle with size limits, the synthetic-input fence, the paste probe, `EventClipboard` and `MemoryClipboard`; no system crates.
 clipboard = []
 # `clipboard-system`: `SystemClipboard` over the OS: arboard, and the formats on offer asked of Windows, macOS, Wayland and X11.
-clipboard-system = ["clipboard", "dep:arboard", "dep:clipboard-win", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:wl-clipboard-rs", "dep:x11rb"]
+clipboard-system = ["clipboard", "dep:arboard", "dep:clipboard-win", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:wl-clipboard-rs", "dep:craft-png", "dep:x11rb"]
 # `open::apple_events`: Apple Events requests (macOS).
 apple-events = ["dep:fmv-macos-events"]
 # `watch::FileWatch` hears of changes from the system (ReadDirectoryChangesW, inotify, FSEvents,
@@ -64,10 +64,12 @@ x11rb = { version = "0.13", default-features = false, features = ["image", "rand
 # Wayland's offer list; the version arboard (feature `wayland-data-control`) already locks.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))'.dependencies]
 wl-clipboard-rs = { version = "0.9", optional = true }
+# The PNG a Wayland offer holds beside SVG and PDF when a copy gives its bitmap as pixels only.
+craft-png = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The versions arboard already pulls in. `objc2-app-kit`: the pasteboard's formats and RTF, and `appearance`'s reduced-motion setting
-# (`NSWorkspace`, `NSAccessibility`); `objc2-foundation`: the RTF and PNG bytes (`NSData`).
+# (`NSWorkspace`, `NSAccessibility`); `objc2-foundation`: the RTF, PNG, SVG and PDF bytes (`NSData`).
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSWorkspace", "NSAccessibility"], optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSEnumerator", "NSData"], optional = true }
 # Apple Events behind a safe API, pinned exactly: review the diff before bumping.
