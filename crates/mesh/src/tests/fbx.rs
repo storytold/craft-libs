@@ -455,6 +455,15 @@ fn arrays_are_charged_for_the_memory_they_keep() {
     assert!(matches!(within(ASCII.as_bytes(), values - 1), Err(Error::TooLarge(e)) if e.contains("memory limit")));
 }
 
+#[test]
+fn compressed_arrays_in_several_records_fit_the_limit_their_records_need() {
+    // Two records of one compressed one-element array each need 220 bytes of the limit; the
+    // bookkeeping of an array waiting to be inflated is freed with its record and not charged.
+    let record = |name: &str| Record { name: name.into(), props: vec![Prop::Ints(vec![1])], children: vec![] };
+    let bin = write_binary(&[record("A"), record("B")], 7400, true);
+    assert_eq!(read_document(&bin, &Limits { max_data_bytes: 220, ..Limits::default() }).unwrap().records.len(), 2);
+}
+
 /// [`ASCII`] with two more Models instancing its geometry: `Copy` with the same two materials,
 /// `Red only` with just the first.
 fn instanced_scene() -> String {

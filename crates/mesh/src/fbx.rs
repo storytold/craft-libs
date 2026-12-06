@@ -593,10 +593,6 @@ impl<'a> Bin<'a, '_> {
                     1 => {
                         // Inflated with the record's other arrays once the record is read; the
                         // placeholder is replaced then.
-                        // The bookkeeping of each pending array is charged to the records: the
-                        // job, and its entries in the inflated results and in the places list.
-                        let pending = std::mem::size_of::<Packed>() + std::mem::size_of::<Result<Prop>>() + std::mem::size_of::<(usize, Prop)>();
-                        sub.records_budget.take(Some(pending), "its arrays")?;
                         let left = sub.budget.left.get();
                         sub.deferred.arrays.borrow_mut().push(Packed { at, t, want, data, left });
                         Prop::Ints(vec![])
