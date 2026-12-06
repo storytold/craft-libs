@@ -97,6 +97,8 @@ struct Ctx<'a> {
     used_notes: HashSet<usize>,
     /// The notes master's text styles, which notes text follows.
     notes_styles: Option<std::rc::Rc<StyleSheet>>,
+    /// The notes master's colour scheme, which notes pages following it take.
+    notes_scheme: Option<Scheme>,
     /// Paragraphs and runs made so far, against [`text::MAX_TEXT_ITEMS`].
     text_items: std::cell::Cell<usize>,
     /// The current slide's PowerPoint 97 animations, with their order.
@@ -142,6 +144,7 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
         spids: HashMap::new(),
         targets: HashSet::new(),
         animated: 0,
+        notes_scheme: None,
         text_items: std::cell::Cell::new(0),
     };
     let environment = d.document.child(rt::ENVIRONMENT);
@@ -375,6 +378,7 @@ impl<'a> Ctx<'a> {
         }
         self.p.notes_master = Some(Arc::new(master));
         self.notes_styles = Some(std::rc::Rc::new(styles));
+        self.notes_scheme = Some(scheme);
     }
 
     /// A title master: a layout of its main master holding its background and shapes.
@@ -528,7 +532,7 @@ impl<'a> Ctx<'a> {
             anims
                 .into_iter()
                 .flat_map(|(_, a, depth)| {
-                    let text = (depth > 1).then(|| find_shape(&shapes, a.shape)).flatten().and_then(|sh| sh.text.as_ref());
+                    let text = (depth > 0).then(|| find_shape(&shapes, a.shape)).flatten().and_then(|sh| sh.text.as_ref());
                     text.and_then(|t| crate::anim97::split_levels(&a, depth, t)).unwrap_or_else(|| vec![a])
                 })
                 .collect()
@@ -549,6 +553,10 @@ impl<'a> Ctx<'a> {
             .and_then(|&i| d.notes.get(i))
             .map(|n| {
                 let own = self.notes_styles.clone();
+                // The notes page's own scheme unless it follows the notes master's (fMasterScheme).
+                let master = self.notes_scheme.unwrap_or(scheme);
+                let follows = n.rec.child(rt::NOTES_ATOM).and_then(|a| a.u16(4)).is_none_or(|f| f & 0x2 != 0);
+                let scheme = if follows { master } else { scheme_of(&n.rec).unwrap_or(master) };
                 self.notes(n, own.as_deref().unwrap_or(&styles), scheme)
             })
             .unwrap_or_default();

@@ -90,7 +90,7 @@ impl Collection {
             return None;
         }
         let stem = item.name.rsplit_once('.').map_or(item.name.as_str(), |(s, _)| s);
-        self.sounds.push((m, item.data.clone(), ext, stem.chars().take(MAX_NAME).collect()));
+        self.sounds.push((m, item.data.clone(), ext, stem.to_string()));
         Some(self.sounds.len() as u32)
     }
 
@@ -99,7 +99,8 @@ impl Collection {
         if self.sounds.is_empty() {
             return None;
         }
-        let utf16 = |s: &str| s.encode_utf16().take(MAX_NAME).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        // Cut by UTF-16 units, never inside a surrogate pair.
+        let utf16 = |s: &str| crate::write::utf16_cut(s, MAX_NAME).0.into_iter().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
         let mut kids = vec![atom(SOUND_COLLECTION_ATOM, 0, &(self.sounds.len() as u32).to_le_bytes())];
         for (i, (_, data, ext, name)) in self.sounds.iter().enumerate() {
             kids.push(container(
