@@ -86,6 +86,35 @@ fn queue_row_buttons_report_their_item_in_order() {
     assert!(matches!(actions[4], RenderQueueEvent::Remove(id) if *id == RenderItemId::new(1)));
 }
 
+/// A queue started from its Start button whose items then finish settles: every frame after runs one pass. A row's
+/// Cancel turns to Retry, whose least is not the one the queue's body kept for that button; the body once never
+/// dropped it (the button is hosted behind the row's boundary), so each frame asked egui to run its pass again.
+#[trial]
+fn a_queue_whose_items_finish_settles() {
+    let items = Rc::new(RefCell::new(vec![item(1, RenderStatus::Ready), item(2, RenderStatus::Ready)]));
+    let (shown, running) = (items.clone(), Rc::new(RefCell::new(false)));
+    let shown_running = running.clone();
+    let mut selection = Selection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let items = shown.borrow();
+        let out = RenderQueueList::new("Queue", &items, Bind::bound(&mut selection)).running(*shown_running.borrow()).automation_key("k").show(ui);
+        if out.events.iter().any(|event| matches!(event, RenderQueueEvent::Start)) {
+            *shown_running.borrow_mut() = true;
+        }
+    });
+    fixture.room(vec2(340.0, 800.0)).settle();
+    click(&mut fixture, "k.start");
+    fixture.settle();
+    assert!(*running.borrow(), "Start started the queue");
+    *items.borrow_mut() = vec![item(1, RenderStatus::encoding(0.5, None)), item(2, RenderStatus::Ready)];
+    fixture.settle();
+    *items.borrow_mut() = vec![item(1, RenderStatus::Done), item(2, RenderStatus::failed("I/O: /dev/null/fail.wav: Not a directory", None))];
+    *running.borrow_mut() = false;
+    fixture.settle();
+    let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
+    assert!(passes.iter().all(|&passes| passes == 1), "each settled frame runs one pass: {passes:?}");
+}
+
 #[trial]
 fn the_jobs_variant_hides_finished_rows_and_cancels_only_running_ones() {
     let (mut fixture, seen) = fixture(

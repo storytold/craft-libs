@@ -1081,7 +1081,8 @@ pub(crate) fn leaf_call(ctx: &Context, id: Id, calls: &mut [Call], mut ask: impl
 /// A real run of a leaf behind a memoized view's boundary, whose least the body around the view kept apart from its
 /// components' entries (`note_least`): the leaf's `Proposal::Min` answer now is compared with that kept least, once per
 /// pass, so a least that changed (new props of the view) makes the body measure again instead of sizing the leaf by
-/// the old one (`fill_least`).
+/// the old one (`fill_least`). A changed least drops the transcript that kept it, even past a boundary between the leaf
+/// and that body (a row's hosted controls): the body's next run notes the least again, so the pass settles.
 fn check_least(ctx: &Context, moment: &Moment, id: Id, made: &[Call], ask: &mut impl FnMut(Proposal, Option<f32>) -> Vec2) {
     let kept = with(ctx, moment, |memory| {
         if memory.checking().is_some() {
@@ -1091,16 +1092,16 @@ fn check_least(ctx: &Context, moment: &Moment, id: Id, made: &[Call], ask: &mut 
         // A least whose call read inputs besides the room is not asked again: the real run reads those inputs as they
         // are now, not as the body's first sweep saw them.
         let (took, read) = *scope.served.as_ref()?.least.get(&id)?;
-        (!read && scope.visited.insert(id)).then_some(took)
+        (!read && scope.visited.insert(id)).then_some((took, scope.body))
     });
-    let Some(kept) = kept else { return };
+    let Some((kept, body)) = kept else { return };
     let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
     let now = match made.iter().find(|made| made.proposal == Proposal::Min && made.room.is_none()) {
         Some(made) => made.took,
         None => ask(Proposal::Min, None),
     };
     if (now - kept).abs().max_elem() > tolerance {
-        mismatch(ctx, moment, id, "its least is not the kept one");
+        mismatch(ctx, moment, (id, body), "its least is not the kept one");
     }
 }
 
@@ -1139,17 +1140,19 @@ fn check(ctx: &Context, moment: &Moment, id: Id, made: &[Call], mut ask: impl Fn
         })
     });
     if !same {
-        mismatch(ctx, moment, id, &why);
+        mismatch(ctx, moment, (id, None), &why);
     }
 }
 
-fn mismatch(ctx: &Context, moment: &Moment, what: Id, why: &str) {
+/// The real run found `what` changed from its kept transcript: drops that of `body` (the one that kept it, when that is
+/// not open around the run up to a boundary) and those the run is inside.
+fn mismatch(ctx: &Context, moment: &Moment, (what, body): (Id, Option<Id>), why: &str) {
     log::debug!(target: sizing::RERUN_LOG, "a kept transcript changed at {what:?}: {why}");
     #[cfg(feature = "testing")]
     if std::env::var_os("CRAFT_UI_TRACE_KEPT").is_some() {
         eprintln!("layout memory: a kept transcript changed at {what:?}: {why}\n{}", std::backtrace::Backtrace::force_capture());
     }
-    with(ctx, moment, |memory| memory.changed(moment.frame, None));
+    with(ctx, moment, |memory| memory.changed(moment.frame, body));
 }
 
 /// Component `id` fills the main axis `axis` of the body `body` it sits in. A measuring run adds it to `body`'s
@@ -1172,7 +1175,7 @@ pub(crate) fn leaf_fill(ctx: &Context, id: Id, body: Id, axis: Axis) {
         scope.served.as_ref().is_some_and(|transcript| transcript.leaves.get(&id).is_some_and(|leaf| leaf.fill == Some(axis)))
     });
     if !same {
-        mismatch(ctx, &moment, id, "its fill is not the kept one");
+        mismatch(ctx, &moment, (id, None), "its fill is not the kept one");
     }
 }
 
@@ -1236,7 +1239,7 @@ pub(crate) fn backstop(ctx: &Context, id: Id, took: Vec2) {
         real.as_ref().is_none_or(|real| real.get(&id).is_some_and(|was| (*was - took).abs().max_elem() <= tolerance))
     });
     if !same {
-        mismatch(ctx, &moment, id, "its real extent is not the kept one");
+        mismatch(ctx, &moment, (id, None), "its real extent is not the kept one");
     }
 }
 
