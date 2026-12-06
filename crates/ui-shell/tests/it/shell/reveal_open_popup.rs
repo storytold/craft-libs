@@ -124,6 +124,10 @@ fn an_open_list_closes_with_the_dock_when_the_pointer_goes_back_to_the_canvas() 
     assert!(window.after(0.0).is_empty(), "with no hide delay the dock hides at once");
     assert!(!window.list_open(), "the list closed with the dock");
     assert_eq!(window.value.get(), 0, "nothing was chosen");
+    let edge = window.end_strip();
+    window.frame(vec![moved(edge)]);
+    assert_eq!(window.after(1.0), ["panels"], "the end edge reveals the dock again");
+    assert!(!window.list_open(), "the list stays closed when the dock shows again");
 }
 
 #[trial]

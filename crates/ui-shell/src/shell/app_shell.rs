@@ -28,7 +28,7 @@ use crate::runtime::env::{AppValues, BodyMode, Env, Label, RevealEdge, ShellCx, 
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::frame::{note_shell, request_repaint_after, shell_root, take_chrome_toggles};
 use crate::runtime::memory::{self, sub};
-use crate::runtime::overlay::{CloseReason, OpenFilter, any_open, open_popups, request_close};
+use crate::runtime::overlay::{CloseReason, OpenFilter, any_open, open_popups, request_close_when_shown};
 use crate::runtime::pointer;
 use crate::runtime::windows::{WindowAction, WindowHost};
 use crate::shell::Slot;
@@ -892,9 +892,10 @@ impl<'a, S> AppShell<'a, S> {
             // like they do in body-only mode, while the title and status slots and the body's own parts stay.
             let bars = kept.reveal.chrome_hidden();
             let pointer = pointer::frame(&ctx);
-            // A held button or a modal freezes the reveal; an open popup does when it was not opened from a revealed
-            // panel (`Reveal::track` decides). A floating window or bar, such as a canvas task bar, does not.
-            let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::Modal);
+            // A held button or any modal, one contained in a region included, freezes the reveal; an open popup does
+            // when it was not opened from a revealed panel (`Reveal::track` decides). A floating window or bar, such as a
+            // canvas task bar, does not.
+            let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::AnyModal);
             let popups = open_popups(&ctx);
             let rtl = cx.env.direction().is_rtl();
             // The top strip reveals in body-only mode, but not in Full Screen nor after Tab in Standard: there only the
@@ -911,9 +912,10 @@ impl<'a, S> AppShell<'a, S> {
             ) {
                 request_repaint_after(&ctx, delay);
             }
-            // A list or menu opened in a panel the pointer hid closes with it, choosing nothing.
+            // A list or menu opened in a panel the pointer hid closes with it, choosing nothing. The panel does not run
+            // while hidden, so the close waits for it: the popup is closed when the panel shows again.
             for popup in kept.reveal.take_closing() {
-                request_close(&ctx, popup, CloseReason::Requested);
+                request_close_when_shown(&ctx, popup, CloseReason::Requested);
             }
 
             // Every shown slot's rect and the body's, before any slot runs. Slots that a reveal shows in body-only mode
