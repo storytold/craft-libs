@@ -4,6 +4,7 @@ pub(crate) mod library;
 pub(crate) mod mock;
 pub(crate) mod overview;
 pub(crate) mod panels;
+pub(crate) mod preview;
 pub(crate) mod registry;
 pub(crate) mod theme;
 pub(crate) mod viewer;
