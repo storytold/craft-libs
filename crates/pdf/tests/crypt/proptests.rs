@@ -104,12 +104,13 @@ fn make(algorithm: Algorithm, user: &str, owner: &str) -> SecurityHandler {
 /// slow and these properties draw the same file for every case.
 fn standard(algorithm: Algorithm) -> &'static SecurityHandler {
     use std::sync::OnceLock;
-    static CACHE: [OnceLock<SecurityHandler>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static CACHE: [OnceLock<SecurityHandler>; 5] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
     let slot = match algorithm {
         Algorithm::Rc4_40 => 0,
         Algorithm::Rc4_128 => 1,
-        Algorithm::Aes128 => 2,
-        Algorithm::Aes256 => 3,
+        Algorithm::Rc4_128CryptFilter => 2,
+        Algorithm::Aes128 => 3,
+        Algorithm::Aes256 => 4,
     };
     CACHE[slot].get_or_init(|| make(algorithm, "user", "owner"))
 }
