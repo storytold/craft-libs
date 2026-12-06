@@ -54,6 +54,19 @@ pub struct Reader {
     leading_plus_absolute: bool,
 }
 
+/// Why a strict decimal entry could not be read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum StrictReadError {
+    /// The text is not a supported quantity.
+    Invalid,
+    /// A dot or comma other than the locale's decimal mark followed a number.
+    WrongDecimalSeparator {
+        /// The number before the mark, in the reader's base units using its bare factor.
+        leading: f64,
+    },
+}
+
 impl Default for Reader {
     fn default() -> Self {
         Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false }
@@ -147,6 +160,35 @@ impl Reader {
             _ => parse.expr()?,
         };
         (parse.at == chars.len() && value.is_finite()).then_some((value, parse.tag)).ok_or(NotAValue)
+    }
+
+    /// Reads a quantity with the locale's decimal mark. In dot and comma locales, the other mark
+    /// is never a grouping separator on this path. If it follows a single signed or unsigned number
+    /// and precedes a digit, report the leading quantity so a field can recover it in its current unit.
+    /// The discarded part cannot switch the field to another unit.
+    pub fn read_tagged_strict(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), StrictReadError> {
+        let other = match self.decimal {
+            '.' => Some(','),
+            ',' => Some('.'),
+            _ => None,
+        };
+        let Some((before, after)) = other.and_then(|mark| text.split_once(mark)) else {
+            return self.read_tagged(text, start).map_err(|_| StrictReadError::Invalid);
+        };
+        if after.trim_start().chars().next().and_then(digit).is_none() {
+            return Err(StrictReadError::Invalid);
+        }
+
+        let chars: Vec<char> = before.chars().filter(|c| !c.is_whitespace()).collect();
+        let signed = matches!(chars.first(), Some('+' | '-'));
+        let mut parse = Parse { reader: self, chars: &chars, at: usize::from(signed), tag: None };
+        let number = parse.number().map_err(|_| StrictReadError::Invalid)?;
+        let sign = if chars.first() == Some(&'-') { -1.0 } else { 1.0 };
+        let leading = sign * number * self.bare;
+        if parse.at != chars.len() || !leading.is_finite() {
+            return Err(StrictReadError::Invalid);
+        }
+        Err(StrictReadError::WrongDecimalSeparator { leading })
     }
 
     /// The fraction a lone percentage writes (`50%` is 0.5): a number and `%`, with no sign, unit or operator;
@@ -323,6 +365,29 @@ mod tests {
         }
         let swiss = Reader::new().group('\'');
         assert_eq!(swiss.read("0'125", None), Ok(125.0));
+    }
+
+    #[test]
+    fn strict_decimal_input_reports_the_leading_value_in_the_current_unit() {
+        for (decimal, group) in [('.', ','), (',', '.')] {
+            let reader = Reader::new().decimal(decimal).group(group).bare(72.0).unit_tagged("px", 1.0, 1);
+            for (entry, leading) in
+                [(format!("1{group}5"), 72.0), (format!("1{group}000 px"), 72.0), (format!("-12{group}5"), -864.0), (format!("١٢{group}٥"), 864.0)]
+            {
+                assert_eq!(reader.read_tagged_strict(&entry, Some(100.0)), Err(StrictReadError::WrongDecimalSeparator { leading }));
+            }
+            assert_eq!(reader.read_tagged_strict(&format!("12{decimal}5 px"), None), Ok((12.5, Some(1))));
+            assert_eq!(reader.read_tagged_strict(&format!("1{decimal}5"), None), Ok((108.0, None)));
+            assert_eq!(reader.read_tagged(&format!("1{group}000 px"), None), Ok((1000.0, Some(1))));
+
+            for entry in [format!("{group}5"), format!("1{group}bogus"), format!("12px{group}5"), format!("2+12{group}5")] {
+                assert_eq!(reader.read_tagged_strict(&entry, None), Err(StrictReadError::Invalid));
+            }
+        }
+        let swiss = Reader::new().group('\'');
+        assert_eq!(swiss.read_tagged_strict("1'200", None), Ok((1200.0, None)));
+        let arabic = Reader::new().decimal('\u{066b}').group('\u{066c}');
+        assert_eq!(arabic.read_tagged_strict("١٢٫٥", None), Ok((12.5, None)));
     }
 
     #[test]
