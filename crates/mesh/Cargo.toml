@@ -13,7 +13,7 @@ workspace = true
 [features]
 default = ["stl", "obj", "ply", "gltf", "fbx", "threemf"]
 stl = []
-obj = []
+obj = ["dep:rayon"]
 ply = []
 gltf = []
 fbx = ["dep:zlib-rs", "dep:craft-zip", "dep:rayon"]
@@ -34,6 +34,7 @@ craft-xml = { workspace = true, optional = true }
 
 # Binary FBX: a record's compressed arrays inflate on several threads. Not on the web build,
 # which reads them one after another.
+# OBJ: a large file is read in stretches on several threads. wasm32 has none, so it reads in one pass.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = { workspace = true, optional = true }
 
