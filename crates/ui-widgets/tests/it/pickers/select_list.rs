@@ -336,15 +336,14 @@ fn the_wheel_steps_the_open_select_a_line_an_entry_and_commits_when_it_stops() {
     assert_eq!(*value.borrow(), 4);
 }
 
-/// What an open list shows: the window, the select's field, the popup, the list, its option rows, the painted texts
-/// and `space.pad.regular`.
+/// What an open list shows: the window, the select's field, the popup, the list, its option rows and
+/// `space.pad.regular`.
 struct OpenList {
     window: egui::Rect,
     field: egui::Rect,
     popup: egui::Rect,
     list: egui::Rect,
     rows: Vec<egui::Rect>,
-    texts: Vec<(String, egui::Rect)>,
     pad: f32,
 }
 
@@ -373,36 +372,16 @@ fn opened_long_list(room: Vec2, list_width: Option<f32>) -> OpenList {
     let rows = fixture.by_role(Role::LIST_BOX_OPTION).into_iter().map(|row| row.rect).collect();
     let layers = craft_ui::testing::snapshot::layer_rects(fixture.ctx());
     let popup = layers.into_iter().find(|layer| layer.contains_rect(list)).expect("the list's popup layer");
-    let texts = fixture.texts().iter().map(|text| (text.text.clone(), text.rect)).collect();
-    OpenList { window, field, popup, list, rows, texts, pad: pad.get() }
+    OpenList { window, field, popup, list, rows, pad: pad.get() }
 }
 
-/// The open list hangs from its field: it starts at or below the field's bottom, is at least as wide as the field, and
-/// its option words start where the field's word starts.
+/// The open list hangs from its field: its popup starts at or below the field's bottom and is at least as wide as the
+/// field. The rows keep the framework's popup padding and check column (L-115).
 #[trial]
-fn the_open_list_hangs_under_its_field_at_least_as_wide_with_its_words_in_line() {
-    let OpenList { field, popup, list, rows, texts, pad, .. } = opened_long_list(Vec2::new(900.0, 640.0), None);
-    let item_texts: Vec<&(String, egui::Rect)> = texts.iter().filter(|(text, _)| text.starts_with("Item")).take(3).collect();
-    eprintln!(
-        "DIAG the_open_list_hangs_under_its_field_at_least_as_wide_with_its_words_in_line: field {field:?} popup {popup:?} list {list:?} first row {:?} pad {pad} item texts {item_texts:?}",
-        rows.first()
-    );
-    assert!(list.top() >= field.bottom() - 0.5, "the list {list:?} hangs under its field {field:?}");
-    assert!(list.width() >= field.width() - 0.5, "the list {list:?} is at least as wide as its field {field:?}");
-    let word = texts
-        .iter()
-        .find(|(text, rect)| text.starts_with("Item") && field.expand(0.5).contains_rect(*rect))
-        .map(|(_, rect)| *rect)
-        .expect("the field shows its pick");
-    let options: Vec<egui::Rect> = texts
-        .iter()
-        .filter(|(text, rect)| text.starts_with("Item") && list.expand(0.5).contains_rect(*rect))
-        .map(|(_, rect)| *rect)
-        .collect();
-    assert!(!options.is_empty(), "the list shows its option words");
-    for option in options {
-        assert!((option.left() - word.left()).abs() <= 1.0, "the option word {option:?} starts in line with the field's word {word:?}");
-    }
+fn the_open_list_hangs_under_its_field_at_least_as_wide() {
+    let OpenList { field, popup, .. } = opened_long_list(Vec2::new(900.0, 640.0), None);
+    assert!(popup.top() >= field.bottom() - 0.5, "the list's popup {popup:?} hangs under its field {field:?}");
+    assert!(popup.width() >= field.width() - 0.5, "the list's popup {popup:?} is at least as wide as its field {field:?}");
 }
 
 /// A popup that asks to be as wide as the window or wider keeps `space.pad.regular` off the window's edges, except
