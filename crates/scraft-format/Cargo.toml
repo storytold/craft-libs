@@ -11,15 +11,17 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-craft-audio = { workspace = true, features = ["lossless-encode", "peaks"] }
-craft-midi = { workspace = true, features = ["serde"] }
-craft-time.workspace = true
-craft-zip.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+# Retain the source identities of the editor's released audio, MIDI and time types.
+# A workspace path here would use this fork's Git source and yield incompatible Rust types.
+craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", features = ["lossless-encode", "peaks"] }
+craft-midi = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", features = ["serde"] }
+craft-time = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror.workspace = true
 
 [dev-dependencies]
-craft-testkit = { workspace = true }
-craft-audio = { workspace = true, features = ["decode", "serde"] }
+craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", features = ["decode", "serde"] }
 proptest.workspace = true

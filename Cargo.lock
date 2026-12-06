@@ -1746,7 +1746,7 @@ dependencies = [
  "craft-anicraft-format",
  "craft-assuan",
  "craft-atomic",
- "craft-audio",
+ "craft-audio 0.1.0",
  "craft-audio-dsp",
  "craft-automation",
  "craft-behavior",
@@ -1853,13 +1853,13 @@ dependencies = [
  "craft-mcmat",
  "craft-mcp",
  "craft-mcp-server",
- "craft-media",
+ "craft-media 0.1.0",
  "craft-media-source",
  "craft-menu",
  "craft-mesh",
  "craft-metadata",
  "craft-metafile",
- "craft-midi",
+ "craft-midi 0.1.0",
  "craft-mime",
  "craft-odf",
  "craft-ods",
@@ -1926,7 +1926,7 @@ dependencies = [
  "craft-theme-editor",
  "craft-theme-store",
  "craft-tiff",
- "craft-time",
+ "craft-time 0.1.0",
  "craft-timeline",
  "craft-tracked",
  "craft-ui",
@@ -1949,9 +1949,9 @@ dependencies = [
  "craft-xfl",
  "craft-xls",
  "craft-xlsx",
- "craft-xml",
+ "craft-xml 0.1.0",
  "craft-y4m",
- "craft-zip",
+ "craft-zip 0.1.0",
  "egui",
  "toml",
 ]
@@ -1960,7 +1960,7 @@ dependencies = [
 name = "craft-aaf"
 version = "0.1.0"
 dependencies = [
- "craft-audio",
+ "craft-audio 0.1.0",
  "craft-cfb",
  "craft-timeline",
  "thiserror 2.0.21",
@@ -2022,7 +2022,7 @@ dependencies = [
 name = "craft-android-res"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -2063,9 +2063,9 @@ dependencies = [
 name = "craft-audio"
 version = "0.1.0"
 dependencies = [
- "craft-media",
+ "craft-media 0.1.0",
  "craft-media-testkit",
- "craft-xml",
+ "craft-xml 0.1.0",
  "log",
  "proptest",
  "rayon",
@@ -2076,10 +2076,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-audio"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
+dependencies = [
+ "craft-media 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21)",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21)",
+ "log",
+ "serde",
+ "symphonia",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-audio-dsp"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
 ]
 
 [[package]]
@@ -2151,11 +2164,11 @@ dependencies = [
 name = "craft-captions"
 version = "0.1.0"
 dependencies = [
- "craft-media",
+ "craft-media 0.1.0",
  "craft-media-testkit",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "craft-timeline",
- "craft-xml",
+ "craft-xml 0.1.0",
  "proptest",
  "roxmltree 0.21.2",
  "thiserror 2.0.21",
@@ -2176,7 +2189,7 @@ name = "craft-cfb"
 version = "0.1.0"
 dependencies = [
  "craft-media-testkit",
- "craft-testkit",
+ "craft-testkit 0.1.0",
 ]
 
 [[package]]
@@ -2214,7 +2227,7 @@ dependencies = [
 name = "craft-cms"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "md-5 0.10.6",
  "moxcms",
  "rayon",
@@ -2294,7 +2307,7 @@ name = "craft-crs"
 version = "0.1.0"
 dependencies = [
  "craft-metadata",
- "craft-xml",
+ "craft-xml 0.1.0",
  "thiserror 2.0.21",
 ]
 
@@ -2302,7 +2315,7 @@ dependencies = [
 name = "craft-crw"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2320,7 +2333,7 @@ dependencies = [
 name = "craft-dav"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0",
  "proptest",
 ]
 
@@ -2335,7 +2348,7 @@ dependencies = [
 name = "craft-deckcraft-format"
 version = "0.1.0"
 dependencies = [
- "craft-zip",
+ "craft-zip 0.1.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2377,7 +2390,7 @@ dependencies = [
  "craft-geom",
  "craft-raw",
  "craft-render-parity",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "proptest",
  "rayon",
  "serde",
@@ -2400,7 +2413,7 @@ dependencies = [
 name = "craft-dex"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -2436,7 +2449,7 @@ dependencies = [
  "blake3",
  "craft-ecproj-format",
  "craft-pcraft-format",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "craft-vectorcraft-format",
  "flate2",
  "ruzstd",
@@ -2475,7 +2488,7 @@ dependencies = [
 name = "craft-document-bundle"
 version = "0.1.0"
 dependencies = [
- "craft-zip",
+ "craft-zip 0.1.0",
  "serde_json",
  "thiserror 2.0.21",
  "zip 9.1.3",
@@ -2492,9 +2505,9 @@ dependencies = [
  "craft-math",
  "craft-offcrypto",
  "craft-opc",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "craft-wordmodel",
- "craft-xml",
+ "craft-xml 0.1.0",
  "image",
  "log",
  "proptest",
@@ -2536,8 +2549,8 @@ name = "craft-drawingml"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "craft-testkit",
- "craft-xml",
+ "craft-testkit 0.1.0",
+ "craft-xml 0.1.0",
  "kurbo",
  "log",
  "serde",
@@ -2595,8 +2608,8 @@ dependencies = [
 name = "craft-epub"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
- "craft-zip",
+ "craft-xml 0.1.0",
+ "craft-zip 0.1.0",
  "thiserror 2.0.21",
  "zip 9.1.3",
 ]
@@ -2615,7 +2628,7 @@ dependencies = [
 name = "craft-evm"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2625,7 +2638,7 @@ dependencies = [
 name = "craft-ews"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0",
  "proptest",
 ]
 
@@ -2633,7 +2646,7 @@ dependencies = [
 name = "craft-exr"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "exr",
  "flate2",
  "half",
@@ -2656,7 +2669,7 @@ version = "0.1.0"
 dependencies = [
  "craft-figma-rest",
  "craft-kiwi",
- "craft-zip",
+ "craft-zip 0.1.0",
  "flate2",
  "kurbo",
  "ruzstd",
@@ -2669,7 +2682,7 @@ dependencies = [
 name = "craft-figcraft-format"
 version = "0.1.0"
 dependencies = [
- "craft-zip",
+ "craft-zip 0.1.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2697,7 +2710,7 @@ dependencies = [
  "craft-pcraft-bundle",
  "craft-raw",
  "craft-svg",
- "craft-zip",
+ "craft-zip 0.1.0",
  "serde",
  "serde_json",
 ]
@@ -2809,7 +2822,7 @@ name = "craft-font-subset"
 version = "0.1.0"
 dependencies = [
  "brotli 9.1.1",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "harfbuzz-subset-sys",
  "rustybuzz",
  "serde_json",
@@ -2839,7 +2852,7 @@ dependencies = [
 name = "craft-format"
 version = "0.1.0"
 dependencies = [
- "craft-zip",
+ "craft-zip 0.1.0",
  "proptest",
  "serde_json",
  "sha2 0.10.9",
@@ -2850,7 +2863,7 @@ name = "craft-frame"
 version = "0.1.0"
 dependencies = [
  "craft-color",
- "craft-time",
+ "craft-time 0.1.0",
  "rayon",
  "serde",
 ]
@@ -2958,7 +2971,7 @@ dependencies = [
 name = "craft-heif"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "heic-rs",
  "proptest",
  "rayon",
@@ -3032,8 +3045,8 @@ dependencies = [
 name = "craft-idml"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
- "craft-zip",
+ "craft-xml 0.1.0",
+ "craft-zip 0.1.0",
  "thiserror 2.0.21",
  "zip 9.1.3",
 ]
@@ -3124,7 +3137,7 @@ version = "0.1.0"
 name = "craft-java-class"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -3141,7 +3154,7 @@ dependencies = [
 name = "craft-jpeg"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "jpeg-decoder",
  "jpeg-encoder 0.6.1",
  "rayon",
@@ -3184,7 +3197,7 @@ dependencies = [
  "craft-settings",
  "craft-tracked",
  "craft-ui-macros",
- "craft-xml",
+ "craft-xml 0.1.0",
  "egui",
  "serde",
  "serde_json",
@@ -3199,8 +3212,8 @@ version = "0.1.0"
 name = "craft-kra"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
- "craft-zip",
+ "craft-xml 0.1.0",
+ "craft-zip 0.1.0",
  "thiserror 2.0.21",
  "zip 9.1.3",
 ]
@@ -3213,7 +3226,7 @@ dependencies = [
  "craft-markdown",
  "craft-math",
  "craft-mime",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "craft-wordmodel",
  "proptest",
 ]
@@ -3236,7 +3249,7 @@ dependencies = [
 name = "craft-lottie"
 version = "0.1.0"
 dependencies = [
- "craft-zip",
+ "craft-zip 0.1.0",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -3263,7 +3276,7 @@ dependencies = [
 name = "craft-material-graph"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "libm",
  "rayon",
 ]
@@ -3272,7 +3285,7 @@ dependencies = [
 name = "craft-materialx"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0",
  "thiserror 2.0.21",
 ]
 
@@ -3280,7 +3293,7 @@ dependencies = [
 name = "craft-math"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0",
  "proptest",
  "roxmltree 0.21.2",
  "serde",
@@ -3291,7 +3304,7 @@ dependencies = [
 name = "craft-mcmat"
 version = "0.1.0"
 dependencies = [
- "craft-zip",
+ "craft-zip 0.1.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3326,14 +3339,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-media"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-media-source"
 version = "0.1.0"
 dependencies = [
- "craft-audio",
+ "craft-audio 0.1.0",
  "craft-color",
  "craft-frame",
- "craft-media",
- "craft-time",
+ "craft-media 0.1.0",
+ "craft-time 0.1.0",
  "craft-y4m",
  "serde",
  "serde_json",
@@ -3344,7 +3366,7 @@ dependencies = [
 name = "craft-media-testkit"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
 ]
 
 [[package]]
@@ -3372,9 +3394,9 @@ name = "craft-mesh"
 version = "0.1.0"
 dependencies = [
  "craft-opc",
- "craft-testkit",
- "craft-xml",
- "craft-zip",
+ "craft-testkit 0.1.0",
+ "craft-xml 0.1.0",
+ "craft-zip 0.1.0",
  "miniz_oxide 0.9.1",
  "serde_json",
 ]
@@ -3414,13 +3436,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-midi"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-mime"
 version = "0.1.0"
 dependencies = [
  "chardetng",
  "chrono",
  "craft-codepage",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "encoding_rs",
  "proptest",
 ]
@@ -3436,8 +3467,8 @@ dependencies = [
  "craft-math",
  "craft-metafile",
  "craft-wordmodel",
- "craft-xml",
- "craft-zip",
+ "craft-xml 0.1.0",
+ "craft-zip 0.1.0",
  "flate2",
  "getrandom 0.3.4",
  "hmac 0.13.0",
@@ -3457,7 +3488,7 @@ version = "0.1.0"
 dependencies = [
  "craft-odf",
  "craft-sheet",
- "craft-xml",
+ "craft-xml 0.1.0",
  "thiserror 2.0.21",
 ]
 
@@ -3468,7 +3499,7 @@ dependencies = [
  "aes 0.9.4",
  "base64 0.23.1",
  "craft-cfb",
- "craft-xml",
+ "craft-xml 0.1.0",
  "getrandom 0.3.4",
  "hmac 0.13.0",
  "sha1 0.11.0",
@@ -3481,8 +3512,8 @@ dependencies = [
 name = "craft-opc"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
- "craft-zip",
+ "craft-xml 0.1.0",
+ "craft-zip 0.1.0",
  "log",
  "thiserror 2.0.21",
  "zip 9.1.3",
@@ -3492,7 +3523,7 @@ dependencies = [
 name = "craft-openpgp"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "ed25519-dalek 2.2.0",
  "pgp",
  "proptest",
@@ -3508,8 +3539,8 @@ dependencies = [
 name = "craft-ora"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
- "craft-zip",
+ "craft-xml 0.1.0",
+ "craft-zip 0.1.0",
  "thiserror 2.0.21",
  "zip 9.1.3",
 ]
@@ -3551,7 +3582,7 @@ dependencies = [
  "blake3",
  "craft-atomic",
  "craft-pcraft-format",
- "craft-zip",
+ "craft-zip 0.1.0",
  "ruzstd",
  "thiserror 2.0.21",
 ]
@@ -3575,7 +3606,7 @@ dependencies = [
  "chrono",
  "craft-stream-codecs",
  "craft-svg",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "flate2",
  "hayro",
  "hayro-cmap",
@@ -3633,7 +3664,7 @@ dependencies = [
 name = "craft-penpot"
 version = "0.1.0"
 dependencies = [
- "craft-zip",
+ "craft-zip 0.1.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3766,7 +3797,7 @@ version = "0.1.0"
 dependencies = [
  "craft-drawingml",
  "craft-opc",
- "craft-xml",
+ "craft-xml 0.1.0",
  "kurbo",
  "log",
  "serde",
@@ -3790,7 +3821,7 @@ dependencies = [
  "craft-cms",
  "craft-pdf 0.1.0",
  "craft-plate-test",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "kurbo",
  "linesweeper",
  "thiserror 2.0.21",
@@ -3834,7 +3865,7 @@ dependencies = [
 name = "craft-proof"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "log",
  "miniz_oxide 0.9.1",
  "proptest",
@@ -3847,7 +3878,7 @@ name = "craft-proto"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "log",
  "proptest",
  "zeroize",
@@ -3858,7 +3889,7 @@ name = "craft-ps"
 version = "0.1.0"
 dependencies = [
  "craft-eps",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "flate2",
  "kurbo",
  "miniz_oxide 0.8.9",
@@ -3872,7 +3903,7 @@ name = "craft-psd"
 version = "0.1.0"
 dependencies = [
  "craft-psd",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "encoding_rs",
  "flate2",
  "proptest",
@@ -3886,7 +3917,7 @@ name = "craft-pst"
 version = "0.1.0"
 dependencies = [
  "craft-pst",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "proptest",
 ]
 
@@ -3920,7 +3951,7 @@ dependencies = [
  "chrono",
  "craft-crw",
  "craft-metadata",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "craft-tiff",
  "jpeg-encoder 0.7.1",
  "jxl-oxide",
@@ -3981,7 +4012,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "craft-mime",
- "craft-xml",
+ "craft-xml 0.1.0",
  "flate2",
  "roxmltree 0.21.2",
  "thiserror 2.0.21",
@@ -3991,18 +4022,18 @@ dependencies = [
 name = "craft-score"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0",
 ]
 
 [[package]]
 name = "craft-scraft-format"
 version = "0.1.0"
 dependencies = [
- "craft-audio",
- "craft-midi",
- "craft-testkit",
- "craft-time",
- "craft-zip",
+ "craft-audio 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21)",
+ "craft-midi 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21)",
+ "craft-testkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21)",
+ "craft-time 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21)",
+ "craft-zip 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21)",
  "proptest",
  "serde",
  "serde_json",
@@ -4057,7 +4088,7 @@ name = "craft-sketch"
 version = "0.1.0"
 dependencies = [
  "craft-figma-rest",
- "craft-zip",
+ "craft-zip 0.1.0",
  "kurbo",
  "serde_json",
  "thiserror 2.0.21",
@@ -4142,7 +4173,7 @@ dependencies = [
 name = "craft-stream-codecs"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "fax",
  "hayro-ccitt",
  "hayro-jbig2",
@@ -4171,7 +4202,7 @@ name = "craft-svg"
 version = "0.1.0"
 dependencies = [
  "craft-image-codecs",
- "craft-xml",
+ "craft-xml 0.1.0",
  "data-url",
  "flate2",
  "gif",
@@ -4211,7 +4242,7 @@ dependencies = [
 name = "craft-tar"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "serde",
 ]
 
@@ -4219,7 +4250,7 @@ dependencies = [
 name = "craft-tcraft"
 version = "0.1.0"
 dependencies = [
- "craft-zip",
+ "craft-zip 0.1.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4228,6 +4259,11 @@ dependencies = [
 [[package]]
 name = "craft-testkit"
 version = "0.1.0"
+
+[[package]]
+name = "craft-testkit"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
 
 [[package]]
 name = "craft-text"
@@ -4336,15 +4372,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-time"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-timeline"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
  "craft-keymap",
  "craft-theme",
- "craft-time",
+ "craft-time 0.1.0",
  "craft-ui",
- "craft-xml",
+ "craft-xml 0.1.0",
  "egui",
  "proptest",
  "serde",
@@ -4427,7 +4472,7 @@ dependencies = [
  "craft-quit",
  "craft-settings",
  "craft-svg",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "craft-theme",
  "craft-tracked",
  "craft-ui-contract",
@@ -4663,7 +4708,7 @@ dependencies = [
 name = "craft-vectordrawable"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0",
  "kurbo",
 ]
 
@@ -4672,7 +4717,7 @@ name = "craft-video"
 version = "0.1.0"
 dependencies = [
  "craft-jpeg",
- "craft-media",
+ "craft-media 0.1.0",
  "craft-media-testkit",
  "miniz_oxide 0.8.9",
  "rav1e",
@@ -4684,7 +4729,7 @@ dependencies = [
 name = "craft-wasm"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "serde",
  "thiserror 2.0.21",
  "wasmparser 0.261.0",
@@ -4789,7 +4834,7 @@ dependencies = [
 name = "craft-xcf"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "flate2",
  "thiserror 2.0.21",
 ]
@@ -4798,14 +4843,14 @@ dependencies = [
 name = "craft-xfa"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0",
 ]
 
 [[package]]
 name = "craft-xfdf"
 version = "0.1.0"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0",
  "thiserror 2.0.21",
 ]
 
@@ -4813,8 +4858,8 @@ dependencies = [
 name = "craft-xfl"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
- "craft-xml",
+ "craft-testkit 0.1.0",
+ "craft-xml 0.1.0",
  "miniz_oxide 0.8.9",
  "thiserror 2.0.21",
 ]
@@ -4839,9 +4884,9 @@ dependencies = [
  "craft-drawingml",
  "craft-opc",
  "craft-sheet",
- "craft-testkit",
+ "craft-testkit 0.1.0",
  "craft-xlsx",
- "craft-xml",
+ "craft-xml 0.1.0",
  "thiserror 2.0.21",
 ]
 
@@ -4849,7 +4894,17 @@ dependencies = [
 name = "craft-xml"
 version = "0.1.0"
 dependencies = [
- "craft-testkit",
+ "craft-testkit 0.1.0",
+ "quick-xml 0.41.0",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-xml"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
+dependencies = [
  "quick-xml 0.41.0",
  "serde",
  "thiserror 2.0.21",
@@ -4876,13 +4931,23 @@ name = "craft-zip"
 version = "0.1.0"
 dependencies = [
  "bzip2-rs",
- "craft-zip",
+ "craft-zip 0.1.0",
  "flate2",
  "lzma-rs",
  "miniz_oxide 0.8.9",
  "ruzstd",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "zip 9.1.3",
+]
+
+[[package]]
+name = "craft-zip"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
+dependencies = [
+ "flate2",
  "thiserror 2.0.21",
  "zip 9.1.3",
 ]
