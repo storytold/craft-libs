@@ -13,13 +13,14 @@ use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
 use craft_theme::{AppId, AppSizes, ThemeDef, ThemeId};
-use craft_theme_editor::{RootTheme, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace};
+use craft_theme_editor::{RootTheme, SessionKey, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace};
 use craft_ui::contract::{Level, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::shell::ScreenMode;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// What the panels browse: the catalog, the tree's state and the shown cells. The values a panel reads or edits are
@@ -117,13 +118,17 @@ pub struct Viewer {
     pub themes: ThemeWorkspace,
     /// The themes the Theme select offers; rebuilt only when the suite library changed.
     pub theme_list: Tracked<ThemeList>,
-    /// The theme the Theme select picked, until the window opens it.
-    pub picked_theme: Option<ThemeId>,
+    /// The document the Theme select picked, until the window opens it.
+    pub picked_theme: Option<SessionKey>,
     /// The app whose layer the theme panels show and edit: `None` is the theme's base layer. Always an app the open
     /// theme has a section for.
     pub app: Option<AppId>,
     /// The saved library theme that waits for the library's first listing; the settings keep saving it meanwhile.
     pub wanted_theme: Option<ThemeId>,
+    /// The theme file the settings name, until the window opens it.
+    pub wanted_file: Option<PathBuf>,
+    /// The document the theme workspace edits; the root shows its saved theme.
+    shown: SessionKey,
     /// Whether the theme workspace shows the open draft in the editor's own chrome too, by putting it at the root.
     pub show_edits: bool,
     /// The draft the root holds while the editor's chrome shows it; `None` while the root holds the saved theme.
@@ -170,6 +175,8 @@ impl Viewer {
             picked_theme: None,
             app: None,
             wanted_theme: None,
+            wanted_file: None,
+            shown: SessionKey::Theme(ThemeId::suite_default()),
             show_edits: false,
             root_draft: None,
             dock: Arc::new(layout::default_components()),
@@ -186,6 +193,7 @@ impl Viewer {
     pub fn restore(&mut self, settings: &GallerySettings) {
         settings.restore_env(&mut self.env);
         self.wanted_theme = settings.library_theme();
+        self.restore_shown(settings);
         self.show_edits = settings.show_edits;
         self.workspace = settings.workspace();
         self.preview = settings.preview();
@@ -218,15 +226,15 @@ impl Viewer {
 
     /// The apps the open theme has a section for.
     pub fn theme_apps(&self) -> Vec<AppId> {
-        self.themes.sessions.get(self.env.theme_id()).map(|session| session.draft().apps.keys().cloned().collect()).unwrap_or_default()
+        self.themes.sessions.get(&self.shown).map(|session| session.draft().apps.keys().cloned().collect()).unwrap_or_default()
     }
 
-    /// The id of the shown theme, with its session opened: a built-in theme's on first show; another theme's session
-    /// is opened by the library.
-    pub fn open_session(&mut self) -> ThemeId {
-        let id = self.env.theme_id().clone();
-        if self.themes.sessions.get(&id).is_none()
-            && let Some(listed) = self.theme_list.get(&id)
+    /// The shown document, with its session opened: a built-in theme's on first show; a library theme's session is
+    /// opened by the library and a theme file's by the documents.
+    pub fn open_session(&mut self) -> SessionKey {
+        if let SessionKey::Theme(id) = &self.shown
+            && self.themes.sessions.get(id).is_none()
+            && let Some(listed) = self.theme_list.get(id)
         {
             let theme = Arc::clone(&listed.theme);
             self.themes.sessions.open(if matches!(listed.origin, ThemeOrigin::Builtin) {
@@ -235,7 +243,37 @@ impl Viewer {
                 ThemeSession::read_only(theme)
             });
         }
-        id
+        self.shown.clone()
+    }
+
+    /// The document the theme workspace edits.
+    pub fn shown(&self) -> &SessionKey {
+        &self.shown
+    }
+
+    /// Shows the document `key` with `root` at the root: it becomes the document the theme workspace edits and `root`,
+    /// its saved theme, the root's, in one step.
+    pub fn show(&mut self, key: SessionKey, root: RootTheme) {
+        root.apply(&mut self.env);
+        self.shown = key;
+        self.root_draft = None;
+    }
+
+    /// Takes the document `settings` name after `restore_env` set the root: the theme they name, or the theme file,
+    /// which waits for the window to open it unless it is the file shown already.
+    fn restore_shown(&mut self, settings: &GallerySettings) {
+        self.root_draft = None;
+        let file = settings.theme_file();
+        let shown_file = match (&file, &self.shown) {
+            (Some(file), SessionKey::File(path)) if **path == **file => self.themes.sessions.get(&self.shown),
+            _ => None,
+        };
+        if let Some(session) = shown_file {
+            RootTheme::Library(Arc::clone(&*session.saved())).apply(&mut self.env);
+            return;
+        }
+        self.wanted_file = file;
+        self.shown = SessionKey::Theme(self.env.theme_id().clone());
     }
 
     /// The scope the preview and the components centre resolve their tokens under: the open draft, while the session is
@@ -244,7 +282,7 @@ impl Viewer {
         if self.root_draft.is_some() {
             return None;
         }
-        let session = self.themes.sessions.get(self.env.theme_id()).filter(|session| !session.is_read_only())?;
+        let session = self.themes.sessions.get(&self.shown).filter(|session| !session.is_read_only())?;
         Some(ThemeScope::new().theme(Arc::clone(session.shown())))
     }
 
@@ -252,9 +290,8 @@ impl Viewer {
     /// editor too, else the saved theme. The root keeps its value when it already holds the draft, so a repeat costs
     /// nothing. Returns whether the root changed, so the host runs another pass.
     pub fn sync_root(&mut self) -> bool {
-        let id = self.env.theme_id().clone();
         let draft = (self.show_edits && self.workspace == Workspace::Theme)
-            .then(|| self.themes.sessions.get(&id).filter(|session| !session.is_read_only()).map(|session| Arc::clone(session.shown())))
+            .then(|| self.themes.sessions.get(&self.shown).filter(|session| !session.is_read_only()).map(|session| Arc::clone(session.shown())))
             .flatten();
         match draft {
             Some(shown) => {
@@ -267,21 +304,19 @@ impl Viewer {
                 if self.root_draft.take().is_none() {
                     return false;
                 }
-                if let Some(listed) = self.theme_list.get(&id) {
-                    let saved = match listed.origin {
-                        ThemeOrigin::Builtin => RootTheme::Builtin(id),
+                let saved = match &self.shown {
+                    SessionKey::Theme(id) => self.theme_list.get(id).map(|listed| match listed.origin {
+                        ThemeOrigin::Builtin => RootTheme::Builtin(id.clone()),
                         _ => RootTheme::Library(Arc::clone(&listed.theme)),
-                    };
+                    }),
+                    file => self.themes.sessions.get(file).map(|session| RootTheme::Library(Arc::clone(&*session.saved()))),
+                };
+                if let Some(saved) = saved {
                     saved.apply(&mut self.env);
                 }
                 true
             }
         }
-    }
-
-    /// Notes that the root was set from outside (a picked or restored theme), so the draft it held is gone.
-    pub fn root_replaced(&mut self) {
-        self.root_draft = None;
     }
 
     /// The registered name of the selected component.

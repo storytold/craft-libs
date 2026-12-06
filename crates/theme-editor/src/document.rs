@@ -57,6 +57,12 @@ pub enum ThemeCommands {
     AddToLibrary,
 }
 
+impl ThemeCommands {
+    /// Every document command, in menu order.
+    pub const ALL: [ThemeCommands; 6] =
+        [ThemeCommands::New, ThemeCommands::Open, ThemeCommands::Save, ThemeCommands::SaveAs, ThemeCommands::Duplicate, ThemeCommands::AddToLibrary];
+}
+
 /// The id of a theme named `name`: lowercase ASCII letters and digits, every other run one `-`, at most 64 bytes.
 /// It has no `.`, so it is never a built-in's `craft.` id; a name the id rules refuse as it stands (a Windows device
 /// name) gets `-theme`. `None` when the name has no letter or digit.
@@ -443,6 +449,14 @@ impl ThemeDocuments {
         if let Some(result) = host.take::<ConflictDialog>() {
             out.merge(self.resolved(result.ok(), cx));
         }
+        out
+    }
+
+    /// Opens the theme file at `path` as Open… opens a picked one: a file in the library folder as the library theme
+    /// of its name, any other as a document of its own. A file that cannot be read gives a note and no document.
+    pub fn open_file(&mut self, path: &Path, cx: DocumentCx<'_>) -> DocumentsOutput {
+        let mut out = DocumentsOutput::default();
+        self.open_path(path, cx, &mut out);
         out
     }
 

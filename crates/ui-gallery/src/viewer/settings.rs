@@ -6,10 +6,12 @@ use super::layout;
 use super::state::{Preview, Viewer, Workspace};
 use craft_settings::Settings;
 use craft_theme::ThemeId;
+use craft_theme_editor::SessionKey;
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::shell::ScreenMode;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
 /// The viewer's saved state. Choices are saved by name; a name this build does not know falls back to the default
 /// of its field, and a layout it cannot read to the default layout, without costing the other fields.
@@ -17,8 +19,11 @@ use std::collections::{BTreeMap, HashMap};
 #[serde(default)]
 #[non_exhaustive]
 pub struct GallerySettings {
-    /// The id of the theme the stories are shown in.
+    /// The id of the theme the stories are shown in; empty while `theme_file` names the shown document.
     pub theme: String,
+    /// The path of the theme file the theme workspace edits, when the shown document is a file outside the library;
+    /// empty otherwise.
+    pub theme_file: String,
     /// Light or dark.
     pub mode: String,
     /// Standard or high contrast.
@@ -70,8 +75,18 @@ impl GallerySettings {
     pub fn of(viewer: &Viewer) -> GallerySettings {
         let env = &viewer.env;
         let browser = &viewer.browser;
+        let (shown_theme, shown_file) = match viewer.shown() {
+            SessionKey::Theme(id) => (id, None),
+            SessionKey::File(path) => (env.theme_id(), Some(&**path)),
+            _ => (env.theme_id(), None),
+        };
+        let (theme, theme_file) = match viewer.wanted_file.as_deref().or(shown_file) {
+            Some(path) => (String::new(), path.to_string_lossy().into_owned()),
+            None => (viewer.wanted_theme.as_ref().unwrap_or(shown_theme).as_str().to_owned(), String::new()),
+        };
         GallerySettings {
-            theme: viewer.wanted_theme.as_ref().unwrap_or_else(|| env.theme_id()).as_str().to_owned(),
+            theme,
+            theme_file,
             mode: MODES.name(env.mode).to_owned(),
             contrast: CONTRASTS.name(env.contrast).to_owned(),
             text_size: TEXT_SIZES.name(env.text_size).to_owned(),
@@ -112,6 +127,11 @@ impl GallerySettings {
     /// unreadable id.
     pub fn library_theme(&self) -> Option<ThemeId> {
         ThemeId::parse_user(&self.theme).ok().filter(|id| theme_named(&self.theme).is_none() && !id.is_builtin())
+    }
+
+    /// The theme file these settings name as the shown document.
+    pub fn theme_file(&self) -> Option<PathBuf> {
+        (!self.theme_file.is_empty()).then(|| PathBuf::from(&self.theme_file))
     }
 
     /// The workspace these settings show; the components workspace when the name is unknown.

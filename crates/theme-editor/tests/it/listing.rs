@@ -65,8 +65,8 @@ fn the_list_offers_the_built_ins_first_without_a_heading() {
     let tmp = tempfile::tempdir().unwrap();
     let mut host = Host::over(tmp.path(), None);
     host.sync();
-    assert_eq!(host.list.select_entries().len(), builtins().len());
-    assert!(host.list.select_entries().iter().all(|entry| !entry.is_heading()));
+    assert_eq!(host.list.select_entries(&host.sessions).len(), builtins().len());
+    assert!(host.list.select_entries(&host.sessions).iter().all(|entry| !entry.is_heading()));
 }
 
 /// A theme another process imports shows in the list after the folder is read again; passes with no new snapshot

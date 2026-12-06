@@ -2,12 +2,14 @@
 
 use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_theme::ThemeId;
+use craft_theme_editor::SessionKey;
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::shell::app::ShellApp;
 use craft_ui::testing::trial;
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings};
 use std::path::Path;
+use std::sync::Arc;
 
 fn theme_json(id: &str) -> String {
     format!(
@@ -79,4 +81,38 @@ fn the_list_changes_only_with_the_library() {
     let before = gallery.viewer().theme_list.revision();
     settle(&mut gallery);
     assert_eq!(gallery.viewer().theme_list.revision(), before, "no snapshot, no rebuild");
+}
+
+/// A gallery over `dir` whose settings name the theme file at `path` as the shown document.
+fn gallery_with_file(dir: &Path, path: &Path) -> Gallery {
+    let (mut settings_store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
+    let mut settings = settings_store.get().clone();
+    settings.theme = String::new();
+    settings.theme_file = path.to_string_lossy().into_owned();
+    settings_store.set(settings);
+    let suite = SuiteClient::new(SuiteWatch::inline(store(dir), || {}));
+    Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), suite)
+}
+
+/// A theme file the settings name opens again as the shown document, and the settings name it again in place of a
+/// theme; a file that is gone leaves the default theme shown.
+#[trial]
+fn a_saved_theme_file_opens_again_as_the_shown_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("mine.json");
+    std::fs::write(&path, theme_json("mine")).unwrap();
+    let mut gallery = gallery_with_file(tmp.path(), &path);
+    settle(&mut gallery);
+    let viewer = gallery.viewer();
+    assert_eq!(viewer.shown(), &SessionKey::File(Arc::from(path.as_path())));
+    assert_eq!(viewer.env.theme_id(), &id("mine"), "the root shows the file's theme");
+    let saved = GallerySettings::of(viewer);
+    assert_eq!((saved.theme.as_str(), saved.theme_file.as_str()), ("", path.to_str().unwrap()), "only the file is saved");
+
+    let mut gone = gallery_with_file(tmp.path(), &elsewhere.path().join("gone.json"));
+    settle(&mut gone);
+    assert_eq!(gone.viewer().shown(), &SessionKey::Theme(ThemeId::suite_default()));
+    assert_eq!(gone.viewer().env.theme_id(), &ThemeId::suite_default());
+    assert!(GallerySettings::of(gone.viewer()).theme_file.is_empty(), "the missing file is no longer saved");
 }

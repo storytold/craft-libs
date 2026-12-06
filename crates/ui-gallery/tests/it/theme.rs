@@ -2,17 +2,23 @@
 //! theme panels explain, in one step; an edit in the Basics panel reaches the open session and undoes from the shell.
 
 use craft_behavior::Mixed;
+use craft_host::target::Os;
 use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_theme::{AppSizes, ContrastChoice, ContrastIntent, Size, ThemeId};
+use craft_theme_editor::SessionKey;
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::pending::finish_jobs;
+use craft_ui::runtime::windows::os_of;
+use craft_ui::sections::DialogRole;
 use craft_ui::shell::app::ShellApp;
 use craft_ui::testing::access::NodeKey;
+use craft_ui::testing::internals::footer_order;
 use craft_ui::testing::{Fixture, Frames, app_fixture, last_frame_derived_builds, pointer, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings};
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -208,4 +214,90 @@ fn the_app_axis_follows_the_apps_panel_and_returns_to_all_apps_when_its_section_
     fixture.click(&remove).settle();
     assert!(apps(&gallery.borrow()).is_empty(), "the section is gone");
     assert!(gallery.borrow().viewer().app.is_none(), "the axis is back at All apps");
+}
+
+/// The theme workspace at 1400x900 over a library in `dir`, showing the saved theme `theme` (empty: the default).
+fn theme_workspace(dir: &Path, theme: &str) -> (Rc<RefCell<Gallery>>, Fixture) {
+    let (mut settings_store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
+    let mut settings = settings_store.get().clone();
+    settings.workspace = "theme".to_owned();
+    settings.theme = theme.to_owned();
+    settings_store.set(settings);
+    let suite = SuiteClient::new(SuiteWatch::inline(library_store(dir), || {}));
+    let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), suite)));
+    let mut fixture = app_fixture(Rc::clone(&gallery));
+    fixture.room(egui::vec2(1400.0, 900.0)).settle();
+    (gallery, fixture)
+}
+
+fn library_store(dir: &Path) -> Store {
+    Store::open(&SuiteDir::at(dir), StoreOptions::new("test 1.0"))
+}
+
+/// A built-in in the theme workspace: Duplicate on its read-only notice asks for a name, and OK puts the copy in the
+/// library and shows it, editable.
+#[trial]
+fn duplicate_on_the_read_only_notice_adds_the_named_copy_to_the_library_and_shows_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (gallery, mut fixture) = theme_workspace(tmp.path(), "");
+    let duplicate = fixture.by_label("Duplicate…").expect("the built-in's notice offers Duplicate");
+    fixture.click(&duplicate).settle();
+    let name = fixture.by_label("Name").expect("the name dialog is open");
+    fixture.click(&name).key(egui::Key::A, egui::Modifiers::COMMAND).type_text("Night Owl").settle();
+    let ok = fixture.by_label("OK").expect("the name dialog has OK");
+    fixture.click(&ok).settle();
+    let id = ThemeId::parse_user("night-owl").unwrap();
+    let gallery = gallery.borrow();
+    let viewer = gallery.viewer();
+    assert!(viewer.theme_list.get(&id).is_some(), "the library lists the copy");
+    assert_eq!(viewer.shown(), &SessionKey::Theme(id.clone()), "the copy is the shown document");
+    assert_eq!(viewer.env.theme_id(), &id, "and the root's theme");
+    assert!(viewer.themes.sessions.get(&id).is_some_and(|session| !session.is_read_only()), "its session is editable");
+    assert!(fixture.by_label("OK").is_none(), "the dialog closed");
+}
+
+/// A save over a library file another app rewrote asks Reload, Overwrite, Cancel or Save As…, with the buttons in the
+/// order the footer gives their roles on this platform; Cancel leaves the file as the other app wrote it.
+#[trial]
+fn the_conflict_question_orders_its_buttons_by_role_for_the_platform() {
+    let tmp = tempfile::tempdir().unwrap();
+    library_store(tmp.path()).import(LIBRARY_THEME.as_bytes(), false).unwrap();
+    let (gallery, mut fixture) = theme_workspace(tmp.path(), "mine");
+    let id = ThemeId::parse_user("mine").unwrap();
+    assert!(gallery.borrow().viewer().themes.sessions.get(&id).is_some_and(|session| !session.is_read_only()), "the theme's file arrived");
+    let low = fixture.by_label("Low").expect("the Basics panel is in front");
+    fixture.click(&low).settle();
+
+    let mut other = library_store(tmp.path());
+    let stamp = other.theme_stamp(&id).unwrap().expect("listed");
+    let rewritten = LIBRARY_THEME.replace(r#""name":"Mine""#, r#""name":"Mine, by another app""#);
+    other.save_theme(&id, rewritten.as_bytes(), stamp).expect("the other app saves");
+
+    let file = fixture.by_label("File").expect("the theme workspace's bar has the File menu");
+    fixture.click(&file).settle();
+    let save = fixture.by_label("Save").expect("the File menu offers Save");
+    fixture.click(&save).settle();
+
+    let answers = [
+        ("Reload", DialogRole::Alternate),
+        ("Overwrite", DialogRole::Destructive),
+        ("Cancel", DialogRole::Cancel),
+        ("Save As…", DialogRole::Alternative),
+    ];
+    let mut shown: Vec<(f32, &str)> = answers
+        .iter()
+        .map(|(label, _)| (fixture.by_label(label).unwrap_or_else(|| panic!("the question offers {label}")).rect.center().x, *label))
+        .collect();
+    shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let roles = answers.map(|(_, role)| role);
+    let windows = os_of(fixture.ctx()) == Os::Windows;
+    let expected: Vec<&str> = footer_order(&roles, windows).into_iter().map(|at| answers[at].0).collect();
+    assert_eq!(shown.into_iter().map(|(_, label)| label).collect::<Vec<_>>(), expected, "the footer's role order");
+
+    let cancel = fixture.by_label("Cancel").expect("the question offers Cancel");
+    fixture.click(&cancel).settle();
+    assert!(fixture.by_label("Overwrite").is_none(), "the question closed");
+    let on_disk = std::fs::read_to_string(tmp.path().join("library").join("mine.json")).expect("the library file");
+    assert!(on_disk.contains("Mine, by another app"), "Cancel wrote nothing");
+    assert!(gallery.borrow().viewer().themes.sessions.get(&id).is_some_and(|session| session.is_dirty()), "the draft stays");
 }

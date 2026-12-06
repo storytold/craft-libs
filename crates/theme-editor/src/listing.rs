@@ -93,8 +93,9 @@ impl ThemeList {
         self.get(id).or_else(|| self.get(&ThemeId::suite_default())).unwrap_or(&self.entries[0])
     }
 
-    /// The entries of the Theme select: the built-ins, then the library's under a heading of their own.
-    pub fn select_entries(&self) -> Vec<Entry<ThemeId>> {
+    /// The entries of the Theme select: the built-ins, then the library's and the theme files open in `sessions`, each
+    /// under a heading of their own.
+    pub fn select_entries(&self, sessions: &Sessions) -> Vec<Entry<SessionKey>> {
         let mut entries = Vec::with_capacity(self.entries.len() + 1);
         let mut library = false;
         for listed in &self.entries {
@@ -102,7 +103,15 @@ impl ThemeList {
                 library = true;
                 entries.push(Entry::heading("Library"));
             }
-            entries.push(Entry::new(listed.id.clone(), listed.name.clone()));
+            entries.push(Entry::new(SessionKey::Theme(listed.id.clone()), listed.name.clone()));
+        }
+        let mut files = sessions.iter().filter_map(|session| Some((session.path()?, session))).peekable();
+        if files.peek().is_some() {
+            entries.push(Entry::heading("Files"));
+        }
+        for (path, session) in files {
+            let file = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+            entries.push(Entry::new(session.key(), format!("{} ({file})", session.draft().name)));
         }
         entries
     }

@@ -10,22 +10,25 @@ use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, Viewer, 
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
-use craft_theme::{AppSizes, ThemeId};
-use craft_theme_editor::{Held, PanelsOutput, SessionKey, ThemeLibrary, ThemePanels, ThemeWorkspace, parse_sizes};
+use craft_theme::AppSizes;
+use craft_theme_editor::{
+    DocumentCx, DocumentsOutput, Held, PanelsOutput, RootTheme, SessionKey, ShownDocument, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels,
+    ThemeWorkspace, parse_sizes,
+};
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Revision, Tracked};
 use craft_ui::docking::DockConfig;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::popover::DropVeil;
 use craft_ui::runtime::commands::Commands as _;
-use craft_ui::runtime::commands::{CommandInput, CommandStates};
+use craft_ui::runtime::commands::{CommandInput, CommandState, CommandStates};
 use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
 use craft_ui::runtime::toast::{self, Toast};
-use craft_ui::shell::AppShell;
 use craft_ui::shell::app::ShellApp;
 use craft_ui::shell::embed::CloseDecision;
+use craft_ui::shell::{AppShell, WindowDialogs};
 use egui::Ui;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -46,45 +49,70 @@ pub struct Gallery {
     /// The suite library behind the Theme select.
     suite: SuiteClient,
     library: ThemeLibrary,
-    /// What came of the files last dropped on the theme workspace, or of opening a library theme.
-    drop_note: Option<String>,
+    /// The theme document commands and the picks, store operations and dialogs they wait for.
+    documents: ThemeDocuments,
+    /// The native file panels behind the host's file service, pumped each frame; `None` where the host has no pickers.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
+    panels: Option<craft_dialogs::service::FilePanels>,
+    /// What to tell the user next: what came of dropped files, of opening a library theme and of the document steps.
+    notes: Vec<String>,
+    /// What the document commands fired in `output` gave; `logic` acts on it later in the same frame.
+    ran_documents: Vec<DocumentsOutput>,
     /// The notes already shown as toasts.
     noted: HashSet<String>,
     /// A command changed the viewer since the settings were last compared.
     command_ran: bool,
-    /// The app-scope command states of the front component's stories, and that component: rebuilt only when another
-    /// component comes to the front, so an idle frame keeps one revision.
-    command_states: (Option<&'static str>, Tracked<CommandStates>),
+    /// The app-scope command states: the front component's stories' and the theme document commands', with that
+    /// component and which document commands apply. Rebuilt only when either changes, so an idle frame keeps one
+    /// revision.
+    command_states: (Option<&'static str>, [bool; ThemeCommands::ALL.len()], Tracked<CommandStates>),
 }
 
 impl Gallery {
     /// The viewer of the stories linked into the binary, in the state the gallery's settings hold, with the theme
     /// drafts an earlier run left, over the suite folder. A change in the folder repaints the window through `ctx`.
     pub fn open(ctx: &egui::Context) -> Self {
-        let ctx = ctx.clone();
-        let suite = SuiteClient::new(SuiteWatch::start(SuiteDir::resolve(false), move || ctx.request_repaint()));
-        let gallery = Gallery::new(Catalog::linked(), Persisted::open(), suite);
+        let wake = ctx.clone();
+        let suite = SuiteClient::new(SuiteWatch::start(SuiteDir::resolve(false), move || wake.request_repaint()));
+        #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
+        let (host, panels) = {
+            let wake = ctx.clone();
+            let (files, panels) = craft_dialogs::service::FileService::new(craft_host::Wake::new(move || wake.request_repaint()));
+            (host_builder().files(Arc::new(files)).build(), Some(panels))
+        };
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "dialogs")))]
+        let host = host_builder().build();
+        let gallery = Gallery::with_host(Catalog::linked(), Persisted::open(), suite, Arc::new(host));
+        #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
+        let gallery = Gallery { panels, ..gallery };
         #[cfg(not(target_arch = "wasm32"))]
         let gallery = gallery.with_drafts();
         gallery
     }
 
-    /// The viewer of `catalog` over `persisted`, with the suite library behind `suite`.
+    /// The viewer of `catalog` over `persisted`, with the suite library behind `suite`; its host has no file pickers.
     pub fn new(catalog: Catalog, persisted: Persisted, suite: SuiteClient) -> Self {
+        Gallery::with_host(catalog, persisted, suite, Arc::new(host_builder().build()))
+    }
+
+    fn with_host(catalog: Catalog, persisted: Persisted, suite: SuiteClient, host: Arc<Host>) -> Self {
         let viewer = Viewer::new(catalog, persisted.get());
-        let host = Arc::new(Host::builder(AppInfo { id: APP_ID, name: "craft-ui stories", version: env!("CARGO_PKG_VERSION") }).build());
         Gallery {
             viewer,
             persisted,
             suite,
             library: ThemeLibrary::new(),
+            documents: ThemeDocuments::new(),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
+            panels: None,
             host,
             #[cfg(not(target_arch = "wasm32"))]
             drafts: None,
-            drop_note: None,
+            notes: Vec::new(),
+            ran_documents: Vec::new(),
             noted: HashSet::new(),
             command_ran: false,
-            command_states: (None, Tracked::default()),
+            command_states: (None, [false; ThemeCommands::ALL.len()], Tracked::default()),
         }
     }
 
@@ -102,7 +130,7 @@ impl Gallery {
                 }
                 self.drafts = Some(drafts);
             }
-            Err(error) => self.drop_note = Some(format!("Theme drafts are not kept: {error}")),
+            Err(error) => self.notes.push(format!("Theme drafts are not kept: {error}")),
         }
         self
     }
@@ -112,19 +140,57 @@ impl Gallery {
         &self.viewer
     }
 
+    /// Runs `step` of the theme documents on the gallery's suite, file service, library and sessions, for the shown
+    /// document.
+    fn documents_step(&mut self, step: impl FnOnce(&mut ThemeDocuments, DocumentCx<'_>) -> DocumentsOutput) -> DocumentsOutput {
+        let shown = self.viewer.shown().clone();
+        let Viewer { themes, theme_list, .. } = &mut self.viewer;
+        let cx = DocumentCx::new(&mut self.suite, self.host.files(), &mut self.library, theme_list, &mut themes.sessions, &shown);
+        step(&mut self.documents, cx)
+    }
+
+    /// Acts on what a document step gave: shows the document it opened or made, keeps its notes for the toasts and
+    /// removes the draft records of the documents it saved or dropped.
+    fn take_documents(&mut self, out: DocumentsOutput, ctx: &egui::Context) {
+        let DocumentsOutput { show, notes, discarded, .. } = out;
+        if let Some(ShownDocument { key, root, .. }) = show {
+            self.viewer.show(key, root);
+            self.command_ran = true;
+            // `frame_input` took the root's environment before this ran, so the change reaches the screen next frame.
+            ctx.request_repaint();
+        }
+        if !notes.is_empty() {
+            self.notes.extend(notes);
+            ctx.request_repaint();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(drafts) = self.drafts.as_mut() {
+            for key in &discarded {
+                drafts.discard(key);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = discarded;
+    }
+
     /// Shows what the settings and a dropped file have to say, once each, as toasts.
     fn announce(&mut self, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
         let drafts = self.drafts.as_mut().and_then(craft_theme_editor::Drafts::take_note);
         #[cfg(target_arch = "wasm32")]
         let drafts = None;
-        let notes = self.persisted.notes().into_iter().chain(self.drop_note.take()).chain(drafts);
+        let notes = self.persisted.notes().into_iter().chain(std::mem::take(&mut self.notes)).chain(drafts);
         for note in notes {
             if self.noted.insert(note.clone()) {
                 toast::post(ctx, &WindowKey::main(), Toast::new(note));
             }
         }
     }
+}
+
+/// The host the gallery's stories and theme workspace use, before its file service is chosen.
+fn host_builder() -> craft_host::HostBuilder {
+    Host::builder(AppInfo { id: APP_ID, name: "craft-ui stories", version: env!("CARGO_PKG_VERSION") })
 }
 
 /// Whether an input event can have changed what a control edits: hover, focus and pointer motion alone cannot, the
@@ -168,7 +234,7 @@ fn place_variants(viewer: &mut Viewer) {
 }
 
 /// Undo and Redo of the shown theme's session, while the theme workspace is shown.
-fn step_session(cx: &mut BodyCx<'_>, viewer: &mut Viewer, theme: &ThemeId) {
+fn step_session(cx: &mut BodyCx<'_>, viewer: &mut Viewer, theme: &SessionKey) {
     if viewer.workspace != Workspace::Theme {
         return;
     }
@@ -280,7 +346,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
                 env.density = density;
             }
             if let Some(theme) = look.theme {
-                *picked_theme = Some(theme);
+                *picked_theme = Some(SessionKey::Theme(theme));
             }
         }
         *variants = None;
@@ -314,7 +380,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
 }
 
 /// The revisions of what the dock shows of the session of `theme`: its draft, its live value and the refusal.
-fn shown_models(themes: &ThemeWorkspace, theme: &ThemeId) -> Option<(Revision, Revision, Revision)> {
+fn shown_models(themes: &ThemeWorkspace, theme: &SessionKey) -> Option<(Revision, Revision, Revision)> {
     let session = themes.sessions.get(theme)?;
     Some((session.draft().revision(), session.live().revision(), session.refused().revision()))
 }
@@ -339,13 +405,19 @@ impl ShellApp for Gallery {
         // Overview, the Theme dock and a frame with no such tab give none.
         let browser = &self.viewer.browser;
         let front = front_component(&self.viewer);
-        if front != self.command_states.0 {
+        let (sessions, shown, files) = (&self.viewer.themes.sessions, self.viewer.shown(), self.host.files());
+        let documents = ThemeCommands::ALL.map(|command| self.documents.is_enabled(command, sessions, shown, files));
+        if front != self.command_states.0 || documents != self.command_states.1 {
             let stories = front
                 .into_iter()
                 .flat_map(|type_name| browser.catalog.stories_of(type_name).iter().map(|&at| &browser.catalog.entries[at].registration.story));
-            self.command_states = (front, Tracked::new(craft_ui::testing::Story::command_states(stories)));
+            let mut states = craft_ui::testing::Story::command_states(stories);
+            for (command, enabled) in ThemeCommands::ALL.into_iter().zip(documents) {
+                states.set(command, CommandState::new().enabled(enabled));
+            }
+            self.command_states = (front, documents, Tracked::new(states));
         }
-        FrameInput::new(self.viewer.env.clone()).commands(CommandInput::new().states(&self.command_states.1)).host(Arc::clone(&self.host))
+        FrameInput::new(self.viewer.env.clone()).commands(CommandInput::new().states(&self.command_states.2)).host(Arc::clone(&self.host))
     }
 
     fn output(&mut self, output: FrameOutput) {
@@ -354,17 +426,21 @@ impl ShellApp for Gallery {
                 self.command_ran = true;
                 self.viewer.run(command);
             }
+            if let Some(command) = ThemeCommands::from_ref(&fired.command) {
+                // `logic`, later in the same frame, acts on what it gave and opens the dialogs it asks for.
+                let out = self.documents_step(|documents, cx| documents.run(command, cx));
+                self.ran_documents.push(out);
+            }
         }
     }
 
     fn logic(&mut self, ctx: &egui::Context) {
-        let Viewer { env, themes, theme_list, wanted_theme, .. } = &mut self.viewer;
-        let shown = SessionKey::from(env.theme_id());
+        let shown = self.viewer.shown().clone();
+        let Viewer { themes, theme_list, wanted_theme, .. } = &mut self.viewer;
         let held = Held::new(theme_list, &mut themes.sessions, wanted_theme, &shown);
         let synced = self.library.sync(&mut self.suite, held);
-        if let Some(show) = synced.show {
-            show.apply(env);
-            self.viewer.root_replaced();
+        if let Some(root) = synced.show {
+            self.viewer.show(SessionKey::Theme(root.id().clone()), root);
             // `frame_input` took the root's environment before this ran, so the change reaches the screen next frame.
             ctx.request_repaint();
         }
@@ -374,8 +450,29 @@ impl ShellApp for Gallery {
                 drafts.discard(id);
             }
         }
-        if let Some(note) = synced.note {
-            self.drop_note = Some(note);
+        self.notes.extend(synced.note);
+        for out in std::mem::take(&mut self.ran_documents) {
+            self.take_documents(out, ctx);
+        }
+        let polled = self.documents_step(|documents, cx| documents.poll(cx));
+        self.take_documents(polled, ctx);
+        // The documents' dialogs and the file service's own (replace questions, the fallback chooser) run on the
+        // window's dialog host, which the shell runs after the body.
+        let dialogs = WindowDialogs::of(ctx, &WindowKey::main());
+        let answered = dialogs.with(|host| {
+            #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
+            if let Some(panels) = self.panels.as_mut() {
+                panels.pump_with(host, None::<&eframe::Frame>);
+            }
+            self.documents_step(|documents, cx| documents.on_dialog_host(host, cx))
+        });
+        self.take_documents(answered, ctx);
+        if let Some(path) = self.viewer.wanted_file.take() {
+            let mut opened = self.documents_step(|documents, cx| documents.open_file(&path, cx));
+            if opened.show.is_none() {
+                opened.notes.push(format!("The theme file {} is not open; showing the default theme", path.display()));
+            }
+            self.take_documents(opened, ctx);
         }
     }
 
@@ -414,7 +511,7 @@ impl ShellApp for Gallery {
             None
         };
         if let Some(file) = dropped.as_ref().and_then(|dropped| dropped.files.first()) {
-            self.drop_note = Some(match read_dropped(file) {
+            self.notes.push(match read_dropped(file) {
                 Ok(sizes) => {
                     self.viewer.set_sizes(sizes);
                     // The panels and the window take the new layer in the next pass.
@@ -424,11 +521,14 @@ impl ShellApp for Gallery {
                 Err(message) => message,
             });
         }
-        if let Some(id) = self.viewer.picked_theme.take() {
-            let Viewer { env, themes, theme_list, .. } = &mut self.viewer;
-            if let Some(show) = self.library.open(&self.suite, &id, theme_list, &mut themes.sessions) {
-                show.apply(env);
-                self.viewer.root_replaced();
+        if let Some(key) = self.viewer.picked_theme.take() {
+            let Viewer { themes, theme_list, .. } = &mut self.viewer;
+            let root = match &key {
+                SessionKey::Theme(id) => self.library.open(&self.suite, id, theme_list, &mut themes.sessions),
+                file => themes.sessions.get(file).map(|session| RootTheme::Library(Arc::clone(&*session.saved()))),
+            };
+            if let Some(root) = root {
+                self.viewer.show(key, root);
             }
             ui.ctx().request_repaint();
         }

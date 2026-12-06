@@ -5,14 +5,15 @@ use crate::viewer::{
     CONTRASTS, DENSITIES, DIRECTIONS, GalleryCommands, MODES, MOTIONS, Preview, SCALES, SCENE_MODES, SETS, TEXT_SIZES, VariantAxis, Viewer, Workspace,
 };
 use craft_behavior::{IconId, Value};
+use craft_theme_editor::ThemeCommands;
 use craft_ui::bars::{Bar, BarKind};
-use craft_ui::buttons::{IconButton, ToggleButton};
+use craft_ui::buttons::{IconButton, PopupMark, ToggleButton};
 use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft_ui::display::Divider;
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::menu::Menu;
+use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
 use craft_ui::shell::ScreenMode;
@@ -68,9 +69,23 @@ fn variants_menu(ui: &mut Ui, shown: bool, has_target: bool) -> Option<VariantAx
     Menu::new("Variants").values().opened_by(&button.response, Trigger::Press).pick(ui, &entries).picked
 }
 
+/// The File button of the theme workspace and its menu of the theme document commands.
+fn file_menu(ui: &mut Ui) {
+    let button = IconButton::new(IconId::new("file")).label("File").popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
+    Menu::new("File").opened_by(&button.response, Trigger::Press).show(ui, |ui, _| {
+        for command in ThemeCommands::ALL {
+            if matches!(command, ThemeCommands::Save | ThemeCommands::AddToLibrary) {
+                Divider::horizontal().show(ui);
+            }
+            MenuItem::command(command).show(ui);
+        }
+    });
+}
+
 /// The theme and mode, the More popover, the workspace's own controls, then Reset layout and the workspace switch.
 pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
-    let (modes, themes) = (MODES.entries(), viewer.theme_list.select_entries());
+    let (modes, themes) = (MODES.entries(), viewer.theme_list.select_entries(&viewer.themes.sessions));
+    let document = viewer.shown().clone();
     let (previews, workspaces) = (
         [Entry::new(Preview::CanvasApp, "Canvas app"), Entry::new(Preview::Components, "Components")],
         [Entry::new(Workspace::Components, "Components"), Entry::new(Workspace::Theme, "Theme")],
@@ -89,9 +104,9 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
             choose(ui, "Workspace", shown, &workspaces);
         })
         .show(ui, |ui, _| {
-            let mut theme = env.theme_id().clone();
+            let mut theme = document.clone();
             pick(ui, "Theme", &mut theme, &themes);
-            if theme != *env.theme_id() {
+            if theme != document {
                 *picked_theme = Some(theme);
             }
             choose(ui, "Mode", &mut env.mode, &modes);
@@ -108,6 +123,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
                     }
                 }
                 Workspace::Theme => {
+                    file_menu(ui);
                     pick(ui, "Preview", preview, &previews);
                     pick(ui, "App", app, &apps);
                     if *preview != Preview::Components {
