@@ -515,6 +515,26 @@ impl AffixDict {
         self.check_except(w, self.excluded(false))
     }
 
+    /// Whether the normalized spelling or its case variant names an explicitly forbidden stem.
+    pub(crate) fn explicitly_forbidden(&self, word: &str) -> bool {
+        if self.forbidden.is_none() || word.len() > MAX_INPUT_BYTES {
+            return false;
+        }
+        let word = self.normalize(word);
+        if self.is_forbidden(&word) {
+            return true;
+        }
+        match casing(&word) {
+            Casing::Initial => self.is_forbidden(&word.to_lowercase()),
+            Casing::Upper => {
+                let lower = word.to_lowercase();
+                self.is_forbidden(&capitalize(&lower)) || self.is_forbidden(&lower)
+            }
+            Casing::Mixed => self.is_forbidden(&decapitalize(&word)),
+            Casing::Lower => false,
+        }
+    }
+
     /// Whether a suggestion is correct in its displayed case and has an eligible stem.
     pub fn can_suggest(&self, w: &str) -> bool {
         self.check_except(w, self.excluded(true))
