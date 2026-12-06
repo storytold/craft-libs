@@ -123,6 +123,34 @@ userdict /XJXEFIsetpageproperties known\n\
 *EFRaster Hold: \"\"\n\
 *CloseUI: *EFRaster\n";
 
+/// storytold/pdfcraft#8620: a page cropped to a label out of a larger sheet (150.9 × 101.2 mm,
+/// a point or four from 4 × 6 in) and a driver's 4 × 6 in stock measured in millimetres
+/// (102 × 152 mm) are matched to the 4 × 6 in paper, either way round; a paper of the exact size
+/// comes first, the nearer of two papers within the tolerance wins, a size past it on one side
+/// and one that is not a number match none, a paper that is not a number is skipped, and on a
+/// tie the first paper is kept.
+#[trial]
+fn a_size_a_few_points_off_a_paper_is_matched_to_the_nearest_paper() {
+    let (a6, label, millimetres) = ((297.64, 419.53), (288.0, 432.0), (102.0 * 72.0 / 25.4, 152.0 * 72.0 / 25.4));
+    let papers = [a6, label, millimetres];
+    let cropped = (427.7, 286.9);
+    assert_eq!(nearest_paper_size(papers, cropped), Some(1), "the cropped label is the 4 × 6 in label");
+    assert_eq!(nearest_paper_size(papers, (cropped.1, cropped.0)), Some(1), "either way round");
+    assert_eq!(nearest_paper_size(papers, millimetres), Some(2), "the exact size comes before a near one");
+    assert_eq!(nearest_paper_size([a6, label], millimetres), Some(1), "without it the millimetre stock is the label");
+    assert_eq!(nearest_paper_size(papers, (a6.0 + 4.0, a6.1 - 4.0)), Some(0), "A6 four points off is A6, not the label nine points away");
+    let past = (label.0 + PAPER_SIZE_EPSILON + 0.01, label.1);
+    assert_eq!(nearest_paper_size([a6, label], past), None, "past the tolerance on one side matches none");
+    assert_eq!(nearest_paper_size(papers, (f64::NAN, label.1)), None, "not a size");
+    assert_eq!(
+        nearest_paper_size([(f64::NAN, 432.0), (433.0, 432.0)], (432.0, 432.0)),
+        Some(1),
+        "a paper that is not a size is skipped, not read as a square"
+    );
+    assert_eq!(nearest_paper_size([label, label], cropped), Some(0), "on a tie the first");
+    assert_eq!(nearest_paper_size([], cropped), None, "no papers");
+}
+
 #[trial]
 fn printer_options_come_from_the_ppd() {
     let options = spool::parse_ppd(&spool::ppd_text(FIERY_PPD));
