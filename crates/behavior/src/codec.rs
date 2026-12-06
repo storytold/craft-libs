@@ -175,6 +175,8 @@ pub struct NumberCodec {
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// Only decimal digits, the locale decimal mark and a minus may be inserted.
+    numeric_only: bool,
     /// A leading plus is an absolute sign when reading typed values.
     absolute_plus: bool,
 }
@@ -189,6 +191,7 @@ impl fmt::Debug for NumberCodec {
             .field("share", &self.share)
             .field("signed_zoom", &self.signed_zoom)
             .field("round_trip_f32", &self.round_trip_f32)
+            .field("numeric_only", &self.numeric_only)
             .field("plus", &self.plus)
             .field("absolute_plus", &self.absolute_plus)
             .field("custom", &self.custom.is_some())
@@ -216,6 +219,7 @@ impl PartialEq for NumberCodec {
             && self.share == other.share
             && self.signed_zoom == other.signed_zoom
             && self.round_trip_f32 == other.round_trip_f32
+            && self.numeric_only == other.numeric_only
             && self.plus == other.plus
             && self.absolute_plus == other.absolute_plus
             && same_custom
@@ -271,6 +275,7 @@ impl NumberCodec {
             signed_zoom: false,
             round_trip_f32: false,
             plus: false,
+            numeric_only: false,
             absolute_plus: false,
         }
     }
@@ -302,6 +307,14 @@ impl NumberCodec {
     /// at a set precision does.
     pub fn fixed(mut self) -> Self {
         self.fixed = true;
+        self
+    }
+
+    /// Limits inserted text to supported decimal digits, the reader's decimal mark and minus.
+    /// Parsing itself still accepts expressions and units for callers that set values directly.
+    #[must_use]
+    pub fn numeric_only(mut self) -> Self {
+        self.numeric_only = true;
         self
     }
 
@@ -505,6 +518,9 @@ impl Codec for NumberCodec {
     /// Zoom typing takes digits of any script the reader reads, `/` and the decimal separator, with an optional minus;
     /// other fields take every character.
     fn filter(&self, c: char) -> bool {
+        if self.numeric_only {
+            return crate::quantity::digit(c).is_some() || c == '-' || c == self.reader.decimal_separator();
+        }
         !self.zoom || crate::quantity::digit(c).is_some() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
     }
 

@@ -64,6 +64,28 @@ fn codec_override_preserves_formatting_filter_equality_and_all_default_grammars(
 }
 
 #[test]
+fn strict_numeric_insertions_keep_locale_digits_but_leave_direct_parsing_unchanged() {
+    for decimal in ['.', ',', '٫'] {
+        let original = NumberCodec::new(Reader::new().decimal(decimal).unit("widgets", 2.0), 4);
+        let strict = original.clone().numeric_only();
+        for c in "0123456789٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹०१२३४५६७८९０１２３４５６７８９-".chars().chain([decimal])
+        {
+            assert!(strict.filter(c), "supported numeric character {c}");
+        }
+        for c in "eEabc+/ *()%".chars().chain(['.', ',', '٫'].into_iter().filter(|c| *c != decimal)) {
+            assert!(!strict.filter(c), "not a strict numeric character {c}");
+        }
+        assert_eq!("1e3".chars().filter(|c| strict.filter(*c)).collect::<String>(), "13");
+        assert!(original.filter('e'), "the default grammar is untouched");
+        for text in ["1e3", "1+2", "2 widgets"] {
+            assert_eq!(strict.parse(text, &None), original.parse(text, &None), "filtering must not alter direct parsing");
+        }
+        assert_ne!(strict, original);
+        assert_eq!(strict, strict.clone());
+    }
+}
+
+#[test]
 fn filtered_decimal_reads_the_locale_separator_without_expressions_or_units() {
     let comma = NumberCodec::new(Reader::new().decimal(',').unit("%", 0.01), 3).filtered_decimal();
     for (text, want) in [(" a7% ", 7.0), ("-1,5%", -1.5), ("33.6", 336.0), ("1e2", 12.0), ("1+2", 12.0), ("+7", 7.0), ("٤7", 7.0)] {

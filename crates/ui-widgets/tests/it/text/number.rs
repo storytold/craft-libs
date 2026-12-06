@@ -3632,3 +3632,27 @@ fn a_click_on_the_text_opens_the_presets_list_when_the_field_asks_for_it() {
     assert!(!open_after_click(PresetClick::Caret), "a plain field keeps a click on its text for the caret");
     assert!(open_after_click(PresetClick::OpensList), "a font size box opens its list on a click on its text");
 }
+
+/// Preset names must not reopen the alphabet when the host explicitly requests numeric insertion.
+#[trial]
+fn numeric_only_named_fields_filter_letters_and_leave_default_name_typing_available() {
+    use craft_ui::text::NamedOr;
+    for strict in [false, true] {
+        let value = std::rc::Rc::new(RefCell::new(NamedOr::Number(5.0)));
+        let held = value.clone();
+        let presets = vec![Entry::new(NumberPick::Choice(METRICS_ROW), "Metrics")];
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut guard = held.borrow_mut();
+            NumberField::named("Kerning", Bind::bound(&mut *guard)).presets(&presets).numeric_only(strict).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Kerning").unwrap();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("a13").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*value.borrow(), NamedOr::Number(if strict { 13.0 } else { 5.0 }));
+        if !strict {
+            let field = fixture.by_label("Kerning").unwrap();
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("metrics").key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(*value.borrow(), NamedOr::Named(Metrics), "the default field still accepts named presets");
+        }
+    }
+}
