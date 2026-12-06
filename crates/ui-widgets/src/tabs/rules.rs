@@ -77,8 +77,9 @@ pub enum PanelTabLook {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TabKind {
-    /// Document tabs: whole titles, a close button on every closable tab, every document in the overflow menu. An app
-    /// may give them PdfCraft's look ([`DocumentTabLook::Shrinking`]).
+    /// Document tabs: titles up to the theme's document-tab length (`size.length.tab`, the outer width), then cut, a
+    /// close button on every closable tab, every document in the overflow menu. An app may give them PdfCraft's look
+    /// ([`DocumentTabLook::Shrinking`]).
     #[default]
     Document,
     /// Panel tabs: tabs shrink to their first letters before they overflow, only the hidden tabs in the overflow menu,
@@ -140,7 +141,8 @@ pub enum OverflowMenu {
 }
 
 impl TabKind {
-    /// How tab widths are fitted: whole titles for document, text and ribbon tabs, shrinking for panel tabs.
+    /// How tab widths are fitted: whole titles for text and ribbon tabs, whole titles up to the theme's document-tab
+    /// length for document tabs, shrinking for panel tabs.
     pub fn fit_mode(self) -> FitMode {
         match self {
             Self::Document | Self::Text | Self::Ribbon => FitMode::Whole,
