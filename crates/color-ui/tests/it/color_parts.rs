@@ -18,7 +18,7 @@ use craft_ui::primitives::Draw;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
-use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Ui, pos2, vec2};
+use egui::{Color32, Event, Id, Key, Modifiers, Pos2, Rect, Ui, pos2, vec2};
 
 fn within(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-3
@@ -560,6 +560,140 @@ fn color_hud_picks_at_an_injected_move() {
     ToolHost::inject(&ctx, canvas.get(), ToolInput::up(area.center()));
     fixture.run_injected().idle(2);
     assert_eq!(count(|event| matches!(event, EditEvent::Commit { .. })), 1, "the injected release commits");
+}
+
+/// The colour painted on top at `at`: the last filled mesh, circle, rect or closed path under its clip that covers it.
+fn painted_at(shapes: &[(Rect, egui::Shape)], at: Pos2) -> Option<Color32> {
+    shapes.iter().rev().filter(|(clip, _)| clip.contains(at)).find_map(|(_, shape)| match shape {
+        egui::Shape::Mesh(mesh) => mesh.indices.as_chunks::<3>().0.iter().find_map(|tri| {
+            let [a, b, c] = [0, 1, 2].map(|k| &mesh.vertices[tri[k] as usize]);
+            let (v0, v1, v2) = (b.pos - a.pos, c.pos - a.pos, at - a.pos);
+            let det = v0.x * v1.y - v1.x * v0.y;
+            if det.abs() < 1e-6 {
+                return None;
+            }
+            let u = (v2.x * v1.y - v1.x * v2.y) / det;
+            let v = (v0.x * v2.y - v2.x * v0.y) / det;
+            let w = 1.0 - u - v;
+            if u < 0.0 || v < 0.0 || w < 0.0 {
+                return None;
+            }
+            let mix = |k: usize| (w * f32::from(a.color[k]) + u * f32::from(b.color[k]) + v * f32::from(c.color[k])).round() as u8;
+            let color = Color32::from_rgba_premultiplied(mix(0), mix(1), mix(2), mix(3));
+            (color.a() > 0).then_some(color)
+        }),
+        egui::Shape::Circle(circle) => (circle.fill.a() > 0 && circle.center.distance(at) <= circle.radius).then_some(circle.fill),
+        egui::Shape::Rect(rect) => (rect.fill.a() > 0 && rect.rect.contains(at)).then_some(rect.fill),
+        egui::Shape::Path(path) if path.closed && path.fill.a() > 0 => {
+            let points = &path.points;
+            let mut inside = false;
+            for (i, p) in points.iter().enumerate() {
+                let q = points[(i + points.len() - 1) % points.len()];
+                if (p.y > at.y) != (q.y > at.y) && at.x < (q.x - p.x) * (at.y - p.y) / (q.y - p.y) + p.x {
+                    inside = !inside;
+                }
+            }
+            inside.then_some(path.fill)
+        }
+        _ => None,
+    })
+}
+
+/// Whether two painted colours are the same within a step or two of 255 per channel.
+fn close(a: Color32, b: Color32) -> bool {
+    (0..3).all(|k| (i16::from(a[k]) - i16::from(b[k])).abs() <= 3)
+}
+
+/// How vivid a painted colour is: its largest channel less its smallest.
+fn chroma(color: Color32) -> u8 {
+    let [r, g, b, _] = color.to_array();
+    r.max(g).max(b) - r.min(g).min(b)
+}
+
+/// The HUD's strip shows each hue at the colour's saturation and brightness in its outer parts, following the colour
+/// live, while its inner band keeps the hues at full saturation and brightness.
+#[trial]
+fn color_hud_strip_outer_parts_follow_saturation_and_brightness() {
+    // Hue 180, saturation 50, brightness 50.
+    let dull = Srgba::rgb(0.25, 0.5, 0.5);
+    let mut rig = HudRig::new(dull);
+    let strip = rig.fixture.by_label("Hue").expect("the strip").rect;
+    // A row well away from the hue marker, which stands at the strip's middle.
+    let y = strip.top() + 0.15 * strip.height();
+    let sample = |rig: &mut HudRig| {
+        let shapes = rig.fixture.frame_clipped_shapes();
+        let at = |x: f32| painted_at(&shapes, pos2(x, y)).expect("the strip is painted there");
+        [at(strip.left() + 0.25 * strip.width()), at(strip.center().x), at(strip.left() + 0.75 * strip.width())]
+    };
+    let [left, inner, right] = sample(&mut rig);
+    assert!(chroma(inner) > 240, "the inner band is a full hue: {inner:?}");
+    for outer in [left, right] {
+        assert!(chroma(outer) < chroma(inner) / 2 + 8, "an outer part {outer:?} is duller than the band {inner:?} at half saturation");
+    }
+
+    rig.color.set(Srgba::rgb(0.0, 1.0, 1.0));
+    rig.fixture.idle(2);
+    let [left_full, inner_full, right_full] = sample(&mut rig);
+    assert!(close(inner_full, inner), "the band stays as it was: {inner:?} then {inner_full:?}");
+    for (before, after) in [(left, left_full), (right, right_full)] {
+        assert!(chroma(after) > chroma(before), "an outer part follows the saturation and brightness: {before:?} then {after:?}");
+        assert!(close(after, inner_full), "at full saturation and brightness it matches the band: {after:?}, {inner_full:?}");
+    }
+}
+
+/// The saturation and brightness marker shows the colour picked now in its disc and the opening colour in its ring's
+/// upper half, mid grey below; the hue marker is a mid grey ring round the colour's hue at full saturation and
+/// brightness, at the picked hue on the strip's centre line.
+#[trial]
+fn color_hud_markers_show_the_picked_and_the_opening_colour() {
+    // Hue 210, saturation 50, brightness 80.
+    let start = Srgba::rgb(0.4, 0.6, 0.8);
+    let mut rig = HudRig::new(start);
+    let area = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect;
+    let strip = rig.fixture.by_label("Hue").expect("the strip").rect;
+    rig.move_to(area.center());
+    let picked = rig.color.get();
+    let [hue, ..] = rig.hsb();
+    let (picked32, start32, grey) = (Color32::from(picked), Color32::from(start), Color32::from_gray(127));
+    assert!(!close(picked32, start32), "the pointer picked another colour");
+
+    let shapes = rig.fixture.frame_clipped_shapes();
+    let at = |point: Pos2| painted_at(&shapes, point).expect("painted");
+    let line = |from: Pos2, step: f32| (1..=60).map(move |k| at(from + vec2(0.0, step * k as f32 * 0.5)));
+    assert!(close(at(area.center()), picked32), "the disc is the colour picked now: {:?}", at(area.center()));
+    assert!(line(area.center(), -1.0).any(|c| close(c, start32)), "the ring's upper half is the opening colour");
+    assert!(!line(area.center(), -1.0).any(|c| close(c, grey)), "and not grey");
+    assert!(line(area.center(), 1.0).any(|c| close(c, grey)), "the ring's lower half is mid grey");
+    assert!(!line(area.center(), 1.0).any(|c| close(c, start32)), "and not the opening colour");
+
+    // The hue marker stands where the picked hue is along the strip, which runs from 360 at the top to 0 at the bottom.
+    let marker = pos2(strip.center().x, strip.bottom() - hue / 360.0 * strip.height());
+    let pure = Color32::from(HsbModel.to_srgb(&ModelValues::new("hsb", &[hue, 100.0, 100.0]).values));
+    assert!(close(at(marker), pure), "the hue marker's disc is the hue at full saturation and brightness: {:?}", at(marker));
+    for step in [-1.0, 1.0] {
+        assert!(line(marker, step).any(|c| close(c, grey)), "a mid grey ring stands round it");
+    }
+    let away = pos2(strip.center().x, strip.top() + 0.05 * strip.height());
+    assert!(!close(at(away), grey), "the strip away from the marker is no grey ring");
+}
+
+/// At full brightness the saturation and brightness marker stands on the area's top edge, and the upper half of its
+/// ring, the opening colour, still shows above the area.
+#[trial]
+fn color_hud_marker_shows_the_opening_colour_at_full_brightness() {
+    // Hue 210, saturation 50, brightness 80.
+    let start = Srgba::rgb(0.4, 0.6, 0.8);
+    let mut rig = HudRig::new(start);
+    let area = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect;
+    rig.move_to(pos2(area.center().x, area.top() + 0.1));
+    let [_, _, brightness] = rig.hsb();
+    assert!(brightness > 99.0, "the pointer picked full brightness: {brightness}");
+    let start32 = Color32::from(start);
+    assert!(!close(Color32::from(rig.color.get()), start32), "the pointer picked another colour");
+
+    let shapes = rig.fixture.frame_clipped_shapes();
+    let above = (1..=60).map(|k| pos2(area.center().x, area.top() - k as f32 * 0.5));
+    assert!(above.filter_map(|point| painted_at(&shapes, point)).any(|c| close(c, start32)), "the ring's upper half shows above the area");
 }
 
 /// A colour as a host that keeps 8-bit colours stores it.
