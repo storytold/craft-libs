@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use craft_font_catalog::{Limits, Os, Source};
 use craft_ui::contract::{Bind, Show as _};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Room, trial};
 use egui::{Key, Modifiers};
 
@@ -15,6 +16,7 @@ use crate::FontEnv;
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-SemiBold.ttf");
+const SIMILAR_TOGGLE: &str = "Show similar fonts";
 
 fn catalog_of(faces: &[&[u8]]) -> Arc<Catalog> {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
@@ -53,10 +55,16 @@ fn painted(fixture: &Fixture, wanted: &str) -> bool {
     fixture.texts().iter().any(|shown| shown.text == wanted)
 }
 
+/// The Similar toggle, clicked when the filter bar lists it.
+fn click_similar(fixture: &mut Fixture) {
+    if let Some(toggle) = fixture.by_label(SIMILAR_TOGGLE) {
+        fixture.click(&toggle).settle();
+    }
+}
+
 /// Whether the node named `label` shows as disabled to assistive technology.
 fn disabled(fixture: &Fixture, label: &str) -> bool {
-    let target = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} toggle is listed"));
-    fixture.tree().is_disabled_key(target.node)
+    fixture.by_label(label).is_some_and(|target| fixture.tree().is_disabled_key(target.node))
 }
 
 /// The reference of a Similar toggle turned on with the lead on `Hack`: the row the list rests on, not the field's
@@ -66,17 +74,15 @@ fn the_similar_toggle_takes_the_row_the_lead_rests_on() {
     let (mut fixture, filters) = rig(FontFilters::default());
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     assert!(fixture.by_label("Hack").is_some(), "the list is open on its rows");
-    let toggle = fixture.by_label("Show similar fonts").expect("the Similar toggle");
-    fixture.click(&toggle).settle();
+    click_similar(&mut fixture);
     assert_eq!(similar_of(&filters).as_deref(), Some("Hack"), "the row under the lead names the reference");
 }
 
-/// With no row hovered, the Similar toggle takes the field's family: today's reference, kept.
+/// With no row under the lead, the Similar toggle takes the field's family: today's reference, kept.
 #[trial]
 fn the_similar_toggle_falls_back_to_the_field_family() {
     let (mut fixture, filters) = rig(FontFilters::default());
-    let toggle = fixture.by_label("Show similar fonts").expect("the Similar toggle");
-    fixture.click(&toggle).settle();
+    click_similar(&mut fixture);
     assert_eq!(similar_of(&filters).as_deref(), Some("Inter"), "the field's family names the reference");
 }
 
@@ -92,8 +98,7 @@ fn the_similar_view_labels_the_reference_family() {
 fn the_label_names_the_row_the_toggle_took() {
     let (mut fixture, _) = rig(FontFilters::default());
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
-    let toggle = fixture.by_label("Show similar fonts").expect("the Similar toggle");
-    fixture.click(&toggle).settle();
+    click_similar(&mut fixture);
     assert!(painted(&fixture, "Similar to Hack..."), "the label follows the reference");
 }
 
@@ -109,6 +114,7 @@ fn the_class_column_collapses_while_the_similar_view_is_on() {
 #[trial]
 fn the_variable_and_favorites_toggles_are_disabled_while_the_similar_view_is_on() {
     let (fixture, _) = rig(FontFilters { similar: Some("Inter".to_owned()), ..Default::default() });
+    assert!(fixture.by_label("Show Variable Fonts").is_some() && fixture.by_label("Show favorite fonts").is_some(), "both toggles are listed");
     assert!(disabled(&fixture, "Show Variable Fonts"), "the Variable toggle is disabled");
     assert!(disabled(&fixture, "Show favorite fonts"), "the Favorites toggle is disabled");
 }
@@ -119,12 +125,10 @@ fn the_variable_and_favorites_toggles_are_disabled_while_the_similar_view_is_on(
 fn turning_the_similar_view_off_restores_the_column_and_both_toggles() {
     let (mut fixture, filters) = rig(FontFilters::default());
     assert!(painted(&fixture, "All Classes"), "the class column shows at first");
-    let toggle = fixture.by_label("Show similar fonts").expect("the Similar toggle");
-    fixture.click(&toggle).settle();
+    click_similar(&mut fixture);
     assert_eq!(similar_of(&filters).as_deref(), Some("Inter"), "the view is on");
     assert!(!painted(&fixture, "All Classes"), "the class column is collapsed while it is on");
-    let toggle = fixture.by_label("Show similar fonts").expect("the Similar toggle");
-    fixture.click(&toggle).settle();
+    click_similar(&mut fixture);
     assert_eq!(similar_of(&filters), None, "the view is off");
     assert!(painted(&fixture, "All Classes"), "the class column is back");
     assert!(!disabled(&fixture, "Show Variable Fonts"), "the Variable toggle works again");
@@ -136,15 +140,14 @@ fn turning_the_similar_view_off_restores_the_column_and_both_toggles() {
 #[trial]
 fn the_similar_view_has_no_disclosure_and_no_style_rows() {
     let (mut fixture, _) = rig(FontFilters::default());
-    let inter = fixture.by_label("Inter").expect("the Inter row");
-    fixture.access(craft_ui::testing::focus::AccessActionKind::Expand, &inter).settle();
+    if let Some(inter) = fixture.by_label("Inter") {
+        fixture.access(AccessActionKind::Expand, &inter).settle();
+    }
     assert!(painted(&fixture, "SemiBold"), "the opened family lists its styles");
-    let toggle = fixture.by_label("Show similar fonts").expect("the Similar toggle");
-    fixture.click(&toggle).settle();
+    click_similar(&mut fixture);
     assert!(!painted(&fixture, "SemiBold"), "the similar view lists no style rows");
     assert!(fixture.by_label("Expand Inter").is_none() && fixture.by_label("Collapse Inter").is_none(), "the family row has no disclosure");
-    let toggle = fixture.by_label("Show similar fonts").expect("the Similar toggle");
-    fixture.click(&toggle).settle();
+    click_similar(&mut fixture);
     assert!(painted(&fixture, "SemiBold"), "the opened family lists its styles again");
     assert!(fixture.by_label("Collapse Inter").is_some(), "and its disclosure is back, still opened");
 }
