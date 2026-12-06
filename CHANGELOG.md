@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: the desktop's accent colour
+
+- With the `appearance` feature, `Watcher::accent()` and `SystemReader::accent()` give the desktop's accent colour as
+  an opaque `craft_theme::Rgba`, for `ThemeDef::with_accent`: the XDG Settings portal's `accent-color` on Linux and
+  the BSDs (followed through `SettingChanged`), `UISettings` on Windows and `controlAccentColor` on macOS (read once a
+  second). `None` when the desktop has none or can't say, and on the web. A change raises `generation()` and wakes the
+  host. Moved from TeXCraft.
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved

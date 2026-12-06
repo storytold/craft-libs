@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 default = ["watch-events"]
-# `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion).
+# `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion) and accent colour.
 appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:web-sys", "dep:windows", "dep:objc2-app-kit"]
 # `browser`: downloads, and the file picker and save through `rfd`.
 browser = ["dep:wasm-bindgen", "dep:js-sys", "dep:web-sys", "dep:rfd", "dep:wasm-bindgen-futures"]
@@ -71,8 +71,9 @@ craft-png = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The versions arboard already pulls in. `objc2-app-kit`: the pasteboard's formats and RTF, and `appearance`'s reduced-motion setting
-# (`NSWorkspace`, `NSAccessibility`); `objc2-foundation`: the RTF, PNG, SVG and PDF bytes (`NSData`).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSWorkspace", "NSAccessibility"], optional = true }
+# (`NSWorkspace`, `NSAccessibility`) and accent colour (`NSColor`, `NSColorSpace`, and `objc2-core-foundation` for its
+# components); `objc2-foundation`: the RTF, PNG, SVG and PDF bytes (`NSData`).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSWorkspace", "NSAccessibility", "NSColor", "NSColorSpace", "objc2-core-foundation"], optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSEnumerator", "NSData"], optional = true }
 # Apple Events behind a safe API, pinned exactly: review the diff before bumping.
 fmv-macos-events = { version = "=0.1.0", optional = true }
@@ -89,7 +90,7 @@ sysinfo = { version = "=0.39.6", default-features = false, features = ["system"]
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = { version = "5.3.1", features = ["std"], optional = true }
-# The system's reduced-motion setting (`UISettings`).
+# The system's reduced-motion setting and accent colour (`UISettings`).
 windows = { version = "0.62", features = ["UI_ViewManagement"], optional = true }
 xcap = { version = "=0.9.8", optional = true }
 

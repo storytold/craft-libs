@@ -1,11 +1,13 @@
-//! Windows and macOS: the system's animation setting, read on a worker thread once a second.
+//! Windows and macOS: the system's animation setting and accent colour, read on a worker thread
+//! once a second.
 //!
 //! Neither system offers a change notification through a safe binding, and the workspace forbids
-//! `unsafe`, so the worker polls. Both reads are safe calls that need no main thread:
-//! `UISettings` is a Windows Runtime object any thread may create, and `NSWorkspace`'s
-//! accessibility query takes no `MainThreadMarker`.
+//! `unsafe`, so the worker polls. The reads are safe calls that need no main thread: `UISettings`
+//! is a Windows Runtime object any thread may create, and neither `NSWorkspace`'s accessibility
+//! query nor `NSColor`'s `controlAccentColor` takes a `MainThreadMarker`.
 
 use super::Shared;
+use craft_theme::Rgba;
 use std::{
     sync::{Arc, mpsc},
     thread::JoinHandle,
@@ -17,28 +19,34 @@ use std::{
 const REFRESH: Duration = Duration::from_secs(1);
 
 /// Starts the worker: it reads at once, publishes, settles `wait_first`, then reads again every
-/// [`REFRESH`] until `stop` sends or is dropped. The returned receiver gets a message when the
+/// [`REFRESH`] until `stop` sends or is dropped. Each read asks for the animation setting and the
+/// accent colour. The returned receiver gets a message when the
 /// worker has finished, so a drop can wait for it a bounded time. `None` when the thread can't be
 /// spawned.
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) fn spawn(shared: Arc<Shared>) -> Option<(mpsc::Sender<()>, mpsc::Receiver<()>, JoinHandle<()>)> {
-    spawn_with(shared, REFRESH, reduced_motion)
+    spawn_with(shared, REFRESH, reduced_motion, accent)
 }
+
+/// The accent colour as one read found it: `None` when the system couldn't be asked, `Some(None)`
+/// when it has no accent.
+type AccentRead = Option<Option<Rgba>>;
 
 fn spawn_with(
     shared: Arc<Shared>,
     refresh: Duration,
     mut read: impl FnMut() -> Option<bool> + Send + 'static,
+    mut read_accent: impl FnMut() -> AccentRead + Send + 'static,
 ) -> Option<(mpsc::Sender<()>, mpsc::Receiver<()>, JoinHandle<()>)> {
     let (stop, stopped) = mpsc::channel::<()>();
     let (done, finished) = mpsc::channel::<()>();
     let thread = std::thread::Builder::new()
         .name("desktop-appearance".into())
         .spawn(move || {
-            publish(&shared, &mut read);
+            publish(&shared, &mut read, &mut read_accent);
             shared.settle();
             while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(refresh) {
-                publish(&shared, &mut read);
+                publish(&shared, &mut read, &mut read_accent);
             }
             let _ = done.send(());
         })
@@ -47,9 +55,12 @@ fn spawn_with(
 }
 
 /// A read that fails publishes nothing, so the last answer stands.
-fn publish(shared: &Shared, read: &mut impl FnMut() -> Option<bool>) {
+fn publish(shared: &Shared, read: &mut impl FnMut() -> Option<bool>, read_accent: &mut impl FnMut() -> AccentRead) {
     if let Some(reduced) = read() {
         shared.publish_motion(reduced);
+    }
+    if let Some(accent) = read_accent() {
+        shared.publish_accent(accent);
     }
 }
 
@@ -70,6 +81,25 @@ fn reduced_motion() -> Option<bool> {
     Some(objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion())
 }
 
+/// Windows' accent colour; `None` when the Windows Runtime can't be asked.
+#[cfg(windows)]
+fn accent() -> AccentRead {
+    use windows::UI::ViewManagement::{UIColorType, UISettings};
+    UISettings::new()
+        .and_then(|settings| settings.GetColorValue(UIColorType::Accent))
+        .map(|color| Some(Rgba::rgb(color.R, color.G, color.B)))
+        .map_err(|e| log::debug!("system accent colour: {e}"))
+        .ok()
+}
+
+/// macOS' accent colour in sRGB; `None` when it has no sRGB form.
+#[cfg(target_os = "macos")]
+fn accent() -> AccentRead {
+    use objc2_app_kit::{NSColor, NSColorSpace};
+    let color = NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    Some(super::accent_from_unit(color.redComponent(), color.greenComponent(), color.blueComponent()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::spawn_with;
@@ -88,10 +118,15 @@ mod tests {
         let asked = Arc::new(AtomicUsize::new(0));
         let asked_worker = Arc::clone(&asked);
         let shared = Arc::new(Shared::new(false, Box::new(|| {})));
-        let (stop, finished, thread) = spawn_with(Arc::clone(&shared), Duration::from_secs(3600), move || {
-            asked_worker.fetch_add(1, Ordering::AcqRel);
-            Some(false)
-        })
+        let (stop, finished, thread) = spawn_with(
+            Arc::clone(&shared),
+            Duration::from_secs(3600),
+            move || {
+                asked_worker.fetch_add(1, Ordering::AcqRel);
+                Some(false)
+            },
+            || None,
+        )
         .ok_or("worker creation failed")?;
 
         let settled = shared.settled.lock().unwrap_or_else(PoisonError::into_inner);
@@ -120,11 +155,16 @@ mod tests {
         ));
         let (read_tx, read_rx) = mpsc::channel();
         let mut answers = [Some(false), Some(true), None].into_iter();
-        let (stop, finished, thread) = spawn_with(Arc::clone(&shared), Duration::from_millis(1), move || {
-            let answer = answers.next().unwrap_or(None);
-            let _ = read_tx.send(answer);
-            answer
-        })
+        let (stop, finished, thread) = spawn_with(
+            Arc::clone(&shared),
+            Duration::from_millis(1),
+            move || {
+                let answer = answers.next().unwrap_or(None);
+                let _ = read_tx.send(answer);
+                answer
+            },
+            || None,
+        )
         .ok_or("worker creation failed")?;
 
         assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, Some(false));

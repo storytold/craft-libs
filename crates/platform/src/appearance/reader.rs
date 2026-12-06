@@ -124,8 +124,8 @@ impl SystemReader {
     }
 
     /// Rises each time a preference [`SystemReader::read`] or [`SystemReader::text_scale`] answers
-    /// from changes, as its source reports it: the watcher's theme, contrast, reduced motion or text
-    /// scale, or a reported value. Read
+    /// from changes, as its source reports it: the watcher's theme, contrast, reduced motion, text
+    /// scale or accent colour ([`SystemReader::accent`]), or a reported value. Read
     /// again when it moved. On the web the browser's queries raise it in no case. Read it before
     /// [`SystemReader::read`]: the watcher stores a value before it raises the generation.
     pub fn generation(&self) -> u64 {
@@ -149,6 +149,13 @@ impl SystemReader {
     pub fn text_scale(&self) -> Option<f32> {
         let reported = self.reported.text_scale.load(Ordering::Acquire);
         self.watcher.as_ref().and_then(Watcher::text_scale).or_else(|| (reported != 0).then(|| f32::from_bits(reported)))
+    }
+
+    /// The desktop's accent colour as the watcher last heard it; see [`Watcher::accent`]. `None`
+    /// when the desktop has none, on the web and where no watcher runs; the host then keeps its own
+    /// accent.
+    pub fn accent(&self) -> Option<craft_theme::Rgba> {
+        self.watcher.as_ref().and_then(Watcher::accent)
     }
 
     /// The preferences now, without blocking.
