@@ -200,10 +200,11 @@ fn read_dst(bytes: &[u8]) -> Result<Design, Error> {
     Ok(b.finish())
 }
 
-/// Two signed bytes (dx, dy), or 0x80 and a command byte: 0x01 colour change, 0x02 or 0x04 a
-/// move (its dx, dy follow), 0x10 or 0x80 the end. Melco EXP and Janome JEF stitch data.
-fn read_byte_pairs(name: &'static str, data: &[u8], y_up: bool) -> Result<Design, Error> {
-    let mut b = Builder::new(y_up);
+/// Two signed bytes (dx, dy), or 0x80, a command byte and its two operand bytes (dx, dy): 0x01
+/// colour change, 0x02 a stitch in EXP and a move in JEF, 0x04 a move, 0x80 a trim in EXP; 0x10,
+/// or 0x80 in JEF, the end. Melco EXP and Janome JEF stitch data.
+fn read_byte_pairs(name: &'static str, data: &[u8], exp: bool) -> Result<Design, Error> {
+    let mut b = Builder::new(true);
     let mut i = 0usize;
     let signed = |v: u8| i64::from(v as i8);
     while let (Some(&x), Some(&y)) = (data.get(i), data.get(i + 1)) {
@@ -212,27 +213,24 @@ fn read_byte_pairs(name: &'static str, data: &[u8], y_up: bool) -> Result<Design
             b.apply(signed(x), signed(y), Move::Stitch)?;
             continue;
         }
-        match y {
-            0x01 => {
-                // A colour change may carry the move to the next colour's start.
-                let (dx, dy) = match (data.get(i), data.get(i + 1)) {
-                    (Some(&dx), Some(&dy)) if dx != 0x80 => {
-                        i += 2;
-                        (signed(dx), signed(dy))
-                    }
-                    _ => (0, 0),
-                };
-                b.apply(dx, dy, Move::ColourChange)?;
-            }
-            0x02 | 0x04 => {
-                let (Some(&dx), Some(&dy)) = (data.get(i), data.get(i + 1)) else {
-                    return Err(Error::Truncated(name));
-                };
-                i += 2;
-                b.apply(signed(dx), signed(dy), Move::Jump)?;
-            }
-            0x10 | 0x80 => break,
+        if y == 0x10 || (y == 0x80 && !exp) {
+            break;
+        }
+        let kind = match y {
+            0x01 => Some(Move::ColourChange),
+            0x02 if exp => Some(Move::Stitch),
+            0x02 | 0x04 => Some(Move::Jump),
+            0x80 => None,
             other => return Err(Error::Invalid(name, format!("unknown command 0x{other:02x}"))),
+        };
+        let (Some(&dx), Some(&dy)) = (data.get(i), data.get(i + 1)) else {
+            return Err(Error::Truncated(name));
+        };
+        i += 2;
+        match kind {
+            Some(kind) => b.apply(signed(dx), signed(dy), kind)?,
+            // An EXP trim cuts the thread where the needle is.
+            None => b.end_run(),
         }
     }
     Ok(b.finish())
@@ -248,7 +246,7 @@ fn read_jef(bytes: &[u8]) -> Result<Design, Error> {
     let offset = bytes.get(0..4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).ok_or(Error::Truncated(NAME))?;
     let offset = usize::try_from(offset).map_err(|_| Error::Truncated(NAME))?;
     let data = bytes.get(offset..).ok_or(Error::Truncated(NAME))?;
-    read_byte_pairs(NAME, data, true)
+    read_byte_pairs(NAME, data, false)
 }
 
 /// Brother PES: "#PES", a version, then the PEC block's offset; the PEC block's stitches start
@@ -370,6 +368,26 @@ mod tests {
         assert_eq!(read(Format::Jef, &jef).unwrap(), d);
         assert!(matches!(read(Format::Exp, &[0x80, 0x33]), Err(Error::Invalid(..))));
         assert!(matches!(read(Format::Exp, &[0x80, 0x04, 1]), Err(Error::Truncated(_))));
+        assert!(matches!(read(Format::Exp, &[0x80, 0x01, 0]), Err(Error::Truncated(_))));
+    }
+
+    #[test]
+    fn exp_commands_follow_the_format() {
+        // A colour change whose dx is 0x80 (−128) still takes both operands.
+        let d = read(Format::Exp, &[10, 0, 0x80, 0x01, 0x80, 0, 10, 0]).unwrap();
+        assert_eq!(d.colours, 2);
+        assert_eq!(d.runs[1].points, [Point::new(-11.8, 0.0), Point::new(-10.8, 0.0)]);
+        // 0x80 0x02 is a stitch in EXP and a jump in JEF.
+        let d = read(Format::Exp, &[10, 0, 0x80, 0x02, 20, 0, 10, 0]).unwrap();
+        assert_eq!(d.runs.len(), 1);
+        assert_eq!(d.runs[0].points.last(), Some(&Point::new(4.0, 0.0)));
+        let mut jef = 4u32.to_le_bytes().to_vec();
+        jef.extend_from_slice(&[10, 0, 0x80, 0x02, 20, 0, 10, 0]);
+        assert_eq!(read(Format::Jef, &jef).unwrap().runs.len(), 2);
+        // An EXP trim ends the run and reading goes on.
+        let d = read(Format::Exp, &[10, 0, 0x80, 0x80, 7, 0, 20, 0, 10, 0]).unwrap();
+        assert_eq!(d.runs.len(), 2);
+        assert_eq!(d.runs[1].points, [Point::new(1.0, 0.0), Point::new(3.0, 0.0), Point::new(4.0, 0.0)]);
     }
 
     #[test]
