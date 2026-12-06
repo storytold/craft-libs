@@ -348,6 +348,7 @@ struct PendingVariant {
     index: usize,
     revision: u64,
     deadline: f64,
+    select_optimized: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -819,7 +820,8 @@ impl<'a> SaveForWebDialog<'a> {
                     live.pending_variant = None;
                 } else if !measuring && let Some(index) = variant_click {
                     let delay = ui.ctx().options(|options| options.input_options.max_double_click_delay);
-                    live.pending_variant = Some(PendingVariant { index, revision: live.revision, deadline: cx.now() + delay });
+                    live.pending_variant =
+                        Some(PendingVariant { index, revision: live.revision, deadline: cx.now() + delay, select_optimized: true });
                 }
                 let variant = if !measuring {
                     live.pending_variant.take().and_then(|pending| {
@@ -830,7 +832,7 @@ impl<'a> SaveForWebDialog<'a> {
                             return None;
                         }
                         if cx.now() >= pending.deadline {
-                            return Some(pending.index);
+                            return Some(pending);
                         }
                         cx.wake_at(pending.deadline);
                         live.pending_variant = Some(pending);
@@ -839,10 +841,12 @@ impl<'a> SaveForWebDialog<'a> {
                 } else {
                     None
                 };
-                if let Some(index) = variant {
+                if let Some(variant) = variant {
                     let [half, quarter] = four_up_variants(options);
-                    let selected = if index == 1 { half } else { quarter };
-                    live.selected = WebPane::Encoded(0);
+                    let selected = if variant.index == 1 { half } else { quarter };
+                    if variant.select_optimized {
+                        live.selected = WebPane::Encoded(0);
+                    }
                     if selected != *options {
                         *options = selected;
                         adopted_variant = true;

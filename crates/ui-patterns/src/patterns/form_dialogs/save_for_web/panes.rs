@@ -166,6 +166,9 @@ fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option
     });
     if let Some(pane) = reported.clicked {
         live.selected = pane;
+        if let Some(pending) = &mut live.pending_variant {
+            pending.select_optimized = false;
+        }
     }
     if reported.slice.is_some() {
         *slice = reported.slice;
@@ -200,11 +203,12 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         let shown = preview.show(ui);
         reported.refit |= shown.double_clicked;
         let hit = shown.clicked.and_then(|point| slice_at(panes.slices, point));
-        let add = crate::runtime::pointer::mods(ui.ctx()).shift;
+        let mods = crate::runtime::pointer::mods(ui.ctx());
+        let add = mods.shift;
         if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
             if let Some(slice) = hit.filter(|slice| add || !slice.automatic) {
                 reported.slice = Some(SliceClick { number: slice.number, add });
-            } else if !add
+            } else if !(add || mods.ctrl || mods.cmd || mods.alt)
                 && clicked(&shown.response)
                 && !shown.double_clicked
                 && !shown.response.double_clicked()

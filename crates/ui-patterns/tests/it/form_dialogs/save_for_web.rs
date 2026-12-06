@@ -6,7 +6,7 @@ use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     Animation, ColorTableEdit, ColorTableEvent, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
-    SaveForWebOptions, TableMarks, WebFormat, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -585,6 +585,47 @@ fn variant_target(fixture: &Fixture, label: &str) -> craft_ui::testing::Target {
         .find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with(label)))
         .and_then(|key| fixture.target(key))
         .expect("the ready variant")
+}
+
+#[trial]
+fn variant_adoption_keeps_a_newer_pane_selection_and_requires_a_plain_click() {
+    let settings = Rc::new(RefCell::new(SaveForWebOptions::default()));
+    let shown_settings = settings.clone();
+    let pictures = Rc::new(RefCell::new(WebPictures::new().original(texture())));
+    let shown_pictures = pictures.clone();
+    let selected = Rc::new(RefCell::new(WebPane::Encoded(0)));
+    let shown_selected = selected.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let output =
+            SaveForWebDialog::new("poster.psd", IMAGE, shown_pictures.borrow().clone(), Bind::bound(&mut *shown_settings.borrow_mut())).show(ui);
+        *shown_selected.borrow_mut() = output.selected;
+        for variant in output.wanted_variants {
+            shown_pictures.borrow_mut().set(WebVariant::new(variant.index, variant.request.revision, texture(), 1000));
+        }
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+    fixture.ctx().options_mut(|options| options.input_options.max_double_click_delay = 0.8);
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&tab).advance(1.0).settle();
+
+    for mods in [Modifiers::CTRL, Modifiers::ALT, Modifiers::COMMAND] {
+        let alternative = variant_target(&fixture, "Optimized 2: ");
+        fixture.hold(mods).click(&alternative).hold(Modifiers::NONE).advance(1.0).settle();
+        assert_eq!(settings.borrow().quality, 60, "modified click: {mods:?}");
+    }
+
+    let alternative = variant_target(&fixture, "Optimized 2: ");
+    let original = variant_target(&fixture, "Original: ");
+    fixture.click(&alternative).click(&original);
+    assert_eq!(settings.borrow().quality, 60, "adoption waits until the deadline");
+    assert_eq!(*selected.borrow(), WebPane::Original);
+    fixture.advance(1.0).settle();
+    assert_eq!(settings.borrow().quality, 30, "adopt the chosen alternative settings");
+    assert_eq!(*selected.borrow(), WebPane::Original, "keep the newer pane selection");
+
+    let alternative = variant_target(&fixture, "Optimized 2: ");
+    fixture.click(&alternative).advance(1.0).settle();
+    assert_eq!(*selected.borrow(), WebPane::Encoded(0), "an isolated click selects Optimized");
 }
 
 #[trial]
