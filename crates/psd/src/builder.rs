@@ -31,11 +31,17 @@ pub enum PixelData {
     Cmyka8(Vec<u8>),
     /// CMYK ink + alpha, 16-bit.
     Cmyka16(Vec<u16>),
+    /// One pixel (a one-pixel buffer of another variant) over the whole layer.
+    /// Only RLE repeats one packed row without building the plane. Raw and ZIP build
+    /// the whole plane and reject planes larger than `MAX_DECODED_BYTES`.
+    /// Layers only: [`PsdBuilder::composite`] refuses it at build time.
+    Solid(Box<PixelData>),
 }
 
 impl PixelData {
     fn mode_depth(&self) -> (ColorMode, u16) {
         match self {
+            PixelData::Solid(p) => p.mode_depth(),
             PixelData::Rgba8(_) => (ColorMode::Rgb, 8),
             PixelData::Rgba16(_) => (ColorMode::Rgb, 16),
             PixelData::GrayA8(_) => (ColorMode::Grayscale, 8),
@@ -56,6 +62,7 @@ impl PixelData {
         match self {
             PixelData::Rgba8(v) | PixelData::GrayA8(v) | PixelData::Cmyka8(v) => v.len(),
             PixelData::Rgba16(v) | PixelData::GrayA16(v) | PixelData::Cmyka16(v) => v.len(),
+            PixelData::Solid(p) => p.len(),
         }
     }
     /// Planar big-endian plane for interleaved component `c`, as stored
@@ -73,11 +80,13 @@ impl PixelData {
                     (if invert { 65535 - s } else { s }).to_be_bytes()
                 })
                 .collect(),
+            PixelData::Solid(p) => p.plane(c, 1).repeat(n),
         }
     }
     fn alpha_is_opaque(&self, n: usize) -> bool {
         let spp = self.spp();
         match self {
+            PixelData::Solid(p) => p.alpha_is_opaque(1),
             PixelData::Rgba8(v) | PixelData::GrayA8(v) | PixelData::Cmyka8(v) => (0..n).all(|i| v[i * spp + spp - 1] == 255),
             PixelData::Rgba16(v) | PixelData::GrayA16(v) | PixelData::Cmyka16(v) => (0..n).all(|i| v[i * spp + spp - 1] == 65535),
         }
@@ -108,6 +117,7 @@ impl PixelData {
                     value.to_be_bytes()
                 })
                 .collect(),
+            Self::Solid(p) => p.composite_plane(c, 1).repeat(n),
             _ => self.plane(c, n),
         }
     }
@@ -214,6 +224,19 @@ fn layer_name(name: &str) -> &str {
     name
 }
 
+/// Whether `dpi` is a resolution the 16.16 fixed-point fields store as more than zero.
+fn storable_resolution(dpi: f64) -> bool {
+    let fixed = (dpi * 65536.0).round();
+    fixed.is_finite() && fixed >= 1.0 && fixed <= f64::from(u32::MAX)
+}
+
+/// The flags of a group's divider records: their channels hold no pixels that affect the document.
+fn divider_flags() -> LayerFlags {
+    let mut flags = LayerFlags(0);
+    flags.set_pixel_data_irrelevant(true);
+    flags
+}
+
 #[derive(Debug, Clone)]
 enum Entry {
     Layer(LayerSpec),
@@ -234,6 +257,8 @@ pub struct PsdBuilder {
     open_groups: Vec<GroupSpec>,
     composite: Option<PixelData>,
     resources: Vec<ImageResource>,
+    /// The first resolution [`Self::resolution`] was given that a file can't hold.
+    bad_resolution: Option<f64>,
 }
 
 impl PsdBuilder {
@@ -250,6 +275,7 @@ impl PsdBuilder {
             open_groups: Vec::new(),
             composite: None,
             resources: Vec::new(),
+            bad_resolution: None,
         }
     }
     /// Sets the color mode (RGB, Grayscale or CMYK).
@@ -272,8 +298,13 @@ impl PsdBuilder {
         self.compression = c;
         self
     }
-    /// Adds a resolution resource.
+    /// Adds a resolution resource. [`Self::build`] returns an error when `dpi` is not finite, or
+    /// is outside what the format's 16.16 fixed-point fields store as more than zero.
     pub fn resolution(mut self, dpi: f64) -> Self {
+        if !storable_resolution(dpi) {
+            self.bad_resolution.get_or_insert(dpi);
+            return self;
+        }
         self.resources.push(ImageResource::new(ids::RESOLUTION_INFO, ResolutionInfo::from_dpi(dpi).to_bytes()));
         self
     }
@@ -323,8 +354,20 @@ impl PsdBuilder {
     }
 
     fn check_pixels(&self, p: &PixelData, n: usize) -> Result<()> {
+        // Before `mode_depth`, which unwraps a solid fill.
+        if let PixelData::Solid(one) = p
+            && matches!(**one, PixelData::Solid(_))
+        {
+            return Err(PsdError::invalid("a solid fill holds one pixel"));
+        }
         if p.mode_depth() != (self.color_mode, self.depth) {
             return Err(PsdError::invalid(format!("pixel format {:?} does not match document {:?}/{}", p.mode_depth(), self.color_mode, self.depth)));
+        }
+        if let PixelData::Solid(one) = p {
+            if one.len() != one.spp() {
+                return Err(PsdError::invalid("a solid fill holds one pixel"));
+            }
+            return Ok(());
         }
         if p.len() != n * p.spp() {
             return Err(PsdError::invalid(format!("pixel buffer has {} samples, expected {}", p.len(), n * p.spp())));
@@ -336,6 +379,50 @@ impl PsdBuilder {
         ChannelData::encode(id, self.compression, plane, w, h, self.depth, self.version)
     }
 
+    /// A `w` × `h` channel of one `sample` (big-endian, at the document depth). An RLE channel
+    /// repeats one packed row, so its plane is never built; raw and ZIP channels hold or encode
+    /// the whole plane, within the decoded-size limit.
+    fn solid_channel(&self, id: i16, sample: &[u8], w: usize, h: usize) -> Result<ChannelData> {
+        if w == 0 || h == 0 {
+            return self.channel(id, &[], w, h);
+        }
+        // `parts`, each repeated `times`, one after the other, allocated fallibly.
+        let repeat = |parts: &[&[u8]], times: usize| -> Result<Vec<u8>> {
+            let len = parts.iter().map(|p| p.len()).sum::<usize>().checked_mul(times).ok_or(PsdError::LimitExceeded("channel size"))?;
+            let mut data = Vec::new();
+            data.try_reserve_exact(len).map_err(|_| PsdError::OutOfMemory("not enough memory for the channel"))?;
+            for part in parts {
+                for _ in 0..times {
+                    data.extend_from_slice(part);
+                }
+            }
+            Ok(data)
+        };
+        let within = |len: Option<usize>| match len {
+            Some(len) if len as u64 <= crate::compression::MAX_DECODED_BYTES => Ok(()),
+            _ => Err(PsdError::LimitExceeded("solid channel exceeds MAX_DECODED_BYTES")),
+        };
+        within(sample.len().checked_mul(w))?;
+        let row = repeat(&[sample], w)?;
+        match self.compression {
+            Compression::Rle => {
+                // One row's byte count, then its packed bytes.
+                let one = self.channel(id, &row, w, 1)?;
+                let count_len = if self.version == Version::Psb { 4 } else { 2 };
+                let (count, packed) = one.data.split_at_checked(count_len).ok_or_else(|| PsdError::invalid("RLE row"))?;
+                Ok(ChannelData::new(id, Some(Compression::Rle), repeat(&[count, packed], h)?))
+            }
+            Compression::Raw => {
+                within(row.len().checked_mul(h))?;
+                Ok(ChannelData::new(id, Some(Compression::Raw), repeat(&[&row], h)?))
+            }
+            _ => {
+                within(row.len().checked_mul(h))?;
+                self.channel(id, &repeat(&[&row], h)?, w, h)
+            }
+        }
+    }
+
     fn empty_channels(&self, cc: usize) -> Result<Vec<ChannelData>> {
         let mut v = vec![self.channel(-1, &[], 0, 0)?];
         for c in 0..cc {
@@ -345,12 +432,25 @@ impl PsdBuilder {
     }
 
     fn layer_record(&self, spec: &LayerSpec, cc: usize, id: u32) -> Result<LayerRecord> {
-        let (w, h) = (spec.width as usize, spec.height as usize);
-        let n = w * h;
+        let right = i32::try_from(i64::from(spec.left) + i64::from(spec.width)).map_err(|_| PsdError::LimitExceeded("layer right edge"))?;
+        let bottom = i32::try_from(i64::from(spec.top) + i64::from(spec.height)).map_err(|_| PsdError::LimitExceeded("layer bottom edge"))?;
+        let rect = Rect { left: spec.left, top: spec.top, right, bottom };
+        let (w, h) = rect.size()?;
+        if spec.width > self.version.max_dimension() || spec.height > self.version.max_dimension() {
+            return Err(PsdError::LimitExceeded("layer dimensions exceed file version limit"));
+        }
+        // A solid fill has no pixel buffer to size.
+        let n = match spec.pixels {
+            PixelData::Solid(_) => 0,
+            _ => w.checked_mul(h).ok_or(PsdError::LimitExceeded("layer size"))?,
+        };
         self.check_pixels(&spec.pixels, n)?;
-        let mut channels = vec![self.channel(-1, &spec.pixels.plane(cc, n), w, h)?];
-        for c in 0..cc {
-            channels.push(self.channel(c as i16, &spec.pixels.plane(c, n), w, h)?);
+        let mut channels = Vec::with_capacity(cc + 2);
+        for (id, c) in std::iter::once((-1, cc)).chain((0..cc).map(|c| (c as i16, c))) {
+            channels.push(match &spec.pixels {
+                PixelData::Solid(one) => self.solid_channel(id, &one.plane(c, 1), w, h)?,
+                pixels => self.channel(id, &pixels.plane(c, n), w, h)?,
+            });
         }
         let mut mask = MaskData::None;
         if let Some(m) = &spec.mask {
@@ -372,7 +472,7 @@ impl PsdBuilder {
         }
         blocks.extend(spec.extra_blocks.iter().cloned());
         Ok(LayerRecord {
-            rect: Rect::from_xywh(spec.left, spec.top, spec.width, spec.height),
+            rect,
             channels,
             blend_mode: spec.blend_mode,
             opacity: spec.opacity,
@@ -389,6 +489,9 @@ impl PsdBuilder {
 
     /// Builds the file model.
     pub fn build(&self) -> Result<PsdFile> {
+        if let Some(dpi) = self.bad_resolution {
+            return Err(PsdError::invalid(format!("a resolution of {dpi} pixels per inch can't be stored")));
+        }
         if !self.open_groups.is_empty() {
             return Err(PsdError::invalid("unclosed group"));
         }
@@ -403,6 +506,7 @@ impl PsdBuilder {
                 Entry::GroupStart => layers.push(LayerRecord {
                     channels: self.empty_channels(cc)?,
                     blending_ranges: BlendingRanges::full(cc),
+                    flags: divider_flags(),
                     name: b"</Layer group>".to_vec(),
                     blocks: vec![
                         TaggedBlock::unicode_name("</Layer group>"),
@@ -413,7 +517,7 @@ impl PsdBuilder {
                 }),
                 Entry::GroupEnd(g) => {
                     let kind = if g.open { SectionType::OpenFolder } else { SectionType::ClosedFolder };
-                    let mut flags = LayerFlags(0);
+                    let mut flags = divider_flags();
                     flags.set_hidden(!g.visible);
                     layers.push(LayerRecord {
                         channels: self.empty_channels(cc)?,
@@ -437,6 +541,9 @@ impl PsdBuilder {
         let n = w.checked_mul(h).ok_or(PsdError::LimitExceeded("image dimensions"))?;
         let (real, planes, with_alpha) = match &self.composite {
             Some(p) => {
+                if matches!(p, PixelData::Solid(_)) {
+                    return Err(PsdError::invalid("a solid fill is for layers, not the composite"));
+                }
                 self.check_pixels(p, n)?;
                 let with_alpha = !p.alpha_is_opaque(n);
                 let mut planes = Vec::new();
