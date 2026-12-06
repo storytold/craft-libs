@@ -526,6 +526,9 @@ fn match_cells_by(orig: &[OrigCell], new: &[CellLook], picture: &dyn Fn(&str) ->
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Metrics {
     char_height: std::collections::HashMap<String, i64>,
+    /// A character shape's width (ratio, %) and spacing (% of the size) for Hangul and for
+    /// Latin text.
+    char_width: std::collections::HashMap<String, [(i64, i64); 2]>,
     /// Line spacing kind and value, space before plus after.
     para: std::collections::HashMap<String, (String, i64, i64)>,
 }
@@ -534,7 +537,13 @@ impl Metrics {
     pub(crate) fn of(head: &Element) -> Metrics {
         let mut m = Metrics::default();
         for c in head.iter("hh:charPr") {
-            m.char_height.insert(c.get("id").unwrap_or("").to_string(), num(c, "height"));
+            let id = c.get("id").unwrap_or("").to_string();
+            m.char_height.insert(id.clone(), num(c, "height"));
+            let of = |tag: &str, lang: &str, default: i64| child(c, tag).and_then(|e| e.get(lang)).and_then(|v| v.parse().ok()).unwrap_or(default);
+            m.char_width.insert(
+                id,
+                [("hangul", 0), ("latin", 0)].map(|(lang, _)| (of("hh:ratio", lang, 100).clamp(50, 200), of("hh:spacing", lang, 0).clamp(-50, 50))),
+            );
         }
         for p in head.iter("hh:paraPr") {
             let (kind, value) = child(p, "hh:lineSpacing")
@@ -546,8 +555,8 @@ impl Metrics {
         m
     }
 
-    /// How tall paragraph `p` is set `width` HWPUNIT wide, roughly as the HWPX writer estimates it
-    /// (full-width characters one em, others 0.55 em), with its objects in line and its tables.
+    /// How tall paragraph `p` is set `width` HWPUNIT wide, roughly, with its objects in line and
+    /// its tables.
     fn paragraph_height(&self, p: &Element, width: i64) -> i64 {
         let runs: Vec<&Element> = p.children.iter().filter(|c| c.tag == "hp:run").collect();
         let size = runs.iter().filter_map(|r| self.char_height.get(r.get("charPrIDRef").unwrap_or(""))).copied().max().unwrap_or(1000).max(1);
@@ -567,7 +576,21 @@ impl Metrics {
             for c in &r.children {
                 match c.tag.as_str() {
                     "hp:t" => {
-                        em += c.text.chars().map(|ch| if ch as u32 >= 0x1100 { size } else { size * 55 / 100 }).sum::<i64>();
+                        // full-width characters one em, spaces and punctuation 0.3 em, other
+                        // characters 0.5 em; each scaled by its shape's width and moved by its
+                        // spacing
+                        let shape = r.get("charPrIDRef").unwrap_or("");
+                        let [(hr, hs), (lr, ls)] = self.char_width.get(shape).copied().unwrap_or([(100, 0), (100, 0)]);
+                        em += c
+                            .text
+                            .chars()
+                            .map(|ch| match ch as u32 {
+                                0x1100.. => size * (hr + hs) / 100,
+                                _ if ch == ' ' || ch.is_ascii_punctuation() => size * (30 * lr / 100 + ls) / 100,
+                                _ => size * (50 * lr / 100 + ls) / 100,
+                            })
+                            .map(|w| w.max(0))
+                            .sum::<i64>();
                         breaks += c.children.iter().filter(|k| k.tag == "hp:lineBreak").count() as i64;
                     }
                     "hp:tbl" => tables += child(c, "hp:sz").map_or(0, |sz| num(sz, "height").max(0)),
@@ -581,7 +604,9 @@ impl Metrics {
             }
         }
         let lines = (em + width.max(size) - 1) / width.max(size);
-        let lines = lines.max(1) + breaks;
+        // a paragraph holding only a table takes no line of its own (viewer: tables in paragraphs
+        // of their own stand one on another)
+        let lines = if em == 0 && tables > 0 { breaks } else { lines.max(1) + breaks };
         lines * line + (tall - line).max(0) + tables + around
     }
 
