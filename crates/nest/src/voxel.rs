@@ -59,13 +59,7 @@ struct Prepared {
 /// caller's units).
 /// Returns `None` when the page/cell grid is too large to be useful; callers fall back to the
 /// bounding-box skyline.
-pub fn pack(
-    parts: &[Part<'_>],
-    angles: &[f64],
-    area: Rect,
-    cell: f64,
-    spacing: f64,
-) -> Option<Outcome> {
+pub fn pack(parts: &[Part<'_>], angles: &[f64], area: Rect, cell: f64, spacing: f64) -> Option<Outcome> {
     if cell <= 0.0 || !cell.is_finite() {
         return None;
     }
@@ -81,11 +75,7 @@ pub fn pack(
     let cols = cols_f as usize;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let rows = rows_f as usize;
-    let radius = if spacing > 0.0 {
-        (spacing / (2.0 * cell)).ceil() as usize
-    } else {
-        0
-    };
+    let radius = if spacing > 0.0 { (spacing / (2.0 * cell)).ceil() as usize } else { 0 };
     let part_budget = MAX_PREP_CELLS / parts.len().max(1);
     let prepared: Vec<Option<Prepared>> = parts
         .iter()
@@ -96,12 +86,7 @@ pub fn pack(
         .collect();
     let mut order: Vec<usize> = (0..parts.len()).collect();
     order.sort_by(|&a, &b| {
-        let area = |i: usize| {
-            prepared
-                .get(i)
-                .and_then(Option::as_ref)
-                .map_or(0, |p| p.area)
-        };
+        let area = |i: usize| prepared.get(i).and_then(Option::as_ref).map_or(0, |p| p.area);
         area(b).cmp(&area(a)).then(a.cmp(&b))
     });
 
@@ -157,12 +142,7 @@ pub fn pack(
                 *h = (*h).max(y + c.r_max + 1);
             }
         }
-        placed.push(Packed {
-            index,
-            deg: angle.deg,
-            x: (x as f64 + radius as f64) * cell,
-            y: (y as f64 + radius as f64) * cell,
-        });
+        placed.push(Packed { index, deg: angle.deg, x: (x as f64 + radius as f64) * cell, y: (y as f64 + radius as f64) * cell });
     }
     Some(Outcome { placed, unplaced })
 }
@@ -172,13 +152,7 @@ const MAX_CELLS: usize = 8_000_000;
 /// evenly between parts so preparation does not depend on input order.
 const MAX_PREP_CELLS: usize = 64_000_000;
 
-fn prepare(
-    part: &Part<'_>,
-    angles: &[f64],
-    cell: f64,
-    radius: usize,
-    budget: &mut usize,
-) -> Option<Prepared> {
+fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &mut usize) -> Option<Prepared> {
     if *budget == 0 {
         return None;
     }
@@ -217,10 +191,7 @@ fn prepare(
             continue;
         };
         let transform = Transform::from_scale(1.0 / cell as f32, 1.0 / cell as f32);
-        let mut paint = Paint {
-            anti_alias: true,
-            ..Paint::default()
-        };
+        let mut paint = Paint { anti_alias: true, ..Paint::default() };
         paint.set_color_rgba8(0, 0, 0, 255);
         for path in &rotated {
             draw(&mut pixmap, &paint, path, rb, cell, transform);
@@ -247,11 +218,7 @@ fn prepare(
         *budget -= dilation;
         let area = solid.area;
         let inflated = inflate(&solid, radius);
-        out.push(Angle {
-            deg,
-            area,
-            inflated,
-        });
+        out.push(Angle { deg, area, inflated });
     }
     if out.is_empty() {
         return None;
@@ -260,22 +227,12 @@ fn prepare(
     Some(Prepared { angles: out, area })
 }
 
-fn draw(
-    pixmap: &mut Pixmap,
-    paint: &Paint,
-    path: &BezPath,
-    rb: Rect,
-    cell: f64,
-    transform: Transform,
-) {
+fn draw(pixmap: &mut Pixmap, paint: &Paint, path: &BezPath, rb: Rect, cell: f64, transform: Transform) {
     let mut closed = PathBuilder::new();
     let mut open = PathBuilder::new();
     let mut group: Vec<PathEl> = Vec::new();
     let mut group_closed = false;
-    let flush = |group: &mut Vec<PathEl>,
-                 closed: &mut bool,
-                 target_closed: &mut PathBuilder,
-                 target_open: &mut PathBuilder| {
+    let flush = |group: &mut Vec<PathEl>, closed: &mut bool, target_closed: &mut PathBuilder, target_open: &mut PathBuilder| {
         if let Some(first) = group.first() {
             let target = if *closed { target_closed } else { target_open };
             for el in std::iter::once(first).chain(group.iter().skip(1)) {
@@ -303,10 +260,7 @@ fn draw(
         pixmap.fill_path(&path, paint, FillRule::Winding, transform, None);
     }
     if let Some(path) = open.finish() {
-        let stroke = Stroke {
-            width: (cell as f32).max(0.1),
-            ..Stroke::default()
-        };
+        let stroke = Stroke { width: (cell as f32).max(0.1), ..Stroke::default() };
         pixmap.stroke_path(&path, paint, &stroke, transform, None);
     }
 }
@@ -372,11 +326,7 @@ fn inflate(solid: &Solid, radius: usize) -> Inflated {
             }
         }
         if let Some(r_min) = r_min {
-            columns.push(Column {
-                dx: x,
-                r_min: r_min as i32,
-                r_max: r_max as i32,
-            });
+            columns.push(Column { dx: x, r_min: r_min as i32, r_max: r_max as i32 });
         }
     }
     Inflated { w, h, columns }
