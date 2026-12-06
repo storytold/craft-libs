@@ -1,4 +1,5 @@
-//! The offer's format boundary: the CF_HTML header.
+//! The offer's format boundary: the CF_HTML header, the flavours added beside arboard's and the
+//! padding after a block read back.
 
 use super::wrap_cf_html;
 
@@ -69,6 +70,218 @@ fn a_file_list_is_written_as_files() {
     // Text put first stays the write's shape even with files beside it.
     let flavors = [Flavor::text("names"), Flavor::files(&paths)];
     assert_eq!(Plan::new(&flavors, None).primary(), Some(Primary::Rich));
+}
+
+// A copy's SVG and PDF go beside its bitmap or text with their own bytes, and never decide the
+// shape of the write: a copy of only SVG and PDF has nothing for arboard to write.
+#[test]
+fn svg_and_pdf_go_beside_the_bitmap_or_text() {
+    use super::{Plan, Primary};
+    use crate::clipboard::types::{Flavor, PDF, SVG};
+
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec();
+    let pdf = b"%PDF-1.7\n".to_vec();
+    let flavors = [Flavor::new(SVG, svg.clone()), Flavor::new(PDF, pdf.clone()), Flavor::text("x")];
+    let plan = Plan::new(&flavors, None);
+    assert_eq!(plan.primary(), Some(Primary::Rich));
+    assert_eq!(plan.text.as_ref().map(|text| text.index), Some(2));
+    let encoded: Vec<(&str, &[u8])> = plan.encoded.iter().map(|encoded| (encoded.mime, encoded.data)).collect();
+    assert_eq!(encoded, vec![(SVG, svg.as_slice()), (PDF, pdf.as_slice())]);
+
+    // The PDF given first still follows the SVG, and only the first of each type is taken.
+    let flavors = [Flavor::new(PDF, pdf.clone()), Flavor::new(SVG, svg.clone()), Flavor::new(SVG, b"<svg/>".to_vec())];
+    let plan = Plan::new(&flavors, None);
+    assert_eq!(plan.primary(), None);
+    let encoded: Vec<(&str, &[u8])> = plan.encoded.iter().map(|encoded| (encoded.mime, encoded.data)).collect();
+    assert_eq!(encoded, vec![(SVG, svg.as_slice()), (PDF, pdf.as_slice())]);
+}
+
+// A clipboard block read back can be longer than what was written: the PNG ends at its IEND chunk
+// and the SVG at its last byte that is not NUL, so what this process wrote reads back unchanged.
+#[test]
+fn padding_after_a_png_or_svg_is_dropped() {
+    use super::trim_padding;
+    use crate::clipboard::types::{PNG, SVG, TEXT};
+
+    let chunk = |kind: &[u8], data: &[u8]| {
+        let mut out = u32::try_from(data.len()).expect("chunk length").to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&[1, 2, 3, 4]);
+        out
+    };
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(chunk(b"IHDR", &[0; 13]));
+    png.extend(chunk(b"IDAT", &[0, 0, 0, 0]));
+    png.extend(chunk(b"IEND", &[]));
+    let mut padded = png.clone();
+    padded.extend_from_slice(&[0; 7]);
+    assert_eq!(trim_padding(PNG, padded), png);
+    assert_eq!(trim_padding(PNG, png.clone()), png, "a PNG with no padding is kept");
+
+    // A PNG whose chunks run past the bytes, or that is not a PNG, is kept whole.
+    let cut = png[..png.len() - 6].to_vec();
+    assert_eq!(trim_padding(PNG, cut.clone()), cut);
+    assert_eq!(trim_padding(PNG, vec![0; 16]), vec![0; 16]);
+
+    assert_eq!(trim_padding(SVG, b"<svg/>\0\0\0".to_vec()), b"<svg/>".to_vec());
+    assert_eq!(trim_padding(SVG, b"\0\0".to_vec()), Vec::<u8>::new());
+    // UTF-16LE markup keeps the NUL byte of its last character.
+    let utf16: Vec<u8> = "<svg/>".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert_eq!(trim_padding(SVG, utf16.clone()), utf16);
+    let mut padded = utf16.clone();
+    padded.extend_from_slice(&[0; 5]);
+    assert_eq!(trim_padding(SVG, padded), utf16);
+    let mut bom = vec![0xff, 0xfe];
+    bom.extend_from_slice(&utf16);
+    let mut padded = bom.clone();
+    padded.extend_from_slice(&[0; 4]);
+    assert_eq!(trim_padding(SVG, padded), bom);
+    assert_eq!(trim_padding(TEXT, b"a\0".to_vec()), b"a\0".to_vec(), "other types are kept");
+}
+
+// A padded block read over the caller's limit answers that limit, not the padded one the read was given; the padding
+// is dropped before the limit applies.
+#[test]
+fn a_padded_read_over_the_limit_names_the_callers_limit() {
+    use super::read_padded;
+    use crate::clipboard::types::{ClipboardError, SVG};
+
+    let too_large = read_padded(SVG, 100, |padded| Err(ClipboardError::TooLarge { limit: padded }));
+    assert!(matches!(too_large, Err(ClipboardError::TooLarge { limit: 100 })), "{too_large:?}");
+    let over = read_padded(SVG, 3, |_| Ok(Some(b"<svg/>".to_vec())));
+    assert!(matches!(over, Err(ClipboardError::TooLarge { limit: 3 })), "{over:?}");
+    let padded = read_padded(SVG, 6, |_| Ok(Some(b"<svg/>\0\0".to_vec())));
+    assert_eq!(padded.unwrap(), Some(b"<svg/>".to_vec()));
+    assert!(matches!(read_padded(SVG, 6, |_| Err(ClipboardError::Busy)), Err(ClipboardError::Busy)));
+}
+
+// SVG, PDF and the encoded PNG on offer are found by their MIME types on Linux and the BSDs, as
+// a read takes them.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn svg_and_pdf_are_found_on_offer() {
+    use super::unix::offered_has;
+    use crate::clipboard::types::{PDF, PNG, SVG};
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let offered = names(&["TARGETS", "image/svg+xml", "UTF8_STRING"]);
+    assert!(offered_has(&offered, SVG));
+    assert!(!offered_has(&offered, PDF));
+    assert!(!offered_has(&offered, PNG));
+    assert!(offered_has(&names(&["application/pdf"]), PDF));
+    assert!(offered_has(&names(&["image/png"]), PNG));
+}
+
+// A read finds the name an offer lists in any letter case, as discovery does, and reads it by the source's spelling.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_read_finds_the_offered_spelling_of_a_type() {
+    use super::unix::{offered_has, offered_name};
+    use crate::clipboard::types::{PDF, PNG, SVG};
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let offered = names(&["TARGETS", "IMAGE/SVG+XML", "Image/PNG"]);
+    for mime in [SVG, PNG] {
+        assert!(offered_has(&offered, mime));
+    }
+    assert_eq!(offered_name(&offered, SVG), Some("IMAGE/SVG+XML"));
+    assert_eq!(offered_name(&offered, PNG), Some("Image/PNG"));
+    assert_eq!(offered_name(&offered, PDF), None);
+}
+
+// A Wayland copy of a bitmap given as pixels only still offers its SVG and PDF: the pixels go on
+// offer as a whole PNG, beside the SVG, the PDF and the owner marker. A PNG the caller gave is
+// offered as given.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_wayland_bitmap_from_pixels_keeps_its_svg_and_pdf() {
+    use super::Plan;
+    use super::unix::wayland_offer;
+    use crate::clipboard::types::{ClipboardImage, Flavor, PDF, PNG, SVG};
+
+    let image = ClipboardImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 128] };
+    let svg = Flavor::new(SVG, b"<svg/>".to_vec());
+    let pdf = Flavor::new(PDF, b"%PDF-1.7".to_vec());
+    let flavors = [Flavor::rgba8(&image), svg.clone(), pdf.clone()];
+    let (first, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+    assert_eq!(first, 0);
+    let mimes: Vec<&str> = offer.iter().map(|&(mime, _)| mime).collect();
+    assert_eq!(&mimes[..3], [PNG, SVG, PDF]);
+    assert_eq!(offer.last().map(|(_, data)| data.as_slice()), Some(&b"owner"[..]));
+    let png = &offer[0].1;
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(super::png_end(png), Some(png.len()), "the PNG is whole, through IEND");
+
+    let flavors = [Flavor::rgba8(&image), Flavor::new(PNG, b"given".to_vec()), svg, pdf];
+    let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+    assert_eq!(offer[0], (PNG, b"given".to_vec()));
+}
+
+// An X11 transfer sent in pieces (INCR) is read until its empty piece, and a piece that would take
+// the bytes past the cap, counting what is left of it unread, ends the read as too large.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn pieces_add_up_to_the_cap() {
+    use super::unix::{Piece, add_piece};
+    let mut out = Vec::new();
+    assert_eq!(add_piece(&mut out, b"<svg>", 0, 11), Piece::More);
+    assert_eq!(add_piece(&mut out, b"</svg>", 0, 11), Piece::More);
+    assert_eq!(add_piece(&mut out, b"", 0, 11), Piece::Done);
+    assert_eq!(out, b"<svg></svg>");
+    assert_eq!(add_piece(&mut out, b"x", 0, 11), Piece::TooLarge);
+    let mut out = Vec::new();
+    assert_eq!(add_piece(&mut out, b"abcd", 1, 4), Piece::TooLarge);
+    assert!(out.is_empty());
+}
+
+// Lookups that share one list of the formats on offer ask the platform for it once, so a deferred
+// paste's checks ask an X11 owner for its targets once. A type the platform looks up by its own
+// format (PNG on Windows and macOS) takes that answer, even where the list names a bitmap
+// `image/png`.
+#[test]
+fn lookups_list_the_offer_once_and_take_the_platforms_own_answer() {
+    use super::held;
+    use crate::clipboard::types::{BITMAP, PDF, PNG, SVG, TEXT};
+
+    let mut listed = 0;
+    let mut offered = None;
+    let mut lookup = |mime: &str, encoded: Option<bool>| {
+        held(mime, encoded, &mut offered, || {
+            listed += 1;
+            vec!["image/png".to_owned(), "image/svg+xml".to_owned()]
+        })
+    };
+    let found: Vec<bool> = [PDF, SVG, BITMAP, TEXT].into_iter().map(|mime| lookup(mime, None)).collect();
+    assert_eq!(found, [false, true, true, false]);
+    assert!(!lookup(PNG, Some(false)));
+    assert!(lookup(PDF, Some(true)));
+    assert_eq!(listed, 1);
+}
+
+// A Wayland offer serves the copy's text under every plain-text name, never its HTML or SVG
+// markup, and a picture with SVG but no text offers no plain text at all.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_wayland_offer_serves_plain_text_from_the_text_only() {
+    use super::Plan;
+    use super::unix::wayland_offer;
+    use crate::clipboard::types::{ClipboardImage, Flavor, HTML, SVG};
+
+    let plain_names = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"];
+    let served = |offer: &[(&str, Vec<u8>)], name: &str| offer.iter().find(|&&(mime, _)| mime == name).map(|(_, data)| data.clone());
+    let image = ClipboardImage { width: 1, height: 1, rgba: vec![0, 0, 0, 255] };
+    let svg = Flavor::new(SVG, b"<svg/>".to_vec());
+
+    let flavors = [Flavor::rgba8(&image), Flavor::new(HTML, b"<b>hi</b>".to_vec()), Flavor::text("hi"), svg.clone()];
+    let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+    for name in plain_names {
+        assert_eq!(served(&offer, name).as_deref(), Some(&b"hi"[..]), "{name}");
+    }
+
+    let flavors = [Flavor::rgba8(&image), svg];
+    let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+    for name in plain_names {
+        assert_eq!(served(&offer, name), None, "{name}");
+    }
 }
 
 /// Ported from WordCraft (#7317). An X11 property read is taken only when it came whole and within the cap: over the

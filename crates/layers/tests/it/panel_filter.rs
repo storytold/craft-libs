@@ -578,3 +578,39 @@ fn an_unfocused_or_default_absent_empty_filter_does_not_announce_on_refocus() {
         }
     }
 }
+
+/// A greyed filter bar ([`LayersPanel::filter_enabled`] off) keeps its place, so the rows sit where they sit with the
+/// bar enabled, and Find Layers' typing reaches no field: the filter stays as it was.
+#[trial]
+fn a_greyed_filter_bar_keeps_the_rows_in_place_and_takes_no_edit() {
+    let shown_with = |enabled: bool| {
+        let tree = Rc::new(RefCell::new(Tracked::new(FakeLayers::boards())));
+        let filter = Rc::new(RefCell::new(LayerFilter::default()));
+        let find = Rc::new(Cell::new(false));
+        let (shown, by, asked) = (Rc::clone(&tree), Rc::clone(&filter), Rc::clone(&find));
+        let mut fixture = Fixture::new(move |ui| {
+            let tree = shown.borrow();
+            let mut filter = by.borrow_mut();
+            let mut panel = LayersPanel::new(&*tree).filter(Bind::bound(&mut *filter)).filter_enabled(enabled);
+            if asked.replace(false) {
+                panel = panel.focus_filter_name();
+            }
+            let _ = panel.show(ui);
+        });
+        fixture.room(ONE_PANEL);
+        fixture.settle();
+        let rows: Vec<f32> = ["Cover", "Title", "Background"].iter().filter_map(|label| fixture.by_label(label)).map(|t| t.rect.top()).collect();
+        find.set(true);
+        fixture.idle(2);
+        fixture.type_text("zz");
+        fixture.idle(2);
+        let after = filter.borrow().clone();
+        (rows, after)
+    };
+    let (enabled_rows, enabled_filter) = shown_with(true);
+    let (greyed_rows, greyed_filter) = shown_with(false);
+    assert_eq!(enabled_rows.len(), 3, "the rows are on screen: {enabled_rows:?}");
+    assert_eq!(greyed_rows, enabled_rows, "the greyed bar keeps its place");
+    assert_eq!(enabled_filter.name, "zz", "the enabled bar takes the typing");
+    assert_eq!(greyed_filter, LayerFilter::default(), "the greyed bar takes no edit, not even Find Layers' switch to Name");
+}
