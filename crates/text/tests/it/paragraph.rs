@@ -40,6 +40,30 @@ fn word_paragraph_groups_fit_side_by_side_and_stack_in_narrow_room() {
 }
 
 #[trial]
+fn word_paragraph_keeps_an_unfinished_edit_across_layout_changes() {
+    use egui::{Key, Modifiers};
+
+    let format = ParagraphFormat { breaks: Some(LineBreakOptions::default()), asian: Some(AsianTypography::default()), ..ParagraphFormat::default() };
+    let mut dialog = ParagraphDialog::new(format).word(true);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = dialog.show(ui, &DialogStack::default());
+    });
+    fixture.window(Vec2::new(940.0, 720.0)).settle();
+    let field = fixture.by_label("Before text").expect("indent field is shown");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("3+").settle();
+    let focus = fixture.focused().expect("the editing field holds focus");
+    assert!(fixture.texts().iter().any(|text| text.text == "3+"), "the unfinished expression is shown");
+
+    for width in [370.0, 940.0] {
+        fixture.window(Vec2::new(width, 720.0)).settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "3+"), "the expression survives resizing to {width}");
+        assert_eq!(fixture.focused(), Some(focus), "focus remains on the editing field at {width}");
+    }
+    fixture.type_text("1").settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "3+1"), "typing continues in the same field");
+}
+
+#[trial]
 fn paragraph_tabs_keep_the_same_footprint_and_field_widths() {
     let format = ParagraphFormat {
         breaks: Some(LineBreakOptions::default()),
@@ -123,6 +147,26 @@ fn paragraph_preview_paints_sample_text_inside_its_well() {
             assert!(text.galley.text().split_whitespace().all(|word| matches!(word, "Sample" | "Text")), "sample words are intact");
             assert!(clip.intersect(well).expand(0.5).contains_rect(line.visual_bounding_rect()), "the preview cuts a painted line");
         }
+    }
+}
+
+#[trial]
+fn paragraph_preview_keeps_a_visible_sample_when_the_first_word_is_too_wide() {
+    let sample = "UnbrokenSampleText".repeat(12);
+    let mut fixture = Fixture::new(move |ui| {
+        ParagraphPreview::new("Paragraph sample", &ParagraphFormat::default(), sample.as_str()).show(ui);
+    });
+    fixture.window(Vec2::new(120.0, 240.0)).settle();
+    let well = fixture.by_label("Paragraph sample").expect("preview well").rect;
+    let lines: Vec<_> = fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .filter(|(_, shape)| matches!(shape, Shape::Text(text) if text.galley.text().starts_with("Unbroken")))
+        .collect();
+    assert_eq!(lines.len(), 5, "a long first word leaves each preview line visible");
+    for (clip, line) in lines {
+        assert!(line.visual_bounding_rect().intersect(clip).is_positive(), "the line has visible text");
+        assert!(well.contains_rect(line.visual_bounding_rect().intersect(clip)), "visible sample text stays inside the preview well");
     }
 }
 

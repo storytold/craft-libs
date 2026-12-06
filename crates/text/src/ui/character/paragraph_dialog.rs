@@ -32,7 +32,7 @@ use craft_ui::form::{Field, FieldGroup, Help};
 use craft_ui::layout::{CellAlign, RowAlign};
 use craft_ui::layout_components::{Grid, Row as LayoutRow, Stack};
 use craft_ui::pickers::Select;
-use craft_ui::primitives::TextRun;
+use craft_ui::primitives::{TextRun, Wrap};
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton, GroupBox, HeaderStrength, Section};
@@ -704,10 +704,12 @@ impl ParagraphDialog {
                 let env = Env::of(ui);
                 let style = StyleCx::of_env(ui.ctx(), &env);
                 let two_sections = 2.0 * MIN_SECTION_CONTROLS * style.control().height + style.tokens.space.gap.section;
+                // Keep the descendant field IDs when the viewport switches layouts during an edit.
+                let layout_id = "indentation-and-spacing";
                 if ui.available_width() >= two_sections {
-                    Grid::new(&super::TWO_COLUMNS).fill_width().cells(CellAlign::Top).gap(Gap::Section).show(ui, fields);
+                    Grid::new(&super::TWO_COLUMNS).id_salt(layout_id).fill_width().cells(CellAlign::Top).gap(Gap::Section).show(ui, fields);
                 } else {
-                    Stack::new().fill_width().gap(Gap::Section).show(ui, fields);
+                    Stack::new().id_salt(layout_id).fill_width().gap(Gap::Section).show(ui, fields);
                 }
             });
             return;
@@ -1156,11 +1158,15 @@ impl Component for ParagraphPreview {
                 .map(|(end, _)| TextRun::new(text[..end].trim_end()).role(TypeRole::Body).color(color))
                 .map(|run| draw.layout(&run, f32::INFINITY))
                 .take_while(|layout| layout.size().x <= slot.width())
-                .last();
+                .last()
+                .unwrap_or_else(|| {
+                    let run = TextRun::new(self.sample.as_str()).role(TypeRole::Body).color(color).wrap(Wrap::Clip);
+                    draw.layout(&run, slot.width())
+                });
             // Translating the line into the well can round its height down by a fraction of a point.
-            let Some(layout) = layout.filter(|layout| layout.size().y <= slot.height() + 0.01) else {
+            if layout.size().y > slot.height() + 0.01 {
                 continue;
-            };
+            }
             let x = match row.align {
                 ParagraphAlign::Center => slot.center().x - layout.size().x / 2.0,
                 ParagraphAlign::Right => slot.right() - layout.size().x,
