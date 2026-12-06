@@ -54,6 +54,7 @@ pub(crate) mod transform_session;
 // draw-transform-b
 pub(crate) mod symmetry;
 pub(crate) mod transform_fields;
+pub(crate) mod transform_interpolation_label;
 
 // draw-presets
 pub(crate) mod presets;
