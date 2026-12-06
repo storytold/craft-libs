@@ -80,5 +80,8 @@ pub fn write(scene: &Scene, limits: &Limits) -> Result<Vec<u8>> {
             out.extend_from_slice(&[128, 128, 128, 255]);
         }
     }
+    if count == 0 {
+        return Err(malformed(KIND, "scene has no placed vertices"));
+    }
     Ok(out)
 }

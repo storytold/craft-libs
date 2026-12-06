@@ -120,6 +120,10 @@ fn step_write_enforces_limits_and_keeps_small_coordinates() {
     let few_points = Limits { max_vertices: 4, ..Limits::default() };
     assert!(matches!(step::write(&scene, "m", &few_points), Err(Error::TooLarge(_))));
 
+    let exact = Limits { max_vertices: 7, max_triangles: 2, ..Limits::default() };
+    let exact_text = step::write(&scene, "exact", &exact).unwrap();
+    assert_eq!(step::read(exact_text.as_bytes(), &exact).unwrap().meshes[0].triangle_count(), 2);
+
     let mut tiny = tri_mesh();
     tiny.positions = vec![[0.0, 0.0, 0.0], [1e-7, 0.0, 0.0], [0.0, 1e-7, 0.0], [1e-7, 1e-7, 0.0]];
     let text = step::write(&Scene::from_meshes(vec![tiny], vec![]), "tiny", &Limits::default()).unwrap();
@@ -131,9 +135,11 @@ fn step_write_enforces_limits_and_keeps_small_coordinates() {
 fn step_write_emits_faces_in_a_shape() {
     let scene = Scene::from_meshes(vec![tri_mesh()], vec![]);
     let text = step::write(&scene, "m", &Limits::default()).unwrap();
-    for entity in ["FACE_BOUND", "=FACE(", "OPEN_SHELL", "SHELL_BASED_SURFACE_MODEL", "SHAPE_REPRESENTATION"] {
+    for entity in ["FACE_OUTER_BOUND", "ADVANCED_FACE", "PLANE", "OPEN_SHELL", "SHELL_BASED_SURFACE_MODEL", "SHAPE_REPRESENTATION"] {
         assert!(text.contains(entity), "{entity}");
     }
+    assert!(!text.contains("=FACE_BOUND("));
+    assert!(!text.contains("=FACE("));
 }
 
 #[test]
@@ -151,4 +157,38 @@ fn step_poly_loop_applies_face_bound_orientation() {
         ENDSEC;END-ISO-10303-21;";
     let scene = step::read(referenced_bound_wins, &Limits::default()).unwrap();
     assert_eq!(scene.meshes[0].normals[0], [0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn step_ignores_poly_loops_not_referenced_by_a_face() {
+    let text = b"ISO-10303-21;DATA;\
+        #1=CARTESIAN_POINT('',(0.,0.,0.));#2=CARTESIAN_POINT('',(1.,0.,0.));#3=CARTESIAN_POINT('',(0.,1.,0.));\
+        #11=CARTESIAN_POINT('',(2.,0.,0.));#12=CARTESIAN_POINT('',(3.,0.,0.));#13=CARTESIAN_POINT('',(2.,1.,0.));\
+        #4=POLY_LOOP('',(#1,#2,#3));#14=POLY_LOOP('',(#11,#12,#13));\
+        #5=FACE_BOUND('',#4,.F.);#15=FACE_BOUND('',#14,.T.);#6=FACE('',(#5));\
+        ENDSEC;END-ISO-10303-21;";
+    let scene = step::read(text, &Limits::default()).unwrap();
+    assert_eq!(scene.meshes[0].triangle_count(), 1);
+    assert_eq!(scene.meshes[0].normals[0], [0.0, 0.0, -1.0]);
+}
+
+#[test]
+fn step_write_rejects_non_finite_transformed_positions() {
+    let mut non_finite = Scene::from_meshes(vec![tri_mesh()], vec![]);
+    non_finite.meshes[0].positions[0][0] = f64::NAN;
+    assert!(matches!(step::write(&non_finite, "nan", &Limits::default()), Err(Error::Malformed(_))));
+
+    let mut overflowed = Scene::from_meshes(vec![tri_mesh()], vec![]);
+    overflowed.meshes[0].positions[0][0] = f64::MAX;
+    overflowed.nodes[0].transform[0] = 2.0;
+    assert!(matches!(step::write(&overflowed, "overflow", &Limits::default()), Err(Error::Malformed(_))));
+}
+
+#[test]
+fn step_write_rejects_scenes_without_triangles() {
+    assert!(matches!(step::write(&Scene::default(), "empty", &Limits::default()), Err(Error::Malformed(_))));
+
+    let mut cloud = Scene::from_meshes(vec![crate::Mesh { positions: vec![[0.0, 0.0, 0.0]], ..crate::Mesh::default() }], vec![]);
+    cloud.roots.clear();
+    assert!(matches!(step::write(&cloud, "cloud", &Limits::default()), Err(Error::Malformed(_))));
 }

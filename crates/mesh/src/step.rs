@@ -4,8 +4,9 @@
 //! (`VERTEX_POINT`, `EDGE_CURVE`, `ORIENTED_EDGE`, `EDGE_LOOP`, `FACE_OUTER_BOUND`) into a
 //! [`Scene`] within [`Limits`]. Curved B-Rep edges that require analytic surface tessellation are
 //! refused with [`Error::Unsupported`]. [`write`] serializes every mesh of a [`Scene`] into an
-//! ISO 10303-21 ASCII stream: each triangle becomes a `POLY_LOOP` inside a `FACE_BOUND` and `FACE`,
-//! and the faces form an `OPEN_SHELL` in a `SHELL_BASED_SURFACE_MODEL` with its shape representation.
+//! ISO 10303-21 ASCII stream: each triangle becomes a `POLY_LOOP` inside a `FACE_OUTER_BOUND` and
+//! `ADVANCED_FACE` on a `PLANE`, and the faces form an `OPEN_SHELL` in a
+//! `SHELL_BASED_SURFACE_MODEL` with its shape representation.
 //!
 //! Moved from `encoderCraft`'s `encodercraft-spatial-io::step` module.
 
@@ -34,7 +35,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
 
     // A triangle of B-Rep needs its points plus vertices, edges, curves and a face: budget the
     // supporting entities separately from the decoded geometry, which is checked as it is built.
-    let max_entities = limits.max_vertices.saturating_add(limits.max_triangles.saturating_mul(8));
+    let max_entities = limits.max_vertices.saturating_add(limits.max_triangles.saturating_mul(8)).saturating_add(32);
     let mut points: HashMap<u64, [f64; 3]> = HashMap::new();
     let mut poly_loops: Vec<(u64, Vec<u64>)> = Vec::new();
     let mut vertex_points: HashMap<u64, u64> = HashMap::new();
@@ -171,9 +172,14 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
         }
     }
 
+    let bounds_scope_loops = !faces.is_empty() || !outer_bounds.is_empty();
     let mut polygons: Vec<Vec<u64>> = Vec::with_capacity(poly_loops.len() + edge_loops.len());
     for (loop_id, mut poly) in poly_loops {
-        if outer_bounds.get(&loop_id) == Some(&false) {
+        let outer_orientation = outer_bounds.get(&loop_id).copied();
+        if bounds_scope_loops && outer_orientation.is_none() {
+            continue;
+        }
+        if outer_orientation == Some(false) {
             poly.reverse();
         }
         polygons.push(poly);
@@ -182,7 +188,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
     if !edge_loops.is_empty() {
         for (loop_id, edge_loop) in edge_loops {
             let outer_orientation = outer_bounds.get(&loop_id).copied();
-            if !outer_bounds.is_empty() && outer_orientation.is_none() {
+            if bounds_scope_loops && outer_orientation.is_none() {
                 continue;
             }
             let mut polygon = Vec::with_capacity(edge_loop.len());
@@ -419,6 +425,9 @@ pub fn write(scene: &Scene, name: &str, limits: &Limits) -> Result<String> {
             let p = t.map(|c| mesh.positions.get(c.position as usize).copied());
             let [Some(a), Some(b), Some(c)] = p else { return Err(malformed(KIND, "a corner index is out of range")) };
             let v = if mirror { [a, c, b] } else { [a, b, c] }.map(|pt| transform_point(&world, pt));
+            if v.iter().flatten().any(|coordinate| !coordinate.is_finite()) {
+                return Err(malformed(KIND, "a transformed position is not finite"));
+            }
             let mut ids = [0u64; 3];
             for (slot, pt) in ids.iter_mut().zip(v) {
                 let _ = writeln!(out, "#{entity_id}=CARTESIAN_POINT('',({},{},{}));", real(pt[0]), real(pt[1]), real(pt[2]));
@@ -426,13 +435,32 @@ pub fn write(scene: &Scene, name: &str, limits: &Limits) -> Result<String> {
                 entity_id += 1;
             }
             let [p0, p1, p2] = ids;
-            let (poly, bound, face) = (entity_id, entity_id + 1, entity_id + 2);
+            let normal = face_normal(v).unwrap_or([0.0, 0.0, 1.0]);
+            let edge = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]];
+            let edge_length = edge[0].hypot(edge[1]).hypot(edge[2]);
+            let reference = if edge_length.is_finite() && edge_length > 0.0 {
+                edge.map(|coordinate| coordinate / edge_length)
+            } else if normal[0].abs() < normal[1].abs() {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let (poly, bound, z_direction, x_direction, placement, plane, face) =
+                (entity_id, entity_id + 1, entity_id + 2, entity_id + 3, entity_id + 4, entity_id + 5, entity_id + 6);
             let _ = writeln!(out, "#{poly}=POLY_LOOP('',(#{p0},#{p1},#{p2}));");
-            let _ = writeln!(out, "#{bound}=FACE_BOUND('',#{poly},.T.);");
-            let _ = writeln!(out, "#{face}=FACE('',(#{bound}));");
-            entity_id += 3;
+            let _ = writeln!(out, "#{bound}=FACE_OUTER_BOUND('',#{poly},.T.);");
+            let _ = writeln!(out, "#{z_direction}=DIRECTION('',({},{},{}));", real(normal[0]), real(normal[1]), real(normal[2]));
+            let _ = writeln!(out, "#{x_direction}=DIRECTION('',({},{},{}));", real(reference[0]), real(reference[1]), real(reference[2]));
+            let _ = writeln!(out, "#{placement}=AXIS2_PLACEMENT_3D('',#{p0},#{z_direction},#{x_direction});");
+            let _ = writeln!(out, "#{plane}=PLANE('',#{placement});");
+            let _ = writeln!(out, "#{face}=ADVANCED_FACE('',(#{bound}),#{plane},.T.);");
+            entity_id += 7;
             faces.push(face);
         }
+    }
+
+    if faces.is_empty() {
+        return Err(malformed(KIND, "scene has no placed triangles"));
     }
 
     // The faces form an open shell inside a shell-based surface model, placed in a 3D context.

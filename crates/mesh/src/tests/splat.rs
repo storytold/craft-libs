@@ -32,6 +32,15 @@ fn splat_write_refuses_positions_f32_cannot_hold() {
 }
 
 #[test]
+fn splat_write_rejects_scenes_without_placed_vertices() {
+    assert!(matches!(splat::write(&Scene::default(), &Limits::default()), Err(Error::Malformed(_))));
+
+    let mut unplaced = Scene::from_meshes(vec![tri_mesh()], vec![]);
+    unplaced.roots.clear();
+    assert!(matches!(splat::write(&unplaced, &Limits::default()), Err(Error::Malformed(_))));
+}
+
+#[test]
 fn splat_hostile_input() {
     let scene = Scene::from_meshes(vec![tri_mesh()], vec![]);
     let bytes = splat::write(&scene, &Limits::default()).unwrap();
