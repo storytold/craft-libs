@@ -390,6 +390,7 @@ fn blank_core<'a>(
         rect,
         content_rect: rect,
         visible: rect,
+        clip: Rect::EVERYTHING,
         flow: Flow::new(rect, false),
         response,
         command,
@@ -1183,6 +1184,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // A component shows, and takes drops, as far as it paints: a node's port centred on its edge takes a wire on both
     // halves.
     core.visible = rect.expand(outset).intersect(ui.clip_rect());
+    core.clip = ui.clip_rect();
     // A read-only component takes no activation: the response reports no click either.
     if !steps::takes_activation(resolved) {
         response.flags.remove(egui::response::Flags::CLICKED | egui::response::Flags::FAKE_PRIMARY_CLICKED);
