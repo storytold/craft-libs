@@ -142,9 +142,9 @@ fn the_similar_view_has_no_disclosure_and_no_style_rows() {
     let toggle = fixture.by_label("Show similar fonts").expect("the Similar toggle");
     fixture.click(&toggle).settle();
     assert!(!painted(&fixture, "SemiBold"), "the similar view lists no style rows");
-    assert!(fixture.by_label("Expand Inter").is_none(), "the family row has no disclosure");
+    assert!(fixture.by_label("Expand Inter").is_none() && fixture.by_label("Collapse Inter").is_none(), "the family row has no disclosure");
     let toggle = fixture.by_label("Show similar fonts").expect("the Similar toggle");
     fixture.click(&toggle).settle();
     assert!(painted(&fixture, "SemiBold"), "the opened family lists its styles again");
-    assert!(fixture.by_label("Expand Inter").is_some(), "and its disclosure is back");
+    assert!(fixture.by_label("Collapse Inter").is_some(), "and its disclosure is back, still opened");
 }

@@ -786,7 +786,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         if open { ui_list(catalog, &infos, &listing, &language, cx) } else { closed_list(catalog, &infos, &listing, &language, cx) };
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
     let shown_host = host_rows(picker.host, &query, &folder);
-    let slots = slots(catalog, picker.host, &shown_host, found, &expanded, &layout);
+    // The similar view ranks families, and a family's own styles would sit between the ranked rows: it lists families
+    // only, with nothing to open. The expanded set stays as it was for the plain view.
+    let similar_view = narrowing.similar.is_some();
+    let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { &expanded }, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);
     announce_loading(cx, &words, open, information_loading, slots.is_empty().then_some(empty_message));
@@ -912,7 +915,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                                     let name = Label::from(words.favorite.fill(&[("row", row.shown.as_str())]));
                                     line = line.toggle(ToggleCell::new(STAR, face, ToggleState::of(row.starred), name).always_visible());
                                 }
-                                if source.has_children(item.at) {
+                                if !similar_view && source.has_children(item.at) {
                                     line = line.group(*open);
                                 }
                                 line = match row.format {
