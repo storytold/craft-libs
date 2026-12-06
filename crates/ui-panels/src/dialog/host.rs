@@ -751,6 +751,7 @@ impl DialogHost {
             }
             match result {
                 Some(result) => {
+                    forget_window(ctx, viewport);
                     let Some(at) = self.position_by_id(id) else { continue };
                     self.remove_tree(id);
                     let mut dialog = self.open.remove(at);
@@ -759,7 +760,7 @@ impl DialogHost {
                     self.cancel_orphans(Some(ctx));
                 }
                 None if close => {
-                    ctx.data_mut(|m| m.remove::<Option<egui::Pos2>>(viewport.0.with("at")));
+                    forget_window(ctx, viewport);
                     if let Some(at) = self.position_by_id(id) {
                         self.cancel_at(ctx, at);
                     }
@@ -1158,3 +1159,11 @@ impl DialogHost {
 
 /// The margin between a windowed dialog's window and its content.
 const WINDOW_MARGIN: i8 = 16;
+
+/// A windowed dialog that finished or whose window closed opens fresh next time: its place and size are dropped.
+fn forget_window(ctx: &egui::Context, viewport: egui::ViewportId) {
+    ctx.data_mut(|m| {
+        m.remove::<Option<egui::Pos2>>(viewport.0.with("at"));
+        m.remove::<egui::Vec2>(viewport.0);
+    });
+}

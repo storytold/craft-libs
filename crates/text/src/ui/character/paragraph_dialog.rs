@@ -687,6 +687,12 @@ impl ParagraphDialog {
         self
     }
 
+    /// Whether a tab stop's position edit is under way on the Tabs page shown: an edit left behind on another page
+    /// does not hold Enter and Escape there.
+    fn tabs_editing(&self) -> bool {
+        self.paged() && self.tab == ParagraphTab::Tabs && self.tabs.as_ref().is_some_and(TabStopsDialog::editing)
+    }
+
     fn body(&mut self, ui: &mut Ui, scope: &Scope<'_>, valid: &Cell<bool>) {
         let words = scope.words;
         valid.set(true);
@@ -953,7 +959,7 @@ impl ParagraphDialog {
         let mut picked = None;
         // The body applies this pass's edits before the keys are read: the state before it says whether a key ended a
         // tab stop's position edit, the state after whether one began.
-        let editing = self.tabs.as_ref().is_some_and(TabStopsDialog::editing);
+        let editing = self.tabs_editing();
         // The pages take a fixed width, as the dialog's do, so a window that follows its content keeps one width and
         // follows only the height of the page shown (the preview fills what it is given).
         ui.horizontal_top(|ui| {
@@ -976,7 +982,7 @@ impl ParagraphDialog {
                 }
             });
         });
-        let editing = editing || self.tabs.as_ref().is_some_and(TabStopsDialog::editing);
+        let editing = editing || self.tabs_editing();
         let keys = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
         picked.or(match keys {
             // An Enter or Escape that begins or ends a tab stop's position edit is the edit's, not the dialog's.
