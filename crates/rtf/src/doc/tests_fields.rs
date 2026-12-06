@@ -233,3 +233,51 @@ fn empty_page_fields_keep_insertion_and_deletion_marks() {
         assert!(if insertion { props.ins.is_some() } else { props.del.is_some() }, "{mark}: {props:?}");
     }
 }
+
+/// The export keeps a field's instruction beside its cached result, so a reader can update the
+/// number; writing only the result turned a field into its cached text (#7129). The field sits
+/// in the body: the export does not write headers and footers yet (a separate gap).
+#[test]
+fn export_writes_a_fields_instruction_with_its_result() {
+    let doc = import(br"{\rtf1\ansi\pard {\field{\*\fldinst{ PAGE }}{\fldrslt{2}}}\par}").unwrap();
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\fldinst"), "the field's instruction is written: {rtf}");
+    assert!(rtf.contains("\\fldinst{PAGE}"), "the instruction survives: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let f = fields_of(&back.body);
+    assert!(f.iter().any(|(_, fs)| fs.iter().any(|(i, r, _)| i.trim() == "PAGE" && r.trim() == "2")), "the field round trips as a field: {f:?}");
+}
+
+/// A locked field exports with its lock: a reader keeps the cached result instead of updating
+/// it.
+#[test]
+fn export_keeps_a_fields_lock() {
+    let doc = import(br"{\rtf1\ansi\pard {\field\fldlock{\*\fldinst{NUMPAGES}}{\fldrslt{4}}}\par}").unwrap();
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\fldlock"), "the lock is written: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    assert_eq!(fields_of(&back.body)[0].1, [("NUMPAGES".to_string(), "4".to_string(), true)], "the lock round trips: {:?}", fields_of(&back.body));
+}
+
+/// A HYPERLINK field with an unsafe target exports as its cached result text, not a clickable
+/// field — the same check the run path applies to links.
+#[test]
+fn a_hyperlink_field_with_an_unsafe_target_writes_its_result_as_text() {
+    let mut p = craft_wordmodel::Paragraph::with_text("link", Default::default());
+    p.push_object(
+        craft_wordmodel::para::InlineObject::Field {
+            instr: r#"HYPERLINK "file://host/share/secret""#.into(),
+            result: "link".into(),
+            locked: false,
+            dirty: false,
+            form: String::new(),
+            code: false,
+        },
+        &Default::default(),
+    );
+    let mut doc = craft_wordmodel::Document::new();
+    doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Para(p))];
+    let rtf = export(&doc);
+    assert!(!rtf.contains("fldinst"), "no clickable field is written: {rtf}");
+    assert!(rtf.contains("link"), "the cached result stays as text: {rtf}");
+}
