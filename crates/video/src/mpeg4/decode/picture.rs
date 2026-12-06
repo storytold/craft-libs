@@ -6,6 +6,7 @@ use craft_media::bitstream::BitReader;
 use super::DecodeError;
 use super::headers::{VolConfig, VopHeader, VopType, try_read_video_packet_header};
 use crate::mpeg4::common::dct::idct;
+use crate::mpeg4::common::dequant_h263;
 use crate::mpeg4::common::mc::{MbMeta, RefFrame, average_pred, chroma_mv_1mv, chroma_mv_4mv, mv_predictor, predict_halfpel, predict_luma};
 use crate::mpeg4::common::tables::{ALT_HORIZONTAL_SCAN, ALT_VERTICAL_SCAN, ZIGZAG};
 use crate::mpeg4::common::vlc::{
@@ -119,15 +120,8 @@ impl DcAcStore {
 pub(super) fn dequant_intra(levels: &[i32; 64], qp: i32, scaler: i32, vol: &VolConfig, deq: &mut [i32; 64]) {
     deq[0] = (levels[0] * scaler).clamp(-2048, 2047);
     if !vol.quant_type {
-        let odd_sub = if qp & 1 == 0 { 1 } else { 0 };
         for k in 1..64 {
-            let lv = levels[k];
-            if lv == 0 {
-                deq[k] = 0;
-            } else {
-                let mag = qp * (2 * lv.abs() + 1) - odd_sub;
-                deq[k] = (if lv < 0 { -mag } else { mag }).clamp(-2048, 2047);
-            }
+            deq[k] = dequant_h263(levels[k], qp);
         }
     } else {
         for k in 1..64 {
@@ -150,15 +144,8 @@ pub(super) fn dequant_intra(levels: &[i32; 64], qp: i32, scaler: i32, vol: &VolC
 /// Inverse-quantise a non-intra 8×8 block into `deq` (ISO/IEC 14496-2 §7.4.2).
 fn dequant_inter(levels: &[i32; 64], qp: i32, vol: &VolConfig, deq: &mut [i32; 64]) {
     if !vol.quant_type {
-        let odd_sub = if qp & 1 == 0 { 1 } else { 0 };
         for k in 0..64 {
-            let lv = levels[k];
-            if lv == 0 {
-                deq[k] = 0;
-            } else {
-                let mag = qp * (2 * lv.abs() + 1) - odd_sub;
-                deq[k] = (if lv < 0 { -mag } else { mag }).clamp(-2048, 2047);
-            }
+            deq[k] = dequant_h263(levels[k], qp);
         }
     } else {
         for k in 0..64 {
@@ -536,7 +523,14 @@ impl VopCtx<'_> {
         Ok(())
     }
 
-    fn decode_b_vop(&mut self, r: &mut BitReader<'_>, fwd_ref: &RefFrame, bwd_ref: &RefFrame, time_ticks: i64) -> Result<(), DecodeError> {
+    fn decode_b_vop(
+        &mut self,
+        r: &mut BitReader<'_>,
+        fwd_ref: &RefFrame,
+        bwd_ref: &RefFrame,
+        time_ticks: i64,
+        accept_legacy_order: bool,
+    ) -> Result<(), DecodeError> {
         let total_mbs = self.mb_w * self.mb_h;
         let trd = (bwd_ref.time_ticks - fwd_ref.time_ticks).max(2);
         let trb = (time_ticks - fwd_ref.time_ticks).clamp(1, trd - 1);
@@ -562,15 +556,7 @@ impl VopCtx<'_> {
                 continue;
             }
 
-            let modb_1 = r.read_bit()?;
-            let (mb_type, cbpb, is_modb_skip) = if modb_1 {
-                (BMbType::Direct, 0u8, true)
-            } else {
-                let has_cbpb = !r.read_bit()?;
-                let t = read_b_mb_type(r)?;
-                let cbpb = if has_cbpb { r.read_bits(6)? as u8 } else { 0 };
-                (t, cbpb, false)
-            };
+            let (mb_type, cbpb, is_modb_skip) = if accept_legacy_order { read_b_macroblock_mode_legacy(r)? } else { read_b_macroblock_mode(r)? };
 
             if cbpb != 0 && mb_type != BMbType::Direct && r.read_bit()? {
                 let dq = if r.read_bit()? { 2 } else { -2 };
@@ -648,6 +634,27 @@ impl VopCtx<'_> {
     }
 }
 
+/// Read B-VOP macroblock mode syntax: `modb_1`, `modb_2`, `cbpb`, then `mb_type` (§6.2.6).
+pub(super) fn read_b_macroblock_mode(r: &mut BitReader<'_>) -> Result<(BMbType, u8, bool), DecodeError> {
+    if r.read_bit()? {
+        return Ok((BMbType::Direct, 0, true));
+    }
+    let modb_2 = r.read_bit()?;
+    let cbpb = if modb_2 { 0 } else { r.read_bits(6)? as u8 };
+    let mb_type = read_b_mb_type(r)?;
+    Ok((mb_type, cbpb, false))
+}
+
+fn read_b_macroblock_mode_legacy(r: &mut BitReader<'_>) -> Result<(BMbType, u8, bool), DecodeError> {
+    if r.read_bit()? {
+        return Ok((BMbType::Direct, 0, true));
+    }
+    let has_cbpb = !r.read_bit()?;
+    let mb_type = read_b_mb_type(r)?;
+    let cbpb = if has_cbpb { r.read_bits(6)? as u8 } else { 0 };
+    Ok((mb_type, cbpb, false))
+}
+
 /// Decode one complete `VideoObjectPlane` (`I`, `P`, `S(GMC)`, `B`, or `N`) into a [`RefFrame`].
 pub(super) fn decode_vop(
     r: &mut BitReader<'_>,
@@ -674,18 +681,29 @@ pub(super) fn decode_vop(
     }
 
     let qp = i32::from(vop.quant);
-    let mut ctx = VopCtx { vol, vop, mb_w, mb_h, qp, slice_id: 0, running_qp: None, dc_store: DcAcStore::new(mb_w, mb_h), out };
+    if vop.coding_type == VopType::B {
+        let (Some(fwd_ref), Some(bwd_ref)) = (past_ref, future_ref) else {
+            return Err(DecodeError::Invalid("B-VOP without both forward and backward reference VOPs".into()));
+        };
+        let mut strict_reader = r.clone();
+        let mut strict_ctx = VopCtx { vol, vop, mb_w, mb_h, qp, slice_id: 0, running_qp: None, dc_store: DcAcStore::new(mb_w, mb_h), out };
+        if let Ok(()) = strict_ctx.decode_b_vop(&mut strict_reader, fwd_ref, bwd_ref, time_ticks, false) {
+            return Ok(strict_ctx.out);
+        }
 
+        let mut legacy_out = RefFrame::new(vol.width, vol.height, mb_w, mb_h, vop.coding_type, time_ticks, pts);
+        legacy_out.top_field_first = vop.top_field_first;
+        let mut legacy_ctx =
+            VopCtx { vol, vop, mb_w, mb_h, qp, slice_id: 0, running_qp: None, dc_store: DcAcStore::new(mb_w, mb_h), out: legacy_out };
+        legacy_ctx.decode_b_vop(r, fwd_ref, bwd_ref, time_ticks, true)?;
+        return Ok(legacy_ctx.out);
+    }
+
+    let mut ctx = VopCtx { vol, vop, mb_w, mb_h, qp, slice_id: 0, running_qp: None, dc_store: DcAcStore::new(mb_w, mb_h), out };
     match ctx.vop.coding_type {
         VopType::I => ctx.decode_i_vop(r)?,
         VopType::P | VopType::S => ctx.decode_ps_vop(r, future_ref.or(past_ref))?,
-        VopType::B => {
-            let (Some(fwd_ref), Some(bwd_ref)) = (past_ref, future_ref) else {
-                return Err(DecodeError::Invalid("B-VOP without both forward and backward reference VOPs".into()));
-            };
-            ctx.decode_b_vop(r, fwd_ref, bwd_ref, time_ticks)?;
-        }
-        VopType::N => {}
+        VopType::B | VopType::N => {}
     }
 
     Ok(ctx.out)

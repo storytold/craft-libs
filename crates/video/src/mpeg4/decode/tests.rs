@@ -5,11 +5,11 @@ use craft_media::bitstream::{BitReader, BitWriter};
 
 use super::headers::{GmcConfig, VolConfig};
 use super::headers::{
-    VopType, intra_dc_threshold_qp, is_packed_userdata, parse_visual_object, parse_vol, parse_vop_header, scan_start_codes,
+    VopType, intra_dc_threshold_qp, is_packed_userdata, parse_visual_object, parse_vol, parse_vop_header, read_gmc_trajectory, scan_start_codes,
     try_parse_short_video_header,
 };
-use super::picture::{dc_scaler, dequant_intra};
-use super::{DecodeError, Decoder};
+use super::picture::{dc_scaler, dequant_intra, read_b_macroblock_mode};
+use super::{DecodeError, Decoder, Picture, SequenceInfo};
 use crate::mpeg4::common::mc::{MbMeta, Plane, chroma_mv_1mv, chroma_mv_4mv, mv_predictor, predict_qpel};
 use crate::mpeg4::common::tables::{
     ALT_HORIZONTAL_SCAN, ALT_VERTICAL_SCAN, CBPY, DC_SIZE_CHROMA, DC_SIZE_LUMA, ESCAPE, MCBPC_INTER, MCBPC_INTRA, MVD, ZIGZAG,
@@ -266,7 +266,7 @@ fn intra_dc_threshold_precedes_the_interlace_flags() {
 #[test]
 fn gmc_duv_components_each_consume_their_marker_bit() {
     let mut vol = plain_vol(false);
-    vol.gmc = Some(GmcConfig { warping_points: 1, warping_accuracy: 0 });
+    vol.gmc = Some(GmcConfig { warping_points_minus_one: 0, warping_accuracy: 0 });
     let mut w = BitWriter::new();
     w.write_bits(3, 2); // S(GMC)-VOP
     w.write_bit(false); // modulo_time_base
@@ -292,4 +292,169 @@ fn gmc_duv_components_each_consume_their_marker_bit() {
     let vop = parse_vop_header(&mut r, &vol).expect("parse S-VOP header");
     assert_eq!(vop.gmc_mv, (2, -1));
     assert_eq!(vop.quant, 5);
+}
+
+fn gmc_vol_bytes(points_minus_one: u8) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.write_bit(false); // random_accessible_vol
+    w.write_bits(1, 8); // video_object_type_indication
+    w.write_bit(true);
+    w.write_bits(2, 4); // is_visual_object_type 2 bits of sprite_enable
+    w.write_bits(0, 3); // video_object_layer_priority
+    w.write_bits(1, 4); // square pixels
+    w.write_bit(false); // vol_control_parameters
+    w.write_bits(0, 2); // rectangular video
+    w.write_bit(true);
+    w.write_bits(30, 16); // vop_time_increment_resolution
+    w.write_bit(true);
+    w.write_bit(false); // fixed_vop_rate
+    w.write_bit(true);
+    w.write_bits(64, 13);
+    w.write_bit(true);
+    w.write_bits(48, 13);
+    w.write_bit(true);
+    w.write_bit(false); // progressive
+    w.write_bit(true); // obmc_disable
+    w.write_bits(2, 2); // sprite_enable = GMC
+    w.write_bits(u32::from(points_minus_one), 6);
+    w.write_bits(0, 2); // 1/2-pel warping accuracy
+    w.write_bit(false); // brightness_change
+    w.write_bit(false); // quant_precision absent
+    w.write_bit(false); // H.263 quantisation
+    w.write_bit(false); // quarter_sample
+    w.write_bit(true); // complexity_estimation_disable
+    w.write_bit(true); // resync_marker_disable
+    w.write_bit(false); // data_partitioned
+    w.write_bit(false); // NEWPRED
+    w.write_bit(false); // reduced_resolution
+    w.write_bit(false); // scalability
+    w.finish()
+}
+
+#[test]
+fn gmc_vol_field_is_sprite_warping_points_minus_one() {
+    for encoded in 0..=2 {
+        let vol = parse_vol(&gmc_vol_bytes(encoded)).expect("parse GMC VOL");
+        assert_eq!(vol.gmc.expect("GMC config").warping_points_minus_one, encoded);
+        assert!(!vol.quarter_sample, "later fields remain aligned");
+    }
+    let err = parse_vol(&gmc_vol_bytes(3)).expect_err("four-point GMC is not representable");
+    assert!(err.to_string().contains("minus one"), "{err}");
+}
+
+#[test]
+fn gmc_trajectory_consumes_one_or_two_duv_pairs_exactly() {
+    let mut vol = plain_vol(false);
+    vol.gmc = Some(GmcConfig { warping_points_minus_one: 0, warping_accuracy: 0 });
+    let mut one_pair = BitWriter::new();
+    one_pair.write_bits(0, 2); // dx = 0
+    one_pair.write_bits(0, 2); // dy = 0
+    one_pair.write_bits(0b10100, 5);
+    let one_pair = one_pair.finish();
+    let mut r = BitReader::new(&one_pair);
+    assert_eq!(read_gmc_trajectory(&mut r, &vol).expect("one duv pair"), (0, 0));
+    assert_eq!(r.read_bits(5).expect("aligned sentinel"), 0b10100);
+
+    vol.gmc = Some(GmcConfig { warping_points_minus_one: 1, warping_accuracy: 0 });
+    let mut two_pairs = BitWriter::new();
+    for _ in 0..4 {
+        two_pairs.write_bits(0, 2);
+    }
+    two_pairs.write_bits(0b10100, 5);
+    let two_pairs = two_pairs.finish();
+    let mut r = BitReader::new(&two_pairs);
+    let err = read_gmc_trajectory(&mut r, &vol).expect_err("two points are unsupported");
+    assert!(err.to_string().contains("2 warping points"), "{err}");
+    assert_eq!(r.read_bits(5).expect("both pairs consumed"), 0b10100);
+}
+
+#[test]
+fn malformed_and_truncated_gmc_trajectories_are_errors() {
+    let mut vol = plain_vol(false);
+    vol.gmc = Some(GmcConfig { warping_points_minus_one: 0, warping_accuracy: 0 });
+
+    // A two-bit component followed by a false marker is invalid.
+    let mut malformed = BitWriter::new();
+    malformed.write_bits(0b011, 3);
+    malformed.write_bits(0b10, 2);
+    malformed.write_bit(false);
+    let bytes = malformed.finish();
+    assert!(read_gmc_trajectory(&mut BitReader::new(&bytes), &vol).is_err());
+
+    // End after the second component's size/value, omitting its marker.
+    let mut truncated = BitWriter::new();
+    truncated.write_bits(0, 2); // dx = 0
+    truncated.write_bits(0b011, 3);
+    truncated.write_bits(0b10, 2);
+    let truncated = truncated.finish();
+    assert!(read_gmc_trajectory(&mut BitReader::new(&truncated), &vol).is_err());
+
+    let vol_bytes = gmc_vol_bytes(0);
+    for len in 0..vol_bytes.len() {
+        assert!(parse_vol(&vol_bytes[..len]).is_err(), "truncated GMC VOL at {len} bytes");
+    }
+}
+
+#[test]
+fn b_macroblock_mode_reads_cbpb_before_mb_type() {
+    let mut w = BitWriter::new();
+    w.write_bit(false); // modb_1
+    w.write_bit(false); // modb_2: cbpb is present
+    w.write_bits(0b101001, 6);
+    w.write_bits(0b01, 2); // interpolate
+    w.write_bits(0b101, 3); // alignment sentinel
+    let bytes = w.finish();
+    let mut r = BitReader::new(&bytes);
+    assert_eq!(read_b_macroblock_mode(&mut r).expect("coded B macroblock"), (BMbType::Interpolate, 0b101001, false));
+    assert_eq!(r.read_bits(3).expect("sentinel"), 0b101);
+
+    let mut w = BitWriter::new();
+    w.write_bit(false); // modb_1
+    w.write_bit(true); // modb_2: no cbpb
+    w.write_bit(true); // direct mb_type
+    w.write_bits(0b110, 3);
+    let bytes = w.finish();
+    let mut r = BitReader::new(&bytes);
+    assert_eq!(read_b_macroblock_mode(&mut r).expect("explicit direct B macroblock"), (BMbType::Direct, 0, false));
+    assert_eq!(r.read_bits(3).expect("sentinel"), 0b110);
+}
+
+#[test]
+fn b_macroblock_mode_rejects_truncated_fields() {
+    assert!(read_b_macroblock_mode(&mut BitReader::new(&[])).is_err());
+    assert!(read_b_macroblock_mode(&mut BitReader::new(&[0])).is_err());
+    assert!(read_b_macroblock_mode(&mut BitReader::new(&[0b0100_0000])).is_err());
+}
+
+#[test]
+fn reset_discards_pictures_held_for_delivery() {
+    let info = std::sync::Arc::new(SequenceInfo {
+        width: 2,
+        height: 2,
+        profile_and_level: None,
+        sar: (1, 1),
+        color: None,
+        low_delay: false,
+        interlaced: false,
+        quarter_sample: false,
+        time_increment_resolution: 30,
+        fixed_time_increment: None,
+    });
+    let picture = Picture {
+        width: 2,
+        height: 2,
+        y: vec![1, 2, 3, 4],
+        u: vec![1],
+        v: vec![1],
+        pts: 7,
+        vop_type: VopType::P,
+        interlaced: false,
+        top_field_first: false,
+        info,
+    };
+    let mut dec = Decoder::new();
+    dec.held.push(picture);
+    dec.reset();
+    assert!(dec.held.is_empty());
+    assert!(dec.flush().is_empty());
 }

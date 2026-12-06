@@ -7,13 +7,12 @@ pub(crate) mod vlc;
 
 /// The second inverse-quantisation method (H.263 style, ISO/IEC 14496-2 §7.4.2.2).
 #[inline]
-#[cfg(feature = "mpeg4-encode")]
 pub(crate) fn dequant_h263(level: i32, qp: i32) -> i32 {
     if level == 0 {
         return 0;
     }
-    let mag = qp * (2 * level.abs() + 1) - i32::from(qp & 1 == 0);
-    (if level < 0 { -mag } else { mag }).clamp(-2048, 2047)
+    let mag = i64::from(qp) * (2 * i64::from(level).abs() + 1) - i64::from(qp & 1 == 0);
+    (if level < 0 { -mag } else { mag }).clamp(-2048, 2047) as i32
 }
 
 /// Predictor-seeded diamond motion search, followed by the eight neighbouring half samples.

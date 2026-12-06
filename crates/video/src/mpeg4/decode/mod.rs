@@ -472,6 +472,7 @@ impl Decoder {
     /// Reset reference frames and reordering state (e.g. after seeking), preserving the active
     /// `VideoObjectLayer` configuration.
     pub fn reset(&mut self) {
+        self.held.clear();
         self.past_ref = None;
         self.future_ref = None;
         self.packed_b_pending = false;
