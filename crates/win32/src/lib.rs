@@ -1,6 +1,6 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, making a
-//! window handle from its raw value, and the displays with their colour profiles ([`display`]). Windows only; the
-//! crate is empty elsewhere.
+//! window handle from its raw value, and the displays with their colour profiles (the `display` module). Windows
+//! only; the crate is empty elsewhere.
 //!
 //! This is the only crate (besides the benchmark's allocator) that allows `unsafe`; the design-lint rule
 //! `contract/unsafe-allow` names it. Every block says why it is sound.

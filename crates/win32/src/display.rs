@@ -25,8 +25,11 @@ pub struct Display {
     /// no current mode.
     pub frame: [i32; 4],
     /// The display's ICC profile file. A path Windows names is returned even when the file is missing, so the caller
-    /// can say so; `None` when Windows reports no profile at all.
+    /// can say so; `None` when Windows reports no profile at all or the lookup failed ([`Display::profile_error`]).
     pub profile: Option<PathBuf>,
+    /// Why the monitor's associated profile couldn't be read, when the lookup failed rather than found none. The
+    /// device context's profile is not used then, so a known association is never replaced by another profile.
+    pub profile_error: Option<String>,
 }
 
 /// The displays attached to the desktop, the primary one first. Mirroring pseudo-displays are left out. A display
@@ -43,8 +46,13 @@ pub fn displays() -> Vec<Display> {
         let adapter_name = adapter.DeviceString();
         let monitor = monitor_of(&device);
         let name = monitor.as_ref().map(|m| m.0.clone()).filter(|n| !n.trim().is_empty()).unwrap_or(adapter_name);
-        let profile = monitor.as_ref().and_then(|m| associated_profile(&m.1)).or_else(|| device_context_profile(&device));
-        list.push(Display { frame: frame_of(&device), primary: flags.has(co::DISPLAY_DEVICE::PRIMARY_DEVICE), device, name, profile });
+        let (profile, profile_error) = match monitor.as_ref().map_or(Ok(None), |m| associated_profile(&m.1)) {
+            Ok(Some(path)) => (Some(path), None),
+            Ok(None) => (device_context_profile(&device), None),
+            Err(e) => (None, Some(e)),
+        };
+        let primary = flags.has(co::DISPLAY_DEVICE::PRIMARY_DEVICE);
+        list.push(Display { frame: frame_of(&device), primary, device, name, profile, profile_error });
     }
     // Stable: the other displays keep the order Windows lists them in.
     list.sort_by_key(|d| !d.primary);
@@ -53,7 +61,9 @@ pub fn displays() -> Vec<Display> {
 
 /// The name and registry key of the first monitor on the display adapter `device`.
 fn monitor_of(device: &str) -> Option<(String, String)> {
-    let monitor = w::EnumDisplayDevices(Some(device), Some(co::EDD::GET_DEVICE_INTERFACE_NAME)).next()?.ok()?;
+    // The record lives in the iterator, which must outlive both reads.
+    let mut monitors = w::EnumDisplayDevices(Some(device), Some(co::EDD::GET_DEVICE_INTERFACE_NAME));
+    let monitor = monitors.next()?.ok()?;
     Some((monitor.DeviceString(), monitor.DeviceKey()))
 }
 
@@ -102,33 +112,54 @@ fn from_wide(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
-/// The profile Windows Color System associates with the monitor whose registry key is `key`.
-fn associated_profile(key: &str) -> Option<PathBuf> {
+/// What `WcsGetDefaultColorProfileSize` and `WcsGetDefaultColorProfile` fail with when the device has no
+/// association in that scope (also for a device name Windows doesn't know).
+const ERROR_FILE_NOT_FOUND: i32 = 2;
+
+/// The profile Windows Color System associates with the monitor whose registry key is `key`: `Ok(None)` when it has
+/// none, an error when the lookup failed or the named profile can't be placed in the colour folder.
+fn associated_profile(key: &str) -> Result<Option<PathBuf>, String> {
     let device = wide(key);
     let mut per_user = 0i32;
     // SAFETY: `device` is NUL-terminated and outlives the call; `per_user` is a valid place for the BOOL it writes.
     let asked = unsafe { WcsGetUsePerUserProfiles(device.as_ptr(), CLASS_MONITOR, &mut per_user) } != 0;
     let scopes: &[u32] = if asked && per_user != 0 { &[WCS_SCOPE_CURRENT_USER, WCS_SCOPE_SYSTEM_WIDE] } else { &[WCS_SCOPE_SYSTEM_WIDE] };
-    let name = scopes.iter().find_map(|&scope| default_profile_name(&device, scope))?;
-    let name = PathBuf::from(name);
-    if name.is_absolute() { Some(name) } else { color_directory().map(|dir| dir.join(name)) }
+    // The first scope with an association wins; a failed lookup stops there rather than trying the next scope.
+    let mut found = None;
+    for &scope in scopes {
+        if let Some(name) = default_profile_name(&device, scope)? {
+            found = Some(name);
+            break;
+        }
+    }
+    let Some(name) = found.map(PathBuf::from) else { return Ok(None) };
+    if name.is_absolute() {
+        return Ok(Some(name));
+    }
+    let dir = color_directory().ok_or_else(|| format!("{}: the Windows colour folder is unknown", name.display()))?;
+    Ok(Some(dir.join(name)))
 }
 
-fn default_profile_name(device: &[u16], scope: u32) -> Option<String> {
+/// The profile name associated in `scope`: `Ok(None)` when there is none.
+fn default_profile_name(device: &[u16], scope: u32) -> Result<Option<String>, String> {
+    let failed = |call: &str| {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) { Ok(None) } else { Err(format!("{call} failed: {e}")) }
+    };
     let mut bytes = 0u32;
     // SAFETY: `device` is NUL-terminated and outlives the call; `bytes` is a valid place for the size it writes.
     if unsafe { WcsGetDefaultColorProfileSize(scope, device.as_ptr(), CPT_ICC, CPST_NONE, 0, &mut bytes) } == 0 {
-        return None;
+        return failed("WcsGetDefaultColorProfileSize");
     }
     if !(4..=MAX_NAME * 2).contains(&bytes) {
-        return None;
+        return Err(format!("WcsGetDefaultColorProfileSize reported {bytes} bytes for the profile name"));
     }
     let mut buf = vec![0u16; bytes.div_ceil(2) as usize];
     // SAFETY: `buf` holds at least `bytes` bytes, the size passed, and `device` is NUL-terminated; both outlive the call.
     if unsafe { WcsGetDefaultColorProfile(scope, device.as_ptr(), CPT_ICC, CPST_NONE, 0, bytes, buf.as_mut_ptr()) } == 0 {
-        return None;
+        return failed("WcsGetDefaultColorProfile");
     }
-    Some(from_wide(&buf)).filter(|n| !n.trim().is_empty())
+    Ok(Some(from_wide(&buf)).filter(|n| !n.trim().is_empty()))
 }
 
 /// The folder Windows keeps colour profiles in (`…\spool\drivers\color`).
