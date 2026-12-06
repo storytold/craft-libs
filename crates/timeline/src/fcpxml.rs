@@ -13,8 +13,8 @@
 //!   rotation), `adjust-blend` (opacity), `adjust-volume` (dB) and their keyframes are mapped;
 //!   constant speed, reverse and freeze frames use a two-point `timeMap`.
 //! - Markers on primary-storyline elements become sequence markers; markers on connected clips stay
-//!   clip markers. Transitions are supported on the primary storyline (and read from secondary
-//!   storylines); transitions elsewhere are reported.
+//!   clip markers. Video tracks with transitions use primary or connected secondary storylines;
+//!   audio transitions are reported as unsupported.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1435,8 +1435,8 @@ impl Exp<'_, '_> {
             }
         }
         let merged_audio: std::collections::HashSet<_> = merged.values().copied().collect();
-        if seq.all_tracks().skip(1).any(|t| !t.transitions.is_empty()) {
-            self.report.warn_limited(self.report_limit, "FCPXML export keeps transitions on V1 only; transitions on other tracks were dropped");
+        if seq.audio_tracks.iter().any(|t| !t.transitions.is_empty()) {
+            self.report.warn_limited(self.report_limit, "FCPXML export does not support audio transitions; they were dropped");
         }
         // Primary storyline from V1 (gaps fill holes, plus a trailing gap covering connected clips).
         let v1 = seq.video_tracks.first();
@@ -1489,6 +1489,10 @@ impl Exp<'_, '_> {
                     continue;
                 }
                 let lane = if kind == TrackKind::Video { ti as i32 } else { -(ti as i32 + 1) };
+                if kind == TrackKind::Video && !track.transitions.is_empty() {
+                    self.secondary_storylines(track, ti, lane, &mut els, &merged, seq);
+                    continue;
+                }
                 for it in &track.items {
                     if merged_audio.contains(&it.id) {
                         continue;
@@ -1541,6 +1545,66 @@ impl Exp<'_, '_> {
         o
     }
 
+    /// A video track above V1 that has transitions, written as connected secondary storylines (`spine`
+    /// with a lane), so its transitions survive (storytold/filmcraft#5315).
+    fn secondary_storylines(
+        &mut self,
+        track: &crate::interchange::Track,
+        ti: usize,
+        lane: i32,
+        els: &mut [El],
+        merged: &HashMap<ClipId, ClipId>,
+        seq: &Sequence,
+    ) {
+        let kind = TrackKind::Video;
+        let rate = seq.settings.frame_rate;
+        let mut written = 0;
+        // Split touching clips at one-sided fades, so import does not infer two endpoints.
+        for items in track.items.chunk_by(|a, b| {
+            a.end() != b.start
+                || !track.transitions.iter().any(|tr| (tr.from == Some(a.id) && tr.to.is_none()) || (tr.from.is_none() && tr.to == Some(b.id)))
+        }) {
+            let Some(first) = items.first() else { continue };
+            let Some(parent) = els.iter_mut().find(|e| e.start <= first.start && first.start < e.end) else {
+                self.report.warn_limited(self.report_limit, "a secondary storyline could not be attached; its clips and transitions were dropped");
+                continue;
+            };
+            let local = parent.local + (first.start - parent.start);
+            let mut story = format!("<spine lane=\"{lane}\" offset=\"{}\">\n", fmt_time(local, rate));
+            // Import takes the first child's offset as this storyline's local origin.
+            // Children and transitions use sequence-relative time, without tcStart.
+            let mut cursor = first.start;
+            for it in items {
+                if it.start > cursor {
+                    story.push_str(&format!(
+                        "<gap name=\"Gap\" offset=\"{}\" duration=\"{}\"/>\n",
+                        fmt_time(cursor, rate),
+                        fmt_time(it.start - cursor, rate)
+                    ));
+                }
+                for tr in track.transitions.iter().filter(|tr| tr.to == Some(it.id) && tr.from.is_none_or(|id| items.iter().any(|i| i.id == id))) {
+                    story.push_str(&self.transition_xml(tr, Tick::ZERO, rate));
+                    story.push('\n');
+                    written += 1;
+                }
+                let audio = merged.get(&it.id).and_then(|a| seq.audio_tracks.get(ti).and_then(|t| t.item(*a)));
+                let el = self.clip_el(it, audio, kind, ClipPlacement { offset: it.start, lane: None, primary: false }, seq);
+                story.push_str(&self.render_el(&el, 0));
+                for tr in track.transitions.iter().filter(|tr| tr.from == Some(it.id) && tr.to.is_none()) {
+                    story.push_str(&self.transition_xml(tr, Tick::ZERO, rate));
+                    story.push('\n');
+                    written += 1;
+                }
+                cursor = it.end();
+            }
+            story.push_str("</spine>\n");
+            parent.children.push(story);
+        }
+        if written != track.transitions.len() {
+            self.report.warn_limited(self.report_limit, "secondary storyline transitions without matching clips were dropped");
+        }
+    }
+
     fn render_el(&self, e: &El, indent: usize) -> String {
         let pad = "  ".repeat(indent);
         if e.children.is_empty() {
@@ -1585,8 +1649,8 @@ impl Exp<'_, '_> {
         let is_seq = matches!(self.p.item(base).map(|i| &i.kind), Some(ItemKind::Sequence(_)));
         let lane_attr = lane.map(|l| format!(" lane=\"{l}\"")).unwrap_or_default();
         let name = escape_attr(&it.name);
-        // In the primary storyline, a clip FCPXML cannot carry becomes a gap that keeps the timing
-        // (connected ones never get here: see `unsupported`).
+        // In a storyline, a clip FCPXML cannot carry becomes a gap that keeps the timing
+        // (standalone connected clips never get here: see `unsupported`).
         if let Some(what) = self.unsupported(it, rate) {
             self.report.warn_limited(self.report_limit, format!("{what}: it is written as a gap and is not read back on import"));
             return gap_el(it, &name, offset, rate);

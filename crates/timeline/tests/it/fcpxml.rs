@@ -438,6 +438,102 @@ fn roundtrip_all_versions() {
     }
 }
 
+// Original neutral-model fixture; no media files or third-party project data are needed.
+fn project_with_secondary_transitions() -> (Project, ItemId) {
+    let r = FrameRate::FPS_29_97;
+    let mut p = Project::new("Secondary storylines");
+    let a = media(&mut p, "one.mov", true, true, r);
+    let b = media(&mut p, "two.mov", true, false, r);
+    let s = sequence(&mut p, "Cut", r, true);
+    p.sequence_mut(s).unwrap().start_timecode = 107_892;
+    let v1 = clip(&mut p, s, TrackKind::Video, 0, a, 0..90, 300);
+    let v2 = clip(&mut p, s, TrackKind::Video, 0, b, 90..150, 500);
+    transition(&mut p, s, (TrackKind::Video, 0), "cross_dissolve", (Some(v1), Some(v2)), 80..100, TransitionAlign::CenterAtCut);
+    for (track, start) in [(1, 30), (2, 180)] {
+        let from = clip(&mut p, s, TrackKind::Video, track, a, start..start + 60, 40);
+        let to = clip(&mut p, s, TrackKind::Video, track, b, start + 60..start + 120, 180);
+        transition(&mut p, s, (TrackKind::Video, track), "dip_to_black", (None, Some(from)), start..start + 10, TransitionAlign::StartAtCut);
+        transition(
+            &mut p,
+            s,
+            (TrackKind::Video, track),
+            "cross_dissolve",
+            (Some(from), Some(to)),
+            start + 50..start + 70,
+            TransitionAlign::CenterAtCut,
+        );
+        transition(&mut p, s, (TrackKind::Video, track), "dip_to_black", (Some(to), None), start + 110..start + 120, TransitionAlign::EndAtCut);
+        let audio = clip(&mut p, s, TrackKind::Audio, track, a, start..start + 60, 40);
+        link(&mut p, s, &[from, audio]);
+    }
+    let after_gap = clip(&mut p, s, TrackKind::Video, 2, b, 360..420, 800);
+    transition(&mut p, s, (TrackKind::Video, 2), "dip_to_black", (None, Some(after_gap)), 360..370, TransitionAlign::StartAtCut);
+    transition(&mut p, s, (TrackKind::Video, 2), "dip_to_black", (Some(after_gap), None), 410..420, TransitionAlign::EndAtCut);
+    let adjacent = clip(&mut p, s, TrackKind::Video, 2, b, 420..480, 900);
+    transition(&mut p, s, (TrackKind::Video, 2), "dip_to_black", (None, Some(adjacent)), 420..430, TransitionAlign::StartAtCut);
+    (p, s)
+}
+
+#[trial]
+fn export_writes_transitions_on_primary_and_secondary_storylines() {
+    let (p, s) = project_with_secondary_transitions();
+    let mut report = Report::default();
+    let text = craft_timeline::fcpxml::export(&p, s, &xopts(), &mut report).unwrap();
+    let doc = craft_xml::parse(text.as_bytes()).unwrap();
+    let source = p.sequence(s).unwrap();
+    let primary = doc.child("library").unwrap().child("event").unwrap().child("project").unwrap().child("sequence").unwrap().child("spine").unwrap();
+    assert_eq!(primary.children("transition").count(), source.video_tracks[0].transitions.len(), "{text}");
+    for track in [1, 2] {
+        let lane = track.to_string();
+        let secondary = primary.find_all("spine").filter(|n| n.attr("lane") == Some(lane.as_str())).collect::<Vec<_>>();
+        assert!(!secondary.is_empty(), "{text}");
+        assert_eq!(secondary.iter().flat_map(|n| n.children("transition")).count(), source.video_tracks[track].transitions.len(), "{text}");
+        assert!(secondary.iter().all(|n| n.children("asset-clip").all(|c| c.attr("lane").is_none())), "{text}");
+    }
+    assert!(primary.find_all("spine").any(|n| n.children("gap").next().is_some()), "secondary gaps must be explicit: {text}");
+    assert_eq!(doc.find_all("transition").count(), source.video_tracks.iter().map(|t| t.transitions.len()).sum::<usize>(), "{text}");
+    assert!(!report.has_warnings(), "{report}");
+}
+
+#[trial]
+fn secondary_transitions_roundtrip_on_their_video_tracks() {
+    for version in [FcpxmlVersion::V1_9, FcpxmlVersion::V1_10, FcpxmlVersion::V1_11] {
+        for empty_primary in [false, true] {
+            let (mut p, s) = project_with_secondary_transitions();
+            if empty_primary {
+                let primary = &mut p.sequence_mut(s).unwrap().video_tracks[0];
+                primary.items.clear();
+                primary.transitions.clear();
+            }
+            let opts = ExportOptions { fcpxml_version: version, ..xopts() };
+            let mut export_report = Report::default();
+            let text = craft_timeline::fcpxml::export(&p, s, &opts, &mut export_report).unwrap();
+            let (imp, import_report) = import(text.as_bytes(), Format::Fcpxml, None).unwrap();
+            let imported = only_seq(&imp);
+            for kind in [TrackKind::Video, TrackKind::Audio] {
+                assert_eq!(structure(&imp.project, imported, kind), structure(&p, s, kind), "{text}");
+            }
+            assert_eq!(links(&imp.project, imported), links(&p, s), "{text}");
+            assert_eq!(imp.project.sequence(imported).unwrap().start_timecode, p.sequence(s).unwrap().start_timecode);
+            assert!(!export_report.has_warnings(), "{export_report}");
+            assert!(!import_report.has_warnings(), "{import_report}\n{text}");
+        }
+    }
+}
+
+#[trial]
+fn export_still_reports_unsupported_audio_transitions() {
+    let (mut p, s) = project_with_secondary_transitions();
+    let audio = p.sequence(s).unwrap().audio_tracks[1].items[0].id;
+    transition(&mut p, s, (TrackKind::Audio, 1), "constant_power", (None, Some(audio)), 30..40, TransitionAlign::StartAtCut);
+    let mut report = Report::default();
+    let text = craft_timeline::fcpxml::export(&p, s, &xopts(), &mut report).unwrap();
+    assert!(report.mentions("audio transitions"), "{report}");
+    let doc = craft_xml::parse(text.as_bytes()).unwrap();
+    let source = p.sequence(s).unwrap();
+    assert_eq!(doc.find_all("transition").count(), source.video_tracks.iter().map(|t| t.transitions.len()).sum::<usize>(), "{text}");
+}
+
 #[derive(Clone, Debug)]
 struct G {
     track: usize,
