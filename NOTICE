@@ -8,6 +8,12 @@ Third-party material
 Wingman's GridCraft-derived code and CommanderTurtle artwork are described in
 crates/wingman/NOTICE and redistributed under MIT OR Apache-2.0.
 
+Windows oracle process cleanup
+
+`craft-testkit` uses the unmodified `process-wrap` 11.0.0 dependency by Félix Saparelli
+for Windows Job Objects. It is licensed under Apache-2.0 OR MIT and is available from
+https://github.com/watchexec/process-wrap and crates.io.
+
 Optional DWG bridge
 
 `craft-dwg` uses `acadrust` 0.6.9 as a separate dependency for DWG reading and writing. It is
@@ -329,6 +335,14 @@ Apache-2.0, is stored in vendor/kurbo with its upstream license files and local 
 src/stroke.rs. Its source files carry "Copyright <year> the Kurbo Authors" lines (2018 to 2026),
 and its LICENSE-MIT reads "Copyright (c) 2018 Raph Levien". See vendor/kurbo/README.craft.md and
 vendor/kurbo/SOURCE.json for provenance and the local patches.
+
+skrifa
+
+skrifa 0.44.0 (https://crates.io/crates/skrifa/0.44.0, https://github.com/googlefonts/fontations),
+MIT OR Apache-2.0, is stored in vendor/skrifa with its upstream license files and a local patch, to
+src/outline/autohint/metrics/blues.rs. Its LICENSE-MIT reads "Copyright (c) 2019 Fontations
+Developers". See vendor/skrifa/README.craft.md and vendor/skrifa/SOURCE.json for provenance and the
+local patch.
 
 Platform lifecycle source provenance
 
