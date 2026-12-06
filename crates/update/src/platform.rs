@@ -391,8 +391,16 @@ pub(crate) mod tests {
             pick_asset(&r, &["artcraft"], Platform { os: Os::MacOs, arch }, &[PackageKind::Dmg]).map(|(a, _)| a.name.clone())
         };
 
-        // Bridge release: universal listed first, native builds still win.
-        let bridge_suite = &["photocraft-0.6.0-macos-universal.dmg", "photocraft-0.6.0-macos-aarch64.dmg", "photocraft-0.6.0-macos-x86_64.dmg"];
+        // Bridge release: universal listed first, plus CLI zips and checksums to guard parser boundaries.
+        let bridge_suite = &[
+            "photocraft-0.6.0-macos-universal.dmg",
+            "photocraft-0.6.0-macos-aarch64.dmg",
+            "photocraft-0.6.0-macos-x86_64.dmg",
+            "photocraft-cli-0.6.0-macos-universal.zip",
+            "photocraft-cli-0.6.0-macos-aarch64.zip",
+            "photocraft-cli-0.6.0-macos-x86_64.zip",
+            "SHA256SUMS.txt",
+        ];
         assert_eq!(pick_suite(bridge_suite, Arch::Arm64).as_deref(), Some("photocraft-0.6.0-macos-aarch64.dmg"));
         assert_eq!(pick_suite(bridge_suite, Arch::X64).as_deref(), Some("photocraft-0.6.0-macos-x86_64.dmg"));
 
@@ -400,12 +408,25 @@ pub(crate) mod tests {
         assert_eq!(pick_suite(bridge_arm64, Arch::Arm64).as_deref(), Some("photocraft-0.6.0-macos-arm64.dmg"));
         assert_eq!(pick_suite(bridge_arm64, Arch::X64).as_deref(), Some("photocraft-0.6.0-macos-universal.dmg"));
 
+        // Pin Apple Silicon precedence: aarch64 > arm64 > universal > x86_64.
+        let arm_spelling = &["photocraft-0.6.0-macos-arm64.dmg", "photocraft-0.6.0-macos-aarch64.dmg"];
+        assert_eq!(pick_suite(arm_spelling, Arch::Arm64).as_deref(), Some("photocraft-0.6.0-macos-aarch64.dmg"));
+        let universal_over_intel = &["photocraft-0.6.0-macos-x86_64.dmg", "photocraft-0.6.0-macos-universal.dmg"];
+        assert_eq!(pick_suite(universal_over_intel, Arch::Arm64).as_deref(), Some("photocraft-0.6.0-macos-universal.dmg"));
+        assert_eq!(pick_suite(universal_over_intel, Arch::X64).as_deref(), Some("photocraft-0.6.0-macos-x86_64.dmg"));
+
         let bridge_tauri = &["ArtCraft_0.43.0_universal.dmg", "ArtCraft_0.43.0_aarch64.dmg", "ArtCraft_0.43.0_x64.dmg"];
         assert_eq!(pick_tauri(bridge_tauri, Arch::Arm64).as_deref(), Some("ArtCraft_0.43.0_aarch64.dmg"));
         assert_eq!(pick_tauri(bridge_tauri, Arch::X64).as_deref(), Some("ArtCraft_0.43.0_x64.dmg"));
 
         // Per-arch only releases (post-universal).
-        let split_suite = &["photocraft-0.7.0-macos-aarch64.dmg", "photocraft-0.7.0-macos-x86_64.dmg"];
+        let split_suite = &[
+            "photocraft-0.7.0-macos-aarch64.dmg",
+            "photocraft-0.7.0-macos-x86_64.dmg",
+            "photocraft-cli-0.7.0-macos-aarch64.zip",
+            "photocraft-cli-0.7.0-macos-x86_64.zip",
+            "SHA256SUMS.txt",
+        ];
         assert_eq!(pick_suite(split_suite, Arch::Arm64).as_deref(), Some("photocraft-0.7.0-macos-aarch64.dmg"));
         assert_eq!(pick_suite(split_suite, Arch::X64).as_deref(), Some("photocraft-0.7.0-macos-x86_64.dmg"));
 
@@ -426,8 +447,7 @@ pub(crate) mod tests {
         assert_eq!(pick_suite(&["photocraft-0.7.0-macos-x86_64.dmg"], Arch::Arm64).as_deref(), Some("photocraft-0.7.0-macos-x86_64.dmg"));
 
         // macOS platform labels distinguish Apple Silicon from Intel.
-        assert_ne!(Platform { os: Os::MacOs, arch: Arch::Arm64 }.label(), Platform { os: Os::MacOs, arch: Arch::X64 }.label());
-        assert!(Platform { os: Os::MacOs, arch: Arch::Arm64 }.label().contains(Arch::Arm64.label()));
-        assert!(Platform { os: Os::MacOs, arch: Arch::X64 }.label().contains(Arch::X64.label()));
+        assert_eq!(Platform { os: Os::MacOs, arch: Arch::Arm64 }.label(), "macOS ARM64");
+        assert_eq!(Platform { os: Os::MacOs, arch: Arch::X64 }.label(), "macOS x64");
     }
 }
