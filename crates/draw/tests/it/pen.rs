@@ -160,6 +160,19 @@ fn a_press_on_the_first_anchor_closes_the_path_on_release_with_or_without_a_drag
     assert_eq!(done.knots.len(), 3, "no anchor added");
 }
 
+// A press a few points off the first anchor, still on its drawn square but past the click slop, closes the path: the
+// Pen takes an anchor within the theme's hit target, as the anchor overlays do. A pixel-snapped anchor seen at a high
+// zoom sits up to half a pixel's width from where the pointer aims.
+#[trial]
+fn a_press_on_the_first_anchors_square_off_its_centre_closes_the_path() {
+    let mut pen = Pen::three();
+    let near = pen.at(60.0, 60.0) + vec2(4.0, -4.0);
+    pen.click(near, Modifiers::NONE);
+    let done = pen.filed().expect("commit");
+    assert!(done.closed, "the press took the first anchor");
+    assert_eq!(done.knots.len(), 3, "no anchor added beside it");
+}
+
 // Over the first anchor of an open draft the Pen's cursor carries the close badge (#4596); over the last anchor and
 // over empty canvas it does not.
 #[trial]
