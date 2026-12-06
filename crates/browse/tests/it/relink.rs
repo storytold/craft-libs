@@ -266,3 +266,25 @@ fn a_start_edge_footer_keeps_the_host_dialogs_order_on_one_line() {
         assert!((pair[0].center().y - pair[1].center().y).abs() < 1.0, "the buttons stand on one line: {rects:?}");
     }
 }
+
+/// A preview given its size (`RelinkOptions::preview_size`) stands exactly that size beside the candidates, not as
+/// tall as the plot floor, as production FilmCraft's 192 by 108 box.
+#[trial]
+fn a_sized_preview_stands_its_own_size() {
+    let options = RelinkOptions::default().flow(RelinkFlow::Host).folder("/new").preview_size(192, 108);
+    let dialog = RelinkDialog::new(vec![row(1, "Clip A", "/old/a.mov")], files(&[]), options);
+    let mut stack = DialogStack::default();
+    stack.push(dialog.id(), None);
+    let app = Rc::new(RefCell::new(App { dialog, stack, result: None }));
+    let shown = Rc::clone(&app);
+    let mut fx = Fixture::new(move |ui| {
+        let mut app = shown.borrow_mut();
+        let App { dialog, stack, result } = &mut *app;
+        if let Some(answer) = dialog.show(ui, stack) {
+            *result = Some(answer);
+        }
+    });
+    fx.room(room_of(900.0, 900.0)).settle();
+    let preview = fx.by_label("Preview").expect("the preview is shown").rect;
+    assert!((preview.width() - 192.0).abs() < 1.0 && (preview.height() - 108.0).abs() < 1.0, "a 192 by 108 preview: {preview:?}");
+}

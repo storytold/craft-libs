@@ -310,9 +310,21 @@ pub struct PreviewPane<'a> {
     /// is given and declares no wheel sense.
     #[style_key]
     fixed: bool,
+    /// The pane is as tall as its width over its aspect, with no floor of the plot height (`sized`).
+    #[style_key]
+    sized: bool,
 }
 
 impl PreviewPane<'_> {
+    /// A pane exactly `width` over `aspect` tall at the width its container gives: the aspect alone decides its height,
+    /// with no floor of the plot height (a dialog's fixed preview box, production FilmCraft's Link Media 192 by 108).
+    #[must_use]
+    pub fn sized(mut self, aspect: f32) -> Self {
+        self.aspect = Some(aspect);
+        self.sized = aspect > 0.0;
+        self
+    }
+
     /// A pane named `label` showing `texture` through `view`.
     pub fn new(label: impl Into<Label>, texture: SizedTexture, view: &PreviewView) -> Self {
         Self::state(label, PreviewState::Ready(texture), view)
@@ -335,6 +347,7 @@ impl PreviewPane<'_> {
             tint: None,
             overflow: (false, false),
             fixed: view.fixed,
+            sized: false,
         }
         .label(label)
     }
@@ -457,7 +470,7 @@ impl Component for PreviewPane<'_> {
 
     fn style(cx: &StyleCx<'_>, key: PreviewPaneStyleKey) -> PreviewPaneStyle {
         PreviewPaneStyle {
-            metrics: if key.fixed {
+            metrics: if key.fixed || key.sized {
                 Metrics::new()
             } else {
                 // The width's floor is `measure`'s (`picture_width`), which a narrow room may take below the plot width.
