@@ -3,9 +3,54 @@
 
 use std::sync::Arc;
 
-use craft_theme::{SuiteChoice, ThemeDef, ThemeId, ThemePair};
+use craft_theme::{IconPackId, SuiteChoice, ThemeDef, ThemeId, ThemePair};
 
-use crate::{Accepted, FileStamp, Op, OpOutput, Problem, SelectionChange, Snapshot, StoreError, SuiteWatch, watch::with_library_theme};
+use crate::{Accepted, FileKind, FileStamp, Op, OpOutput, Problem, SelectionChange, Snapshot, StoreError, SuiteWatch, watch::with_library_theme};
+
+/// Saves of one kind of library file, one at a time: the save in flight and the answer not yet taken.
+#[derive(Debug)]
+struct SaveSlot<Id> {
+    /// The request id and the file.
+    saving: Option<(u64, Id)>,
+    saved: Option<(Id, Result<FileStamp, StoreError>)>,
+}
+
+impl<Id> Default for SaveSlot<Id> {
+    fn default() -> Self {
+        SaveSlot { saving: None, saved: None }
+    }
+}
+
+impl<Id> SaveSlot<Id> {
+    /// Sends `op` for `id` unless a save is in flight; drops an answer not yet taken.
+    fn send(&mut self, watch: &SuiteWatch, id: Id, op: Op) -> bool {
+        if self.saving.is_some() {
+            return false;
+        }
+        self.saved = None;
+        self.saving = Some((watch.request(op), id));
+        true
+    }
+
+    fn settle(&mut self, snapshot: &Snapshot) {
+        let Some((request, _)) = &self.saving else {
+            return;
+        };
+        let request = *request;
+        let result = match snapshot.result(request) {
+            Some(Ok(OpOutput::Saved(stamp))) => Ok(*stamp),
+            Some(Err(error)) => Err(error.clone()),
+            // A save's result is always `Saved`.
+            Some(Ok(_)) => Err(StoreError::Lost),
+            // Pushed out of the snapshot by newer results before this sync.
+            None if snapshot.results.first().is_some_and(|(id, _)| *id > request) => Err(StoreError::Lost),
+            None => return,
+        };
+        if let Some((_, id)) = self.saving.take() {
+            self.saved = Some((id, result));
+        }
+    }
+}
 
 /// A change sent to the watch and not answered yet.
 #[derive(Clone, Debug)]
@@ -26,7 +71,8 @@ struct Pending {
 /// base when the first result arrives, so quick picks never conflict with each other.
 ///
 /// A theme editor saves with [`save_theme`](Self::save_theme), one save at a time, and takes the
-/// answer with [`take_saved`](Self::take_saved).
+/// answer with [`take_saved`](Self::take_saved); icon packs likewise with [`save_icon_pack`](Self::save_icon_pack),
+/// beside a theme save.
 pub struct SuiteClient {
     watch: SuiteWatch,
     generation: Option<u64>,
@@ -35,9 +81,8 @@ pub struct SuiteClient {
     queued: Option<SelectionChange>,
     conflict: Option<(Accepted, SelectionChange)>,
     failure: Option<(SelectionChange, StoreError)>,
-    /// The save in flight: its request id and theme.
-    saving: Option<(u64, ThemeId)>,
-    saved: Option<(ThemeId, Result<FileStamp, StoreError>)>,
+    theme_save: SaveSlot<ThemeId>,
+    pack_save: SaveSlot<IconPackId>,
     app_theme: Option<ThemePair>,
     /// Open couldn't read `selection.json`: changes wait in the queue for the worker's first
     /// snapshot instead of merging against a state nobody read.
@@ -58,8 +103,8 @@ impl SuiteClient {
             queued: None,
             conflict: None,
             failure: None,
-            saving: None,
-            saved: None,
+            theme_save: SaveSlot::default(),
+            pack_save: SaveSlot::default(),
             app_theme,
             hold,
         }
@@ -88,27 +133,9 @@ impl SuiteClient {
             }
         }
         self.settle();
-        self.settle_save();
+        self.theme_save.settle(&self.snapshot);
+        self.pack_save.settle(&self.snapshot);
         true
-    }
-
-    fn settle_save(&mut self) {
-        let Some((request, _)) = &self.saving else {
-            return;
-        };
-        let request = *request;
-        let result = match self.snapshot.result(request) {
-            Some(Ok(OpOutput::Saved(stamp))) => Ok(*stamp),
-            Some(Err(error)) => Err(error.clone()),
-            // A save's result is always `Saved`.
-            Some(Ok(_)) => Err(StoreError::Lost),
-            // Pushed out of the snapshot by newer results before this sync.
-            None if self.snapshot.results.first().is_some_and(|(id, _)| *id > request) => Err(StoreError::Lost),
-            None => return,
-        };
-        if let Some((_, id)) = self.saving.take() {
-            self.saved = Some((id, result));
-        }
     }
 
     /// Saves `bytes` over library theme `id` ([`Store::save_theme`](crate::Store::save_theme)).
@@ -116,18 +143,12 @@ impl SuiteClient {
     /// returned. One save at a time: while one is in flight this sends nothing and returns false.
     /// The answer of an earlier save not yet taken is dropped.
     pub fn save_theme(&mut self, id: ThemeId, bytes: Arc<[u8]>, expected: FileStamp) -> bool {
-        if self.saving.is_some() {
-            return false;
-        }
-        self.saved = None;
-        let request = self.watch.request(Op::Save { id: id.clone(), bytes, expected });
-        self.saving = Some((request, id));
-        true
+        self.theme_save.send(&self.watch, id.clone(), Op::Save { id, bytes, expected })
     }
 
-    /// True while a save is in flight.
+    /// True while a theme save is in flight.
     pub fn is_saving(&self) -> bool {
-        self.saving.is_some()
+        self.theme_save.saving.is_some()
     }
 
     /// The answer to the last save, once [`sync`](Self::sync) has seen it: the theme and the new
@@ -136,7 +157,23 @@ impl SuiteClient {
     /// was gone before the client looked, and the theme's entry in the snapshot's index shows
     /// what is on disk.
     pub fn take_saved(&mut self) -> Option<(ThemeId, Result<FileStamp, StoreError>)> {
-        self.saved.take()
+        self.theme_save.saved.take()
+    }
+
+    /// Saves `bytes` over library icon pack `id` ([`Store::save_icon_pack`](crate::Store::save_icon_pack)), as
+    /// [`save_theme`](Self::save_theme) saves a theme. A pack save and a theme save may be in flight together.
+    pub fn save_icon_pack(&mut self, id: IconPackId, bytes: Arc<[u8]>, expected: FileStamp) -> bool {
+        self.pack_save.send(&self.watch, id.clone(), Op::SavePack { id, bytes, expected })
+    }
+
+    /// True while an icon pack save is in flight.
+    pub fn is_saving_pack(&self) -> bool {
+        self.pack_save.saving.is_some()
+    }
+
+    /// The answer to the last icon pack save, as [`take_saved`](Self::take_saved) gives a theme save's.
+    pub fn take_saved_pack(&mut self) -> Option<(IconPackId, Result<FileStamp, StoreError>)> {
+        self.pack_save.saved.take()
     }
 
     fn settle(&mut self) {
@@ -255,7 +292,7 @@ impl SuiteClient {
     }
 
     fn has_problem(&self, id: &ThemeId) -> bool {
-        self.snapshot.problems.iter().any(|p| matches!(p, Problem::Theme { stem, .. } if stem == id.as_str()))
+        self.snapshot.problems.iter().any(|p| matches!(p, Problem::File { kind: FileKind::Theme, stem, .. } if stem == id.as_str()))
     }
 
     /// The themes the app uses for its own choice ([`AppChoice::theme`](craft_theme::AppChoice)),
@@ -327,7 +364,7 @@ impl SuiteClient {
         &self.snapshot
     }
 
-    /// For the other operations: import, delete, export, rescan.
+    /// For the other operations: import, delete, export (of themes and icon packs), rescan.
     pub fn watch(&self) -> &SuiteWatch {
         &self.watch
     }
