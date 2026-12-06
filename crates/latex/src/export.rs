@@ -261,7 +261,7 @@ impl Writer {
                     let s = self.span(base, fmt);
                     push_apart(&mut o, &s);
                 }
-                Inline::Equation { linear, display } => {
+                Inline::Equation { linear, display, .. } => {
                     self.uses.math = true;
                     let src = linear_to_latex(linear);
                     if *display && !self.in_cell {

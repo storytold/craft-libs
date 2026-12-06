@@ -546,10 +546,11 @@ impl<'a> Parser<'a> {
                     }
                     if *display {
                         self.flush();
-                        self.para.inlines.push(Inline::Equation { linear, display: true });
+                        // The source is already LaTeX: keep it for writers that take LaTeX.
+                        self.para.inlines.push(Inline::Equation { linear, display: true, latex: Some(m.clone()) });
                         self.flush();
                     } else {
-                        self.para.inlines.push(Inline::Equation { linear, display: false });
+                        self.para.inlines.push(Inline::Equation { linear, display: false, latex: Some(m.clone()) });
                     }
                 }
                 Tok::Verbatim(v) => {

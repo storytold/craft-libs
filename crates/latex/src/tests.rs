@@ -200,8 +200,9 @@ fn tables_and_math() {
     assert_eq!(t.rows[1][0].colspan, 2);
     assert_eq!(t.rows[1][0].text(), "Wide");
     assert!(t.widths.is_empty(), "the l column has no width");
-    let eq =
-        |p: &Para| p.inlines.iter().find_map(|i| if let Inline::Equation { linear, display } = i { Some((linear.clone(), *display)) } else { None });
+    let eq = |p: &Para| {
+        p.inlines.iter().find_map(|i| if let Inline::Equation { linear, display, .. } = i { Some((linear.clone(), *display)) } else { None })
+    };
     let ps = paras(ARTICLE);
     let energy = ps.iter().find(|p| p.text().starts_with("Energy")).unwrap();
     assert_eq!(eq(energy), Some(("E = mc^2".to_string(), false)));

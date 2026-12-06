@@ -357,3 +357,23 @@ mod tests {
         assert_eq!(got.iter().find(|r| r.0 == "Cont").map(|r| r.1), Some(Some(0)), "{got:?}");
     }
 }
+
+#[cfg(test)]
+mod equation_tests {
+    use super::*;
+
+    #[test]
+    fn equation_latex_rebuilds_its_tree() {
+        let mut p = Para::default();
+        let mut q = Para::default();
+        q.inlines.push(Inline::Equation { linear: String::new(), display: true, latex: Some("\\frac{a}{b}".into()) });
+        p.inlines.push(Inline::Equation { linear: "x^2".into(), display: false, latex: None });
+        let doc = to_doc(&Flow { blocks: vec![FBlock::Para(p), FBlock::Para(q)], ..Default::default() });
+        let objects: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter()).collect();
+        let craft_wordmodel::InlineObject::Equation { math, .. } = objects[1] else { panic!("not an equation") };
+        assert!(!math.is_empty(), "the LaTeX tree was dropped");
+        assert_eq!(craft_wordmodel::math_latex::to_latex(&math.nodes), "\\frac{a}{b}");
+        let craft_wordmodel::InlineObject::Equation { math, .. } = objects[0] else { panic!("not an equation") };
+        assert!(math.is_empty(), "linear text invented a tree");
+    }
+}

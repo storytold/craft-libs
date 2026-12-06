@@ -618,7 +618,7 @@ impl Writer {
                     ));
                     prev_space = false;
                 }
-                Inline::Equation { linear, display } => {
+                Inline::Equation { linear, display, .. } => {
                     self.formula(linear, *display, out);
                     prev_space = false;
                 }

@@ -692,10 +692,17 @@ impl<'a> Builder<'a> {
                     append(&mut out, &clean_text(text), &cp, None);
                     append(&mut out, "", &cp, Some(InlineObject::ControlEnd));
                 }
-                Inline::Equation { linear, display } => {
+                Inline::Equation { linear, display, latex } => {
                     let linear = clean_text(linear);
-                    if !linear.is_empty() {
-                        let obj = InlineObject::Equation { linear, display: *display, math: Default::default() };
+                    // A flow from Word keeps the equation's tree as LaTeX: parse it back so a
+                    // document rebuilt from the flow has the structure, not only linear text.
+                    let math = latex
+                        .as_deref()
+                        .filter(|src| !src.is_empty())
+                        .map(|src| craft_wordmodel::math::Math { nodes: craft_wordmodel::math_latex::parse_latex(src), ..Default::default() })
+                        .unwrap_or_default();
+                    if !linear.is_empty() || !math.is_empty() {
+                        let obj = InlineObject::Equation { linear, display: *display, math };
                         append(&mut out, "", &CharProps::default(), Some(obj));
                     }
                 }

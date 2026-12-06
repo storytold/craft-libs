@@ -925,3 +925,53 @@ fn a_quoted_items_further_paragraph_keeps_the_list() {
     let html = craft_html::doc::export(&d);
     assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
 }
+
+/// Equations are math in Markdown, not dropped or flattened: their tree's LaTeX is written with
+/// math delimiters, and an equation with no tree keeps its linear text.
+#[test]
+fn equations_export_as_latex_or_linear_text() {
+    use craft_wordmodel::{CharProps, Document, InlineObject, Paragraph, para_block};
+    fn doc(equation: InlineObject, before: &str, after: &str) -> Document {
+        let mut p = Paragraph::with_text(before, CharProps::default());
+        p.push_object(equation, &CharProps::default());
+        p.push_text(after, &CharProps::default());
+        let mut d = Document::new();
+        d.body = vec![para_block(p)];
+        d
+    }
+    let tree = |src: &str| craft_wordmodel::math::Math { nodes: craft_wordmodel::math_latex::parse_latex(src), ..Default::default() };
+
+    let inline = doc(InlineObject::Equation { linear: "x=1".into(), display: false, math: tree("x=1") }, "a ", " b");
+    let md = export(&inline);
+    assert!(md.contains("$x=1$"), "{md}");
+
+    let display = doc(InlineObject::Equation { linear: String::new(), display: true, math: tree("\\frac{a}{b}") }, "", "");
+    let md = export(&display);
+    assert!(md.contains("$$\\frac{a}{b}$$"), "{md}");
+
+    // No tree: readable linear text, not LaTeX invented from it.
+    let plain = doc(InlineObject::Equation { linear: "x^2".into(), display: false, math: Default::default() }, "", "");
+    let md = export(&plain);
+    assert!(md.contains("x^2"), "{md}");
+    assert!(!md.contains('$'), "{md}");
+}
+
+/// GFM splits a table row on `|`, so an equation's bars must not reach the cell raw. A bare bar
+/// becomes `\vert`; an already escaped `\|` keeps its meaning and its backslash.
+#[test]
+fn table_equations_keep_their_bars_inside_the_cell() {
+    let equation = |src: &str| {
+        let mut p = Para::default();
+        p.inlines.push(Inline::Equation { linear: src.into(), display: false, latex: Some(src.into()) });
+        Cell { blocks: vec![FBlock::Para(p)], ..Default::default() }
+    };
+    let table = FTable { rows: vec![vec![equation("|x|"), equation("\\|x\\|")]], ..Default::default() };
+    let mut lines = Vec::new();
+    table_md(&table, &mut lines);
+    let md = lines.join("\n");
+    let back = parse(&md);
+    let [FBlock::Table(t), ..] = back.blocks.as_slice() else { panic!("{md}") };
+    assert_eq!(t.rows[0].len(), 2, "{md}");
+    assert!(md.contains("\\vert x\\vert"), "{md}");
+    assert!(!md.contains("$|x|$"), "{md}");
+}
