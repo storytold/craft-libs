@@ -115,7 +115,7 @@ fn reader(data: &[u8], limits: Limits, options: BinaryOptions) -> Result<(Bin<'_
     let num = r.u64_be(t + 8).unwrap_or(0);
     let top = r.u64_be(t + 16).unwrap_or(0);
     let table = r.u64_be(t + 24).unwrap_or(0);
-    if !(1..=8).contains(&off_size) || !(1..=8).contains(&ref_size) {
+    if off_size == 0 || ref_size == 0 || off_size > 255 || ref_size > 255 {
         return Err(FormatError::Malformed("bad offset or reference size".into()));
     }
     let num = usize::try_from(num).map_err(|_| FormatError::Malformed("object count".into()))?;
@@ -132,7 +132,7 @@ fn reader(data: &[u8], limits: Limits, options: BinaryOptions) -> Result<(Bin<'_
     }
     let mut offsets = reserved(num)?;
     for i in 0..num {
-        let o = read_be(&r, table + i * off_size, off_size).ok_or_else(|| FormatError::Truncated("offset table".into()))?;
+        let o = read_be_checked(&r, table + i * off_size, off_size).ok_or_else(|| FormatError::Truncated("offset table".into()))?;
         let o = usize::try_from(o).map_err(|_| FormatError::Malformed("object offset".into()))?;
         if o < 8 || o >= table {
             return Err(FormatError::Malformed(format!("object {i} lies outside the object area")));
@@ -149,6 +149,20 @@ fn reader(data: &[u8], limits: Limits, options: BinaryOptions) -> Result<(Bin<'_
 fn read_be(r: &Reader<'_>, off: usize, n: usize) -> Option<u64> {
     let s = r.slice(off, n)?;
     Some(s.iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b)))
+}
+
+/// Read a big-endian integer of `n` bytes, accepting zero-extended widths larger than 8 bytes:
+/// only the low 8 bytes contribute to the value; any higher byte must be zero. Returns `None`
+/// when the slice is out of bounds or a high byte is nonzero.
+fn read_be_checked(r: &Reader<'_>, off: usize, n: usize) -> Option<u64> {
+    let s = r.slice(off, n)?;
+    if n <= 8 {
+        return Some(s.iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b)));
+    }
+    if s[..n - 8].iter().any(|&b| b != 0) {
+        return None;
+    }
+    Some(s[n - 8..].iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b)))
 }
 
 /// UTF-8 size of `String::from_utf8_lossy(bytes)`: each damaged sequence becomes a U+FFFD.
@@ -186,7 +200,7 @@ impl Bin<'_> {
 
     fn reference(&self, at: usize, i: usize) -> Result<usize, FormatError> {
         let off = i.checked_mul(self.ref_size).and_then(|x| x.checked_add(at)).ok_or_else(|| FormatError::Malformed("reference".into()))?;
-        let v = read_be(&self.r, off, self.ref_size).ok_or_else(|| FormatError::Truncated("object reference".into()))?;
+        let v = read_be_checked(&self.r, off, self.ref_size).ok_or_else(|| FormatError::Truncated("object reference".into()))?;
         usize::try_from(v).map_err(|_| FormatError::Malformed("reference".into()))
     }
 
