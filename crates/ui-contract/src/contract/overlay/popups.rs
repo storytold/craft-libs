@@ -278,6 +278,21 @@ impl<C: Component> Overlays for Cx<'_, C> {
 impl PopupHandle {
     /// Toggles or opens the popup from `trigger` at step 9, as the pass's pending open change.
     pub fn trigger<C: Component>(self, trigger: Trigger, cx: &mut Cx<'_, C>) {
+        self.trigger_with_hold(trigger, None, cx);
+    }
+
+    /// Opens after a primary press has lasted `seconds`; any other press keeps the default hold delay, as do other
+    /// triggers and ordinary `Trigger::Hold` callers. A duration that is negative, not finite or too long for a [`Duration`] uses the
+    /// default hold delay.
+    ///
+    /// [`Duration`]: std::time::Duration
+    pub fn trigger_hold<C: Component>(self, seconds: f64, cx: &mut Cx<'_, C>) {
+        let seconds = if std::time::Duration::try_from_secs_f64(seconds).is_ok() { seconds } else { HOLD };
+        self.trigger_with_hold(Trigger::Hold, Some(seconds), cx);
+    }
+
+    /// `hold` is a caller's own hold delay for a primary press; other presses and `None` use the shared default.
+    fn trigger_with_hold<C: Component>(self, trigger: Trigger, hold: Option<f64>, cx: &mut Cx<'_, C>) {
         debug_assert!(C::OVERLAYS, "`{}` hosts a popup but sets `OVERLAYS = false`", std::any::type_name::<C>());
         self.registered(cx.core);
         let core = &mut cx.core;
@@ -294,7 +309,18 @@ impl PopupHandle {
             }
             Trigger::Context => core.intents.take(Intent::ContextMenu) || (core.response.enabled() && crate::contract::steps::secondary_click(core)),
             Trigger::Hover => self.dwell(&ctx, core.memory, "dwell", resting, crate::contract::tooltip::DELAY),
-            Trigger::Hold => self.dwell(&ctx, core.memory, "dwell", core.press.phase.is_press(), HOLD),
+            Trigger::Hold => {
+                let phase = core.press.phase;
+                match hold {
+                    // A caller's hold counts only while the button is down: a dwell that comes due again on the
+                    // release pass would reopen a flyout the release closes.
+                    Some(hold) => {
+                        let primary = phase.start().is_some_and(|start| start.button == craft_behavior::PointerButton::Primary);
+                        self.dwell(&ctx, core.memory, "dwell", phase.button_down(), if primary { hold } else { HOLD })
+                    }
+                    None => self.dwell(&ctx, core.memory, "dwell", phase.is_press(), HOLD),
+                }
+            }
             Trigger::Manual => false,
         };
         if toggled {
@@ -333,6 +359,16 @@ impl PopupHandle {
     pub fn close<C: Component>(self, cx: &mut Cx<'_, C>) {
         debug_assert!(C::OVERLAYS, "`{}` hosts a popup but sets `OVERLAYS = false`", std::any::type_name::<C>());
         self.close_in(cx.core);
+    }
+
+    /// Queues a close like [`close`](Self::close); when the popup is open, the memoized view around the component also
+    /// runs once more. For a close no pointer, press or focus on the view follows (a release away from the view and the
+    /// popup), whose next passes would otherwise replay the run that showed the popup open.
+    pub fn close_and_refresh<C: Component>(self, cx: &mut Cx<'_, C>) {
+        if self.is_open_in(cx.core) {
+            frame::request_repaint(&cx.core.ctx);
+        }
+        self.close(cx);
     }
 
     pub(super) fn close_in(self, core: &CxCore<'_>) {
