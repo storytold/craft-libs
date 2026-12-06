@@ -28,3 +28,15 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = setup;
 }
+
+/// Asks wgpu for small GPU memory blocks on `setup`'s device, which keeps idle memory lower. Opt-in: call it
+/// after `configure`, which may replace the descriptor, and only for apps that want it.
+pub fn small_memory_blocks(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
+    let describe = std::sync::Arc::clone(&setup.device_descriptor);
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| with_small_memory_blocks(describe(adapter)));
+}
+
+/// `descriptor` with small memory blocks; its other fields stay.
+pub(crate) fn with_small_memory_blocks(descriptor: egui_wgpu::wgpu::DeviceDescriptor<'static>) -> egui_wgpu::wgpu::DeviceDescriptor<'static> {
+    egui_wgpu::wgpu::DeviceDescriptor { memory_hints: egui_wgpu::wgpu::MemoryHints::MemoryUsage, ..descriptor }
+}
