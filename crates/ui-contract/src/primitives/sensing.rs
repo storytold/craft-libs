@@ -1360,12 +1360,18 @@ fn any_press_open(ctx: &Context, viewport: ViewportId) -> bool {
 }
 
 /// The begin hook's note of the parts holding a press as the pass starts, which `pointer::active_part` reads for the
-/// whole pass.
+/// whole pass, and of the component whose primary press is held, which the wheel split gives the whole wheel.
 fn note_pressed_parts(ctx: &Context) {
-    let parts = PerViewport::<Arenas>::with(ctx, pass::current_viewport(ctx), |arenas| {
-        arenas.by_root.values().filter_map(|state| state.machine.target().and_then(|hit| hit.part.map(|part| (hit.owner, part)))).collect()
+    let (parts, primary_owner) = PerViewport::<Arenas>::with(ctx, pass::current_viewport(ctx), |arenas| {
+        let parts = arenas.by_root.values().filter_map(|state| state.machine.target().and_then(|hit| hit.part.map(|part| (hit.owner, part)))).collect();
+        let primary_owner = arenas
+            .by_root
+            .values()
+            .find(|state| state.machine.button() == Some(PointerButton::Primary) && !state.machine.release_held())
+            .and_then(|state| state.machine.target().map(|hit| hit.owner));
+        (parts, primary_owner)
     });
-    crate::runtime::pointer::set_pressed_parts(ctx, parts);
+    crate::runtime::pointer::set_pressed_parts(ctx, parts, primary_owner);
 }
 
 /// Whether an actually captured press in exactly `layer` already ended by Escape in this pass. This observes
