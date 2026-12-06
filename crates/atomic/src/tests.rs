@@ -903,6 +903,31 @@ fn the_check_gets_the_target_with_folder_links_resolved() {
     assert!(seen.iter().skip(2).all(|s| Some(s) == want_new.as_ref()), "{seen:?}");
 }
 
+#[test]
+fn the_check_runs_for_a_bare_file_name_in_the_current_folder() {
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |target: &Path| {
+        seen.borrow_mut().push(target.to_path_buf());
+        Ok(())
+    };
+    let d = TempDir::new("checked_bare_name");
+    let Ok(before) = std::env::current_dir() else {
+        panic!("no current folder");
+    };
+    assert!(std::env::set_current_dir(&d.0).is_ok());
+    let want = std::fs::canonicalize(".").ok();
+    let saved = atomic_write_checked(Path::new("doc.craft"), |f| f.write_all(b"new"), check);
+    let created = write_new_checked(Path::new("new.craft"), |f| f.write_all(b"new"), check);
+    let _ = std::env::set_current_dir(before);
+    assert!(saved.is_ok(), "{saved:?}");
+    assert!(created.is_ok(), "{created:?}");
+    let want = want.map(|w| (w.join("doc.craft"), w.join("new.craft")));
+    let seen = seen.into_inner();
+    assert!(seen.len() >= 4, "{seen:?}");
+    assert!(seen.iter().take(2).all(|s| want.as_ref().is_some_and(|w| *s == w.0)), "{seen:?}");
+    assert!(seen.iter().skip(2).all(|s| want.as_ref().is_some_and(|w| *s == w.1)), "{seen:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn the_check_gets_a_file_name_that_is_not_utf8_unchanged() {
