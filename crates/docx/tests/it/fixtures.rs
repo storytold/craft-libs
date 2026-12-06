@@ -1057,6 +1057,12 @@ fn a_tables_indent_is_set_in_twips_and_cleared_by_nil_pct_or_auto() {
     );
     assert_eq!(craft_docx::read(&bytes).unwrap().body[0].as_table().unwrap().props.indent, Some(5.4));
 
+    // A right-to-left table stands out by its first cell's left margin too, on the cell's far
+    // side, and Word reports that as the indent when the edge is at the margin (measured: left
+    // 15 pt, right 3 pt), so that's the one cancelled.
+    let rtl = r#"<w:bidiVisual/><w:tblCellMar><w:left w:w="300" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tblCellMar>"#;
+    assert_eq!(indent(14, None, rtl), Some(15.0));
+
     // A style's: the nearest in its chain decides, the table taking a set one.
     let b720 = style("B", "", &set("720"));
     for (styles, expected) in [
