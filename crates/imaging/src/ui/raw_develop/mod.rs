@@ -258,6 +258,8 @@ pub struct RawDevelopWorkspace {
     history: EditHistory<RawDevelopSettings>,
     filmstrip: Vec<RawFilmItem>,
     current: usize,
+    /// Whether the filmstrip tiles show the raw's name under the picture.
+    show_filenames: bool,
     navigation: NavigationOptions,
     checkerboard: Option<Checker>,
     view: FullWindowView,
@@ -297,6 +299,7 @@ impl RawDevelopWorkspace {
             demosaic: open.demosaic,
             filmstrip: open.filmstrip,
             current: open.current,
+            show_filenames: true,
             navigation: open.navigation,
             checkerboard: open.checkerboard,
             view: FullWindowView::new(),
@@ -348,6 +351,11 @@ impl RawDevelopWorkspace {
             item.picture = Some(picture);
             item.edited = edited;
         }
+    }
+
+    /// Whether the filmstrip tiles show the raw's name under the picture (default `true`). The app keeps the choice.
+    pub fn show_filenames(&mut self, show: bool) {
+        self.show_filenames = show;
     }
 
     /// Shows `message` in the status line.
@@ -685,7 +693,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     }
                     Row::new().fill().show(ui, |ui, _| {
                         if show_strip {
-                            let _ = RawFilmstrip::new(&w.filmstrip, Bind::bound(&mut current)).show(ui);
+                            let _ = RawFilmstrip::new(&w.filmstrip, Bind::bound(&mut current)).show_filenames(w.show_filenames).show(ui);
                             if current != w.current {
                                 picked = Some(current);
                             }
