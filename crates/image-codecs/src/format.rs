@@ -495,11 +495,12 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
         return Some(Format::Hdr);
     }
     if b.len() >= 12 && &b[4..8] == b"ftyp" {
-        let prefix = &b[..b.len().min(64)];
-        if is_avif_ftyp(prefix) {
+        // A compatible AVIF brand can follow generic HEIF brands anywhere in the
+        // declared box; later boxes are excluded by ftyp_brands.
+        if is_avif_ftyp(b) {
             return Some(Format::Avif);
         }
-        if is_heif_ftyp(prefix) {
+        if is_heif_ftyp(b) {
             return Some(Format::Heif);
         }
     }
