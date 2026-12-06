@@ -204,21 +204,74 @@ pub(super) fn synthetic_bad_colr_ttf(family: &str, c: char, empty_layer: bool) -
     synthetic_ttf_with(family, &[(c, false)], false, &[(b"COLR", colr), (b"CPAL", cpal)])
 }
 
-/// Builds a font for `c` with an empty `glyf` outline and an `SVG ` table with the given document
-/// offset/length (allowing overflow-range tests when `payload` is empty).
-pub(super) fn synthetic_svg_ttf(family: &str, c: char, doc_offset: u32, doc_len: u32, payload: &[u8]) -> Vec<u8> {
+/// Builds a font for `c` with an empty `glyf` outline and a valid `SVG ` table containing `payload`.
+pub(super) fn synthetic_svg_ttf(family: &str, c: char, payload: &[u8]) -> Vec<u8> {
     let mut svg = Vec::new();
     svg.extend(0u16.to_be_bytes());
     svg.extend(10u32.to_be_bytes());
     svg.extend(0u32.to_be_bytes());
-    // SVGDocumentList at offset 10:
+    // SVGDocumentList at offset 10 (entry's svgDocOffset 14 is relative to SVGDocumentList):
     svg.extend(1u16.to_be_bytes());
     svg.extend(1u16.to_be_bytes());
     svg.extend(1u16.to_be_bytes());
-    svg.extend(doc_offset.to_be_bytes());
-    svg.extend(doc_len.to_be_bytes());
+    svg.extend(14u32.to_be_bytes());
+    svg.extend(u32::try_from(payload.len()).expect("len").to_be_bytes());
     svg.extend_from_slice(payload);
     synthetic_ttf_with(family, &[(c, false)], false, &[(b"SVG ", svg)])
+}
+
+/// Which COLRv1 paint graph [`synthetic_colr_v1_ttf`] builds for the mapped glyph.
+pub(super) enum ColrV1Kind {
+    EmptyLayers,
+    EmptyGlyph,
+    Drawable,
+}
+
+/// Builds a font for `c` with an empty `glyf` outline and a COLRv1 table whose paint graph
+/// has empty layers, points to an empty glyph, or paints a drawable outline glyph.
+pub(super) fn synthetic_colr_v1_ttf(family: &str, c: char, kind: ColrV1Kind) -> Vec<u8> {
+    let mut colr = Vec::new();
+    colr.extend(1u16.to_be_bytes());
+    colr.extend(0u16.to_be_bytes());
+    colr.extend(0u32.to_be_bytes());
+    colr.extend(0u32.to_be_bytes());
+    colr.extend(0u16.to_be_bytes());
+    // baseGlyphListOffset = 34; layerListOffset / clipListOffset / varIndexMapOffset / itemVariationStoreOffset = 0.
+    colr.extend(34u32.to_be_bytes());
+    colr.extend([0u8; 16]);
+    // BaseGlyphList at offset 34: numBaseGlyphPaintRecords = 1, glyphID = 1, paintOffset = 10.
+    colr.extend(1u32.to_be_bytes());
+    colr.extend(1u16.to_be_bytes());
+    colr.extend(10u32.to_be_bytes());
+    match kind {
+        ColrV1Kind::EmptyLayers => {
+            colr.push(1);
+            colr.push(0);
+            colr.extend(0u32.to_be_bytes());
+        }
+        ColrV1Kind::EmptyGlyph | ColrV1Kind::Drawable => {
+            let gid = match kind {
+                ColrV1Kind::EmptyGlyph => 1u16,
+                ColrV1Kind::Drawable => 2u16,
+                ColrV1Kind::EmptyLayers => unreachable!(),
+            };
+            // PaintGlyph (format 10, paintOffset = 6) followed immediately by PaintSolid (format 2).
+            colr.push(10);
+            colr.extend([0, 0, 6]);
+            colr.extend(gid.to_be_bytes());
+            colr.push(2);
+            colr.extend(0u16.to_be_bytes());
+            colr.extend(0x4000u16.to_be_bytes());
+        }
+    }
+    let mut cpal = Vec::new();
+    for x in [0u16, 1, 1, 1] {
+        cpal.extend(x.to_be_bytes());
+    }
+    cpal.extend(14u32.to_be_bytes());
+    cpal.extend(0u16.to_be_bytes());
+    cpal.extend([0xFF, 0x00, 0x00, 0xFF]);
+    synthetic_ttf_with(family, &[(c, false)], true, &[(b"COLR", colr), (b"CPAL", cpal)])
 }
 
 /// Builds a font for `c` with an empty `glyf` outline and an 8bpp 1x1 `EBLC`/`EBDT` bitmap glyph.

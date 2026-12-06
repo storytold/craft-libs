@@ -7,8 +7,6 @@ use std::sync::{Arc, PoisonError, RwLock};
 use egui::epaint::text::Tag;
 use egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontPriority, FontProvider, InsertFontFamily};
 use skrifa::MetadataProvider as _;
-#[cfg(feature = "color_fonts")]
-use skrifa::raw::TableProvider as _;
 
 use super::FontRef;
 
@@ -278,17 +276,53 @@ fn has_outline_contour(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId, lo
     outline.draw(settings, &mut pen).is_ok() && pen.segments > 0
 }
 
+#[cfg(feature = "color_fonts")]
+struct DrawableColorPainter<'a> {
+    font: &'a skrifa::FontRef<'a>,
+    location: skrifa::instance::LocationRef<'a>,
+    clips: Vec<bool>,
+    drew: bool,
+}
+
+#[cfg(feature = "color_fonts")]
+impl skrifa::color::ColorPainter for DrawableColorPainter<'_> {
+    fn push_transform(&mut self, _transform: skrifa::color::Transform) {}
+
+    fn pop_transform(&mut self) {}
+
+    fn push_clip_glyph(&mut self, glyph_id: skrifa::GlyphId) {
+        self.clips.push(glyph_id != skrifa::GlyphId::NOTDEF && has_outline_contour(self.font, glyph_id, self.location));
+    }
+
+    fn push_clip_box(&mut self, clip_box: skrifa::raw::types::BoundingBox<f32>) {
+        self.clips.push(clip_box.x_max > clip_box.x_min && clip_box.y_max > clip_box.y_min);
+    }
+
+    fn pop_clip(&mut self) {
+        self.clips.pop();
+    }
+
+    fn fill(&mut self, brush: skrifa::color::Brush<'_>) {
+        let visible = match brush {
+            skrifa::color::Brush::Solid { alpha, .. } => alpha > 0.0,
+            skrifa::color::Brush::LinearGradient { color_stops, .. }
+            | skrifa::color::Brush::RadialGradient { color_stops, .. }
+            | skrifa::color::Brush::SweepGradient { color_stops, .. } => color_stops.iter().any(|stop| stop.alpha > 0.0),
+        };
+        if visible && self.clips.iter().all(|&non_empty| non_empty) {
+            self.drew = true;
+        }
+    }
+
+    fn push_layer(&mut self, _composite_mode: skrifa::color::CompositeMode) {}
+}
+
 /// Whether `font` stores a readable, non-empty `COLR` glyph for `glyph_id`.
 #[cfg(feature = "color_fonts")]
 fn has_color_glyph(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId, location: skrifa::instance::LocationRef<'_>) -> bool {
-    if font.color_glyphs().get_with_format(glyph_id, skrifa::color::ColorGlyphFormat::ColrV1).is_some() {
-        return true;
-    }
-    let Ok(colr) = font.colr() else { return false };
-    let Ok(Some(range)) = colr.v0_base_glyph(glyph_id) else { return false };
-    let Some(layers) = colr.layer_records().and_then(Result::ok) else { return false };
-    let Some(slice) = layers.get(range) else { return false };
-    !slice.is_empty() && slice.iter().any(|layer| layer.glyph_id().to_u16() != 0 && has_outline_contour(font, layer.glyph_id().into(), location))
+    let Some(glyph) = font.color_glyphs().get(glyph_id) else { return false };
+    let mut painter = DrawableColorPainter { font, location, clips: Vec::new(), drew: false };
+    glyph.paint(location, &mut painter).is_ok() && painter.drew
 }
 
 /// Whether `font` stores a non-empty bitmap strike glyph for `glyph_id`.
@@ -304,10 +338,10 @@ fn mapped_glyph_id(font: &skrifa::FontRef<'_>, c: char) -> Option<skrifa::GlyphI
 
 /// Whether `font` maps `c` to a non-`.notdef` glyph that the active renderer draws at `location`
 /// (a drawable outline, or when `color_fonts` is enabled a `COLR` or bitmap glyph, or any
-/// mapped glyph for whitespace).
+/// mapped glyph for whitespace or invisible format characters).
 fn font_is_drawable_at(font: &skrifa::FontRef<'_>, c: char, location: skrifa::instance::LocationRef<'_>) -> bool {
     let Some(id) = mapped_glyph_id(font, c) else { return false };
-    if c.is_whitespace() || has_outline_contour(font, id, location) {
+    if !draws(c) || has_outline_contour(font, id, location) {
         return true;
     }
     #[cfg(feature = "color_fonts")]
@@ -318,7 +352,7 @@ fn font_is_drawable_at(font: &skrifa::FontRef<'_>, c: char, location: skrifa::in
 
 /// Whether `font` maps `c` to a non-`.notdef` glyph that the active renderer draws
 /// (a drawable outline, or when `color_fonts` is enabled a `COLR` or bitmap glyph, or any
-/// mapped glyph for whitespace).
+/// mapped glyph for whitespace or invisible format characters).
 pub(crate) fn font_is_drawable(font: &skrifa::FontRef<'_>, c: char) -> bool {
     font_is_drawable_at(font, c, skrifa::instance::LocationRef::default())
 }
@@ -327,7 +361,7 @@ pub(crate) fn font_is_drawable(font: &skrifa::FontRef<'_>, c: char) -> bool {
 /// face's effective variation location.
 pub(crate) fn has_char(data: &FontData, c: char) -> bool {
     let Ok(font) = skrifa::FontRef::from_index(data.bytes(), data.index) else { return false };
-    if c.is_whitespace() {
+    if !draws(c) {
         return mapped_glyph_id(&font, c).is_some();
     }
     let location = variation_location(&font, data);

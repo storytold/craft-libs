@@ -362,7 +362,7 @@ fn face_list_skips_empty_outlines_while_allowing_mapped_whitespace_and_color_gly
     let mut faces = FaceList::default();
     let ghost_arabic = super::synthetic_ttf("GhostArabic", &[('ع', false)], false);
     let no_space = super::synthetic_ttf("NoSpace", &[('日', true)], false);
-    let with_space = super::synthetic_ttf("WithSpace", &[('\u{3000}', false)], false);
+    let with_space = super::synthetic_ttf("WithSpace", &[('\u{3000}', false), ('\u{200B}', false), ('\u{2060}', false), ('\u{FEFF}', false)], false);
     let ghost_emoji = super::synthetic_ttf("GhostEmoji", &[('😀', false)], false);
     let color_emoji = super::synthetic_ttf("ColorEmoji", &[('😀', false)], true);
     let outline_emoji = super::synthetic_ttf("OutlineEmoji", &[('😀', true)], false);
@@ -390,19 +390,28 @@ fn face_list_skips_empty_outlines_while_allowing_mapped_whitespace_and_color_gly
     let face = |cluster| faces.font_for(&FallbackRequest { cluster, family: &FontFamily::Proportional }).map(|insert| insert.name);
     assert_eq!(face("ع").as_deref(), Some("Arabic"));
     assert_eq!(face("\u{3000}").as_deref(), Some("WithSpace"));
+    for format_char in ["\u{200B}", "\u{2060}", "\u{FEFF}"] {
+        assert_eq!(face(format_char).as_deref(), Some("WithSpace"));
+    }
     let expected_emoji = if cfg!(feature = "color_fonts") { "ColorEmoji" } else { "OutlineEmoji" };
     assert_eq!(face("😀").as_deref(), Some(expected_emoji));
 }
 
 #[trial]
-fn face_list_rejects_unusable_colr_and_overflowing_svg_ranges() {
+fn face_list_rejects_unusable_colr_and_unsupported_svg_glyphs() {
+    use skrifa::raw::TableProvider as _;
+
     let mut faces = FaceList::default();
     let bad_colr_offset = super::synthetic_bad_colr_ttf("BadColrOffset", '😀', false);
     let empty_colr_layer = super::synthetic_bad_colr_ttf("EmptyColrLayer", '😀', true);
     let good_colr = super::synthetic_ttf("GoodColr", &[('😀', false)], true);
-    let overflow_svg = super::synthetic_svg_ttf("OverflowSvg", '🚀', u32::MAX - 1, 10, &[]);
+    let empty_colrv1_layers = super::synthetic_colr_v1_ttf("EmptyColrV1Layers", '🎨', super::ColrV1Kind::EmptyLayers);
+    let empty_colrv1_glyph = super::synthetic_colr_v1_ttf("EmptyColrV1Glyph", '🎨', super::ColrV1Kind::EmptyGlyph);
+    let good_colrv1 = super::synthetic_colr_v1_ttf("GoodColrV1", '🎨', super::ColrV1Kind::Drawable);
     let valid_svg_doc = br#"<svg xmlns="http://www.w3.org/2000/svg"><path id="glyph1" d="M0 0 L10 0 L10 10 Z"/></svg>"#;
-    let valid_svg = super::synthetic_svg_ttf("ValidSvg", '🚀', 14, u32::try_from(valid_svg_doc.len()).expect("len"), valid_svg_doc);
+    let valid_svg = super::synthetic_svg_ttf("ValidSvg", '🚀', valid_svg_doc);
+    let svg_font = skrifa::FontRef::new(&valid_svg).expect("svg font");
+    assert_eq!(svg_font.svg().expect("svg table").glyph_data(skrifa::GlyphId::new(1)), Ok(Some(valid_svg_doc.as_slice())));
     let outline_rocket = super::synthetic_ttf("OutlineRocket", &[('🚀', true)], false);
     let bitmap_star = super::synthetic_bitmap_ttf("BitmapStar", '🌟');
     let outline_star = super::synthetic_ttf("OutlineStar", &[('🌟', true)], false);
@@ -410,7 +419,9 @@ fn face_list_rejects_unusable_colr_and_overflowing_svg_ranges() {
     faces.insert("BadColrOffset", FontData::from_owned(bad_colr_offset));
     faces.insert("EmptyColrLayer", FontData::from_owned(empty_colr_layer));
     faces.insert("GoodColr", FontData::from_owned(good_colr));
-    faces.insert("OverflowSvg", FontData::from_owned(overflow_svg));
+    faces.insert("EmptyColrV1Layers", FontData::from_owned(empty_colrv1_layers));
+    faces.insert("EmptyColrV1Glyph", FontData::from_owned(empty_colrv1_glyph));
+    faces.insert("GoodColrV1", FontData::from_owned(good_colrv1));
     faces.insert("ValidSvg", FontData::from_owned(valid_svg));
     faces.insert("OutlineRocket", FontData::from_owned(outline_rocket));
     faces.insert("BitmapStar", FontData::from_owned(bitmap_star));
@@ -422,7 +433,9 @@ fn face_list_rejects_unusable_colr_and_overflowing_svg_ranges() {
             "BadColrOffset".into(),
             "EmptyColrLayer".into(),
             "GoodColr".into(),
-            "OverflowSvg".into(),
+            "EmptyColrV1Layers".into(),
+            "EmptyColrV1Glyph".into(),
+            "GoodColrV1".into(),
             "ValidSvg".into(),
             "OutlineRocket".into(),
             "BitmapStar".into(),
@@ -431,6 +444,7 @@ fn face_list_rejects_unusable_colr_and_overflowing_svg_ranges() {
     );
     let face = |cluster| faces.font_for(&FallbackRequest { cluster, family: &FontFamily::Proportional }).map(|insert| insert.name);
     assert_eq!(face("😀").as_deref(), cfg!(feature = "color_fonts").then_some("GoodColr"));
+    assert_eq!(face("🎨").as_deref(), cfg!(feature = "color_fonts").then_some("GoodColrV1"));
     assert_eq!(face("🚀").as_deref(), Some("OutlineRocket"));
     let expected_star = if cfg!(feature = "color_fonts") { "BitmapStar" } else { "OutlineStar" };
     assert_eq!(face("🌟").as_deref(), Some(expected_star));

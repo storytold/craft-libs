@@ -35,7 +35,7 @@ pub trait FontCandidates: Send + Sync {
     /// preference orders the regional faces (Japanese before Simplified for a `ja` locale).
     fn files(&self, script: &str, han: Option<Han>) -> Vec<PathBuf>;
     /// The face index in `data` that maps `c` to a drawable glyph (or any mapped glyph for
-    /// whitespace); `None` when none covers it.
+    /// whitespace or invisible format characters); `None` when none covers it.
     fn covers(&self, data: &[u8], c: char) -> Option<u32>;
     /// A background lookup (fontconfig's CJK scan) is still running: the loader waits for the
     /// preferred script instead of falling through to another one.
@@ -278,7 +278,6 @@ impl OnDemandFonts {
             let Some(mut index) = self.candidates.covers(&bytes, c) else { continue };
             if let Some(region) = region.filter(|_| cjk)
                 && let Some(regional) = regional_face(&bytes, c, region)
-                && !self.is_registered(&path, regional)
             {
                 index = regional;
             }
@@ -402,8 +401,8 @@ fn face_is_readable(bytes: &[u8], index: u32) -> bool {
 }
 
 /// The index of the first face in `bytes` (a font or a collection) that maps `c` to a drawable
-/// glyph supported by the active renderer (or any mapped glyph for whitespace). `None` for fonts
-/// without it and for data that doesn't parse.
+/// glyph supported by the active renderer (or any mapped glyph for whitespace or invisible format
+/// characters). `None` for fonts without it and for data that doesn't parse.
 fn covering_face(bytes: &[u8], c: char) -> Option<u32> {
     match FileRef::new(bytes).ok()? {
         FileRef::Font(font) => font_is_drawable(&font, c).then_some(0),

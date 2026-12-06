@@ -398,9 +398,13 @@ fn candidates_with_collapsed_outlines_are_skipped_for_the_next_usable_font() {
 #[trial]
 fn ideographic_space_requires_cmap_coverage_and_allows_zero_contours() {
     let no_space = super::synthetic_ttf("NoSpace", &[('日', true)], false);
-    let with_space = super::synthetic_ttf("WithSpace", &[('\u{3000}', false)], false);
+    let with_space = super::synthetic_ttf("WithSpace", &[('\u{3000}', false), ('\u{200B}', false), ('\u{2060}', false), ('\u{FEFF}', false)], false);
     assert_eq!(SystemCandidates.covers(&no_space, '\u{3000}'), None, "whitespace still requires a cmap entry");
     assert_eq!(SystemCandidates.covers(&with_space, '\u{3000}'), Some(0), "mapped whitespace is allowed with zero contours");
+    for format_char in ['\u{200B}', '\u{2060}', '\u{FEFF}'] {
+        assert_eq!(SystemCandidates.covers(&no_space, format_char), None, "invisible format chars still require a cmap entry");
+        assert_eq!(SystemCandidates.covers(&with_space, format_char), Some(0), "mapped invisible format chars are allowed with zero contours");
+    }
 
     let no_space_path = write("no-ideographic-space.ttf", &no_space);
     let with_space_path = write("with-ideographic-space.ttf", &with_space);
@@ -477,12 +481,18 @@ fn registered_path_index_pair_is_excluded_even_when_covers_repeats_it() {
 fn on_demand_coverage_matches_active_renderer_for_bitmap_color_and_outline_glyphs() {
     let bitmap = super::synthetic_bitmap_ttf("BitmapCJK", '日');
     let colr = super::synthetic_ttf("ColrCJK", &[('日', false)], true);
-    let svg_only = super::synthetic_svg_ttf("SvgCJK", '日', 14, 6, b"<svg/>");
+    let colrv1_empty_layers = super::synthetic_colr_v1_ttf("ColrV1EmptyLayers", '日', super::ColrV1Kind::EmptyLayers);
+    let colrv1_empty_glyph = super::synthetic_colr_v1_ttf("ColrV1EmptyGlyph", '日', super::ColrV1Kind::EmptyGlyph);
+    let colrv1_drawable = super::synthetic_colr_v1_ttf("ColrV1Drawable", '日', super::ColrV1Kind::Drawable);
+    let svg_only = super::synthetic_svg_ttf("SvgCJK", '日', b"<svg/>");
     let ghost = super::synthetic_ttf("GhostCJK", &[('日', false)], false);
     let expected_color_or_bitmap = cfg!(feature = "color_fonts").then_some(0);
 
     assert_eq!(SystemCandidates.covers(&bitmap, '日'), expected_color_or_bitmap);
     assert_eq!(SystemCandidates.covers(&colr, '日'), expected_color_or_bitmap);
+    assert_eq!(SystemCandidates.covers(&colrv1_empty_layers, '日'), None, "empty COLRv1 layer list must not cover");
+    assert_eq!(SystemCandidates.covers(&colrv1_empty_glyph, '日'), None, "COLRv1 referencing empty glyph must not cover");
+    assert_eq!(SystemCandidates.covers(&colrv1_drawable, '日'), expected_color_or_bitmap);
     assert_eq!(SystemCandidates.covers(&svg_only, '日'), None, "SVG-only glyphs are unsupported by the active renderer");
     assert_eq!(SystemCandidates.covers(&ghost, '日'), None, "cmap-only ghost glyphs never cover");
 
