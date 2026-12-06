@@ -85,7 +85,9 @@ impl Chart {
             vary,
             point_legend: matches!(kind, Kind::Pie | Kind::Doughnut)
                 || vary
-                || (can_vary && series.iter().any(|s| s.points.iter().any(PointFmt::coloured))),
+                // A bar hidden by its own `a:noFill` counts as formatted too: Word lists the
+                // categories, with its key blank.
+                || (can_vary && series.iter().any(|s| s.points.iter().any(|p| p.coloured() || (kind == Kind::Bar && p.no_fill && p.fill.is_none())))),
             n,
             series_n,
             cats,
@@ -236,21 +238,30 @@ impl Chart {
     /// for any chart that varies colours by point (even when a series colour keeps the points one
     /// colour, as Word does), and for a one-series chart that could vary with a point coloured on
     /// its own (#5978); else one entry per series. Points without a category name (scatter) are
-    /// numbered.
-    pub(super) fn legend_entries(&self) -> Vec<(String, Rgb)> {
+    /// numbered. A bar or slice left empty (`a:noFill`, its own or the series') keys in the
+    /// line it is drawn with (a hidden point's own, else its or the series' outline), as the
+    /// series legend keys an outline-only series; with no line the key is `None`: Word leaves
+    /// it blank and keeps its name.
+    pub(super) fn legend_entries(&self) -> Vec<(String, Option<Rgb>)> {
         if self.point_legend {
             let n = if self.cats.is_empty() { self.n } else { self.cats.len() };
+            let empty = |i: usize| self.series.first().filter(|s| matches!(self.kind, Kind::Bar | Kind::Pie | Kind::Doughnut) && !s.fills(i));
             return (0..n)
                 .map(|i| {
                     let name = self.cats.get(i).filter(|c| !c.is_empty()).cloned().unwrap_or_else(|| (i + 1).to_string());
-                    (name, self.key_colour(0, i))
+                    let key = match empty(i) {
+                        None => Some(self.key_colour(0, i)),
+                        Some(s) if s.hidden_point(i) => s.hidden_point_line(i).map(|(c, _)| c),
+                        Some(s) => s.outlines.get(i).copied().flatten(),
+                    };
+                    (name, key)
                 })
                 .collect();
         }
         self.series
             .iter()
             .enumerate()
-            .map(|(j, s)| (if s.name.is_empty() { format!("Series {}", j + 1) } else { s.name.clone() }, self.series_colour(j)))
+            .map(|(j, s)| (if s.name.is_empty() { format!("Series {}", j + 1) } else { s.name.clone() }, Some(self.series_colour(j))))
             .collect()
     }
 }
@@ -411,6 +422,7 @@ impl Series {
                 slot.fill = fill_colour(sp, theme);
                 slot.no_fill = sp.child("a:noFill").is_some();
                 slot.line = sp.child("a:ln").and_then(|l| fill_colour(l, theme));
+                slot.line_w = sp.child("a:ln").and_then(|l| l.attr("w")).and_then(|v| measure(v, 12_700.0)).map(|w| w.clamp(0.0, 20.0));
                 // The point's own `a:ln`, even `a:noFill`, replaces the series line (bubble
                 // outlines); without one the point has the series line.
                 *own_outline = sp.child("a:ln").map_or(outline, |l| fill_colour(l, theme));

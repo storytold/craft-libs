@@ -1,6 +1,6 @@
 use super::canvas::{Rect, clip_text, fill, point_segments, stroke, text, text_w, widest};
 use super::format::format_value;
-use super::model::{DataLabel, Kind, LabelPos, Series};
+use super::model::{DataLabel, Kind, LabelPos, POINT_LINE_W, Series};
 use super::plot::{Axes, has_values};
 use super::{Chart, FRAC_PI_2, GAP, GRID, GraphicItem, LINE, LINE_W, PathSeg, Rgb, ShapeKind, TAU, TEXT, TextAlign};
 
@@ -33,12 +33,31 @@ pub(super) fn pie(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
             arc(&mut segs, (cx, cy, r), a, b);
         }
         segs.push(PathSeg::Close);
-        fill(out, segs, c.point_colour(0, i));
+        // A slice with its own `a:noFill`, or in a series with one, is left empty (Word).
+        // A slice hidden by its own `a:noFill` keeps only a line of its own. Any other empty
+        // slice (a series with `a:noFill`) is outlined as `bars()` outlines a hollow bar: in
+        // its own or the series' visible line, else the varied accent when the series gives a
+        // width.
+        let filled = s.fills(i);
+        if filled {
+            fill(out, segs, c.point_colour(0, i));
+        } else if s.hidden_point(i) {
+            if let Some((col, w)) = s.hidden_point_line(i) {
+                stroke(out, segs, col, w);
+            }
+        } else {
+            let own = s.outlines.get(i).copied().flatten();
+            if let Some(col) = own.or_else(|| (s.line && s.line_w.is_some()).then(|| c.point_colour(0, i))) {
+                stroke(out, segs, col, s.line_w.unwrap_or(POINT_LINE_W));
+            }
+        }
         if let Some(text) = label_of(s, i) {
-            // Halfway across the ring (pie: two thirds out from the centre).
+            // Halfway across the ring (pie: two thirds out from the centre). On an empty slice
+            // the label sits at the same place in the chart's text colour, not white.
             let at = if inner > 0.0 { (r + inner) / 2.0 } else { r * 0.65 };
             let (x, y) = polar(cx, cy, at, (a + b) / 2.0);
-            labels.push(DataLabel { x: x as f32, y: y as f32, text, inside: true, pos: LabelPos::Above, off: 0.0 });
+            let pos = if filled { LabelPos::Above } else { LabelPos::Center };
+            labels.push(DataLabel { x: x as f32, y: y as f32, text, inside: filled, pos, off: 0.0 });
         }
         a = b;
     }
