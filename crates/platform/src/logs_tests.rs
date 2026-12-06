@@ -472,6 +472,39 @@ fn a_restart_under_the_same_pid_keeps_the_instance_log() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A fresh start whose pid matches a finished instance's log (the operating system reused the pid)
+// starts that log over instead of appending to an unrelated run; so does a start after a
+// hand-over that was taken back.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_reused_pid_starts_its_instance_log_over() {
+    use log::Log;
+    let dir = temp_dir("pid-reuse");
+    let record = |logger: &AppLogger, msg: &'static str| {
+        logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("{msg}")).build());
+    };
+    let primary = rotate(&dir, NAMES).expect("primary start");
+    let instance = dir.join(format!("photocraft-{}.log", std::process::id()));
+    std::fs::write(&instance, "an unrelated finished run\n").expect("write");
+
+    let fresh = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(fresh.attach_dir(&dir).expect("attach"), instance);
+    record(&fresh, "the new run");
+    assert_eq!(read(&instance).lines().map(|l| l.ends_with("photocraft: the new run")).collect::<Vec<_>>(), [true]);
+
+    fresh.hand_over();
+    assert!(fresh.take_back(), "an instance log keeps its own lock");
+    drop(fresh);
+    let after = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(after.attach_dir(&dir).expect("attach again"), instance);
+    record(&after, "after a taken-back hand-over");
+    let text = read(&instance);
+    assert!(!text.contains("the new run"), "{text}");
+    assert!(text.ends_with("photocraft: after a taken-back hand-over\n"), "{text}");
+    drop((primary, after));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // A file appended to counts the bytes it already holds toward the size cap.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
