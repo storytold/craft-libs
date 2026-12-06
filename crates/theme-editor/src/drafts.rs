@@ -1,14 +1,14 @@
-//! Unsaved drafts across runs: each dirty library session's draft is a record in the app's recovery folder, written
+//! Unsaved drafts across runs: each dirty editable session's draft is a record in the app's recovery folder, written
 //! on the suite's autosave timer and restored, without asking, at the next start.
 //!
-//! A record is a small JSON envelope: the theme's id, the stamp of the file the draft is based on, and the base and
-//! the draft as theme file text. The recovery store keys records by document id: each theme gets one for the run, and
-//! a restored record's key is adopted, so the next write replaces it.
+//! A record is a small JSON envelope: the theme's id, the stamp of the file the draft is based on, the path of that
+//! file when it is outside the library, and the base and the draft as theme file text. The recovery store keys records
+//! by document id: each document gets one for the run, and a restored record's key is adopted, so the next write
+//! replaces it.
 
-use crate::{Sessions, ThemeSession};
+use crate::{SessionKey, Sessions, ThemeSession, ThemeSource};
 use craft_host::{Files, Jobs};
 use craft_platform::autosave::{Autosave, AutosaveDoc, RecoveryMeta, RecoveryStore};
-use craft_theme::ThemeId;
 use craft_theme::format;
 use craft_theme_store::FileStamp;
 use serde::{Deserialize, Serialize};
@@ -30,9 +30,12 @@ pub const INTERVAL: Duration = Duration::from_secs(1);
 pub(crate) struct Record {
     /// The id of the theme the draft edits.
     pub(crate) source: String,
-    /// The stamp of the library file the draft is based on.
+    /// The stamp of the file the draft is based on.
     pub(crate) stamp: FileStamp,
-    /// The library file the draft is based on, as theme file text.
+    /// The theme file outside the library the draft is based on; none for a library theme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) path: Option<PathBuf>,
+    /// The file the draft is based on, as theme file text.
     pub(crate) base: String,
     /// The draft, as theme file text.
     pub(crate) draft: String,
@@ -42,14 +45,19 @@ impl Record {
     /// The record of `session`'s draft; none for a read-only session or a theme that does not write.
     pub(crate) fn of(session: &ThemeSession) -> Option<Record> {
         let stamp = session.stamp()?;
-        Some(Record { source: session.id().as_str().to_owned(), stamp, base: session.saved_file().ok()?, draft: session.draft_file().ok()? })
+        let path = session.path().map(|path| path.to_path_buf());
+        Some(Record { source: session.id().as_str().to_owned(), stamp, path, base: session.saved_file().ok()?, draft: session.draft_file().ok()? })
     }
 
     /// The session the record restores: the base, with the draft as one undo step over it.
     pub(crate) fn restore(&self) -> Option<ThemeSession> {
         let base = format::parse(self.base.as_bytes()).ok()?;
         let draft = format::parse(self.draft.as_bytes()).ok()?;
-        (base.theme.id.as_str() == self.source && draft.theme.id == base.theme.id).then(|| ThemeSession::restored(base, self.stamp, draft.theme))
+        let source = match &self.path {
+            Some(path) => ThemeSource::file(path.as_path(), self.stamp),
+            None => ThemeSource::library(self.stamp),
+        };
+        (base.theme.id.as_str() == self.source && draft.theme.id == base.theme.id).then(|| ThemeSession::restored(base, source, draft.theme))
     }
 }
 
@@ -64,7 +72,7 @@ struct Written {
 pub struct Drafts {
     store: Arc<RecoveryStore>,
     timer: Autosave,
-    docs: BTreeMap<ThemeId, u64>,
+    docs: BTreeMap<SessionKey, u64>,
     /// Per document, a count `discard` bumps; a write job started under an older count is stale and writes nothing.
     generations: BTreeMap<u64, Arc<AtomicU64>>,
     sent: Sender<Written>,
@@ -81,10 +89,10 @@ impl Drafts {
         Ok(Drafts { store, timer: Autosave::new(Some(INTERVAL)), docs: BTreeMap::new(), generations: BTreeMap::new(), sent, written, note: None })
     }
 
-    /// The document id of theme `id` in this run.
-    fn doc(&mut self, id: &ThemeId) -> u64 {
+    /// The document id of the session of `key` in this run.
+    fn doc(&mut self, key: SessionKey) -> u64 {
         let next = self.docs.len() as u64 + 1;
-        let doc = *self.docs.entry(id.clone()).or_insert(next);
+        let doc = *self.docs.entry(key).or_insert(next);
         self.generations.entry(doc).or_default();
         doc
     }
@@ -96,7 +104,7 @@ impl Drafts {
         }
     }
 
-    /// The sessions of the drafts earlier runs left, read through `files`, the newest record of each theme. Each
+    /// The sessions of the drafts earlier runs left, read through `files`, the newest record of each document. Each
     /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed.
     pub fn restore(&mut self, files: &dyn Files) -> Vec<ThemeSession> {
         let mut restored: Vec<ThemeSession> = Vec::new();
@@ -107,11 +115,11 @@ impl Drafts {
             let session =
                 files.read(&entry.path).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()).and_then(|record| record.restore());
             let Some(session) = session else { continue };
-            if restored.iter().any(|kept| kept.id() == session.id()) {
+            if restored.iter().any(|kept| kept.key() == session.key()) {
                 let _ = self.store.remove(&entry);
                 continue;
             }
-            let doc = self.doc(session.id());
+            let doc = self.doc(session.key());
             self.store.adopt(doc, &entry);
             self.timer.mark_autosaved(doc, session.draft().revision().count);
             restored.push(session);
@@ -130,7 +138,7 @@ impl Drafts {
         let editable: Vec<&ThemeSession> = sessions.iter().filter(|session| !session.is_read_only()).collect();
         let docs: Vec<AutosaveDoc> = editable
             .iter()
-            .map(|session| AutosaveDoc { id: self.doc(session.id()), revision: session.draft().revision().count, dirty: session.is_dirty() })
+            .map(|session| AutosaveDoc { id: self.doc(session.key()), revision: session.draft().revision().count, dirty: session.is_dirty() })
             .collect();
         let due = self.timer.due(now, docs.iter().copied());
         for doc in due.discard {
@@ -170,9 +178,9 @@ impl Drafts {
         self.timer.deadline()
     }
 
-    /// Removes the record of theme `id`, whose draft was saved.
-    pub fn discard(&mut self, id: &ThemeId) {
-        if let Some(&doc) = self.docs.get(id) {
+    /// Removes the record of the session of `key`, whose draft was saved or dropped.
+    pub fn discard(&mut self, key: impl Into<SessionKey>) {
+        if let Some(&doc) = self.docs.get(&key.into()) {
             self.timer.forget(doc);
             self.invalidate(doc);
             let _ = self.store.discard(doc);

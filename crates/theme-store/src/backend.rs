@@ -24,6 +24,19 @@ impl FileStamp {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+
+    /// The stamp of the file at `path` now, as the library's files are stamped: for a theme file outside the library,
+    /// whose save checks that no other app replaced it. `None` when it is missing, not a file or can't be read.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn of_file(path: &std::path::Path) -> Option<FileStamp> {
+        crate::disk::stamp_at(path)
+    }
+
+    /// Web builds read no paths: always `None`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn of_file(_path: &std::path::Path) -> Option<FileStamp> {
+        None
+    }
 }
 
 /// The kinds of file the suite library keeps, one folder each.

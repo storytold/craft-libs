@@ -364,6 +364,16 @@ impl SuiteClient {
         &self.snapshot
     }
 
+    /// The folder the library's theme files are in; `None` for a suite in memory ([`SuiteWatch::library_folder`]).
+    pub fn library_folder(&self) -> Option<&std::path::Path> {
+        self.watch.library_folder()
+    }
+
+    /// Whether `path` names a file directly in the library folder ([`SuiteWatch::is_library_file`]).
+    pub fn is_library_file(&self, path: &std::path::Path) -> bool {
+        self.watch.is_library_file(path)
+    }
+
     /// For the other operations: import, delete, export (of themes and icon packs), rescan.
     pub fn watch(&self) -> &SuiteWatch {
         &self.watch

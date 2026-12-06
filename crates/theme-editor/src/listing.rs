@@ -1,7 +1,7 @@
 //! The themes an editor host can show: the built-ins, then the library's, and the library's follow-up: opening a theme
 //! for editing and following its file.
 
-use crate::session::{Sessions, ThemeSession};
+use crate::session::{SessionKey, Sessions, ThemeSession, ThemeSource};
 use craft_theme::format;
 use craft_theme::{ThemeDef, ThemeId, builtins};
 use craft_theme_store::{FileStamp, Op, OpOutput, Snapshot, SuiteClient};
@@ -121,7 +121,7 @@ struct Opening {
 pub enum RootTheme {
     /// A built-in theme, by id.
     Builtin(ThemeId),
-    /// A library theme's saved definition.
+    /// The saved definition of a library theme or a theme file.
     Library(Arc<ThemeDef>),
 }
 
@@ -161,13 +161,13 @@ pub struct Held<'a> {
     list: &'a mut Tracked<ThemeList>,
     sessions: &'a mut Sessions,
     wanted: &'a mut Option<ThemeId>,
-    shown: &'a ThemeId,
+    shown: &'a SessionKey,
 }
 
 impl<'a> Held<'a> {
     /// The host's state: the themes the select offers, the open sessions, the saved library theme that waits for the
-    /// library's first listing, and the theme the root shows.
-    pub fn new(list: &'a mut Tracked<ThemeList>, sessions: &'a mut Sessions, wanted: &'a mut Option<ThemeId>, shown: &'a ThemeId) -> Self {
+    /// library's first listing, and the document the root shows.
+    pub fn new(list: &'a mut Tracked<ThemeList>, sessions: &'a mut Sessions, wanted: &'a mut Option<ThemeId>, shown: &'a SessionKey) -> Self {
         Held { list, sessions, wanted, shown }
     }
 }
@@ -206,8 +206,11 @@ impl ThemeLibrary {
         out.note = self.finish_open(sessions, &snapshot);
         if snapshot.listed && !self.drafts_checked {
             self.drafts_checked = true;
-            let gone: Vec<ThemeId> =
-                sessions.iter().filter(|s| !s.is_read_only() && !s.id().is_builtin() && list.get(s.id()).is_none()).map(|s| s.id().clone()).collect();
+            let gone: Vec<ThemeId> = sessions
+                .iter()
+                .filter(|s| matches!(s.source(), ThemeSource::Library { .. }) && list.get(s.id()).is_none())
+                .map(|s| s.id().clone())
+                .collect();
             for id in gone {
                 sessions.remove(&id);
                 let note = format!("Draft for {} discarded: the theme is no longer in the library", id.as_str());
@@ -229,7 +232,12 @@ impl ThemeLibrary {
                 out.note = Some(format!("The theme {} is not in the library; showing the default theme", id.as_str()));
             }
         }
-        if snapshot.listed && wanted.is_none() && !shown.is_builtin() && out.show.is_none() {
+        if snapshot.listed
+            && wanted.is_none()
+            && out.show.is_none()
+            && let SessionKey::Theme(shown) = shown
+            && !shown.is_builtin()
+        {
             match list.get(shown) {
                 None => {
                     self.shown = None;

@@ -4,7 +4,7 @@
 use super::words::{change_words, value_color, value_text};
 use craft_theme::edit::{Change, Key, Value, diff};
 use craft_theme::variant::Tone;
-use craft_theme::{ColorToken, Srgba, ThemeDef, ThemeId};
+use craft_theme::{ColorToken, Srgba, ThemeDef};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Swatch;
 use craft_ui::contract::{Gap, MemoProps, Pattern, Props, Scroll, Show as _, ShowContainer as _, Tracked, clicked};
@@ -56,7 +56,6 @@ pub(crate) fn changed_tokens(changes: &[Change]) -> HashSet<ColorToken> {
 #[derive(Pattern, Props)]
 pub struct Changes<'a> {
     changes: &'a [Change],
-    theme: &'a ThemeId,
     /// Why the session takes no edits: the buttons show disabled, under the reason.
     #[prop]
     read_only: Option<ReadOnly>,
@@ -66,14 +65,14 @@ pub struct Changes<'a> {
 }
 
 impl<'a> Changes<'a> {
-    /// The panel over `changes`, the differences in the session of `theme`.
-    pub fn new(changes: &'a [Change], theme: &'a ThemeId) -> Self {
-        Changes { changes, theme, read_only: None, refused: None }
+    /// The panel over `changes`, the differences in a session.
+    pub fn new(changes: &'a [Change]) -> Self {
+        Changes { changes, read_only: None, refused: None }
     }
 
     /// Shows the panel across the room offered, scrolling. The edits the user made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let Changes { changes, theme, read_only, refused } = self;
+        let Changes { changes, read_only, refused } = self;
         let mut out = Vec::new();
         let enabled = read_only.is_none();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
@@ -90,7 +89,7 @@ impl<'a> Changes<'a> {
                 out.push(SessionEdit::revert_all("Revert all changes"));
             }
             for (at, change) in changes.iter().enumerate() {
-                change_row(ui, at, change, enabled, refused, theme, &mut out);
+                change_row(ui, at, change, enabled, refused, &mut out);
             }
         });
         out
@@ -99,10 +98,10 @@ impl<'a> Changes<'a> {
 
 /// One change as a field named by its key in words: `saved to draft`, Revert, and the refusal of a revert that was not
 /// valid as its help line.
-fn change_row(ui: &mut Ui, at: usize, change: &Change, enabled: bool, refused: Option<&Refusal>, theme: &ThemeId, out: &mut Vec<SessionEdit>) {
+fn change_row(ui: &mut Ui, at: usize, change: &Change, enabled: bool, refused: Option<&Refusal>, out: &mut Vec<SessionEdit>) {
     let words = change_words(change);
     let mut field = Field::new(words.clone());
-    if let Some(help) = refusal_help(refused, theme, |key| *key == change.key) {
+    if let Some(help) = refusal_help(refused, |key| *key == change.key) {
         field = field.help(help);
     }
     field.show(ui, |ui, _| {

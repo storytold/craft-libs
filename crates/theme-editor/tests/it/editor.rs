@@ -113,7 +113,7 @@ fn a_reference_cycle_is_refused_at_the_field_and_the_draft_is_unchanged() {
     detail.click("Follow another token");
     detail.click(OTHER.path());
     assert_eq!(detail.read(&Detail::pin_key(theme)), before, "the draft is unchanged");
-    assert!(detail.workspace.borrow().refused.is_some(), "the refusal is kept");
+    assert!(detail.workspace.borrow().sessions.get(&detail.theme).expect("the session is open").refused().is_some(), "the refusal is kept");
     detail.fixture.idle(2);
     assert!(detail.shows("cycle") || detail.shows("refer"), "the field says why");
 }

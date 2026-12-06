@@ -2,7 +2,7 @@
 //! `Op::Rescan`.
 
 use craft_theme::{ThemeId, builtins};
-use craft_theme_editor::{Held, Sessions, ThemeLibrary, ThemeList};
+use craft_theme_editor::{Held, SessionKey, Sessions, ThemeLibrary, ThemeList};
 use craft_theme_store::{Op, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::trial;
@@ -30,7 +30,7 @@ struct Host {
     list: Tracked<ThemeList>,
     sessions: Sessions,
     wanted: Option<ThemeId>,
-    shown: ThemeId,
+    shown: SessionKey,
 }
 
 impl Host {
@@ -41,7 +41,7 @@ impl Host {
             list: Tracked::default(),
             sessions: Sessions::default(),
             wanted: wanted.map(id),
-            shown: ThemeId::suite_default(),
+            shown: SessionKey::from(ThemeId::suite_default()),
         }
     }
 
@@ -50,7 +50,7 @@ impl Host {
         let held = Held::new(&mut self.list, &mut self.sessions, &mut self.wanted, &self.shown);
         let synced = self.library.sync(&mut self.suite, held);
         if let Some(show) = synced.show {
-            self.shown = show.id().clone();
+            self.shown = SessionKey::from(show.id());
         }
         synced.note
     }
@@ -96,13 +96,13 @@ fn a_deleted_open_theme_falls_back_to_the_default() {
     let mut host = Host::over(tmp.path(), Some("mine"));
     host.sync();
     host.sync();
-    assert_eq!(host.shown, id("mine"));
+    assert_eq!(host.shown, SessionKey::from(id("mine")));
     assert!(host.sessions.get(&id("mine")).is_some_and(|session| !session.is_read_only()));
 
     owner.delete(&id("mine")).unwrap();
     host.rescan();
     assert!(host.sync().is_some());
-    assert_eq!(host.shown, ThemeId::suite_default());
+    assert_eq!(host.shown, SessionKey::from(ThemeId::suite_default()));
 }
 
 /// A clean editable session that is not shown follows its file's changes when it is opened again.
@@ -119,7 +119,7 @@ fn reopening_a_clean_session_takes_the_files_newer_version() {
 
     // B is shown, so A's file is not followed.
     let shown = host.library.open(&host.suite, &id("beta"), &host.list, &mut host.sessions).expect("B is listed");
-    host.shown = shown.id().clone();
+    host.shown = SessionKey::from(shown.id());
     owner.delete(&id("alpha")).unwrap();
     owner.import(theme_json("alpha").replace(r#""name":"alpha""#, r#""name":"alpha, renamed""#).as_bytes(), false).unwrap();
     host.rescan();

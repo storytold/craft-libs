@@ -11,7 +11,7 @@ use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
 use craft_theme::{AppSizes, ThemeId};
-use craft_theme_editor::{Held, PanelsOutput, ThemeLibrary, ThemePanels, ThemeWorkspace, parse_sizes};
+use craft_theme_editor::{Held, PanelsOutput, SessionKey, ThemeLibrary, ThemePanels, ThemeWorkspace, parse_sizes};
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Revision, Tracked};
 use craft_ui::docking::DockConfig;
@@ -306,7 +306,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
 /// The revisions of what the dock shows of the session of `theme`: its draft, its live value and the refusal.
 fn shown_models(themes: &ThemeWorkspace, theme: &ThemeId) -> Option<(Revision, Revision, Revision)> {
     let session = themes.sessions.get(theme)?;
-    Some((session.draft().revision(), session.live().revision(), themes.refused.revision()))
+    Some((session.draft().revision(), session.live().revision(), session.refused().revision()))
 }
 
 /// The theme panels' output changed a model the dock read earlier in this pass (the draft and live value the preview
@@ -349,7 +349,7 @@ impl ShellApp for Gallery {
 
     fn logic(&mut self, ctx: &egui::Context) {
         let Viewer { env, themes, theme_list, wanted_theme, .. } = &mut self.viewer;
-        let shown = env.theme_id().clone();
+        let shown = SessionKey::from(env.theme_id());
         let held = Held::new(theme_list, &mut themes.sessions, wanted_theme, &shown);
         let synced = self.library.sync(&mut self.suite, held);
         if let Some(show) = synced.show {

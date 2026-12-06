@@ -195,6 +195,11 @@ fn locking_unsupported(e: &io::Error) -> bool {
 /// delete removes it), each a new file, so their stamps are the only change check: a hand edit in
 /// place that keeps length and modification time goes unnoticed. `selection.json`, which is
 /// replaced on every write, also gets byte comparisons.
+/// The stamp of the file at `path`, following a symlink; `None` when it is missing or not a file.
+pub(crate) fn stamp_at(path: &Path) -> Option<FileStamp> {
+    fs::metadata(path).ok().filter(fs::Metadata::is_file).map(|meta| stamp_of(&meta))
+}
+
 fn stamp_of(meta: &fs::Metadata) -> FileStamp {
     let modified_nanos = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos());
     #[cfg(unix)]

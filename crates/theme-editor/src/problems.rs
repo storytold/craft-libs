@@ -155,7 +155,7 @@ impl<'a> Problems<'a> {
             if let (true, Some(check)) = (clicked(&fix), failing) {
                 out.borrow_mut().edits.push(nearest_passing(theme, explained, appearance, app, check));
             }
-            if let Some(Help::Status(_, message)) = refusal_help(refused, &theme.id, |key| matches!(key, Key::Pin(..))) {
+            if let Some(Help::Status(_, message)) = refusal_help(refused, |key| matches!(key, Key::Pin(..))) {
                 Text::new(message).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             }
             let session = cx.memory::<Session>();

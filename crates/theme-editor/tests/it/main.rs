@@ -2,6 +2,7 @@
 
 pub(crate) mod basics;
 pub(crate) mod changes;
+pub(crate) mod documents;
 pub(crate) mod drafts;
 pub(crate) mod editor;
 pub(crate) mod fixtures;

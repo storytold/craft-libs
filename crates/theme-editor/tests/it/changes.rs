@@ -156,7 +156,8 @@ fn a_revert_the_theme_refuses_shows_at_its_row_and_changes_nothing() {
     let before = panels.draft();
     panels.click("Revert Pin text.normal (Dark)");
     assert_eq!(*panels.draft(), *before, "the draft is unchanged");
-    let refusal = (*panels.workspace.borrow().refused).clone().expect("the refusal is kept");
+    let refusal =
+        (**panels.workspace.borrow().sessions.get(&panels.theme).expect("the session is open").refused()).clone().expect("the refusal is kept");
     let message = refusal.errors.0.first().expect("a reason").message();
     assert!(panels.shows(&message), "the row shows {message:?}");
 }

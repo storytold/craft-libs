@@ -176,14 +176,18 @@ fn a_zero_bevel_is_refused_at_the_edge_field_until_a_valid_width() {
     assert_eq!(editor.draft(), bevel, "the draft is unchanged");
     let message = {
         let workspace = editor.workspace.borrow();
-        let refusal = workspace.refused.as_ref().expect("the edit is refused");
+        let refused = workspace.sessions.get(&editor.theme).expect("the session is open").refused();
+        let refusal = refused.as_ref().expect("the edit is refused");
         assert_eq!(refusal.key, Key::Shape(ShapeField::Edge));
         refusal.errors.0[0].message()
     };
     assert!(editor.shows(&message), "the refusal shows at the edge field");
     editor.click("Bevel width");
     editor.retype("2");
-    assert!(editor.workspace.borrow().refused.is_none(), "a valid width clears the refusal");
+    assert!(
+        editor.workspace.borrow().sessions.get(&editor.theme).expect("the session is open").refused().is_none(),
+        "a valid width clears the refusal"
+    );
     assert!(!editor.shows(&message));
     assert_eq!(editor.draft().shape.and_then(|s| s.edge), Some(EdgeSeed::Bevel { width: 2.0 }));
 }

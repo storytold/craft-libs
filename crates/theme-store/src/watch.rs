@@ -3,6 +3,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -13,8 +14,8 @@ use std::{
 use craft_theme::{IconPackId, ThemeDef, ThemeId, ThemePair};
 
 use crate::{
-    Accepted, FileStamp, LibraryFile, PackEntry, PackRecord, Problem, SelectionChange, Store, StoreError, StoreOptions, SuiteDir, ThemeEntry,
-    ThemeRecord,
+    Accepted, FileKind, FileStamp, LibraryFile, PackEntry, PackRecord, Problem, SelectionChange, Store, StoreError, StoreOptions, SuiteDir,
+    ThemeEntry, ThemeRecord,
     store::{LibraryItem, builtin, is_other_schema, suite_slots},
 };
 
@@ -218,6 +219,8 @@ pub struct SuiteWatch {
     app_theme: Option<ThemePair>,
     /// Whether open read `selection.json`, so generation 0 holds the disk state.
     selection_read: bool,
+    /// The folder of the library's theme files; `None` in memory.
+    library_folder: Option<PathBuf>,
     next_request: AtomicU64,
     #[cfg(not(target_arch = "wasm32"))]
     worker: Option<Worker>,
@@ -250,6 +253,20 @@ impl SuiteWatch {
     /// accepted state.
     pub(crate) fn selection_read(&self) -> bool {
         self.selection_read
+    }
+
+    /// The folder the library's theme files are in (`<suite folder>/library`); `None` for a suite in memory. A file
+    /// picked there is a library theme, which the store reads and writes.
+    pub fn library_folder(&self) -> Option<&Path> {
+        self.library_folder.as_deref()
+    }
+
+    /// Whether `path` names a file directly in the library folder, comparing the folders as the file system resolves
+    /// them (a symlinked or relative path to the folder counts): a theme file the store reads and writes.
+    pub fn is_library_file(&self, path: &Path) -> bool {
+        let (Some(folder), Some(parent)) = (self.library_folder(), path.parent()) else { return false };
+        let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        parent == folder || resolved(parent) == resolved(folder)
     }
 
     /// The app's themes from [`StoreOptions::app_theme`], already requested at open.
@@ -293,6 +310,7 @@ impl SuiteWatch {
 
     fn build(mut store: Store, wake: Wake) -> (Arc<Shared>, Self) {
         let app_theme = store.app_theme.take();
+        let library_folder = store.dir().map(|dir| dir.join(FileKind::Theme.folder()));
         let mut engine = Engine::new(store);
         let selection_read = engine.preload(app_theme.as_ref());
         let first = engine.snapshot(0);
@@ -310,6 +328,7 @@ impl SuiteWatch {
             shared: Arc::clone(&shared),
             app_theme: with_library_theme(app_theme),
             selection_read,
+            library_folder,
             next_request: AtomicU64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             worker: None,

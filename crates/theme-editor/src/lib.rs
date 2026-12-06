@@ -1,7 +1,8 @@
 //! The theme workspace: the editing sessions of themes and the panels that explain a theme and its appearance. The
-//! host holds one [`ThemeWorkspace`], opens a [`ThemeSession`] per theme it shows, sends the edits of its controls to
-//! the session, and shows the panels through [`ThemePanels`], which read the session and the pick and send the app
-//! layer they edit back out.
+//! host holds one [`ThemeWorkspace`], opens a [`ThemeSession`] per document it shows (a built-in or library theme, or a
+//! theme file, [`SessionKey`]), sends the edits of its controls to the session, and shows the panels through
+//! [`ThemePanels`], which read the session and the pick and send the app layer they edit back out. [`ThemeDocuments`]
+//! runs the document commands ([`ThemeCommands`]).
 
 #![warn(missing_docs)]
 
@@ -10,6 +11,7 @@ pub(crate) mod browser;
 mod changes;
 mod chip;
 pub(crate) mod detail;
+mod document;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drafts;
 pub(crate) mod editing;
@@ -29,6 +31,10 @@ pub use basics::Basics;
 pub use browser::TokenBrowser;
 pub use changes::Changes;
 pub use detail::{Editing, TokenDetail};
+pub use document::{
+    ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, Place, ShownDocument, ThemeCommands,
+    ThemeDocuments, slug,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use drafts::Drafts;
 pub use editing::{EditLayer, ReadOnly, Refusal};
@@ -38,7 +44,7 @@ pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList,
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
 pub use problems::{Problems, ProblemsOutput, ShownAppearance};
 pub use rows::Row;
-pub use session::{EditRefused, SessionEdit, Sessions, ThemeSession, ThemeSource};
+pub use session::{EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession, ThemeSource};
 pub use subject::{Pick, ThemeSubject, ThemeWorkspace, explained};
 pub use words::{appearance_words, count_words};
 

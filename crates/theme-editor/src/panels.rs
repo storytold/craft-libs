@@ -7,10 +7,10 @@ use crate::basics::Basics;
 use crate::changes::{Changes, ChangesSubject, changed_tokens, changes};
 use crate::detail::Editing;
 use crate::editing::{EditLayer, ReadOnly, Refusal};
-use crate::session::SessionEdit;
+use crate::session::{SessionEdit, SessionKey};
 use crate::subject::{Pick, ThemeSubject, ThemeWorkspace, explained};
 use crate::{AppLayerEditor, Problems, ShownAppearance, TokenBrowser, TokenDetail};
-use craft_theme::{AppId, AppSizes, Appearance, ThemeDef, ThemeId};
+use craft_theme::{AppId, AppSizes, Appearance, ThemeDef};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Tracked, bind_tracked};
 use egui::Ui;
 use std::sync::Arc;
@@ -46,11 +46,11 @@ pub struct PanelsOutput {
     pub appearance: Option<ShownAppearance>,
 }
 
-/// The theme panels of one pass: the workspace they read and edit, the theme whose session they show, the appearance
-/// and the app.
+/// The theme panels of one pass: the workspace they read and edit, the document whose session they show, the
+/// appearance and the app.
 pub struct ThemePanels<'a> {
     workspace: &'a mut ThemeWorkspace,
-    theme: &'a ThemeId,
+    document: SessionKey,
     appearance: Appearance,
     app: Option<&'a AppId>,
     /// The layers the App sizes panel sent in this pass.
@@ -62,9 +62,10 @@ pub struct ThemePanels<'a> {
 }
 
 impl<'a> ThemePanels<'a> {
-    /// The panels of `workspace` over the session of `theme` in `appearance`. A theme without a session shows nothing.
-    pub fn new(workspace: &'a mut ThemeWorkspace, theme: &'a ThemeId, appearance: Appearance) -> Self {
-        ThemePanels { workspace, theme, appearance, app: None, sizes: Vec::new(), edits: Vec::new(), shown: Vec::new() }
+    /// The panels of `workspace` over the session of `document` in `appearance`. A document without a session shows
+    /// nothing.
+    pub fn new(workspace: &'a mut ThemeWorkspace, document: impl Into<SessionKey>, appearance: Appearance) -> Self {
+        ThemePanels { workspace, document: document.into(), appearance, app: None, sizes: Vec::new(), edits: Vec::new(), shown: Vec::new() }
     }
 
     /// The pins of `app` apply.
@@ -76,8 +77,9 @@ impl<'a> ThemePanels<'a> {
 
     /// Shows the body of `panel`. A body may show more than once in a pass.
     pub fn show(&mut self, ui: &mut Ui, panel: ThemePanel) {
-        let ThemeWorkspace { sessions, pick, reveal, sizes, refused, .. } = &mut *self.workspace;
-        let Some(session) = sessions.get(self.theme) else { return };
+        let ThemeWorkspace { sessions, pick, reveal, sizes, .. } = &mut *self.workspace;
+        let Some(session) = sessions.get(&self.document) else { return };
+        let refused = session.refused();
         let mut subject = ThemeSubject::new(session.draft(), self.appearance, sizes);
         if let Some(app) = self.app {
             subject = subject.app(app);
@@ -278,7 +280,7 @@ struct ChangesProps<'a> {
 fn changes_view(props: &mut ChangesProps<'_>, ui: &mut Ui) {
     let ChangesProps { subject, read_only, refused, edits } = props;
     let diff = changes(ui.ctx(), subject);
-    let mut panel = Changes::new(&diff, &subject.draft.id);
+    let mut panel = Changes::new(&diff);
     if let Some(read_only) = *read_only {
         panel = panel.read_only(read_only);
     }

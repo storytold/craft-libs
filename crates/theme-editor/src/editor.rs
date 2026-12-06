@@ -65,7 +65,7 @@ impl<'a> TokenEditor<'a> {
                 ColorToken::ALL.iter().filter(|other| **other != token).map(|other| Entry::new(*other, other.path())).collect();
             let following = held.and_then(|entry| entry.reference).unwrap_or(token);
             let mut field = Field::new("Follow another token");
-            if let Some(help) = refusal_help(refused, &theme.id, |refused| *refused == key) {
+            if let Some(help) = refusal_help(refused, |refused| *refused == key) {
                 field = field.help(help);
             }
             field.show(ui, |ui, _| {

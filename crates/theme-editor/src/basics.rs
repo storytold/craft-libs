@@ -94,7 +94,7 @@ impl Form<'_> {
     /// else `help`.
     fn field<R>(&self, ui: &mut Ui, label: &str, help: Option<Help>, shows: impl Fn(&Key) -> bool, mut body: impl FnMut(&mut Ui) -> R) {
         let mut field = Field::new(label.to_owned());
-        if let Some(help) = refusal_help(self.refused, &self.theme.id, shows).or(help) {
+        if let Some(help) = refusal_help(self.refused, shows).or(help) {
             field = field.help(help);
         }
         field.show(ui, |ui, _| body(ui));
