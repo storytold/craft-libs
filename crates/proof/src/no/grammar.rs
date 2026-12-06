@@ -20,9 +20,12 @@
 //!   `sitter og leser`) and two names (`Petra å Petter`); `å` marks an infinitive (`liker og
 //!   danse` → `liker å danse`, `for og se`), and the verb after it is one (`begynte å leser` →
 //!   `å lese`; with a dictionary).
-//! - **Object form after a preposition** in Bokmål, where the pronoun ends the phrase (`med de.`
-//!   → `med dem.`, `hos jeg,` → `hos meg,`). `han` is an accepted object form; `være på du` is
-//!   an idiom.
+//! - **Object form after a preposition**, where the pronoun ends the phrase (`med de.` → `med
+//!   dem.`, `hos jeg,` → `hos meg,`; Nynorsk `med ho` stays, `med de.` → `med dykk.`). `han`,
+//!   `det` and Nynorsk `dei` are the same pronoun both ways; `være på du` is an idiom.
+//! - **Comma before `men`** (`Han kom men ble ikke lenge` → `Han kom, men ble ikke lenge`), except
+//!   where it starts a sentence or the word before it makes `men` the noun (a lasting injury:
+//!   `et varig men`), not the conjunction.
 //! - **Særskriving, a compound written as two words** (`fot ball` → `fotball`, `barne hage` →
 //!   `barnehage`): only when the joined word is one the dictionary lists itself (a lexicalized
 //!   compound or a form of one; never one it would only build by compounding) and the second
@@ -39,9 +42,14 @@
 //! - **Agreement in noun phrases** ([`agreement`]): the indefinite article (`en hus` → `et hus`)
 //!   and a possessive after a definite noun (`bilen ditt` → `bilen din`), with gender read from
 //!   the dictionary's definite forms.
+//! - **Word order** ([`word_order`]): one narrow slip, an auxiliary or modal verb typed twice
+//!   around its subject pronoun (`I dag har jeg har vært der` → `... har jeg vært der`). Full
+//!   verb-second checking and indirect-question order need a tagger this crate doesn't have.
 //!
-//! No adjective agreement, word-order or comma rule yet: those need word classes the dictionaries
-//! don't carry.
+//! No comma rule for clauses joined by `og`/`eller`, or after a fronted subordinate clause: both
+//! need to tell a main clause from a phrase, which needs word classes the dictionaries don't
+//! carry. No style tier either (anglicisms, over-formal words): nothing in this crate can mark a
+//! check as optional and off by default yet.
 
 use super::Variety;
 use crate::affix::AffixDict;
@@ -325,18 +333,44 @@ fn genitive_apostrophes(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
     }
 }
 
-/// Prepositions that are never conjunctions (unlike `for`, `til`, `om`, `etter`, `før`).
-const PREPOSITIONS: &[&str] =
-    &["med", "hos", "mot", "uten", "blant", "rundt", "mellom", "ved", "bak", "foran", "av", "på", "i", "fra", "gjennom", "overfor", "bortsett"];
+/// Words before `men` that make it the noun (a lasting injury or defect: `et varig men`), not the
+/// conjunction (`but`): no comma wanted there. A closed list, since most words before `men` are
+/// the end of the first clause, not one of these.
+const BEFORE_NOUN_MEN: &[&str] = &["et", "eit", "noe", "noko", "det", "slikt", "sånt", "varig", "stort", "mitt", "sitt", "ditt", "hvilket", "kva"];
+
+/// `men` (`but`) always takes a comma before it, unless it starts the sentence.
+fn comma_before_men(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
+    for pair in ws.windows(2) {
+        let [(a0, b0), (a1, b1)] = pair else { continue };
+        let (Some(w0), Some(gap), Some(w1)) = (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1)) else { continue };
+        if w1 != "men" || gap != " " || BEFORE_NOUN_MEN.contains(&w0.to_lowercase().as_str()) {
+            continue;
+        }
+        let message = say(v, "Komma foran «men»", "Komma framfor «men»");
+        out.push(issue(*a0, *b0, message, vec![format!("{w0},")], lang));
+    }
+}
+
+/// Prepositions that are never conjunctions (unlike `for`, `til`, `om`, `etter`, `før`), Bokmål
+/// and Nynorsk spellings together (`uten`/`utan`, `fra`/`frå`).
+const PREPOSITIONS: &[&str] = &[
+    "med", "hos", "mot", "uten", "utan", "blant", "rundt", "mellom", "ved", "bak", "foran", "av", "på", "i", "fra", "frå", "gjennom", "overfor",
+    "bortsett",
+];
 
 /// Bokmål subject pronouns and their object form (`han` is accepted as both).
 const OBJECT_FORMS: &[(&str, &str)] = &[("jeg", "meg"), ("du", "deg"), ("hun", "henne"), ("vi", "oss"), ("de", "dem")];
 
+/// Nynorsk subject pronouns and their object form (`han`, `det` and `dei` are the same pronoun
+/// both ways, so they take no entry here).
+const OBJECT_FORMS_NN: &[(&str, &str)] = &[("eg", "meg"), ("du", "deg"), ("ho", "henne"), ("vi", "oss"), ("me", "oss"), ("de", "dykk")];
+
 /// `med de.` → `med dem.`: the pronoun ends the phrase, so it can't be the subject of what follows.
 fn object_after_preposition(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
-    if v != Variety::Bokmal {
-        return;
-    }
+    let forms = match v {
+        Variety::Bokmal => OBJECT_FORMS,
+        Variety::Nynorsk => OBJECT_FORMS_NN,
+    };
     for pair in ws.windows(2) {
         let [(a0, b0), (a1, b1)] = pair else { continue };
         let (Some(w0), Some(gap), Some(w1)) = (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1)) else { continue };
@@ -344,12 +378,13 @@ fn object_after_preposition(text: &str, ws: &[(usize, usize)], v: Variety, lang:
             text.get(*b1..).and_then(|t| t.chars().next()).is_none_or(|c| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')' | '»' | '”' | '"'));
         let lower0 = w0.to_lowercase();
         // `De` is the polite pronoun (object form `Dem`); other capitals are names or sentence starts.
-        let pronoun = if w1 == "De" { "de" } else { w1 };
-        let Some((_, object)) = OBJECT_FORMS.iter().find(|(s, _)| *s == pronoun) else { continue };
+        let pronoun = if v == Variety::Bokmal && w1 == "De" { "de" } else { w1 };
+        let Some((_, object)) = forms.iter().find(|(s, _)| *s == pronoun) else { continue };
         if gap != " " || !ends || !PREPOSITIONS.contains(&lower0.as_str()) || (lower0 == "på" && pronoun == "du") {
             continue;
         }
         let fixed = same_case(w1, object);
+        // Same word, Bokmål and Nynorsk.
         out.push(issue(*a1, *b1, format!("Objektsform etter preposisjon: «{w0} {fixed}»"), vec![fixed], lang));
     }
 }
@@ -1057,6 +1092,8 @@ pub fn check_in_with(text: &str, lang: ProofLang, d: &AffixDict) -> Vec<Issue> {
     infinitive::check(text, &ws, v, lang, d, &mut out);
     agreement::check(text, &ws, v, lang, d, &mut out);
     object_after_preposition(text, &ws, v, lang, &mut out);
+    comma_before_men(text, &ws, v, lang, &mut out);
+    word_order::check(text, &ws, v, lang, &mut out);
     split_compounds(text, &ws, v, lang, d, &mut out);
     spaces(text, v, lang, &mut out);
     repeated_words(text, &ws, v, lang, &mut out);
@@ -1072,3 +1109,4 @@ mod test_dict;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;
+mod word_order;

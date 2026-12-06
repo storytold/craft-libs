@@ -42,6 +42,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   single one doubled (`kommer`/`komer`; Norwegian doubles a consonant after a short stressed vowel), and the silent
   first letter of `hv`-/`gj`- words written as spoken (`hvem`/`vem`, `gjest`/`jest`), each both ways. A missing space
   after a short word. Not yet tried against a real `nb`/`nn` pack (GPL-blocked, same as the grammar rules).
+- Norwegian object form after a preposition, now in Nynorsk too (`med ho` stays, `med de.` → `med dykk.`), with
+  Nynorsk's own `utan`/`frå` recognized as prepositions; `han`, `det` and `dei` are the same pronoun both ways.
+- Norwegian comma before `men` (`Han kom men ble ikke lenge` → `Han kom, men ble ikke lenge`), both varieties, except
+  where `men` starts the sentence or the word before it makes it the noun (a lasting injury: `et varig men`).
+- Norwegian word order (`no::grammar::word_order`): one narrow slip, an auxiliary or modal verb typed twice around its
+  subject pronoun, left behind when a sentence was reworded (`I dag har jeg har vært der` → `... har jeg vært der`).
+  Full verb-second checking and indirect-question word order need a part-of-speech tagger this crate doesn't have, so
+  they aren't covered; neither is a comma for clauses joined by `og`/`eller` (needs the same), nor a style tier for
+  anglicisms and over-formal words (nothing in this crate can mark a check optional and off by default yet).
 - `AffixDict::is_listed`: is a word a stem or an affixed form the dictionary lists, without compounding?
 - `ProofLang::from_tag` reads `no`, `nor` and `nob` as Bokmål and `nno` as Nynorsk, keeping the region (`no-NO` →
   `nb-no`), so older documents reach the `nb` and `nn` packs instead of looking for a `no` one. Bokmål still finds a

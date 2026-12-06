@@ -123,8 +123,15 @@ fn a_pronoun_ending_a_prepositional_phrase_takes_the_object_form() {
     for text in ["Han bor sammen med de andre.", "Vi er på du.", "Hun snakket med han.", "Fra du var liten, har du lest."] {
         quiet(text, nb());
     }
-    // Nynorsk's pronouns are another system (`dei`, `dykk`, `ho`): no Bokmål advice there.
-    quiet("Han bur saman med de.", nn());
+    // Nynorsk's own pronouns: `de` (you-all, subject) takes `dykk`, `ho` (she) takes `henne`.
+    assert!(fixes("Han bur saman med de.", nn(), "de", "dykk"));
+    assert!(fixes("Pakken ligg med ho, ikkje deg.", nn(), "ho", "henne"));
+    // Nynorsk's own spellings of `uten`/`fra` are prepositions too.
+    assert!(fixes("Ho dreg utan de.", nn(), "de", "dykk"));
+    assert!(fixes("Pakken kom frå ho.", nn(), "ho", "henne"));
+    for text in ["Han bur saman med dykk.", "Han bur saman med han.", "Vi er på du.", "Han bur saman med dei."] {
+        quiet(text, nn());
+    }
 }
 
 #[test]
@@ -144,6 +151,30 @@ fn repeated_words_except_the_ones_norwegian_repeats() {
     for text in ["Ja ja, vi får se.", "Det det handler om, er tid.", "Vi var der der det skjedde.", "De bodde på Bora Bora."] {
         quiet(text, nb());
     }
+}
+
+#[test]
+fn a_comma_goes_before_men() {
+    assert!(fixes("Han kom men ble ikke lenge.", nb(), "kom", "kom,"));
+    assert!(fixes("Ho kom men vart ikkje lenge.", nn(), "kom", "kom,"));
+    for text in ["Han kom, men ble ikke lenge.", "Men hva skjer nå?", "Han fikk et varig men av ulykken."] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn a_doubled_auxiliary_around_its_subject_is_removed() {
+    assert!(fixes("I dag har jeg har vært der.", nb(), " har", ""));
+    assert!(fixes("Ho skulle ho skulle koma.", nn(), " skulle", ""));
+    for text in ["I dag har jeg vært der.", "Han sa han skulle komme.", "Har du vært der?", "Skal vi dra nå?"] {
+        quiet(text, nb());
+    }
+    // Two strings built to prove each guard on its own, not real prose: the same auxiliary around
+    // a non-pronoun word (the subject-pronoun guard matters, not just "same word twice two
+    // apart"), and a repeated non-auxiliary word around a pronoun (the auxiliary-only guard
+    // matters too).
+    quiet("Har dette har jeg sagt.", nb());
+    quiet("Boken han boken leste var tjukk.", nb());
 }
 
 #[test]
