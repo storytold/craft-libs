@@ -116,6 +116,12 @@ fn fmt_tags(f: &Fmt) -> (String, Vec<&'static str>) {
         open.push_str(&format!("<span style=\"{}\">", css.join(";")));
         close.push("</span>");
     }
+    // A highlight goes out as the `<mark>` that means one, inside the styled span: HTML has no
+    // highlight of its own, and `<mark>` is what a highlight comes back as.
+    if f.highlight.is_some() {
+        open.push_str("<mark>");
+        close.push("</mark>");
+    }
     (open, close)
 }
 
@@ -530,7 +536,7 @@ fn close_list(stack: &mut Vec<(bool, bool)>, out: &mut String) {
 
 /// A complete HTML document.
 pub fn export(doc: &Document) -> String {
-    let flow = model::from_doc_with(doc, model::FlowOpts { paras: true, ..Default::default() });
+    let flow = model::from_doc_with(doc, model::FlowOpts { paras: true, highlights: true, ..Default::default() });
     export_flow(&flow, doc.styles.default_chr.lang.as_deref().unwrap_or("en"))
 }
 
@@ -538,7 +544,7 @@ pub fn export(doc: &Document) -> String {
 /// clipboard beside its text, equations as MathML (#816). With no style sheet to give them, its
 /// plain paragraphs and headings carry their own spacing and indents.
 pub fn export_fragment(doc: &Document) -> String {
-    let flow = model::from_doc_with(doc, model::FlowOpts { paras: true, ..Default::default() });
+    let flow = model::from_doc_with(doc, model::FlowOpts { paras: true, highlights: true, ..Default::default() });
     let mut out = String::from("<meta charset=\"utf-8\">");
     blocks_html(&flow.blocks, &mut out, 0, true);
     out

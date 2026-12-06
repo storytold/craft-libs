@@ -68,7 +68,7 @@ fn effective(doc: &Document, cp: &CharProps) -> CharProps {
     out
 }
 
-fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
+fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool, highlights: bool) -> Fmt {
     let e = effective(doc, cp);
     let code = !in_code && e.font.as_deref().is_some_and(is_mono);
     Fmt {
@@ -86,7 +86,10 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
         },
         size: e.size,
         font: if code || in_code { None } else { e.shown_font().map(Arc::from) },
-        background: e.highlight.and_then(|h| h.rgb()).or(e.shading),
+        background: if highlights { e.shading } else { e.highlight.and_then(|h| h.rgb()).or(e.shading) },
+        // A highlight reaches the text formats as `background` above, since none of them has one
+        // of its own; the formats that do ask for it with [`FlowOpts::highlights`].
+        highlight: if highlights { e.highlight } else { None },
         ins: None,
         del: None,
         fmt_change: None,
@@ -98,7 +101,7 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
 /// its custom character style by name (only its direct formatting then its own) and a
 /// monospaced font by its name.
 fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code: bool, opts: FlowOpts) -> Fmt {
-    let mut f = fmt_of(doc, props, in_code);
+    let mut f = fmt_of(doc, props, in_code, opts.highlights);
     if !opts.chars {
         return f;
     }
@@ -107,7 +110,7 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
     let props_now = match custom {
         Some(_) => {
             direct = CharProps { style: None, ..props.clone() };
-            f = fmt_of(doc, &direct, in_code);
+            f = fmt_of(doc, &direct, in_code, opts.highlights);
             &direct
         }
         None => props,
@@ -582,7 +585,10 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         let mut f = run_fmt(doc, p.props.style.as_deref(), props, in_code, opts);
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
-            f.fmt_change = props.fmt_change.as_deref().map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_of(doc, &c.old, in_code) }));
+            f.fmt_change = props
+                .fmt_change
+                .as_deref()
+                .map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_of(doc, &c.old, in_code, opts.highlights) }));
         }
         let mut buf = String::new();
         for c in text.chars() {

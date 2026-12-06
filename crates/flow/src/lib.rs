@@ -14,7 +14,8 @@ use std::sync::Arc;
 use craft_wordmodel::numbering::{AbstractNum, Level, ListKind, Num, levels_for};
 use craft_wordmodel::para::{InlineObject, OBJ, PAGE_BREAK, RubyAlign, Run, ruby_raise};
 use craft_wordmodel::props::{
-    Border, BorderStyle, Borders, CellProps, CharProps, NumRef, ParaProps, PropChange, RowProps, TextColor, Underline, VAlign, VMerge, VertAlign,
+    Border, BorderStyle, Borders, CellProps, CharProps, Highlight, NumRef, ParaProps, PropChange, RowProps, TextColor, Underline, VAlign, VMerge,
+    VertAlign,
 };
 use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::styles::{Style, StyleKind};

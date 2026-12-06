@@ -157,6 +157,17 @@ fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> boo
     sides.contains(&true)
 }
 
+/// The background the element's own declarations paint, with nothing inherited: `None` when it
+/// states none, states a transparent one, or states one the CSS parser drops. A `bgcolor`
+/// attribute is not a declaration, so an inline element's never counts; `background: inherit`
+/// paints the parent's, so that is passed in.
+fn own_background(css: &str, parent_bg: Option<Rgb>) -> Option<Rgb> {
+    let mut probe = Fmt::default();
+    let (mut align, mut preserve, mut page_break, mut page_break_after) = (None, false, false, false);
+    apply_style(css, &mut probe, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent_bg);
+    probe.background
+}
+
 /// A declaration block's declarations, at most [`MAX_DECLS`]: (property in lower case, value
 /// without `!important`).
 pub(super) fn decls(css: &str) -> impl Iterator<Item = (String, &str)> {
@@ -1199,7 +1210,9 @@ impl<'r> Builder<'r> {
             "sub" => fmt.sub = true,
             "small" => fmt.size = Some(fmt.size.map_or(10.0, |s| (s * 0.833).max(1.0))),
             "big" => fmt.size = Some(fmt.size.map_or(14.0, |s| (s * 1.2).min(1638.0))),
-            "mark" => fmt.background = Some(craft_wordmodel::Rgb(255, 255, 0)),
+            // A highlighter colour, as the app's highlighter writes; CSS `background-color` on a
+            // span stays character shading.
+            "mark" => fmt.highlight = Some(craft_wordmodel::props::Highlight::Yellow),
             "font" => apply_font_attributes(attrs, &mut fmt),
             "a" => {
                 if let Some(href) = attr(attrs, "href").filter(|h| craft_wordmodel::link::is_safe_href(h)) {
@@ -1235,11 +1248,24 @@ impl<'r> Builder<'r> {
             // overridden or cleared by CSS declarations in apply_style.
             fmt.background = attr(attrs, "bgcolor").and_then(parse_color);
         }
-        let parent_bg = self
-            .stack
-            .last()
-            .and_then(|e| if !self.page && matches!(e.name.as_str(), "body" | "html") { None } else { e.fmt.background.or(e.block_background) });
+        let parent_bg = self.stack.last().and_then(|e| {
+            if !self.page && matches!(e.name.as_str(), "body" | "html") {
+                return None;
+            }
+            // What the parent paints: its highlight before its shading, so `background: inherit`
+            // inside a `<mark>` inherits the mark's yellow as it did when it was a background.
+            e.fmt.highlight.and_then(craft_wordmodel::props::Highlight::rgb).or(e.fmt.background).or(e.block_background)
+        });
         apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent_bg);
+        if kind != ElKind::Inline {
+            // A background does not inherit from an inline ancestor into a block (#1786), and
+            // neither does a `<mark>`'s default highlight.
+            fmt.highlight = None;
+        } else if own_background(css, parent_bg).is_some() {
+            // A background of its own replaces the one it would inherit, a `<mark>`'s default
+            // yellow included; a highlight paints over character shading, so it would hide it.
+            fmt.highlight = None;
+        }
         if kind == ElKind::Pre {
             preserve = true;
         }
