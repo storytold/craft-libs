@@ -1109,6 +1109,7 @@ fn project(props: &BTreeMap<String, Vec<String>>, values: &BTreeMap<String, XmpV
         }),
         usage_terms: first("xmpRights:UsageTerms"),
         copyright_url: first("xmpRights:WebStatement"),
+        credit: first("photoshop:Credit"),
         rating: num("xmp:Rating").map(|v| v.round().clamp(-1.0, 5.0) as i8),
         label: first("xmp:Label"),
         ..Default::default()
@@ -1266,6 +1267,7 @@ pub fn write_xmp_with(meta: &Metadata, with: &XmpWrite) -> String {
     push("photoshop:Country", meta.country.clone());
     push("xmpRights:Marked", meta.copyright_marked.map(|m| if m { "True" } else { "False" }.to_string()));
     push("xmpRights:WebStatement", meta.copyright_url.clone());
+    push("photoshop:Credit", meta.credit.clone());
     if let Some(g) = meta.gps {
         push("exif:GPSLatitude", Some(fmt_gps_coord(g.latitude, 'N', 'S')));
         push("exif:GPSLongitude", Some(fmt_gps_coord(g.longitude, 'E', 'W')));
