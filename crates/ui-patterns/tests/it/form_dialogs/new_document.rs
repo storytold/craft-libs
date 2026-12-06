@@ -730,10 +730,10 @@ fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<eg
     images
 }
 
-/// The image a lone icon button paints for the catalog icon `name`.
+/// The image a standard-size dialog icon button paints for the catalog icon `name`.
 fn lone_icon(name: &'static str) -> Vec<std::sync::Arc<egui::ColorImage>> {
     let mut fixture = Fixture::new(move |ui| {
-        let _ = IconButton::new(IconId::new(name)).label("Probe").show(ui);
+        let _ = IconButton::new(IconId::new(name)).size(craft_theme::ControlSize::Md).label("Probe").show(ui);
     });
     fixture.record_paint().room(Vec2::new(200.0, 200.0)).idle(4);
     let button = fixture.by_label("Probe").expect("the probe button").rect;
