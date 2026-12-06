@@ -1,11 +1,11 @@
 //! Hostile-input robustness: truncation, header-region sweeps and random mutation of small
 //! ffmpeg-generated VP9 streams (frame by frame) must never panic or run away. Skips without ffmpeg.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use craft_video::vp9::decode::Decoder;
+
+use crate::fuzz_panics::Sweeps;
 
 struct Rng(u64);
 impl Rng {
@@ -61,24 +61,12 @@ fn make(ff: &std::path::Path, name: &str, args: &str, pix: &str) -> Option<Vec<V
     Some(ivf_frames(&std::fs::read(p).ok()?))
 }
 
-static PANICS: AtomicUsize = AtomicUsize::new(0);
-
-/// Decoder worker threads may catch panics and turn them into errors; count them so they still fail the test.
-fn count_panics() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        std::panic::set_hook(Box::new(|info| {
-            PANICS.fetch_add(1, Ordering::SeqCst);
-            eprintln!("PANIC: {info}");
-        }));
-    });
-}
+/// Decoder threads catch panics and turn them into errors; counted, they still fail the test.
+static SWEEPS: Sweeps = Sweeps::with_workers("vp9-");
 
 fn run_all(frames: &[Vec<u8>], label: &str) {
     craft_media_testkit::set_progress(label);
-    count_panics();
-    let before = PANICS.load(Ordering::SeqCst);
-    let res = catch_unwind(AssertUnwindSafe(|| {
+    let clean = SWEEPS.run(|| {
         for threads in [1, 3] {
             let mut dec = Decoder::with_threads(threads);
             for (i, f) in frames.iter().enumerate() {
@@ -86,8 +74,8 @@ fn run_all(frames: &[Vec<u8>], label: &str) {
             }
             let _ = dec.flush();
         }
-    }));
-    assert!(res.is_ok() && PANICS.load(Ordering::SeqCst) == before, "panic: {label}");
+    });
+    assert!(clean, "panic: {label}");
 }
 
 const VALUES: [u8; 5] = [0, 0xff, 0x80, 0x01, 0x7f];
