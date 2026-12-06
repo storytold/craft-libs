@@ -62,6 +62,28 @@ fn a_value_menu_shortcut_is_announced_and_selects_the_original_value() {
     assert_eq!(picked.get(), Some(7));
 }
 
+#[trial]
+fn emphasized_separator_stays_out_of_the_menu_keyboard_order() {
+    let picked = Rc::new(Cell::new(None));
+    let seen = picked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open preset actions").show(ui);
+        let entries = [Entry::new(1, "First action"), Entry::emphasized_separator(), Entry::new(2, "Second action")];
+        if let Some(value) = Menu::new("Preset actions").opened_by(&opener, Trigger::Click).pick(ui, &entries).picked {
+            seen.set(Some(value));
+        }
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open preset actions").unwrap();
+    fixture.click(&opener).settle();
+    assert!(fixture.by_label("First action").is_some());
+    assert!(fixture.by_label("Second action").is_some());
+    fixture.key(egui::Key::Home, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(picked.get(), Some(2));
+}
+
 /// Where the label, the sample and the shortcut of a row with all three lie under `direction`, and, for a
 /// `sample_only` row: whether its label text is painted, whether its name is in the access tree, and its sample.
 struct SampleRows {
