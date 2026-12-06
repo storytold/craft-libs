@@ -454,6 +454,37 @@ pub enum DialogButtonLook {
     Filled,
 }
 
+/// Where a dialog footer stands its row of buttons and how its accepting button looks. An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialogFooterLook {
+    /// The platform's dialog convention: the row at the end edge, ordered for the OS, the accepting button in the
+    /// primary look.
+    #[default]
+    Platform,
+    /// FilmCraft's: the row at the start edge, Cancel first and the accepting button last on every OS whatever places
+    /// the buttons fix (the unsaved question reads Cancel, Don't Save, Save), and the accepting button in the look of
+    /// the others (a destructive one keeps the danger look).
+    Start,
+}
+
+impl DialogRole {
+    /// The position in a [`DialogFooterLook::Start`] row: Cancel, then the answers that close the question, then the
+    /// other outcomes, the accepting button last.
+    fn start_rank(self) -> u8 {
+        match self {
+            DialogRole::Cancel => 0,
+            DialogRole::Alternate => 1,
+            DialogRole::Other => 2,
+            DialogRole::Alternative => 3,
+            DialogRole::Destructive => 4,
+            DialogRole::Accept => 5,
+        }
+    }
+}
+
 /// What a dialog button means; it decides the button's look and its place in the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -748,9 +779,13 @@ enum Content {
 }
 
 /// The indexes of `buttons` in display order: by role ([`display_order`]), or by their fixed places when every button of
-/// a row has one.
-fn button_order(buttons: &[FooterButton], roles: &[DialogRole], windows: bool, column: bool) -> Vec<usize> {
+/// a row has one. A [`DialogFooterLook::Start`] row goes by the start rank of the roles whatever the fixed places.
+fn button_order(buttons: &[FooterButton], roles: &[DialogRole], windows: bool, column: bool, look: DialogFooterLook) -> Vec<usize> {
     let mut order = display_order(roles, windows, column);
+    if !column && look == DialogFooterLook::Start {
+        order.sort_by_key(|&at| roles[at].start_rank());
+        return order;
+    }
     if !column && buttons.iter().all(|button| button.fixed_place.is_some()) {
         order.sort_by_key(|&at| buttons.get(at).and_then(|button| button.fixed_place));
     }
@@ -900,6 +935,11 @@ impl FooterBar {
             // places that group by its probes.
             self.props.layout = self.props.layout.clone().wrap(true);
         }
+        if matches!(content, Content::Buttons(_)) && !column && leading.is_none() && Env::of(ui).get::<DialogFooterLook>() == DialogFooterLook::Start
+        {
+            // The row of buttons stands at the start edge.
+            self.props.layout = self.props.layout.clone().align(RowAlign::Start);
+        }
         if matches!(content, Content::Actions(_)) {
             if all_start {
                 // With no end group, the start group and any leading controls stay together at the start edge.
@@ -958,24 +998,27 @@ impl FooterBar {
                 let holds_enter = buttons.iter().any(|button| button.focus_without_enter);
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
+                let footer_look = Env::of(ui).get::<DialogFooterLook>();
                 let buttons_id = bar.resolved.id;
                 // Shows the buttons. With `base`, each takes its id from it (`member_id`); `measured` shows them only to
                 // measure the line, so no chord is held or taken.
                 let place = |ui: &mut Ui, shown: &mut Shown, base: Option<Id>, measured: bool| {
-                    let mut order = button_order(buttons, &roles, os == Os::Windows, column);
+                    let mut order = button_order(buttons, &roles, os == Os::Windows, column, footer_look);
                     // Stable: the buttons that stand last keep their order after the rest.
                     order.sort_by_key(|&at| column && buttons[at].last);
                     for at in order {
                         let button = &buttons[at];
                         let variant = match button.role {
-                            DialogRole::Accept => Variant::PRIMARY,
+                            DialogRole::Accept if footer_look == DialogFooterLook::Platform => Variant::PRIMARY,
                             DialogRole::Destructive => Variant::DANGER,
                             // Production shows Cancel and Don't Save as plain text beside the accented answer.
                             DialogRole::Cancel | DialogRole::Alternate if look == DialogButtonLook::Quiet => Variant::GHOST,
-                            DialogRole::Cancel | DialogRole::Other | DialogRole::Alternate | DialogRole::Alternative => match look {
-                                DialogButtonLook::Filled => crate::buttons::FILLED,
-                                DialogButtonLook::Standard | DialogButtonLook::Quiet => Variant::SECONDARY,
-                            },
+                            DialogRole::Accept | DialogRole::Cancel | DialogRole::Other | DialogRole::Alternate | DialogRole::Alternative => {
+                                match look {
+                                    DialogButtonLook::Filled => crate::buttons::FILLED,
+                                    DialogButtonLook::Standard | DialogButtonLook::Quiet => Variant::SECONDARY,
+                                }
+                            }
                         };
                         let live = button.live(armed_for);
                         // A keyed button keeps its id when the buttons beside it change.
