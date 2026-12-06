@@ -139,6 +139,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
         PaintedCursor::Locator,
         PaintedCursor::arrow(false),
         PaintedCursor::arrow(true),
+        PaintedCursor::BlackArrow,
         PaintedCursor::path_text(true, false),
         PaintedCursor::pointer_tool(PointerGlyph::Crosshair, IconId::new("crop")),
         PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new("paint_bucket")),
@@ -295,6 +296,22 @@ fn a_painted_pointer_is_drawn_in_the_cursor_colour() {
             }
         }
     }
+}
+
+/// The black arrow keeps black on a white edge under a theme whose cursor colour is white, where the plain arrow
+/// follows the theme; it has the plain arrow's shape and its tip on the same hotspot (photocraft#19884).
+#[trial]
+fn the_black_arrow_stays_black_under_a_light_cursor_theme() {
+    let mut frames = frames(linux(), 2.0);
+    frames.root(RootEnv::new().library_theme(tinted_theme(true)).mode(ModeChoice::Dark));
+    let themed = painted(&mut frames, PaintedCursor::arrow(false)).image.unwrap();
+    let black = painted(&mut frames, PaintedCursor::BlackArrow).image.unwrap();
+    let count = |image: &CustomCursorImage, dark: bool| {
+        image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200 && if dark { p[0] < 30 } else { p[0] > 225 }).count()
+    };
+    assert!(count(&black, true) > count(&black, false), "the black arrow's body is black, its edge white");
+    assert!(count(&themed, false) > count(&themed, true), "the plain arrow takes the theme's white cursor colour");
+    assert_eq!((black.size, black.hotspot), (themed.size, themed.hotspot), "the same arrow, tip on the same hotspot");
 }
 
 /// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand; the precise
