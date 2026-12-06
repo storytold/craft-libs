@@ -183,6 +183,7 @@ pub struct ParamRows<'a> {
     field_refusals: &'a [(String, Label)],
     sliders: SliderFieldLayout,
     labels: Option<LabelScheme>,
+    gap: Option<Gap>,
     heading: Option<Label>,
     automation_prefix: Option<Arc<str>>,
     radios: RadioLayout,
@@ -216,6 +217,7 @@ impl<'a> ParamRows<'a> {
             field_refusals: &[],
             sliders: SliderFieldLayout::Inline,
             labels: None,
+            gap: None,
             heading: None,
             automation_prefix: None,
             radios: RadioLayout::Line,
@@ -297,6 +299,12 @@ impl<'a> ParamRows<'a> {
         self
     }
 
+    /// The gap between the rows, over the group's own (`Gap::Row`).
+    pub fn gap(mut self, gap: Gap) -> Self {
+        self.gap = Some(gap);
+        self
+    }
+
     /// Shows the rows across the width offered.
     pub fn show(self, ui: &mut Ui) -> ParamRowsOutput {
         let ParamRows {
@@ -311,6 +319,7 @@ impl<'a> ParamRows<'a> {
             field_refusals,
             sliders,
             labels,
+            gap,
             heading,
             automation_prefix,
             radios,
@@ -334,6 +343,10 @@ impl<'a> ParamRows<'a> {
             let group = FieldGroup::new(label.clone());
             let group = match labels {
                 Some(scheme) => group.labels(scheme),
+                None => group,
+            };
+            let group = match gap {
+                Some(gap) => group.gap(gap),
                 None => group,
             };
             group.show(ui, |ui, cx| {

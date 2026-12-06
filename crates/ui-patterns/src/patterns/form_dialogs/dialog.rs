@@ -15,8 +15,8 @@ use super::preview::{PagerStep, PaneOverlay, PanePager, PreviewPane, PreviewStat
 use super::rows::{ParamRows, ParamRowsOutput, RadioLayout};
 
 use crate::contract::{
-    Bind, BodyCx, CanvasGesture, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Sampler as _, SaveKey, Show as _, ShowCollection as _,
-    ShowContainer as _,
+    Bind, BodyCx, CanvasGesture, CollectionEvent, Gap, NoValue, Outcome, Props as _, Remember as _, Sampler as _, SaveKey, Show as _,
+    ShowCollection as _, ShowContainer as _,
 };
 
 use crate::dialog::{
@@ -419,6 +419,10 @@ pub struct ParamDialog<'a> {
     /// wide as its text, and a group row's caption heads it ([`CaptionColumn`]).
     #[prop]
     caption_column: bool,
+    /// The gap between the rows, over the form's (`Gap::Row`): a looser one where an app's dialog stood its rows
+    /// further apart (FilmCraft's AAF export and Export Frame, as production's egui windows did).
+    #[prop]
+    row_gap: Option<Gap>,
     /// In a document dialog ([`ParamLayout::Document`]), how the radio rows arrange their caption and options:
     /// [`RadioLayout::Line`] by default.
     #[prop]
@@ -575,6 +579,7 @@ impl<'a> ParamDialog<'a> {
             reset_to: None,
             layout: None,
             caption_column: false,
+            row_gap: None,
             radios: RadioLayout::Line,
             closable: true,
             close_unchanged: false,
@@ -710,6 +715,7 @@ impl<'a> ParamDialog<'a> {
             reset_to,
             layout,
             caption_column,
+            row_gap,
             radios,
             closable,
             close_unchanged,
@@ -854,6 +860,7 @@ impl<'a> ParamDialog<'a> {
             // controls filling the rest of the row.
             labels: if layout == ParamLayout::Document && !tabs.is_empty() { Some(LabelScheme::Inspector) } else { layout.labels() },
             caption_column: caption_column && layout == ParamLayout::Document,
+            row_gap,
             radios,
             canvas,
             read_only,
@@ -1355,6 +1362,8 @@ struct DialogRows<'p> {
     labels: Option<LabelScheme>,
     /// The rows' captions share one column ([`ParamDialog::caption_column`]).
     caption_column: bool,
+    /// The gap between the rows ([`ParamDialog::row_gap`]).
+    row_gap: Option<Gap>,
     /// How radio rows arrange their options ([`ParamDialog::radios`]).
     radios: RadioLayout,
     canvas: Option<egui::Id>,
@@ -1377,6 +1386,9 @@ impl DialogRows<'_> {
         }
         if let Some(scheme) = self.labels {
             rows = rows.labels(scheme);
+        }
+        if let Some(gap) = self.row_gap {
+            rows = rows.gap(gap);
         }
         if let Some(canvas) = self.canvas {
             rows = rows.canvas(canvas);

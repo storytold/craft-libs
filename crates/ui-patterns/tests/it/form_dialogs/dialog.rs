@@ -2008,3 +2008,29 @@ fn escape_in_a_modeless_form_restores_the_field_before_closing() {
         assert!(!open.get(), "leaves {leaves}: the second Escape closes the window");
     }
 }
+
+/// The distance between the tops of a form dialog's Name and Path fields, with the dialog's row gap `gap` when given.
+fn row_pitch(gap: Option<craft_ui::contract::Gap>) -> f32 {
+    let fields = Rc::new(RefCell::new(DialogFields::from_pairs([("name", "Main Edit"), ("path", "/home")])));
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = vec![Param::new("name", "Name", ParamKind::text("")), Param::new("path", "Path", ParamKind::text(""))];
+        let mut held = fields.borrow_mut();
+        let dialog = ParamDialog::new("frame", "Export Frame", rows).values(Bind::bound(&mut *held));
+        let dialog = match gap {
+            Some(gap) => dialog.row_gap(gap),
+            None => dialog,
+        };
+        dialog.show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 900.0));
+    fixture.settle();
+    let (name, path) = (fixture.by_label("Name").expect("the name field").rect, fixture.by_label("Path").expect("the path field").rect);
+    path.top() - name.top()
+}
+
+/// A dialog that asks for a looser row gap stands its rows that much further apart; without it the form's gap holds.
+#[trial]
+fn a_param_dialogs_row_gap_spaces_its_rows() {
+    let (standard, item) = (row_pitch(None), row_pitch(Some(craft_ui::contract::Gap::Item)));
+    assert!(item >= standard + 3.0, "the item gap stands the rows further apart: {item} against {standard}");
+}
