@@ -435,8 +435,15 @@ impl Mesh {
 
     /// Check that attribute arrays agree, every value is finite and every index is in range.
     pub fn validate(&self) -> Result<()> {
+        self.validate_attributes(false)
+    }
+
+    /// [`Mesh::validate`], where `optional_normals_tangents` also accepts an empty normals or
+    /// tangents array.
+    fn validate_attributes(&self, optional_normals_tangents: bool) -> Result<()> {
         let n = self.positions.len();
-        if self.normals.len() != n || self.uvs.len() != n || self.tangents.len() != n {
+        let fits = |len: usize| len == n || (optional_normals_tangents && len == 0);
+        if !fits(self.normals.len()) || self.uvs.len() != n || !fits(self.tangents.len()) {
             return Err(GeomError::Invalid(format!(
                 "attribute counts differ: {} positions, {} normals, {} uvs, {} tangents",
                 n,
@@ -699,8 +706,14 @@ impl Mesh {
     }
 
     /// The UV tiles material `m` covers: integer parts of its triangles' UV centroids (v down),
-    /// ascending. Non-finite UVs are skipped.
+    /// ascending. Non-finite UVs are skipped. A mesh without one UV per vertex, or with normals,
+    /// tangents or colors that are present but not one per vertex, covers no tiles;
+    /// [`Mesh::map_material_uvs`] rejects such a mesh. A mesh without normals, tangents or colors
+    /// lists its tiles, and a remap accepts it.
     pub fn uv_tiles(&self, m: usize) -> std::collections::BTreeSet<(i32, i32)> {
+        if !self.attributes_per_vertex() {
+            return std::collections::BTreeSet::new();
+        }
         self.listed_triangles(m)
             .filter_map(|t| {
                 let [a, b, c] = self.tri(t)?;
@@ -718,10 +731,15 @@ impl Mesh {
     /// is split and the copy is appended to the mesh. Callers that keep per-vertex data beside the
     /// mesh must expect appended vertices and re-indexed triangles of the material.
     ///
-    /// Returns an error and leaves the mesh unchanged when [`Mesh::validate`] fails, the vertex
-    /// count plus six per material triangle exceeds 2^32, `m` is not a material of the mesh, a
-    /// submesh starts or ends inside a triangle, another material also lists one of the
-    /// material's triangles, or `f` returns a non-finite UV.
+    /// A mesh without normals or tangents is remapped too: copies leave those arrays absent, and
+    /// without tangents none are recomputed. The mesh a remap returns for such an input still lacks
+    /// them, so [`Mesh::validate`] still rejects it.
+    ///
+    /// The remap runs a relaxed check first: [`Mesh::validate`], except that an absent normals or
+    /// tangents array is allowed. It returns an error and leaves the mesh unchanged when that
+    /// check fails, the vertex count plus six per material triangle exceeds 2^32, `m` is not a
+    /// material of the mesh, a submesh starts or ends inside a triangle, another material also
+    /// lists one of the material's triangles, or `f` returns a non-finite UV.
     pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2) -> Result<()> {
         self.remap_material_uvs(m, false, |_, uv| f(uv))
     }
@@ -736,11 +754,22 @@ impl Mesh {
         self.remap_material_uvs(m, true, f)
     }
 
+    /// Whether the mesh has one UV per vertex, and normals, tangents and colors that are either
+    /// absent or one per vertex.
+    fn attributes_per_vertex(&self) -> bool {
+        let n = self.positions.len();
+        let fits = |len: usize| len == 0 || len == n;
+        self.uvs.len() == n && fits(self.normals.len()) && fits(self.tangents.len()) && fits(self.colors.len())
+    }
+
     /// Calls `f` once per corner when `per_corner` is set, otherwise once per vertex.
     fn remap_material_uvs(&mut self, m: usize, per_corner: bool, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
         // A vertex appended by a split could take an out-of-range index and make its triangle
-        // valid, and appended vertices would not line up with attributes of another length.
-        self.validate()?;
+        // valid, and appended vertices would not line up with attributes of another length. So a mesh
+        // whose UVs are not one per vertex, or whose normals, tangents or colors are present but
+        // not one per vertex, is an error here, not a quiet no-op. Absent normals and tangents are
+        // fine: copies leave them absent, and without tangents there is nothing to recompute.
+        self.validate_attributes(true)?;
         if m >= self.materials.len().max(1) {
             return Err(GeomError::Invalid(format!("material {m} is out of range")));
         }
@@ -935,6 +964,11 @@ impl Mesh {
     /// at them.
     fn recompute_tangents_of(&mut self, triangles: &[usize], vertices: &[usize]) {
         let n = self.positions.len();
+        // A mesh without tangents has none to recompute.
+        if self.tangents.len() != n {
+            return;
+        }
+        let has_normals = self.normals.len() == n;
         // Triangles that `tri` rejects are skipped here and when the indices are written back;
         // only vertices are appended in between, so both passes skip the same ones.
         if !triangles.iter().any(|&t| self.tri(t).is_some()) {
@@ -972,7 +1006,9 @@ impl Mesh {
             let Ok(copy) = u32::try_from(self.positions.len()) else { break };
             global.push(copy);
             self.positions.push(part.positions.get(l).copied().unwrap_or_default());
-            self.normals.push(part.normals.get(l).copied().unwrap_or(Vec3::Y));
+            if has_normals {
+                self.normals.push(part.normals.get(l).copied().unwrap_or(Vec3::Y));
+            }
             self.tangents.push(*t);
             self.uvs.push(part.uvs.get(l).copied().unwrap_or_default());
             if !self.colors.is_empty() {
@@ -994,14 +1030,22 @@ impl Mesh {
         }
     }
 
-    /// Append a copy of vertex `v`; returns its index.
+    /// Append a copy of vertex `v`; returns its index. Normals, tangents, UVs and colors are
+    /// copied only into the arrays that hold one entry per vertex, so an absent array stays empty.
     fn duplicate_vertex(&mut self, v: usize) -> u32 {
-        let i = self.positions.len() as u32;
+        let n = self.positions.len();
+        let i = n as u32;
         self.positions.push(self.positions.get(v).copied().unwrap_or_default());
-        self.normals.push(self.normals.get(v).copied().unwrap_or(Vec3::Y));
-        self.tangents.push(self.tangents.get(v).copied().unwrap_or(Vec4::new(1.0, 0.0, 0.0, 1.0)));
-        self.uvs.push(self.uvs.get(v).copied().unwrap_or_default());
-        if !self.colors.is_empty() {
+        if self.normals.len() == n {
+            self.normals.push(self.normals.get(v).copied().unwrap_or(Vec3::Y));
+        }
+        if self.tangents.len() == n {
+            self.tangents.push(self.tangents.get(v).copied().unwrap_or(Vec4::new(1.0, 0.0, 0.0, 1.0)));
+        }
+        if self.uvs.len() == n {
+            self.uvs.push(self.uvs.get(v).copied().unwrap_or_default());
+        }
+        if self.colors.len() == n {
             self.colors.push(self.colors.get(v).copied().unwrap_or(Vec4::ONE));
         }
         i
@@ -4006,6 +4050,86 @@ mod tests {
     }
 
     #[test]
+    fn a_vertex_copy_extends_only_the_arrays_that_hold_one_entry_per_vertex() {
+        let mut m = quad();
+        m.tangents.clear();
+        m.colors = vec![Vec4::ONE; 4];
+        let copy = m.duplicate_vertex(1) as usize;
+        assert_eq!(copy, 4);
+        assert_eq!((m.positions.len(), m.normals.len(), m.uvs.len(), m.colors.len()), (5, 5, 5, 5));
+        assert_eq!(m.tangents.len(), 0, "an absent array stays absent");
+        assert_eq!((m.positions[copy], m.uvs[copy]), (m.positions[1], m.uvs[1]));
+    }
+
+    #[test]
+    fn material_uv_maps_reject_attribute_arrays_that_are_not_one_per_vertex() {
+        let split = |mut m: Mesh| {
+            m.materials = vec!["a".into(), "b".into()];
+            m.submeshes =
+                vec![SubMesh { name: "a".into(), material: 0, start: 0, count: 3 }, SubMesh { name: "b".into(), material: 1, start: 3, count: 3 }];
+            m
+        };
+        // UVs that are not one per vertex, or present normals, tangents or colors that are not: both maps return an
+        // error, `f` does not run, the mesh is left as it was and no tiles are listed.
+        let n = quad().vertex_count();
+        let broken: [fn(&mut Mesh, usize); 5] = [
+            |m, _| m.uvs.clear(),
+            |m, _| m.uvs.truncate(3),
+            |m, n| m.normals.resize(n + 1, Vec3::Y),
+            |m, n| m.tangents.resize(n + 1, Vec4::X),
+            |m, n| m.colors = vec![Vec4::ONE; n + 1],
+        ];
+        let rejected = |mut m: Mesh| {
+            let before = m.clone();
+            assert!(m.map_material_uvs(1, |_| panic!("f ran")).is_err());
+            assert!(m.map_material_uvs_with(1, |_, _| panic!("f ran")).is_err());
+            assert_eq!(
+                (m.positions, m.indices, m.uvs, m.normals, m.tangents, m.colors),
+                (before.positions, before.indices, before.uvs, before.normals, before.tangents, before.colors)
+            );
+        };
+        for breaking in broken {
+            let mut m = split(quad());
+            breaking(&mut m, n);
+            assert!(m.uv_tiles(1).is_empty());
+            rejected(m);
+        }
+    }
+
+    #[test]
+    fn material_uv_remaps_accept_meshes_without_normals_or_tangents() {
+        let strips: [fn(&mut Mesh); 3] = [|m| m.tangents.clear(), |m| m.normals.clear(), |m| (m.normals.clear(), m.tangents.clear()).0];
+        for strip in strips {
+            // Material 1 shares two vertices with material 0, so a remap copies them.
+            let mut m = quad();
+            m.materials = vec!["a".into(), "b".into()];
+            m.submeshes =
+                vec![SubMesh { name: "a".into(), material: 0, start: 0, count: 3 }, SubMesh { name: "b".into(), material: 1, start: 3, count: 3 }];
+            strip(&mut m);
+            let (had_normals, had_tangents) = (!m.normals.is_empty(), !m.tangents.is_empty());
+            let before = m.clone();
+            assert!(!m.uv_tiles(1).is_empty(), "the tiles are listed");
+            m.map_material_uvs(1, |uv| uv + Vec2::new(0.25, 0.0)).unwrap();
+            assert!(m.vertex_count() > before.vertex_count(), "the shared vertices are copied");
+            m.validate_attributes(true).unwrap();
+            let n = m.vertex_count();
+            assert_eq!((m.normals.len(), m.tangents.len()), (if had_normals { n } else { 0 }, if had_tangents { n } else { 0 }));
+            assert_eq!(m.indices[..3], before.indices[..3], "material a keeps its triangle");
+            assert_eq!(m.uvs[..3], before.uvs[..3], "material a keeps its UVs");
+        }
+
+        // A map that mirrors one side splits a vertex for its tangent, but not for normals that are absent.
+        let positions = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
+        let uvs = positions.iter().map(|p| Vec2::new(p.x, p.y)).collect();
+        let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
+        m.normals.clear();
+        m.map_material_uvs_with(0, |c, uv| if c.x < 1.0 { uv } else { Vec2::new(2.0 - uv.x, uv.y) }).unwrap();
+        m.validate_attributes(true).unwrap();
+        assert!(m.vertex_count() > 4);
+        assert_eq!((m.normals.len(), m.tangents.len(), m.uvs.len()), (0, m.vertex_count(), m.vertex_count()));
+    }
+
+    #[test]
     fn material_uvs_split_vertices_on_a_tile_border() {
         // Two triangles share the edge at u = 1; the first lies in tile 0, the second in tile 1.
         let positions = vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.5, 0.0, 0.0)];
@@ -4107,13 +4231,11 @@ mod tests {
         let positions = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
         let uvs = positions.iter().map(|p| Vec2::new(p.x, p.y)).collect();
         let full = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
-        for strip in [|m: &mut Mesh| m.tangents.clear(), |m: &mut Mesh| m.colors = vec![Vec4::ONE; 2]] {
-            let mut m = full.clone();
-            strip(&mut m);
-            let before = m.clone();
-            assert!(m.map_material_uvs_with(0, mirror).is_err());
-            assert_eq!(m, before);
-        }
+        let mut m = full;
+        m.colors = vec![Vec4::ONE; 2];
+        let before = m.clone();
+        assert!(m.map_material_uvs_with(0, mirror).is_err());
+        assert_eq!(m, before);
     }
 
     #[test]
