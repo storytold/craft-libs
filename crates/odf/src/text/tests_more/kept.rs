@@ -995,3 +995,19 @@ fn rewriting_shared_style_names_scales_linearly_in_name_lookups() {
     assert!(small > 0);
     assert!(large <= 8 * small, "name lookups grew faster than the input: {small} -> {large}");
 }
+
+#[test]
+fn a_paragraph_that_starts_a_page_is_written_as_read() {
+    // The next-page and previous-page fields and the page offset are what the model has no place
+    // for, so they show whether the paragraph was written as read.
+    let fields = r#"<text:page-number text:select-page="next">2</text:page-number> and <text:page-number text:select-page="current" text:page-adjust="1">3</text:page-number>"#;
+    let chapter = format!(r#"<text:p text:style-name="Chap">Start {fields}</text:p>"#);
+    let rule = "fo:break-before";
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="Chap" style:family="paragraph"><style:paragraph-properties {rule}="page"/></style:style></office:automatic-styles><office:body><office:text><text:p>Intro</text:p>{chapter}</office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, None)).unwrap();
+    assert_eq!(d.body[1].as_para().unwrap().props.page_break_before, Some(true), "the paragraph starts a page in the model");
+    let saved = content_of(&export(&d).unwrap());
+    assert!(saved.contains(&chapter), "{saved}");
+}

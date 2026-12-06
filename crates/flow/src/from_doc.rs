@@ -744,10 +744,11 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
     // The paragraph that ends a section carries its properties (the last piece of it does).
     out.section.clone_from(&p.section);
     out.mark = empty_mark(&out, p, opts);
-    // Still what the file it came from had (a whole paragraph): its markup, for its format. Not
-    // for one starting a page: the break may be its element's or the one before's (a break after
-    // it), and only the model says which is written where.
-    if opts.paras && done.is_empty() && p.props.page_break_before != Some(true) {
+    // Still what the file it came from had (a whole paragraph): its markup, for its format. For
+    // one starting a page, a writer uses it only when the break is its own (see the ODT writer's
+    // `kept_para`): the break may be its element's or the one before's (a break after it), and
+    // only the model says which is written where.
+    if opts.paras && done.is_empty() {
         // With its comments and its text boxes' text, while they're as read.
         out.kept = doc
             .kept
