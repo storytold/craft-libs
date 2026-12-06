@@ -6,13 +6,14 @@
 
 use crate::primitives::pointer_art::Art;
 use crate::primitives::pointer_art::pointer_art;
-use crate::primitives::{Draw, DrawEnv, PaintRecord, PaintShape, RuleKind, Span, TextRun, outline};
+use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, TextRun, outline};
 use crate::runtime::drag::{self, DragPreview, DropMark};
 use crate::runtime::egui::areas;
 use crate::runtime::env::{Env, EnvView, Label};
 use crate::runtime::{cursor, pointer};
-use crate::style::{Corners, Ink, RuleWidth, SurfaceKind, UiTokens, rule_look};
-use craft_behavior::Flow;
+use crate::style::{Corners, Ink, RuleWidth, StyleColor, SurfaceKind, UiTokens, rule_look};
+use craft_behavior::{Flow, IconId};
+use craft_theme::variant::Tone;
 use egui::{Context, CornerRadius, Pos2, Rect, Vec2, vec2};
 use std::cell::RefCell;
 
@@ -190,8 +191,39 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
                 draw.galley(at.min, &layout);
             }
         }
+        DragPreview::Item { picture, label } => paint_item((painter, draw), env, at, *picture, label, session.would_take),
         _ => {}
     }
+}
+
+/// The item ghost by the pointer `at`: `picture` at the thumbnail size, faded as a moving item is, or `label` in a chip
+/// on the popup surface when there is no picture; and on its trailing bottom corner the verdict mark on the panel
+/// surface, the `target` glyph where a drop would be taken and `ban` in the bad tone where not. The verdict is the one
+/// the cursor shows (`drag::Ghost::would_take`). The ghost paints only while the drag runs: `drag::ghost` gives none
+/// once the release was seen.
+fn paint_item((painter, draw): (&egui::Painter, &Draw<'_>), env: &Env, at: Pos2, picture: Option<egui::TextureId>, label: &Label, would_take: bool) {
+    let tokens = &env.tokens;
+    let space = &tokens.space;
+    let start = at + Vec2::splat(space.gap.inline);
+    let body = match picture {
+        Some(picture) => {
+            let rect = Rect::from_min_size(start, Vec2::splat(tokens.size.thumb.md));
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            let tint = crate::primitives::textures::UNTINTED.gamma_multiply(craft_theme::Opacity::MOVING);
+            crate::runtime::egui::textures::paint(painter, picture, rect, uv, tint, CornerRadius::ZERO);
+            rect
+        }
+        None => paint_drag_badge(draw, env, at, env.view().resolve(label).as_str()),
+    };
+    let corner = if env.direction.is_rtl() { body.left_bottom() } else { body.right_bottom() };
+    let mark = Rect::from_center_size(corner, Vec2::splat(tokens.size.icon.md));
+    draw.surface(mark, SurfaceKind::Panel, Corners::All);
+    let icon = if would_take {
+        IconSpec::svg(IconId::new("target"))
+    } else {
+        IconSpec::svg(IconId::new("ban")).color(StyleColor(crate::style::rgba_color(Tone::Bad.ink(tokens))))
+    };
+    draw.icon(Rect::from_center_size(mark.center(), Vec2::splat(tokens.size.icon.sm)), &icon);
 }
 
 /// The payload's name inside the region `area` a drop would take: at the reading start of its top, inside the mark's
@@ -214,7 +246,8 @@ fn paint_region_name(painter: &egui::Painter, tokens: &UiTokens, env: &Env, area
     draw.galley(at.min, &layout);
 }
 
-fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str) {
+/// The badge of `text` by the pointer `at`, on the popup surface; the rect it took.
+fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str) -> Rect {
     let space = &env.tokens.space;
     let run = TextRun::new(text);
     let layout = draw.layout(&run, f32::INFINITY);
@@ -222,6 +255,7 @@ fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str) {
     let outer = Rect::from_min_size(at + Vec2::splat(space.gap.inline), layout.size() + pad * 2.0);
     draw.surface(outer, SurfaceKind::Popup, Corners::All);
     draw.galley(outer.min + pad, &layout);
+    outer
 }
 
 /// The drop mark: bands of the drop rule on a halo of the panel surface one thin stroke wide, so the mark reads over

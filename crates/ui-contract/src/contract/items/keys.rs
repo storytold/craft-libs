@@ -9,7 +9,7 @@ use crate::contract::collection::{
 use crate::contract::{Collection, Cx};
 use crate::runtime::frame;
 use crate::runtime::memory::sub;
-use craft_behavior::{ColumnKey, Granularity, Intent, ItemLayout, MoveMods, NavMove, NavState, NavStep, Outline, SelectionChange, TypeAhead, nav};
+use craft_behavior::{ColumnKey, EditCommand, Granularity, Intent, ItemLayout, MoveMods, NavMove, NavState, NavStep, Outline, SelectionChange, TypeAhead, nav};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The pass's moves: lead, selection, expand and collapse.
@@ -210,7 +210,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.events.push(CollectionEvent::Delete(self.keys_at(&picked)));
                 return;
             }
-            // P3(fw-collection): as.F1
+            // The first listed current key the source holds, in the host's list order.
             let current = props
                 .current
                 .as_deref()
@@ -223,6 +223,29 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let Some(row) = lead_at else { return };
         self.events.push(CollectionEvent::Delete(self.keys_at(&self.acted_on(row))));
+    }
+
+    /// The edit commands the collection declares (`ItemsShape::keys`): Copy of a `copy_rows` collection puts the
+    /// selected rows' text on the clipboard in display order, one row per line; with nothing selected the command is
+    /// inactive and is taken without a write, so it never reaches the commands around the collection. Select All of
+    /// a multi-select collection selects every shown row that can be picked, in display order, as one change; rows in
+    /// a closed group are not shown and stay out of it. A focused text field in the rows declares both itself and takes
+    /// them first, since focus decides.
+    pub(super) fn edit_commands(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, layout: &C::ItemLayout) {
+        if props.copy_rows && cx.core.intents.take_exact(&Intent::Edit(EditCommand::Copy)) {
+            let rows = self.placed().rows();
+            if !rows.is_empty() {
+                let lines: Vec<_> = rows.iter().map(|&at| self.source.text(at).unwrap_or_default()).collect();
+                crate::runtime::egui::clipboard::copy_text(&cx.core.ctx, lines.join("\n"));
+            }
+        }
+        if Self::select_mode(comp) == SelectMode::Multi && cx.core.intents.take_exact(&Intent::Edit(EditCommand::SelectAll)) {
+            let keys: Vec<C::Key> = (0..self.source.len())
+                .filter(|&at| layout.shown(at) && self.pickable(at))
+                .map(|at| self.source.key(at))
+                .collect();
+            self.change_by(SelectionChange::Set(keys), PickBy::Keys);
+        }
     }
 
     /// Space on the lead row `row`, as `CollectionProps.space` says.

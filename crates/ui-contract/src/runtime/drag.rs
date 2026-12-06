@@ -55,8 +55,7 @@ pub enum DragPreview {
 impl DragPreview {
     /// The item ghost for `picture` and `label`.
     pub fn item(picture: Option<egui::TextureId>, label: Label) -> Self {
-        let _ = (&picture, &label);
-        todo!("as.F4")
+        DragPreview::Item { picture, label }
     }
 
     /// A frame of `size` with an optional `label`.
@@ -281,6 +280,10 @@ struct Session {
     foreign_release: Option<(Option<Pos2>, Mods)>,
     /// A target took the drop.
     taken: bool,
+
+    /// The verdict the cursor shows: a drop here would be taken (by a target in this window or one in another). Written
+    /// only where the end hook chooses the cursor, so the item ghost's mark always agrees with it.
+    would_take: bool,
     /// The session carries files from the OS: no button holds it, and the OS ends it by dropping the files or
     /// taking them out of the window.
     os: bool,
@@ -443,6 +446,7 @@ pub fn start(
                 local_release: None,
                 foreign_release: None,
                 taken: false,
+                would_take: false,
                 os: false,
                 dropped: None,
                 waiting_for_pointer: false,
@@ -490,8 +494,9 @@ pub fn active<P: Send + Sync + 'static>(ctx: &Context) -> Option<Arc<P>> {
 /// The typed payload of the running drag with the session pointer, which is right across windows and for OS drags,
 /// where egui's pointer is not. A tracked input (`Input::Drag`), as [`active`] is.
 pub fn dragging<P: Send + Sync + 'static>(ctx: &Context) -> Option<(Arc<P>, Pos2)> {
-    let _ = ctx;
-    todo!("as.F19")
+    // `dragging_of` notes the input through `active_of`.
+    let (payload, at) = dragging_of(ctx, TypeId::of::<P>())?;
+    Some((payload.downcast::<P>().ok()?, at))
 }
 
 /// The active drag payload whose type is `payload`: the session's own payload, else the one of its `also`. For a
@@ -679,6 +684,7 @@ fn os_session(files: Vec<OsFile>, viewport: ViewportId, frame: u64) -> Session {
         local_release: None,
         foreign_release: None,
         taken: false,
+        would_take: false,
         os: true,
         dropped: None,
         waiting_for_pointer: false,
@@ -1169,6 +1175,13 @@ pub(crate) fn end_pass(ctx: &Context) {
         }
     }
     if running && over_this_window {
+        // The verdict the cursor below shows, kept for the item ghost's mark: the same two facts choose both.
+        let would_take = winner.is_some() || elsewhere;
+        board(ctx, |board| {
+            if let Some(session) = &mut board.session {
+                session.would_take = would_take;
+            }
+        });
         if let Some((_, op, _)) = winner {
             let icon = match op {
                 DropOperation::Copy => CursorIcon::Copy,
@@ -1217,6 +1230,8 @@ pub(crate) struct Ghost {
     pub env: Option<Env>,
     /// The mark of the target that would take a drop, and the tokens of the target's region.
     pub mark: Option<(DropMark, Arc<UiTokens>)>,
+    /// A drop here would be taken: the verdict the cursor shows, which the item ghost's mark shows too.
+    pub would_take: bool,
 }
 
 /// The running session's ghost data for the running viewport. The mark paints in the window whose target registered
@@ -1227,11 +1242,10 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         return None;
     }
     let viewport = pass::current_viewport(ctx);
-    let (preview, env, mark, moves_this) = board(ctx, |board| {
-        board
-            .session
-            .as_ref()
-            .map(|session| (session.preview.clone(), session.env.clone(), session.mark.clone(), session.moving.viewport == Some(viewport)))
+    let (preview, env, mark, moves_this, would_take) = board(ctx, |board| {
+        board.session.as_ref().map(|session| {
+            (session.preview.clone(), session.env.clone(), session.mark.clone(), session.moving.viewport == Some(viewport), session.would_take)
+        })
     })?;
     let mark = mark.and_then(|shown| {
         let offset = if shown.viewport == viewport {
@@ -1243,5 +1257,5 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         };
         Some((shown.mark.mapped(|point| point + offset), shown.tokens))
     });
-    Some(Ghost { preview, env, mark })
+    Some(Ghost { preview, env, mark, would_take })
 }

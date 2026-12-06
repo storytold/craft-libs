@@ -65,7 +65,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// Builds the rows once to measure the largest and records it under `sub(id, "largest")` for `extent`, when this
-    /// pass's width comes from the rows, the collection `measures_items`, or a column takes its widest cell's width.
+    /// pass's width comes from the rows, the collection `measures_items` or has `unwrapped_rows` (its rows take the
+    /// widest row's width), or a column takes its widest cell's width.
     /// A collection that does not take its width from its items (`Collection::width_from_items`) builds them here only
     /// for `measures_items` or a content column.
     pub(super) fn record_largest(&mut self, comp: &C, at: &Measuring<'_, '_>, id: Id) {
@@ -75,7 +76,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         };
         let room = Self::inner_room(comp, &at.env.tokens, room);
         let widths = (!room.x.is_finite() || self.content_sized(comp)) && comp.width_from_items();
-        if self.source.is_empty() || (!widths && !comp.measures_items() && !self.header.has_content_columns()) {
+        if self.source.is_empty() || (!widths && !comp.measures_items() && !comp.items().unwrapped_rows && !self.header.has_content_columns()) {
             return;
         }
         self.header.measure(at.scx);
@@ -431,7 +432,6 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The facts `known_row` reads: the selection, lead and renaming row as step 4 read them (`at_read`), or as the
     /// pass leaves them.
     pub(super) fn known(&self, comp: &C, at_read: bool) -> Known<C::Key> {
-        // P3(fw-collection): as.F1
         let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>()).cloned().unwrap_or_default();
         if at_read {
             Known {

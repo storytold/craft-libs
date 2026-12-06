@@ -55,10 +55,13 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         }
     }
 
+    /// Whether row `at` can be part of a selection: enabled, and a section only where sections are selectable.
+    pub(super) fn pickable(&self, at: usize) -> bool {
+        self.source.enabled(at) && (!self.source.is_section(at) || self.source.selectable_section(at))
+    }
+
     pub(super) fn range(&self, from: usize, to: usize) -> Vec<C::Key> {
-        let keys = (from.min(to)..=from.max(to))
-            .filter(|&at| self.source.enabled(at) && (!self.source.is_section(at) || self.source.selectable_section(at)))
-            .map(|at| self.source.key(at));
+        let keys = (from.min(to)..=from.max(to)).filter(|&at| self.pickable(at)).map(|at| self.source.key(at));
         if from <= to { keys.collect() } else { keys.rev().collect() }
     }
 
@@ -107,9 +110,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         clicks > 1 && self.holds(at)
     }
 
-    /// The position of the collection's current item (`CollectionProps::current`) when nothing is picked.
+    /// The position of the collection's current item (`CollectionProps::current`) when nothing is picked: the first
+    /// listed key the source holds, in the host's list order.
     fn current_when_unpicked(&self, comp: &C) -> Option<usize> {
-        // P3(fw-collection): as.F1
         let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>())?;
         let at = current.iter().find_map(|key| self.index_of(key))?;
         self.placed().rows().is_empty().then_some(at)
@@ -331,7 +334,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && self.index_of(&key).is_none()
         {
             self.lead.key = None;
-            // P3(fw-collection): as.F1
+            // The first listed current key the source holds, in the host's list order, not display order.
             let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>());
             if let Some((at, key)) = current.and_then(|keys| keys.iter().find_map(|key| self.index_of(key).map(|at| (at, key.clone())))) {
                 self.lead.key = Some(key);

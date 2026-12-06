@@ -204,6 +204,12 @@ impl<'a> Probe<'a> {
         self.scroll = Some(scroll);
         self
     }
+
+    /// The host's current items, in the host's order.
+    fn current_keys(mut self, keys: Vec<usize>) -> Self {
+        self.items = self.items.current_keys(keys);
+        self
+    }
 }
 
 impl Component for Probe<'_> {
@@ -614,6 +620,59 @@ fn a_lead_that_leaves_the_source_takes_the_hosts_current_item_unreported() {
     assert_eq!(lead(&events), None, "the host's own move is not reported back");
     press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
     assert_eq!(lead(&events), Some(11), "the lead stood on the current item: Down steps to the row after it");
+}
+
+/// Several current items: every listed key reports itself current in the access tree and no other row does; a lead
+/// whose key leaves the source goes to the first listed key the source still holds, in the host's order rather than
+/// the display order, without a report.
+#[trial]
+fn several_current_items_each_show_the_mark_and_the_lead_falls_back_to_the_first() {
+    // The mark: listed out of display order, so a mark read from the first key only, or from display order, shows.
+    let words = Words::flat(&["apple", "apricot", "banana", "blueberry", "cherry", "date"]);
+    let listed = vec![4_usize, 1];
+    let log = Log::new();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).current_keys(listed.clone()).id_salt("marked");
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    let tree = frames.tree();
+    let mut marked: Vec<String> =
+        tree.keys().into_iter().filter(|node| tree.current_of(*node)).filter_map(|node| tree.name_of(node).map(str::to_owned)).collect();
+    marked.sort_unstable();
+    let mut expected: Vec<String> = listed.iter().map(|&at| words.words[at].to_owned()).collect();
+    expected.sort_unstable();
+    assert_eq!(marked, expected, "each listed key reports itself current, and only those");
+
+    // The fallback: the first listed key is not in the source, the second comes after the third in display order.
+    let rows = RefCell::new(vec![10_usize, 11, 12, 13, 14]);
+    let current = vec![99_usize, 13, 11];
+    let log = Log::new();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let rows = rows.borrow();
+        let source = keyed(&rows, |row| *row);
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).current_keys(current.clone()).id_salt("fallback");
+            log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    pointer::click(&mut frames, ORIGIN + Vec2::new(5.0, ROW_H * 2.5), &mut show);
+    assert_eq!(log.leads().last(), Some(&12), "the press made row 12 the lead");
+    log.events.borrow_mut().clear();
+    rows.borrow_mut().retain(|row| *row != 12);
+    frames.idle(2, &mut show);
+    assert!(log.leads().is_empty(), "the host's own current item is not reported back");
+    press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+    assert_eq!(
+        log.leads().last(),
+        Some(&14),
+        "the lead stood on the first listed key the source holds (13), not the first in display order (11)"
+    );
 }
 
 /// 17.3, I1: the lead row above the view grows (an auto row it measures taller): the rows in view stay where they

@@ -345,6 +345,38 @@ fn tile_grid_insert_gaps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     StoryOutput::from(out).readout(readout)
 }
 
+/// Photos of the item drag story.
+const DRAG_PHOTOS: usize = 12;
+
+/// The photo of the item drag story that has no picture, so its drag shows the name chip.
+const PICTURELESS: usize = 4;
+
+/// The side in pixels of the picture an item drag shows by the pointer.
+const DRAG_PICTURE_SIDE: u32 = 96;
+
+/// Tiles that drag as items: the ghost by the pointer is the grabbed photo's picture, faded as a moving item, or for
+/// the photo without a picture its name in a chip; its corner mark says whether the target under the pointer takes
+/// the drop, as the cursor does: over the grid, which takes its own reorder, the mark is the taking one, and outside it
+/// the refusing one.
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_item_drag(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ctx = ui.ctx().clone();
+    let picture = crate::contract::DragPicture::new(move |drag: &crate::contract::ListDrag<usize>| {
+        let key = drag.grabbed;
+        (key != PICTURELESS).then(|| {
+            crate::primitives::TextureCache::texture(&ctx, ("tile_grid_item_drag", key), || {
+                crate::testing::pictures::sample_picture(key as u64, [DRAG_PICTURE_SIDE; 2])
+            })
+        })
+    });
+    let tiles = TileGrid::new("Library")
+        .drag_payload(|drag: &crate::contract::ListDrag<usize>| Some(drag.keys.clone()))
+        .reorder(crate::contract::ReorderRule::new())
+        .drag_preview(crate::contract::RowPreview::Item)
+        .drag_picture(picture);
+    grid(ui, data, tiles, DRAG_PHOTOS, 1.0).into()
+}
+
 /// How far below the press the pointer moves while the middle-button scroll is latched.
 const LATCHED_MOVE: Vec2 = Vec2::new(0.0, 60.0);
 

@@ -589,12 +589,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             None if count > 1 => Some(count.to_string()),
             None => self.source.text(at).map(Cow::into_owned),
         };
+        let drag = ListDrag::new(id, keys, key.clone());
         let preview = match props.drag_preview {
             RowPreview::Badge => text().map_or(DragPreview::None, |text| DragPreview::Badge(Label::from(text))),
             RowPreview::Named => text().map_or(DragPreview::None, |text| DragPreview::Named(Label::from(text))),
+            RowPreview::Item => {
+                let picture = props.drag_picture.as_ref().and_then(|map| map.of(&drag));
+                DragPreview::item(picture, Label::from(text().unwrap_or_default()))
+            }
             _ => DragPreview::None,
         };
-        let drag = ListDrag::new(id, keys, key.clone());
         let also: Vec<_> = props.drag_payloads.iter().filter_map(|map| map.of(&drag)).collect();
         if !also.is_empty() {
             cx.start_drag_also(drag, also, preview);

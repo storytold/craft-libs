@@ -74,9 +74,23 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     }
 
     /// A collection whose Space is the app's (`SpaceAction::None`) does not activate on it either, so the press stays
-    /// a shortcut candidate.
+    /// a shortcut candidate. A `copy_rows` collection takes Copy, inactive while nothing is selected, and a multi-select
+    /// one takes Select All (`edit_commands`); other edit commands stay with the commands around it.
     fn keys(&self, comp: &C, own: focus::KeyUse) -> focus::KeyUse {
-        if comp.items().space != crate::contract::collection::SpaceAction::None {
+        let props = comp.items();
+        let mut edits = own.edits;
+        let mut inactive = own.inactive;
+        if props.copy_rows {
+            edits = edits.with(craft_behavior::EditCommand::Copy);
+            if self.placed().rows().is_empty() {
+                inactive = inactive.with(craft_behavior::EditCommand::Copy);
+            }
+        }
+        if props.select == crate::contract::collection::SelectMode::Multi {
+            edits = edits.with(craft_behavior::EditCommand::SelectAll);
+        }
+        let own = own.with_edits(edits).with_inactive(inactive);
+        if props.space != crate::contract::collection::SpaceAction::None {
             return own;
         }
         own.with_activate(if own.activate.enter() { focus::ActivateKeys::Enter } else { focus::ActivateKeys::Neither })
@@ -370,6 +384,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.intent_actions(comp, cx, &props, lead_at, header_held);
         self.context_key(cx, &layout, at, lead_at);
         self.delete_key(cx, &props, lead_at);
+        if !header_held {
+            self.edit_commands(comp, cx, &props, &layout);
+        }
         self.toggle_by_access(cx, &layout, at);
         self.node_by_access(comp, cx, &props, &layout, at);
         self.reorder_and_rename(comp, cx, &props, lead_at);
@@ -1338,6 +1355,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let from_content = self.from_content.0 && !self.content_sized(comp);
         let asked = (from_content && !self.source.is_empty()).then(|| self.width_from_content(comp, (ui, env), id, room, item, scx));
         let width = match (bounded, self.content_sized(comp)) {
+            // Unwrapped rows are as wide as the widest row (`record_largest` measures it for them), so a long row runs
+            // past the room and the collection scrolls sideways to it.
+            (true, false) if comp.items().unwrapped_rows => {
+                let widest = layout_memory::measured(ui.ctx(), sub(id, "largest")).map_or(0.0, |measured| measured.took.x);
+                asked.unwrap_or(room.x).max(widest)
+            }
             (true, false) => asked.unwrap_or(room.x),
             // No rows: a collection that takes its width from its content, or is measured for a body sized from its
             // content, takes its header's and empty text's width, so an empty list leaves a dialog its rows' width;

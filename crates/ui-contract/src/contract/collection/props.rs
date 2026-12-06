@@ -395,7 +395,6 @@ impl DragPicture {
         DragPicture { map: Arc::new(move |drag| map(drag.downcast_ref::<ListDrag<K>>()?)) }
     }
 
-    #[allow(dead_code)] // P3(fw-collection): as.F3
     pub(crate) fn of<K: 'static>(&self, drag: &ListDrag<K>) -> Option<egui::TextureId> {
         (self.map)(drag)
     }
@@ -795,7 +794,6 @@ impl CollectionProps {
     /// a key of another type marks nothing.
     #[must_use]
     pub fn current<K: Send + Sync + 'static>(mut self, key: Option<K>) -> Self {
-        // P3(fw-collection): as.F1
         self.current = key.map(|key| Arc::new(vec![key]) as Arc<dyn Any + Send + Sync>);
         self
     }
@@ -803,9 +801,9 @@ impl CollectionProps {
     /// Several current items through the same field as [`CollectionProps::current`]: every listed key shows the current
     /// mark and reports itself as current.
     #[must_use]
-    pub fn current_keys<K: Send + Sync + 'static>(self, keys: Vec<K>) -> Self {
-        let _ = (&self, &keys);
-        todo!("as.F2")
+    pub fn current_keys<K: Send + Sync + 'static>(mut self, keys: Vec<K>) -> Self {
+        self.current = (!keys.is_empty()).then(|| Arc::new(keys) as Arc<dyn Any + Send + Sync>);
+        self
     }
 
     /// The picture an item drag shows by the pointer, mapped from the row drag.
