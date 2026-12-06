@@ -324,19 +324,21 @@ impl WindowSystem for ListingWindows {
 #[cfg(not(target_arch = "wasm32"))]
 fn for_placement(monitors: Vec<Monitor>) -> Option<Vec<Monitor>> {
     let monitors = if cfg!(target_os = "macos") { one_scale_only(monitors) } else { monitors };
-    for_placement_with(monitors, monitor_areas_px)
+    for_placement_with(monitors, cfg!(windows), monitor_areas_px)
 }
 
 /// `monitors`, each with the work area `areas` gives for its corner. `areas` returns the area and the work area of the
 /// display that now shows that pixel; `None` when a display there has an area other than the listed one, since the
-/// displays changed after the listing.
+/// displays changed after the listing. With `needs_areas` (Windows, where every display has a work area), a corner that
+/// no display shows also gives `None`; without it, such a monitor is kept without a work area.
 #[cfg(not(target_arch = "wasm32"))]
-fn for_placement_with(monitors: Vec<Monitor>, areas: impl Fn([i32; 2]) -> Option<(PixelArea, PixelArea)>) -> Option<Vec<Monitor>> {
+fn for_placement_with(monitors: Vec<Monitor>, needs_areas: bool, areas: impl Fn([i32; 2]) -> Option<(PixelArea, PixelArea)>) -> Option<Vec<Monitor>> {
     monitors
         .into_iter()
         .map(|monitor| match areas(monitor.pos_px) {
             Some((area, _)) if area != (monitor.pos_px, monitor.size_px) => None,
             Some((_, (pos, size))) => Some(monitor.with_work_px(pos, size)),
+            None if needs_areas => None,
             None => Some(monitor),
         })
         .collect()
@@ -363,6 +365,62 @@ fn monitor_areas_px(pos_px: [i32; 2]) -> Option<(PixelArea, PixelArea)> {
         let _ = pos_px;
         None
     }
+}
+
+/// A display as Windows lists it: its `HMONITOR` value, its device name and its pixel rectangle.
+#[cfg(not(target_arch = "wasm32"))]
+pub type Display = (isize, String, [i32; 2], [u32; 2]);
+
+/// Every display with its `HMONITOR` value, device name and pixel rectangle, through `EnumDisplayMonitors` and
+/// `GetMonitorInfo`. Windows only; `None` elsewhere, and when a display's information cannot be read because the
+/// display went away while it was listed. Unlike winit's monitor handles, a failed read returns `None` instead of
+/// panicking.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn displays_px() -> Option<Vec<Display>> {
+    #[cfg(windows)]
+    {
+        use winsafe::HDC;
+        use winsafe::prelude::Handle;
+        let mut displays = Some(Vec::new());
+        HDC::NULL
+            .EnumDisplayMonitors(None, |monitor, _, _| {
+                let read = monitor.GetMonitorInfo().ok().and_then(|info| {
+                    let area = info.rcMonitor;
+                    let (pos, size) = from_edges(area.left, area.top, area.right, area.bottom)?;
+                    Some((monitor.ptr() as isize, info.szDevice(), pos, size))
+                });
+                match (read, displays.as_mut()) {
+                    (Some(display), Some(list)) => {
+                        list.push(display);
+                        true
+                    }
+                    _ => {
+                        displays = None;
+                        false
+                    }
+                }
+            })
+            .ok()?;
+        displays
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// The monitors for `handles`, each an `HMONITOR` value with its scale factor, with the name and rectangle `displays`
+/// gives for that value. `None` when a handle has no display in `displays`, since the displays changed between the two
+/// listings.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn monitors_of_displays(handles: impl IntoIterator<Item = (isize, f32)>, displays: &[Display]) -> Option<Vec<Monitor>> {
+    handles
+        .into_iter()
+        .map(|(handle, scale)| {
+            let (_, name, pos, size) = displays.iter().find(|display| display.0 == handle)?;
+            Some(Monitor::new(craft_behavior::MonitorKey::new(name.clone(), *size), *pos, *size, scale))
+        })
+        .collect()
 }
 
 /// `monitors` when they all have the same scale, else none.
@@ -496,7 +554,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     mod listing {
-        use super::super::{ListingWindows, RELIST_AFTER, WindowSystem, for_placement_with, from_edges, one_scale_only};
+        use super::super::{ListingWindows, RELIST_AFTER, WindowSystem, for_placement_with, from_edges, monitors_of_displays, one_scale_only};
         use craft_behavior::{Monitor, MonitorKey};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
@@ -716,12 +774,32 @@ mod tests {
         fn a_work_area_is_kept_only_for_the_display_that_was_listed() {
             let area = ([0, 0], [1920, 1080]);
             let work = ([0, 0], [1920, 1040]);
-            let listed = for_placement_with(vec![monitor("A", [0, 0], [1920, 1080], 1.0)], |_| Some((area, work)));
+            let listed = for_placement_with(vec![monitor("A", [0, 0], [1920, 1080], 1.0)], true, |_| Some((area, work)));
             assert_eq!(listed.map(|monitors| monitors[0].work_px), Some(Some(work)));
-            let moved = for_placement_with(vec![monitor("A", [0, 0], [2560, 1440], 1.0)], |_| Some((area, work)));
+            let moved = for_placement_with(vec![monitor("A", [0, 0], [2560, 1440], 1.0)], true, |_| Some((area, work)));
             assert!(moved.is_none(), "a display that now has another size fails the listing");
-            let none = for_placement_with(vec![monitor("A", [0, 0], [1920, 1080], 1.0)], |_| None);
+            let none = for_placement_with(vec![monitor("A", [0, 0], [1920, 1080], 1.0)], false, |_| None);
             assert_eq!(none.map(|monitors| monitors[0].work_px), Some(None), "no work area where the platform has none");
+        }
+
+        /// Where every display has a work area (Windows), a listed corner that no display shows now means the displays
+        /// moved after the listing, so the listing fails instead of keeping a rectangle that no longer exists.
+        #[test]
+        fn a_corner_no_display_shows_fails_the_listing_where_displays_have_work_areas() {
+            let gone = for_placement_with(vec![monitor("A", [-1920, 0], [1920, 1080], 1.0)], true, |_| None);
+            assert!(gone.is_none(), "a stale rectangle is not kept");
+        }
+
+        /// Each handle takes the name and rectangle of the display with its value; a handle whose display is no longer
+        /// listed fails the listing.
+        #[test]
+        fn monitors_take_their_display_or_fail_the_listing() {
+            let displays = vec![(7, "\\\\.\\DISPLAY1".to_owned(), [0, 0], [1920, 1080]), (9, "\\\\.\\DISPLAY2".to_owned(), [1920, 0], [2560, 1440])];
+            let listed = monitors_of_displays([(9, 1.5), (7, 1.0)], &displays).map(names);
+            assert_eq!(listed, Some(vec!["\\\\.\\DISPLAY2".to_owned(), "\\\\.\\DISPLAY1".to_owned()]));
+            let second = monitors_of_displays([(9, 1.5)], &displays).and_then(|monitors| monitors.into_iter().next());
+            assert_eq!(second.map(|monitor| (monitor.pos_px, monitor.size_px, monitor.scale)), Some(([1920, 0], [2560, 1440], 1.5)));
+            assert!(monitors_of_displays([(7, 1.0), (8, 1.0)], &displays).is_none(), "a display that went away fails the listing");
         }
 
         #[test]
