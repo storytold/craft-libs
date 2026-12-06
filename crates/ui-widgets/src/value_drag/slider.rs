@@ -114,6 +114,8 @@ pub struct Slider<'a> {
     #[prop]
     thumb: SliderThumb,
     hide_empty_thumb: bool,
+    /// A SliderField's wrapping range: the range's end and its start are the same value.
+    wraps: bool,
     marks: Marks,
     /// The change of one wheel notch where it is coarser than the step (an offset of 0.0001 steps that wants 0.01 a
     /// notch); the step by default. Shift and Alt scale it as they scale the step. A logarithmic track with no step
@@ -200,6 +202,7 @@ impl<'a> Slider<'a> {
             fill: true,
             thumb: SliderThumb::Round,
             hide_empty_thumb: false,
+            wraps: false,
             marks: Marks::default(),
             wheel_step: None,
             track_press: TrackPress::OnRelease,
@@ -225,6 +228,13 @@ impl<'a> Slider<'a> {
     /// Keep the track when a disabled composite supplies no display value.
     pub(crate) fn hide_empty_thumb(mut self) -> Self {
         self.hide_empty_thumb = true;
+        self
+    }
+
+    /// The range's end and its start are the same value (a hue): a host that writes the end back as the start has not
+    /// changed the value under a drag.
+    pub(crate) fn wraps(mut self, on: bool) -> Self {
+        self.wraps = on;
         self
     }
 
@@ -369,6 +379,7 @@ impl Component for Slider<'_> {
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
         craft_behavior::same_in_f32(*proposed, *host)
+            || (self.wraps && craft_behavior::same_in_f32(*proposed, *self.range.end()) && craft_behavior::same_in_f32(*host, *self.range.start()))
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
