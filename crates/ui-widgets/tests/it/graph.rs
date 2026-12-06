@@ -830,12 +830,21 @@ fn a_kept_white_title_shows_centred_and_shadowed(icon: bool) {
     assert!((title.center().x - card.center().x).abs() < 1.0, "icon {icon}: the title {title:?} centres on the card {card:?}");
     assert_eq!(inks_of(&mut rig, "Blur"), vec![egui::Color32::WHITE], "one white title on the light band");
 
+    // The band's fill shows at rest, so its absence while hovered is the header's doing.
+    let band = egui::Color32::from_rgb(240, 220, 120);
+    let fills = |rig: &mut Rig| {
+        let shapes = rig.fixture.frame_shapes();
+        shapes.iter().filter(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == band)).count()
+    };
+    assert!(fills(&mut rig) > 0, "icon {icon}: the band's fill shows at rest");
+
     rig.fixture.frame(vec![pointer::moved(card.center())]).settle();
     let title = shown_text(&rig, "Blur").expect("the title stays while hovered");
     // The first run reading the title may be a shadow copy, a unit off the title.
     assert!((title.center().x - card.center().x).abs() < 1.5, "icon {icon}: the title {title:?} stays centred");
     let inks = inks_of(&mut rig, "Blur");
     assert_eq!(inks.last(), Some(&egui::Color32::WHITE), "the title is painted white, over its shadow: {inks:?}");
+    assert_eq!(fills(&mut rig), 0, "icon {icon}: the band's fill clears while hovered, and only the title stays");
     let dark = |ink: &&egui::Color32| egui::Rgba::from(**ink).intensity() < 0.5;
     assert!(inks.iter().filter(dark).count() > 1, "a dark shadow rings the title: {inks:?}");
 }

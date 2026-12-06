@@ -122,7 +122,8 @@ pub struct NodeHeader {
     /// The band lies over the top of the body instead of above it, and clears while the pointer is over the node, so
     /// the whole body shows (a node's picture).
     pub overlay: bool,
-    /// The title's ink, painted as given, instead of the theme's ink that reads on the band.
+    /// The title's ink, painted as given, instead of the theme's ink that reads on the band. A fixed ink skips the
+    /// theme's text-contrast floor (high-contrast mode included), so its contrast with the band is the app's to keep.
     pub ink: Option<DataColor>,
     /// The title centres in the band instead of starting at its start.
     pub centered: bool,
@@ -149,7 +150,8 @@ impl NodeHeader {
         NodeHeader { icon: Some(icon), ..self }
     }
 
-    /// The title is painted in `ink`, as given, whatever the band's tone.
+    /// The title is painted in `ink`, as given, whatever the band's tone. The theme's text-contrast floor does not apply
+    /// to it: the app takes on the contrast of `ink` against the band.
     #[must_use]
     pub fn ink(self, ink: DataColor) -> Self {
         NodeHeader { ink: Some(ink), ..self }
