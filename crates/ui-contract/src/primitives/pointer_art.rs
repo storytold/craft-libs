@@ -635,6 +635,11 @@ pub(crate) fn badge(pen: &Pen, center: Vec2, badge: CursorBadge) {
             let d = 0.8 * h;
             vec![Line::Segment(at(-d, -d), at(d, d)), Line::Segment(at(-d, d), at(d, -d))]
         }
+        CursorBadge::IntersectStar => {
+            let d = h * std::f32::consts::FRAC_1_SQRT_2;
+            let [horizontal, vertical] = plus(center, h);
+            vec![horizontal, vertical, Line::Segment(at(-d, -d), at(d, d)), Line::Segment(at(-d, d), at(d, -d))]
+        }
         CursorBadge::Copy => {
             // A sheet behind a sheet.
             let sheet = Vec2::splat(h * 1.4);
