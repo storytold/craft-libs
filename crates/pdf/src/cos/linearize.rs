@@ -46,6 +46,9 @@ const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"]
 const NOT_USED: &[u8] = b"Thumb";
 /// Deepest page tree read.
 const MAX_TREE_DEPTH: usize = 64;
+/// Most objects counted over the walks of every page: each page lists all it uses, so pages that
+/// share a large set of objects cost pages × objects.
+const MAX_PAGE_USES: usize = 1 << 23;
 /// Width of the numbers filled in once the layout is known.
 const WIDTH: usize = 10;
 /// Files must stay below this many bytes for their offsets to fit [`WIDTH`] digits.
@@ -413,7 +416,13 @@ fn plan(g: &Graph<'_>, trailer: &Dict, tree: &Tree) -> Result<(Plan, Vec<u32>), 
     }
     let mut taken: HashSet<usize> = open.iter().copied().collect();
     // What each page uses (pages don't enter other pages).
-    let uses: Vec<Vec<usize>> = pages.iter().map(|&p| g.reach(&[p], |n| n != p && stop(n))).collect();
+    let mut budget = MAX_PAGE_USES;
+    let mut uses: Vec<Vec<usize>> = Vec::with_capacity(pages.len());
+    for &p in pages {
+        let used = g.reach(&[p], |n| n != p && stop(n));
+        budget = budget.checked_sub(used.len()).ok_or_else(|| failed("the pages use too many objects between them"))?;
+        uses.push(used);
+    }
     let first_page: Vec<usize> = uses.first().map_or(&[][..], Vec::as_slice).iter().copied().filter(|n| !taken.contains(n)).collect();
     if first_page.first() != Some(&first_page_object) {
         return Err(failed("a page object is used by something else"));

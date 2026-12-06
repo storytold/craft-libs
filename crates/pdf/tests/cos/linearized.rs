@@ -683,6 +683,30 @@ fn a_document_without_pages_is_refused() {
     assert!(matches!(write_linearized(&open(bytes), &SaveOptions::default()), Err(CosError::Syntax { .. })));
 }
 
+/// 1,100 pages that all use one array of 8,000 objects: listing what each page uses would count
+/// 8.8 million objects, past the limit, so the document is refused instead.
+#[test]
+fn pages_sharing_a_large_object_graph_are_refused() {
+    const SHARED: usize = 8_000;
+    const PAGES: usize = 1_100;
+    // 1 catalog, 2 page tree, 3 the shared array, then the shared objects, then the pages.
+    let first_page = 4 + SHARED;
+    let kids: Vec<String> = (0..PAGES).map(|i| format!("{} 0 R", first_page + i)).collect();
+    let members: Vec<String> = (0..SHARED).map(|i| format!("{} 0 R", 4 + i)).collect();
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj(format!("<< /Type /Pages /Kids [{}] /Count {PAGES} /MediaBox [0 0 200 300] >>", kids.join(" ")))
+        .obj(format!("[{}]", members.join(" ")));
+    for i in 0..SHARED {
+        pdf = pdf.obj(format!("<< /N {i} >>"));
+    }
+    for _ in 0..PAGES {
+        pdf = pdf.obj("<< /Type /Page /Parent 2 0 R /Resources << /Shared 3 0 R >> >>");
+    }
+    let result = write_linearized(&open(pdf.build()), &SaveOptions::default());
+    assert!(matches!(&result, Err(CosError::Syntax { detail, .. }) if detail.contains("too many objects")), "{:?}", result.map(|b| b.len()));
+}
+
 /// qpdf's own linearization check, plain and encrypted.
 #[test]
 fn qpdf_checks_the_linearization() {
