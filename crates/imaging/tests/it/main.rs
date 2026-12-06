@@ -21,6 +21,7 @@ pub(crate) mod layer_style;
 pub(crate) mod layer_style_blend_list;
 pub(crate) mod liquify;
 pub(crate) mod live_preview;
+pub(crate) mod marquee_shift_shorter_side;
 pub(crate) mod perspective_warp;
 pub(crate) mod pin_warp;
 pub(crate) mod raw_develop;
