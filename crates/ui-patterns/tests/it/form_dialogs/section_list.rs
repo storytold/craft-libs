@@ -85,9 +85,13 @@ fn a_pick_returns_its_key_once_and_the_list_stays_put_while_the_body_scrolls() {
 /// The height of a section row under app sizes `sizes`.
 fn section_row_height(sizes: &[u8]) -> f32 {
     let mut fixture = Fixture::new(|ui| {
-        SectionList::new("Sections", &Names, 0).show(ui, |key| ListRow::new(NAMES[*key]), |ui| {
-            Text::new("Body").show(ui);
-        });
+        SectionList::new("Sections", &Names, 0).show(
+            ui,
+            |key| ListRow::new(NAMES[*key]),
+            |ui| {
+                Text::new("Body").show(ui);
+            },
+        );
     });
     let mut root = craft_ui::runtime::env::RootEnv::new();
     root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("valid app sizes"));
