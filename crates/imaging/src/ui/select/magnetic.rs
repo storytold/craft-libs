@@ -459,10 +459,14 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
     fn end_gesture(&mut self, alt: bool) {
         if let Some(o) = self.outline.as_mut() {
             o.down = false;
-            if o.freehand && o.alt_press && alt {
-                o.straight = true;
-            }
+            let straight = o.freehand && o.alt_press && alt;
             o.end_freehand();
+            if straight {
+                o.straight = true;
+                // The straight line starts at once, also when the drag's last sample was too close to add.
+                o.live = o.path.last().map_or_else(Vec::new, |&last| vec![last, o.pointer]);
+                o.trail = vec![o.pointer];
+            }
         }
     }
 }
