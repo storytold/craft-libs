@@ -1742,6 +1742,7 @@ dependencies = [
  "craft-ai-core",
  "craft-android-res",
  "craft-anicraft-format",
+ "craft-asr",
  "craft-assuan",
  "craft-atomic",
  "craft-audio",
@@ -2059,6 +2060,21 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "craft-asr"
+version = "0.1.0"
+dependencies = [
+ "candle-core",
+ "candle-nn",
+ "candle-transformers",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokenizers",
+ "ureq",
 ]
 
 [[package]]
