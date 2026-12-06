@@ -1,0 +1,13 @@
+[package]
+name = "craft-prproj"
+description = "Clean-room reader for Premiere project files (.prproj): bins, project items, sequences, tracks, clips, markers and effect parameters, with exact times."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
