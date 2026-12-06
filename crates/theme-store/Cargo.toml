@@ -23,6 +23,8 @@ screen-testing = ["ui", "craft-ui/testing"]
 
 [dependencies]
 craft-theme = { workspace = true }
+craft-tracked = { workspace = true }
+craft-ui-macros = { workspace = true }
 craft-behavior = { workspace = true, optional = true }
 craft-ui = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }

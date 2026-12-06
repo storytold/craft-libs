@@ -12,7 +12,7 @@ const MAX_LEN: usize = 64;
 /// A theme's stable identity: `[a-z0-9][a-z0-9._-]{1,63}`.
 ///
 /// Renaming a theme keeps its id. Selections and per-app choices refer to themes only by id.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, craft_ui_macros::PlainData)]
 pub struct ThemeId(Arc<str>);
 
 /// Why an id is not valid.
@@ -68,7 +68,7 @@ fn check_user(s: &str) -> Result<(), IdError> {
 
 /// The id of an icon pack a theme names: the same form as a [`ThemeId`]. `craft.` ids are the built-in sets
 /// (`craft.lucide`, `craft.phosphor`, `craft.carbon`, `craft.tabler`); other ids name packs in the suite library.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, craft_ui_macros::PlainData)]
 pub struct IconPackId(Arc<str>);
 
 impl IconPackId {
@@ -111,7 +111,7 @@ impl fmt::Display for IconPackId {
 
 /// An app's stable identity, the key of a theme's per-app overrides: the same form as a
 /// [`ThemeId`], `[a-z0-9][a-z0-9._-]{1,63}`, without the reserved prefix or device-name rules.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, craft_ui_macros::PlainData)]
 pub struct AppId(Arc<str>);
 
 impl AppId {

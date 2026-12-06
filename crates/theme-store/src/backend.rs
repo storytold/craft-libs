@@ -7,7 +7,7 @@ use crate::disk::Disk;
 
 /// What changes when a file is replaced: length, modification time and, on Unix, the inode
 /// (every atomic write is a new file). In memory, a counter bumped on every write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, craft_ui_macros::PlainData)]
 pub struct FileStamp {
     pub(crate) len: u64,
     pub(crate) modified_nanos: Option<u128>,

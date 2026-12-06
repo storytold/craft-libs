@@ -53,10 +53,11 @@ const ICON_PACK: &str = "an icon pack id: 2 to 64 of a-z, 0-9, '.', '_' or '-', 
 const EDGE: &str = "\"flat\" or {\"bevel\": {\"width\": n}} with n above 0";
 
 /// A parsed theme file: the theme and the JSON it came from, so that [`fn@write`] keeps unknown keys.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct ThemeFile {
     /// The theme. [`fn@write`] refuses one that [`ThemeDef::validate`] rejects.
     pub theme: ThemeDef,
+    #[plain_data(assume = "serde_json values: plain data with no interior mutability")]
     raw: Map<String, Value>,
 }
 
