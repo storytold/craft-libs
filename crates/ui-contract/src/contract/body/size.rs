@@ -3,7 +3,7 @@
 use super::BodyHooks;
 use super::placement::overlay_of;
 use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end, least_of};
-use super::scroll::scroll_of;
+use super::scroll::{past_end_start, scroll_of};
 use crate::contract::run::ShowAt;
 use crate::contract::{ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
 use crate::layout;
@@ -36,6 +36,9 @@ pub(super) struct MeasureKey {
     /// Where its parent flow showed the container: as a row of a vertical flow (`label::in_column`), and with a rule
     /// just before it (a rule above its header is not drawn).
     flow: (bool, bool),
+    /// Where the last child started in the last real run, for a body with room past its end (`past_end_start`): the
+    /// room a measure adds is read from it, so a new start measures again.
+    past_end: Option<Vec2>,
 }
 
 impl MeasureKey {
@@ -103,8 +106,8 @@ impl EnvFacts {
 }
 
 impl<'b> BodyHooks<'b> {
-    /// The inputs this body's measuring run measures under, once `measured_extent` has its room.
-    pub(super) fn measure_key(&self, env: &Env, width: Option<f32>) -> MeasureKey {
+    /// The inputs the measuring run of the body `id` measures under, once `measured_extent` has its room.
+    pub(super) fn measure_key(&self, env: &Env, width: Option<f32>, ctx: &Context, id: Id) -> MeasureKey {
         MeasureKey {
             props: MeasuredProps(Arc::clone(&self.props)),
             room: self.keyed_room(),
@@ -115,6 +118,7 @@ impl<'b> BodyHooks<'b> {
             shows: (self.open, self.presence.t),
             env: EnvFacts::of(env),
             flow: (self.in_column, self.after_rule),
+            past_end: past_end_start(ctx, id, &self.props),
         }
     }
 
