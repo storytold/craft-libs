@@ -478,7 +478,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
 
     /// The width circle under the canvas's precise cursor (`width * zoom`, at least the slop); otherwise the arrow on
     /// the pointer with the lasso icon beside it and the operation's badge. With no outline open, Cmd outside the
-    /// selection shows the Move tool's cursor ([`cmd_move_cursor`]).
+    /// selection shows the Move tool's cursor (`cmd_move_cursor`).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
         if cx.precise()

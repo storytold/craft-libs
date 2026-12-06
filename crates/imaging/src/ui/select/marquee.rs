@@ -262,7 +262,7 @@ fn outline(rect: Rect, ellipse: bool) -> Vec<Point> {
 impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
     /// The crosshair with the operation's badge (live modifiers, or the latched one during the drag); over the
     /// selection the cursors of [`cursor_over`], except the plain arrow for the whole outline drag, whatever keys
-    /// change during it. Elsewhere, between drags, Cmd shows the Move tool's cursor ([`cmd_move_cursor`]).
+    /// change during it. Elsewhere, between drags, Cmd shows the Move tool's cursor (`cmd_move_cursor`).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let (tool, probe) = (&*self.tool, self.probe);
         let dragging = tool.inside.as_ref().map(InsideDrag::kind);
