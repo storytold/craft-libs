@@ -39,10 +39,10 @@ assert!(craft_ppt_binary::import(b"not a .ppt", &craft_pptx::Plain).is_err());
   couldn't keep (once each): transitions with no PowerPoint 97 effect, transition sounds that aren't
   embedded WAV or AIFF, lengths other than the three speeds', waits before advancing past a day,
   animations, turned or flipped tables (written upright), table styles, table rows and columns under
-  half a point (written half a point wide), table cells past the cell limit, charts, audio and
-  video, ink, links and click actions, freeform geometry (written as its box), preset shapes with no
-  PowerPoint 97 shape type (written as rectangles, named), adjustments of presets other than a
-  rounded rectangle, crops of picture fills, shapes on layouts, picture bullets, embedded objects
+  half a point (widened to just over half a point), table cells past the cell limit, charts, audio
+  and video, ink, links and click actions, freeform geometry (written as its box), preset shapes
+  with no PowerPoint 97 shape type (written as rectangles, named), adjustments of presets other than
+  a rounded rectangle, crops of picture fills, shapes on layouts, picture bullets, embedded objects
   and 3-D models (kept as their picture when they have a preview or poster, reported when they
   don't), shapes with no position, pictures in formats the file can't hold (GIF, WebP, SVG) or past
   the 4,095 a file can hold, page sizes outside 1 to 56 inches, first slide numbers past 9,999,

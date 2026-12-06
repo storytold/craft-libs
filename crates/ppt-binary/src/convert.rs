@@ -521,17 +521,18 @@ impl<'a> Ctx<'a> {
         // In the slide's build order; those following the master's order come last.
         let mut anims = std::mem::take(&mut self.anims);
         anims.sort_by_key(|(order, ..)| (*order < 0, *order.max(&0)));
-        let anims: Vec<craft_pptx::Animation> = anims
-            .into_iter()
-            .flat_map(|(_, a, depth)| {
-                let text = (depth > 1).then(|| find_shape(&shapes, a.shape)).flatten().and_then(|sh| sh.text.as_ref());
-                text.and_then(|t| crate::anim97::split_levels(&a, depth, t)).unwrap_or_else(|| vec![a])
-            })
-            .collect();
         // PowerPoint 2002's time nodes supersede the PowerPoint 97 build settings, unless they are
         // empty (other programs write an empty tree beside the builds).
         let spids = std::mem::take(&mut self.spids);
-        let animations = crate::anim10::read(&s.rec, &shapes, &|f| spids.get(&f).copied()).filter(|a| !a.is_empty()).unwrap_or(anims);
+        let animations = crate::anim10::read(&s.rec, &shapes, &|f| spids.get(&f).copied()).filter(|a| !a.is_empty()).unwrap_or_else(|| {
+            anims
+                .into_iter()
+                .flat_map(|(_, a, depth)| {
+                    let text = (depth > 1).then(|| find_shape(&shapes, a.shape)).flatten().and_then(|sh| sh.text.as_ref());
+                    text.and_then(|t| crate::anim97::split_levels(&a, depth, t)).unwrap_or_else(|| vec![a])
+                })
+                .collect()
+        });
         // The slide's own headers and footers, else the document's for every slide but title
         // slides when the document skips those.
         let skip = atom.geom == 0 && self.p.header_footer.hide_on_title;
@@ -712,13 +713,16 @@ impl<'a> Ctx<'a> {
         if !scope.master {
             self.spids.insert(raw.spid, s.id);
         }
+        let mut built = false;
         if !scope.master
             && let Some(data) = raw.anim
             && let Some(a) = crate::anim97::read(data, s.id, &scope.scheme, self.master_build(raw, scope))
         {
             self.anims.push(a);
-            self.animated += 1;
-        } else if !scope.master && self.targets.contains(&raw.spid) {
+            built = true;
+        }
+        // Animated by what the slide plays: the timeline's targets, else the PowerPoint 97 builds.
+        if !scope.master && if self.targets.is_empty() { built } else { self.targets.contains(&raw.spid) } {
             self.animated += 1;
         }
         if raw.is_group {

@@ -1571,17 +1571,24 @@ fn behaviour(kind: (u16, u16), body: &[u8], spid: u32, dur: i32) -> Vec<u8> {
     time_node(Some(3), Some(dur), &[], &[container(kind.0, 0, &[atom(kind.1, 0, body), common])])
 }
 
-#[test]
-fn powerpoint_2002_animations_read_from_the_time_nodes() {
+/// The spin-then-fade slide below, the click's effects `nest` parallel nodes further down.
+fn spin_and_fade(nest: usize) -> Presentation {
     // A click spins the first shape a full turn, then the second fades out after it, 250 ms
-    // later; the first shape's PowerPoint 97 build (a wipe) is what older versions play instead.
+    // later (its node starts when the spin ends, as PowerPoint writes it); the first shape's
+    // PowerPoint 97 build (a wipe) is what older versions play instead.
     let mut rot = vec![0u8; 20];
     rot[0] = 0x1;
     rot[4..8].copy_from_slice(&360f32.to_bits().to_le_bytes());
     let spin = time_node(None, None, &[(0xB, 3), (0x9, 8), (0x14, 1), (0x13, 0)], &[begin(Some(0)), behaviour((0xF12F, 0xF138), &rot, 2049, 2000)]);
     let fade =
         time_node(None, None, &[(0xB, 2), (0x9, 10), (0x14, 3), (0x13, 1)], &[begin(Some(250)), behaviour((0xF12D, 0xF136), &[0u8; 12], 2050, 750)]);
-    let click = time_node(None, None, &[], &[begin(None), time_node(None, None, &[], &[begin(Some(0)), spin, fade])]);
+    let mut first = time_node(None, None, &[], &[begin(Some(0)), spin]);
+    let mut after = time_node(None, None, &[], &[begin(Some(2000)), fade]);
+    for _ in 0..nest {
+        first = time_node(None, None, &[], &[begin(Some(0)), first]);
+        after = time_node(None, None, &[], &[begin(Some(0)), after]);
+    }
+    let click = time_node(None, None, &[], &[begin(None), first, after]);
     let main = time_node(Some(1), Some(-1), &[(0x14, 4)], &[click]);
     let root = time_node(None, Some(-1), &[(0x14, 9)], &[main]);
     let name: Vec<u8> = "___PPT10".encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -1589,14 +1596,116 @@ fn powerpoint_2002_animations_read_from_the_time_nodes() {
     let shapes = [animated(2049, 10, 2, 1, 1, false, 0), animated(2050, 10, 2, 0, 0, false, 0)];
     let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &shapes), tags]);
     let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
-    let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap()
+}
+
+#[test]
+fn powerpoint_2002_animations_read_from_the_time_nodes() {
+    let p = spin_and_fade(0);
     let s = &p.slides[0];
     let anims = &s.animations;
     assert_eq!(anims.iter().map(|a| a.shape).collect::<Vec<_>>(), vec![s.shapes[0].id, s.shapes[1].id]);
     let (spin, fade) = (&anims[0], &anims[1]);
     assert_eq!((spin.class, spin.effect.as_str(), spin.start), (craft_pptx::AnimClass::Emphasis, "spin", craft_pptx::AnimStart::OnClick));
-    assert!(spin.amount.is_some_and(|a| a > 0.0));
+    // The full turn the behaviour gives, in degrees.
+    assert!(spin.amount.is_some_and(|a| (a - 360.0).abs() < 0.01), "{:?}", spin.amount);
     assert_eq!((fade.class, fade.effect.as_str(), fade.start), (craft_pptx::AnimClass::Exit, "fadeOut", craft_pptx::AnimStart::AfterPrevious));
     assert!(fade.delay_ms > spin.delay_ms);
     assert!(fade.duration_ms < spin.duration_ms);
+}
+
+/// Effects many parallel nodes down still read: each node is three elements of the markup.
+#[test]
+fn effects_deep_in_the_time_node_tree_still_read() {
+    let shallow = spin_and_fade(0).slides[0].animations.clone();
+    let deep = spin_and_fade(40).slides[0].animations.clone();
+    assert_eq!(deep.len(), shallow.len());
+    assert_eq!(deep.iter().map(|a| (&a.effect, a.start)).collect::<Vec<_>>(), shallow.iter().map(|a| (&a.effect, a.start)).collect::<Vec<_>>());
+}
+
+/// A table whose first cell has a PowerPoint 97 build, beside a shape the PowerPoint 2002 timeline
+/// fades in (or with no timeline).
+fn table_with_a_built_cell(timeline: bool) -> Presentation {
+    let mut marked = vec![];
+    marked.extend_from_slice(&crate::table::TABLE_PROPERTIES.to_le_bytes());
+    marked.extend_from_slice(&crate::table::IS_TABLE.to_le_bytes());
+    let head = container(
+        rt::SP_CONTAINER,
+        0,
+        &[atom(rt::FSPGR, 1, &le32(&[0, 0, 1000, 1000])), fsp(0, 2051, 0x201), atom(rt::TERTIARY_FOPT, 1, &marked), anchor(0, 0, 1000, 1000)],
+    );
+    let mut body = vec![0u8; 28];
+    (body[20], body[21]) = (1, 10);
+    let info = container(rt::CLIENT_DATA, 0, &[container(rt::ANIMATION_INFO, 0, &[atom(rt::ANIMATION_INFO_ATOM, 0, &body)])]);
+    let cell = |spid: u32, rect: [u32; 4], text: &str, built: bool| {
+        let mut kids = vec![fsp(1, spid, 0x2), atom(rt::CHILD_ANCHOR, 0, &le32(&rect))];
+        if built {
+            kids.push(info.clone());
+        }
+        kids.push(text_box(4, text, &[]));
+        container(rt::SP_CONTAINER, 0, &kids)
+    };
+    let group = container(rt::SPGR_CONTAINER, 0, &[head, cell(2052, [0, 0, 500, 1000], "A", true), cell(2053, [500, 0, 1000, 1000], "B", false)]);
+    let other = animated(2060, 10, 2, 0, 0, false, 0);
+    let mut records = vec![slide_atom(1, MASTER_ID, 0x7), drawing(None, &[group, other])];
+    if timeline {
+        let fade = time_node(
+            None,
+            None,
+            &[(0xB, 1), (0x9, 10), (0x14, 1), (0x13, 0)],
+            &[begin(Some(0)), behaviour((0xF12D, 0xF136), &[0u8; 12], 2060, 500)],
+        );
+        let click = time_node(None, None, &[], &[begin(None), time_node(None, None, &[], &[begin(Some(0)), fade])]);
+        let root = time_node(None, Some(-1), &[(0x14, 9)], &[time_node(Some(1), Some(-1), &[(0x14, 4)], &[click])]);
+        let name: Vec<u8> = "___PPT10".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        records.push(container(
+            rt::PROG_TAGS,
+            0,
+            &[container(rt::PROG_BINARY_TAG, 0, &[atom(rt::CSTRING, 0, &name), atom(rt::BINARY_TAG_DATA, 0, &root)])],
+        ));
+    }
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, container(rt::SLIDE, 0, &records), None);
+    import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap()
+}
+
+/// A cell's PowerPoint 97 build keeps its table a group only when the slide plays that build: a
+/// timeline animating something else supersedes it, so the table stays a table.
+#[test]
+fn a_superseded_cell_build_leaves_the_table_a_table() {
+    let with = table_with_a_built_cell(true);
+    assert!(matches!(with.slides[0].shapes[0].kind, ShapeKind::Table(_)), "{:?}", with.slides[0].shapes[0].kind);
+    assert_eq!(with.slides[0].animations.iter().map(|a| a.shape).collect::<Vec<_>>(), [with.slides[0].shapes[1].id]);
+    let without = table_with_a_built_cell(false);
+    assert!(matches!(without.slides[0].shapes[0].kind, ShapeKind::Group { .. }), "{:?}", without.slides[0].shapes[0].kind);
+}
+
+/// A text range counts a date or slide number field as the one character the file holds, so a
+/// range after a field-only paragraph names the paragraph it covers.
+#[test]
+fn text_ranges_count_a_field_as_one_character() {
+    use craft_pptx::text::{Paragraph, Run};
+    let field = |f: &str, t: &str| Run { kind: RunKind::Field { field: f.into() }, ..Run::new(t) };
+    let mut text = craft_pptx::TextBody::from_text("");
+    text.paragraphs = vec![
+        Paragraph { runs: vec![field("datetime1", "")], ..Default::default() },
+        Paragraph { runs: vec![field("slidenum", "‹#›")], ..Default::default() },
+        Paragraph { runs: vec![Run::new("A")], ..Default::default() },
+        Paragraph { runs: vec![Run::new("B")], ..Default::default() },
+    ];
+    let shape = Shape { id: ShapeId(7), text: Some(text), ..Default::default() };
+    // Paragraph 2 ("A") runs from character 4 to 6, its paragraph end included.
+    let mut target = vec![0u8; 20];
+    target[0] = 2;
+    target[8..12].copy_from_slice(&2049u32.to_le_bytes());
+    target[12..16].copy_from_slice(&4i32.to_le_bytes());
+    target[16..20].copy_from_slice(&6i32.to_le_bytes());
+    let common = container(0xF12A, 0, &[atom(0xF133, 0, &[0u8; 16]), container(0xF13C, 0, &[atom(0x2AFB, 0, &target)])]);
+    let effect = time_node(Some(3), Some(500), &[], &[container(0xF12D, 0, &[atom(0xF136, 0, &[0u8; 12]), common])]);
+    let root = time_node(None, Some(-1), &[(0x14, 9)], &[effect]);
+    let name: Vec<u8> = "___PPT10".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let tags = container(rt::PROG_TAGS, 0, &[container(rt::PROG_BINARY_TAG, 0, &[atom(rt::CSTRING, 0, &name), atom(rt::BINARY_TAG_DATA, 0, &root)])]);
+    let slide = container(rt::SLIDE, 0, &[tags]);
+    let lookup = |spid: u32| (spid == 2049).then_some(ShapeId(7));
+    let xml = crate::anim10::timing_xml(&crate::record::Rec::at(&slide, 0).unwrap(), &[shape], &lookup).unwrap();
+    assert!(xml.contains(r#"<p:pRg st="2" end="2"/>"#), "{xml}");
 }

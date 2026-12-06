@@ -24,6 +24,17 @@ pub(crate) fn take_text_item(items: &Cell<usize>) -> bool {
     n < MAX_TEXT_ITEMS
 }
 
+/// The characters `run` takes in a `.ppt` text: one for a line break and for a slide number or
+/// date field (whatever text it shows), its UTF-16 length for the rest.
+pub(crate) fn run_len(run: &craft_pptx::text::Run) -> usize {
+    use craft_pptx::text::RunKind;
+    match &run.kind {
+        RunKind::Break => 1,
+        RunKind::Field { field } if field == "slidenum" || field.starts_with("datetime") => 1,
+        _ => run.text.encode_utf16().count(),
+    }
+}
+
 /// A colour as text formatting stores it: an RGB value or an index into the colour scheme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextColor {

@@ -399,15 +399,14 @@ impl Markup<'_> {
         Some(craft_pptx::find_shape(self.shapes, id)?.text.as_ref()?.paragraphs.len())
     }
 
-    /// The paragraph holding character `at` (UTF-16 units, a paragraph end counting one) of the
-    /// text of the shape with file id `spid`.
+    /// The paragraph holding character `at` (as the file counts them, a paragraph end counting one)
+    /// of the text of the shape with file id `spid`.
     fn paragraph_at(&self, spid: u32, at: usize) -> Option<usize> {
         let id = (self.lookup)(spid)?;
         let text = craft_pptx::find_shape(self.shapes, id)?.text.as_ref()?;
         let mut end = 0usize;
         for (i, p) in text.paragraphs.iter().enumerate() {
-            let len: usize =
-                p.runs.iter().map(|r| if matches!(r.kind, craft_pptx::text::RunKind::Break) { 1 } else { r.text.encode_utf16().count() }).sum();
+            let len: usize = p.runs.iter().map(crate::text::run_len).sum();
             end = end.saturating_add(len + 1);
             if at < end {
                 return Some(i);
