@@ -266,12 +266,12 @@ impl Writer<'_> {
 
     /// A `w:drawing` holding `graphic` (an `a:graphic`) in a frame of the object's size and place.
     pub(super) fn graphic_frame(&mut self, w: &mut W, info: DrawingInfo<'_>, graphic: &crate::xml::El) {
-        let inline = info.float.wrap == Wrap::Inline;
+        let float = info.float;
         w.open("w:drawing", &[]);
         self.drawing_open(w, info);
         w.empty("wp:cNvGraphicFramePr", &[]);
         w.raw(&graphic.to_xml());
-        w.close(if inline { "wp:inline" } else { "wp:anchor" });
+        close_frame(w, float);
         w.close("w:drawing");
     }
 
@@ -371,6 +371,23 @@ impl Writer<'_> {
         }
         nv_props(w, "wp:docPr", (docpr, name), alt, &float.alt, float.hidden, link);
     }
+}
+
+/// Close a drawing's frame (`wp:inline` or `wp:anchor`), an anchored one after its relative size
+/// (`wp14:sizeRelH`, `wp14:sizeRelV`), which follows its graphic.
+pub(super) fn close_frame(w: &mut W, float: &Float) {
+    if float.wrap == Wrap::Inline {
+        w.close("wp:inline");
+        return;
+    }
+    for (tag, share, rel) in [("wp14:sizeRelH", "wp14:pctWidth", float.rel_w), ("wp14:sizeRelV", "wp14:pctHeight", float.rel_h)] {
+        if let Some(rel) = rel {
+            w.open(tag, &[("relativeFrom", rel.from.ooxml())]);
+            w.leaf(share, &[], &rel.pct.to_string());
+            w.close(tag);
+        }
+    }
+    w.close("wp:anchor");
 }
 
 /// A shape's `cNvPr`/`docPr` name: ink is "Ink <pen> <id>" (and "#<order>" when its drawing
