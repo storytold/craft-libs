@@ -804,8 +804,17 @@ impl Writer {
         } else {
             vec![total / cols as f32; cols]
         };
-        for row in &t.rows {
+        for (ri, row) in t.rows.iter().enumerate() {
             out.push_str("\\trowd\\trgaph108\\trleft0");
+            if let Some((height, exact)) = t.extra.as_ref().and_then(|x| x.heights.get(ri).copied().flatten()) {
+                let twips = (height * 20.0).round() as i64;
+                let signed = if exact { -twips } else { twips };
+                out.push_str(&format!("\\trrh{signed}"));
+            }
+            if t.extra.as_ref().is_some_and(|x| x.keep_rows.get(ri) == Some(&true)) {
+                let word = "trkeep";
+                out.push_str(&format!("\\{word}"));
+            }
             if !row.is_empty() && row.iter().all(|c| c.header) {
                 out.push_str("\\trhdr");
             }
@@ -900,7 +909,8 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    // Table row heights and keep flags are beyond the flow's own fields.
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, paras: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
     let mut body = String::new();

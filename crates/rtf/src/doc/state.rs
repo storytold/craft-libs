@@ -200,6 +200,15 @@ pub(super) struct Output {
     pub(super) row_header: bool,
     pub(super) rule_pending: bool,
     pub(super) table_rights: Vec<Vec<i32>>,
+    pub(super) row_props: RowProps,
+    pub(super) table_rows: Vec<RowProps>,
+}
+
+/// A table row's own properties: `\trrh` (height in twips, negative is exact) and `\trkeep`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RowProps {
+    pub(super) height: i32,
+    pub(super) keep: bool,
 }
 
 #[derive(Clone, Debug)]
