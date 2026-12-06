@@ -92,6 +92,7 @@ mod output;
 mod press;
 mod rename;
 mod reveal;
+mod row_copy;
 
 /// The rows the item step builds in a pass and where it puts them: what `PartsCx::rect_of`, `offset` and `rows_view`
 /// read.

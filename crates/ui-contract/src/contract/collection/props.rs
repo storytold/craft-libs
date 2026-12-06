@@ -63,6 +63,10 @@ pub enum RowPreview {
     Named,
     /// No preview: the dragged row shows alone.
     None,
+    /// A see-through copy of the dragged rows as the collection shows them, under the pointer where it grabbed them: it
+    /// moves with the pointer from where the drag started, over every layer, for as long as the button is held. Only
+    /// the dragged rows the collection shows are copied.
+    Rows,
 }
 
 /// How the user may reorder items.

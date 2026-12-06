@@ -45,7 +45,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
         cx: &mut Cx<'_, C>,
         ((ctx, id, rtl), env): ((&Context, Id, bool), &Env),
         members: Vec<Member<C::Key, C::Item<'r>>>,
-        shown_rows: &mut [ShownRow<C::Key>],
+        (shown_rows, copy): (&mut [ShownRow<C::Key>], &mut super::row_copy::RowCopy<C::Key>),
     ) {
         let enabled = cx.core.resolved.enabled;
         let reported = cx.core.node;
@@ -89,7 +89,9 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 reported,
             };
             ui.set_clip_rect(row_clip);
+            let copied = copy.mark(ctx, ui.layer_id(), &key);
             let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node);
+            copy.take(ctx, ui.layer_id(), copied, row, row_clip);
             ui.set_clip_rect(clip);
             if tip.is_some() {
                 cx.core.member_tip = tip;

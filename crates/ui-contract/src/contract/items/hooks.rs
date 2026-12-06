@@ -8,7 +8,7 @@ use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, Placement, Renaming, 
 use super::{request, rows};
 use crate::contract::ValueOf;
 use crate::contract::collection::{
-    CollectionEvent, CollectionProps, ColumnLayout, DropAt, Gestures, HoverLead, ItemsOut, PendingDrop, Rename, RowState, ShownRow,
+    CollectionEvent, CollectionProps, ColumnLayout, DropAt, Gestures, HoverLead, ItemsOut, PendingDrop, Rename, RowPreview, RowState, ShownRow,
 };
 use crate::contract::cx::{BodyCx, CxCore, Pointer as _};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
@@ -517,6 +517,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let fit = self.header.fit.as_ref().map(|(column, _)| column.clone());
         let mut fit_widest = 0.0_f32;
         let aligns = self.header.aligns();
+        // The dragged rows' shapes, for the see-through copy a drag that shows its rows paints under the pointer.
+        let mut copy = super::row_copy::RowCopy::<C::Key>::of(&ctx, id, comp.items().drag_preview == RowPreview::Rows);
         let place_rows = |ui: &mut Ui| {
             // The body parts and paint under the rows, in the rows' space: before the rows, so the rows stack over them.
             crate::primitives::sensing::place_body_parts(ui, id, false);
@@ -709,10 +711,12 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     members.push(Member { at, key, item, row, clip, flags, position, renaming: state.renaming, openers, shown });
                     continue;
                 };
+                let copied = copy.mark(&ctx, row_ui.layer_id(), &key);
                 let out = match tip {
                     Some(tip) => item.show_at_with_tip(&mut row_ui, leaf, tip),
                     None => item.show_at(&mut row_ui, leaf),
                 };
+                copy.take(&ctx, row_ui.layer_id(), copied, leaf, clip);
                 if row_focus && state.lead {
                     let clip = row_ui.clip_rect();
                     let bounds = out.lead_focus_bounds().unwrap_or(leaf).intersect(clip);
@@ -749,7 +753,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             }
             if let Some((mut members_ui, installed)) = members_ui {
                 let base = (&ctx, id, rtl);
-                self.show_members(comp, &mut members_ui, cx, (base, &base_env), members, &mut shown_rows);
+                self.show_members(comp, &mut members_ui, cx, (base, &base_env), members, (&mut shown_rows, &mut copy));
                 Env::restore(&ctx, installed);
             }
             crate::primitives::sensing::place_body_parts(ui, id, true);
@@ -765,6 +769,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             }
             None => place_rows(ui),
         }
+        copy.paint(&ctx);
         if self.header.fit.is_some() {
             self.header.apply_fit(ui, &cx.core.env, fit_widest);
             self.take_column_events();
