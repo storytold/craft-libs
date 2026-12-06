@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 /// find counts as missing. It runs `ldconfig` once, on the caller's thread.
 #[cfg(target_os = "linux")]
 pub fn libraries_found(sonames: &[&str]) -> bool {
-    let cache = read_ldconfig();
+    let cache = read_ldconfig_bytes();
     let origin = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
     let dirs = search_dirs(std::env::var_os("LD_LIBRARY_PATH").as_deref(), origin.as_deref());
     found_in(sonames, cache.as_deref(), &dirs)
@@ -31,10 +31,10 @@ pub fn linker_cache_has(soname: &str) -> Option<bool> {
 /// `libraries_found` for a linker cache listing (`None` when there is none) and the directories
 /// to look in.
 #[cfg(target_os = "linux")]
-pub(crate) fn found_in(sonames: &[&str], cache: Option<&str>, dirs: &[PathBuf]) -> bool {
+pub(crate) fn found_in(sonames: &[&str], cache: Option<&[u8]>, dirs: &[PathBuf]) -> bool {
     let machine = elf_machine();
     sonames.iter().all(|lib| {
-        let cached = cache.is_some_and(|out| ldconfig_paths(out, lib, ldconfig_arch_tag()).any(|p| loadable(Path::new(p), machine)));
+        let cached = cache.is_some_and(|out| ldconfig_paths(out, lib, ldconfig_arch_tag()).any(|p| loadable(p, machine)));
         cached || dirs.iter().any(|d| loadable(&d.join(lib), machine))
     })
 }
@@ -59,43 +59,81 @@ pub(crate) fn elf_machine() -> Option<(u16, u8)> {
 }
 
 /// Whether `path` is an ELF shared object the loader could take for `machine` (any machine when
-/// `machine` is `None`). Empty or unreadable files and linker scripts are not.
+/// `machine` is `None`): this build's byte order, type `ET_DYN`, and at least one `PT_LOAD`
+/// segment. Empty or unreadable files, truncated headers and linker scripts are not.
 #[cfg(target_os = "linux")]
 pub(crate) fn loadable(path: &Path, machine: Option<(u16, u8)>) -> bool {
-    use std::io::Read as _;
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    /// Most program headers read; real libraries have a dozen or so.
+    const MAX_SEGMENTS: usize = 4096;
     if !path.is_file() {
         return false;
     }
-    let mut header = [0u8; 20];
+    let mut header = [0u8; 64];
     let Ok(mut file) = std::fs::File::open(path) else { return false };
-    if file.read_exact(&mut header).is_err() || header[..4] != *b"\x7fELF" {
+    if file.read_exact(&mut header[..20]).is_err() || header[..4] != *b"\x7fELF" {
         return false;
     }
-    let remaining = match header[4] {
-        1 => 32,
-        2 => 44,
+    let length = match header[4] {
+        1 => 52,
+        2 => 64,
         _ => return false,
     };
-    let mut rest = [0u8; 44];
-    if file.read_exact(&mut rest[..remaining]).is_err() {
-        return false;
-    }
-    let (kind, found) = match header[5] {
-        1 => (u16::from_le_bytes([header[16], header[17]]), u16::from_le_bytes([header[18], header[19]])),
-        2 => (u16::from_be_bytes([header[16], header[17]]), u16::from_be_bytes([header[18], header[19]])),
+    let little = match header[5] {
+        1 => true,
+        2 => false,
         _ => return false,
     };
-    if kind != 3 {
+    if little != cfg!(target_endian = "little") || file.read_exact(&mut header[20..length]).is_err() {
         return false;
     }
-    let Some((e_machine, class)) = machine else { return true };
-    header[4] == class && found == e_machine
+    let u16_at = |at: usize| {
+        let b = [header[at], header[at + 1]];
+        if little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+    };
+    let u32_at = |bytes: &[u8]| {
+        let b = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        if little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    };
+    if u16_at(16) != 3 {
+        return false;
+    }
+    if let Some((e_machine, class)) = machine
+        && (header[4] != class || u16_at(18) != e_machine)
+    {
+        return false;
+    }
+    let (phoff, entry_len, count) = if header[4] == 1 {
+        (u64::from(u32_at(&header[28..32])), usize::from(u16_at(42)), usize::from(u16_at(44)))
+    } else {
+        let b: [u8; 8] = [header[32], header[33], header[34], header[35], header[36], header[37], header[38], header[39]];
+        (if little { u64::from_le_bytes(b) } else { u64::from_be_bytes(b) }, usize::from(u16_at(54)), usize::from(u16_at(56)))
+    };
+    if count == 0 || count > MAX_SEGMENTS || entry_len != if header[4] == 1 { 32 } else { 56 } || file.seek(SeekFrom::Start(phoff)).is_err() {
+        return false;
+    }
+    let mut table = vec![0u8; entry_len * count];
+    if file.read_exact(&mut table).is_err() {
+        return false;
+    }
+    table.chunks_exact(entry_len).any(|entry| u32_at(entry) == 1)
 }
 
-/// The paths `ldconfig -p` output lists for `soname` and `arch_tag`, from each line's `=> path`.
+/// The paths `ldconfig -p` output lists for `soname` and `arch_tag`, from each line's `=> path`,
+/// with the path's bytes as they are. Entries under `glibc-hwcaps` are left out: the loader takes
+/// one only when the same library also has a plain entry.
 #[cfg(target_os = "linux")]
-pub(crate) fn ldconfig_paths<'a>(output: &'a str, soname: &'a str, arch_tag: Option<&'a str>) -> impl Iterator<Item = &'a str> {
-    output.lines().filter(move |line| ldconfig_has(line, soname, arch_tag)).filter_map(|line| line.split_once("=> ").map(|(_, p)| p.trim()))
+pub(crate) fn ldconfig_paths<'a>(output: &'a [u8], soname: &'a str, arch_tag: Option<&'a str>) -> impl Iterator<Item = &'a Path> {
+    use std::os::unix::ffi::OsStrExt as _;
+    output.split(|b| *b == b'\n').filter_map(move |line| {
+        let at = line.windows(3).position(|w| w == b"=> ")?;
+        let head = std::str::from_utf8(&line[..at]).ok()?;
+        if !ldconfig_has(head, soname, arch_tag) {
+            return None;
+        }
+        let path = line[at + 3..].trim_ascii();
+        (!path.windows(14).any(|w| w == b"/glibc-hwcaps/")).then(|| Path::new(std::ffi::OsStr::from_bytes(path)))
+    })
 }
 
 /// The `ldconfig -p` architecture tag for this build, when it is one we can tell apart from a
@@ -115,9 +153,6 @@ fn ldconfig_arch_tag() -> Option<&'static str> {
 // pc: apps/photocraft/src/linux_libs.rs:97 ldconfig_has
 pub(crate) fn ldconfig_has(output: &str, soname: &str, arch_tag: Option<&str>) -> bool {
     output.lines().any(|line| {
-        if line.split_once("=>").is_some_and(|(_, path)| path.contains("/glibc-hwcaps/")) {
-            return false;
-        }
         let Some((name, rest)) = line.trim_start().split_once(' ') else { return false };
         if name != soname {
             return false;
@@ -139,10 +174,14 @@ pub(crate) fn ldconfig_output_is_valid(output: &str) -> bool {
 /// untranslated form the parser reads; `None` when none runs or the output isn't a listing.
 // pc: apps/photocraft/src/linux_libs.rs:247 read_ldconfig, :270 cached
 fn read_ldconfig() -> Option<String> {
+    read_ldconfig_bytes().map(|out| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// [`read_ldconfig`]'s listing as bytes, so the paths in it keep any bytes that aren't UTF-8.
+fn read_ldconfig_bytes() -> Option<Vec<u8>> {
     ["/sbin/ldconfig", "/usr/sbin/ldconfig", "ldconfig"].into_iter().find_map(|cmd| {
         let out = std::process::Command::new(cmd).arg("-p").env("LC_ALL", "C").output().ok().filter(|out| out.status.success())?;
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        ldconfig_output_is_valid(&text).then_some(text)
+        ldconfig_output_is_valid(&String::from_utf8_lossy(&out.stdout)).then_some(out.stdout)
     })
 }
 
@@ -175,7 +214,7 @@ pub(crate) fn search_dirs(ld_library_path: Option<&std::ffi::OsStr>, origin: Opt
                 remaining = &remaining[1..];
             }
         }
-        (!expanded.contains(&b'$')).then(|| PathBuf::from(OsStr::from_bytes(&expanded)))
+        Some(PathBuf::from(OsStr::from_bytes(&expanded)))
     };
     let mut dirs: Vec<PathBuf> = match ld_library_path {
         Some(list) if !list.is_empty() => list.as_bytes().split(|b| *b == b':' || *b == b';').filter_map(entry).collect(),

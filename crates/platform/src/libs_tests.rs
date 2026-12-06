@@ -33,13 +33,94 @@ mod linux {
     use crate::libs::{elf_machine, found_in, ldconfig_has, ldconfig_paths, loadable, search_dirs};
     use crate::temp::TempDir;
 
-    /// This returns a full little-endian ELF header with `class` (1 or 2), `machine`, and type `ET_DYN`.
+    /// This returns a little-endian ELF shared object with `class` (1 or 2) and `machine`: a full
+    /// header of type `ET_DYN` and one `PT_LOAD` program header right after it.
     fn elf(class: u8, machine: u16) -> Vec<u8> {
+        with_segments(class, machine, &[1])
+    }
+
+    /// An ELF header like [`elf`]'s followed by one program header of each type in `segments`.
+    fn with_segments(class: u8, machine: u16, segments: &[u32]) -> Vec<u8> {
         let mut h = b"\x7fELF".to_vec();
-        h.extend([class, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0]);
-        h.extend(machine.to_le_bytes());
-        h.resize(if class == 1 { 52 } else { 64 }, 0);
+        let data = if cfg!(target_endian = "little") { 1 } else { 2 };
+        h.extend([class, data, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        h.extend(3u16.to_ne_bytes());
+        h.extend(machine.to_ne_bytes());
+        let (header_len, entry_len) = if class == 1 { (52usize, 32usize) } else { (64, 56) };
+        h.resize(header_len, 0);
+        let count = segments.len() as u16;
+        if class == 1 {
+            h[28..32].copy_from_slice(&(header_len as u32).to_ne_bytes());
+            h[42..44].copy_from_slice(&(entry_len as u16).to_ne_bytes());
+            h[44..46].copy_from_slice(&count.to_ne_bytes());
+        } else {
+            h[32..40].copy_from_slice(&(header_len as u64).to_ne_bytes());
+            h[54..56].copy_from_slice(&(entry_len as u16).to_ne_bytes());
+            h[56..58].copy_from_slice(&count.to_ne_bytes());
+        }
+        for kind in segments {
+            let start = h.len();
+            h.resize(start + entry_len, 0);
+            h[start..start + 4].copy_from_slice(&kind.to_ne_bytes());
+        }
         h
+    }
+
+    #[test]
+    fn a_shared_object_needs_a_loadable_segment() {
+        let dir = TempDir::new("craft-libs-segments").unwrap();
+        let path = dir.path().join("libsegments.so.1");
+        for (class, machine) in [(1, 3), (2, 62)] {
+            for machine_wanted in [Some((machine, class)), None] {
+                std::fs::write(&path, with_segments(class, machine, &[])).unwrap();
+                assert!(!loadable(&path, machine_wanted), "no program headers");
+                std::fs::write(&path, with_segments(class, machine, &[2, 4])).unwrap();
+                assert!(!loadable(&path, machine_wanted), "no PT_LOAD segment");
+                std::fs::write(&path, with_segments(class, machine, &[2, 1])).unwrap();
+                assert!(loadable(&path, machine_wanted), "a PT_LOAD after another segment counts");
+                let mut odd = with_segments(class, machine, &[1]);
+                let at = if class == 1 { 42 } else { 54 };
+                odd[at..at + 2].copy_from_slice(&8u16.to_ne_bytes());
+                std::fs::write(&path, odd).unwrap();
+                assert!(!loadable(&path, machine_wanted), "a program header of the wrong size");
+            }
+        }
+    }
+
+    #[test]
+    fn a_library_in_the_other_byte_order_is_not_loadable() {
+        let dir = TempDir::new("craft-libs-endian").unwrap();
+        let path = dir.path().join("libendian.so.1");
+        let mut header = elf(2, 62);
+        header[5] = if cfg!(target_endian = "little") { 2 } else { 1 };
+        for range in [16..18, 18..20, 32..40, 54..56, 56..58, 64..68] {
+            header[range].reverse();
+        }
+        std::fs::write(&path, &header).unwrap();
+        assert!(!loadable(&path, Some((62, 2))));
+        assert!(!loadable(&path, None));
+    }
+
+    #[test]
+    fn cache_paths_keep_non_utf8_bytes() {
+        let Some((machine, class)) = elf_machine() else { return };
+        let dir = TempDir::new("craft-libs-bytes").unwrap();
+        let folder = dir.path().join(OsStr::from_bytes(b"lib\xff"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let lib = folder.join("libbytes.so.1");
+        std::fs::write(&lib, elf(class, machine)).unwrap();
+        let tag = if cfg!(target_arch = "x86_64") { "libc6,x86-64" } else { "libc6,AArch64" };
+        let mut cache = format!("1 libs found in cache\n\tlibbytes.so.1 ({tag}) => ").into_bytes();
+        cache.extend_from_slice(lib.as_os_str().as_bytes());
+        cache.push(b'\n');
+        assert!(found_in(&["libbytes.so.1"], Some(&cache), &[]));
+    }
+
+    #[test]
+    fn a_dollar_sign_in_the_program_folder_is_kept() {
+        let origin = Path::new("/opt/a$b/bin");
+        let dirs = search_dirs(Some(OsStr::new("$ORIGIN/../lib:/b")), Some(origin));
+        assert_eq!(dirs[..2], ["/opt/a$b/bin/../lib", "/b"].map(PathBuf::from));
     }
 
     #[test]
@@ -117,15 +198,16 @@ mod linux {
         std::fs::write(&optimized, elf(class, machine)).unwrap();
         let tag = if cfg!(target_arch = "x86_64") { "libc6,x86-64" } else { "libc6,AArch64" };
         let mut cache = format!("2 libs found in cache\n\tlibfound.so.1 ({tag}) => {}\n", optimized.display());
-        assert!(!ldconfig_has(&cache, "libfound.so.1", None));
-        assert_eq!(ldconfig_paths(&cache, "libfound.so.1", None).count(), 0);
-        assert!(!found_in(&["libfound.so.1"], Some(&cache), &[]));
+        // The linker cache's own answer still lists it (the file dialog probe relies on that).
+        assert!(ldconfig_has(&cache, "libfound.so.1", None));
+        assert_eq!(ldconfig_paths(cache.as_bytes(), "libfound.so.1", None).count(), 0);
+        assert!(!found_in(&["libfound.so.1"], Some(cache.as_bytes()), &[]));
         let plain = dir.path().join("libfound.so.1");
         std::fs::write(&plain, elf(class, machine)).unwrap();
         cache.push_str(&format!("\tlibfound.so.1 ({tag}) => {}\n", plain.display()));
         assert!(ldconfig_has(&cache, "libfound.so.1", None));
-        assert_eq!(ldconfig_paths(&cache, "libfound.so.1", None).collect::<Vec<_>>(), [plain.to_str().unwrap()]);
-        assert!(found_in(&["libfound.so.1"], Some(&cache), &[]));
+        assert_eq!(ldconfig_paths(cache.as_bytes(), "libfound.so.1", None).collect::<Vec<_>>(), [plain.as_path()]);
+        assert!(found_in(&["libfound.so.1"], Some(cache.as_bytes()), &[]));
     }
 
     #[test]
@@ -163,15 +245,15 @@ mod linux {
         let tag = if cfg!(target_arch = "x86_64") { "libc6,x86-64" } else { "libc6,AArch64" };
         let cache =
             format!("2 libs found in cache\n\tlibcached.so.1 ({tag}) => {}\n\tlibgone.so.1 ({tag}) => /nonexistent/libgone.so.1\n", lib.display());
-        assert!(found_in(&["libcached.so.1"], Some(&cache), &[]));
-        assert!(!found_in(&["libgone.so.1"], Some(&cache), &[]), "a library removed since the cache was built is missing");
+        assert!(found_in(&["libcached.so.1"], Some(cache.as_bytes()), &[]));
+        assert!(!found_in(&["libgone.so.1"], Some(cache.as_bytes()), &[]), "a library removed since the cache was built is missing");
     }
 
     #[test]
     fn cache_lines_give_their_paths() {
-        let paths: Vec<_> = ldconfig_paths(CACHE, "libX11.so.6", Some("x86-64")).collect();
-        assert_eq!(paths, ["/lib/x86_64-linux-gnu/libX11.so.6"]);
-        assert_eq!(ldconfig_paths(CACHE, "libX11.so.6", Some("AArch64")).count(), 0);
+        let paths: Vec<_> = ldconfig_paths(CACHE.as_bytes(), "libX11.so.6", Some("x86-64")).collect();
+        assert_eq!(paths, [Path::new("/lib/x86_64-linux-gnu/libX11.so.6")]);
+        assert_eq!(ldconfig_paths(CACHE.as_bytes(), "libX11.so.6", Some("AArch64")).count(), 0);
     }
 
     #[test]
