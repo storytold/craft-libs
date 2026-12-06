@@ -1035,7 +1035,17 @@ impl<'a> ClipLane<'a> {
             && !matches!(self.tool, TimelineTool::Hand | TimelineTool::Zoom)
             && (clip.is_some() || track_select.is_some());
         if !gestures {
-            *cx.press_slot::<Pressed>() = None;
+            // A gesture under way whose lane locked, or whose tool changed, mid-drag ends as cancelled: the host
+            // holds its begin open until it hears the close.
+            let running = cx.press_slot::<Pressed>().take().is_some()
+                && matches!(phase, PressPhase::Drag { .. } | PressPhase::Release { click: false, .. } | PressPhase::Cancel { .. });
+            if running {
+                let reason = match phase {
+                    PressPhase::Cancel { reason, .. } => reason,
+                    _ => PressCancel::Disabled,
+                };
+                events.step = Some(LaneStep::Cancel(reason));
+            }
         }
         if start.button == PointerButton::Middle || (start.button == PointerButton::Primary && self.tool == TimelineTool::Hand) {
             run_pan(cx, phase, events);
@@ -1439,7 +1449,9 @@ impl<'a> ClipLane<'a> {
     /// a cancelled press cancels it. A read-only or disabled lane edits nothing.
     fn own_edit(step: LaneStep, cx: &mut Cx<'_, Self>) -> Option<EditEvent<ClipEdit>> {
         if cx.resolved.read_only || !cx.resolved.enabled {
-            return None;
+            // A gesture the lane began before it turned read-only or disabled still ends, as cancelled.
+            let (id, before) = cx.press_slot::<OwnGesture>().take().and_then(|gesture| Some((gesture.id?, gesture.before)))?;
+            return Some(EditEvent::cancel(id, PressCancel::Disabled.into(), before.map(Mixed::Same)));
         }
         let held = cx.press_slot::<OwnGesture>().clone();
         let running = held.as_ref().and_then(|gesture| Some((gesture.id?, gesture.before.clone()?, gesture.now.clone()?)));
