@@ -914,6 +914,8 @@ fn a_tool_that_takes_the_press_lends_the_pointer_where_it_says() {
         let (want, owner) = if lends { (CursorIcon::Crosshair, "command") } else { (CursorIcon::Default, "main") };
         assert_eq!(*rig.cursor.borrow(), Some(Cursor::System(want)), "lends {lends}: the cursor is the {owner} tool's");
         assert!(rig.calls().iter().any(|call| *call == format!("{owner} hover")), "lends {lends}: {:?}", rig.calls());
+        let (main_pass, command_pass) = (rig.main.borrow().pass_time, rig.command.borrow().pass_time);
+        assert_eq!(command_pass == main_pass, lends, "lends {lends}: a lent stand-in is brought up to the pass first");
         rig.log.borrow_mut().clear();
         rig.fixture.frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]);
         let calls: Vec<String> = rig.calls().into_iter().filter(|call| !call.ends_with("hover")).collect();

@@ -710,26 +710,7 @@ impl<'m> ToolHost<'m> {
             gesture_lines: None,
         };
         run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
-        run.hover_scrolls = run.pick_as(None).autoscrolls_on_hover();
-        // With no gesture and no momentary tool, a held stand-in key makes the stand-in the tool of hover, cursor,
-        // paint and keys while the selected tool does not take a primary press, or lends the pointer where it is
-        // (`CanvasTool::lends`, asked after `each_pass` brought the tool up to this pass).
-        let lent = if run.state.gesture.is_none() && momentary_tool.is_none() {
-            let lends = !takes_primary || {
-                let cx = run.context(hover_pointer(&input, pass.press));
-                run.pick_as(None).lends(&cx)
-            };
-            [StandInKey::Command, StandInKey::Alt].into_iter().find(|key| {
-                let set = match key {
-                    StandInKey::Command => run.command.is_some(),
-                    StandInKey::Alt => run.alt.is_some(),
-                };
-                lends && set && held_at(*key, input.mods)
-            })
-        } else {
-            None
-        };
-        run.lent = lent;
+        run.lend(hover_pointer(&input, pass.press), takes_primary);
         run.glide();
         if disabled {
             run.cancel(CancelReason::Dismissed);
@@ -749,7 +730,7 @@ impl<'m> ToolHost<'m> {
             run.keys(&ctx, pass.id, env.direction.is_rtl());
             run.menu_key();
         }
-        let Run { mut response, mut requests, momentary: momentary_tool, hovered, answered, gesture_lines, .. } = run;
+        let Run { mut response, mut requests, momentary: momentary_tool, lent, hovered, answered, gesture_lines, .. } = run;
         keep_gesture_box(&mut state, &mut requests, answered, gesture_lines);
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
@@ -1186,7 +1167,8 @@ struct Run<'a, 't> {
     /// The gesture whose press, release or cancel is being delivered: the gesture is already out of the state, or not
     /// yet in it.
     ending: Option<GestureId>,
-    /// The tool autoscrolls on hover, in its state after `each_pass`.
+    /// The tool of hover (the lent stand-in, else the tool in effect) autoscrolls on hover, in its state after
+    /// `each_pass`.
     hover_scrolls: bool,
     /// The tool had a hover over the canvas this pass: its tip request, or none, replaces the standing tip.
     hovered: bool,
@@ -1365,6 +1347,30 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let band = self.env.tokens.size.hit.edge.min(rect.width().min(rect.height()) / 4.0);
         let past = pos - rect.shrink(band).clamp(pos);
         (past != Vec2::ZERO).then_some(past)
+    }
+
+    /// With no gesture and no momentary tool, a held stand-in key makes the stand-in the tool of hover, cursor, paint
+    /// and keys while the selected tool does not take a primary press, or lends the pointer where it is
+    /// (`CanvasTool::lends`, asked after `each_pass` brought the tool up to this pass). A lent stand-in is brought up to
+    /// the pass too, and its hover policy is the one that scrolls.
+    fn lend(&mut self, pointer: Option<ToolPointer>, takes_primary: bool) {
+        if self.state.gesture.is_none() && self.momentary.is_none() {
+            let lends = !takes_primary || {
+                let cx = self.context(pointer);
+                self.pick_as(None).lends(&cx)
+            };
+            self.lent = [StandInKey::Command, StandInKey::Alt].into_iter().find(|key| {
+                let set = match key {
+                    StandInKey::Command => self.command.is_some(),
+                    StandInKey::Alt => self.alt.is_some(),
+                };
+                lends && set && held_at(*key, self.mods)
+            });
+        }
+        if self.lent.is_some() {
+            self.call(pointer, |tool, cx| tool.each_pass(cx));
+        }
+        self.hover_scrolls = self.pick_as(self.lent).autoscrolls_on_hover();
     }
 
     /// Advances the glide of a momentary Hand that is not the tool of this pass.
