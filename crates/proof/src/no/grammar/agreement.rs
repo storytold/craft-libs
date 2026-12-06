@@ -20,6 +20,14 @@
 //!   common and neuter forms (`ny`/`nytt`, `stor`/`stort`). Adjectives whose forms coincide or
 //!   are irregular (`liten`, words in `-ig`) are left out: a false correction there is likelier
 //!   than a real one.
+//! - **A distributive quantifier agreeing with its noun** (`hver bøker` → `hver bok`, `hvert
+//!   problemer` → `hvert problem`; Nynorsk `kvar`/`kvart`): `hver`/`hvert` take a singular noun,
+//!   of the gender the ending gives, read the same way as the definite-form check, but from a
+//!   noun's own indefinite plural (`-er`): `biler` (common or neuter) is `bil` plural.
+//! - **A possessive before the noun** (`sin romaner` → `sine romaner`): the same agreement as
+//!   the possessive after a definite noun, in the other word order and against an indefinite
+//!   noun. Only the possessive itself is judged, directly before the noun; an adjective between
+//!   them (`sin fine bil`) isn't, so the rule stays quiet there rather than risk a wrong fix.
 
 use super::{FUNCTION_WORDS, Variety, issue, same_case, say};
 use crate::affix::AffixDict;
@@ -90,6 +98,89 @@ fn articles(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &
             &format!("Artikkelen må ha same kjønn som substantivet: «{first}»"),
         );
         out.push(issue(*a0, *b1, message, suggestions, lang));
+    }
+}
+
+/// The category 0/1/2 an indefinite noun `w` takes ([`POSSESSIVES`]' and [`QUANTIFIER_PAIRS`]'
+/// index), with the gender that decided it (always the noun's own, even for the plural): common
+/// singular, neuter singular, or plural, read the same way as [`gender`], but from the noun's own
+/// indefinite plural suffix (`-er`, either gender) instead of a definite one. `None` for a noun of
+/// both genders, neither, or capitalized ([`gender`] itself refuses those).
+fn indefinite_form(w: &str, d: &AffixDict) -> Option<(usize, Gender)> {
+    if let Some(base) = w.strip_suffix("er")
+        && let Some(g) = gender(base, d)
+    {
+        return Some((2, g));
+    }
+    gender(w, d).map(|g| (if g == Gender::Common { 0 } else { 1 }, g))
+}
+
+/// Quantifiers with a common and a neuter singular form, both varieties (`hver`/`hvert`,
+/// Nynorsk `kvar`/`kvart`). No plural form of their own: a plural noun is always wrong after one.
+const QUANTIFIER_PAIRS: &[(&str, &str)] = &[("hver", "hvert")];
+const QUANTIFIER_PAIRS_NN: &[(&str, &str)] = &[("kvar", "kvart")];
+
+/// `hvert problemer` → `hvert problem`.
+fn quantifier_number(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &AffixDict, out: &mut Vec<Issue>) {
+    let pairs: &[(&str, &str)] = if v == Variety::Nynorsk { QUANTIFIER_PAIRS_NN } else { QUANTIFIER_PAIRS };
+    for pair in ws.windows(2) {
+        let [(a0, b0), (a1, b1)] = pair else { continue };
+        let (Some(w0), Some(gap), Some(w1)) = (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1)) else { continue };
+        if gap != " " || FUNCTION_WORDS.contains(&w1) || is_present_verb(w1, d) {
+            continue;
+        }
+        let lower0 = w0.to_lowercase();
+        let Some((q, written)) = pairs.iter().find_map(|q @ (c, n)| {
+            if *c == lower0 {
+                Some((q, 0))
+            } else if *n == lower0 {
+                Some((q, 1))
+            } else {
+                None
+            }
+        }) else {
+            continue;
+        };
+        let Some((noun, g)) = indefinite_form(w1, d) else { continue };
+        if noun == written {
+            continue;
+        }
+        let correct_quantifier = if g == Gender::Common { q.0 } else { q.1 };
+        let correct_noun = if noun == 2 { w1.strip_suffix("er").unwrap_or(w1) } else { w1 };
+        let fixed = format!("{} {correct_noun}", same_case(w0, correct_quantifier));
+        let message = say(
+            v,
+            &format!("Kvantoren må samsvare med substantivet i kjønn og tall: «{fixed}»"),
+            &format!("Kvantoren må samsvara med substantivet i kjønn og tal: «{fixed}»"),
+        );
+        out.push(issue(*a0, *b1, message, vec![fixed], lang));
+    }
+}
+
+/// `sin romaner` → `sine romaner`: a possessive directly before an indefinite noun agrees with
+/// it, like [`possessives`] but in the other word order. An adjective between them isn't judged.
+fn prenominal_possessives(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &AffixDict, out: &mut Vec<Issue>) {
+    for pair in ws.windows(2) {
+        let [(a0, b0), (a1, b1)] = pair else { continue };
+        let (Some(w0), Some(gap), Some(w1)) = (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1)) else { continue };
+        if gap != " " || FUNCTION_WORDS.contains(&w1) || is_present_verb(w1, d) {
+            continue;
+        }
+        let lower0 = w0.to_lowercase();
+        let Some((person, written)) = POSSESSIVES.iter().find_map(|p| p.iter().position(|f| *f == lower0).map(|i| (p, i))) else {
+            continue;
+        };
+        let Some((wanted, _)) = indefinite_form(w1, d) else { continue };
+        if wanted == written {
+            continue;
+        }
+        let Some(fixed) = person.get(wanted).map(|f| same_case(w0, f)) else { continue };
+        let message = say(
+            v,
+            &format!("Eiendomsordet må samsvare med substantivet: «{fixed} {w1}»"),
+            &format!("Eigedomsordet må samsvara med substantivet: «{fixed} {w1}»"),
+        );
+        out.push(issue(*a0, *b0, message, vec![fixed], lang));
     }
 }
 
@@ -263,4 +354,6 @@ pub(super) fn check(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
     possessives(text, ws, v, lang, d, out);
     definiteness(text, ws, v, lang, d, out);
     adjective_gender(text, ws, v, lang, d, out);
+    quantifier_number(text, ws, v, lang, d, out);
+    prenominal_possessives(text, ws, v, lang, d, out);
 }

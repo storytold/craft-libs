@@ -32,6 +32,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   list of common regular adjectives (`ny`/`nytt`, `stor`/`stort`...) agree with the noun's gender together (`et ny
   bil` → `en ny bil`, `en gammelt hus` → `et gammelt hus`). Checked against Microsoft's public description of its
   Bokmål checker's noun-phrase categories; no wording or examples taken from it.
+- Norwegian noun-phrase agreement, number: a distributive quantifier agrees with its noun in gender and number
+  (`hvert problemer` → `hvert problem`, `hver biler` → `hver bil`; Nynorsk `kvar`/`kvart`), and a possessive directly
+  before an indefinite noun agrees with it (`sin romaner` → `sine romaner`), read the same way as the gender check but
+  from the noun's own indefinite plural (`-er`, either gender) instead of a definite form. An adjective between a
+  possessive and its noun isn't judged.
 - `AffixDict::is_listed`: is a word a stem or an affixed form the dictionary lists, without compounding?
 - `ProofLang::from_tag` reads `no`, `nor` and `nob` as Bokmål and `nno` as Nynorsk, keeping the region (`no-NO` →
   `nb-no`), so older documents reach the `nb` and `nn` packs instead of looking for a `no` one. Bokmål still finds a

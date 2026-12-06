@@ -377,3 +377,36 @@ fn the_article_and_adjective_agree_with_the_nouns_gender() {
         assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
     }
 }
+
+#[test]
+fn a_quantifier_agrees_with_its_noun_in_gender_and_number() {
+    for (text, lang, covered, fix) in [
+        ("Vi har løst hvert problemer.", nb(), "hvert problemer", "hvert problem"),
+        ("Hver biler ble solgt.", nb(), "Hver biler", "Hver bil"),
+        ("Han leste hvert bil.", nb(), "hvert bil", "hver bil"),
+        ("Ho las kvart bil.", nn(), "kvart bil", "kvar bil"),
+    ] {
+        let found = agreement(text, lang);
+        assert!(found.iter().any(|(c, f)| c == covered && f.first().map(String::as_str) == Some(fix)), "{text}: {found:?}");
+    }
+    for text in
+        ["Vi har løst hvert problem.", "Hver bil er fin.", "Hvert hus er stort.", "Hver er fin.", "Vi har hvert flere.", "Hvert hopper er stort."]
+    {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+}
+
+#[test]
+fn a_prenominal_possessive_agrees_with_its_noun() {
+    for (text, lang, covered, fix) in [
+        ("Hun er kjent for sin romaner.", nb(), "sin", "sine"),
+        ("Dei las sitt romaner.", nb(), "sitt", "sine"),
+        ("Sin romaner solgte godt.", nb(), "Sin", "Sine"),
+    ] {
+        let found = agreement(text, lang);
+        assert!(found.iter().any(|(c, f)| c == covered && f.first().map(String::as_str) == Some(fix)), "{text}: {found:?}");
+    }
+    for text in ["Min bil er fin.", "Sitt hus er stort.", "Sine biler er fine.", "Sin er fin.", "Sitt flere er stort.", "Sitt hopper er stort."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+}

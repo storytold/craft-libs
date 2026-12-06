@@ -2,7 +2,8 @@
 //! tests (not taken from any real dictionary). It compounds by flag (`Z`), so it accepts
 //! `fotsekk` by compounding while listing only some compounds itself (`fotball`, `datamaskin`,
 //! `barnehage`, `stormann`, `fritid`, `lesebok`, `engang`), a few verb forms for the `å`/`og`
-//! tests, and common (`A`, `C`) and neuter (`B`, `D`) nouns for the agreement tests.
+//! tests, and common (`A`, `C`) and neuter (`B`, `D`, `E`) nouns for the agreement tests (`E`
+//! also gives an indefinite `-er` plural, for a neuter noun that takes one, like `problem`).
 
 use crate::affix::AffixDict;
 
@@ -25,9 +26,13 @@ SFX D Y 3
 SFX D 0 t .
 SFX D 0 r .
 SFX D 0 ne .
+SFX E Y 3
+SFX E 0 et .
+SFX E 0 ene .
+SFX E 0 er .
 ";
 
-const DIC: &str = "68
+const DIC: &str = "69
 fot/AZ
 ball/AZ
 fotball/A
@@ -76,7 +81,7 @@ se
 helle
 kaffe
 hager
-romaner
+roman/A
 skrive
 skriver
 kaster
@@ -96,6 +101,7 @@ hopper
 hopperen
 flere
 fleren
+problem/E
 ";
 
 pub(super) fn dictionary() -> AffixDict {
