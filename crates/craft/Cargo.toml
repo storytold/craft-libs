@@ -245,6 +245,7 @@ craft-tablet = { workspace = true, optional = true }
 craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
+craft-asr = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -328,6 +329,10 @@ ai-core = ["dep:craft-ai-core"]
 android-res = ["dep:craft-android-res"]
 
 anicraft-format = ["dep:craft-anicraft-format"]
+
+asr = ["dep:craft-asr"]
+asr-candle = ["asr", "craft-asr/candle"]
+asr-download = ["asr", "craft-asr/download"]
 
 assuan = ["dep:craft-assuan"]
 

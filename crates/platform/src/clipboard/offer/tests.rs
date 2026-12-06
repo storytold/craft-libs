@@ -257,6 +257,16 @@ fn lookups_list_the_offer_once_and_take_the_platforms_own_answer() {
     assert_eq!(listed, 1);
 }
 
+// EPS is offered as available only where it is read: another platform's format of that name does not enable Paste.
+#[test]
+fn eps_is_available_only_on_macos() {
+    use super::held;
+    use crate::clipboard::types::EPS;
+
+    let mut offered = None;
+    assert_eq!(held(EPS, None, &mut offered, || vec!["application/postscript".to_owned()]), cfg!(target_os = "macos"));
+}
+
 // A Wayland offer serves the copy's text under every plain-text name, never its HTML or SVG
 // markup, and a picture with SVG but no text offers no plain text at all.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -294,4 +304,16 @@ fn property_reads_must_be_whole_and_capped() {
     assert!(!complete(11, 0, 10), "over the cap");
     assert!(!complete(8, 4, 10), "more left to read");
     assert!(complete(0, 0, 0));
+}
+
+// On macOS, EPS another app copied is read from the system's EPS type, and that type is listed as
+// EPS among the formats on offer.
+#[test]
+fn macos_reads_eps_under_its_pasteboard_type() {
+    use super::pasteboard::{mime, pasteboard_type};
+    use crate::clipboard::types::{EPS, PDF, SVG};
+    assert_eq!(pasteboard_type(EPS), Some("com.adobe.encapsulated-postscript"));
+    assert_eq!(mime("com.adobe.encapsulated-postscript"), Some(EPS));
+    assert_eq!(pasteboard_type(PDF), Some("com.adobe.pdf"));
+    assert_eq!(pasteboard_type(SVG), Some("public.svg-image"));
 }
