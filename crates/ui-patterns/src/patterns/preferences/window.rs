@@ -319,7 +319,8 @@ impl<'a> PreferencesWindow<'a> {
             dialog = dialog.button_place(ButtonPlace::Side);
         }
         if !embedded {
-            dialog = dialog.viewport();
+            // A tool window's small title bar: the window is app-modal, a pane of settings rather than a document (#6023).
+            dialog = dialog.viewport_with(crate::runtime::windows::WindowSpec::tool());
         }
         if let Some(key) = remember {
             dialog = dialog.remember(key);
