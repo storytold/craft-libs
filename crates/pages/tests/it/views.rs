@@ -2987,3 +2987,28 @@ fn full_screen_shows_no_scroll_bars() {
     assert!(bars(false), "the view shows its scroll bars by default");
     assert!(!bars(true), "full screen shows none");
 }
+
+#[trial]
+fn detail_textures_are_evicted_when_zoom_returns_to_normal() {
+    let state = Rc::new(RefCell::new(state_with(|s| {
+        s.continuous = false;
+        s.fit = Fit::None;
+        s.zoom = 8.0;
+    })));
+    let resident = Rc::new(Cell::new(0_usize));
+    let (kept, seen) = (Rc::clone(&state), Rc::clone(&resident));
+    let pages = DemoPages::new(1);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = kept.borrow().clone();
+        let out = PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).show(ui, |_, _| ());
+        seen.set(out.resident_pictures());
+        *kept.borrow_mut() = now;
+    });
+    fixture.room(vec2(900.0, 600.0));
+    fixture.settle();
+    assert_eq!(resident.get(), 2, "zoomed past texture_side holds both the page and detail textures");
+
+    state.borrow_mut().zoom = 1.0;
+    fixture.settle();
+    assert_eq!(resident.get(), 1, "returning to normal zoom evicts the unused detail texture");
+}

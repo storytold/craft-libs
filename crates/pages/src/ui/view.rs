@@ -15,7 +15,7 @@ pub(crate) mod pictures;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use self::pictures::{PageMetrics, PagePictures, page_stores, picture_options};
+use self::pictures::{PageMetrics, PagePictures, detail_needed, page_stores, picture_options};
 use super::access::AccessDescriber;
 use crate::layout::{
     Fit, LayoutOptions, PageDisplay, PageSpacing, PagedLayout, SCREEN_POINTS_PER_POINT, ViewDefaults, ZOOM_RANGE, fit_scale, place_pages, shown_row,
@@ -29,7 +29,7 @@ use craft_ui::canvas::{
     PasteboardOutput, Rulers, ShownBars, Snap, ToolPass, ToolRegion, TurnAxis, canvas_space, pixel_aligned, tool_pass, wheel_turn, with_canvas_space,
 };
 use craft_ui::contract::{Bind, BodyCx, Held, Props as _, Show as _, ShowContainer as _};
-use craft_ui::primitives::textures::{Priority, TextureState, TextureStatistics, ThumbRequest, ThumbSource};
+use craft_ui::primitives::textures::{Priority, TextureState, TextureStatistics, ThumbRequest, ThumbSource, texture_side};
 use craft_ui::primitives::{EditorPurpose, PaintSlot};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{EditSet, NudgeMods};
@@ -480,8 +480,9 @@ pub struct PageView<'a> {
 }
 
 /// How far from the view, in view heights above and below it (and one view width either side), the page view keeps a
-/// page's picture once it has scrolled out: three, as WordCraft kept its page textures (#811).
-pub const PICTURE_REACH: f32 = 3.0;
+/// page's picture once it has scrolled out: one screen ahead and behind keeps nearby scrolling warm without pinning
+/// multiple offscreen HiDPI pages.
+pub const PICTURE_REACH: f32 = 1.0;
 
 impl<'a> PageView<'a> {
     /// A view named `label` of the pages of `source`, with `state` kept by the app between passes, on pages of the
@@ -1341,7 +1342,17 @@ fn run_pass(
         held_pages.sort_unstable();
         held_pages.dedup();
         thumbs.retain(&ctx, |page| held_pages.binary_search(page).is_ok());
-        details.retain(&ctx, |page| rows.contains(page));
+        let side = texture_side(&ctx);
+        let detail_pages: Vec<usize> = pages
+            .iter()
+            .filter_map(|placed| {
+                let (top, bottom) = placed.band;
+                let band = Rect::from_min_max(pos2(placed.rect.min.x, placed.rect.min.y + top), pos2(placed.rect.max.x, placed.rect.min.y + bottom))
+                    .intersect(cx.rect.intersect(ui.clip_rect()));
+                detail_needed(placed.rect, band, side, ppp).then_some(placed.page)
+            })
+            .collect();
+        details.retain(&ctx, |page| detail_pages.contains(page));
         // PLAN: assumed impl Add for TextureStatistics (pdf-canvas-w7)
         let textures = thumbs.cache().statistics(&ctx) + details.cache().statistics(&ctx);
         PaintSlot::reserve(&ui.painter_at(cx.rect)).extend(&ctx, bar_shapes);
