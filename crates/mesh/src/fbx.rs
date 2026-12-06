@@ -334,12 +334,17 @@ struct Packed<'a> {
 }
 
 impl Packed<'_> {
+    /// The size of the raw buffer the array is inflated into. A stream with more than `want`
+    /// bytes fails (`BufError`). Deflate expands at most 1032 times, so a short stream declaring
+    /// a large array does not reserve its declared size. An empty array still gets one byte of
+    /// room: given no room, zlib-rs inflates into a one-byte scratch buffer and returns Ok and
+    /// nothing for a stream of one byte.
+    fn room(&self) -> usize {
+        self.want.min(self.data.len().saturating_mul(1032)).max(1)
+    }
+
     fn inflate(&self) -> Result<Prop> {
-        // A stream with more than `want` bytes fails (`BufError`). Deflate expands at most 1032
-        // times, so a short stream declaring a large array does not reserve its declared size.
-        // An empty array still gets one byte of room: given no room, zlib-rs inflates into a
-        // one-byte scratch buffer and returns Ok and nothing for a stream of one byte.
-        let mut inflated = vec![0u8; self.want.min(self.data.len().saturating_mul(1032)).max(1)];
+        let mut inflated = vec![0u8; self.room()];
         let (raw, mut status) = zlib_rs::decompress_slice(&mut inflated, self.data, zlib_rs::InflateConfig::default());
         if raw.len() > self.want {
             status = zlib_rs::ReturnCode::BufError;
@@ -363,20 +368,54 @@ fn array(t: u8, raw: &[u8]) -> Prop {
     }
 }
 
-/// Inflate every array, on several threads when there are two or more and they are
-/// `parallel_from` compressed bytes or more; a single array is inflated on this thread. The
-/// results keep the arrays' order.
-fn inflate_all(arrays: &[Packed<'_>], parallel_from: usize) -> Vec<Result<Prop>> {
+/// Inflate every array, on several threads when there are two or more, they are `parallel_from`
+/// compressed bytes or more, and the raw buffers of all of them fit in `left` (the budget that is
+/// left, because every thread holds its raw buffer while the others run); a single array is
+/// inflated on this thread. The values keep the arrays' order. Inflating stops at a failing array;
+/// the error is the first by order, with the array's index.
+fn inflate_all(arrays: &[Packed<'_>], parallel_from: usize, left: usize) -> std::result::Result<Vec<Prop>, (usize, crate::Error)> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
-        if arrays.len() > 1 && arrays.iter().map(|a| a.data.len()).sum::<usize>() >= parallel_from {
-            return arrays.par_iter().map(Packed::inflate).collect();
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let raw = arrays.iter().fold(0usize, |sum, a| sum.saturating_add(a.room()));
+        if arrays.len() > 1 && arrays.iter().map(|a| a.data.len()).sum::<usize>() >= parallel_from && raw <= left {
+            // The lowest index that failed so far; a later array is not inflated. An array before
+            // it still is, so the first failure by order is always found.
+            let failed = AtomicUsize::new(usize::MAX);
+            let results: Vec<Option<Result<Prop>>> = arrays
+                .par_iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    if failed.load(Ordering::Relaxed) < i {
+                        return None;
+                    }
+                    let value = a.inflate();
+                    if value.is_err() {
+                        failed.fetch_min(i, Ordering::Relaxed);
+                    }
+                    Some(value)
+                })
+                .collect();
+            let mut values = Vec::with_capacity(arrays.len());
+            for (i, value) in results.into_iter().enumerate() {
+                match value {
+                    Some(Ok(value)) => values.push(value),
+                    Some(Err(e)) => return Err((i, e)),
+                    // Skipped only after a failure at a lower index, which is found first.
+                    None => break,
+                }
+            }
+            return Ok(values);
         }
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = parallel_from;
-    arrays.iter().map(Packed::inflate).collect()
+    let _ = (parallel_from, left);
+    let mut values = Vec::with_capacity(arrays.len());
+    for (i, a) in arrays.iter().enumerate() {
+        values.push(a.inflate().map_err(|e| (i, e))?);
+    }
+    Ok(values)
 }
 
 /// Inflate the compressed arrays of the top-level record just read (`read`) and put them in
@@ -402,16 +441,14 @@ fn inflate_deferred(read: Result<Option<Record>>, deferred: &Deferred<'_>, budge
             return Err(e);
         }
     };
-    let mut values = Vec::with_capacity(arrays.len());
-    for (a, value) in arrays.iter().zip(inflate_all(&arrays, parallel_from)) {
-        match value {
-            Ok(value) => values.push((a.at, value)),
-            Err(e) => {
-                budget.left.set(a.left);
-                return Err(e);
-            }
+    let values = match inflate_all(&arrays, parallel_from, budget.left.get()) {
+        Ok(values) => values,
+        Err((i, e)) => {
+            budget.left.set(arrays[i].left);
+            return Err(e);
         }
-    }
+    };
+    let values: Vec<(usize, Prop)> = arrays.iter().map(|a| a.at).zip(values).collect();
     put_arrays(&mut record, &mut 0, &mut values.into_iter().peekable());
     Ok(Some(record))
 }
@@ -556,6 +593,10 @@ impl<'a> Bin<'a, '_> {
                     1 => {
                         // Inflated with the record's other arrays once the record is read; the
                         // placeholder is replaced then.
+                        // The bookkeeping of each pending array is charged to the records: the
+                        // job, and its entries in the inflated results and in the places list.
+                        let pending = std::mem::size_of::<Packed>() + std::mem::size_of::<Result<Prop>>() + std::mem::size_of::<(usize, Prop)>();
+                        sub.records_budget.take(Some(pending), "its arrays")?;
                         let left = sub.budget.left.get();
                         sub.deferred.arrays.borrow_mut().push(Packed { at, t, want, data, left });
                         Prop::Ints(vec![])
