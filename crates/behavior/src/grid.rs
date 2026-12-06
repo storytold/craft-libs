@@ -157,7 +157,8 @@ impl GridCursor {
     /// The cell of the next child, whose measured size is `size`.
     pub fn cell(&mut self, size: Vec2) -> Rect {
         let count = self.columns.len().max(1);
-        let (column, row, start, top) = self.next_place();
+        let place @ (column, row, _, _) = self.next_place();
+        let cell = self.cell_at(size, place);
         self.next += 1;
         self.measured.columns.resize(count, 0.0);
         self.measured.columns[column] = self.measured.columns[column].max(size.x);
@@ -170,7 +171,20 @@ impl GridCursor {
         if let (Some(ColumnWidth::Content), Some(width)) = (self.columns.get(column), self.widths.get_mut(column)) {
             *width = width.max(size.x);
         }
-        let width = self.widths.get(column).copied().unwrap_or(size.x);
+        cell
+    }
+
+    /// The cell `cell` gives the next child, whose measured size is `size`, without taking it: the cursor does not move.
+    pub fn next_cell(&self, size: Vec2) -> Rect {
+        self.cell_at(size, self.next_place())
+    }
+
+    /// The cell at `place`, whose child's measured size is `size`.
+    fn cell_at(&self, size: Vec2, (column, row, start, top): (usize, usize, f32, f32)) -> Rect {
+        let width = match (self.columns.get(column), self.widths.get(column)) {
+            (Some(ColumnWidth::Content), Some(width)) => width.max(size.x),
+            (_, width) => width.copied().unwrap_or(size.x),
+        };
         let height = self.last_rows.get(row).copied().unwrap_or(size.y);
         let span = self.flow.span(start, width);
         Rect::from_min_size(Pos2::new(span.min.x, self.flow.rect().top() + top), Vec2::new(width, height))

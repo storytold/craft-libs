@@ -70,8 +70,13 @@ use std::sync::Arc;
 /// Its content is a layout room of its own, as a pane's is: the flow of the body around it (a column's sweep, a grid's
 /// cursor) does not reach in, so the room it is given reaches it only through its place. Its direct children go on with
 /// the flow the view stands in: the first one starts that flow when the view does, and each one keeps the gap a `Stack`
-/// body leaves before the view, so a section shown in the view stands where it stands shown without it. To the body
-/// around it the view is one unit, sized by its content's measure. In a shrinking `Row` it is a unit the row narrows
+/// body leaves before the view, so a section shown in the view stands where it stands shown without it. In a `Grid`
+/// cell they take the cell's width, and the view sits at the middle of its cell under `CellAlign::Center`, by the whole
+/// pixel, as a line shown there without the view does. In a wrapping `Row` the view goes on the next line when it does
+/// not fit the rest of its line, and makes its line at least as tall as itself; while all its direct children stay on
+/// the content's first line, they take the height of that line, at its middle when they are one line, as they do shown
+/// in the row without the view. To the body around it the view is one unit, sized by its content's measure. In a
+/// shrinking `Row` it is a unit the row narrows
 /// as it narrows a body unit: from what its content takes in no room down to what it takes with every leaf at its
 /// least. When the row narrows it, the width the row gives it is the room of its place; otherwise it shows as in no
 /// room, in the row's flow region. Its leaves fit the view's room, as they fit the room of a `Stack` the view is shown
@@ -162,18 +167,22 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         let id = lazy.id(ui, &env);
         let (key, follows) = Self::key(&ctx, &env, &props, show);
         let on_line = super::lazy::children_on_line(&ctx, &env, id, ui.is_sizing_pass());
+        let wrap_line = crate::layout::view_line(ui, &env, id);
         let shown = lazy.run_keyed((ui, env.clone()), std::any::type_name::<P>(), crate::runtime::lazy::Key::Memo(key), |ui, run| {
             // The content is a layout room of its own: the flow of the body around it does not reach in. It keeps how
             // that body sizes from its content, whether its leaves fit their room and which axis it shares among the
             // children that fill it (`Scoped::start_view_room`), so the view takes what its content used there, as the
             // same content shown without the view would.
-            // Its direct children go on with the flow the view stands in (`layout::open_view_flow`).
+            // Its direct children go on with the flow the view stands in (`layout::open_view_flow`), and take the width
+            // of the `Grid` cell it takes (`layout::view_cell_width`). While all stay on their first line they also take
+            // the height of the wrapping row's line it goes on (`layout::view_line`).
             // Its key is its content's version: a body inside measures under it (`Scoped::view_version`).
             let flow = crate::layout::open_view_flow(&ctx, &env, id);
+            let cell = crate::layout::view_cell_width(&ctx, &env, id);
             let installed = Env::install_for(
                 ui,
                 env.derive_local(|scoped| {
-                    scoped.start_view_room(id, flow, crate::layout::view_fill_axis(&ctx, &env), on_line);
+                    scoped.start_view_room(id, (flow, cell, wrap_line), crate::layout::view_fill_axis(&ctx, &env), on_line);
                     scoped.view_version = follows.then_some(key);
                 }),
             );

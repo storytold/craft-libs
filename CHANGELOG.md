@@ -39,14 +39,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
   and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
 
-### Transparent popup windows
+### egui pin
 
-- Repinned egui at `f587623d46802985d60616a8fe0137913e8f16c9`, the current `craft::egui_fork::REV`, which also brings
-  storytold/egui#94 and #35. Each window's surface now takes its own builder's transparency. Apps that patch egui set
-  `rev` to that full revision.
-- `WindowSpec::transparent` and its builder set whether a window is transparent where its content draws nothing.
-  `WindowSpec::popup` sets it, so a popup's rounded corners show the windows behind it. On X11 without a compositing
-  window manager the corners stay opaque.
+- Repinned egui at `079906a4e03f06680c1e971808416a25827c6685`, the head of egui's `next` branch and the current
+  `craft::egui_fork::REV`, which brings storytold/egui#94 and #35. Apps that patch egui set `rev` to that full
+  revision.
 
 ### craft-platform file watching
 
