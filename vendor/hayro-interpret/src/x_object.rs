@@ -1077,9 +1077,12 @@ fn decode_context<'a>(
     // PdfCraft patch (73): what refused an image decoded before this one says nothing about it,
     // whether or not its filters reach JBIG2.
     hayro_syntax::clear_jbig2_limited();
+    // Craft patch: a colour space the dictionary names (other than the device grey and RGB ones) defines what
+    // the samples mean, so a codec must not convert them.
+    let native_samples = obj.color_space.as_ref().is_some_and(|cs| !cs.is_device_gray_or_rgb());
     let decoded = obj
         .stream
-        .decoded_image(&decode_params)
+        .decoded_image_native(&decode_params, native_samples)
         .map_err(|_| {
             // PdfCraft patch (73): left out for the page's allowance, it is content the page's
             // budget skipped, which is reported, and no failure of this image. So is a picture's
