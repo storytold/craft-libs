@@ -652,6 +652,8 @@ struct TouchForce {
     contacts: Vec<(egui::TouchId, Option<f32>)>,
 }
 
+impl crate::runtime::frame::Stored for TouchForce {}
+
 impl TouchForce {
     /// The most contacts kept: a platform that loses ends does not grow the list without bound.
     const MOST_CONTACTS: usize = 16;

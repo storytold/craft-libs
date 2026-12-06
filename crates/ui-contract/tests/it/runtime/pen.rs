@@ -105,7 +105,7 @@ fn a_pen_contact_without_a_force_keeps_its_last_one_and_a_finger_without_force_s
     let mut frames = Frames::new();
     frames.idle(2, |_| {});
     let seen = RefCell::new(Vec::new());
-    let mut moves = |frames: &mut Frames, events: Vec<Event>| {
+    let moves = |frames: &mut Frames, events: Vec<Event>| {
         frames.frame(events, |ui| seen.borrow_mut().push(move_pressures(ui.ctx())));
         seen.take().concat()
     };
