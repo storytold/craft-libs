@@ -1,0 +1,1925 @@
+diff --git a/apps/gridcraft/build.rs b/apps/gridcraft/build.rs
+index 5d3b8a6a5881a0d8006caeeb6c695a75c5575b76..f337a3d881f61e8424bea4e1d3fed4b4fe514089 100644
+--- a/apps/gridcraft/build.rs
++++ b/apps/gridcraft/build.rs
+@@ -32,6 +32,7 @@ fn main() {
+     };
+     println!("cargo:rerun-if-changed=../../assets/app-icon/gridcraft.ico");
+     println!("cargo:rerun-if-changed=../../assets/app-icon/gridcraft-nightly.ico");
++    println!("cargo:rerun-if-changed=../../assets/wingman/artcraft-ai.ico");
+     println!("cargo:rerun-if-env-changed=GRIDCRAFT_REQUIRE_WINRES");
+     println!("cargo:rerun-if-env-changed=GRIDCRAFT_VERSION");
+     let built_version = if nightly {
+@@ -52,6 +53,7 @@ fn main() {
+     }
+     let mut res = winresource::WindowsResource::new();
+     res.set_icon(build_channel::windows_icon_path(nightly))
++        .set_icon_with_id("../../assets/wingman/artcraft-ai.ico", "2")
+         .set("ProductName", if nightly { "GridCraft Nightly" } else { "GridCraft" })
+         .set("FileDescription", if nightly { "GridCraft Nightly spreadsheet" } else { "GridCraft spreadsheet" })
+         .set("CompanyName", "Learning Machines LLC")
+diff --git a/apps/gridcraft/src/app_dirs.rs b/apps/gridcraft/src/app_dirs.rs
+index 8defd3ddbc80e34db47ea4fcf406ecba3fa7939e..0a337831af9cb948488e1b7dc7119ba73abb2f21 100644
+--- a/apps/gridcraft/src/app_dirs.rs
++++ b/apps/gridcraft/src/app_dirs.rs
+@@ -2,7 +2,7 @@
+ //! default can never disagree.
+ //!
+ //! Everything the desktop writes about the user lives under [`config_dir`]: `ui.json`,
+-//! `prefs.json` and `logs/` (see `logging`). The control channel's token folder is resolved by
++//! `prefs.json`, optional `wingman.json` and `logs/` (see `logging`). The control channel's token folder is resolved by
+ //! `gridcraft_mcp` from the same root at start-up. Nothing else in the app persists user state.
+ //! A nightly takes its root from the Launcher's validated profile and nothing else, so stable has
+ //! no environment override of its own: the platform's published folder is the whole story.
+diff --git a/apps/gridcraft/src/main.rs b/apps/gridcraft/src/main.rs
+index b8744e3663c552b184947d73b5cbf015c81e9c07..b031b4d1fbc6b2852761aa427c953d51aa316457 100644
+--- a/apps/gridcraft/src/main.rs
++++ b/apps/gridcraft/src/main.rs
+@@ -585,6 +585,9 @@ fn main() -> eframe::Result<()> {
+     {
+         log::warn!("sample {s}: {e}");
+     }
++    if let Some(dir) = config_dir() {
++        gridcraft_ui_egui::wingman::set_config_dir(dir);
++    }
+     let mut app = SheetApp::new(session, services());
+     app.watch_desktop_theme();
+     // The updater is a stable-only service: a nightly is installed, replaced and updated by the
+diff --git a/crates/calc/src/recalc/graph.rs b/crates/calc/src/recalc/graph.rs
+index f8a100eb361498ddb938b93962419dc91faa7159..1f6381aafcbe00c8a6697404f60da55f41ae4f2d 100644
+--- a/crates/calc/src/recalc/graph.rs
++++ b/crates/calc/src/recalc/graph.rs
+@@ -151,6 +151,7 @@ impl<T: Copy + Ord> Intervals<T> {
+         self.walk(1, 0, self.max_end.len() / 2, p, a, f)
+     }
+ 
++
+     /// [`Intervals::query`] that skips entries an earlier call with the same `taken` already
+     /// took (and whole subtrees of them), so that a series of queries lists each interval once in
+     /// all. `f` answers whether it took the entry; one it declines is offered again later.
+@@ -241,6 +242,8 @@ pub struct Graph {
+ /// A formula's precedents split by shape: single cells, column intervals and wide ranges.
+ type Entries = (Vec<Key>, Vec<(usize, u32, u32, u32)>, Vec<(usize, RangeRef)>);
+ 
++craft_wingman::bind!(gridcraft_dependencies);
++
+ impl Graph {
+     pub fn len(&self) -> usize {
+         self.nodes.len()
+@@ -425,4 +428,5 @@ impl Graph {
+     pub fn precedents_of(&self, k: Key) -> Vec<Area> {
+         self.nodes.get(&k).map(|n| n.areas.clone()).unwrap_or_default()
+     }
++
+ }
+diff --git a/crates/engine/src/cmd/data.rs b/crates/engine/src/cmd/data.rs
+index b53db3d35388ba802e15568deb8b6fc75534718a..f47ae71c71c056ee9d2bbaffcc3fb3a5b0441cf3 100644
+--- a/crates/engine/src/cmd/data.rs
++++ b/crates/engine/src/cmd/data.rs
+@@ -31,15 +31,14 @@ use filter::{clear_filter, filter_by, reapply, toggle_filter};
+ use grouping::{detail, group, outline_settings, show_levels, subtotal};
+ pub use sort::sort_context;
+ use sort::{quick_sort, sort};
+-#[cfg(test)]
+-use tools::split_delimited;
++pub(super) use tools::split_delimited;
+ use tools::{remove_duplicates, text_to_columns};
+ pub use validation::{
+     LIST_MATCH_CAP, LIST_SOURCE_BUDGET, ListSource, check_validation, filter_list_items, list_items, list_search_source, search_fold, search_matches,
+     search_term,
+ };
+ use validation::{circle_invalid, validate_cmd, validation, validation_list_cmd};
+-pub(super) use validation::{move_rule_formula, moved_rule_parts, remove_rule_cells, remove_validation_cells};
++pub(super) use validation::{move_rule_formula, moved_rule_parts, remove_rule_cells, remove_validation_cells, transpose_rule_formula};
+ 
+ pub fn specs() -> Vec<CommandSpec> {
+     vec![
+diff --git a/crates/engine/src/cmd/data/tools.rs b/crates/engine/src/cmd/data/tools.rs
+index 2d0ffc3f9f84b142869ce5d128009017622145b0..9be770f63ea777db5579dd202e901089b24e257a 100644
+--- a/crates/engine/src/cmd/data/tools.rs
++++ b/crates/engine/src/cmd/data/tools.rs
+@@ -177,7 +177,7 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
+     ok()
+ }
+ 
+-pub(super) fn split_delimited(text: &str, delims: &[char], consecutive: bool, quote: char) -> Vec<String> {
++pub(in crate::cmd) fn split_delimited(text: &str, delims: &[char], consecutive: bool, quote: char) -> Vec<String> {
+     let mut out = Vec::new();
+     let mut cur = String::new();
+     let mut in_q = false;
+diff --git a/crates/engine/src/cmd/data/validation.rs b/crates/engine/src/cmd/data/validation.rs
+index 246cf07ecc4187b156055a6ecd7d76b92c3dadf9..5891c26a4fc9fb7f7e5242f459b5ca4e06a7aeee 100644
+--- a/crates/engine/src/cmd/data/validation.rs
++++ b/crates/engine/src/cmd/data/validation.rs
+@@ -570,10 +570,20 @@ pub(in super::super) fn move_rule_formula(f: &str, first: CellRef, to: CellRef)
+     if first == to {
+         return f.to_string();
+     }
+-    let moved = formula_at(f, first, to);
+-    let has_relative = gridcraft_formula::parse(f.trim_start_matches('=')).is_ok_and(|e| gridcraft_formula::print(&e) != moved);
+-    let eq = if f.starts_with('=') { "=" } else { "" };
+-    if has_relative { format!("{eq}{moved}") } else { f.to_string() }
++    map_rule_formula(f, |e| {
++        gridcraft_formula::adjust::shift_relative(e, i64::from(to.row) - i64::from(first.row), i64::from(to.col) - i64::from(first.col))
++    })
++}
++
++pub(in super::super) fn transpose_rule_formula(f: &str, first: CellRef, source: CellRef, to: CellRef) -> String {
++    map_rule_formula(f, |e| gridcraft_formula::adjust::transpose_relative_from(e, first, source, to))
++}
++
++fn map_rule_formula(f: &str, map: impl FnOnce(gridcraft_formula::Expr) -> gridcraft_formula::Expr) -> String {
++    let Ok(expr) = gridcraft_formula::parse(f.trim_start_matches('=')) else { return f.to_owned() };
++    let original = gridcraft_formula::print(&expr);
++    let moved = gridcraft_formula::print(&map(expr));
++    if moved == original { f.to_owned() } else { format!("{}{moved}", if f.starts_with('=') { "=" } else { "" }) }
+ }
+ 
+ fn compare_op(op: CfOperator, n: f64, a: Option<f64>, b: Option<f64>) -> bool {
+@@ -625,3 +635,33 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
+     }
+     Ok(json!({"invalid": bad_cells, "truncated": truncated}))
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn transposing_part_of_a_validation_range_checks_only_the_final_coordinates() {
++        let mut s = Session::new();
++        s.new_workbook();
++        let name = s.doc().unwrap().wb.sheets[0].name.clone();
++        s.execute("data.validation", json!({"range":"A1:B1","type":"decimal","formula1":"=XFD1","formula2":"=A1048576"})).unwrap();
++        s.execute("range.transfer", json!({"sheet":name,"source":"B1","at":"D4","operation":"transpose"})).unwrap();
++        let dest = CellRef::parse("D4").unwrap();
++        let rule = s.doc().unwrap().wb.sheets[0].validations.iter().find(|v| v.ranges.iter().any(|r| r.contains(dest))).unwrap();
++        // XFD shifted one column would temporarily exceed the sheet, but its transposed
++        // offset fits in the row dimension. The other bound really does exceed the grid.
++        assert_eq!(rule.f1, "D16387");
++        assert_eq!(rule.f2.as_deref(), Some("#REF!"));
++    }
++
++    #[test]
++    fn clipped_rule_keeps_native_mixed_and_whole_axis_transpose_semantics() {
++        let cell = |s| CellRef::parse(s).unwrap();
++        let (first, source, to) = (cell("B1"), cell("D3"), cell("G8"));
++        let rule = "=SUM(2:4,B:D,$A2,C$3,$D$4)";
++        let at_source = move_rule_formula(rule, first, source);
++        let expected = map_rule_formula(&at_source, |e| gridcraft_formula::adjust::transpose_relative(e, source, to));
++        assert_eq!(transpose_rule_formula(rule, first, source, to), expected);
++    }
++}
+diff --git a/crates/engine/src/cmd/edit.rs b/crates/engine/src/cmd/edit.rs
+index ac797f71cf61cab96605552e6c28eba19e200ecb..d1605030678bb9f60b8238c48eb15e6a0f9964a4 100644
+--- a/crates/engine/src/cmd/edit.rs
++++ b/crates/engine/src/cmd/edit.rs
+@@ -17,8 +17,11 @@ mod fill;
+ mod find;
+ mod go_to;
+ mod paste_special;
++craft_wingman::bind!(gridcraft_transfer);
+ mod selection;
+ 
++pub use cell::validate_formula_entry;
++
+ use cell::{cell_set, range_fill, range_set_values};
+ pub(crate) use cell::{check_arg_counts, input_to_cell, is_formula_input, json_to_input, parse_typed_formula};
+ #[cfg(test)]
+@@ -40,6 +43,24 @@ use selection::{select_all, select_col, select_region, select_row, selection_mov
+ 
+ pub fn specs() -> Vec<CommandSpec> {
+     vec![
++        cmd!(
++            "range.transfer",
++            "Transfer Cell Block",
++            [],
++            None,
++            "{sheet, source, at, destinationSheet?, operation?: copy|move|transpose, keepReferences?: false (copy/transpose only), overwrite?: false} → {source, destination}",
++            has_doc,
++            range_transfer::transfer
++        ),
++        cmd!(
++            "range.reshapeDelimited",
++            "Reshape Delimited Cells",
++            [],
++            None,
++            "{sheet, source, at, delimiter, destinationSheet?, layout?: rows|columns|row, overwrite?: false} → {source, destination, fields}",
++            has_doc,
++            range_transfer::reshape
++        ),
+         cmd!("cell.set", "Enter Cell", [], None, "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool}", has_doc, cell_set),
+         cmd!(
+             "range.setValues",
+@@ -106,7 +127,7 @@ pub fn specs() -> Vec<CommandSpec> {
+                 "Paste Special…",
+                 ["Home", "Clipboard"],
+                 Some("Ctrl+Alt+V"),
+-                "{what: all|formulas|values|formats|comments|validation|allExceptBorders|columnWidths|formulasAndNumberFormats|valuesAndNumberFormats, operation?: none|add|subtract|multiply|divide, skipBlanks?, transpose?, link?}",
++                "{what: all|formulas|values|formats|comments|validation|allExceptBorders|columnWidths|formulasAndNumberFormats|valuesAndNumberFormats, operation?: none|add|subtract|multiply|divide, skipBlanks?, transpose?, keepReferences?, link?}",
+                 has_clipboard,
+                 paste_special
+             )
+diff --git a/crates/engine/src/cmd/edit/cell.rs b/crates/engine/src/cmd/edit/cell.rs
+index ccea351588ef16d6f9b0d1eab382843ab06a033a..b9668ff29abf1d7d2a8520ac5d2de343651f103a 100644
+--- a/crates/engine/src/cmd/edit/cell.rs
++++ b/crates/engine/src/cmd/edit/cell.rs
+@@ -30,9 +30,6 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
+         return Ok(Some(Cell { value: gridcraft_core::cap_value(Value::text(input)), formula: None, style, py: None }));
+     }
+     let is_formula = is_formula_input(input);
+-    if is_formula && gridcraft_model::python::is_py_formula(input) {
+-        return Err(EngineError::Other(PY_FORMULA.into()));
+-    }
+     // As in Excel, a `+` or `-` entry is a formula when it reads as one (`+5+4` enters `=+5+4`)
+     // and text when it doesn't (`--`, `+49 170 1234567`); only `=` entries are refused.
+     if is_formula
+@@ -42,9 +39,7 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
+         return Ok(cell);
+     }
+     if input.starts_with('=') {
+-        let body = input.strip_prefix('=').unwrap_or(input);
+-        let expr = wb.name_call_case(parse_typed_formula(body)?);
+-        check_arg_counts(&expr)?;
++        let expr = wb.name_call_case(validate_formula_entry(input)?);
+         let mut cell = Cell::formula(Formula::from_expr(expr));
+         cell.style = style;
+         // Formulas whose result is a date/time get a format from functions like TODAY().
+@@ -105,6 +100,18 @@ pub(crate) fn parse_typed_formula(body: &str) -> Result<gridcraft_formula::Expr>
+     parsed.map_err(|e| EngineError::Other(format!("There's a problem with this formula: {e}")))
+ }
+ 
++/// Preflight canonical API formula entry, without evaluating it, touching the workbook, or
++/// executing active content. A destination with a Text format stores the original input literally.
++pub fn validate_formula_entry(input: &str) -> Result<gridcraft_formula::Expr> {
++    let body = input.strip_prefix('=').ok_or_else(|| EngineError::Other("A formula entry starts with =.".into()))?;
++    if gridcraft_model::python::is_py_formula(input) {
++        return Err(EngineError::Other(PY_FORMULA.into()));
++    }
++    let expr = parse_typed_formula(body)?;
++    check_arg_counts(&expr)?;
++    Ok(expr)
++}
++
+ /// Like Excel, a formula that calls a built-in function with too few or too many arguments is
+ /// refused when it's entered, rather than stored to show `#VALUE!`. Functions the registry doesn't
+ /// hold (special forms like LET, LAMBDA, OFFSET, INDIRECT, SUBTOTAL), defined LAMBDA names and
+diff --git a/crates/engine/src/cmd/edit/paste_special.rs b/crates/engine/src/cmd/edit/paste_special.rs
+index 5a254c615095148400052a6679e7cdc21afa7894..0a40649bf78569ed40c143a83eceaa60738b8003 100644
+--- a/crates/engine/src/cmd/edit/paste_special.rs
++++ b/crates/engine/src/cmd/edit/paste_special.rs
+@@ -4,9 +4,19 @@ use super::{
+     target_sheet,
+ };
+ 
+-#[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
+ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
+     let Some(clip) = s.clipboard.clone() else { return Err(EngineError::Other("Nothing to paste.".into())) };
++    let consume = clip.cut && s.doc()?.uid == clip.doc_uid;
++    let result = paste_snapshot(s, p, &clip, None)?;
++    if consume {
++        s.clipboard = None;
++    }
++    Ok(result)
++}
++
++/// Apply an explicit snapshot without consulting or changing a pending user copy/cut.
++#[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
++pub(super) fn paste_snapshot(s: &mut Session, p: &Json, clip: &crate::Clipboard, replace_sidecars: Option<RangeRef>) -> Result<Json> {
+     let what = match str_param(p, "what").unwrap_or("all") {
+         "all" => What::All,
+         "formulas" => What::Formulas,
+@@ -24,6 +34,15 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
+     let skip_blanks = bool_param(p, "skipBlanks").unwrap_or(false);
+     let transpose = bool_param(p, "transpose").unwrap_or(false);
+     let link = bool_param(p, "link").unwrap_or(false);
++    let keep_references = match p.get("keepReferences") {
++        None => false,
++        Some(value) => value.as_bool().ok_or_else(|| bad("edit.pasteSpecial", "keepReferences must be true or false."))?,
++    };
++    if keep_references
++        && (link || !matches!(what, What::All | What::AllExceptBorders | What::Formulas | What::FormulasAndNumberFormats | What::Validation))
++    {
++        return Err(bad("edit.pasteSpecial", "Keep references requires a copy of formulas or validation rules, not values, formatting or links."));
++    }
+     if link && !clip.areas.is_empty() {
+         return Err(EngineError::Other("This action won't work on multiple selections.".into()));
+     }
+@@ -84,7 +103,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
+     // cut stays pending.
+     let cut_move = clip.cut && same_doc;
+     if cut_move {
+-        let plain = what == What::All && !link && !skip_blanks && !transpose && op == "none";
++        let plain = what == What::All && !link && !skip_blanks && !transpose && !keep_references && op == "none";
+         if !plain {
+             return Err(EngineError::Other("Cut cells can only be pasted with Paste. To use Paste Special, copy them instead.".into()));
+         }
+@@ -106,6 +125,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
+     }
+     let src_wb = clip.wb.clone();
+     let Some(src_sheet) = src_wb.sheet(clip.sheet) else { return Err(EngineError::Other("The copied sheet no longer exists.".into())) };
++    if keep_references && what != What::Validation && src_sheet.cells.legacy_array_intersects(src) {
++        return Err(bad("edit.pasteSpecial", "Cannot copy a legacy array with unchanged references."));
++    }
+     // The source sheet's name now: a cut whose sheet was renamed after it moves its cells,
+     // rules and the references to them on the sheet as it is named, not as the clipboard saw it.
+     let src_sheet_name = match s.doc()?.wb.sheet(clip.sheet) {
+@@ -136,6 +158,28 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
+         // A cut moves the rules its cells hold now, not the clipboard's: rules cleared or added
+         // since the cut would otherwise come back or be lost.
+         let live_source = if cut_move { cx.wb.sheet(clip.sheet).cloned() } else { None };
++        if let Some(dest) = replace_sidecars {
++            // The agent explicitly approved replacing this whole block, including blank
++            // source positions. Reads below use clip.wb, independent of this COW mutation.
++            let sh = cx.sheet_mut(dest_sheet)?;
++            if !cut_move {
++                crate::cmd::data::remove_rule_cells(&mut sh.cond_formats, &[dest]);
++            }
++            let cleared: std::collections::BTreeSet<_> = sh
++                .comments
++                .range(dest.start..=dest.end)
++                .map(|(c, _)| *c)
++                .chain(sh.hyperlinks.range(dest.start..=dest.end).map(|(c, _)| *c))
++                .filter(|c| dest.contains(*c))
++                .collect();
++            for at in &cleared {
++                sh.comments.remove(at);
++                sh.hyperlinks.remove(at);
++            }
++            for at in cleared {
++                cx.touch(dest_sheet, at);
++            }
++        }
+         if cut_move {
+             // Remove the source first (contents and formats), and fix references to it.
+             let source = cx.sheet_mut(clip.sheet)?;
+@@ -216,6 +260,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
+                     let mut new = old.clone();
+                     let shift = |cell: &Cell| -> Option<std::sync::Arc<Formula>> {
+                         let f = cell.formula.as_ref()?;
++                        if keep_references {
++                            return Some(f.clone());
++                        }
+                         let e = f.expr()?;
+                         if cut_move {
+                             // A moved formula still reads cells on its original sheet. Qualify
+@@ -398,7 +445,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
+         let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
+         // A cut takes its rules along itself (`move_cut_rules`, below).
+         if !link && !cut_move && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
+-            paste_validations(cx, src_sheet, src, dest_sheet, pasted, PasteMode { transpose, skip_blanks, skip_rows: &skip_rows })?;
++            paste_validations(cx, src_sheet, src, dest_sheet, pasted, PasteMode { transpose, keep_references, skip_blanks, skip_rows: &skip_rows })?;
+         }
+         if what == What::ColumnWidths {
+             // Each pasted column takes the width of the column copied to it (transposed, the
+@@ -459,9 +506,6 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
+         let d = s.doc_mut()?;
+         d.trust = d.trust.receive(clip.trust);
+     }
+-    if cut_move {
+-        s.clipboard = None;
+-    }
+     Ok(json!({"pasted": s.doc()?.selection.a1()}))
+ }
+ 
+@@ -477,6 +521,7 @@ const MAX_PASTE_VALIDATION_RANGES: usize = 100_000;
+ #[derive(Clone, Copy)]
+ struct PasteMode<'a> {
+     transpose: bool,
++    keep_references: bool,
+     skip_blanks: bool,
+     skip_rows: &'a std::collections::BTreeSet<u32>,
+ }
+@@ -509,7 +554,7 @@ fn paste_validations(
+     pasted: RangeRef,
+     mode: PasteMode<'_>,
+ ) -> Result<()> {
+-    let PasteMode { transpose, skip_blanks, skip_rows } = mode;
++    let PasteMode { transpose, keep_references, skip_blanks, skip_rows } = mode;
+     let (h, w) = if transpose { (src.width(), src.height()) } else { (src.height(), src.width()) };
+     let (tiles_r, tiles_c) = (pasted.height() / h.max(1), pasted.width() / w.max(1));
+     let mut rules = Vec::new();
+@@ -567,9 +612,10 @@ fn paste_validations(
+         }
+     }
+     let mut total = 0usize;
++    let mut copied_rule_bytes = 0u64;
+     for dv in &src_sheet.validations {
+         let parts: Vec<RangeRef> = dv.ranges.iter().filter_map(|r| r.intersection(&src)).collect();
+-        let Some(first) = dv.ranges.first().map(|r| r.start) else { continue };
++        let Some(first) = RangeRef::top_left(&dv.ranges) else { continue };
+         if parts.is_empty() {
+             continue;
+         }
+@@ -577,8 +623,8 @@ fn paste_validations(
+         if parts.contains(&src) {
+             ranges.push(pasted);
+         } else {
+-            total = total.saturating_add(parts.len().saturating_mul(tiles_r as usize).saturating_mul(tiles_c as usize));
+-            if total > MAX_PASTE_VALIDATION_RANGES {
++            let n = parts.len().saturating_mul(tiles_r as usize).saturating_mul(tiles_c as usize);
++            if n > MAX_PASTE_VALIDATION_RANGES - total {
+                 return Err(EngineError::Other("Too many separate validation areas to paste at once.".into()));
+             }
+             for tr in 0..tiles_r {
+@@ -597,21 +643,63 @@ fn paste_validations(
+         }
+         // The rows a filter hides keep what they have.
+         let ranges: Vec<RangeRef> = ranges.into_iter().flat_map(|r| without_rows(r, skip_rows)).collect();
+-        let Some(anchor) = ranges.first().map(|r| r.start) else { continue };
+-        let mut rule = dv.clone();
+-        // Relative references move with the rule, as pasted formulas do: they are written for the
+-        // rule's first cell.
+-        rule.f1 = super::super::data::move_rule_formula(&dv.f1, first, anchor);
+-        rule.f2 = dv.f2.as_ref().map(|f| super::super::data::move_rule_formula(f, first, anchor));
+-        rule.ranges = ranges;
+-        rules.push(rule);
++        let Some(anchor) = RangeRef::top_left(&ranges) else { continue };
++        let split = transpose
++            && !keep_references
++            && dv.formulas().iter().any(|f| {
++                f.contains('$')
++                    && gridcraft_formula::parse(f.trim_start_matches('=')).is_ok_and(|e| gridcraft_formula::adjust::has_mixed_transpose_refs(&e))
++            });
++        let n = if split { ranges.iter().map(RangeRef::count).sum::<u64>() } else { ranges.len() as u64 };
++        if n > (MAX_PASTE_VALIDATION_RANGES - total) as u64 {
++            return Err(EngineError::Other("Too many separate validation areas to paste at once.".into()));
++        }
++        total += n as usize;
++        if skip_blanks && dest_rules {
++            if cleared.len().saturating_add(ranges.len()) > MAX_PASTE_VALIDATION_RANGES {
++                return Err(EngineError::Other("Too many separate validation areas to paste at once.".into()));
++            }
++            cleared.extend_from_slice(&ranges);
++        }
++        let mut template = dv.clone();
++        template.ranges.clear();
++        let mut push = |anchor: CellRef, areas| {
++            let mut rule = template.clone();
++            if !keep_references {
++                for f in rule.formulas_mut() {
++                    *f = if transpose {
++                        let sc =
++                            CellRef::new(src.start.row + (anchor.col - pasted.start.col) % w, src.start.col + (anchor.row - pasted.start.row) % h);
++                        super::super::data::transpose_rule_formula(f, first, sc, anchor)
++                    } else {
++                        super::super::data::move_rule_formula(f, first, anchor)
++                    };
++                }
++            }
++            rule.ranges = areas;
++            rules.push(rule);
++        };
++        if split {
++            // In a transposed rectangle a source row advances along destination columns.
++            // A shared mixed rule would instead advance its unpinned row down the sheet.
++            let strings = [&dv.f1, &dv.input_title, &dv.input_message, &dv.error_title, &dv.error_message];
++            let bytes = strings.iter().map(|s| s.len()).sum::<usize>() + dv.f2.as_ref().map_or(0, String::len) + std::mem::size_of_val(dv);
++            copied_rule_bytes = copied_rule_bytes.saturating_add(n.saturating_mul(bytes as u64));
++            if copied_rule_bytes > 32 * 1024 * 1024 {
++                return Err(EngineError::Other("The transposed validation rules are too large to paste at once.".into()));
++            }
++            for cell in ranges.iter().flat_map(RangeRef::iter) {
++                push(cell, vec![RangeRef::cell(cell)]);
++            }
++        } else {
++            push(anchor, ranges);
++        }
+     }
+     if cleared.len() > MAX_PASTE_VALIDATION_RANGES {
+         return Err(EngineError::Other("Too many separate validation areas to paste at once.".into()));
+     }
+     let sh = cx.sheet_mut(dest_sheet)?;
+     if skip_blanks {
+-        cleared.extend(rules.iter().flat_map(|r| r.ranges.iter().copied()));
+         super::super::data::remove_validation_cells(&mut sh.validations, &cleared);
+     } else {
+         super::super::data::remove_validation_cells(&mut sh.validations, &without_rows(pasted, skip_rows));
+diff --git a/crates/engine/src/cmd/extra.rs b/crates/engine/src/cmd/extra.rs
+index 54e8452830b55534db9251ae0312a1914a13f242..9c721a3a8740ad2bc7ea218836d27aae4feaec5d 100644
+--- a/crates/engine/src/cmd/extra.rs
++++ b/crates/engine/src/cmd/extra.rs
+@@ -26,7 +26,7 @@ use chart::{add_element, change_colors, format_series, move_chart, quick_layout,
+ use data::{from_csv, from_table_range, queries, table_resize};
+ use objects::{align, arrange, rotate, selection_pane, shape_fill, shape_outline};
+ pub(crate) use scripts::has_scripts;
+-use scripts::{all_scripts, delete_script, new_script, record, run_script, stop_action, trust_scripts};
++use scripts::{all_scripts, delete_script, get_script, new_script, record, run_script, stop_action, trust_scripts};
+ use window::{arrange_all, custom_views, hide_window, new_window, ruler, set_view, split, switch_windows, unhide_window, watch_window};
+ pub(crate) use window::{keep_page_breaks, keep_view_modes, keep_watch_list, window_param};
+ 
+@@ -242,6 +242,7 @@ pub fn specs() -> Vec<CommandSpec> {
+             new_script
+         ),
+         cmd!(query "automate.allScripts", "All Scripts", ["Automate", "Scripting Tools"], None, "{} → saved scripts", has_doc, all_scripts),
++        cmd!(query "automate.getScript", "Read Script", [], None, "{name} → {name, commands}: reads a native Automate script without running it", has_doc, get_script),
+         cmd!(
+             "automate.runScript",
+             "Run Script",
+diff --git a/crates/engine/src/cmd/extra/scripts.rs b/crates/engine/src/cmd/extra/scripts.rs
+index e9b87767220cfb0da4446ffaef81dbb0a539f4f8..714018c471b502314ee5cfdffebc939063544733 100644
+--- a/crates/engine/src/cmd/extra/scripts.rs
++++ b/crates/engine/src/cmd/extra/scripts.rs
+@@ -48,6 +48,15 @@ pub(super) fn all_scripts(s: &mut Session, _: &Json) -> Result<Json> {
+     Ok(Json::Array(list))
+ }
+ 
++/// Return only the named script's stored steps, without invoking the runner or changing trust.
++pub(super) fn get_script(s: &mut Session, p: &Json) -> Result<Json> {
++    let name = str_param(p, "name").ok_or_else(|| bad("automate.getScript", "missing `name`"))?;
++    let mut all = stash_map(&s.doc()?.wb, SCRIPTS_NAME);
++    let commands =
++        all.as_object_mut().and_then(|scripts| scripts.remove(name)).ok_or_else(|| bad("automate.getScript", "no such Automate script"))?;
++    Ok(json!({"name": name, "commands": commands}))
++}
++
+ /// Whether `wb` carries GridCraft scripts (a workbook opened with them starts untrusted).
+ pub(crate) fn has_scripts(wb: &Workbook) -> bool {
+     stash_map(wb, SCRIPTS_NAME).as_object().is_some_and(|o| !o.is_empty())
+diff --git a/crates/engine/src/cmd/format.rs b/crates/engine/src/cmd/format.rs
+index 0525e922a6dc122075070bb756082a7a111e99f9..b45c8549bb8c1ab932334cede553747214fb3f40 100644
+--- a/crates/engine/src/cmd/format.rs
++++ b/crates/engine/src/cmd/format.rs
+@@ -405,6 +405,7 @@ fn border_style(name: &str) -> BorderStyle {
+         "dashDot" => BorderStyle::DashDot,
+         "mediumDashDot" => BorderStyle::MediumDashDot,
+         "dashDotDot" => BorderStyle::DashDotDot,
++        "mediumDashDotDot" => BorderStyle::MediumDashDotDot,
+         "slantDashDot" => BorderStyle::SlantDashDot,
+         "none" => BorderStyle::None,
+         _ => BorderStyle::Thin,
+diff --git a/crates/engine/src/cmd/review.rs b/crates/engine/src/cmd/review.rs
+index 56fb3ee385e90e1213b92793cb6d4a4cb06268a5..4a8ecdd7e4d03b2c62f49ea84c4e1ad38906c680 100644
+--- a/crates/engine/src/cmd/review.rs
++++ b/crates/engine/src/cmd/review.rs
+@@ -7,6 +7,8 @@ use serde_json::{Value as Json, json};
+ 
+ use super::{CommandSpec, DocState, EngineError, Result, Session, bad, bool_param, cmd, edit, has_doc, str_param, target_ranges, target_sheet};
+ 
++craft_wingman::bind!(gridcraft_comments);
++
+ pub fn specs() -> Vec<CommandSpec> {
+     vec![
+         cmd!(
+@@ -43,6 +45,15 @@ pub fn specs() -> Vec<CommandSpec> {
+             undoable: true,
+         },
+         cmd!(query "review.checkAccessibility", "Check Accessibility", ["Review", "Accessibility"], None, "{} → issues", has_doc, accessibility),
++        cmd!(
++            "review.commentsToColumn",
++            "Transfer Comment Text to Column",
++            [],
++            None,
++            "{sheet?, sourceColumn: A..XFD, destinationColumn: A..XFD, startRow?: 1-based inclusive, endRow?: inclusive, destinationStartRow?: maps startRow to this row (same rows by default), mode?: copy|move (default copy), headerText?, headerRow?: 1-based (default 1)} → {count,mode,sourceColumn,destinationColumn,headerCell}; notes and threaded comments go to empty cells preserving row spacing",
++            has_doc,
++            comment_column::transfer
++        ),
+         cmd!(noundo "review.previousComment", "Previous Comment", ["Review", "Comments"], None, "{} → {sheet, cell}", has_comments, |s, _| {
+             step_comment(s, false)
+         }),
+diff --git a/crates/engine/src/cmd/whatif.rs b/crates/engine/src/cmd/whatif.rs
+index 1a0866e830e855327e2c82ecc6372ec3a7d2c96d..b33d73757f9d06df2379cb5dd2c9f9fab00e0373 100644
+--- a/crates/engine/src/cmd/whatif.rs
++++ b/crates/engine/src/cmd/whatif.rs
+@@ -325,6 +325,33 @@ fn goal_seek(s: &mut Session, p: &Json) -> Result<Json> {
+         .filter(|v| v.is_finite())
+         .ok_or_else(|| bad(CMD, "`to` must be a number"))?;
+     let d = s.doc()?;
++    let r = goal_seek_trial(d, ssi, set, csi, chg, target, d.wb.calc.max_iterations)?;
++    edit(s, |cx| {
++        let sh = cx.sheet_mut(csi)?;
++        let style = sh.style_id(chg);
++        sh.set_cell(chg, Cell { value: Value::number(r.x), formula: None, style, py: None });
++        cx.touch(csi, chg);
++        Ok(())
++    })?;
++    let result = s.doc()?.wb.sheet(ssi).map(|sh| sh.value(set)).unwrap_or_default();
++    Ok(json!({"value": r.x, "result": value_json(&result), "iterations": r.iterations, "converged": r.converged}))
++}
++
++/// Run the native solver on temporary workbook data and return its candidate without
++/// committing it. A caller with a UI latency budget can cap the workbook's iteration count.
++pub fn preview_goal_seek(d: &DocState, sheet: usize, set: CellRef, changing: CellRef, target: f64, max_iterations: u32) -> Result<Json> {
++    if !target.is_finite() {
++        return Err(bad("data.goalSeek", "target must be a finite number"));
++    }
++    let limit = d.wb.calc.max_iterations.min(max_iterations);
++    if limit == 0 {
++        return Err(bad("data.goalSeek", "Goal Seek preview needs at least one iteration."));
++    }
++    let r = goal_seek_trial(d, sheet, set, sheet, changing, target, limit)?;
++    Ok(json!({"value":r.x,"residual":r.fx.is_finite().then_some(r.fx),"iterations":r.iterations,"converged":r.converged}))
++}
++
++fn goal_seek_trial(d: &DocState, ssi: usize, set: CellRef, csi: usize, chg: CellRef, target: f64, max_iter: u32) -> Result<Seek> {
+     let has_formula = |si: usize, c: CellRef| d.wb.sheet(si).and_then(|sh| sh.cell(c)).is_some_and(|c| c.formula.is_some());
+     if !has_formula(ssi, set) {
+         return Err(EngineError::Other("Cell must contain a formula.".into()));
+@@ -334,21 +361,11 @@ fn goal_seek(s: &mut Session, p: &Json) -> Result<Json> {
+         return Err(EngineError::Other("Cell must contain a value.".into()));
+     }
+     let x0 = d.wb.sheet(csi).map(|sh| sh.value(chg)).and_then(|v| v.as_f64()).unwrap_or(0.0);
+-    let (max_iter, tol) = (d.wb.calc.max_iterations, d.wb.calc.max_change);
+     let mut trial = Trial::new(d);
+     let mut f = |x: f64| -> f64 {
+         trial.run(&[(csi, chg, Value::number(x))], &[(ssi, set)]).first().and_then(Value::as_f64).map(|v| v - target).unwrap_or(f64::NAN)
+     };
+-    let r = seek(x0, &mut f, max_iter, tol);
+-    edit(s, |cx| {
+-        let sh = cx.sheet_mut(csi)?;
+-        let style = sh.style_id(chg);
+-        sh.set_cell(chg, Cell { value: Value::number(r.x), formula: None, style, py: None });
+-        cx.touch(csi, chg);
+-        Ok(())
+-    })?;
+-    let result = s.doc()?.wb.sheet(ssi).map(|sh| sh.value(set)).unwrap_or_default();
+-    Ok(json!({"value": r.x, "result": value_json(&result), "iterations": r.iterations, "converged": r.converged}))
++    Ok(seek(x0, &mut f, max_iter, d.wb.calc.max_change))
+ }
+ 
+ // ---------------------------------------------------------------- data tables
+diff --git a/crates/engine/src/macros/resolve.rs b/crates/engine/src/macros/resolve.rs
+index 85c54a4d7ce25f636e5b7370a8367e79a381a820..a1ebc3e51b81f9f84c9c4de84bcdfeec7947120b 100644
+--- a/crates/engine/src/macros/resolve.rs
++++ b/crates/engine/src/macros/resolve.rs
+@@ -503,67 +503,106 @@ pub fn resolve_params(params: &Json, env: &Env) -> R<Json> {
+     walk(params, None, env, 0)
+ }
+ 
++enum Param<'a> {
++    Ref(&'a str),
++    Literal(&'a str),
++    Text(&'a str),
++    Object(&'a Map<String, Json>),
++    Array(&'a [Json]),
++    Scalar(&'a Json),
++}
++
++/// One classification for native execution and the editor's dependency check.
++fn param<'a>(v: &'a Json, key: Option<&str>, token: impl FnOnce(&str) -> bool) -> Param<'a> {
++    match v {
++        Json::Object(o) if o.len() == 1 && o.get("$ref").is_some_and(Json::is_string) => Param::Ref(o["$ref"].as_str().unwrap_or_default()),
++        Json::Object(o) if o.len() == 1 && o.get("$text").is_some_and(Json::is_string) => Param::Literal(o["$text"].as_str().unwrap_or_default()),
++        Json::String(s) if key.is_some_and(|k| is_ref_key(k) && !(is_general_key(k) && is_bare_item_word(s))) && token(s) => Param::Ref(s),
++        Json::String(s) => Param::Text(s),
++        Json::Object(o) => Param::Object(o),
++        Json::Array(a) => Param::Array(a),
++        other => Param::Scalar(other),
++    }
++}
++
+ fn walk(v: &Json, key: Option<&str>, env: &Env, depth: usize) -> R<Json> {
+     if depth > MAX_JSON_DEPTH {
+         return bad("The step's parameters nest too deeply.");
+     }
+-    Ok(match v {
+-        Json::Object(o) => {
+-            if o.len() == 1
+-                && let Some(Json::String(t)) = o.get("$ref")
+-            {
+-                return Ok(Json::String(a1(resolve_ref(t, env)?, env)));
+-            }
+-            // Text passed as it is: never a token, and no `{{…}}` in it is read.
+-            if o.len() == 1
+-                && let Some(Json::String(t)) = o.get("$text")
+-            {
+-                return Ok(Json::String(t.clone()));
+-            }
++    Ok(match param(v, key, |s| is_token(s, env)) {
++        Param::Ref(t) => Json::String(a1(resolve_ref(t, env)?, env)),
++        Param::Literal(t) => Json::String(t.to_owned()),
++        Param::Text(t) => Json::String(interpolate(t, env)?),
++        Param::Object(o) => {
+             let mut out = Map::new();
+             for (k, x) in o {
+                 out.insert(k.clone(), walk(x, Some(k), env, depth + 1)?);
+             }
+             Json::Object(out)
+         }
+-        // Items of a list keep their key's kind (`ranges: ["Input", …]`).
+-        Json::Array(a) => Json::Array(a.iter().map(|x| walk(x, key, env, depth + 1)).collect::<R<Vec<_>>>()?),
+-        Json::String(s) => {
+-            if key.is_some_and(|k| is_ref_key(k) && !(is_general_key(k) && is_bare_item_word(s))) && is_token(s, env) {
+-                Json::String(a1(resolve_token(s, env)?, env))
+-            } else {
+-                Json::String(interpolate(s, env)?)
+-            }
+-        }
+-        other => other.clone(),
++        Param::Array(a) => Json::Array(a.iter().map(|x| walk(x, key, env, depth + 1)).collect::<R<Vec<_>>>()?),
++        Param::Scalar(v) => v.clone(),
+     })
+ }
+ 
++/// True if a native reference uses the current Repeat item (not a sheet named Row or Column).
++pub fn iteration_ref(s: &str) -> bool {
++    starts_like_token(s, |_| false) && is_bare_item_word(s.trim_start().split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or(""))
++}
++
++/// Inspect exactly the references that resolve_params substitutes, without constructing a
++/// workbook environment or resolving a cell. Opaque or invalidly deep input fails closed.
++pub fn params_use_iteration(params: &Json, inputs: &[&str]) -> bool {
++    fn visit(v: &Json, key: Option<&str>, inputs: &[&str], depth: usize) -> bool {
++        if depth > MAX_JSON_DEPTH {
++            return true;
++        }
++        match param(v, key, |s| reads_as_token(s, inputs)) {
++            Param::Ref(t) => iteration_ref(t),
++            Param::Text(s) => fragments(s, |part, token| if token && iteration_ref(part) { Err(()) } else { Ok(()) }).is_err(),
++            Param::Array(a) => a.iter().any(|v| visit(v, key, inputs, depth + 1)),
++            Param::Object(o) => o.iter().any(|(k, v)| visit(v, Some(k), inputs, depth + 1)),
++            Param::Literal(_) | Param::Scalar(_) => false,
++        }
++    }
++    visit(params, None, inputs, 0)
++}
++
++/// Emit borrowed literal text and tokens. Four opening braces encode two literal braces.
++/// Sharing this scanner keeps the editor from treating a pasted escaped token as a live reference.
++fn fragments<E>(mut rest: &str, mut emit: impl FnMut(&str, bool) -> Result<(), E>) -> Result<(), E> {
++    while let Some((left, after)) = rest.split_once("{{") {
++        emit(left, false)?;
++        if let Some(tail) = after.strip_prefix("{{") {
++            emit("{{", false)?;
++            rest = tail;
++        } else if let Some((token, tail)) = after.split_once("}}") {
++            emit(token, true)?;
++            rest = tail;
++        } else {
++            emit("{{", false)?;
++            rest = after;
++            break;
++        }
++    }
++    emit(rest, false)
++}
++
+ /// Replaces each `{{token}}` in `s`. `{{{{` is a literal `{{`, for text that needs the braces
+ /// themselves (`"Dear {{{{name}}"` writes `Dear {{name}}`).
+ pub fn interpolate(s: &str, env: &Env) -> R<String> {
+     if !s.contains("{{") {
+-        return Ok(s.to_string());
++        return Ok(s.to_owned());
+     }
+     let mut out = String::with_capacity(s.len());
+-    let mut rest = s;
+-    while let Some(i) = rest.find("{{") {
+-        out.push_str(rest.get(..i).unwrap_or(""));
+-        if rest.get(i..i + 4) == Some("{{{{") {
+-            out.push_str("{{");
+-            rest = rest.get(i + 4..).unwrap_or("");
+-            continue;
+-        }
+-        let after = rest.get(i + 2..).unwrap_or("");
+-        let Some(j) = after.find("}}") else {
+-            out.push_str(rest.get(i..).unwrap_or(""));
+-            return Ok(out);
+-        };
+-        let token = after.get(..j).unwrap_or("");
+-        out.push_str(&a1(resolve_ref(token, env)?, env));
+-        rest = after.get(j + 2..).unwrap_or("");
+-    }
+-    out.push_str(rest);
++    fragments(s, |part, token| {
++        if token {
++            out.push_str(&a1(resolve_ref(part, env)?, env));
++        } else {
++            out.push_str(part);
++        }
++        Ok::<(), ResolveError>(())
++    })?;
+     Ok(out)
+ }
+ 
+diff --git a/crates/formula/src/adjust.rs b/crates/formula/src/adjust.rs
+index ed76fe310011a2f70837e73b50222cb171a2870d..a2d3c2c99849a0bb84668b7b60e773c15d7cdaa8 100644
+--- a/crates/formula/src/adjust.rs
++++ b/crates/formula/src/adjust.rs
+@@ -44,8 +44,15 @@ pub fn shift_relative_wrapping(e: Expr, dr: i64, dc: i64) -> Expr {
+ /// stands, a whole-row or whole-column reference comes back as a cell range whose open side runs
+ /// from the transposed far edge of the sheet, and a result that falls off the grid becomes `#REF!`.
+ pub fn transpose_relative(e: Expr, src: CellRef, dest: CellRef) -> Expr {
++    transpose_relative_from(e, src, src, dest)
++}
++
++/// Transpose a formula written at `first` but copied from `src` (e.g. a validation area).
++/// For a relative cell, its offset from `first` is also its offset from `src` after rebasing;
++/// rotating that offset directly avoids rejecting an intermediate, off-grid coordinate.
++pub fn transpose_relative_from(e: Expr, first: CellRef, src: CellRef, dest: CellRef) -> Expr {
+     e.map(&mut |x| match x {
+-        Expr::Ref(r) if !has_absolute(&r) => match transpose_ref(&r, src, dest) {
++        Expr::Ref(r) => match transpose_ref(r, first, src, dest) {
+             Some(r) => Expr::Ref(r),
+             None => Expr::Error(CellError::Ref),
+         },
+@@ -70,41 +77,55 @@ fn transpose_anchor(a: &Anchor, src: CellRef, dest: CellRef) -> Option<(u32, u32
+ 
+ /// Turns one reference with `src` → `dest`: `None` when an end falls outside the sheet, which
+ /// the caller turns into `#REF!`.
+-fn transpose_ref(r: &Reference, src: CellRef, dest: CellRef) -> Option<Reference> {
++fn transpose_ref(r: Reference, first: CellRef, src: CellRef, dest: CellRef) -> Option<Reference> {
++    if has_absolute(&r) {
++        // Pinned references are read as seen at the copied cell, with no rotation.
++        return if first == src { Some(r) } else { shift_ref(r, src.row as i64 - first.row as i64, src.col as i64 - first.col as i64) };
++    }
+     let kind = match &r.kind {
+         RefKind::Cell(a) => {
+-            let (row, col) = transpose_anchor(a, src, dest)?;
++            let (row, col) = transpose_anchor(a, first, dest)?;
+             RefKind::Cell(Anchor { row, col, ..*a })
+         }
+         RefKind::Range(a, b) => {
+-            let (row, col) = transpose_anchor(a, src, dest)?;
+-            let (row2, col2) = transpose_anchor(b, src, dest)?;
++            let (row, col) = transpose_anchor(a, first, dest)?;
++            let (row2, col2) = transpose_anchor(b, first, dest)?;
+             RefKind::Range(Anchor { row, col, ..*a }, Anchor { row: row2, col: col2, ..*b })
+         }
+         // A whole row turns into a cell range: its rows become columns, while its open columns
+         // become rows pinned with `$` — from the transposed first column down to the last row.
+         RefKind::Rows(r0, _, r1, _) => {
+-            let (row, col) = clamp_anchor(dest.row as i64 - src.col as i64, dest.col as i64 + *r0 as i64 - src.row as i64)?;
+-            let (row2, col2) = clamp_anchor(MAX_ROWS as i64 - 1, dest.col as i64 + *r1 as i64 - src.row as i64)?;
++            let (row, col) = clamp_anchor(dest.row as i64 - src.col as i64, dest.col as i64 + *r0 as i64 - first.row as i64)?;
++            let (row2, col2) = clamp_anchor(MAX_ROWS as i64 - 1, dest.col as i64 + *r1 as i64 - first.row as i64)?;
+             RefKind::Range(Anchor { row, col, row_abs: true, col_abs: false }, Anchor { row: row2, col: col2, row_abs: true, col_abs: false })
+         }
+         // A whole column likewise: its columns become rows, its open rows become columns up to XFD.
+         RefKind::Cols(c0, _, c1, _) => {
+-            let (row, col) = clamp_anchor(dest.row as i64 + *c0 as i64 - src.col as i64, dest.col as i64 - src.row as i64)?;
+-            let (row2, col2) = clamp_anchor(dest.row as i64 + *c1 as i64 - src.col as i64, MAX_COLS as i64 - 1)?;
++            let (row, col) = clamp_anchor(dest.row as i64 + *c0 as i64 - first.col as i64, dest.col as i64 - src.row as i64)?;
++            let (row2, col2) = clamp_anchor(dest.row as i64 + *c1 as i64 - first.col as i64, MAX_COLS as i64 - 1)?;
+             RefKind::Range(Anchor { row, col, row_abs: false, col_abs: true }, Anchor { row: row2, col: col2, row_abs: false, col_abs: true })
+         }
+     };
+-    Some(Reference { sheet: r.sheet.clone(), kind })
++    Some(Reference { sheet: r.sheet, kind })
+ }
+ 
+ /// Whether the formula has a relative (no `$`) row or column anywhere.
+ pub fn has_relative_refs(e: &Expr) -> bool {
+-    e.references().iter().any(|r| match r.kind {
++    e.references().into_iter().any(has_relative)
++}
++
++/// A pinned reference that still has a relative coordinate is not rotated by
++/// transpose, but its relative coordinate still varies with the *source* cell.
++pub fn has_mixed_transpose_refs(e: &Expr) -> bool {
++    e.references().into_iter().any(|r| has_absolute(r) && has_relative(r))
++}
++
++fn has_relative(r: &Reference) -> bool {
++    match r.kind {
+         RefKind::Cell(a) => !a.row_abs || !a.col_abs,
+         RefKind::Range(a, b) => !a.row_abs || !a.col_abs || !b.row_abs || !b.col_abs,
+         RefKind::Rows(_, a0, _, a1) | RefKind::Cols(_, a0, _, a1) => !a0 || !a1,
+-    })
++    }
+ }
+ 
+ fn shift_anchor(a: &Anchor, dr: i64, dc: i64) -> Option<Anchor> {
+diff --git a/crates/model/src/store.rs b/crates/model/src/store.rs
+index 1de9003fefb02115003bede66a61b9c3eea4c378..9e4e34b5de4f8fcb98ae283afd315e6eba67695a 100644
+--- a/crates/model/src/store.rs
++++ b/crates/model/src/store.rs
+@@ -6,7 +6,7 @@
+ use std::collections::BTreeMap;
+ use std::collections::btree_map::Entry;
+ use std::ops::RangeInclusive;
+-use std::sync::Arc;
++use std::sync::{Arc, OnceLock};
+ 
+ use gridcraft_core::{CellRef, RangeRef};
+ use serde::{Deserialize, Serialize};
+@@ -19,10 +19,31 @@ fn has_value(cell: &Cell) -> bool {
+     cell.has_content()
+ }
+ 
+-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
++#[derive(Clone, Debug, Serialize, Deserialize)]
+ struct Band {
+     /// row → (col → cell)
+     rows: BTreeMap<u32, BTreeMap<u32, Cell>>,
++    // Derived from the cells, never serialized or compared as workbook contents. Direct
++    // mutable cell access invalidates only this 64-row band, never the whole sheet.
++    #[serde(skip)]
++    legacy_arrays: OnceLock<BTreeMap<CellRef, RangeRef>>,
++}
++impl Default for Band {
++    fn default() -> Self {
++        Self { rows: BTreeMap::new(), legacy_arrays: OnceLock::from(BTreeMap::new()) }
++    }
++}
++impl PartialEq for Band {
++    fn eq(&self, other: &Self) -> bool {
++        self.rows == other.rows
++    }
++}
++impl Band {
++    fn forget_nonempty_arrays(&mut self) {
++        if self.legacy_arrays.get().is_some_and(|a| !a.is_empty()) {
++            self.legacy_arrays.take();
++        }
++    }
+ }
+ 
+ #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+@@ -50,7 +71,9 @@ impl CellStore {
+         if !band.rows.get(&c.row).is_some_and(|r| r.contains_key(&c.col)) {
+             return None;
+         }
+-        Arc::make_mut(band).rows.get_mut(&c.row)?.get_mut(&c.col)
++        let band = Arc::make_mut(band);
++        band.legacy_arrays.take();
++        band.rows.get_mut(&c.row)?.get_mut(&c.col)
+     }
+     /// Stores a cell; a default (empty, unstyled) cell is removed instead.
+     pub fn set(&mut self, c: CellRef, cell: Cell) {
+@@ -59,6 +82,13 @@ impl CellStore {
+             return;
+         }
+         let band = Arc::make_mut(self.bands.entry(c.row / BAND).or_default());
++        if let Some(index) = band.legacy_arrays.get_mut() {
++            if let Some(r) = cell.formula.as_ref().and_then(|f| f.array) {
++                index.insert(c, r);
++            } else if !index.is_empty() {
++                index.remove(&c);
++            }
++        }
+         if band.rows.entry(c.row).or_default().insert(c.col, cell).is_none() {
+             self.len += 1;
+         }
+@@ -92,6 +122,11 @@ impl CellStore {
+             return None;
+         }
+         let b = Arc::make_mut(band);
++        if let Some(index) = b.legacy_arrays.get_mut()
++            && !index.is_empty()
++        {
++            index.remove(&c);
++        }
+         let row = b.rows.get_mut(&c.row)?;
+         let old = row.remove(&c.col);
+         if row.is_empty() {
+@@ -106,7 +141,7 @@ impl CellStore {
+         old
+     }
+     /// Cells in `r`, row-major. Efficient for sparse data: skips empty bands and rows.
+-    pub fn iter_range(&self, r: RangeRef) -> impl Iterator<Item = (CellRef, &Cell)> + '_ {
++    pub fn iter_range(&self, r: RangeRef) -> impl DoubleEndedIterator<Item = (CellRef, &Cell)> + '_ {
+         let (b0, b1) = (r.start.row / BAND, r.end.row / BAND);
+         self.bands.range(b0..=b1).flat_map(move |(_, band)| {
+             band.rows
+@@ -119,6 +154,28 @@ impl CellStore {
+             .values()
+             .flat_map(|band| band.rows.iter().flat_map(|(row, cols)| cols.iter().map(move |(col, cell)| (CellRef::new(*row, *col), cell))))
+     }
++
++    /// Includes legacy anchors outside the region whose declared array extends into it,
++    /// even when manual calculation has not populated the sheet's spill ranges yet.
++    pub fn legacy_array_intersects(&self, r: RangeRef) -> bool {
++        self.legacy_array_intersects_any(&[r])
++    }
++    /// Check multiple rectangles in a single pass over a sheet's sparse array metadata.
++    pub fn legacy_array_intersects_any(&self, ranges: &[RangeRef]) -> bool {
++        self.bands.values().any(|band| {
++            band.legacy_arrays
++                .get_or_init(|| {
++                    band.rows
++                        .iter()
++                        .flat_map(|(&row, cols)| {
++                            cols.iter().filter_map(move |(&col, c)| c.formula.as_ref().and_then(|f| f.array).map(|r| (CellRef::new(row, col), r)))
++                        })
++                        .collect()
++                })
++                .values()
++                .any(|a| ranges.iter().any(|r| a.intersects(r)))
++        })
++    }
+     /// Cells of one row in `c0..=c1`.
+     pub fn row(&self, row: u32, c0: u32, c1: u32) -> impl Iterator<Item = (u32, &Cell)> + '_ {
+         self.bands.get(&(row / BAND)).and_then(|b| b.rows.get(&row)).into_iter().flat_map(move |cols| cols.range(c0..=c1).map(|(c, cell)| (*c, cell)))
+@@ -375,6 +432,7 @@ impl CellStore {
+                 continue;
+             }
+             let band = Arc::make_mut(band);
++            band.forget_nonempty_arrays();
+             let mut block = band.rows.split_off(&r0);
+             let mut tail = match r1.checked_add(1) {
+                 Some(next) => block.split_off(&next),
+@@ -431,6 +489,14 @@ impl CellStore {
+                 continue;
+             }
+             let band = Arc::make_mut(self.bands.entry(key).or_default());
++            // Plain structural shifts keep the common empty index warm. Array-bearing
++            // batches are rare; rebuild just this band on first inspection after the shift.
++            band.forget_nonempty_arrays();
++            if band.legacy_arrays.get().is_some()
++                && group.iter().any(|(_, cols)| cols.values().any(|c| c.formula.as_ref().is_some_and(|f| f.array.is_some())))
++            {
++                band.legacy_arrays.take();
++            }
+             for (row, mut cols) in group.drain(..) {
+                 match band.rows.entry(row) {
+                     Entry::Vacant(slot) => {
+@@ -494,6 +560,27 @@ mod tests {
+     }
+ 
+     #[test]
++    fn legacy_array_index_follows_mutable_access_cow_and_structural_edits() {
++        let mut cells = CellStore::new();
++        let anchor = c(0, 0);
++        let child = c(68, 1);
++        let array = RangeRef::new(anchor, child);
++        let mut formula = crate::cell::Formula::new("1");
++        formula.array = Some(array);
++        cells.set(anchor, Cell { formula: Some(Arc::new(formula)), ..Default::default() });
++        let part = RangeRef::cell(child);
++        assert!(cells.legacy_array_intersects(part));
++        let copy = cells.clone();
++        let f = cells.get_mut(anchor).unwrap().formula.as_mut().unwrap();
++        Arc::make_mut(f).array = None;
++        assert!(!cells.legacy_array_intersects(part));
++        assert!(copy.legacy_array_intersects(part));
++        cells.set(anchor, copy.get(anchor).unwrap().clone());
++        cells.take_range(RangeRef::cell(anchor));
++        assert!(!cells.legacy_array_intersects(part));
++    }
++
++    #[test]
+     fn set_get_remove() -> Result<(), Box<dyn std::error::Error>> {
+         let mut s = CellStore::new();
+         s.set(c(0, 0), Cell::value(1.0.into()));
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 159e243bd9cd20b6449a27a3d22724569d374fdd..ab06750fb4887aeec6b26c7243e8e6fa58a5461d 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -29,6 +29,8 @@ impl SheetApp {
+     /// Constructs a `SheetApp` with default UI, grid, printing, control and screenshot state and the caller's session and services.
+     pub fn new(session: Session, services: Services) -> SheetApp {
+         SheetApp {
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman: Default::default(),
+             session,
+             ui: UiState::default(),
+             chrome: Chrome::default(),
+@@ -258,6 +260,8 @@ impl SheetApp {
+                 tabs::status_bar(self, ui);
+             }
+             tabs::sheet_tabs(self, ui);
++            #[cfg(not(target_arch = "wasm32"))]
++            crate::wingman::show(self, ui);
+             pivot_pane::show(self, ui);
+             panes::show(self, ui);
+             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.grid_bg)).show(ui, |ui| {
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index d898fc29ed587670c9e792dac552ea1c4038ae6d..2264bed057f8273680aea9bc7d2826022d9e9b32 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -17,6 +17,23 @@ impl SheetApp {
+     }
+ 
+     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
++        #[cfg(not(target_arch = "wasm32"))]
++        if matches!(id, "edit.undo" | "edit.redo")
++            && let Some(result) = crate::wingman::script_editor::history(self, id, false)
++        {
++            return result;
++        }
++        self.run_command_using(id, params, gridcraft_engine::Session::run)
++    }
++
++    /// Keep the UI's normal command effects (e.g. selection of an inserted chart) when an
++    /// in-workbook command is dispatched inside an explicitly named native undo transaction.
++    pub(crate) fn run_command_using(
++        &mut self,
++        id: &str,
++        params: Json,
++        dispatch: impl FnOnce(&mut gridcraft_engine::Session, &str, Json) -> Result<Json, String>,
++    ) -> Result<Json, String> {
+         let switches_window = id.starts_with("window.")
+             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
+             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
+@@ -59,7 +76,7 @@ impl SheetApp {
+         }
+         let before = self.session.active_window();
+         let zoom_from = matches!(id, "view.zoom" | "view.zoom100" | "view.zoomToSelection").then(|| crate::grid::Trace::key(self));
+-        let r = self.session.run(id, params);
++        let r = dispatch(&mut self.session, id, params);
+         if let Some(from) = zoom_from {
+             crate::grid::Trace::keep_through_zoom(self, from);
+         }
+@@ -198,6 +215,17 @@ impl SheetApp {
+     /// UI-only commands (dialogs, view toggles that aren't saved in the file).
+     fn run_ui_command(&mut self, id: &str, p: &Json) -> Option<Result<Json, String>> {
+         let r = match id {
++            #[cfg(not(target_arch = "wasm32"))]
++            "view.wingman" if self.ui.show_wingman_pane || p.get("on") == Some(&Json::Bool(false)) => self.wingman.toggle(p),
++            #[cfg(not(target_arch = "wasm32"))]
++            "view.wingman" => Err("Wingman is disabled in File > Options > Features.".into()),
++            #[cfg(not(target_arch = "wasm32"))]
++            "options.showWingmanPane" => {
++                p.get("on").map_or(Ok(!self.ui.show_wingman_pane), |v| v.as_bool().ok_or("on must be true or false".into())).map(|on| {
++                    self.set_wingman_visible(on);
++                    json!({"on":on})
++                })
++            }
+             "ui.window.minimize" => {
+                 self.viewport_commands.push(egui::ViewportCommand::Minimized(true));
+                 Ok(Json::Null)
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+index 343e10f4332e4703b3418684f3b8d898aac21ad3..34ab5a186675c2a299abffb5e7aa04a0686b883c 100644
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -30,6 +30,10 @@ use print::print;
+ const NAV_W: f32 = 196.0;
+ /// Width of the content column (pages are left-aligned like a document, not stretched).
+ const CONTENT_W: f32 = 760.0;
++/// The narrowest the page content gets. Below it the page scrolls sideways instead, so a large
++/// interface size in a small window still shows each control whole: the Options page's label
++/// and drop-down columns fit in it.
++const MIN_CONTENT_W: f32 = 360.0;
+ 
+ /// A Backstage page.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -238,9 +242,13 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+             });
+         });
+     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.ribbon)).show(ui, |ui| {
+-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+-            egui::Frame::NONE.inner_margin(egui::Margin { left: 44, right: 32, top: 26, bottom: 32 }).show(ui, |ui| {
+-                ui.set_max_width(CONTENT_W);
++        let margin = egui::Margin { left: 44, right: 32, top: 26, bottom: 32 };
++        // As wide as the panel allows, up to `CONTENT_W`; never narrower than `MIN_CONTENT_W`.
++        let width = (ui.available_width() - margin.sum().x).clamp(MIN_CONTENT_W, CONTENT_W);
++        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
++            egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
++                ui.set_min_width(width);
++                ui.set_max_width(width);
+                 ui.label(RichText::new(lang.tr(bs.page.label())).font(theme::ui_font(28.0)).color(t.text));
+                 ui.add_space(18.0);
+                 match bs.page {
+diff --git a/crates/ui-egui/src/backstage/options.rs b/crates/ui-egui/src/backstage/options.rs
+index 1e861871bc6fa15618c87ee832a93bce2a207a08..ff63b25f2752610e75a37d01e11d9d9797f74d61 100644
+--- a/crates/ui-egui/src/backstage/options.rs
++++ b/crates/ui-egui/src/backstage/options.rs
+@@ -1,6 +1,7 @@
+ use super::{Key, Language, Modifiers, SheetApp, Ui, dim, i18n, json, section, vec2};
+ 
+-/// Excel's File › Options page: General (display theme, interface language and Show formula bar),
++/// Excel's File › Options page: General (display theme, interface language, interface size and
++/// Show formula bar),
+ /// Editing (AutoComplete) and Save (the autosave checkbox toggling `app.ui.autosave`), plus Formulas
+ /// (calculation mode and iterative calculation) and the display options for this workbook (sheet
+ /// tabs and scroll bars) when a document is active. Theme, language, formula
+@@ -19,6 +20,15 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
+     if ui.checkbox(&mut highlight_row, lang.tr("Highlight the active cell's row")).changed() {
+         app.run_or_alert("options.highlightActiveRow", json!({"on": highlight_row}));
+     }
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        ui.add_space(18.0);
++        section(ui, lang, "Features");
++        let mut on = app.ui.show_wingman_pane;
++        if ui.checkbox(&mut on, lang.tr("Show Wingman pane")).changed() {
++            app.run_or_alert("options.showWingmanPane", json!({"on": on}));
++        }
++    }
+     ui.add_space(18.0);
+     section(ui, lang, "Options|Editing");
+     let mut autocomplete = app.ui.autocomplete;
+@@ -89,7 +99,9 @@ fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
+     );
+ }
+ 
+-/// The display theme and interface language controls of the General section.
++/// The display theme, interface language and interface size controls of the General section. The
++/// interface size is also in the View tab (#230); it is here too, beside the theme and language, where
++/// application settings are looked for.
+ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
+     egui::Grid::new("backstage_options_general").num_columns(2).spacing(vec2(18.0, 10.0)).show(ui, |ui| {
+         let label = ui.label(lang.tr("Display theme"));
+@@ -126,6 +138,22 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
+             .response
+             .labelled_by(label.id);
+         ui.end_row();
++        let label = ui.label(lang.tr("Interface size"));
++        let current = app.ui.interface_scale;
++        let text = |v: u16| if v == 100 { lang.tr("Auto").to_string() } else { format!("{v}%") };
++        egui::ComboBox::from_id_salt("backstage_interface_size")
++            .width(160.0)
++            .selected_text(text(current))
++            .show_ui(ui, |ui| {
++                for v in crate::INTERFACE_SCALE_CHOICES {
++                    if ui.selectable_label(v == current, text(v)).clicked() {
++                        app.run_or_alert("view.interfaceScale", json!({"percent": v}));
++                    }
++                }
++            })
++            .response
++            .labelled_by(label.id);
++        ui.end_row();
+     });
+ }
+ 
+diff --git a/crates/ui-egui/src/code_editor.rs b/crates/ui-egui/src/code_editor.rs
+index 589c22e9a15923daae9b0fd837148e28aa2da98b..dc9ac56dfd66444fd1f5a6b63934356b5abd9754 100644
+--- a/crates/ui-egui/src/code_editor.rs
++++ b/crates/ui-egui/src/code_editor.rs
+@@ -209,9 +209,21 @@ pub fn font() -> FontId {
+ 
+ /// A layout job for `text` with syntax colours.
+ pub fn layout_job(text: &str, lang: Lang, font: &FontId, plain: egui::Color32, syntax: &Syntax, wrap_width: f32) -> egui::text::LayoutJob {
++    layout_spans(text, highlight(text, lang), font, plain, syntax, wrap_width)
++}
++
++/// Apply the editor palette to ordered token spans without changing the source.
++pub(crate) fn layout_spans(
++    text: &str,
++    spans: impl IntoIterator<Item = (Range<usize>, Token)>,
++    font: &FontId,
++    plain: egui::Color32,
++    syntax: &Syntax,
++    wrap_width: f32,
++) -> egui::text::LayoutJob {
+     let mut job = egui::text::LayoutJob::default();
+     let mut pos = 0usize;
+-    for (range, token) in highlight(text, lang) {
++    for (range, token) in spans {
+         if range.start < pos {
+             continue;
+         }
+diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
+index 49f3f1517f65451cfbb36813c55afe7293c15cdf..2c694b3842cd73f26d4c85c583e09887ac4e2aaa 100644
+--- a/crates/ui-egui/src/control.rs
++++ b/crates/ui-egui/src/control.rs
+@@ -110,8 +110,10 @@ fn run(app: &mut SheetApp, id: &str, params: Json) -> Result<Json, String> {
+ /// window afterwards unless the command itself switched windows.
+ fn run_in(app: &mut SheetApp, target: gridcraft_engine::Target, id: &str, params: Json) -> Result<Json, String> {
+     let guard = app.session.enter_target(target).map_err(|e| e.to_string())?;
++    app.follow_active_window();
+     let r = run(app, id, params);
+     app.session.leave_target(guard);
++    app.follow_active_window();
+     r
+ }
+ 
+@@ -261,6 +263,10 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
+             let language_params = format!("{{language: {}}} (alias: code)", crate::i18n::Language::code_list("|"));
+             for (id, label, params) in [
+                 ("ui.ribbonTab", "Ribbon Tab", ""),
++                #[cfg(not(target_arch = "wasm32"))]
++                ("view.wingman", "Wingman", "{on?: bool} (toggles the workbook assistant)"),
++                #[cfg(not(target_arch = "wasm32"))]
++                ("options.showWingmanPane", "Show Wingman pane", "{on?: bool} (feature preference for all windows) → {on}"),
+                 ("app.checkForUpdates", "Check for Updates…", ""),
+                 (
+                     "data.fromClipboard",
+@@ -310,6 +316,10 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
+                 ("app.language.english", "Interface Language: English", ""),
+                 ("app.language.japanese", "Interface Language: Japanese", ""),
+             ] {
++                #[cfg(not(target_arch = "wasm32"))]
++                if id == "view.wingman" && !app.ui.show_wingman_pane {
++                    continue;
++                }
+                 v.push(json!({"id": id, "label": label, "params": params, "enabled": true, "ui": true}));
+             }
+             ok(Json::Array(filter_commands(v, s("search"))))
+diff --git a/crates/ui-egui/src/control/tests.rs b/crates/ui-egui/src/control/tests.rs
+index 1e04a108b1df9a93df78096bb018817ccb753abe..e7c23e9b6e38d1246efc289039cab3412e340fa4 100644
+--- a/crates/ui-egui/src/control/tests.rs
++++ b/crates/ui-egui/src/control/tests.rs
+@@ -29,6 +29,22 @@ fn test_app() -> SheetApp {
+ }
+ 
+ #[test]
++fn addressed_wingman_toggle_changes_only_its_window() {
++    let mut app = test_app();
++    app.run("options.showWingmanPane", json!({"on":true})).unwrap();
++    app.run("view.wingman", json!({"on":true})).unwrap();
++    let first = app.session.active_window().unwrap();
++    let other = app.run("view.newWindow", json!({})).unwrap()["window"].as_u64().unwrap();
++    app.run("view.wingman", json!({"on":true})).unwrap();
++    app.enter_window(first);
++    run_in(&mut app, gridcraft_engine::Target::Window(other), "view.wingman", json!({"on":false})).unwrap();
++    assert_eq!(app.ui_window(), Some(first));
++    assert_eq!(app.run("view.wingman", json!({})).unwrap()["on"], false, "the active dock was still open");
++    app.enter_window(other);
++    assert_eq!(app.run("view.wingman", json!({})).unwrap()["on"], true, "only the targeted dock was closed");
++}
++
++#[test]
+ /// Checks that oversized click/drag counts are refused without changing already queued batches, that queued input counts toward the budget, and that normal gestures still queue fully.
+ fn oversized_pointer_requests_are_refused_and_leave_the_queue_alone() {
+     let mut app = test_app();
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index 0ed76e0a0b386ca85dfc6f92b2064c69f25b4c82..7d62a2a1c1e225d7af13b5d3d2d1f02325e0e32e 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -146,6 +146,9 @@ impl Dialog {
+             self.values.insert("separator".into(), json!("other"));
+         }
+         self.values.insert(key.into(), value);
++        if self.name == "pasteSpecial" && !paste::can_keep_references(self) {
++            self.values.remove("keepReferences");
++        }
+     }
+ 
+     /// The reference box the dialog is collapsed to, if any.
+@@ -566,6 +569,7 @@ impl Dialog {
+                     },
+                     Check { key: "skipBlanks", label: "Skip blanks" },
+                     Check { key: "transpose", label: "Transpose (E)" },
++                    Check { key: "keepReferences", label: "Keep formula references unchanged" },
+                     Check { key: "link", label: "Paste Link" },
+                 ],
+                 json!({"what": "all", "operation": "none"}),
+diff --git a/crates/ui-egui/src/dialogs/command_search.rs b/crates/ui-egui/src/dialogs/command_search.rs
+index 44b518ff9b4c8804a20497cdc9ace3960a741d3b..79c3434420c2b5c82b201736942bdb8b85523c65 100644
+--- a/crates/ui-egui/src/dialogs/command_search.rs
++++ b/crates/ui-egui/src/dialogs/command_search.rs
+@@ -22,15 +22,20 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
+ 
+     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
+     let q = d.search.to_ascii_lowercase();
+-    let cmds: Vec<(String, String, String, Option<String>)> = app
++    let cmds = app
+         .session
+         .commands()
+         .into_iter()
+         .filter(|c| c.enabled)
+         .filter(|c| q.is_empty() || c.label.to_ascii_lowercase().contains(&q) || c.id.to_ascii_lowercase().contains(&q))
+         .map(|c| (c.id.to_string(), c.label.to_string(), c.menu.join(" › "), c.shortcut_for_platform(mac)))
+-        .take(40)
+-        .collect();
++        .take(40);
++    #[cfg(not(target_arch = "wasm32"))]
++    let cmds = cmds.chain(
++        (app.ui.show_wingman_pane && !q.is_empty() && "view.wingman".contains(&q))
++            .then(|| ("view.wingman".to_owned(), app.ui.language.tr("Wingman").to_owned(), "View".to_owned(), None)),
++    );
++    let cmds: Vec<(String, String, String, Option<String>)> = cmds.collect();
+ 
+     let last = cmds.len().saturating_sub(1);
+ 
+diff --git a/crates/ui-egui/src/dialogs/paste.rs b/crates/ui-egui/src/dialogs/paste.rs
+index 253729b2a85cc39e4eaf7b255d177dc3cc7cd1c2..85947752db718504cb1230ef02d0a2ef7f71c432 100644
+--- a/crates/ui-egui/src/dialogs/paste.rs
++++ b/crates/ui-egui/src/dialogs/paste.rs
+@@ -1,5 +1,13 @@
+ use super::{Dialog, Field, Json, Key, SheetApp, Stroke, json, theme, vec2};
+ 
++pub(super) fn can_keep_references(d: &Dialog) -> bool {
++    d.values.get("link").and_then(Json::as_bool) != Some(true)
++        && matches!(
++            d.values.get("what").and_then(Json::as_str).unwrap_or("all"),
++            "all" | "allExceptBorders" | "formulas" | "formulasAndNumberFormats" | "validation"
++        )
++}
++
+ /// Paste Special as Excel lays it out: Paste and Operation each in two columns of options, Skip
+ /// blanks and Transpose side by side, and Paste Link as a button that pastes at once. The options
+ /// come from the dialog's `fields`, so the letter shortcuts and the control channel see the same.
+@@ -53,6 +61,19 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
+             }
+             ui.end_row();
+         });
++        let cut_move = app.session.clipboard.as_ref().is_some_and(|clip| clip.cut && app.session.active().is_some_and(|doc| doc.uid == clip.doc_uid));
++        let enabled = can_keep_references(d) && !cut_move;
++        if !enabled {
++            d.values.remove("keepReferences");
++        }
++        let mut keep = d.values.get("keepReferences").and_then(Json::as_bool).unwrap_or(false);
++        if ui
++            .add_enabled(enabled, egui::Checkbox::new(&mut keep, lang.tr("Keep formula references unchanged")))
++            .on_hover_text(lang.tr("Copy cell and validation formulas exactly, even when transposing."))
++            .changed()
++        {
++            d.set_value("keepReferences", json!(keep));
++        }
+     });
+     ui.add_space(8.0);
+     ui.separator();
+@@ -61,7 +82,7 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
+         if ui.button(lang.tr("Paste Link")).on_hover_text(lang.tr("Paste formulas that refer to the copied cells")).clicked() || link_now {
+             d.values.insert("what".into(), json!("all"));
+             d.values.insert("operation".into(), json!("none"));
+-            d.values.insert("link".into(), json!(true));
++            d.set_value("link", json!(true));
+             *confirm = true;
+         }
+         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+@@ -143,7 +164,7 @@ pub(super) fn paste_special_shortcuts(d: &mut Dialog, ctx: &egui::Context) {
+         }
+         match mnemonic_action(key).map(|(_, action)| action) {
+             Some(Mnemonic::Set(field, value)) => {
+-                d.values.insert(field.into(), json!(value));
++                d.set_value(field, json!(value));
+             }
+             Some(Mnemonic::Toggle(field)) => {
+                 let on = d.values.get(field).and_then(Json::as_bool).unwrap_or(false);
+diff --git a/crates/ui-egui/src/i18n/it.rs b/crates/ui-egui/src/i18n/it.rs
+index ae6006bb914645863d6b191929e6554fff943233..47bc651848d4b543f36bbfd273ebea5f795f7845 100644
+--- a/crates/ui-egui/src/i18n/it.rs
++++ b/crates/ui-egui/src/i18n/it.rs
+@@ -437,6 +437,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Options|Save" => "Salvataggio",
+         "Options|Editing" => "Modifica",
+         "Show formula bar" => "Mostra barra della formula",
++        "Display options for this workbook" => "Opzioni di visualizzazione per la cartella di lavoro",
++        "Show horizontal scroll bar" => "Mostra barra di scorrimento orizzontale",
++        "Show vertical scroll bar" => "Mostra barra di scorrimento verticale",
++        "Show sheet tabs" => "Mostra schede dei fogli",
++        "Maximum Iterations:" => "Numero massimo di iterazioni:",
++        "Maximum Change:" => "Scarto massimo:",
++        "Maximum Iterations must be a whole number from 1 to 32767." => {
++            "Il numero massimo di iterazioni deve essere un numero intero compreso tra 1 e 32767."
++        }
++        "Maximum Change must be a number of 0 or more." => "Lo scarto massimo deve essere un numero maggiore o uguale a 0.",
+         "Highlight the active cell's row" => "Evidenzia la riga della cella attiva",
+         "Enable AutoComplete for cell values" => "Abilita Completamento automatico per i valori delle celle",
+         "Save .xlsx workbooks automatically after every change" => "Salva automaticamente le cartelle di lavoro .xlsx dopo ogni modifica",
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 800ee2267a8bf96067aef68846e0092897bc9c82..bf9efc0d9ca4d42cdcbd412e4744c8b80c955c82 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -70,6 +70,8 @@ mod updates_ui;
+ mod viewports;
+ pub mod widgets;
+ mod window_ui;
++#[cfg(not(target_arch = "wasm32"))]
++craft_wingman::bind!(gridcraft);
+ pub mod wordart;
+ 
+ pub use window_ui::WindowUi;
+@@ -116,6 +118,8 @@ pub struct UiState {
+     pub system_theme: bool,
+     pub ribbon_tab: String,
+     pub ribbon_collapsed: bool,
++    #[cfg(not(target_arch = "wasm32"))]
++    pub show_wingman_pane: bool,
+     pub formula_bar_expanded: bool,
+     /// Lines the expanded formula bar shows: the height its bottom edge was last dragged to.
+     /// Expanding it again (the chevron, Ctrl+Shift+U) returns to that height.
+@@ -156,6 +160,8 @@ pub struct UiState {
+ 
+ pub const INTERFACE_SCALE_MIN: u16 = 75;
+ pub const INTERFACE_SCALE_MAX: u16 = 200;
++/// The interface sizes offered in the View tab and in File › Options, Auto (100) first.
++pub const INTERFACE_SCALE_CHOICES: [u16; 8] = [100, 75, 90, 110, 125, 150, 175, 200];
+ 
+ /// A requested interface size, rounded and clamped to the supported range; `None` when it isn't
+ /// a finite number.
+@@ -175,6 +181,8 @@ impl Default for UiState {
+             system_theme: false,
+             ribbon_tab: "Home".into(),
+             ribbon_collapsed: false,
++            #[cfg(not(target_arch = "wasm32"))]
++            show_wingman_pane: false,
+             formula_bar_expanded: false,
+             formula_bar_lines: formula_bar::MAX_LINES,
+             status_bar: true,
+@@ -252,6 +260,8 @@ pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::Autom
+ pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
+ 
+ pub struct SheetApp {
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) wingman: wingman::PanelState,
+     pub session: Session,
+     pub ui: UiState,
+     /// The window chrome to draw (see [`Chrome`]).
+diff --git a/crates/ui-egui/src/macro_editor.rs b/crates/ui-egui/src/macro_editor.rs
+index cb7acafff57c2689ad7b901dd1b489afe4d461f3..a3d53d4e39fb4e2473f45d4a21394dfb69db3d19 100644
+--- a/crates/ui-egui/src/macro_editor.rs
++++ b/crates/ui-egui/src/macro_editor.rs
+@@ -52,6 +52,8 @@ pub struct Picker {
+ /// The editor's state while it is open.
+ #[derive(Clone, Debug)]
+ pub struct Editor {
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) wingman_history: crate::wingman::script_editor::DraftHistory,
+     /// The workbook (`DocState::uid`) the macro is in: the editor saves, checks and runs there only.
+     pub doc: u64,
+     pub draft: Macro,
+@@ -539,6 +541,8 @@ pub fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
+     let selected = (!draft.steps.is_empty()).then(|| "1".to_string());
+     let doc = doc.uid;
+     app.macros.editor = Some(Editor {
++        #[cfg(not(target_arch = "wasm32"))]
++        wingman_history: Default::default(),
+         doc,
+         opened_as: draft.name.clone(),
+         draft,
+@@ -618,6 +622,11 @@ pub fn save(app: &mut SheetApp, ed: &mut Editor) -> bool {
+         Ok(_) => {
+             ed.saved_as = Some(ed.draft.name.clone());
+             ed.dirty = false;
++            // Save moves draft edits into the workbook's ordinary macro.save undo transaction.
++            #[cfg(not(target_arch = "wasm32"))]
++            {
++                ed.wingman_history = Default::default();
++            }
+             true
+         }
+         Err(e) => {
+@@ -916,10 +925,13 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
+     let home_title = home_title(app, &ed);
+     let dirty_mark = if ed.dirty { " •" } else { "" };
+     let screen = ctx.content_rect();
++    #[cfg(not(target_arch = "wasm32"))]
++    let screen =
++        crate::wingman::dock_left(app).map_or(screen, |right| Rect::from_min_max(screen.min, pos2(right.max(screen.left() + 1.0), screen.bottom())));
+     let fit = (screen.size() - vec2(16.0, 16.0)).max(vec2(240.0, 200.0));
+     let mut win_open = true;
+     ed.refs.drawn = false;
+-    egui::Window::new(format!("Macro: {}{dirty_mark}", ed.draft.name))
++    let window = egui::Window::new(format!("Macro: {}{dirty_mark}", ed.draft.name))
+         .id(Id::unique("gridcraft.macro_editor"))
+         .collapsible(false)
+         .resizable(true)
+@@ -927,25 +939,25 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
+         .default_size(vec2(840.0, 560.0).min(fit))
+         .min_size(vec2(660.0, 380.0).min(fit))
+         // To the right, so the data the overlays mark (usually top left) stays in view.
+-        .default_pos(pos2((screen.right() - 860.0).max(screen.left() + 20.0), screen.top() + 190.0))
+-        .open(&mut win_open)
+-        .show(ctx, |ui| {
+-            if !home {
+-                let t = Tokens::get(ui.ctx());
+-                ui.label(
+-                    egui::RichText::new(format!("This macro is in “{home_title}”. Switch back to it to edit, check or run the macro."))
+-                        .color(t.danger),
+-                );
++        .default_pos(pos2((screen.right() - 860.0).max(screen.left() + 20.0), screen.top() + 190.0));
++    #[cfg(not(target_arch = "wasm32"))]
++    let window = if crate::wingman::dock_left(app).is_some() { window.constrain_to(screen).max_size(fit) } else { window };
++    window.open(&mut win_open).show(ctx, |ui| {
++        if !home {
++            let t = Tokens::get(ui.ctx());
++            ui.label(
++                egui::RichText::new(format!("This macro is in “{home_title}”. Switch back to it to edit, check or run the macro.")).color(t.danger),
++            );
++        }
++        ui.add_enabled_ui(home, |ui| {
++            if let Some(key) = ed.refs.collapsed.clone() {
++                ref_edit(app, ui, d, &mut ed.refs, &key, 340.0);
++                apply_ref_value(&mut ed, d, &key);
++                return;
+             }
+-            ui.add_enabled_ui(home, |ui| {
+-                if let Some(key) = ed.refs.collapsed.clone() {
+-                    ref_edit(app, ui, d, &mut ed.refs, &key, 340.0);
+-                    apply_ref_value(&mut ed, d, &key);
+-                    return;
+-                }
+-                body(app, ui, d, &mut ed);
+-            });
++            body(app, ui, d, &mut ed);
+         });
++    });
+     if ed.refs.pick.is_some() && !ed.refs.drawn {
+         ed.refs.pick = None;
+     }
+@@ -1205,6 +1217,8 @@ fn body(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
+         if ui.add_enabled(ed.dirty && !debugging, egui::Button::new("Save")).clicked() {
+             save(app, ed);
+         }
++        #[cfg(not(target_arch = "wasm32"))]
++        crate::wingman::script_editor::controls(app, ui, ed);
+     });
+     ui.add_space(2.0);
+     toolbar(app, ui, ed, debugging);
+@@ -1642,6 +1656,10 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
+ // ---------------------------------------------------------------- the inspector
+ 
+ fn inspector(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor, debugging: bool) {
++    #[cfg(not(target_arch = "wasm32"))]
++    if std::mem::take(&mut ed.wingman_history.reset_inspector) {
++        d.values.retain(|key, _| !key.starts_with("json:"));
++    }
+     ui.horizontal_wrapped(|ui| {
+         for (tab, label) in [(Tab::Step, "Details"), (Tab::Inputs, "Inputs"), (Tab::Output, "Output")] {
+             if ui.selectable_label(ed.tab == tab, label).clicked() {
+@@ -1980,12 +1998,18 @@ fn command_fields(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Edit
+                     let jk = format!("json:{path}:{k}");
+                     let mut text = d.values.get(&jk).and_then(Json::as_str).map(str::to_string).unwrap_or_else(|| other.to_string());
+                     let ok = serde_json::from_str::<Json>(&text).is_ok();
++                    // The same tree path can now denote a different step. Its editor must
++                    // not inherit the replaced step's caret or text undo buffer either.
++                    #[cfg(not(target_arch = "wasm32"))]
++                    let editor_id = ("me_pj", path, k, ed.wingman_history.inspector_epoch);
++                    #[cfg(target_arch = "wasm32")]
++                    let editor_id = ("me_pj", path, k);
+                     let r = ui.add(
+                         egui::TextEdit::singleline(&mut text)
+                             .desired_width(220.0)
+                             .font(egui::TextStyle::Monospace)
+                             .text_color(if ok { t.text } else { t.danger })
+-                            .id_salt(("me_pj", path, k)),
++                            .id_salt(editor_id),
+                     );
+                     if r.changed() {
+                         if let Ok(v) = serde_json::from_str::<Json>(&text) {
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index d42f912979e0328ce48f60853ae032a1ae3ef4c9..1bd78b761484ad8f27d2f3660a7bd843f6b82951 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -62,23 +62,38 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+         .show(ui, |ui| {
+             // Tabs row.
+             let tabs_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0));
++            #[cfg(not(target_arch = "wasm32"))]
++            let tabs_rect = if collapsed { crate::wingman::ribbon_tile(app, ui, tabs_rect, true) } else { tabs_rect };
+             ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
++                let lang = app.ui.language;
++                let ctx_tabs = contextual_tabs(app);
++                let font = theme::ui_font(13.5);
++                let width = |label: &str| ui.painter().layout_no_wrap(label.to_owned(), font.clone(), t.text).size().x;
++                let file_width =
++                    if app.chrome.file_tab { (width(lang.tr("File")) + 2.0 * ui.spacing().button_padding.x).max(46.0) + 2.0 } else { 0.0 };
++                let tabs: Vec<_> = TABS.iter().chain(&ctx_tabs).map(|&tab| (tab, lang.tr_tab(tab), width(lang.tr_tab(tab)))).collect();
++                let overflow = 8.0 + file_width + tabs.iter().map(|(_, _, tw)| tw + 24.0).sum::<f32>() > tabs_rect.width();
++                let right = tabs_rect.right() - if overflow { 32.0 } else { 0.0 };
++                let file_in_menu = overflow && tabs_rect.left() + 8.0 + file_width > right;
++                let mut first_hidden = tabs.len();
+                 ui.horizontal(|ui| {
+                     ui.spacing_mut().item_spacing.x = 2.0;
+                     ui.add_space(8.0);
+-                    if app.chrome.file_tab {
++                    if app.chrome.file_tab && !file_in_menu {
+                         file_menu(app, ui);
+                     }
+-                    let mut tabs: Vec<&str> = TABS.to_vec();
+-                    let ctx_tabs = contextual_tabs(app);
+-                    tabs.extend(ctx_tabs.iter());
+-                    for tab in tabs {
++                    for (i, &(tab, label, tw)) in tabs.iter().enumerate() {
++                        if overflow && ui.cursor().left() + tw + 22.0 > right {
++                            first_hidden = i;
++                            break;
++                        }
+                         let active = app.ui.ribbon_tab == tab;
+                         let contextual = ctx_tabs.contains(&tab);
+-                        let font = theme::ui_font(13.5);
+-                        let label = app.ui.language.tr_tab(tab);
+-                        let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.text).size().x;
+                         let (r, resp) = ui.allocate_exact_size(vec2(tw + 22.0, 30.0), Sense::click());
++                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, label));
++                        if resp.has_focus() {
++                            ui.painter().rect_stroke(r.shrink(1.5), 4.0, ui.visuals().selection.stroke, StrokeKind::Inside);
++                        }
+                         if resp.hovered() && !active {
+                             ui.painter().rect_filled(r.shrink2(vec2(2.0, 4.0)), 5.0, t.hover);
+                         }
+@@ -89,7 +104,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+                         } else {
+                             t.text_dim
+                         };
+-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, if active { theme::ui_bold(13.5) } else { font }, color);
++                        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, if active { theme::ui_bold(13.5) } else { font.clone() }, color);
+                         if active {
+                             let ul = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.clamp(20.0, 40.0), 3.0));
+                             ui.painter().rect_filled(ul, 1.5, t.accent);
+@@ -112,6 +127,24 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+                         }
+                     }
+                 });
++                if overflow {
++                    let rect = Rect::from_min_max(pos2(right.max(tabs_rect.left()), tabs_rect.top()), tabs_rect.max);
++                    let more = ui.put(rect, egui::Button::new("…").frame(false)).on_hover_text(lang.tr("More tabs"));
++                    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, lang.tr("More tabs")));
++                    egui::Popup::menu(&more).show(|ui| {
++                        if file_in_menu && app.chrome.file_tab && ui.button(lang.tr("File")).clicked() {
++                            app.open_backstage(crate::backstage::Page::Home);
++                            ui.close();
++                        }
++                        for &(tab, label, _) in &tabs[first_hidden..] {
++                            if ui.selectable_label(app.ui.ribbon_tab == tab, label).clicked() {
++                                app.ui.ribbon_tab = tab.to_string();
++                                app.ui.ribbon_collapsed = false;
++                                ui.close();
++                            }
++                        }
++                    });
++                }
+             });
+             if collapsed {
+                 return;
+@@ -123,6 +156,8 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+             let screen = ui.ctx().content_rect();
+             let fits = (screen.right() - left - (left - screen.left()).max(0.0)).max(0.0);
+             let card = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width().min(fits), 88.0));
++            #[cfg(not(target_arch = "wasm32"))]
++            let card = crate::wingman::ribbon_tile(app, ui, card, false);
+             ui.painter().rect_filled(card, 10.0, t.ribbon);
+             ui.painter().rect_stroke(card, 10.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
+             let inner = card.shrink2(vec2(10.0, 6.0));
+diff --git a/crates/ui-egui/src/ribbon/title_bar.rs b/crates/ui-egui/src/ribbon/title_bar.rs
+index e6de96f20c3ef4b8e72e3bf3f4f24152106afe7a..367296b4aa7d7c710636c21f70b0a465271274cc 100644
+--- a/crates/ui-egui/src/ribbon/title_bar.rs
++++ b/crates/ui-egui/src/ribbon/title_bar.rs
+@@ -114,6 +114,10 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
+                         app.run_or_alert(id, json!({}));
+                     }
+                 }
++                #[cfg(not(target_arch = "wasm32"))]
++                if app.ui.show_wingman_pane && ui.button(app.ui.language.tr("Wingman")).clicked() {
++                    app.run_or_alert("view.wingman", json!({}));
++                }
+                 if ui.button("Print…").clicked() {
+                     app.print_now(json!({}));
+                 }
+diff --git a/crates/ui-egui/src/ribbon/view.rs b/crates/ui-egui/src/ribbon/view.rs
+index e803d11459630433c4250368e804eb5fecf10db7..2ae72ab96fb829c852bb499f7e2dc7d1bb14706c 100644
+--- a/crates/ui-egui/src/ribbon/view.rs
++++ b/crates/ui-egui/src/ribbon/view.rs
+@@ -135,7 +135,7 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
+             .width(120.0)
+             .selected_text(egui::RichText::new(text(current)).font(theme::ui_font(12.5)))
+             .show_ui(ui, |ui| {
+-                for v in [100, 75, 90, 110, 125, 150, 175, 200] {
++                for v in crate::INTERFACE_SCALE_CHOICES {
+                     if ui.selectable_label(v == current, text(v)).clicked() {
+                         act(app, "view.interfaceScale", json!({"percent": v}));
+                     }
+diff --git a/crates/ui-egui/src/window_ui.rs b/crates/ui-egui/src/window_ui.rs
+index d68b7e3d889fa5d2da3e65825f08d5934af80a09..f32d452c080dd3f068c7ecad1ce1ee4c8488e084 100644
+--- a/crates/ui-egui/src/window_ui.rs
++++ b/crates/ui-egui/src/window_ui.rs
+@@ -13,6 +13,8 @@ use crate::{Notice, SheetApp, backstage, dialogs, editor, grid, keytips, text_bo
+ /// One window's parked interface state (see the module docs).
+ #[derive(Default)]
+ pub struct WindowUi {
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman: crate::wingman::PanelState,
+     editor: Option<editor::EditState>,
+     text_box_editor: Option<text_box::EditState>,
+     dialog: Option<dialogs::Dialog>,
+@@ -53,10 +55,23 @@ impl WindowUi {
+ }
+ 
+ impl SheetApp {
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) fn set_wingman_visible(&mut self, visible: bool) {
++        self.ui.show_wingman_pane = visible;
++        if !visible {
++            self.wingman.close();
++            for window in self.parked.values_mut() {
++                window.wingman.close();
++            }
++        }
++    }
++
+     /// Exchanges the per-window fields with `w`. Destructured in full, so a field added to
+     /// [`WindowUi`] can't be left out of the swap.
+     fn swap_window_ui(&mut self, w: &mut WindowUi) {
+         let WindowUi {
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman,
+             editor,
+             text_box_editor,
+             dialog,
+@@ -74,6 +89,8 @@ impl SheetApp {
+             mode,
+             keytip_invoke_next,
+         } = w;
++        #[cfg(not(target_arch = "wasm32"))]
++        std::mem::swap(&mut self.wingman, wingman);
+         std::mem::swap(&mut self.editor, editor);
+         std::mem::swap(&mut self.text_box_editor, text_box_editor);
+         std::mem::swap(&mut self.dialog, dialog);
+diff --git a/crates/ui-egui/tests/it/file_menu.rs b/crates/ui-egui/tests/it/file_menu.rs
+index 60b1bb86fff962d57e6c1faa12977713960dcfeb..a76b8f7ac08f29ec2dba141e0efa1ba930c4a3d4 100644
+--- a/crates/ui-egui/tests/it/file_menu.rs
++++ b/crates/ui-egui/tests/it/file_menu.rs
+@@ -290,6 +290,47 @@ fn translated_options_headings_show_no_context_prefix() {
+     }
+ }
+ 
++/// Options › General has the interface size beside the theme and language, and choosing a size
++/// there sets the same preference as the View tab.
++#[test]
++fn options_sets_the_interface_size() {
++    let mut h = harness(Services::default());
++    h.state_mut().run("file.options", serde_json::json!({})).unwrap();
++    h.run_steps(3);
++    assert_eq!(page(&h), Some("options"));
++    let size = |h: &egui_kittest::Harness<'static, SheetApp>| {
++        h.query_all_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Interface size")).next().map(|n| n.value())
++    };
++    assert_eq!(size(&h), Some(Some("Auto".to_string())), "Options shows the interface size");
++    h.query_all_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Interface size")).next().unwrap().click();
++    h.run_steps(2);
++    h.get_by_label("150%").click();
++    h.run_steps(3);
++    assert_eq!(h.state().ui.interface_scale, 150);
++    assert_eq!(page(&h), Some("options"), "the page stays open");
++}
++
++/// The Options page in Italian: the workbook's display options and the iteration limits are
++/// translated, with Excel's Italian wording.
++#[test]
++fn italian_options_are_translated() {
++    let mut h = harness(Services::default());
++    h.state_mut().run("app.language.set", serde_json::json!({"language": Language::It.code()})).unwrap();
++    h.state_mut().run("file.options", serde_json::json!({})).unwrap();
++    h.run_steps(3);
++    for text in [
++        "Opzioni di visualizzazione per la cartella di lavoro",
++        "Mostra barra di scorrimento orizzontale",
++        "Mostra schede dei fogli",
++        "Dimensione dell'interfaccia",
++    ] {
++        assert!(h.query_all_by_label(text).next().is_some(), "no {text}");
++    }
++    for text in ["Display options for this workbook", "Show sheet tabs", "Interface size"] {
++        assert!(h.query_all_by_label(text).next().is_none(), "{text} is still in English");
++    }
++}
++
+ #[test]
+ fn file_account_shows_the_version_and_opens_about() {
+     let mut h = harness(Services::default());
+@@ -1073,3 +1114,31 @@ fn a_download_asks_before_it_drops_a_print_exclusion() {
+         assert_eq!((names.len(), names.first().map(|n| n.ends_with(kind.unwrap_or_default()))), (usize::from(kind.is_some()), kind.map(|_| true)));
+     }
+ }
++
++/// In GridCraft's smallest window (640×420) at the largest interface size (200%), the Options
++/// page scrolls sideways: the interface size drop-down can be scrolled whole into view, where
++/// before it was cut off at the window's edge.
++#[test]
++fn options_scroll_sideways_in_a_small_window_at_a_large_size() {
++    let app = crate::common::prepare(SheetApp::new(crate::support::blank_session(), Services::default()));
++    let mut h = crate::common::harness_with(crate::common::builder().with_size(egui::vec2(320.0, 420.0)), app, 4);
++    h.state_mut().run("file.options", serde_json::json!({})).unwrap();
++    h.run_steps(3);
++    let size = |h: &egui_kittest::Harness<'static, SheetApp>| {
++        h.query_all_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Interface size")).next().unwrap().rect()
++    };
++    assert!(size(&h).right() > 320.0, "the drop-down starts past the edge: {:?}", size(&h));
++    // Scroll the page sideways, over its content (the navigation pane is 196 wide).
++    h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(260.0, 300.0)));
++    h.run_steps(2);
++    h.input_mut().events.push(egui::Event::MouseWheel {
++        unit: egui::MouseWheelUnit::Point,
++        delta: egui::vec2(-1000.0, 0.0),
++        phase: egui::TouchPhase::Move,
++        source: egui::MouseWheelSource::Unknown,
++        modifiers: egui::Modifiers::NONE,
++    });
++    h.run_steps(30);
++    let r = size(&h);
++    assert!(r.left() >= 0.0 && r.right() <= 320.0, "the drop-down is in view: {r:?}");
++}
+diff --git a/xtask/src/main.rs b/xtask/src/main.rs
+index 26e3a7770894581a81c80b2f371bd136e82fc132..1a85d28fc8f8221f7109d0722c8c3a7721e6d986 100644
+--- a/xtask/src/main.rs
++++ b/xtask/src/main.rs
+@@ -15,6 +15,8 @@ mod layers;
+ mod parity;
+ mod stats;
+ mod version;
++#[cfg(feature = "engine")]
++craft_wingman::bind!(gridcraft_index);
+ 
+ use std::path::{Path, PathBuf};
+ use std::process::{Command, ExitCode, Stdio};
+@@ -24,7 +26,7 @@ usage: cargo xtask <command>
+ 
+ commands:
+   ci              i18n-report, fmt --check, clippy -D warnings, test, doctest, assets, layers, wasm,
+-                  parity --check, keytips --check (stops at the first failure; the parity check runs
++                  parity --check, keytips --check, wingman-commands --check (stops at the first failure; the parity check runs
+                   only if docs/parity-checklist.md exists)
+   test            workspace tests (cargo nextest when installed, else cargo test), then doctests
+   assets          check that every icon/image/font/sample file is attributed in ATTRIBUTION.md
+@@ -33,6 +35,8 @@ commands:
+   wasm            cargo check --target wasm32-unknown-unknown for the L0-L5 crates (+ gridcraft-web), one call
+   parity [--check] [--out PATH]
+                   write docs/parity-checklist.md from gridcraft_engine::catalog (implemented vs missing ids)
++  wingman-commands [--check]
++                  write the command index to target/wingman (--check compares with the pinned index)
+   keytips [--check]
+                   regenerate crates/ui-egui/src/keytips/generated.rs from keytips.json (--check: fail if stale)
+   version [set X.Y.Z[-pre]]
+@@ -58,6 +62,8 @@ fn main() -> ExitCode {
+         Some("bench") => bench::run(&root(), &rest),
+         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
+         Some("parity") => parity::run(&root(), &rest),
++        #[cfg(feature = "engine")]
++        Some("wingman-commands") => wingman_commands::run(&root(), &rest),
+         Some("keytips") => keytips::run(&root(), &rest),
+         Some("ico") => ico::run(&rest),
+         Some("version") => version::run(&root(), &rest),
+@@ -237,6 +243,8 @@ fn cmd_ci() -> Result<(), String> {
+             }),
+         ),
+         ("keytips", Box::new(|| keytips::run(&root(), &["--check"]))),
++        #[cfg(feature = "engine")]
++        ("wingman-commands", Box::new(|| wingman_commands::run(&root(), &["--check"]))),
+     ];
+     let mut done = Vec::new();
+     for (name, f) in &steps {

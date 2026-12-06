@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "integrations/wingman"]
+members = ["crates/*", "integrations/wingman", "integrations/wingman/all/source", "integrations/wingman/all/runtime"]
 exclude = ["vendor/krilla", "vendor/hayro", "vendor/hayro-interpret", "vendor/hayro-syntax", "vendor/hayro-jbig2", "vendor/hayro-cmap", "vendor/hayro-postscript", "vendor/linesweeper", "vendor/vello_common", "vendor/vello_cpu", "vendor/kurbo", "vendor/skrifa"]
 
 [workspace.package]
@@ -11,8 +11,9 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/craft-libs"
 
 [workspace.dependencies]
-craft-wingman = { path = "crates/wingman" }
+craft-wingman = { path = "integrations/wingman/all/runtime" }
 craft-wingman-hosts = { path = "integrations/wingman" }
+craft-wingman-source = { path = "integrations/wingman/all/source" }
 craft-android-res = { path = "crates/android-res" }
 craft-audio-dsp = { path = "crates/audio-dsp" }
 craft-xfa = { path = "crates/xfa" }

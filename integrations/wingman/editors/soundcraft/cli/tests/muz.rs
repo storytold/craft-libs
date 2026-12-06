@@ -1,6 +1,6 @@
 #[test]
 fn muz_checks_stdin_and_never_saves_over_its_source() {
-    let original = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/muz/windowlight.muz"));
+    let original = include_str!("../../examples/windowlight.muz");
     let mut child = bin().args(["muz", "check", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(original.as_bytes()).unwrap();
     let output = child.wait_with_output().unwrap();

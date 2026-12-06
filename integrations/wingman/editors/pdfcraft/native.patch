@@ -1,0 +1,238 @@
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index de008fc004b71b66859f54032d2681f638dd3e1e..7fe31e92432362c3b585fb5ac3eed277f8e74f0b 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -384,6 +384,15 @@ impl PdfCraftApp {
+             reload_changed_files: true,
+             update_check_at_start: true,
+             at_exit: None,
++            show_wingman: false,
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman: Default::default(),
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_open: false,
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_launcher: None,
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_files: Default::default(),
+             #[cfg(target_os = "windows")]
+             save_window_placement: None,
+             #[cfg(target_os = "windows")]
+diff --git a/crates/ui-egui/src/app/prefs.rs b/crates/ui-egui/src/app/prefs.rs
+index c9e9650e7e8b5a39b2fe864546c857505049d18b..4d3aa61e786d11f5a457258986dc1c7f413ff622 100644
+--- a/crates/ui-egui/src/app/prefs.rs
++++ b/crates/ui-egui/src/app/prefs.rs
+@@ -140,6 +140,7 @@ impl PdfCraftApp {
+             system_title_bar: Some(self.title_bar_choice == TitleBarPref::System),
+             reload_changed_files: Some(self.reload_changed_files),
+             update_check_at_start: Some(self.update_check_at_start),
++            show_wingman: Some(self.show_wingman),
+             show_secured_notice: Some(self.show_secured_notice),
+             text_links: Some(self.text_links),
+             pinned_folders: json_text(&self.pinned.folders),
+@@ -351,6 +352,9 @@ impl PdfCraftApp {
+         if let Some(on) = s.update_check_at_start {
+             self.update_check_at_start = on;
+         }
++        if let Some(on) = s.show_wingman {
++            self.show_wingman = on;
++        }
+         if let Some(on) = s.show_secured_notice {
+             self.show_secured_notice = on;
+         }
+diff --git a/crates/ui-egui/src/app/settings.rs b/crates/ui-egui/src/app/settings.rs
+index 74aeea56adab6879043c817fb9e1e54ece4ff133..9fd90dd57c898ba1bfb799c3210e7d354576fc60 100644
+--- a/crates/ui-egui/src/app/settings.rs
++++ b/crates/ui-egui/src/app/settings.rs
+@@ -23,6 +23,7 @@ pub struct Layout {
+     pub system_title_bar: Option<bool>,
+     pub reload_changed_files: Option<bool>,
+     pub update_check_at_start: Option<bool>,
++    pub show_wingman: Option<bool>,
+     pub show_secured_notice: Option<bool>,
+     pub text_links: Option<bool>,
+     /// JSON text: the pinned folders.
+@@ -335,6 +336,9 @@ pub fn portable_dir() -> Option<PathBuf> {
+ pub fn open() -> Store {
+     #[cfg(not(target_arch = "wasm32"))]
+     let options = {
++        if let Some(dir) = &resolution().dir {
++            craft_wingman::set_config_dir(dir.clone());
++        }
+         let location = match &resolution().dir {
+             Some(dir) => craft::settings::Location::Dir(dir.clone()),
+             None => craft::settings::Location::Memory,
+@@ -613,6 +617,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
+             system_title_bar: r.bool("system_title_bar"),
+             reload_changed_files: r.bool("reload_changed_files"),
+             update_check_at_start: r.bool("update_check_at_start"),
++            show_wingman: None,
+             show_secured_notice: r.bool("show_secured_notice"),
+             text_links: r.bool("text_links"),
+             pinned_folders: r.text("pinned_folders"),
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index 59d0ee91bbe00c7ccd09ccb4863f08ded4eff1b2..c7cf1a7510197be851bf058e137b2d89340ce9fb 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -58,6 +58,8 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+ /// The dock, under the veil that shows files held over the window. Files dropped on the window open as
+ /// documents; the Combine files tab takes its own through its veil.
+ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
++    #[cfg(not(target_arch = "wasm32"))]
++    app.wingman_pane(ui);
+     let mut dropped = None;
+     let organize = app.active_ids().is_some_and(|(index, id)| {
+         app.session.get(id).is_some_and(|doc| doc.allows_assembly()) && app.views.get(index).is_some_and(|view| view.organize)
+diff --git a/crates/ui-egui/src/chrome/mode_bar.rs b/crates/ui-egui/src/chrome/mode_bar.rs
+index c22a375ca1c53baa81f060eaa2a109eca2fff03a..1eb2d636640ec5fea4eb173ba80c56483dacd2c9 100644
+--- a/crates/ui-egui/src/chrome/mode_bar.rs
++++ b/crates/ui-egui/src/chrome/mode_bar.rs
+@@ -52,13 +52,23 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+             Row::new().pad(Pad::Control).show(ui, |ui, _| app.menu_bar_ui(ui));
+         }
+         // Production replaces the search field with its icon when the field cannot keep its minimum width.
+-        let compact_search = ui.available_width() < 140.0 + 116.0;
++        #[cfg(not(target_arch = "wasm32"))]
++        let wingman = app.show_wingman && !hidden.toolbar && !hidden.window_ui && !app.full_screen_document() && ui.available_width() >= 128.0;
++        #[cfg(not(target_arch = "wasm32"))]
++        let tools_width = ui.available_width() - if wingman { 94.0 } else { 0.0 };
++        #[cfg(target_arch = "wasm32")]
++        let tools_width = ui.available_width();
++        let compact_search = tools_width < 140.0 + 116.0;
+         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
+         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
+-        let document_buttons = ui.available_width() >= 200.0;
++        let document_buttons = tools_width >= 200.0;
+         // A tab shows its tools panel. With the panel closed, no tab is selected, so the
+         // framework can select the same workspace again by pointer, keyboard, or accessibility.
+         let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
++        #[cfg(not(target_arch = "wasm32"))]
++        let mut open = app.wingman_open;
++        #[cfg(not(target_arch = "wasm32"))]
++        let mut launcher = None;
+         Bar::new(tl!("Modes"), BarKind::Tool)
+             .trailing(|ui, _| {
+                 if hidden.toolbar {
+@@ -75,6 +85,10 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+                     IconButton::command(IconId::new("save"), "file.save").show(ui);
+                     IconButton::command(IconId::new("printer"), "print.dialog").show(ui);
+                 }
++                #[cfg(not(target_arch = "wasm32"))]
++                if wingman {
++                    launcher = Some(craft_wingman::commands::ribbon_tile(ui, &mut open, &tl!("Wingman"), true).id);
++                }
+             })
+             .show(ui, |ui, _| {
+                 if hidden.toolbar {
+@@ -96,6 +110,14 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+                     }
+                 }
+             });
++        #[cfg(not(target_arch = "wasm32"))]
++        {
++            app.wingman_launcher = launcher;
++            if app.wingman_open && !open {
++                app.wingman.close();
++            }
++            app.wingman_open = open;
++        }
+     });
+     if app.palette_open {
+         let ctx = ui.ctx().clone();
+diff --git a/crates/ui-egui/src/dialogs/preferences.rs b/crates/ui-egui/src/dialogs/preferences.rs
+index 693a38e69663a30fd8ab77b6e7386537fab94920..fb4e92c3c6a7f7886aa8d3fe5cc534b2e76c0b35 100644
+--- a/crates/ui-egui/src/dialogs/preferences.rs
++++ b/crates/ui-egui/src/dialogs/preferences.rs
+@@ -130,6 +130,7 @@ struct PrefsDraft {
+     restore_last_view: bool,
+     reload_changed_files: bool,
+     update_check_at_start: bool,
++    show_wingman: bool,
+     show_secured_notice: bool,
+     recent_limit: usize,
+     system_title_bar: bool,
+@@ -170,6 +171,7 @@ impl PrefsDraft {
+             restore_last_view: app.restore_last_view,
+             reload_changed_files: app.reload_changed_files,
+             update_check_at_start: app.update_check_at_start,
++            show_wingman: app.show_wingman,
+             show_secured_notice: app.show_secured_notice,
+             recent_limit: app.recent_limit,
+             system_title_bar: app.title_bar_choice == TitleBarPref::System,
+@@ -214,6 +216,7 @@ impl PrefsDraft {
+             restore_last_view: true,
+             reload_changed_files: true,
+             update_check_at_start: true,
++            show_wingman: false,
+             show_secured_notice: true,
+             recent_limit: crate::RECENT_FILES_DEFAULT,
+             system_title_bar: false,
+@@ -547,6 +550,7 @@ impl PreferencesModel for Prefs<'_> {
+             ("general.restore_view", PrefValue::Bool(v)) => d.restore_last_view = v,
+             ("general.reload", PrefValue::Bool(v)) => d.reload_changed_files = v,
+             ("general.updates", PrefValue::Bool(v)) => d.update_check_at_start = v,
++            ("general.wingman", PrefValue::Bool(v)) => d.show_wingman = v,
+             ("general.secured_notice", PrefValue::Bool(v)) => d.show_secured_notice = v,
+             ("general.recent", PrefValue::Int(v)) => d.recent_limit = usize::try_from(v).unwrap_or(0).min(crate::RECENT_FILES_MAX),
+             ("general.title_bar", PrefValue::Bool(v)) => d.system_title_bar = v,
+@@ -685,6 +689,7 @@ impl PreferencesModel for Prefs<'_> {
+                 d.restore_last_view = fresh.restore_last_view;
+                 d.reload_changed_files = fresh.reload_changed_files;
+                 d.update_check_at_start = fresh.update_check_at_start;
++                d.show_wingman = fresh.show_wingman;
+                 d.show_secured_notice = fresh.show_secured_notice;
+                 d.recent_limit = fresh.recent_limit;
+                 d.system_title_bar = fresh.system_title_bar;
+@@ -786,6 +791,7 @@ impl PreferencesDraft for Prefs<'_> {
+         self.app.restore_last_view = d.restore_last_view;
+         self.app.reload_changed_files = d.reload_changed_files;
+         self.app.update_check_at_start = d.update_check_at_start;
++        self.app.show_wingman = d.show_wingman;
+         self.app.show_secured_notice = d.show_secured_notice;
+         self.app.recent_limit = d.recent_limit;
+         self.app.recent.truncate(d.recent_limit);
+@@ -882,6 +888,8 @@ impl Prefs<'_> {
+             rows.push(RowSpec::new("general.reload", tl!("Reload documents when their files change on disk"), RowKind::Bool(d.reload_changed_files)));
+             rows.push(RowSpec::new("general.updates", tl!("Check for updates when PdfCraft starts"), RowKind::Bool(d.update_check_at_start)));
+         }
++        #[cfg(not(target_arch = "wasm32"))]
++        rows.push(RowSpec::new("general.wingman", tl!("Show Wingman pane"), RowKind::Bool(d.show_wingman)));
+         rows.push(RowSpec::new("general.secured_notice", tl!("Show a notice when a document is secured"), RowKind::Bool(d.show_secured_notice)));
+         #[cfg(not(target_arch = "wasm32"))]
+         rows.push(
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index b4ac124d3ede6f73b055df7324c88ac7e78be1bb..1f212b286709a27835503422caa92b7b85732f19 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -42,6 +42,8 @@ mod commands;
+ pub mod control;
+ mod menus;
+ mod properties_session;
++#[cfg(not(target_arch = "wasm32"))]
++craft_wingman::bind!(pdfcraft);
+ /// Header & footer / watermark / background dialog types (tests and automation).
+ pub mod marks {
+     pub use crate::marks_ui::MarksDraft;
+@@ -231,6 +233,14 @@ struct OpeningNotice {
+ }
+ 
+ pub struct PdfCraftApp {
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman: craft_wingman::Wingman,
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman_open: bool,
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman_launcher: Option<egui::Id>,
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman_files: wingman::Attachments,
+     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
+     pub(crate) host: std::sync::Arc<craft::host::Host>,
+     host_date_language: Option<String>,
+@@ -482,6 +492,7 @@ pub struct PdfCraftApp {
+     metal_fullscreen: app::MetalFullscreen,
+     /// Preferences: tell the user, above the pages, that a document is secured (its security
+     /// settings restrict changes). Off only hides that notice (#4035); kept in the settings.
++    pub show_wingman: bool,
+     pub show_secured_notice: bool,
+     /// Preferences: web and email addresses written as plain page text open on a click, like
+     /// links (#4207).

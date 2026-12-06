@@ -173,6 +173,22 @@ impl<S: Default> Wingman<S> {
                 self.composer.text.clear();
                 return Ok(());
             }
+            "/licenses" => {
+                self.thread.line(
+                    "Wingman",
+                    concat!(
+                        include_str!("../../NOTICE"),
+                        "\n",
+                        include_str!("../../LICENSE-MIT-GridCraft"),
+                        "\n",
+                        include_str!("../../LICENSE-MIT"),
+                        "\n",
+                        include_str!("../../LICENSE-APACHE")
+                    ),
+                );
+                self.composer.text.clear();
+                return Ok(());
+            }
             _ => {}
         }
         if let Some(mode) = text.strip_prefix("/mode ") {

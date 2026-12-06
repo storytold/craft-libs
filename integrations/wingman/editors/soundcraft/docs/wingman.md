@@ -19,14 +19,14 @@ on instrument tracks.” Wingman can use `muz_reference` for a working example,
 `muz_check` for diagnostics and `muz_apply` for the approved edit. No external
 tool or model-side shell is required. To revise a clip, ask it to read the
 authored source with `muz_read`, change the pattern and apply the new version
-to that clip. [Score profile](https://github.com/CommanderTurtle/soundcraft/blob/feat/wingman/docs/muz-profile.md) · [Example score](https://github.com/CommanderTurtle/soundcraft/blob/feat/wingman/examples/muz/windowlight.muz).
+to that clip. [Score profile](muz-profile.md) · [Example score](../examples/windowlight.muz).
 
-The same compiler works without the editor:
+The same compiler works without the editor. Save the example as `windowlight.muz`, then run:
 
 ```sh
-soundcraft-cli muz check examples/muz/windowlight.muz
-soundcraft-cli muz check - < examples/muz/windowlight.muz
-soundcraft-cli muz apply examples/muz/windowlight.muz --at-tick 0 --save windowlight.scraft
+soundcraft-cli muz check windowlight.muz
+soundcraft-cli muz check - < windowlight.muz
+soundcraft-cli muz apply windowlight.muz --at-tick 0 --save windowlight.scraft
 ```
 
 The engine IDs are `muz.check`, `muz.read`, and `muz.apply`. For example,
@@ -50,9 +50,8 @@ Type `@` for this editor’s context choices or `/help` for references. Use the 
 
 ## Updating Wingman and the session format
 
-The workspace pins the shared `craft-wingman` crate in `Cargo.toml`.
-SoundCraft-specific tools belong in `crates/ui-egui/src/wingman`.
-`vendor/craft-scraft-format` starts from
-`storytold/craft-libs@8fa4db64a` (`crates/scraft-format`). When updating it,
-retain the optional `Clip::muz_source` field, its validation in `clip.rs`,
-and the `MuzSource` export in `lib.rs`. Ordinary clips omit the field.
+The native SoundCraft tools, example and profile live together in
+[`integrations/wingman/editors/soundcraft`](../). SoundCraft's
+`craft-scraft-format` dependency has a separate [immutable format revision](https://github.com/CommanderTurtle/craft-libs/tree/8d633d9dbacb13acee5f1fe5cc42d9421e6c9414/crates/scraft-format).
+When updating it, retain the optional `Clip::muz_source` field, its validation
+in `clip.rs`, and the `MuzSource` export in `lib.rs`. Ordinary clips omit the field.

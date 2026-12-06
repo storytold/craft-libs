@@ -20,6 +20,7 @@ panel = [
 
 [dependencies]
 craft-wingman-hosts.workspace = true
+craft-wingman-source.workspace = true
 pulldown-cmark = { optional = true, version = "0.13", default-features = false }
 ratex-parser = { optional = true, version = "=0.1.14" }
 ratex-layout = { optional = true, version = "=0.1.14" }

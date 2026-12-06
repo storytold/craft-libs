@@ -140,7 +140,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     // sources are read-only: regenerate into the *editor's* build directory.
     let integration = Path::new(craft_wingman::bind!(gridcraft_index_root));
     let panel = integration.join("panel");
-    let ui = root.join("crates/ui-egui/src");
+    let ui = Path::new(crate::__WINGMAN_PROJECT_ROOT).join("crates/ui-egui/src");
     let mut index = Inventory::default();
     surface::adapters(&panel, &mut index)?;
     for c in command_specs() {
@@ -159,7 +159,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     surface::controls(&panel, "wingman/", &mut index)?;
     // These widgets render inside Grid's own dock. Do not scan the entire
     // runtime or other editors' tools and advertise controls Grid never shows.
-    let shared = integration.join("../../../../crates/wingman/src/wingman");
+    let shared = integration.join("../../all/runtime/src/wingman");
     for widget in ["panel", "composer", "display", "context_meter", "message_view"] {
         surface::control_file(&shared.join(format!("{widget}.rs")), format!("wingman/shared/{widget}"), &mut index)?;
     }

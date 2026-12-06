@@ -1,8 +1,8 @@
 //! Source-only composition tools. The engine validates, places and records edits.
 use super::{SoundApp, Tool, Value, integer, json, schema};
 
-const EXAMPLE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/muz/windowlight.muz"));
-const REFERENCE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/muz-profile.md"));
+const EXAMPLE: &str = include_str!("../examples/windowlight.muz");
+const REFERENCE: &str = include_str!("../docs/muz-profile.md");
 
 pub(super) fn tools() -> [Tool; 4] {
     let source = json!({"type":"string","minLength":1,"maxLength":soundcraft_engine::cmd::MAX_MUZ_SOURCE_BYTES,

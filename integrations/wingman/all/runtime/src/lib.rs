@@ -10,6 +10,7 @@ pub mod dock;
 #[cfg(feature = "panel")]
 pub mod markdown;
 pub use craft_wingman_hosts::bind;
+pub use craft_wingman_source::host;
 #[cfg(feature = "panel")]
 mod wingman;
 #[cfg(feature = "panel")]

@@ -1,0 +1,894 @@
+diff --git a/apps/soundcraft-cli/src/args.rs b/apps/soundcraft-cli/src/args.rs
+index a9724b6e41c4f7062d26e10f7c8df0005f22fc0e..2bcbc200fb6870271774b0f3dde80600cbb5ea35 100644
+--- a/apps/soundcraft-cli/src/args.rs
++++ b/apps/soundcraft-cli/src/args.rs
+@@ -52,6 +52,11 @@ pub(crate) enum Command {
+     Convert(ConvertArgs),
+     Run(RunArgs),
+     Script(ScriptArgs),
++    /// Check or apply a .muz score without starting the audio device
++    Muz {
++        #[command(subcommand)]
++        action: MuzAction,
++    },
+     Commands(CommandsArgs),
+     Describe(DescribeArgs),
+     App(AppArgs),
+@@ -61,6 +66,8 @@ pub(crate) enum Command {
+     Plugins,
+ }
+ 
++pub(crate) use crate::session::MuzAction;
++
+ /// Print an audio file's format as JSON, or a .scraft session's summary
+ #[derive(Args)]
+ pub(crate) struct InfoArgs {
+@@ -268,7 +275,9 @@ impl Command {
+                 Err(OutputError::ReplacesInput { output: "<OUT>", input: "<IN> file", path: a.output.clone() })
+             }
+             Self::Run(a) => a.engine.check_outputs(None),
+-            Self::Script(a) => a.engine.check_outputs(Some(&a.file)),
++            Self::Script(a) => a.engine.check_outputs(Some((&a.file, "script"))),
++            Self::Muz { action: MuzAction::Apply { file, engine, .. } } => engine.check_outputs(Some((file, "score"))),
++            Self::Muz { action: MuzAction::Check { .. } } => Ok(()),
+             Self::Info(_)
+             | Self::Convert(_)
+             | Self::Commands(_)
+@@ -294,13 +303,15 @@ impl EngineArgs {
+         self.save.as_deref().map(|save| in_place_target(self.in_place, self.input.as_deref(), save))
+     }
+ 
+-    /// `script` is the script file `script` runs, which no flag lets an output replace. --in-place
++    /// No output may replace the input script or score. --in-place
+     /// lets only --save replace the --in session: a bounce would turn it into audio.
+-    fn check_outputs(&self, script: Option<&Path>) -> Result<(), OutputError> {
++    fn check_outputs(&self, source: Option<(&Path, &'static str)>) -> Result<(), OutputError> {
+         for (flag, path) in [("--bounce", &self.bounce), ("--save", &self.save)] {
+             let Some(path) = path else { continue };
+-            if script.is_some_and(|script| same_file(script, path)) {
+-                return Err(OutputError::ReplacesScript { output: flag, path: path.clone() });
++            if let Some((file, kind)) = source
++                && same_file(file, path)
++            {
++                return Err(OutputError::ReplacesSource { output: flag, path: path.clone(), kind });
+             }
+         }
+         let replaces_input = |path: &Path| self.input.as_ref().is_some_and(|input| same_file(input, path));
+@@ -361,8 +372,8 @@ pub(crate) enum OutputError {
+     ReplacesInput { output: &'static str, input: &'static str, path: PathBuf },
+     #[error("--bounce {} is the --in session, which it would replace with audio: choose another file", .0.display())]
+     BounceReplacesInput(PathBuf),
+-    #[error("{output} {} is the script file, which it would replace: choose another file", .path.display())]
+-    ReplacesScript { output: &'static str, path: PathBuf },
++    #[error("{output} {} is the {kind} file, which it would replace: choose another file", .path.display())]
++    ReplacesSource { output: &'static str, path: PathBuf, kind: &'static str },
+     #[error("--bounce and --save both name {}, so the save would replace the bounce: choose another file for one of them", .0.display())]
+     SameOutputs(PathBuf),
+ }
+diff --git a/apps/soundcraft-cli/src/lib.rs b/apps/soundcraft-cli/src/lib.rs
+index f3b2b977e419cc14badb5d443e34104a11ae084c..0153b75dfb93b0d9efc3cc0c236daf0ed49acdf4 100644
+--- a/apps/soundcraft-cli/src/lib.rs
++++ b/apps/soundcraft-cli/src/lib.rs
+@@ -92,6 +92,7 @@ fn dispatch(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Resul
+         Command::Convert(a) => convert(&a, out)?,
+         Command::Run(a) => run_cmds(&a, out, err)?,
+         Command::Script(a) => script(&a, out, err)?,
++        Command::Muz { action } => session::muz(&action, out, err)?,
+         Command::Commands(a) => commands(&a, out),
+         Command::Describe(a) => describe(&a, out)?,
+         Command::App(a) => app(&a, out)?,
+diff --git a/apps/soundcraft-cli/src/session.rs b/apps/soundcraft-cli/src/session.rs
+index 8a80bd6b15a23d2c826579164e5d5387f53070fe..994524909f4d7bb0e5ac144df2cd2843abc9bf05 100644
+--- a/apps/soundcraft-cli/src/session.rs
++++ b/apps/soundcraft-cli/src/session.rs
+@@ -5,6 +5,9 @@ use serde_json::{Value, json};
+ use soundcraft_engine::Engine;
+ use std::io::Write;
+ 
++craft_wingman::bind!(soundcraft_cli_score);
++pub(crate) use score_cli::{MuzAction, run as muz};
++
+ /// One stderr line per media file a session refers to but could not load (the exit code is unchanged).
+ pub(crate) fn warn_missing(err: &mut dyn Write, missing: &[String]) {
+     for m in missing {
+diff --git a/apps/soundcraft-cli/tests/it/cli.rs b/apps/soundcraft-cli/tests/it/cli.rs
+index 13a9cdc3bb6d778534343af47dbfac81f15d7572..310bb9b944fa4cd436d7b5c5c9a258f2cfa570fa 100644
+--- a/apps/soundcraft-cli/tests/it/cli.rs
++++ b/apps/soundcraft-cli/tests/it/cli.rs
+@@ -19,6 +19,8 @@ fn run(args: &[&str]) -> Output {
+     bin().args(args).output().unwrap()
+ }
+ 
++craft_wingman::bind!(soundcraft_cli_score_test);
++
+ fn tmpdir(tag: &str) -> PathBuf {
+     let dir = std::env::temp_dir().join(format!("sc-cli-roots-{tag}-{}", std::process::id()));
+     let _ = std::fs::remove_dir_all(&dir);
+diff --git a/apps/soundcraft-cli/tests/it/man_and_completions.rs b/apps/soundcraft-cli/tests/it/man_and_completions.rs
+index 8ed422f0a3240e96b4ef27d5a53a79149f2041e7..74680033c5bfe1687c4ea067a9ab90dab1a98aab 100644
+--- a/apps/soundcraft-cli/tests/it/man_and_completions.rs
++++ b/apps/soundcraft-cli/tests/it/man_and_completions.rs
+@@ -45,7 +45,8 @@ fn the_example_writes_the_files_the_packages_install() {
+     let mut written: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+     written.sort();
+     let completions = ["soundcraft-cli.bash", "_soundcraft-cli", "soundcraft-cli.fish", "soundcraft-cli.elv", "_soundcraft-cli.ps1"];
+-    let subcommands = ["info", "convert", "run", "script", "commands", "describe", "app", "mcp", "parity", "plugins"];
++    let subcommands =
++        ["info", "convert", "run", "script", "muz", "muz-check", "muz-apply", "commands", "describe", "app", "mcp", "parity", "plugins"];
+     let mut expected: Vec<String> = completions.map(String::from).into();
+     expected.push("soundcraft-cli.1".into());
+     expected.extend(subcommands.iter().map(|s| format!("soundcraft-cli-{s}.1")));
+diff --git a/apps/soundcraft-cli/tests/it/run.rs b/apps/soundcraft-cli/tests/it/run.rs
+index 36f5fcf686c33248d4777ca636d66b17881e0bb2..de0d4b6876522ee28e7dd446bc996a622c6791d3 100644
+--- a/apps/soundcraft-cli/tests/it/run.rs
++++ b/apps/soundcraft-cli/tests/it/run.rs
+@@ -70,7 +70,7 @@ fn top_level_help_lists_every_subcommand_on_stdout() {
+     let long = invoke(&["--help"]);
+     let help = assert_help(&long);
+     assert!(help.starts_with("soundcraft-cli: SoundCraft without a window\n\nUsage: soundcraft-cli <COMMAND>\n"), "{help}");
+-    for sub in ["info", "convert", "run", "script", "commands", "describe", "app", "mcp", "parity", "plugins", "help"] {
++    for sub in ["info", "convert", "run", "script", "muz", "commands", "describe", "app", "mcp", "parity", "plugins", "help"] {
+         assert!(help.contains(&format!("\n  {sub} ")), "{sub}: {help}");
+     }
+     assert!(help.contains("-V, --version") && !help.contains("\n  version "), "{help}");
+@@ -94,7 +94,7 @@ fn version_flags_print_the_long_version_to_stdout() {
+ #[test]
+ fn every_subcommand_prints_the_version() {
+     let release = format!("{} ({} {})\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+-    for sub in ["info", "convert", "run", "script", "commands", "describe", "app", "mcp", "parity", "plugins"] {
++    for sub in ["info", "convert", "run", "script", "muz", "commands", "describe", "app", "mcp", "parity", "plugins"] {
+         for spelling in ["--version", "-V"] {
+             let got = invoke(&[sub, spelling]);
+             assert_eq!((got.code, got.stdout, got.stderr), (0, format!("soundcraft-cli-{sub} {release}"), String::new()), "{sub} {spelling}");
+diff --git a/apps/soundcraft/src/main.rs b/apps/soundcraft/src/main.rs
+index 7aa6b11ca596d3c7dc3a53e53af3f2c566bf7b28..94c468e47579a0eed278bb9e52b378dd6d8b5670 100644
+--- a/apps/soundcraft/src/main.rs
++++ b/apps/soundcraft/src/main.rs
+@@ -77,7 +77,6 @@ impl eframe::App for App {
+         if let Some(r) = inner.filter(|_| !maximized) {
+             self.0.ui.window_size = (r.size() * ctx.zoom_factor()).round().into();
+         }
+-        self.0.ui.ui_scale = self.0.extra.ui_scale;
+         // Saved now rather than at exit: the recent list matters most after a crash.
+         if self.0.take_recent_changed() {
+             save_prefs(&self.2, &self.0.ui);
+@@ -427,10 +426,12 @@ fn main() -> eframe::Result {
+             // Nightly is updated by ArtCraft Launcher only, never from inside the app.
+             app.set_startup_update_check(!launch_profile::current().is_nightly());
+             app.set_system_fonts(env.system_fonts());
++            if let Some(dir) = env.config_dir.as_ref() {
++                app.set_wingman_config_dir(dir.clone());
++            }
+             app.autosave_dir = env.config_dir.as_ref().map(|d| d.join("Autosave"));
+             app.leftovers = app.autosave_dir.as_deref().map(soundcraft_engine::autosave::leftovers).unwrap_or_default();
+             app.preset_dir = env.config_dir.as_ref().map(|d| d.join("Presets"));
+-            app.extra.ui_scale = prefs.ui_scale;
+             app.ui = prefs;
+             // The Nightly window has no control server: no inherited port, no stable token file.
+             if let Some(port) = control_port.filter(|_| !launch_profile::current().is_nightly()) {
+diff --git a/crates/engine/src/cmd.rs b/crates/engine/src/cmd.rs
+index 3764b7ae33b665c36bcc1efd446f4b9ba5fc593e..dd32de869f6f944e76e291c0e6e9c5336637e8a8 100644
+--- a/crates/engine/src/cmd.rs
++++ b/crates/engine/src/cmd.rs
+@@ -22,8 +22,11 @@ mod file;
+ mod health;
+ mod instrument;
+ mod midi;
++pub use midi::note_fits_clip;
+ mod mix;
+ mod more_util;
++craft_wingman::bind!(soundcraft_muz);
++pub use muz::MAX_MUZ_SOURCE_BYTES;
+ mod options;
+ mod plugin_state;
+ mod query;
+@@ -151,6 +154,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
+         v.extend(audiosuite::specs());
+         v.extend(audio_midi::specs());
+         v.extend(midi::specs());
++        v.extend(muz::specs());
+         v.extend(view_more::specs());
+         v.extend(track_more::specs());
+         v.extend(clip_more::specs());
+diff --git a/crates/engine/src/cmd/audiosuite.rs b/crates/engine/src/cmd/audiosuite.rs
+index e99438d9ee39d0841f8645c69be84668fb5d0e64..2209c367d8d46b603ea4577028ece0afcf1b5494 100644
+--- a/crates/engine/src/cmd/audiosuite.rs
++++ b/crates/engine/src/cmd/audiosuite.rs
+@@ -116,19 +116,22 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
+         if !clip.is_audio() {
+             continue;
+         }
+-        let mut audio = soundcraft_mix::render_clips(e.session(), track, clip.range());
+-        // Render without the clip's own fades: re-render a copy without fades so they stay editable.
++        // Render just this clip once. Its editable FX, mute and fades stay on the output
++        // clip; gain is printed for processing but stays editable on polarity/copy.
++        let preserve_gain = matches!(name.as_str(), "invert" | "duplicate");
+         let mut tmp = e.session().clone();
+-        if let Some(c) = tmp.find_clip_mut(id) {
+-            c.fade_in = Default::default();
+-            c.fade_out = Default::default();
++        let Some(pl) = tmp.track_mut(track).and_then(|t| t.playlist_mut()) else { continue };
++        pl.clips.retain(|c| c.id == id);
++        let Some(c) = pl.clips.first_mut() else { continue };
++        c.muted = false;
++        c.fade_in = Default::default();
++        c.fade_out = Default::default();
++        if preserve_gain {
+             c.gain_db = 0.0;
+             c.gain_env.clear();
+         }
+-        if let Some(pl) = tmp.track_mut(track).and_then(|t| t.playlist_mut()) {
+-            pl.clips.retain(|c| c.id == id);
+-            audio = soundcraft_mix::render_clips(&tmp, track, clip.range());
+-        }
++        tmp.edit.set_flag(&format!("clip_fx.bypass.{}", id.0), true);
++        let mut audio = soundcraft_mix::render_clips(&tmp, track, clip.range());
+         let srf = sr.as_f64() as f32;
+         let out: Vec<Vec<f32>> = match name.as_str() {
+             "normalize" => {
+@@ -174,7 +177,7 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
+         nc.stretch = 1.0;
+         // Invert and Duplicate are phase/copy operations. The clip's gain stays a clip gain,
+         // the same way its fades stay editable. Other processes bake a new file at unity gain.
+-        if !matches!(name.as_str(), "invert" | "duplicate") {
++        if !preserve_gain {
+             nc.gain_db = 0.0;
+             nc.gain_env.clear();
+         }
+@@ -288,6 +291,23 @@ mod tests {
+     }
+ 
+     #[test]
++    fn offline_copy_keeps_live_effects_and_reverse_bakes_the_envelope_once() {
++        let (mut e, id) = gained_clip();
++        let track = e.session().tracks[0].id;
++        let range = e.session().find_clip(id).unwrap().1.range();
++        e.execute("clip.effects_set", &json!({"clips":[id],"params":{"gain":-6.0}})).unwrap();
++        let before = soundcraft_mix::render_clips(e.session(), track, range);
++        e.execute("audiosuite.process", &json!({"process":"duplicate","clips":[id]})).unwrap();
++        let copy = soundcraft_mix::render_clips(e.session(), track, range);
++        assert_eq!(before, copy);
++        e.execute("audiosuite.process", &json!({"process":"reverse","clips":[id]})).unwrap();
++        let reversed = soundcraft_mix::render_clips(e.session(), track, range);
++        assert_eq!(before[0].len(), reversed[0].len());
++        for (a, b) in before[0].iter().rev().zip(&reversed[0]) {
++            assert!((a - b).abs() < 1e-5);
++        }
++    }
++    #[test]
+     fn shortening_process_clamps_fades_to_the_new_length() {
+         let (mut e, id) = gained_clip();
+         {
+diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
+index bdb579f578b192adfafb0c4ebfb2ad05613e817d..1467481740226ce16ff83cff3c097d1a1aec2c2c 100644
+--- a/crates/engine/src/cmd/file.rs
++++ b/crates/engine/src/cmd/file.rs
+@@ -104,8 +104,8 @@ pub fn specs() -> Vec<CommandSpec> {
+                 crate::io::import_video_bytes(e, &path, bytes, at)
+             }
+         ),
+-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name, normalize?: false, dither?: true, fold_down?: stereo}", always, bounce),
+-        cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
++        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path, format?: wav|aiff|flac|mp3|m4a, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name, normalize?: false, dither?: true, fold_down?: stereo}", always, bounce),
++        cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac|mp3|m4a, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
+             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
+             let r = range_param(e, "file.bounce_stems", p)?;
+             let r = if r.is_empty() { soundcraft_time::Range::new(0, e.session().content_end().max(1)) } else { r };
+diff --git a/crates/engine/src/cmd/midi.rs b/crates/engine/src/cmd/midi.rs
+index b0a2faa0e6911e6fdd6a966fdf053cf8046263f9..295d85ce79de2c119cc59b5b7a0801954bae716b 100644
+--- a/crates/engine/src/cmd/midi.rs
++++ b/crates/engine/src/cmd/midi.rs
+@@ -19,6 +19,15 @@ pub fn specs() -> Vec<CommandSpec> {
+             has_tracks,
+             new_clip
+         ),
++        cmd!(
++            "midi.add_phrase",
++            "Write MIDI Phrase",
++            [],
++            None,
++            "{clip, notes: [{pitch, start_ticks, length_ticks, velocity?, channel?}]} (clip-relative ticks)",
++            always,
++            add_phrase
++        ),
+         cmd!("midi.note_add", "Add Note", [], None, "{clip, pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}", always, note_add),
+         cmd!("midi.note_edit", "Edit Note", [], None, "{clip, index, pitch?, start_ticks?, length_ticks?, velocity?}", always, note_edit),
+         cmd!("midi.note_delete", "Delete Notes", [], None, "{clip, indices: [n]}", always, note_delete),
+@@ -61,6 +70,8 @@ fn new_clip(e: &mut Engine, p: &Value) -> Result<Value> {
+     Ok(json!({"clip": id, "start": r.start, "end": r.end}))
+ }
+ 
++craft_wingman::bind!(soundcraft_midi_phrase);
++
+ fn note_add(e: &mut Engine, p: &Value) -> Result<Value> {
+     let id = clip_id(p, "midi.note_add")?;
+     let n = Note {
+@@ -174,6 +185,7 @@ mod tests {
+         assert!(e.execute("midi.note_edit", &json!({"clip": clip, "index": 99})).is_err());
+     }
+ 
++    craft_wingman::bind!(soundcraft_midi_phrase_test);
+     #[test]
+     fn notes_move_left_past_zero_keeps_spacing() {
+         let mut e = Engine::default();
+diff --git a/crates/engine/tests/it/bounce.rs b/crates/engine/tests/it/bounce.rs
+index eed4ad0e76243138914f4e9d09a867363116ab40..cf96128712439db9be4820bce0b4cee84e5a983d 100644
+--- a/crates/engine/tests/it/bounce.rs
++++ b/crates/engine/tests/it/bounce.rs
+@@ -67,6 +67,23 @@ fn scratch(name: &str) -> PathBuf {
+ }
+ 
+ #[test]
++fn mixdown_extensions_select_the_actual_codec() {
++    let mut engine = soundcraft_engine::demo::demo_engine();
++    let dir = scratch("mixdown-codecs");
++    for (extension, codec) in [("wav", craft_audio::CodecId::Pcm), ("mp3", craft_audio::CodecId::Mp3), ("m4a", craft_audio::CodecId::Aac)] {
++        let path = dir.join(format!("Mix.{extension}"));
++        let result = engine.execute("file.bounce_mix", &serde_json::json!({"path": path, "start": 0, "end": 16_384})).unwrap();
++        let bytes = std::fs::read(path).unwrap();
++        assert_eq!(result["bytes"].as_u64(), Some(bytes.len() as u64));
++        let (info, audio) = craft_audio::decode(&bytes, None).unwrap();
++        assert_eq!(info.codec, codec, "{extension}");
++        assert_eq!(info.sample_rate, engine.session().sample_rate.hz());
++        assert!(audio.frames() >= 16_384 && audio.peak() > 0.0, "{extension}: silent or truncated");
++    }
++    let _ = std::fs::remove_dir_all(dir);
++}
++
++#[test]
+ fn an_integer_bounce_reports_the_levels_of_the_clipped_file() {
+     let mut e = soundcraft_engine::Engine::default();
+     let sr = e.session().sample_rate.hz();
+diff --git a/crates/engine/tests/it/main.rs b/crates/engine/tests/it/main.rs
+index 806e38b006c3a8773554bebfc15c953280529caf..c275ed903c401ccbe7bf5fe1ef6f99db0f3dd1fe 100644
+--- a/crates/engine/tests/it/main.rs
++++ b/crates/engine/tests/it/main.rs
+@@ -13,6 +13,7 @@ mod long_renders;
+ mod midi_offset;
+ mod min_secs_with_timecode_counter;
+ mod mix_required_params;
++craft_wingman::bind!(soundcraft_muz_tests);
+ mod new_track_rows;
+ mod processing_keeps_crossfades;
+ mod random_edits;
+diff --git a/crates/ui-egui/locales/es/mod.rs b/crates/ui-egui/locales/es/mod.rs
+index 965a4174bc581808f6d95736e387bf1e6f72a734..2218b90cba0d47b6ee24f6bb37f04a71c103ae48 100644
+--- a/crates/ui-egui/locales/es/mod.rs
++++ b/crates/ui-egui/locales/es/mod.rs
+@@ -1563,6 +1563,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
+         "Redo {l}" => "Rehacer {l}",
+         "Reduce motion" => "Reducir el movimiento",
+         "Reduce Visual Effects" => "Reducir los efectos visuales",
++        "Show Wingman pane" => "Mostrar el panel de Wingman",
+         "Reduce visual effects" => "Reducir los efectos visuales",
+         "Refresh devices" => "Actualizar dispositivos",
+         "Refresh Report" => "Actualizar informe",
+diff --git a/crates/ui-egui/locales/fr/mod.rs b/crates/ui-egui/locales/fr/mod.rs
+index 0eaa061abf921403fb86242c298ab6abac78413e..5332745be399aafe171adc7bac700519d2f361d1 100644
+--- a/crates/ui-egui/locales/fr/mod.rs
++++ b/crates/ui-egui/locales/fr/mod.rs
+@@ -951,6 +951,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
+         "Redo {l}" => "Rétablir {l}",
+         "Reduce motion" => "Réduire les animations",
+         "Reduce Visual Effects" => "Réduire les effets visuels",
++        "Show Wingman pane" => "Afficher le panneau Wingman",
+         "Reduce visual effects" => "Réduire les effets visuels",
+         "Refresh devices" => "Actualiser les périphériques",
+         "Refresh Report" => "Actualiser le rapport",
+diff --git a/crates/ui-egui/locales/pt-BR/mod.rs b/crates/ui-egui/locales/pt-BR/mod.rs
+index 7ac8d1734a94dac89ed5467f0fcb65c0e02a0a26..9c0889c7df445bfbbfb8ffad20fcee237bf1f896 100644
+--- a/crates/ui-egui/locales/pt-BR/mod.rs
++++ b/crates/ui-egui/locales/pt-BR/mod.rs
+@@ -133,6 +133,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
+         "Only During Playback" => "Apenas durante a reprodução",
+         "Always" => "Sempre",
+         "Reduce visual effects" => "Reduzir efeitos visuais",
++        "Show Wingman pane" => "Mostrar painel Wingman",
+         "Legato" => "Legato",
+         "Length ratio" => "Proporção de duração",
+         "Level" => "Nível",
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 293affd205df6720441e4eb1f3f109e2757dab93..676dbe6ca1cda9a32f7304dbba5bcba342d718a2 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -101,6 +101,8 @@ impl SoundApp {
+             agent_input_roots: None,
+             gesture_acks: VecDeque::new(),
+             pending_shots: Vec::new(),
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman: Default::default(),
+             doc_epoch: 0,
+             host_geometry: None,
+             last_tick: None,
+@@ -182,6 +184,8 @@ impl SoundApp {
+     /// Each host iteration starts with `raw_input_hook`; its editor-poll admission prevents an
+     /// empty queue on a discarded pass from ending a still-active plugin gesture.
+     pub fn logic(&mut self, ctx: &egui::Context) {
++        #[cfg(not(target_arch = "wasm32"))]
++        self.wingman.hide_if_disabled(self.ui.show_wingman_pane);
+         let _language = crate::localization::enter(self.ui.language);
+         self.ui.undo_levels = self.ui.undo_levels.clamp(1, 64);
+         self.engine.set_history_limit(self.ui.undo_levels);
+@@ -386,7 +390,16 @@ impl SoundApp {
+         // With the Mix window in its own native window, the main window keeps Edit.
+         match if self.ui.mix_separate { MainWindow::Edit } else { self.ui.window } {
+             MainWindow::Edit => edit_window::show(self, ui),
+-            MainWindow::Mix => mix_window::show(self, ui),
++            MainWindow::Mix => {
++                #[cfg(not(target_arch = "wasm32"))]
++                if self.ui.show_wingman_pane {
++                    egui::Panel::top("wingman-mix-ribbon").exact_size(32.).frame(egui::Frame::NONE.fill(ui.visuals().panel_fill)).show(ui, |ui| {
++                        crate::wingman::ribbon(self, ui, true);
++                    });
++                    crate::wingman::show(self, ui);
++                }
++                mix_window::show(self, ui);
++            }
+         }
+         if self.ui.mix_separate {
+             mix_window::show_separate(self, &ctx);
+diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
+index 1e13a602ae81c775d9fd909203b2196816e5ba57..d6c478d9cf9fa100ab8a8e01047e232853dea649 100644
+--- a/crates/ui-egui/src/app/files.rs
++++ b/crates/ui-egui/src/app/files.rs
+@@ -6,6 +6,8 @@ impl SoundApp {
+     /// one's pixels, so every replacement path bumps the epoch.
+     pub(crate) fn document_replaced(&mut self) {
+         self.doc_epoch = self.doc_epoch.wrapping_add(1);
++        #[cfg(not(target_arch = "wasm32"))]
++        self.wingman.document_replaced();
+         // Note indices and gestures belong to the old session's clips (#443); every document
+         // replacement (run, Recover, a session the browser read) goes through here.
+         self.midi = midi_editor::MidiEditorState::default();
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index c7eba3ec58cce4592d38a00f7207451e9f1c8193..0e9dd654e08a049b7dd5a85b47aa407062efeb63 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -351,7 +351,13 @@ pub fn bounce_path(path: &str, format: EncodeFormat) -> std::path::PathBuf {
+ fn bounce_file_row(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, format: &mut EncodeFormat) {
+     ui.horizontal(|ui| {
+         ui.label(crate::localization::text("File"));
+-        crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(420.0)), crate::localization::text("File"));
++        let field = ui.add(egui::TextEdit::singleline(path).desired_width(420.0));
++        if field.changed()
++            && let Some(picked) = std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str).and_then(craft_audio::encode_format_for)
++        {
++            *format = picked;
++        }
++        crate::widgets::named_text_field(field, crate::localization::text("File"));
+         if let Some(pick) = &app.services.pick_save
+             && ui.button(crate::localization::text("Browse…")).clicked()
+             && let Some(p) = pick("file.bounce_mix", std::path::Path::new(path.as_str()))
+@@ -584,21 +590,35 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
+                 }
+                 Dialog::Bounce { path, format, bit_depth, normalize, dither } => {
+                     bounce_file_row(app, ui, path, format);
++                    let label = |f: EncodeFormat| match f {
++                        EncodeFormat::Aac => "M4A (AAC)",
++                        EncodeFormat::Mp3 => "MP3",
++                        _ => f.container().name(),
++                    };
++                    let before = *format;
+                     ui.horizontal(|ui| {
+-                        egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format.container().name()).show_ui(ui, |ui| {
+-                            for &f in EncodeFormat::ALL {
+-                                ui.selectable_value(format, f, f.container().name());
+-                            }
+-                        });
+-                        egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(format!("{bit_depth}-bit")).show_ui(ui, |ui| {
+-                            for b in ["16", "24", "32f"] {
+-                                ui.selectable_value(bit_depth, b.to_string(), crate::localized_format!("{b}-bit", b = b));
++                        egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(label(*format)).show_ui(ui, |ui| {
++                            for f in [EncodeFormat::Wav, EncodeFormat::Aiff, EncodeFormat::Flac, EncodeFormat::Mp3, EncodeFormat::Aac] {
++                                if f.is_built() {
++                                    ui.selectable_value(format, f, label(f));
++                                }
+                             }
+                         });
++                        if *format != before {
++                            *path = bounce_path(path, *format).to_string_lossy().into_owned();
++                        }
++                        if !matches!(format, EncodeFormat::Mp3 | EncodeFormat::Aac) {
++                            egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(format!("{bit_depth}-bit")).show_ui(ui, |ui| {
++                                for b in ["16", "24", "32f"] {
++                                    ui.selectable_value(bit_depth, b.to_string(), crate::localized_format!("{b}-bit", b = b));
++                                }
++                            });
++                        }
+                     });
+                     crate::widgets::checkbox(ui, normalize, crate::localization::text("Normalize to -0.1 dBFS"));
+                     // 32-bit float keeps every sample as it is: there is nothing to dither.
+-                    ui.add_enabled_ui(bit_depth.as_str() != "32f", |ui| {
++                    let pcm = !matches!(format, EncodeFormat::Mp3 | EncodeFormat::Aac);
++                    ui.add_enabled_ui(pcm && bit_depth.as_str() != "32f", |ui| {
+                         crate::widgets::checkbox(ui, dither, crate::localization::text("Dither (TPDF)"))
+                             .on_hover_text(crate::localization::text("Adds ±1 LSB triangular dither when writing 16- or 24-bit files. Leave it off when the master chain already dithers."));
+                     });
+@@ -609,9 +629,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
+                     );
+                     if buttons(ui, "Bounce", enter) {
+                         let p = bounce_path(path, *format);
+-                        bounce_params = Some(
+-                            json!({"path": p.to_string_lossy(), "format": format.extension(), "bit_depth": bit_depth, "normalize": normalize, "dither": *dither && bit_depth.as_str() != "32f"}),
+-                        );
++                        let mut params = json!({"path": p.to_string_lossy(), "format": format.extension(), "normalize": normalize});
++                        if pcm {
++                            params["bit_depth"] = json!(bit_depth);
++                            params["dither"] = json!(*dither && bit_depth.as_str() != "32f");
++                        }
++                        bounce_params = Some(params);
+                     }
+                 }
+                 Dialog::RenameTrack { id, name } => {
+diff --git a/crates/ui-egui/src/edit_window.rs b/crates/ui-egui/src/edit_window.rs
+index 676b9a5264dd5facdea757b1eeea4a41b10eea40..d996b52496dbc98bc15b0fbb9e47ca72d1bd9acf 100644
+--- a/crates/ui-egui/src/edit_window.rs
++++ b/crates/ui-egui/src/edit_window.rs
+@@ -67,7 +67,18 @@ use universe::universe;
+ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
+     let t = Tokens::current();
+     drive_drag(app, ui.ctx());
+-    egui::Panel::top("edit_toolbar").exact_size(toolbar::HEIGHT).frame(egui::Frame::NONE.fill(t.toolbar_bg)).show(ui, |ui| toolbar::show(app, ui));
++    egui::Panel::top("edit_toolbar").exact_size(toolbar::HEIGHT).frame(egui::Frame::NONE.fill(t.toolbar_bg)).show(ui, |ui| {
++        #[cfg(not(target_arch = "wasm32"))]
++        if app.ui.show_wingman_pane {
++            let band = crate::wingman::ribbon(app, ui, false);
++            let mut tools = ui.new_child(egui::UiBuilder::new().id_salt("edit-toolbar-tools").max_rect(band));
++            tools.shrink_clip_rect(band);
++            return toolbar::show(app, &mut tools);
++        }
++        toolbar::show(app, ui);
++    });
++    #[cfg(not(target_arch = "wasm32"))]
++    crate::wingman::show(app, ui);
+     egui::Panel::bottom("edit_status").exact_size(22.0).frame(egui::Frame::NONE.fill(t.toolbar_bg)).show(ui, |ui| status_bar(app, ui));
+     egui::Panel::bottom("lower_dock_tabs").exact_size(22.0).frame(egui::Frame::NONE.fill(t.panel_bg2)).show(ui, |ui| dock_tabs(app, ui));
+     if app.ui.show_universe {
+diff --git a/crates/ui-egui/src/edit_window/tests.rs b/crates/ui-egui/src/edit_window/tests.rs
+index a726adeced62584b8dc52a6ae6cf73d70db851bc..e52942808a7dade0ac823759cea76851ab4fdbf0 100644
+--- a/crates/ui-egui/src/edit_window/tests.rs
++++ b/crates/ui-egui/src/edit_window/tests.rs
+@@ -298,6 +298,23 @@ fn harness_with(engine: soundcraft_engine::Engine) -> Harness<'static, SoundApp>
+     h
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++#[test]
++fn wingman_tile_opens_chat_in_edit_and_mix() {
++    let mut h = harness_with(soundcraft_engine::demo::demo_engine());
++    h.state_mut().ui.show_wingman_pane = true;
++    for window in [crate::MainWindow::Edit, crate::MainWindow::Mix] {
++        h.state_mut().ui.window = window;
++        h.run_steps(4);
++        h.get_by_label("Wingman").click();
++        h.run_steps(4);
++        h.get_by_label("Close Wingman").click();
++        h.run_steps(4);
++        assert!(h.query_by_label("Close Wingman").is_none());
++        assert!(h.get_by_label("Wingman").is_focused());
++    }
++}
++
+ #[test]
+ fn a_file_time_stamp_at_the_end_of_the_range_draws() {
+     let mut engine = soundcraft_engine::demo::demo_engine();
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 4af27de5bb60838fe558c89ba99abc30143e9020..a1ab5b4028c845043bf269b8f44602175f24f5f7 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -42,6 +42,8 @@ pub mod updates_ui;
+ pub mod video_track;
+ pub mod waveform;
+ pub mod widgets;
++#[cfg(not(target_arch = "wasm32"))]
++craft_wingman::bind!(soundcraft);
+ 
+ use serde_json::{Value, json};
+ use soundcraft_engine::{Engine, TransportRequest};
+@@ -146,6 +148,7 @@ pub struct UiState {
+     pub show_playback_engine: bool,
+     /// Setup › Preferences. The selected page is kept per machine; the search and staged values
+     /// live in [`preferences::PreferencesState`] and are discarded when the window closes.
++    pub show_wingman_pane: bool,
+     pub show_preferences: bool,
+     pub preferences_page: preferences::PreferencesPage,
+     pub preferences_window_pos: Option<[f32; 2]>,
+@@ -226,6 +229,7 @@ impl Default for UiState {
+             show_workspace: false,
+             show_configurations: false,
+             show_playback_engine: false,
++            show_wingman_pane: false,
+             show_preferences: false,
+             preferences_page: preferences::PreferencesPage::default(),
+             preferences_window_pos: None,
+@@ -446,6 +450,8 @@ pub struct SoundApp {
+     gesture_acks: VecDeque<control::GestureAck>,
+     pending_shots: Vec<control::PendingShot>,
+     /// Session identity for screenshot/request binding; changes when the open session is replaced.
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman: wingman::Pane,
+     doc_epoch: u64,
+     /// Fresh viewport geometry from the host's raw input, including hidden logic-only ticks.
+     host_geometry: Option<control::CaptureGeometry>,
+diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
+index 9ca956d5c65e1f558af6ccbfa10bf91a1a6277b1..e733f22c360cba05c41aab91375f9b2dc2f54617 100644
+--- a/crates/ui-egui/src/menus.rs
++++ b/crates/ui-egui/src/menus.rs
+@@ -80,6 +80,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
+     ("ui.set", "Set UI State", "", None),
+     ("ui.language", "Language", "", None),
+     ("ui.theme", "Appearance", "", None),
++    ("ui.scale", "Interface scale", "", None),
+     ("ui.reduce_visual_effects", "Reduce Visual Effects", "", None),
+     ("ui.undo_levels", "Levels of Undo", "", None),
+     ("ui.sends_default", "Sends Default to", "", None),
+@@ -558,6 +559,7 @@ fn agent_settings(_: &mut SoundApp, _: &Value) -> Result<Value, String> {
+ /// Menu items that open a SoundCraft window when clicked (programmatic calls still run the command).
+ const MENU_WINDOWS: &[(&str, &str)] = &[
+     ("Setup > Appearance", "window.ui_customization"),
++    ("File > Export > Audio Mixdown...", "file.bounce_mix"),
+     ("File > Import > Session Data...", "file.import_aaf"),
+     ("Setup > Hardware...", "window.playback_engine"),
+     ("Setup > Playback Engine...", "window.playback_engine"),
+@@ -867,6 +869,16 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
+             app.ui.theme = mode;
+             json!({"mode": mode.id()})
+         }
++        "ui.scale" => {
++            if let Some(value) = p.get("percent") {
++                let Some(percent) = value.as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| crate::preferences::SCALE_PERCENT.contains(n))
++                else {
++                    return Some(Err("percent must be a whole number from 50 to 300".into()));
++                };
++                app.ui.ui_scale = f32::from(percent) / 100.0;
++            }
++            json!({"percent": (app.ui.ui_scale * 100.0).round() as u16})
++        }
+         "ui.reduce_visual_effects" => {
+             let Some(mode) = p.get("mode").and_then(Value::as_str) else {
+                 return Some(Ok(json!({"mode": app.ui.reduce_visual_effects.id()})));
+diff --git a/crates/ui-egui/src/panels/extra_windows.rs b/crates/ui-egui/src/panels/extra_windows.rs
+index 24d41d454cd109ec853113902a67d4e24e03967c..ede998732dc3d59291f6d279a483cf8ea2a63ed9 100644
+--- a/crates/ui-egui/src/panels/extra_windows.rs
++++ b/crates/ui-egui/src/panels/extra_windows.rs
+@@ -15,7 +15,6 @@ pub struct ExtraState {
+     pub show_renderer: bool,
+     pub show_ui_customization: bool,
+     pub auto_update_config: bool,
+-    pub ui_scale: f32,
+     pub tooltips: bool,
+     last_auto_update: f64,
+     applied: Option<(f32, bool)>,
+@@ -23,15 +22,7 @@ pub struct ExtraState {
+ 
+ impl Default for ExtraState {
+     fn default() -> Self {
+-        Self {
+-            show_renderer: false,
+-            show_ui_customization: false,
+-            auto_update_config: false,
+-            ui_scale: 1.0,
+-            tooltips: true,
+-            last_auto_update: 0.0,
+-            applied: None,
+-        }
++        Self { show_renderer: false, show_ui_customization: false, auto_update_config: false, tooltips: true, last_auto_update: 0.0, applied: None }
+     }
+ }
+ 
+@@ -69,7 +60,8 @@ fn apply_customization(app: &mut SoundApp, ctx: &egui::Context) {
+         crate::preferences::ReduceVisualEffects::Playback => app.is_playing(),
+         crate::preferences::ReduceVisualEffects::Always => true,
+     };
+-    let want = (app.extra.ui_scale.clamp(0.75, 1.5), reduce);
++    let bounds = crate::preferences::SCALE_PERCENT;
++    let want = (app.ui.ui_scale.clamp(f32::from(*bounds.start()) / 100.0, f32::from(*bounds.end()) / 100.0), reduce);
+     // Rescaling mid-drag would move the Interface scale slider out from under the pointer.
+     if app.extra.applied == Some(want) || ctx.input(|i| i.pointer.any_down()) {
+         return;
+@@ -175,12 +167,7 @@ fn ui_customization(app: &mut SoundApp, ctx: &egui::Context) {
+             // Each control carries its own visible label, which is also its accessible name. A
+             // label in a neighbouring grid cell is only painted text: a screen reader (and the
+             // kittest accessibility check) would see an unnamed slider, checkbox or combo box.
+-            ui.add(
+-                egui::Slider::new(&mut app.extra.ui_scale, 0.75..=1.5)
+-                    .step_by(0.05)
+-                    .custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
+-                    .text(crate::localization::text("Interface scale")),
+-            );
++            crate::preferences::scale_slider(ui, &mut app.ui.ui_scale, crate::localization::text("Interface scale"));
+             let mut chosen_effects = None;
+             egui::ComboBox::from_label(crate::localization::text("Reduce visual effects"))
+                 .selected_text(crate::localization::text(app.ui.reduce_visual_effects.label()))
+@@ -224,7 +211,7 @@ fn ui_customization(app: &mut SoundApp, ctx: &egui::Context) {
+             crate::widgets::checkbox(ui, &mut app.extra.auto_update_config, crate::localization::text("Auto-update configuration"));
+             ui.add_space(4.0);
+             if ui.button(crate::localization::text("Reset")).clicked() {
+-                app.extra.ui_scale = 1.0;
++                app.ui.ui_scale = 1.0;
+                 let _ = app.run("ui.reduce_visual_effects", json!({"mode": "never"}));
+                 let _ = app.run("ui.theme", json!({"mode": crate::theme::ThemeMode::default().id()}));
+             }
+diff --git a/crates/ui-egui/src/preferences.rs b/crates/ui-egui/src/preferences.rs
+index e768e1648a256ff5d6bdbc6d3778d11247b80bff..ddae25eba691f8a157d8d727e0a1cb61f60fe63a 100644
+--- a/crates/ui-egui/src/preferences.rs
++++ b/crates/ui-egui/src/preferences.rs
+@@ -174,9 +174,13 @@ impl PreferencesPage {
+ #[derive(Debug, Clone, Copy)]
+ struct PreferencesDraft {
+     theme: ThemeMode,
++    ui_scale: f32,
++    ui_scale_edited: bool,
+     reduce_visual_effects: ReduceVisualEffects,
+     undo_levels: usize,
+     sends_default: SendsDefault,
++    show_wingman_pane: bool,
++    show_wingman_pane_edited: bool,
+     theme_edited: bool,
+     reduce_visual_effects_edited: bool,
+     undo_levels_edited: bool,
+@@ -188,9 +192,13 @@ impl PreferencesDraft {
+     fn from_live(app: &SoundApp) -> Self {
+         Self {
+             theme: app.ui.theme,
++            ui_scale: app.ui.ui_scale,
++            ui_scale_edited: false,
+             reduce_visual_effects: app.ui.reduce_visual_effects,
+             undo_levels: app.ui.undo_levels,
+             sends_default: app.ui.sends_default,
++            show_wingman_pane: app.ui.show_wingman_pane,
++            show_wingman_pane_edited: false,
+             theme_edited: false,
+             reduce_visual_effects_edited: false,
+             undo_levels_edited: false,
+@@ -200,6 +208,12 @@ impl PreferencesDraft {
+ 
+     /// Pulls in scripted setting changes while retaining fields edited in this window.
+     fn sync_unedited_from_live(&mut self, app: &SoundApp) {
++        if !self.ui_scale_edited {
++            self.ui_scale = app.ui.ui_scale;
++        }
++        if !self.show_wingman_pane_edited {
++            self.show_wingman_pane = app.ui.show_wingman_pane;
++        }
+         if !self.theme_edited {
+             self.theme = app.ui.theme;
+         }
+@@ -216,6 +230,8 @@ impl PreferencesDraft {
+ 
+     /// Remembers which values the user changed during the current UI frame.
+     fn remember_user_edits(&mut self, before: Self) {
++        self.ui_scale_edited |= self.ui_scale != before.ui_scale;
++        self.show_wingman_pane_edited |= self.show_wingman_pane != before.show_wingman_pane;
+         self.theme_edited |= self.theme != before.theme;
+         self.reduce_visual_effects_edited |= self.reduce_visual_effects != before.reduce_visual_effects;
+         self.undo_levels_edited |= self.undo_levels != before.undo_levels;
+@@ -250,6 +266,9 @@ enum Control {
+     Button(&'static str),
+     Radios(&'static str, &'static [&'static str]),
+     Theme,
++    InterfaceScale,
++    #[cfg(not(target_arch = "wasm32"))]
++    Wingman,
+     ReduceVisualEffects,
+     UndoLevels,
+     SendsDefault,
+@@ -266,6 +285,9 @@ impl Control {
+             | Self::Value(label, _)
+             | Self::Radios(label, _) => label,
+             Self::Theme => "UI Theme",
++            Self::InterfaceScale => "Interface scale",
++            #[cfg(not(target_arch = "wasm32"))]
++            Self::Wingman => "Show Wingman pane",
+             Self::ReduceVisualEffects => "Reduce Visual Effects",
+             Self::UndoLevels => "Levels of Undo",
+             Self::SendsDefault => "Sends Default to",
+@@ -315,6 +337,9 @@ const DISPLAY: &[Section] = &[
+             Control::Choice("Language", "English"),
+             Control::Check("Default Automatic Naming to English"),
+             Control::Theme,
++            Control::InterfaceScale,
++            #[cfg(not(target_arch = "wasm32"))]
++            Control::Wingman,
+             Control::ReduceVisualEffects,
+         ],
+     },
+@@ -893,6 +918,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
+     }
+     match action {
+         Some(Action::Apply) => {
++            if draft.ui_scale_edited {
++                let _ = app.run("ui.scale", json!({"percent": (draft.ui_scale * 100.0).round() as u16}));
++            }
++            app.ui.show_wingman_pane = draft.show_wingman_pane;
+             let _ = app.run("ui.theme", json!({"mode": draft.theme.id()}));
+             let _ = app.run("ui.reduce_visual_effects", json!({"mode": draft.reduce_visual_effects.id()}));
+             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
+@@ -1075,6 +1104,10 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
+     };
+     let id = ("preference", page, section, index);
+     match control {
++        #[cfg(not(target_arch = "wasm32"))]
++        Control::Wingman => {
++            ui.checkbox(&mut draft.show_wingman_pane, label("Show Wingman pane"));
++        }
+         Control::Theme => {
+             egui::ComboBox::new(id, label("UI Theme")).selected_text(crate::localization::text(draft.theme.label())).show_ui(ui, |ui| {
+                 for mode in ThemeMode::ALL {
+@@ -1082,6 +1115,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
+                 }
+             });
+         }
++        Control::InterfaceScale => {
++            scale_slider(ui, &mut draft.ui_scale, label("Interface scale"));
++        }
+         Control::ReduceVisualEffects => {
+             egui::ComboBox::new(id, label("Reduce Visual Effects"))
+                 .selected_text(crate::localization::text(draft.reduce_visual_effects.label()))
+@@ -1150,6 +1186,16 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
+     }
+ }
+ 
++/// Work in percentages so keyboard entry and the accessible numeric value match the visible unit.
++pub(crate) const SCALE_PERCENT: std::ops::RangeInclusive<u16> = 50..=300;
++
++pub(crate) fn scale_slider(ui: &mut egui::Ui, scale: &mut f32, label: impl Into<egui::WidgetText>) {
++    let mut percent = (*scale * 100.0).round() as u16;
++    if ui.add(egui::Slider::new(&mut percent, SCALE_PERCENT).step_by(5.0).suffix("%").text(label)).changed() {
++        *scale = f32::from(percent) / 100.0;
++    }
++}
++
+ /// Selects a page from the platform's primary-modifier plus number shortcuts.
+ fn select_page_from_keyboard(ctx: &egui::Context, page: &mut PreferencesPage) {
+     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+@@ -1331,12 +1377,21 @@ mod tests {
+         draft.remember_user_edits(before);
+ 
+         app.ui.theme = ThemeMode::System;
++        app.run("ui.scale", json!({"percent": 200})).unwrap();
++        app.ui.show_wingman_pane = true;
+         app.ui.reduce_visual_effects = ReduceVisualEffects::Always;
+         app.ui.undo_levels = 17;
+         app.ui.sends_default = SendsDefault::Unity;
+         draft.sync_unedited_from_live(&app);
+ 
+         assert_eq!(draft.theme, ThemeMode::Light);
++        assert_eq!(draft.ui_scale, 2.0);
++        assert!(draft.show_wingman_pane);
++        let before = draft;
++        draft.show_wingman_pane = false;
++        draft.remember_user_edits(before);
++        draft.sync_unedited_from_live(&app);
++        assert!(!draft.show_wingman_pane);
+         assert_eq!(draft.reduce_visual_effects, ReduceVisualEffects::Always);
+         assert_eq!(draft.undo_levels, 17);
+         assert_eq!(draft.sends_default, SendsDefault::Unity);
+@@ -1347,6 +1402,8 @@ mod tests {
+     fn live_preferences_reject_or_clamp_hostile_values() {
+         let mut app = SoundApp::new(Engine::default(), None, crate::Services::default());
+         assert!(app.run("ui.reduce_visual_effects", json!({"mode": "sometimes"})).is_err());
++        assert!(app.run("ui.scale", json!({"percent": 0})).is_err());
++        assert_eq!(app.run("ui.scale", json!({})).unwrap()["percent"], 100);
+         assert_eq!(app.run("ui.undo_levels", json!({"levels": 10_000})).unwrap()["levels"], 64);
+     }
+ 
+diff --git a/crates/ui-egui/tests/it/appearance.rs b/crates/ui-egui/tests/it/appearance.rs
+index 4c762be6b716d6f877f4a8ca29ba79441cd2e105..732d49119cdf8aaf2bd323e60b8a3fc24dfe0f1a 100644
+--- a/crates/ui-egui/tests/it/appearance.rs
++++ b/crates/ui-egui/tests/it/appearance.rs
+@@ -41,11 +41,11 @@ fn interface_scale_slider_follows_the_pointer() {
+     let mut scales = vec![];
+     for i in 1..=20 {
+         frame(&mut h, start.lerp(end, i as f32 / 20.0), None);
+-        scales.push(h.state().extra.ui_scale);
++        scales.push(h.state().ui.ui_scale);
+     }
+     assert!(scales.windows(2).all(|w| w[0] <= w[1]), "{scales:?}");
+     frame(&mut h, end, Some(false));
+     frame(&mut h, end, None);
+-    assert_eq!(h.state().extra.ui_scale, 1.5);
+-    assert_eq!(h.ctx.zoom_factor(), 1.5);
++    assert_eq!(h.state().ui.ui_scale, 3.0);
++    assert_eq!(h.ctx.zoom_factor(), 3.0);
+ }

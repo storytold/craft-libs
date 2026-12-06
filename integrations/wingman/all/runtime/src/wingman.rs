@@ -80,7 +80,7 @@ pub trait Host<S: Default = ()>: Sized {
     }
     fn help(&self) -> String {
         format!(
-            "References: {}. Commands: /new, /clear, /compact, /settings, /mode chat|read|write|mcp. Ctrl+O expands tool results; Ctrl+T shows reasoning.",
+            "References: {}. Commands: /new, /clear, /compact, /settings, /licenses, /mode chat|read|write|mcp. Ctrl+O expands tool results; Ctrl+T shows reasoning.",
             self.references().iter().map(|r| format!("@{}", r.trim_start_matches('@'))).collect::<Vec<_>>().join(", ")
         )
     }

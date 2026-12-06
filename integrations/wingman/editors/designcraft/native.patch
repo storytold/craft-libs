@@ -1,0 +1,198 @@
+diff --git a/apps/designcraft/src/main.rs b/apps/designcraft/src/main.rs
+index b71927e95f83976ffcdca8b1d9c45b14da8ebb58..2c3313944dbb6ee96392279f5b90d2011cb41d38 100644
+--- a/apps/designcraft/src/main.rs
++++ b/apps/designcraft/src/main.rs
+@@ -649,6 +649,11 @@ fn main() -> std::process::ExitCode {
+                 session.recovery_dir = profile::recovery_dir();
+                 let recovered = session.execute("file.recovery.open", &serde_json::json!({})).ok();
+                 let mut app = DesignApp::new(session, services());
++                if !no_prefs()
++                    && let Some(dir) = profile::config_dir()
++                {
++                    designcraft_ui_egui::set_wingman_config_dir(dir);
++                }
+                 // The window's frame, which the framework's title bar follows: set once, before the runtime is installed.
+                 app.integrated_titlebar = cfg!(target_os = "macos");
+                 app.custom_titlebar = cfg!(target_os = "windows");
+diff --git a/crates/engine/src/cmd/text.rs b/crates/engine/src/cmd/text.rs
+index 8854a5ae89a74a57ca4c2b22b3effb1a789435a1..1b30537a08a4fc5f3b95c553eb88754372516c31 100644
+--- a/crates/engine/src/cmd/text.rs
++++ b/crates/engine/src/cmd/text.rs
+@@ -23,6 +23,7 @@ pub(crate) use caret::{story_of, validated_story_of};
+ pub(crate) use edit::delete_selection;
+ pub use edit::{PLACEHOLDER, quote_marks};
+ use edit::{change_case, delete, delete_surrounding, fill_placeholder, insert};
++pub use format::{MAX_TYPE_SIZE, MIN_TYPE_SIZE};
+ pub(crate) use format::{
+     Target, TypingFormat, apply_char_attrs, effective_char_format, format_chars, format_paras, format_targets, format_targets_pub,
+     justification_order_error, justification_rows_changed, justification_rows_named, rename_typing_swatch, validate_char_fill,
+diff --git a/crates/engine/src/cmd/text/format.rs b/crates/engine/src/cmd/text/format.rs
+index d7e146c2d960610646a729f96a8d0217e41f666a..e658a51fff99ee2c5c6606c46acff09ddae0f26f 100644
+--- a/crates/engine/src/cmd/text/format.rs
++++ b/crates/engine/src/cmd/text/format.rs
+@@ -142,9 +142,9 @@ pub(crate) fn validate_char_size(attrs: &CharAttrs, command_id: &str) -> Result<
+ }
+ 
+ /// Type size limits (InDesign's, and the ones `type.ruby` already uses).
+-pub(crate) const MIN_TYPE_SIZE: f64 = 0.1;
++pub const MIN_TYPE_SIZE: f64 = 0.1;
+ 
+-pub(crate) const MAX_TYPE_SIZE: f64 = 1296.0;
++pub const MAX_TYPE_SIZE: f64 = 1296.0;
+ 
+ /// Left and right indents, Space Before, Space After and Space Between Paragraphs Using Same
+ /// Style: 0 to 15552 pt, the limit `object.textFrameOptions` applies to its Paragraph Spacing
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index c2cea929f9924c9859e9a96946cef3a2346a662c..0df5a5b7d41ffbc2582aad41c08aa382151f9a59 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -70,6 +70,12 @@ impl DesignApp {
+         #[cfg(not(target_arch = "wasm32"))]
+         let dialog_wake = std::sync::Arc::new(std::sync::OnceLock::new());
+         DesignApp {
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman: Default::default(),
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_open: false,
++            #[cfg(not(target_arch = "wasm32"))]
++            wingman_launcher: None,
+             pending_pdf: None,
+             pending_pdf_rest: Vec::new(),
+             #[cfg(not(target_arch = "wasm32"))]
+@@ -232,6 +238,8 @@ impl DesignApp {
+         let roots = self.agent_input_roots.clone();
+         designcraft_engine::file_access::confine(roots.as_ref(), || self.logic_tick(ctx));
+         self.release_agent_input();
++        #[cfg(not(target_arch = "wasm32"))]
++        crate::wingman::close_if_unavailable(self);
+     }
+ 
+     /// Lay out the whole window. While an agent's queued input is applied, the commands it runs
+@@ -304,6 +312,8 @@ impl DesignApp {
+                 toolbar::show(self, ui);
+             }
+         }
++        #[cfg(not(target_arch = "wasm32"))]
++        crate::wingman::pane(self, ui);
+         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.pasteboard)).show(ui, |ui| {
+             // The panel layout holds the canvas as its protected `canvas` panel.
+             if presenting || self.ui.hidden_panels != 0 {
+diff --git a/crates/ui-egui/src/chrome/app_bar.rs b/crates/ui-egui/src/chrome/app_bar.rs
+index de5943bb6163d744822a8f0a098969a33c6259d5..d7758d1f1b2ce18dc3a0ac400b4de0b24033479b 100644
+--- a/crates/ui-egui/src/chrome/app_bar.rs
++++ b/crates/ui-egui/src/chrome/app_bar.rs
+@@ -338,6 +338,8 @@ mod framework {
+         let asks: RefCell<Vec<Ask>> = RefCell::new(Vec::new());
+         let app_ref: &DesignApp = app;
+         let mut close = false;
++        #[cfg(not(target_arch = "wasm32"))]
++        let mut launcher = None;
+         let resp = egui::Panel::top("app_bar").frame(egui::Frame::NONE).resizable(false).show(ui, |ui| {
+             let out = TitleBar::new().title_when_native().show_titled(
+                 ui,
+@@ -360,6 +362,10 @@ mod framework {
+                     }
+                 },
+                 |ui, _| {
++                    #[cfg(not(target_arch = "wasm32"))]
++                    {
++                        launcher = crate::wingman::launcher(app_ref, ui);
++                    }
+                     // Always one click away: the ArtCraft community Discord.
+                     if crate::about::discord_framework(ui, "Discord".to_owned(), "app_bar_discord") {
+                         asks.borrow_mut().push(Ask::Run("help.discord", json!({})));
+@@ -377,6 +383,16 @@ mod framework {
+             );
+             close = out.close_requested;
+         });
++        #[cfg(not(target_arch = "wasm32"))]
++        {
++            app.wingman_launcher = launcher.map(|(id, _)| id);
++            if let Some((_, open)) = launcher {
++                if app.wingman_open && !open {
++                    app.wingman.close();
++                }
++                app.wingman_open = open;
++            }
++        }
+         let r = resp.response.rect;
+         ui.painter().line_segment([egui::pos2(r.min.x, r.max.y), egui::pos2(r.max.x, r.max.y)], egui::Stroke::new(1.0, t.border));
+         for ask in asks.into_inner() {
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index 71b9ce367c2bf647eddd4215ebf3670959608d75..c48ce845dc3be7f2cdb34790aef348ce637f5667 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -2524,6 +2524,9 @@ fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+             if let Some(b) = d.fields.get("brightness").and_then(Value::as_str).filter(|b| *b != app.ui.brightness.id()) {
+                 app.run("window.brightness", json!({"brightness": b}))?;
+             }
++            if let Some(on) = d.fields.get("showWingmanPane").and_then(Value::as_bool) {
++                app.ui.show_wingman_pane = on;
++            }
+             if d.fields.contains_key("toolsColumns") {
+                 app.run("window.toolsDoubleColumn", json!({"on": d.s("toolsColumns") == "double"}))?;
+             }
+diff --git a/crates/ui-egui/src/dialogs/preferences.rs b/crates/ui-egui/src/dialogs/preferences.rs
+index 6c457ecf7186260e939bc8df3c06a939cb7bcf6d..12e18940ba3f607d33ba43389f7f9e71eadb7fc4 100644
+--- a/crates/ui-egui/src/dialogs/preferences.rs
++++ b/crates/ui-egui/src/dialogs/preferences.rs
+@@ -417,6 +417,11 @@ fn interface(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+         }
+     });
+     group(ui, &tr("Panels"), |ui| {
++        #[cfg(not(target_arch = "wasm32"))]
++        {
++            d.fields.entry("showWingmanPane".to_owned()).or_insert(json!(app.ui.show_wingman_pane));
++            check(ui, d, "showWingmanPane", &tr("Show Wingman pane"));
++        }
+         let columns = d.s("toolsColumns");
+         choose_text(ui, d, "toolsColumns", &tr("Tools Panel:"), &columns, &[("single", "Single Column"), ("double", "Double Column")], &lang);
+     });
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 45372e1234bb2aa869e99a72207d2717f646acf5..96abd12dc89d5baf9c62596bbe2b6657ecf5ce3f 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -68,6 +68,10 @@ pub use control::{ControlRequest, ControlResponse};
+ pub use prefs::ReadPreferences;
+ 
+ mod app;
++#[cfg(not(target_arch = "wasm32"))]
++craft_wingman::bind!(designcraft);
++#[cfg(not(target_arch = "wasm32"))]
++pub use craft_wingman::set_config_dir as set_wingman_config_dir;
+ mod clock;
+ mod framework_host;
+ #[cfg(test)]
+@@ -174,6 +178,12 @@ pub(crate) struct WaitingSave {
+ }
+ 
+ pub struct DesignApp {
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman: craft_wingman::Wingman,
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman_open: bool,
++    #[cfg(not(target_arch = "wasm32"))]
++    wingman_launcher: Option<egui::Id>,
+     pending_pdf: Option<ImportedFile>,
+     /// The files of the batch after `pending_pdf`, which wait for its Import Options.
+     pending_pdf_rest: Vec<ImportedFile>,
+diff --git a/crates/ui-egui/src/state.rs b/crates/ui-egui/src/state.rs
+index b522ab977d0e2acfa0a8ff2ce02b5367310f75ba..eb024867e05dd4b10507151c8158d625f1a840b9 100644
+--- a/crates/ui-egui/src/state.rs
++++ b/crates/ui-egui/src/state.rs
+@@ -196,6 +196,7 @@ pub(crate) fn second_window_viewport() -> egui::ViewportId {
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+ #[serde(default, rename_all = "camelCase")]
+ pub struct UiState {
++    pub show_wingman_pane: bool,
+     pub brightness: theme::Brightness,
+     pub screen_mode: ScreenMode,
+     /// The screen mode leaving Presentation returns to: the one it was entered from.
+@@ -444,6 +445,7 @@ impl Default for UiState {
+             tagged_frames: false,
+             hidden_menu_items: Vec::new(),
+             show_full_menus: false,
++            show_wingman_pane: false,
+             story_editor_size: 14.0,
+             story_editor_depth_ruler: true,
+             story_editor_style_column: true,
