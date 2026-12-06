@@ -316,7 +316,7 @@ fn page_parts(doc: &Document, sec: &SectionProps, w: &mut Writer) -> PageParts {
                     doc,
                     &part.blocks,
                     // Pictures, shapes, text boxes, charts and objects too, as in the body.
-                    model::FlowOpts { fields: true, lists: true, chars: true, paras: true, boxes: true, ..Default::default() },
+                    model::FlowOpts { fields: true, lists: true, chars: true, char_styles: true, paras: true, boxes: true, ..Default::default() },
                 );
                 w.blocks(&blocks, &mut body, 0);
             }
@@ -1095,7 +1095,17 @@ pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
 fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let flow = model::from_doc_with(
         doc,
-        model::FlowOpts { tracked: true, fields: true, notes: true, comments: true, lists: true, chars: true, paras: true, boxes: true },
+        model::FlowOpts {
+            tracked: true,
+            fields: true,
+            notes: true,
+            comments: true,
+            lists: true,
+            chars: true,
+            char_styles: true,
+            paras: true,
+            boxes: true,
+        },
     );
     let accents = doc.settings.theme_colors.get(4..10).map(<[_]>::to_vec).unwrap_or_default();
     // Paragraphs kept as read name their own automatic styles: WordCraft's take another prefix.
