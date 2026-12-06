@@ -245,6 +245,7 @@ craft-tablet = { workspace = true, optional = true }
 craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
+craft-spp-reader = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -894,6 +895,9 @@ snappy = ["dep:craft-snappy"]
 sniff = ["dep:craft-sniff"]
 
 sourcemap = ["dep:craft-sourcemap"]
+
+spp-reader = ["dep:craft-spp-reader"]
+spp-reader-dev-tools = ["spp-reader", "craft-spp-reader/dev-tools"]
 
 sqlite = ["dep:craft-sqlite"]
 

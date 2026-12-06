@@ -512,6 +512,13 @@ original implementation (3f137a7ed420cac79b32145f5243b7f98b31f71c), licensed
 MIT OR Apache-2.0. Source notice retained:
 Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors.
 
+`craft-spp-reader` is adapted from TextureCraft's project reader and compiled graph
+decompiler by xilefenko and the TextureCraft contributors, MIT OR Apache-2.0.
+It writes PNGs with craft-material-graph's encoder, adapted from MaterialCraft by PiJellyPin
+and contributors, MIT OR Apache-2.0. See `crates/spp-reader/NOTICE` and ATTRIBUTION.md.
+The reader uses sevenz-rust2 and lzma-rust2 (Apache-2.0), and hayro-jpeg2000 and
+fearless_simd (MIT OR Apache-2.0) as unmodified registry dependencies.
+
 The CPU renderer in crates/raster3d (rasterizer, shading, shadow maps, resolve and encoding) and
 the copy of it in crates/raster3d/tests/it/reference/ are moved from:
 - EffectCraft, crates/render/src/three_d/adv.rs, adv/raster.rs, adv/shade.rs and adv/scene.rs,

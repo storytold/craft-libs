@@ -375,6 +375,8 @@ pub use craft_snappy as snappy;
 pub use craft_sniff as sniff;
 #[cfg(feature = "sourcemap")]
 pub use craft_sourcemap as sourcemap;
+#[cfg(feature = "spp-reader")]
+pub use craft_spp_reader as spp_reader;
 #[cfg(feature = "sqlite")]
 pub use craft_sqlite as sqlite;
 #[cfg(feature = "ssip")]
