@@ -176,6 +176,11 @@ pub enum IssueKind {
     Spelling,
     /// A grammar or spacing problem.
     Grammar,
+    /// A style choice, not a mistake (an anglicism with an established alternative, over-formal
+    /// wording): optional and off by default. Never returned by [`check_text`],
+    /// [`check_text_with`] or [`check_grammar_in`]; only by [`check_style_in`], which a caller
+    /// opts into on its own.
+    Style,
 }
 
 /// Bumped whenever the user dictionary changes, so cached proofing results can be dropped.
@@ -694,6 +699,18 @@ pub fn suggest_in(word: &str, max: usize, lang: ProofLang) -> Vec<String> {
 /// ([`es::grammar`]), or none for a language WordCraft doesn't proof.
 pub fn check_grammar_in(text: &str, lang: ProofLang) -> Vec<Issue> {
     grammar_in(text, lang, true)
+}
+
+/// Style issues in a paragraph of text in `lang` (an optional tier: anglicisms with an
+/// established alternative, over-formal wording), or none for a language with no style rules.
+/// Currently only Norwegian ([`no::style`]). Never included in [`check_text`], [`check_text_with`]
+/// or [`check_grammar_in`]'s results: a caller that wants this tier calls it separately, so it
+/// stays off unless asked for, the way the plan for it says it should.
+pub fn check_style_in(text: &str, lang: ProofLang) -> Vec<Issue> {
+    match lang {
+        ProofLang::Pack(locale) if matches!(locale.primary(), "nb" | "nn") => no::style::check_in(text, lang),
+        _ => Vec::new(),
+    }
 }
 
 /// [`check_grammar_in`] where `capital_first` says whether the first word must be capitalized

@@ -49,8 +49,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Norwegian word order (`no::grammar::word_order`): one narrow slip, an auxiliary or modal verb typed twice around its
   subject pronoun, left behind when a sentence was reworded (`I dag har jeg har vært der` → `... har jeg vært der`).
   Full verb-second checking and indirect-question word order need a part-of-speech tagger this crate doesn't have, so
-  they aren't covered; neither is a comma for clauses joined by `og`/`eller` (needs the same), nor a style tier for
-  anglicisms and over-formal words (nothing in this crate can mark a check optional and off by default yet).
+  they aren't covered; neither is a comma for clauses joined by `og`/`eller` (needs the same).
+- A style tier: `IssueKind::Style` and `check_style_in`, a problem kind and entry point of their own that
+  `check_text`/`check_text_with`/`check_grammar_in` never return, so a check under it is optional and off by default
+  without a feature flag of its own — a caller opts in by calling `check_style_in` itself.
+- Norwegian style refinements (`no::style`, both varieties, through `check_style_in`): a handful of English
+  loanwords with one clear, invariant Norwegian alternative (`email`/`e-mail` → `e-post`, `deadline` → `frist`,
+  `feedback` → `tilbakemelding`, `password` → `passord`). Loanwords that inflect in use (`laste ned`) or that
+  Norwegian has fully adopted as a one-word term (`epost`, `jobb`) are left out, as a false correction there would
+  cost more than the rule is worth.
 - `AffixDict::is_listed`: is a word a stem or an affixed form the dictionary lists, without compounding?
 - `ProofLang::from_tag` reads `no`, `nor` and `nob` as Bokmål and `nno` as Nynorsk, keeping the region (`no-NO` →
   `nb-no`), so older documents reach the `nb` and `nn` packs instead of looking for a `no` one. Bokmål still finds a

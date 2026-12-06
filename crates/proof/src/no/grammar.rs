@@ -48,8 +48,8 @@
 //!
 //! No comma rule for clauses joined by `og`/`eller`, or after a fronted subordinate clause: both
 //! need to tell a main clause from a phrase, which needs word classes the dictionaries don't
-//! carry. No style tier either (anglicisms, over-formal words): nothing in this crate can mark a
-//! check as optional and off by default yet.
+//! carry. Style refinements (anglicisms, over-formal words) are a separate, optional tier: see
+//! [`super::style`], reached only through [`crate::check_style_in`].
 
 use super::Variety;
 use crate::affix::AffixDict;
