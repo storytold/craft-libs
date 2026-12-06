@@ -16,6 +16,8 @@ harness = false
 [features]
 suite = ["screen-testing", "craft-ui/suite"]
 default = []
+# Printer ICC profiles and application-managed colour (`craft_print::color`).
+color = ["dep:craft-cms"]
 # The printer and job settings widgets (`craft_print::ui`).
 ui = ["dep:craft-behavior", "dep:craft-theme", "dep:craft-ui", "dep:egui"]
 # The stories and the integration binary of the print panel.
@@ -23,6 +25,7 @@ screen-testing = ["ui", "craft-ui/testing"]
 
 [dependencies]
 craft-behavior = { workspace = true, optional = true }
+craft-cms = { workspace = true, optional = true }
 craft-host = { workspace = true }
 # `Tone` for the dialog's refusal notice; craft-ui does not re-export it.
 craft-theme = { workspace = true, optional = true }
@@ -77,6 +80,7 @@ wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "HtmlIFrameElement", "HtmlElement", "Element", "Node", "Document", "Window", "CssStyleDeclaration"] }
 
 [dev-dependencies]
+craft-cms = { workspace = true }
 craft-ui = { workspace = true, features = ["suite"] }
 tempfile = "3"
 roxmltree = "0.21"
