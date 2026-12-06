@@ -39,6 +39,9 @@ pub struct Document {
     /// Where `endstream` occurs in `data`; see [`EndstreamIndex`].
     endstreams: Arc<EndstreamIndex>,
     source_identity: Arc<()>,
+    /// What the document read as when it was opened from bytes; `None` for one built in memory.
+    /// See [`Self::is_original_read_state`].
+    initial_read_state: Option<ReadState>,
     entries: Arc<XrefIndex>,
     trailer: Dict,
     revisions: Arc<Vec<Revision>>,
