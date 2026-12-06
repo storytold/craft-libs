@@ -16,7 +16,7 @@ pub use range_slider::{RangeSlider, RangeSliderForm, RangeSliderStyle};
 pub use slider::{Slider, SliderStyle, SliderThumb, TrackPress};
 pub use thumb_row::{
     Anchor, Follow, Neighbours, OffThumbs, Order, RowOp, RowRules, SpanInk, Thumb, ThumbHold, ThumbOp, ThumbRow, ThumbRowOutput, ThumbRowStyle,
-    ThumbSpan,
+    ThumbSpan, thumb_size,
 };
 pub use track::{SliderScale, TrackFace};
 pub use words::ValueDragWords;
