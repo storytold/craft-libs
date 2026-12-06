@@ -7,7 +7,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
-use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcons, MenuItem, MenuRow, ValueMark, menu_rows};
+use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcons, MenuItem, MenuRow, MenuShortcutType, ValueMark, menu_rows};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
@@ -633,22 +633,43 @@ fn hidden_context_menu_shortcuts_leave_a_right_click_menu_without_them_and_keep_
     assert!(click.iter().any(|text| text == "Ctrl+X"), "a click menu's row keeps its shortcut: {click:?}");
 }
 
-/// A menu row's shortcut reads at its label's size, as a native menu's does, not in the smaller caption a `Kbd`
-/// takes elsewhere.
-#[trial]
-fn a_menu_rows_shortcut_and_label_share_one_text_size() {
-    let mut fixture = Fixture::new(|ui| {
-        let opener = Button::new("Edit").show(ui);
-        Menu::new("Edit menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
-            MenuItem::new("Copy").shortcut("Ctrl+C").show(ui);
-        });
+/// The heights of the label "Copy" and its shortcut "Ctrl+C" in an open click menu under the root value `shortcuts`.
+fn label_and_shortcut_heights(shortcuts: MenuShortcutType) -> (f32, f32) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(shortcuts);
+            },
+            |ui| {
+                let opener = Button::new("Edit").show(ui);
+                Menu::new("Edit menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Copy").shortcut("Ctrl+C").show(ui);
+                });
+            },
+        );
     });
     fixture.settle();
     let opener = fixture.by_label("Edit").expect("the opener");
     fixture.click(&opener).settle();
     let label = run(&fixture, "Copy").expect("the label");
     let shortcut = run(&fixture, "Ctrl+C").expect("the shortcut");
-    assert!((label.height() - shortcut.height()).abs() < 0.5, "one text size: label {label:?}, shortcut {shortcut:?}");
+    (label.height(), shortcut.height())
+}
+
+/// By default a menu row's shortcut reads in the smaller caption a `Kbd` takes elsewhere.
+#[trial]
+fn a_menu_rows_shortcut_reads_smaller_than_its_label_by_default() {
+    let (label, shortcut) = label_and_shortcut_heights(MenuShortcutType::Caption);
+    assert!(shortcut < label - 0.5, "the shortcut is the smaller caption: label {label}, shortcut {shortcut}");
+}
+
+/// Under `MenuShortcutType::Label` (FilmCraft's) a menu row's shortcut reads at its label's size, as a native menu's
+/// does.
+#[trial]
+fn a_label_type_menu_shortcut_and_label_share_one_text_size() {
+    let (label, shortcut) = label_and_shortcut_heights(MenuShortcutType::Label);
+    assert!((label - shortcut).abs() < 0.5, "one text size: label {label}, shortcut {shortcut}");
 }
 
 /// Where the labels "New" (a row naming an icon) and "Rulers" (a checked row) of an open click menu start under the

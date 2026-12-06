@@ -1,16 +1,27 @@
 //! A collapsible section's automation key names the one node a click opens and closes it by: its header's disclosure.
 
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft_ui::sections::Section;
+use craft_ui::runtime::env::with_env;
+use craft_ui::sections::{Section, SectionKeyOn};
 use craft_ui::testing::{Fixture, trial};
 
+/// Under `SectionKeyOn::Disclosure` (FilmCraft's) a collapsible section's key names its header's disclosure, which a
+/// click toggles.
 #[trial]
 fn a_sections_key_names_the_disclosure_a_click_toggles() {
     let mut open = false;
     let mut fixture = Fixture::new(move |ui| {
-        Section::new("Curves").open(Bind::bound(&mut open)).automation_key("lumetri.section.Curves").show(ui, |ui, _| {
-            ui.label("Body");
-        });
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(SectionKeyOn::Disclosure);
+            },
+            |ui| {
+                Section::new("Curves").open(Bind::bound(&mut open)).automation_key("lumetri.section.Curves").show(ui, |ui, _| {
+                    ui.label("Body");
+                });
+            },
+        );
     });
     fixture.settle();
     let keyed = fixture.tree().find_key("lumetri.section.Curves");
@@ -22,6 +33,23 @@ fn a_sections_key_names_the_disclosure_a_click_toggles() {
     assert_eq!(keyed.len(), 1, "the key still names one node after the click");
     let after = fixture.tree().expanded_of(keyed[0]);
     assert!(before.is_some() && after != before, "a click on the keyed node toggles the section: {before:?} then {after:?}");
+}
+
+/// By default a collapsible section's key stays on the section's own node, which holds its open body.
+#[trial]
+fn a_sections_key_names_the_section_by_default() {
+    let mut open = true;
+    let mut fixture = Fixture::new(move |ui| {
+        Section::new("Curves").open(Bind::bound(&mut open)).automation_key("lumetri.section.Curves").show(ui, |ui, _| {
+            craft_ui::display::Text::new("Body").show(ui);
+        });
+    });
+    fixture.settle();
+    let keyed = fixture.tree().find_key("lumetri.section.Curves");
+    let [node] = keyed.as_slice() else { panic!("the key names one node, not {}", keyed.len()) };
+    let target = fixture.target(*node).expect("the keyed node is on screen");
+    let body = fixture.by_label("Body").expect("the open body is on screen");
+    assert!(target.rect.contains_rect(body.rect), "the keyed node is the section around its body: {:?} {:?}", target.rect, body.rect);
 }
 
 /// A component with no node of its own (a drop target around a panel) keeps its key on a plain group node, which holds

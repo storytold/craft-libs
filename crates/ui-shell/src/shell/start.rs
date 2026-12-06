@@ -139,13 +139,15 @@ pub enum StartAction {
 }
 
 /// How far a [`StartLayout::Greeting`] page stands from its room's edges, app-wide. An app sets it once at its root
-/// (`RootEnv::values`); the default is `Roomy`.
+/// (`RootEnv::values`); the default is `Regular`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
 pub enum GreetingInset {
-    /// The roomy padding (`space.pad.roomy`).
+    /// The regular padding (`space.pad.regular`), as the gallery's body beside its rail.
     #[default]
+    Regular,
+    /// The roomy padding (`space.pad.roomy`): a page of its own with no rail beside it.
     Roomy,
     /// The page margin (`space.inset.page_margin`), as a Column page stands from its sides: FilmCraft's Import page.
     PageMargin,
@@ -822,11 +824,11 @@ impl StartScreen<'_> {
             }
             link_items(ui, links, false);
         };
-        // A Greeting page is a page of its own with no rail beside it, so it stands the roomy padding from the room's
-        // edges; the gallery keeps the regular padding of a body beside its rail.
+        // A Greeting page stands the padding its app's `GreetingInset` asks from the room's edges (the regular padding
+        // by default); the gallery keeps the regular padding of a body beside its rail.
         let page_pad = match (layout, env.get::<GreetingInset>()) {
             (StartLayout::Greeting, GreetingInset::PageMargin) => Pad::PageMargin,
-            (StartLayout::Greeting, _) => Pad::Roomy,
+            (StartLayout::Greeting, GreetingInset::Roomy) => Pad::Roomy,
             _ => Pad::Regular,
         };
         let page_stack = || Stack::new().gap(Gap::Section).pad(page_pad).fill_width();

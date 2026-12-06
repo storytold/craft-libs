@@ -195,23 +195,32 @@ fn a_heading_in_the_list_takes_no_pick_and_the_keys_and_type_ahead_pass_over_it(
     assert_eq!(value(&mut fixture), 1, "and the value stays");
 }
 
-/// A group's heading in the open list is a caption over its options, as a menu heads its groups: its row lays its
-/// text out in the caption role, where the options keep the body role.
-#[trial]
-fn a_heading_in_the_open_list_is_set_as_a_caption_over_its_options() {
+/// The type roles of the rows of the open grouped list under the root value `heading`.
+fn open_list_roles(heading: craft_ui::pickers::PickListHeading) -> Vec<TypeRole> {
     let mut fixture = Fixture::story(&Story::new("select_grouped", grouped));
+    fixture.root_value(heading);
     fixture.settle();
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.key(Key::ArrowDown, Modifiers::ALT);
     fixture.settle();
     assert!(list_open(&mut fixture), "the list opens");
-    let roles: Vec<TypeRole> = fixture
-        .styles_of(std::any::type_name::<ListRow<'static>>())
-        .iter()
-        .filter_map(|style| style.looks.texts.first().map(|text| text.role))
-        .collect();
+    fixture.styles_of(std::any::type_name::<ListRow<'static>>()).iter().filter_map(|style| style.looks.texts.first().map(|text| text.role)).collect()
+}
+
+/// Under `PickListHeading::Caption` (FilmCraft's) a group's heading in the open list is a caption over its options, as
+/// a menu heads its groups: its row lays its text out in the caption role, where the options keep the body role.
+#[trial]
+fn a_heading_in_the_open_list_is_set_as_a_caption_over_its_options() {
+    let roles = open_list_roles(craft_ui::pickers::PickListHeading::Caption);
     assert!(roles.contains(&TypeRole::Caption), "a heading row takes the caption role: {roles:?}");
     assert!(roles.iter().any(|role| *role != TypeRole::Caption), "the options keep their own role: {roles:?}");
+}
+
+/// By default a group's heading in the open list is a list heading row, in no caption role.
+#[trial]
+fn a_heading_in_the_open_list_is_a_heading_row_by_default() {
+    let roles = open_list_roles(craft_ui::pickers::PickListHeading::Heading);
+    assert!(!roles.contains(&TypeRole::Caption), "no row takes the caption role: {roles:?}");
 }
 
 /// The select in an app that reads its own shortcuts from egui's input before the select runs, as PhotoCraft does: the

@@ -51,8 +51,8 @@ pub use targets::{CardInset, ColumnCards, DockSizes, DockSpot, DockTargets, Grou
 pub use words::DockWords;
 
 pub use commands::{
-    ArrangeCommands, ArrangeSpace, Arranged, DockCommands, DockScene, DockTo, WorkspaceAsk, WorkspaceCommands, actions, arrange, arrange_states,
-    dock_states, move_actions, run_workspace, workspace_states,
+    ArrangeCommands, ArrangeSpace, Arranged, DockCommandNames, DockCommandWords, DockCommands, DockScene, DockTo, WorkspaceAsk, WorkspaceCommands,
+    actions, arrange, arrange_states, dock_states, move_actions, run_workspace, workspace_states,
 };
 
 pub(crate) mod dock_column;

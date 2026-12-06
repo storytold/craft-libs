@@ -7,6 +7,29 @@ use crate::runtime::env::Label;
 use craft_behavior::{DisplayOrder, ItemSource};
 use std::borrow::Cow;
 
+/// How an open pick list (a select's, a combo box's, a number field's presets) heads a group of its options. An app sets
+/// it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum PickListHeading {
+    /// A list heading row (`ListRow::heading`).
+    #[default]
+    Heading,
+    /// A muted caption (`ListRow::caption_head`), as a menu heads its groups, so a heading does not read like an
+    /// option. FilmCraft's.
+    Caption,
+}
+
+impl PickListHeading {
+    /// The row that heads a group labelled `label`.
+    pub(crate) fn row<'r>(self, label: Label) -> ListRow<'r> {
+        match self {
+            PickListHeading::Heading => ListRow::new(label).heading(),
+            PickListHeading::Caption => ListRow::new(label).caption_head(),
+        }
+    }
+}
+
 /// The entries as a collection source, keyed by entry position: the entries are fixed while the list is open, and the
 /// list's filter leaves out the ones that do not match.
 pub(super) struct EntryRows<'e, 'l, T> {
@@ -15,15 +38,17 @@ pub(super) struct EntryRows<'e, 'l, T> {
     /// The options keep a mark column with a check on the chosen one: not under [`ChosenOption::Accent`], whose fill
     /// alone marks it.
     marked: bool,
+    /// How a group's heading reads.
+    heading: PickListHeading,
 }
 
 impl<'e, 'l, T> EntryRows<'e, 'l, T> {
-    pub(super) fn new(entries: &'e [Entry<T>], labels: &'l [Label], chosen: ChosenOption) -> Self {
-        EntryRows { entries, labels, marked: chosen != ChosenOption::Accent }
+    pub(super) fn new(entries: &'e [Entry<T>], labels: &'l [Label], chosen: ChosenOption, heading: PickListHeading) -> Self {
+        EntryRows { entries, labels, marked: chosen != ChosenOption::Accent, heading }
     }
 
-    /// The row of the entry at `at`: its label and icon as an option, checked when it is the `chosen` entry, a muted
-    /// caption for a heading (as a menu heads its groups), a separator row for a separator, the host's picture as the thumbnail at its aspect and its dress
+    /// The row of the entry at `at`: its label and icon as an option, checked when it is the `chosen` entry, the
+    /// app's [`PickListHeading`] row for a heading, a separator row for a separator, the host's picture as the thumbnail at its aspect and its dress
     /// over the rest.
     pub(super) fn row<'r>(
         &self,
@@ -38,7 +63,7 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
         let entries: &'e [Entry<T>] = self.entries;
         let entry = &entries[at];
         let Some(value) = entry.value() else {
-            return if entry.is_heading() { ListRow::new(self.labels[at].clone()).caption_head() } else { ListRow::separator() };
+            return if entry.is_heading() { self.heading.row(self.labels[at].clone()) } else { ListRow::separator() };
         };
         let row = ListRow::new(self.labels[at].clone()).option().enabled(entry.is_enabled());
         let row = if self.marked { row.check(chosen == Some(at)) } else { row };

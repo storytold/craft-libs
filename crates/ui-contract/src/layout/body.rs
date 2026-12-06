@@ -204,6 +204,19 @@ pub(crate) fn held_kind(ctx: &egui::Context, column: Id, child: Id) -> Option<He
     pass_state::with::<HeldWidths, _>(ctx, |held| held.0.get(&column).and_then(|children| children.get(&child)).map(|(kind, _)| *kind))
 }
 
+/// How a paragraph or a wrapping row lays its lines out in a content-sized column that other content made wider than
+/// the line length (`ContainerProps::wrap_width`). An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ParagraphSpan {
+    /// At the line length: a paragraph keeps its lines that long and a spread wrapping row spreads over that length.
+    #[default]
+    LineLength,
+    /// Across the width the column settles on: the line length bounds what the text adds to the column's width, not
+    /// the width it shows at, and the column sweeps again across its width (`layout::LineBreaks`). FilmCraft's.
+    Column,
+}
+
 /// The content-sized `Stack` columns under a line length for paragraphs (`Scoped::measure`) whose first sweep runs
 /// now, innermost last, each with whether a paragraph or a wrapping row in it, at any depth, broke its lines at that
 /// length (`report_line_break`). Such a column that settles wider than the line length sweeps again with its width
@@ -1443,18 +1456,20 @@ pub(crate) fn content_fills(ctx: &egui::Context, id: Id) -> Option<u32> {
 fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body: impl FnMut(&mut Ui, &Env) -> R) -> R {
     let ctx = ui.ctx().clone();
     let key = sub(id, "column");
-    // Once the column settled its width, its paragraphs and wrapping rows, at any depth, break their lines across it
-    // where it is wider than the line length: the line length bounds what they add to the column's width, not the
-    // width they show at.
+    // Under `ParagraphSpan::Column`, once the column settled its width, its paragraphs and wrapping rows, at any depth,
+    // break their lines across it where it is wider than the line length: the line length bounds what they add to the
+    // column's width, not the width they show at. Under `ParagraphSpan::LineLength` (the default) they keep to it.
+    let line = if env.get::<ParagraphSpan>() == ParagraphSpan::Column { env.measure } else { None };
     let column_env = |column: Option<ColumnSweep>| {
         env.derive_local(|scoped| {
             scoped.column = column;
-            if let Some(ColumnSweep::Column(_, width)) = column {
+            if line.is_some()
+                && let Some(ColumnSweep::Column(_, width)) = column
+            {
                 scoped.measure = scoped.measure.map(|line| line.max(width));
             }
         })
     };
-    let line = env.measure;
     let sweep = |ui: &mut Ui, column: Option<ColumnSweep>, body: &mut dyn FnMut(&mut Ui, &Env) -> R| {
         let env = column_env(column);
         let installed = Env::install_for(ui, env.clone());

@@ -448,44 +448,70 @@ fn labelled_radios_in_a_wrapping_row_break_onto_a_new_line() {
     assert!(starts >= 2, "a radio that wraps starts its line at the row's start edge: {starts} radios do");
 }
 
-/// A wrapping `SpaceBetween` row that fills a stack its least width makes wider than its wrap width, and whose children
-/// fit one line, spreads them over the width the stack settles on, as its paragraphs lay their lines across it: the
-/// wrap width bounds what the row adds to the stack's width, not the width it shows at. Without a wrap width it spreads
-/// them over the whole stack too.
-#[trial]
-fn a_spread_wrapping_row_spans_the_width_its_stack_settles_on() {
-    use craft_ui::runtime::env::Env;
-    let shown = |wrap_width: bool| {
-        let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING, 0.0)));
-        let out = Rc::clone(&seen);
-        let mut fixture = Fixture::new(move |ui| {
-            let (first, last, wrap) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(0.0));
-            let stack = Stack::new().least_width(LeastWidth::WideDialog);
-            let stack = if wrap_width { stack.wrap_width(WrapWidth::Dialog) } else { stack };
-            let shown = stack.show(ui, |ui, _| {
-                wrap.set(WrapWidth::Dialog.points(Env::of(ui).tokens.tokens()));
-                Row::new().wrap(true).align(RowAlign::SpaceBetween).sizing(Sizing::FillWidth).show(ui, |ui, _| {
-                    first.set(Button::new("Home").id_salt("home").show(ui).rect);
-                    last.set(Button::new("Next").id_salt("next").show(ui).rect);
+/// The rects of the stack, the first and the last child, and the wrap width, of a wrapping `SpaceBetween` row that
+/// fills a stack its least width makes wider than its wrap width (`wrap_width`, else none), under the root value
+/// `span`.
+fn spread_row(wrap_width: bool, span: craft_ui::layout::ParagraphSpan) -> (Rect, Rect, Rect, f32) {
+    use craft_ui::runtime::env::{Env, with_env};
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING, 0.0)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(span);
+            },
+            |ui| {
+                let (first, last, wrap) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(0.0));
+                let stack = Stack::new().least_width(LeastWidth::WideDialog);
+                let stack = if wrap_width { stack.wrap_width(WrapWidth::Dialog) } else { stack };
+                let shown = stack.show(ui, |ui, _| {
+                    wrap.set(WrapWidth::Dialog.points(Env::of(ui).tokens.tokens()));
+                    Row::new().wrap(true).align(RowAlign::SpaceBetween).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                        first.set(Button::new("Home").id_salt("home").show(ui).rect);
+                        last.set(Button::new("Next").id_salt("next").show(ui).rect);
+                    });
                 });
-            });
-            if !ui.is_sizing_pass() {
-                out.set((shown.output.rect, first.get(), last.get(), wrap.get()));
-            }
-        });
-        fixture.room(Vec2::new(1600.0, 600.0)).settle();
-        seen.get()
-    };
-    let (stack, first, last, wrap) = shown(true);
+                if !ui.is_sizing_pass() {
+                    out.set((shown.output.rect, first.get(), last.get(), wrap.get()));
+                }
+            },
+        );
+    });
+    fixture.room(Vec2::new(1600.0, 600.0)).settle();
+    seen.get()
+}
+
+/// A wrapping `SpaceBetween` row that fills a stack its least width makes wider than its wrap width, and whose children
+/// fit one line, spreads them over the wrap width, the line length it wraps them at. Without a wrap width it spreads
+/// them over the whole stack.
+#[trial]
+fn a_spread_wrapping_row_keeps_to_the_stacks_wrap_width() {
+    use craft_ui::layout::ParagraphSpan;
+    let (stack, first, last, wrap) = spread_row(true, ParagraphSpan::LineLength);
+    let dump = format!("stack {stack:?}, first {first:?}, last {last:?}, wrap width {wrap}");
+    assert!(stack.width() > wrap + 1.0, "the least width makes the stack wider than its wrap width: {dump}");
+    assert!((first.center().y - last.center().y).abs() < 1.0, "the children share one line: {dump}");
+    assert!(last.max.x <= first.min.x + wrap + 0.5, "the last child ends within the wrap width: {dump}");
+    assert!(last.max.x > first.min.x + wrap - 0.5, "the last child ends at the wrap width's end: {dump}");
+    let (stack, first, last, _) = spread_row(false, ParagraphSpan::LineLength);
+    let dump = format!("stack {stack:?}, first {first:?}, last {last:?}");
+    assert!((first.center().y - last.center().y).abs() < 1.0, "without a wrap width the children share one line: {dump}");
+    assert!((last.max.x - stack.max.x).abs() < 0.5, "without a wrap width the last child ends at the stack's end: {dump}");
+}
+
+/// Under `ParagraphSpan::Column` (FilmCraft's) the same row spreads its children over the width the stack settles on,
+/// as its paragraphs lay their lines across it: the wrap width bounds what the row adds to the stack's width, not the
+/// width it shows at.
+#[trial]
+fn a_spread_wrapping_row_spans_the_width_its_stack_settles_on_under_column_span() {
+    use craft_ui::layout::ParagraphSpan;
+    let (stack, first, last, wrap) = spread_row(true, ParagraphSpan::Column);
     let dump = format!("stack {stack:?}, first {first:?}, last {last:?}, wrap width {wrap}");
     assert!(stack.width() > wrap + 1.0, "the least width makes the stack wider than its wrap width: {dump}");
     assert!((first.center().y - last.center().y).abs() < 1.0, "the children share one line: {dump}");
     assert!(last.max.x > first.min.x + wrap + 0.5, "the last child ends past the wrap width: {dump}");
     assert!((last.max.x - stack.max.x).abs() < 0.5, "the last child ends at the stack's end: {dump}");
-    let (stack, first, last, _) = shown(false);
-    let dump = format!("stack {stack:?}, first {first:?}, last {last:?}");
-    assert!((first.center().y - last.center().y).abs() < 1.0, "without a wrap width the children share one line: {dump}");
-    assert!((last.max.x - stack.max.x).abs() < 0.5, "without a wrap width the last child ends at the stack's end: {dump}");
 }
 
 /// A wrapping `SpaceBetween` row whose children fit one line sets them on the line an unwrapped row sets them on, and

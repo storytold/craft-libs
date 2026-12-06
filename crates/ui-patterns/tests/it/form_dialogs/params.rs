@@ -1876,9 +1876,11 @@ fn a_line_of_rows_beside_each_other_keeps_one_line_in_a_dialog_with_room() {
 }
 
 /// FilmCraft's Project Settings scratch disks: a folder field with its Browse part and a button beside it share
-/// one line, as production's, though a full-width path note under them is what widens the dialog.
+/// one line, as production's, though a full-width path note under them is what widens the dialog (under FilmCraft's
+/// `ParagraphSpan::Column`, where the row spreads across the dialog's width).
 #[trial]
 fn a_browse_field_and_the_button_beside_it_keep_one_line_over_a_wide_note() {
+    use craft_ui::layout::ParagraphSpan;
     use craft_ui::patterns::form_dialogs::ParamTab;
     use craft_ui::runtime::requests::PathKind;
     let mut rows = Vec::new();
@@ -1897,7 +1899,7 @@ fn a_browse_field_and_the_button_beside_it_keep_one_line_over_a_wide_note() {
             .values(Bind::bound(&mut fields))
             .show(ui);
     });
-    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+    fixture.root_value(ParagraphSpan::Column).room(Vec2::new(1400.0, 900.0)).settle();
     let field = fixture.by_label("Captured and Generated").expect("the folder field").rect;
     let button = fixture.texts().iter().find(|text| text.text == "Same as Project").map(|text| text.rect).expect("the button");
     assert!(
