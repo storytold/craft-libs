@@ -575,6 +575,12 @@ pub(crate) fn count_fill_view(ctx: &egui::Context, env: &Env, weight: f32) {
     }
 }
 
+/// How many fill counts the measuring sweeps of this pass left open (`FillCounts`).
+#[cfg(feature = "testing")]
+pub(crate) fn open_fill_counts(ctx: &egui::Context) -> usize {
+    pass_state::with::<FillCounts, _>(ctx, |counts| counts.0.len())
+}
+
 /// Notes the child `id` placed under `env` that fills `axis` with `weight` for the memoized view whose content it is a
 /// direct child of (`Scoped::fill_view`), when that view's body shares `axis`. A memoized view in that content notes the
 /// sum of its own filling children, so the outer view counts them when it replays.
