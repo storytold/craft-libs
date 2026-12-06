@@ -1,6 +1,6 @@
 use super::export::HEAD_SIZES;
 use super::state::{Dest, ListLevel, St};
-use super::{Fmt, Kind, ListInfo, Para, Reader, model};
+use super::{Fmt, Kind, ListInfo, Para, Reader, Rgb, model};
 
 impl Reader {
     pub(super) fn commit_style(&mut self) {
@@ -31,6 +31,7 @@ impl Reader {
             out.size = out.size.or(d.size);
             out.font = out.font.or(d.font);
             out.rtl = out.rtl.or(d.rtl);
+            out.shading = out.shading.or(d.shading.filter(|i| self.cbpat_shading(*i).is_some()));
             cur = d.based_on;
         }
         out
@@ -84,6 +85,12 @@ impl Reader {
         Kind::Normal
     }
 
+    /// What `\cbpat` with colour table index `i` sets: an entry without a colour (entry 0 as a rule) is
+    /// auto, which clears the shading a style gives; an index past the table sets nothing.
+    pub(super) fn cbpat_shading(&self, i: i32) -> Option<Option<Rgb>> {
+        if i <= 0 { Some(self.colors.first().copied().flatten()) } else { self.colors.get(i as usize).copied() }
+    }
+
     /// The paragraph formatting of `st` (kind, alignment, page break, spacing, borders, list).
     pub(super) fn para_props(&self, st: &St) -> Para {
         let mut p = Para::new(self.para_kind(st));
@@ -93,6 +100,14 @@ impl Reader {
         p.page_break = st.pagebb;
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
+        // A direct `\cbpat` (even `\cbpat0`) wins over the style's.
+        let shading = st.shading.unwrap_or_else(|| {
+            let i = self.file_style(st.style).shading?;
+            self.cbpat_shading(i).flatten()
+        });
+        if shading.is_some() {
+            p.extra.get_or_insert_with(Default::default).shading = shading;
+        }
         if let Some(ls) = st.ls {
             let list = self.overrides.get(&ls).and_then(|id| self.lists.get(id));
             let lv = st.ilvl.min(8);
@@ -144,6 +159,8 @@ pub(super) struct StyleDef {
     pub(super) font: Option<i32>,
     /// `\rtlpar` (`Some(true)`) or `\ltrpar`: the paragraph direction the style sets.
     pub(super) rtl: Option<bool>,
+    /// `\cbpat`: a `\colortbl` index, resolved when the style is used (the table may follow).
+    pub(super) shading: Option<i32>,
 }
 
 /// Clear from `f` the formatting a paragraph of kind `kind` gets from its style, whose
