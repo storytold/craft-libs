@@ -10,6 +10,7 @@ use crate::contract::{
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::focus::FocusRequest;
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
+use crate::runtime::memory::with_shown;
 use crate::style::{ComponentStyle, StyleCx};
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderScale, SliderThumb, TrackFace, TrackPress};
@@ -21,6 +22,12 @@ use std::ops::{Deref, RangeInclusive};
 const SHORT_RANGE: f64 = 10.0;
 const SHORT_STEP: f64 = 0.01;
 const LONG_STEP: f64 = 1.0;
+
+#[derive(Clone, Default)]
+struct PointerFocus {
+    requested_for: Option<Option<egui::IdSalt>>,
+    revision: u64,
+}
 
 /// How a slider field arranges its caption, number field and slider.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -652,23 +659,22 @@ impl Component for SliderField<'_> {
         let face = self.track_face.take();
         let bind = self.value.reborrow();
         let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
-        let handoff = cx.id.with("slider-field-pointer-focus");
+        let edit_target = self.edit_target;
         let can_focus = self.focus_after_slider && cx.resolved.enabled && !cx.resolved.read_only;
-        let pending_focus = cx.core.ctx.data_mut(|data| {
-            let requested = data.remove_temp::<bool>(handoff).unwrap_or(false);
+        let pending_focus = with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
+            let requested = focus.requested_for.take() == Some(edit_target);
             if !can_focus {
                 return None;
             }
-            let revision = data.get_temp_mut_or_default::<u64>(handoff);
             if requested {
-                *revision = revision.wrapping_add(1);
+                focus.revision = focus.revision.wrapping_add(1);
             }
-            Some((requested, *revision))
+            Some((requested, focus.revision))
         });
         let field_view = if let Some((requested, revision)) = pending_focus {
             // The slider already recorded the value edit. Start a fresh text session so editor Undo cannot
             // repeat that edit instead of undoing the dialog's latest step.
-            let field_view = field_view.edit_target(revision);
+            let field_view = field_view.edit_target((edit_target, revision));
             if requested { field_view.request_focus(FocusRequest::Take) } else { field_view }
         } else {
             field_view
@@ -676,10 +682,8 @@ impl Component for SliderField<'_> {
         let mut pointer_released = false;
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
-        let slider = look
-            .slider(&name, look.on_track(shown), Some(bind.check_of()), face)
-            .read_only(cx.resolved.read_only)
-            .report_pointer_release(can_focus.then_some(&mut pointer_released));
+        let slider = look.slider(&name, look.on_track(shown), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
+        let slider = if can_focus { slider.pointer_release(&mut pointer_released) } else { slider };
         let (typed, dragged) = match self.layout {
             // The label step puts the caption at the line's start and the field in the number cell at its end.
             SliderFieldLayout::Stacked => {
@@ -710,7 +714,7 @@ impl Component for SliderField<'_> {
         // The stacked field paints before the slider. Request focus the next time both parts have
         // the value committed on release, so the editor selects the current value rather than the old one.
         if pointer_released {
-            cx.core.ctx.data_mut(|data| data.insert_temp(handoff, true));
+            with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| focus.requested_for = Some(edit_target));
             cx.core.ctx.request_repaint();
         }
         self.out_of_range = typed.out_of_range.clone();

@@ -219,7 +219,7 @@ fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values()
             let model = &shown_values[current];
             let mut value = model.get();
             fn field(value: &mut f64, layout: SliderFieldLayout, current: usize) -> SliderField<'_> {
-                SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(current)
+                SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(current).focus_after_slider()
             }
             if matches!(layout, SliderFieldLayout::Inline) {
                 Field::new("Size").show(ui, |ui, _| field(&mut value, layout, current).show(ui));
