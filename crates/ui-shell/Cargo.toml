@@ -18,7 +18,7 @@ workspace = true
 suite = ["testing", "craft-ui-panels/suite"]
 default = []
 # `shell::app`: the eframe entry point.
-app = ["dep:eframe", "dep:winit"]
+app = ["dep:eframe", "dep:winit", "craft-platform/diagnostics"]
 # `craft_ui::testing`.
 testing = ["craft-ui-panels/testing"]
 

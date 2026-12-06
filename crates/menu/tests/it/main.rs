@@ -6,6 +6,7 @@ pub(crate) mod backstage;
 pub(crate) mod bar;
 pub(crate) mod from_items;
 pub(crate) mod heading;
+pub(crate) mod help;
 pub(crate) mod keytips;
 pub(crate) mod layout;
 pub(crate) mod memo;

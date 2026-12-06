@@ -33,10 +33,12 @@ mod size_model;
 
 pub use size_model::{LinkedSize, MAX_DOCUMENT_SIDE, SizeError, resize_from_scale, resize_from_side};
 
+pub(crate) mod bug_report;
 pub(crate) mod list_manager;
 pub(crate) mod password;
 pub(crate) mod report;
 
+pub use bug_report::{BugReport, BugReportDialog, BugReportKind, BugReportWords, RuntimeDiagnostics, SystemDiagnostics};
 pub use list_manager::{
     ActionEnabled, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerOutput, ListManagerWords,
 };
