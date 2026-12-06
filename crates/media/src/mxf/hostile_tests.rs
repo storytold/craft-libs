@@ -392,10 +392,12 @@ fn every_writer_entry_point_takes_the_identification() {
     let named = write_opatom_pcm_as(&opts, &[1, 2, 3], "Acme", "Editor", "9.9").unwrap();
     let m = open(&named).unwrap();
     assert_eq!((m.company_name.as_deref(), m.product_name.as_deref()), (Some("Acme"), Some("Editor")));
+    assert_eq!(m.product_version.as_deref(), Some("9.9"));
     // the defaults, and the same bytes when they are passed explicitly
     let default = write_opatom_pcm(&opts, &[1, 2, 3]).unwrap();
     let m = open(&default).unwrap();
     assert_eq!((m.company_name.as_deref(), m.product_name.as_deref()), (Some("craft-media"), Some("craft-media")));
+    assert_eq!(m.product_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
     assert_eq!(default, write_opatom_pcm_as(&opts, &[1, 2, 3], "craft-media", "craft-media", env!("CARGO_PKG_VERSION")).unwrap());
     // two products of one length differ in the product UID as well as in the name
     let other = write_opatom_pcm_as(&opts, &[1, 2, 3], "Acme", "Edited", "9.9").unwrap();
@@ -405,9 +407,10 @@ fn every_writer_entry_point_takes_the_identification() {
     // the streaming writer
     let mut cfg = WriterConfig::new(Pattern::OpAtom, Rational::new(24, 1), PackageIds::from_seed("id", "Id"));
     cfg.picture = Some(PictureDesc::new(PictureCoding::Vc3 { cid: 1272 }, 64, 36));
-    (cfg.company, cfg.product) = ("Acme".into(), "Editor".into());
+    (cfg.company, cfg.product, cfg.version) = ("Acme".into(), "Editor".into(), "1.2.3".into());
     let mut w = MxfWriter::new(Cursor::new(Vec::new()), cfg).unwrap();
     w.push_picture(&[0, 0, 2, 0x80, 1, 9, 9, 9], FrameInfo::intra()).unwrap();
     let m = open(&w.finish().unwrap().into_inner()).unwrap();
     assert_eq!((m.company_name.as_deref(), m.product_name.as_deref()), (Some("Acme"), Some("Editor")));
+    assert_eq!(m.product_version.as_deref(), Some("1.2.3"));
 }
