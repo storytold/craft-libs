@@ -323,11 +323,23 @@ fn flat<'a>(groups: impl IntoIterator<Item = &'a SwatchGroup>) -> Vec<SwatchKey>
     rows
 }
 
-/// The group and the slot swatches `names` land in when dropped at flat row `to` (counted over the rows that remain
-/// once they are out). The slot counts the entries that stay, so it survives taking the moved ones out.
-fn resolve_move(groups: &[SwatchGroup], names: &[&str], to: usize, parent: Option<&SwatchKey>) -> Option<(usize, usize)> {
-    let moved = |e: &SwatchEntry| names.contains(&e.name.as_str());
-    let remaining: Vec<SwatchKey> = flat(groups).into_iter().filter(|k| !matches!(k, SwatchKey::Swatch(n) if names.contains(&n.as_str()))).collect();
+/// The names a reorder moves, read once into a set.
+fn name_set<'a>(names: &[&'a str]) -> HashSet<&'a str> {
+    name_reads::add(names.len());
+    names.iter().copied().collect()
+}
+
+/// Whether `name` is one of the names in `set`.
+fn in_set(set: &HashSet<&str>, name: &str) -> bool {
+    name_reads::add(1);
+    set.contains(name)
+}
+
+/// The group and the slot the swatches named in `names` land in when dropped at flat row `to` (counted over the rows
+/// that remain once they are out). The slot counts the entries that stay, so it survives taking the moved ones out.
+fn resolve_move(groups: &[SwatchGroup], names: &HashSet<&str>, to: usize, parent: Option<&SwatchKey>) -> Option<(usize, usize)> {
+    let moved = |e: &SwatchEntry| in_set(names, &e.name);
+    let remaining: Vec<SwatchKey> = flat(groups).into_iter().filter(|k| !matches!(k, SwatchKey::Swatch(n) if in_set(names, n))).collect();
     let before = &remaining[..to.min(remaining.len())];
     let (group, slot) = match before.last() {
         Some(SwatchKey::Swatch(n)) => {
@@ -344,13 +356,13 @@ fn resolve_move(groups: &[SwatchGroup], names: &[&str], to: usize, parent: Optio
     (group < groups.len()).then_some((group, slot))
 }
 
-/// The slot groups `names` land in when dropped at flat row `to`, counted in the groups that stay: each staying group
-/// whose first row (its header, or its first swatch when it has none) is above `to`. Groups never land above the
-/// swatches outside every group when those come first.
-fn group_slot(groups: &[SwatchGroup], names: &[&str], to: usize) -> usize {
+/// The slot the groups named in `names` land in when dropped at flat row `to`, counted in the groups that stay: each
+/// staying group whose first row (its header, or its first swatch when it has none) is above `to`. Groups never land
+/// above the swatches outside every group when those come first.
+fn group_slot(groups: &[SwatchGroup], names: &HashSet<&str>, to: usize) -> usize {
     let mut row = 0;
     let mut slot = 0;
-    let mut staying = groups.iter().filter(|g| !names.contains(&g.name.as_str())).peekable();
+    let mut staying = groups.iter().filter(|g| !in_set(names, &g.name)).peekable();
     let floor = usize::from(staying.peek().is_some_and(|g| !has_header(g)));
     for group in staying {
         if row < to {
@@ -361,32 +373,40 @@ fn group_slot(groups: &[SwatchGroup], names: &[&str], to: usize) -> usize {
     slot.max(floor)
 }
 
-/// The `at` of each edit that moves `moved` (in library order) one by one within `order`, so that they end up together
-/// at `slot` among the names that stay. Edits run in turn, so each index treats the moved names still waiting in the
-/// list as absent: only the staying names and the ones already placed count.
-fn move_slots(order: &[&str], moved: &[&str], slot: usize) -> Vec<usize> {
-    let mut list: Vec<&str> = order.to_vec();
-    let mut slots = Vec::with_capacity(moved.len());
-    for (i, name) in moved.iter().enumerate() {
-        list.retain(|n| n != name);
-        let anchors = slot + i;
-        let mut at = if anchors == 0 { 0 } else { list.len() };
-        let mut seen = 0;
-        if anchors > 0 {
-            for (index, n) in list.iter().enumerate() {
-                if !moved[i + 1..].contains(n) {
-                    seen += 1;
-                    if seen == anchors {
-                        at = index + 1;
-                        break;
-                    }
+/// The `at` of each edit that moves `moved` (in library order, named in `names`) one by one within `order`, so that
+/// they end up together at `slot` among the names that stay. Edits run in turn: the first lands right after the
+/// `slot`th staying name (at the end when fewer names stay), and each later one right after the one before it. Each
+/// index counts the staying names and the placed ones above it, and the moved names of `order` still waiting above
+/// it. Names are unique, as in the library.
+fn move_slots(order: &[&str], moved: &[&str], names: &HashSet<&str>, slot: usize) -> Vec<usize> {
+    let mut slot = slot;
+    let mut anchor = 0;
+    if slot > 0 {
+        let mut staying = 0;
+        anchor = order.len();
+        for (index, name) in order.iter().enumerate() {
+            if !in_set(names, name) {
+                staying += 1;
+                if staying == slot {
+                    anchor = index + 1;
+                    break;
                 }
             }
         }
-        list.insert(at, *name);
-        slots.push(at);
+        slot = slot.min(staying);
     }
-    slots
+    let above: HashSet<&str> = order[..anchor].iter().copied().filter(|name| in_set(names, name)).collect();
+    let mut waiting = moved.iter().filter(|name| in_set(&above, name)).count();
+    moved
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            if in_set(&above, name) {
+                waiting -= 1;
+            }
+            slot + i + waiting
+        })
+        .collect()
 }
 
 /// The edits a reorder of the browser makes, one per moved swatch or group in library order; each `at` counts the
@@ -398,21 +418,27 @@ pub(super) fn reorder_edits(groups: &[SwatchGroup], mv: &ReorderMove<SwatchKey>)
     let swatches: Option<Vec<&str>> = mv.keys.iter().map(|k| if let SwatchKey::Swatch(n) = k { Some(n.as_str()) } else { None }).collect();
     let group_names: Option<Vec<&str>> = mv.keys.iter().map(|k| if let SwatchKey::Group(n) = k { Some(n.as_str()) } else { None }).collect();
     if let Some(names) = swatches {
+        let names = name_set(&names);
         let Some((group, slot)) = resolve_move(groups, &names, mv.to, mv.parent.as_ref()) else { return Vec::new() };
         let target = &groups[group];
         let order: Vec<&str> = target.entries.iter().map(|e| e.name.as_str()).collect();
-        let moved: Vec<&str> = groups.iter().flat_map(|g| g.entries.iter()).map(|e| e.name.as_str()).filter(|n| names.contains(n)).collect();
-        return move_slots(&order, &moved, slot)
+        let moved: Vec<&str> = groups.iter().flat_map(|g| g.entries.iter()).map(|e| e.name.as_str()).filter(|n| in_set(&names, n)).collect();
+        return move_slots(&order, &moved, &names, slot)
             .into_iter()
             .zip(&moved)
             .map(|(at, name)| SwatchEdit::MoveTo { swatch: (*name).to_owned(), group: target.name.clone(), at })
             .collect();
     }
     let Some(names) = group_names else { return Vec::new() };
+    let names = name_set(&names);
     let slot = group_slot(groups, &names, mv.to);
     let order: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
-    let moved: Vec<&str> = order.iter().copied().filter(|n| names.contains(n)).collect();
-    move_slots(&order, &moved, slot).into_iter().zip(&moved).map(|(to, name)| SwatchEdit::MoveGroup { group: (*name).to_owned(), to }).collect()
+    let moved: Vec<&str> = order.iter().copied().filter(|n| in_set(&names, n)).collect();
+    move_slots(&order, &moved, &names, slot)
+        .into_iter()
+        .zip(&moved)
+        .map(|(to, name)| SwatchEdit::MoveGroup { group: (*name).to_owned(), to })
+        .collect()
 }
 
 impl SwatchLibrary {
@@ -549,14 +575,14 @@ impl SwatchLibrary {
         let swatches: Option<Vec<&str>> = mv.keys.iter().map(|k| if let SwatchKey::Swatch(n) = k { Some(n.as_str()) } else { None }).collect();
         let groups: Option<Vec<&str>> = mv.keys.iter().map(|k| if let SwatchKey::Group(n) = k { Some(n.as_str()) } else { None }).collect();
         if let Some(names) = swatches {
-            return self.move_swatches(&names, mv.to, mv.parent.as_ref());
+            return self.move_swatches(&name_set(&names), mv.to, mv.parent.as_ref());
         }
-        groups.is_some_and(|names| self.move_groups(&names, mv.to))
+        groups.is_some_and(|names| self.move_groups(&name_set(&names), mv.to))
     }
 
-    fn move_swatches(&mut self, names: &[&str], to: usize, parent: Option<&SwatchKey>) -> bool {
+    fn move_swatches(&mut self, names: &HashSet<&str>, to: usize, parent: Option<&SwatchKey>) -> bool {
         let Some((group, slot)) = resolve_move(&self.groups, names, to, parent) else { return false };
-        let moved = |e: &SwatchEntry| names.contains(&e.name.as_str());
+        let moved = |e: &SwatchEntry| in_set(names, &e.name);
         let mut taken = Vec::new();
         for g in &mut self.groups {
             let (out, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut g.entries).into_iter().partition(|e| moved(e));
@@ -572,9 +598,9 @@ impl SwatchLibrary {
         true
     }
 
-    fn move_groups(&mut self, names: &[&str], to: usize) -> bool {
+    fn move_groups(&mut self, names: &HashSet<&str>, to: usize) -> bool {
         let slot = group_slot(&self.groups, names, to);
-        let (taken, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.groups).into_iter().partition(|g| names.contains(&g.name.as_str()));
+        let (taken, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.groups).into_iter().partition(|g| in_set(names, &g.name));
         self.groups = keep;
         if taken.is_empty() {
             return false;
@@ -916,6 +942,118 @@ pub(crate) mod tests {
             }
             assert_eq!(applied, expected);
         }
+    }
+
+    /// For every set of swatches or groups and every drop row, with and without a parent group, the edits give the
+    /// order the library's own reorder gives.
+    #[trial]
+    fn every_small_move_applies_as_the_reorder_does() {
+        let library = SwatchLibrary::new(vec![group("", &["A", "B"]), group("G", &["C", "D", "E"]), group("H", &["F"]), group("K", &[])]);
+        let swatches: Vec<_> = ["A", "B", "C", "D", "E", "F"].map(|n| SwatchKey::Swatch(n.to_owned())).to_vec();
+        let groups: Vec<_> = ["G", "H", "K"].map(|n| SwatchKey::Group(n.to_owned())).to_vec();
+        let parents = [None, Some(SwatchKey::Group("G".to_owned())), Some(SwatchKey::Group("K".to_owned()))];
+        let mut checked = 0;
+        for keys in [&swatches, &groups] {
+            for subset in 1..(1_usize << keys.len()) {
+                let moved: Vec<_> = keys.iter().enumerate().filter(|(i, _)| subset & (1 << i) != 0).map(|(_, k)| k.clone()).collect();
+                let rows = flat(&library.groups).len() - moved.len();
+                for to in 0..=rows {
+                    for parent in &parents {
+                        let mv = ReorderMove::new(moved[0].clone(), moved.clone(), to, false).in_group(parent.clone());
+                        let mut expected = library.clone();
+                        expected.apply_reorder(&mv);
+                        let mut applied = library.clone();
+                        for edit in reorder_edits(&library.groups, &mv) {
+                            assert!(applied.apply(&edit), "{edit:?} of {mv:?} applies");
+                        }
+                        assert_eq!(applied, expected, "the edits of {mv:?} give the library's reorder");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 1_000, "moves checked: {checked}");
+    }
+
+    /// Moving every swatch of 20 groups of 100 into the first group, or every other group of 2,000 empty groups to the
+    /// middle of the rest, reads each name a few times, not once per moved name for each row: for the edits and for
+    /// the library's own reorder. Each path reads every moved name into the set and checks every moved row against it,
+    /// so it reads at least two names per moved row.
+    #[trial]
+    fn reordering_many_rows_reads_each_name_a_few_times() {
+        let swatch_library = SwatchLibrary::new(large_library());
+        let swatches: Vec<_> = swatch_library.groups.iter().flat_map(|g| g.entries.iter()).map(|e| SwatchKey::Swatch(e.name.clone())).collect();
+        // With every swatch out, the rows left are the 20 headers, and row 1 is just below the first.
+        let swatch_move = ReorderMove::new(swatches[0].clone(), swatches.clone(), 1, false);
+
+        let group_library = SwatchLibrary::new((0..2_000).map(|g| group(&format!("G{g}"), &[])).collect());
+        let every_other: Vec<_> = (0..2_000).step_by(2).map(|g| SwatchKey::Group(format!("G{g}"))).collect();
+        // The 1,000 groups that stay are the rows left, and row 500 is in the middle of them.
+        let group_move = ReorderMove::new(every_other[0].clone(), every_other.clone(), 500, false);
+
+        for (library, mv) in [(swatch_library, swatch_move), (group_library, group_move)] {
+            let rows = flat(&library.groups).len();
+            let moved = mv.keys.len();
+            name_reads::take();
+            let edits = reorder_edits(&library.groups, &mv);
+            let reads = name_reads::take();
+            assert_eq!(edits.len(), moved, "one edit per moved row");
+            assert!(reads >= 2 * moved, "names read for the edits of {moved} moved rows, at least two per moved row: {reads}");
+            assert!(reads < 5 * rows, "names read for the edits of {moved} moved rows over {rows} rows: {reads}");
+
+            let mut expected = library.clone();
+            name_reads::take();
+            assert!(expected.apply_reorder(&mv));
+            let reads = name_reads::take();
+            assert!(reads >= 2 * moved, "names read to reorder {moved} rows, at least two per moved row: {reads}");
+            assert!(reads < 5 * rows, "names read to reorder {moved} rows over {rows} rows: {reads}");
+
+            let mut applied = library.clone();
+            for edit in &edits {
+                assert!(applied.apply(edit));
+            }
+            assert_eq!(applied, expected, "the edits give the library's reorder");
+        }
+    }
+
+    /// Placing every other name of 2,000 among the rest, at the top or in the middle, gives each edit's index and
+    /// reads each name a few times, not once per moved name for each name in the list. In the middle, each moved name
+    /// is checked against the names above the slot at least once.
+    #[trial]
+    fn placing_many_moved_names_reads_each_name_a_few_times() {
+        let names: Vec<String> = (0..2_000).map(|i| format!("N{i}")).collect();
+        let order: Vec<&str> = names.iter().map(String::as_str).collect();
+        let moved: Vec<&str> = order.iter().copied().step_by(2).collect();
+        let set = name_set(&moved);
+
+        name_reads::take();
+        let slots = move_slots(&order, &moved, &set, 0);
+        let reads = name_reads::take();
+        assert_eq!(slots, (0..1_000).collect::<Vec<_>>(), "at the top, each moved name lands right after the one before it");
+        assert!(reads < 5 * order.len(), "names read to place 1000 moved names at the top of 2000 names: {reads}");
+
+        name_reads::take();
+        let slots = move_slots(&order, &moved, &set, 500);
+        let reads = name_reads::take();
+        // Each of the 500 moved names above the slot lands at index 999, below the moved names above it that are not
+        // placed yet; the 500 moved names below the slot follow at 1,000 to 1,499.
+        let expected: Vec<usize> = std::iter::repeat_n(999, 500).chain(1_000..1_500).collect();
+        assert_eq!(slots, expected, "in the middle, the moved names end up together after the 500th staying name");
+        assert!(reads >= moved.len(), "names read to place 1000 moved names in the middle, at least one per moved name: {reads}");
+        assert!(reads < 5 * order.len(), "names read to place 1000 moved names in the middle of 2000 names: {reads}");
+    }
+
+    /// A slot past the names that stay places the moved names at the end, as the slot of the last staying name does.
+    #[trial]
+    fn a_slot_past_the_staying_names_places_the_moved_names_at_the_end() {
+        let order = ["A", "B", "C", "D"];
+        let moved = ["A", "C"];
+        let names = name_set(&moved);
+        assert_eq!(move_slots(&order, &moved, &names, 2), [3, 3], "slot 2 is after D, the last staying name");
+        for slot in [3, 9] {
+            assert_eq!(move_slots(&order, &moved, &names, slot), [3, 3], "slot {slot} places A and C after D");
+        }
+        assert_eq!(move_slots(&order, &["B"], &name_set(&["B"]), 5), [3], "slot 5 places B after A, C and D");
     }
 
     /// 20 groups of 100 swatches each.

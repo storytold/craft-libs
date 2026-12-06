@@ -26,6 +26,7 @@ pub(crate) mod layout;
 pub(crate) mod link;
 pub(crate) mod list;
 pub(crate) mod menu;
+pub(crate) mod meter;
 pub(crate) mod notices;
 pub(crate) mod overlay;
 pub(crate) mod part_rings;

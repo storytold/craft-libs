@@ -12,6 +12,7 @@ pub(crate) mod reveal;
 pub(crate) mod reveal_open_popup;
 pub(crate) mod reveal_top_edge;
 pub(crate) mod screen_mode;
+pub(crate) mod screen_mode_button_shift_click;
 pub(crate) mod start;
 pub(crate) mod title_bar;
 pub(crate) mod window_parts;
