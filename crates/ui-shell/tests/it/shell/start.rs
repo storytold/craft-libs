@@ -376,7 +376,7 @@ fn an_unavailable_recent_file_says_why_and_can_be_removed_but_not_opened() {
         let at = target(&fixture, name).center();
         fixture.frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(3);
         let open = fixture.by_role(Role::MENU_ITEM).into_iter().next().expect("the menu offers Open");
-        assert!(fixture.tree().data_of(open.node).is_some_and(|node| node.is_disabled()), "{view:?}: the menu's Open is disabled");
+        assert!(fixture.tree().is_disabled_key(open.node), "{view:?}: the menu's Open is disabled");
         fixture.click(&open).idle(2);
         fixture.key(Key::Escape, Modifiers::NONE).idle(3);
 
