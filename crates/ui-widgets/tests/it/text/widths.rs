@@ -284,3 +284,18 @@ fn a_compact_width_chars_field_narrows_in_a_short_row() {
     let (roomy, tight) = (width(1000.0), width(120.0));
     assert!(tight < roomy, "the field narrows in a short row: {tight} against {roomy}");
 }
+
+/// A compact `width_chars` field with a prefix in a room narrower than its characters stays inside the room.
+#[trial]
+fn a_compact_width_chars_field_stays_inside_a_narrow_room() {
+    const ROOM: f32 = 90.0;
+    let seen = std::rc::Rc::new(Cell::new(egui::Rect::NOTHING));
+    let out = seen.clone();
+    let mut value = String::from("ff");
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        out.set(TextField::new("Hex", Bind::bound(&mut value)).width_chars(24).compact().prefix("#").show(ui).response.rect);
+    });
+    fixture.room(egui::vec2(ROOM, 100.0)).settle();
+    let rect = seen.get();
+    assert!(rect.width() <= ROOM + 0.5, "the field stays inside its room: {rect:?} in {ROOM}");
+}

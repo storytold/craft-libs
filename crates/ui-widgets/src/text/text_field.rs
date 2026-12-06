@@ -580,11 +580,9 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         {
             let digit = cx.layout(&self.run("0")).size().x;
             let mut held = Self::compact_chars_width(chars, digit, 0.0);
-            if let Proposal::Size(room) = cx.proposal
-                && room.x.is_finite()
-            {
-                let padding = cx.style.metrics.padding;
-                held = held.min((room.x - padding.start - padding.end - reserve).max(0.0));
+            // `cx.room` is the content's, the padding already off it.
+            if let Some(room) = cx.room.filter(|room| room.is_finite()) {
+                held = held.min((room - reserve).max(0.0));
             }
             size.x = size.x.max(held);
         }
