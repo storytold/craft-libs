@@ -86,9 +86,13 @@ fn action_bar(adjacent: bool, warping: bool, width: f32) -> Fixture {
                 if warping {
                     let _ = session.apply(TransformEdit::Warp(()), 0.0);
                 }
-                let bar = TransformBar::new("Transform", &session, Bind::given(TransformSettings::default())).warp_fields(BarSlot::new(|ui| {
-                    Checkbox::new(Bind::given(false)).label("Warp option").show(ui);
-                }));
+                let bar = TransformBar::new("Transform", &session, Bind::given(TransformSettings::default()))
+                    .extra(BarSlot::new(|ui| {
+                        Text::new("Box option").show(ui);
+                    }))
+                    .warp_fields(BarSlot::new(|ui| {
+                        Text::new("Warp option").show(ui);
+                    }));
                 let bar = if adjacent { bar.actions_after_fields() } else { bar };
                 bar.show(ui);
             });
@@ -100,7 +104,7 @@ fn action_bar(adjacent: bool, warping: bool, width: f32) -> Fixture {
 #[trial]
 fn transform_bar_adjacent_actions_stay_next_to_the_fields_on_wide_windows() {
     for (warping, field, cancel, commit) in
-        [(false, "Show Reference Point", "Cancel transform", "Commit transform"), (true, "Warp option", "Cancel warp", "Commit warp")]
+        [(false, "Box option", "Cancel transform", "Commit transform"), (true, "Warp option", "Cancel warp", "Commit warp")]
     {
         let wide = action_bar(true, warping, 2200.0);
         let wider = action_bar(true, warping, 2600.0);
