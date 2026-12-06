@@ -55,6 +55,10 @@ pub struct Imp<'a> {
     pub tag_bytes: usize,
     /// The tag budget ran out and the warning was given.
     pub tags_capped: bool,
+    /// Bytes of build entries kept with animation sequences so far (see [`MAX_KEPT_BUILD_BYTES`]).
+    pub kept_build_bytes: usize,
+    /// The kept-build budget ran out and the warning was given.
+    pub kept_builds_capped: bool,
     /// Whether a part has relationships of its own, by normalized part name: looked up once
     /// however many embedded objects point at the part.
     pub has_rels: HashMap<String, bool>,
@@ -86,6 +90,8 @@ impl<'a> Imp<'a> {
             tags_by_part: HashMap::new(),
             tag_bytes: 0,
             tags_capped: false,
+            kept_build_bytes: 0,
+            kept_builds_capped: false,
             has_rels: HashMap::new(),
             warnings: vec![],
         }
@@ -215,6 +221,11 @@ fn choice_has_model3d(el: &El, rels: &Rels) -> bool {
 /// bound. The package budgets ([`MAX_XML_PART`](crate::MAX_XML_PART), [`MAX_TOTAL`](crate::MAX_TOTAL)) bound what is
 /// parsed; this bounds what is copied from it.
 pub const MAX_TAG_BYTES: usize = 64 << 20;
+
+/// Bytes of `p:bldLst` entries kept with animation sequences across a presentation (see
+/// `Slide::kept_sequences`). Each sequence carries its own copy of an entry it shares with
+/// others, so without a budget a small part could be copied many times over.
+pub const MAX_KEPT_BUILD_BYTES: usize = 16 << 20;
 /// What each copied pair costs besides its text, so empty pairs count too.
 const TAG_PAIR_COST: usize = std::mem::size_of::<(String, String)>();
 
@@ -1214,6 +1225,7 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
     if let Some(t) = root.child(Local("timing")) {
         s.animations = timing::animations(imp, part, &ctx, t, &s.shapes);
         timing::media_settings(t, &ctx, &mut s.shapes);
+        s.kept_sequences = timing::kept_sequences(imp, part, &ctx, t);
     }
     if let Some(ext) = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)) {
         s.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
