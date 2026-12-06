@@ -861,6 +861,16 @@ pub(crate) fn push_scope_from(
     });
 }
 
+/// Puts the scope `id`, open in the running pass, inside the scope `parent` instead of the scope open around it: a
+/// popup a host's dialog shows sits inside the scope of the layer the dialog was opened from (`overlay::adopted_parent`).
+pub(crate) fn nest_scope(ctx: &Context, id: Id, parent: Id) {
+    with(ctx, |state| {
+        if let Some(scope) = state.scopes.get_mut(&id) {
+            scope.parent = Some(parent);
+        }
+    });
+}
+
 /// The opener of the scope `id` registered in the running pass, by a run or a replay alike: taken once, when the scope
 /// first appears, as the stop `noted` or else the stop of the focused widget `focused`; then kept from the pass before,
 /// with what focus entering it noted there (`note_entry`). It is never taken again from the focus of a later pass,
