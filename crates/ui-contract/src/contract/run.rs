@@ -994,6 +994,27 @@ struct HostStep {
     inside: Rect,
 }
 
+/// Whether a test run checks that a component declaring no parts really draws none (testing builds only).
+fn checking_parts(inert: bool, declares_parts: bool) -> bool {
+    #[cfg(feature = "testing")]
+    return !inert && !declares_parts && crate::testing::contract::checking_parts();
+    #[cfg(not(feature = "testing"))]
+    {
+        let _ = (inert, declares_parts);
+        false
+    }
+}
+
+/// Reports a component that declared no parts but drew some, in a test run that checks it.
+fn check_undeclared_parts(checking: bool, declares_parts: bool, parts: &PartsStep, name: &'static str) {
+    #[cfg(feature = "testing")]
+    if checking && !declares_parts && !steps::declares_none(parts) {
+        crate::testing::contract::bad_parts(name);
+    }
+    #[cfg(not(feature = "testing"))]
+    let _ = (checking, declares_parts, parts, name);
+}
+
 /// Steps 6 to 8b: place, parts, sense and the text part. `None` when the pass stops before 8b: a sizing pass, or an
 /// inert component.
 // Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
@@ -1037,18 +1058,12 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         parts.text.commit_now = focus::commit_now(&ctx) == Some(id);
     }
     let declares_parts = facts.parts || e.declares_parts();
-    #[cfg(feature = "testing")]
-    let checking_parts = !inert && !declares_parts && crate::testing::contract::checking_parts();
-    #[cfg(not(feature = "testing"))]
-    let checking_parts = false;
+    let checking_parts = checking_parts(inert, declares_parts);
     if !inert && (declares_parts || checking_parts) {
         let input = MeasureIn { ui: &*ui, env, proposal: Proposal::Ideal, room: p.room };
         e.parts(rect, flow, content_rect, &mut parts, &input, rtl);
     }
-    #[cfg(feature = "testing")]
-    if checking_parts && !declares_parts && !steps::declares_none(&parts) {
-        crate::testing::contract::bad_parts(facts.name);
-    }
+    check_undeclared_parts(checking_parts, declares_parts, &parts, facts.name);
     if facts.canvas_control && !ui.is_sizing_pass() {
         inspect::canvas_control(&ctx, facts.name);
     }
