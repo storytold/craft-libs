@@ -34,7 +34,7 @@ test = false
 # One feature per domain crate whose stories the viewer links; `apps` is all of them and the default. A build
 # that needs one crate's stories only (the story renderer) turns the default off and names the crate.
 default = ["apps"]
-apps = ["automation", "browse", "color-ui", "draw", "imaging", "layers", "menu", "pages", "print", "review", "table", "text", "theme-editor", "theme-store", "timeline", "dialogs", "font-manager", "update"]
+apps = ["automation", "browse", "color-ui", "draw", "imaging", "layers", "menu", "pages", "print", "review", "table", "text", "theme-editor", "timeline", "dialogs", "font-manager", "update"]
 automation = ["dep:craft-automation"]
 browse = ["dep:craft-browse"]
 color-ui = ["dep:craft-color-ui"]
@@ -49,7 +49,6 @@ table = ["dep:craft-table"]
 text = ["dep:craft-text"]
 # The theme panels are linked in every build (the Theme workspace uses them); the feature adds their stories.
 theme-editor = ["craft-theme-editor/suite"]
-theme-store = ["craft-theme-store/suite"]
 timeline = ["dep:craft-timeline"]
 dialogs = ["dep:craft-dialogs"]
 font-manager = ["dep:craft-font-manager"]

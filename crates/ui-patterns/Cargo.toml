@@ -25,6 +25,7 @@ craft-ui-panels = { workspace = true }
 craft-behavior = { workspace = true }
 craft-keymap = { workspace = true, features = ["egui"] }
 craft-theme = { workspace = true }
+craft-theme-store = { workspace = true }
 craft-ui-macros = { workspace = true }
 egui = { workspace = true }
 craft-host = { workspace = true }
