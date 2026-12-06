@@ -730,12 +730,26 @@ fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<eg
     images
 }
 
-/// The image at the dialog save button's tool-glyph size, rather than the smaller default control glyph.
+/// Draw the reference inside the same form and row context as the New Document save action, so its
+/// theme, density and icon rasterisation agree rather than comparing against an unrelated root control.
 fn lone_icon(name: &'static str) -> Vec<std::sync::Arc<egui::ColorImage>> {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::form::FieldGroup;
+    use craft_ui::layout_components::Row;
+    use craft_ui::patterns::form_dialogs::FormDialog;
+
+    let mut value = String::new();
     let mut fixture = Fixture::new(move |ui| {
-        let _ = IconButton::new(IconId::new(name)).glyphs(craft_ui::style::GlyphRole::Tool).label("Probe").show(ui);
+        FormDialog::new("Icon reference", Bind::bound(&mut value)).collection_body(true).outer_gesture(true).show(ui, |ui, _, _| {
+            FieldGroup::new("Preset Details").show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    IconButton::new(IconId::new(name)).label("Probe").show(ui);
+                });
+            });
+            true
+        });
     });
-    fixture.record_paint().room(Vec2::new(200.0, 200.0)).idle(4);
+    fixture.record_paint().room(Vec2::new(1400.0, 1000.0)).idle(30);
     let button = fixture.by_label("Probe").expect("the probe button").rect;
     icon_images(&mut fixture, button)
 }
