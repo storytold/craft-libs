@@ -21,6 +21,7 @@ fn gallery_at(level: &str) -> Gallery {
 fn gallery_filtered(level: &str, filter: &str) -> Gallery {
     let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut settings = store.get().clone();
+    settings.workspace = "components".to_owned();
     settings.level = level.to_owned();
     settings.filter = filter.to_owned();
     store.set(settings);
@@ -181,6 +182,7 @@ fn level_of(name: &str) -> &'static str {
 fn a_storys_dialog_starts_closed_opens_over_the_view_and_closes_back_to_the_opener() {
     let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut settings = store.get().clone();
+    settings.workspace = "components".to_owned();
     settings.level = level_of("FindReplaceDialog").to_owned();
     settings.filter = "FindReplaceDialog".to_owned();
     store.set(settings);
@@ -297,6 +299,7 @@ fn selecting_a_component_glides_its_card_to_the_top() {
     let target = controls[controls.len() / 2];
     let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut settings = store.get().clone();
+    settings.workspace = "components".to_owned();
     settings.level = "Primitives".to_owned();
     settings.selected = target.type_name.to_owned();
     store.set(settings);

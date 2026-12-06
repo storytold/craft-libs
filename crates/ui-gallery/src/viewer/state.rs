@@ -57,9 +57,9 @@ pub struct Browser {
 #[non_exhaustive]
 pub enum Workspace {
     /// The component tree, the overview and component tabs, the stories and the target story's panels.
-    #[default]
     Components,
     /// The theme workspace: the preview, and the tokens, contrast problems and app sizes of the chosen theme.
+    #[default]
     Theme,
 }
 

@@ -66,7 +66,7 @@ pub struct GallerySettings {
 }
 
 impl Settings for GallerySettings {
-    const APP_ID: &'static str = "craft-ui-gallery";
+    const APP_ID: &'static str = "themecraft";
     const SCHEMA_VERSION: u32 = 2;
 }
 
@@ -136,7 +136,7 @@ impl GallerySettings {
 
     /// The workspace these settings show; the components workspace when the name is unknown.
     pub fn workspace(&self) -> Workspace {
-        if self.workspace == workspace_name(Workspace::Theme) { Workspace::Theme } else { Workspace::Components }
+        if self.workspace == workspace_name(Workspace::Components) { Workspace::Components } else { Workspace::Theme }
     }
 
     /// The preview these settings show; the app when the name is unknown.

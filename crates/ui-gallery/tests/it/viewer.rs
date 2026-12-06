@@ -87,3 +87,39 @@ fn show_edits_is_saved_and_defaults_off() {
     assert!(GallerySettings::of(&viewer).show_edits);
     assert!(!Viewer::new(Catalog::linked(), &GallerySettings::default()).show_edits);
 }
+
+/// A fresh settings file opens the theme workspace; a saved choice of the components workspace stays.
+#[trial]
+fn a_fresh_viewer_opens_in_the_theme_workspace_and_a_saved_choice_stays() {
+    assert_eq!(Viewer::new(Catalog::linked(), &GallerySettings::default()).workspace, Workspace::Theme);
+    let mut saved = GallerySettings::default();
+    saved.workspace = "components".to_owned();
+    assert_eq!(Viewer::new(Catalog::linked(), &saved).workspace, Workspace::Components);
+}
+
+/// The settings kept under the former app id are imported when ThemeCraft has none, and only then.
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn settings_of_the_former_app_id_are_imported_once() {
+    use craft_settings::Probe;
+    use craft_ui_gallery::chrome::Persisted;
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let (base, own) = (tmp.path().join("config"), tmp.path().join("own"));
+    let former = base.join("craft-ui-gallery");
+    std::fs::create_dir_all(&former).expect("former folder");
+    std::fs::write(former.join("config.toml"), "schema_version = 2\nworkspace = \"components\"\nfilter = \"slider\"\n").expect("former file");
+    let probe = || {
+        let own = own.clone();
+        Probe {
+            env: Box::new(move |name| (name == "THEMECRAFT_CONFIG_DIR").then(|| own.clone().into_os_string())),
+            exe_dir: None,
+            platform_config_dir: Some(base.clone()),
+        }
+    };
+    let mut first = Persisted::open_in(probe());
+    assert_eq!(first.get().filter, "slider");
+    first.save();
+    assert!(own.join("config.toml").exists(), "the import is saved under the new id");
+    std::fs::write(former.join("config.toml"), "schema_version = 2\nfilter = \"other\"\n").expect("former file changed");
+    assert_eq!(Persisted::open_in(probe()).get().filter, "slider", "a second start reads its own file, not the former one");
+}

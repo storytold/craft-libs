@@ -41,6 +41,7 @@ fn side_by_side() -> Dock<PanelId> {
 fn fixture(filter: &str, selected: &str, dock: &Dock<PanelId>) -> Fixture {
     let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut settings = store.get().clone();
+    settings.workspace = "components".to_owned();
     settings.level = "Controls".to_owned();
     settings.filter = filter.to_owned();
     settings.dock = save_layout(dock);

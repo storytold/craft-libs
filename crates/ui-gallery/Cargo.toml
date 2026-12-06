@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "Story viewer over craft-ui's registered stories"
 publish = false
 autotests = false
-default-run = "craft-ui-gallery"
+default-run = "themecraft"
 
 [lib]
 path = "src/lib.rs"
@@ -16,7 +16,7 @@ path = "src/lib.rs"
 test = false
 
 [[bin]]
-name = "craft-ui-gallery"
+name = "themecraft"
 path = "src/main.rs"
 test = false
 

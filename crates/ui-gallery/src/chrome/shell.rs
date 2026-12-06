@@ -195,7 +195,8 @@ impl Gallery {
 
 /// The host the gallery's stories and theme workspace use, before its file service is chosen.
 fn host_builder() -> craft_host::HostBuilder {
-    Host::builder(AppInfo { id: APP_ID, name: "craft-ui stories", version: env!("CARGO_PKG_VERSION") })
+    Host::builder(AppInfo { id: APP_ID, name: "ThemeCraft", version: env!("CARGO_PKG_VERSION") })
+        .app_icon(craft_host::AppIconSource::new(include_bytes!("../../assets/app-icon/themecraft.svg")))
 }
 
 /// Whether an input event can have changed what a control edits: hover, focus and pointer motion alone cannot, the

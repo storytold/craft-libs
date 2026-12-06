@@ -29,6 +29,7 @@ fn theme_json(id: &str) -> String {
 fn shown(dir: Option<&Path>, settings: impl FnOnce(&mut GallerySettings), room: Vec2) -> (Rc<RefCell<Gallery>>, Fixture) {
     let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut saved = store.get().clone();
+    saved.workspace = "components".to_owned();
     settings(&mut saved);
     store.set(saved);
     let suite = match dir {
