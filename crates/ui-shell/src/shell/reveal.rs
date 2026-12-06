@@ -204,9 +204,9 @@ impl Reveal {
     /// Updates the reveal at the start of a pass. A held button, an open modal or a popup opened from outside the
     /// revealed panels freezes the edge reveal and a pinned edge: they neither start nor end. A popup opened from a
     /// revealed panel, or from such a popup, is part of its edge: the pointer over it holds the edge, and when the edge
-    /// hides it is queued to close (see [`take_closing`](Self::take_closing)). Hidden panels reveal from the start and end strips as body-only mode does; the
-    /// top strip reveals only where `mode.top` says so. Returns the earliest pending pointer transition as a delay for
-    /// the next viewport repaint.
+    /// hides it is queued to close (see [`take_closing`](Self::take_closing)). Hidden panels reveal from the start and
+    /// end strips as body-only mode does; the top strip reveals only where `mode.top` says so. Returns the earliest
+    /// pending pointer transition as a delay for the next viewport repaint.
     pub(crate) fn track(&mut self, mode: Tracking, aim: Aim, delay_sides: bool, screen: ScreenMode, now: f64) -> Option<f64> {
         if !mode.allow_reveal || !(mode.only || self.panels_hidden()) {
             self.end_reveal();
