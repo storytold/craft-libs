@@ -69,7 +69,7 @@ fn token_editor_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let theme = &builtins()[0];
     let layer = EditLayer::of(theme, appearance(), None);
     let origin = EXPLAINED.color(ColorToken::SurfacePanel).expect("every colour token is explained");
-    let _ = TokenEditor::new(ColorToken::SurfacePanel, origin, theme, &layer).read_only(Some(ReadOnly::Builtin)).show(ui);
+    let _ = TokenEditor::new(ColorToken::SurfacePanel, origin, theme, &layer).read_only(ReadOnly::Builtin).show(ui);
     StoryOutput::default()
 }
 

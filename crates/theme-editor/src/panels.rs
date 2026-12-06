@@ -146,6 +146,7 @@ struct DetailProps<'a> {
     pick: &'a Tracked<Option<Pick>>,
     edits: Outbox<'a, SessionEdit>,
     live: &'a Tracked<Option<Arc<ThemeDef>>>,
+    #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
 }
@@ -153,9 +154,9 @@ struct DetailProps<'a> {
 fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
     let DetailProps { subject, pick, edits, live, read_only, refused } = props;
     let explained = explained(ui.ctx(), subject);
-    let shown = (***live).as_ref().unwrap_or(&**subject.theme);
-    let layer = EditLayer::of(shown, subject.appearance, subject.app);
-    let refusal = (***refused).as_ref().filter(|refusal| refusal.theme == shown.id);
+    let layer = EditLayer::of(subject.theme(), subject.appearance, subject.app);
+    let shown = (***live).as_deref().unwrap_or(subject.theme());
+    let refusal = (***refused).as_ref();
     let mut detail = TokenDetail::new(&explained).editing(Editing { theme: shown, layer: &layer, read_only: *read_only, refused: refusal });
     if let Some(pick) = &***pick {
         detail = detail.pick(pick);

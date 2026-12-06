@@ -2,10 +2,13 @@
 //! read-only session.
 
 use crate::fixtures::library_session;
+use craft_behavior::MotionMode;
 use craft_theme::edit::{self, Edit, Key, PinSlot, Value};
 use craft_theme::{Appearance, ColorToken, builtins, Contrast, Mode, Rgba, Size, TextSize, ThemeId};
 use craft_theme_editor::{Pick, SessionEdit, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::contract::ShowContainer as _;
+use craft_ui::layout_components::Row;
+use craft_ui::testing::{Fixture, input, trial};
 use egui::Vec2;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -34,11 +37,11 @@ impl Detail {
         let mut fixture = Fixture::new(move |ui| {
             let mut workspace = shown.borrow_mut();
             let mut panels = ThemePanels::new(&mut workspace, &id, appearance(contrast));
-            panels.show(ui, ThemePanel::Detail);
+            Row::new().fill().show(ui, |ui, _| panels.show(ui, ThemePanel::Detail));
             let edits = panels.into_output().edits;
             workspace.apply(&id, edits);
         });
-        fixture.room(Vec2::new(500.0, 900.0)).settle();
+        fixture.room(Vec2::new(500.0, 900.0)).motion(MotionMode::Reduced).settle();
         Detail { fixture, workspace, theme }
     }
 
@@ -54,15 +57,14 @@ impl Detail {
 
     fn click(&mut self, label: &str) {
         let target = self.fixture.by_label(label).unwrap_or_else(|| panic!("`{label}` is shown"));
-        self.fixture.click(&target).settle();
+        self.fixture.click(&target);
     }
 
-    /// Opens the pin popover and types `hex` in its hex field.
+    /// Opens the pin popover and types `hex` into its hex field, committed with Enter.
     fn pin(&mut self, hex: &str) {
         self.click("Pin colour");
-        let field = self.fixture.by_label("Hex").expect("the picker's hex field");
-        self.fixture.click(&field);
-        self.fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text(hex).key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+        self.click("Hex color");
+        self.fixture.key(egui::Key::A, egui::Modifiers::COMMAND).frame(vec![input::text(hex)]).key(egui::Key::Enter, egui::Modifiers::NONE).frame(Vec::new());
     }
 
     fn shows(&self, text: &str) -> bool {
@@ -73,7 +75,7 @@ impl Detail {
 #[trial]
 fn a_pin_in_high_contrast_writes_the_high_contrast_slot_only() {
     let mut detail = Detail::new(library_session(), Contrast::High);
-    detail.pin("#336699");
+    detail.pin("336699");
     assert_eq!(
         detail.read(&Detail::pin_key(PinSlot::theme_high_contrast())).map(|value| matches!(value, Value::Pin(entry) if entry.color == Some(Rgba::rgb(0x33, 0x66, 0x99)))),
         Some(true),
@@ -86,7 +88,9 @@ fn a_pin_in_high_contrast_writes_the_high_contrast_slot_only() {
 fn reset_removes_the_pin_and_the_value_is_the_derived_value_again() {
     let mut detail = Detail::new(library_session(), Contrast::Standard);
     let key = Detail::pin_key(PinSlot::theme());
-    detail.pin("#336699");
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: TOKEN, color: Rgba::rgb(0x33, 0x66, 0x99) };
+    detail.workspace.borrow_mut().apply(&detail.theme, vec![SessionEdit::set(pin, "Pin")]);
+    detail.fixture.frame(Vec::new());
     assert!(detail.read(&key).is_some(), "the pin is set");
     detail.click("Reset to derived");
     assert_eq!(detail.read(&key), None, "the entry is gone");
@@ -103,7 +107,7 @@ fn a_reference_cycle_is_refused_at_the_field_and_the_draft_is_unchanged() {
     detail.click("Follow another token");
     detail.click(OTHER.path());
     assert_eq!(detail.read(&Detail::pin_key(theme)), before, "the draft is unchanged");
-    assert!(detail.workspace.borrow().refused.read().is_some(), "the refusal is kept");
+    assert!(detail.workspace.borrow().refused.is_some(), "the refusal is kept");
     detail.fixture.idle(2);
     assert!(detail.shows("cycle") || detail.shows("refer"), "the field says why");
 }

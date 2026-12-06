@@ -4,7 +4,7 @@
 use crate::editing::{EditLayer, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, session_edits};
 use crate::session::SessionEdit;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
-use craft_color_ui::{ColorPopover, PickedColor};
+use craft_color_ui::ui::{ColorPopover, PickedColor};
 use craft_theme::edit::{self, Edit, Key, Value};
 use craft_theme::{ColorOrigin, ColorToken, Rgba, ThemeDef};
 use craft_ui::buttons::Button;

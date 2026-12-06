@@ -40,7 +40,7 @@ impl Facts {
     /// Shows the lines as a read-only list named `label`.
     fn show(&self, ui: &mut Ui, label: &'static str) {
         let source = keyed(&self.0, |fact| fact.id);
-        List::<usize>::new(label).select(SelectMode::None).sizing(Sizing::Content).show_items(ui, &source, &mut |key, _| {
+        List::<usize>::new(label).select(SelectMode::None).natural_height(true).sizing(Sizing::Content).show_items(ui, &source, &mut |key, _| {
             let Some(fact) = self.0.get(*key) else { return ListRow::spacer() };
             let mut row = ListRow::new(fact.name.clone()).trailing(fact.value.clone());
             if let Some(color) = fact.color {
@@ -139,7 +139,9 @@ fn color(ui: &mut Ui, explained: &Explained, token: ColorToken, origin: &ColorOr
     let edits = match editing {
         Some(Editing { theme, layer, read_only, refused }) => {
             let mut editor = TokenEditor::new(token, origin, theme, layer);
-            editor = editor.read_only(read_only);
+            if let Some(read_only) = read_only {
+                editor = editor.read_only(read_only);
+            }
             if let Some(refusal) = refused {
                 editor = editor.refused(refusal);
             }
