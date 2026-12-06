@@ -37,6 +37,16 @@ impl crate::contract::cx::BodyCx<'_> {
         let at_end = most > lazy::ANCHOR_SLACK && offset >= most - lazy::ANCHOR_SLACK;
         let wanted: egui::IdMap<usize> =
             keys.iter().enumerate().map(|(index, key)| (lazy::lazy_child(self.container, lazy::lazy_key(key)), index)).collect();
+        eprintln!(
+            "DIAG a_jump_tab_reveals_its_section_and_stays_lit_until_the_view_moves: child_at_view_start container {:?} measuring {} extent {:?} view {:?} offset {offset} most {most} at_end {at_end} noted {} matched {:?} wanted {:?}",
+            self.container,
+            crate::runtime::measure::active(ctx),
+            state.extent,
+            starts.view,
+            starts.at.len(),
+            starts.from_content().map(|(id, at)| (id, wanted.get(&id).copied(), along(at))).take(8).collect::<Vec<_>>(),
+            wanted.keys().collect::<Vec<_>>()
+        );
         starts
             .from_content()
             .filter_map(|(id, at)| wanted.get(&id).map(|&index| (index, along(at))))
@@ -93,6 +103,13 @@ impl ChildStarts {
     pub(super) fn last(&self) -> Option<Vec2> {
         self.from_content().map(|(_, at)| at).reduce(|a, b| a.max(b))
     }
+}
+
+/// Where the last child of the scrolling body `id` started in its last real run, from the content's start, for a body
+/// with room past its end (`past_end_room`): the input that room adds to its measure. `None` for every other body.
+pub(super) fn past_end_start(ctx: &Context, id: Id, props: &ContainerProps) -> Option<Vec2> {
+    scroll_of(props).filter(|scroll| scroll.past_end != PastEnd::None)?;
+    crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(id, "scroll")).starts.last()
 }
 
 /// The room past the end of content of `extent` that `scroll.past_end` adds, behind a view of `view`, so the last

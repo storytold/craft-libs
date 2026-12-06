@@ -417,7 +417,7 @@ impl BodyHooks<'_> {
                         let shown = MemoryStage::peek::<Vec<Label>>(&ctx, sub(id, "footer labels"));
                         if shown == labels { labels } else { labels.into_iter().chain(shown).collect() }
                     },
-                    key: self.measure_key(at.env, at.width),
+                    key: self.measure_key(at.env, at.width, &ctx, id),
                     room: self.room,
                     screen: ctx.content_rect().size(),
                     frame,
@@ -2341,7 +2341,7 @@ impl BodyHooks<'_> {
         let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(&ctx));
         // A record a run of this pass left serves as before; a kept one serves only while the inputs it was measured
         // under hold.
-        let key = self.measure_key(at.env, at.width);
+        let key = self.measure_key(at.env, at.width, &ctx, id);
         // In its column's second sweep a held container measures across the column: its first-sweep record is
         // content-sized.
         let reused = ((self.reuse || at.ui.is_sizing_pass()) && !(self.across && at.ui.is_sizing_pass()))
