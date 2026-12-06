@@ -4,7 +4,7 @@
 
 use super::{
     BrushCursor, BrushCursorOptions, BrushDimensions, BrushResize, BrushResizeOptions, BrushTip, BrushTipOutline, CoverageMask, FalloffPreview,
-    PaintingCursor, SourceMarker, StrokeTrail, TipCell, TipFalloff, TipPose, TipRings, TrailTone,
+    PaintingCursor, ResizeAxes, SourceMarker, StrokeTrail, TipCell, TipFalloff, TipPose, TipRings, TrailTone,
 };
 use crate::canvas::testing::canvas_story::{StoryDocument, on_canvas_view, story_view};
 use crate::canvas::testing::tool_story::{StoryHost, ToolScript, ToolStory, tool_story};
@@ -190,7 +190,13 @@ impl CanvasTool for BrushPass<'_> {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         self.brush.pointer = Some(space.view.to_doc(pointer.pos));
         if BrushResize::chord(pointer.button, pointer.mods) {
-            if self.brush.resize.begin(&space.view, pointer.pos, *self.dimensions, &BrushResizeOptions::new(MAX_DIAMETER)).is_none() {
+            if self
+                .brush
+                .resize
+                .begin(&space.view, pointer.pos, ResizeAxes::default(), *self.dimensions, &BrushResizeOptions::new(MAX_DIAMETER))
+                .is_none()
+            {
+                // P3(viewport-w2): vp.C5
                 return ToolAction::Ignored;
             }
         } else {
@@ -205,7 +211,8 @@ impl CanvasTool for BrushPass<'_> {
             self.brush.pointer = Some(space.view.to_doc(pointer.pos));
             return;
         }
-        if let Some(step) = self.brush.resize.track(&space.view, pointer.pos) {
+        if let Some(step) = self.brush.resize.track(&space.view, pointer.pos, pointer.mods) {
+            // P3(viewport-w2): vp.C5
             *self.dimensions = step.dimensions;
         }
         let rows = self.brush.resize.readout_rows(&cx.units(), &cx.words::<CanvasControlWords>());
@@ -215,7 +222,8 @@ impl CanvasTool for BrushPass<'_> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         self.brush.painting = false;
         let Some(space) = cx.space() else { return };
-        if let Some(step) = self.brush.resize.finish(&space.view, pointer.pos) {
+        if let Some(step) = self.brush.resize.finish(&space.view, pointer.pos, pointer.mods) {
+            // P3(viewport-w2): vp.C5
             *self.dimensions = step.dimensions;
         }
     }

@@ -3,7 +3,7 @@
 
 use super::group_box::SECTION_LEVEL;
 use super::stack::StackSlot;
-use super::title_row::{HeaderAction, HeaderStrength, MenuRows, TitleRow};
+use super::title_row::{GateLook, HeaderAction, HeaderStrength, MenuRows, TitleRow};
 use super::words::SectionWords;
 use crate::contract::overlay::Popup;
 use crate::contract::{
@@ -66,6 +66,12 @@ pub struct Section<'a> {
     open: Option<Bind<'a, bool>>,
     collapsible: bool,
     strength: HeaderStrength,
+    /// The gate that enables the body while it is on.
+    #[allow(dead_code)] // P3(controls-w5): ct.C30
+    gate: Option<Bind<'a, bool>>,
+    /// How the header's gate looks.
+    #[allow(dead_code)] // P3(controls-w5): ct.C30
+    gate_look: GateLook,
     /// The rows of the menu the header's Menu action, a right click, the Menu key and Shift+F10 open.
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
     menu: Option<MenuRows<'a>>,
@@ -95,6 +101,8 @@ impl<'a> Section<'a> {
             open: None,
             collapsible,
             strength: HeaderStrength::Section,
+            gate: None,
+            gate_look: GateLook::default(),
             menu: None,
             actions: Vec::new(),
             controls: None,
@@ -103,6 +111,20 @@ impl<'a> Section<'a> {
             nudged: None,
         }
         .label(title)
+    }
+
+    /// A gate for the section: the body is disabled while it is off, as a `GroupBox`'s gate does.
+    #[must_use]
+    pub fn gate(self, gate: Bind<'a, bool>) -> Self {
+        let _ = gate;
+        todo!("ct.C30")
+    }
+
+    /// How the header's gate looks, forwarded to its title row.
+    #[must_use]
+    pub fn gate_look(self, look: GateLook) -> Self {
+        let _ = look;
+        todo!("ct.C30")
     }
 
     /// Whether the section starts open (the default). The state lives in the container unless `open` binds it.

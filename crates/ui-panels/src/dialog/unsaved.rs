@@ -1,6 +1,7 @@
 //! `UnsavedChangesDialog` (24.4): the Save, Don't Save and Cancel question for one document, a configuration of
 //! `Prompt`.
 
+use super::held::{HeldAnswer, HeldOk, HoldsOk};
 use super::host::{DialogResult, FieldRefusal, StackDialog};
 use super::prompt::{Prompt, Reply, apply_to_all, buttons};
 use super::stack::{DialogId, DialogStack, dialog_id};
@@ -76,12 +77,54 @@ pub struct UnsavedChangesDialog<'a> {
 pub struct HostedUnsavedChangesDialog {
     question: Question,
     open: bool,
+    /// Whether the accepting reply files its answer for the app instead of closing the dialog.
+    #[allow(dead_code)] // P3(chrome-w3): ch.F9
+    hold_ok: bool,
+    /// The answer a held reply filed, and where the app's judgement of it stands.
+    #[allow(dead_code)] // P3(chrome-w3): ch.F9
+    held: HeldAnswer<UnsavedAnswer>,
+    /// The app runs a save the dialog did not start: every reply is disabled.
+    #[allow(dead_code)] // P3(chrome-w3): ch.F9
+    busy: bool,
 }
 
 impl HostedUnsavedChangesDialog {
     /// `dialog` on the host; its own `opened` binding is not used.
     pub fn new(dialog: UnsavedChangesDialog<'_>) -> Self {
-        HostedUnsavedChangesDialog { question: dialog.question, open: true }
+        HostedUnsavedChangesDialog { question: dialog.question, open: true, hold_ok: false, held: HeldAnswer::new(), busy: false }
+    }
+
+    /// Takes back the held reply without a reason: the save was cancelled, refused or superseded, and every reply is
+    /// enabled again.
+    pub fn withdraw_ok(&mut self) {
+        todo!("ch.F9")
+    }
+
+    /// While `on`, disables every reply because the app runs a save the dialog did not start; `false` enables them
+    /// again.
+    pub fn hold(&mut self, on: bool) {
+        let _ = on;
+        todo!("ch.F9")
+    }
+}
+
+impl HoldsOk for HostedUnsavedChangesDialog {
+    type Answer = UnsavedAnswer;
+
+    /// The dialog with its accepting reply held: it files its answer, and the question stays open with its replies
+    /// disabled until the app answers.
+    fn held_ok(self) -> Self {
+        todo!("ch.F9")
+    }
+
+    fn take_ok(&mut self) -> Option<UnsavedAnswer> {
+        todo!("ch.F9")
+    }
+
+    /// `Err(reason)` shows the reason with the replies enabled again.
+    fn answer_ok(&mut self, answer: Result<(), Label>) {
+        let _ = answer;
+        todo!("ch.F9")
     }
 }
 
@@ -296,6 +339,10 @@ impl StackDialog for HostedUnsavedChangesDialog {
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<UnsavedAnswer>> {
         self.question.present(ui, true, Some(Bind::bound(&mut self.open))).answer.map(DialogResult::Ok)
+    }
+
+    fn held_state(&self) -> Option<HeldOk> {
+        self.held.state()
     }
 
     /// The answer set with `set_answer`; the accepting answer's (Save, or Don't Save when reverting) unless set.

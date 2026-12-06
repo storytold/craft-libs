@@ -2,6 +2,7 @@
 
 pub(crate) mod footer;
 pub(crate) mod group_box;
+pub(crate) mod jump_tabs;
 #[cfg(feature = "suite")]
 mod sample;
 pub(crate) mod section;
@@ -16,11 +17,12 @@ pub use footer::{
     DialogButtonLook, DialogRole, DropAction, DropActionOutput, DropActionStyle, FooterAction, FooterBar, FooterButton, FooterDrop, FooterOutput,
 };
 pub use group_box::{GroupBox, GroupBoxStyle};
+pub use jump_tabs::{JumpSection, JumpTabs, JumpTabsOutput};
 pub use section::{Section, SectionOutput, SectionStyle};
 pub use stack::{SectionStack, SectionStackOutput, SectionStackStyle, StackRows, StackSlot};
 #[doc(hidden)]
 pub use title_row::MenuRows;
-pub use title_row::{HeaderAction, HeaderCommand, HeaderStrength, QuietTitleRow, TitleOutput, TitleRow, TitleRowStyle};
+pub use title_row::{GateLook, HeaderAction, HeaderCommand, HeaderStrength, QuietTitleRow, TitleOutput, TitleRow, TitleRowStyle};
 pub use words::SectionWords;
 
 pub use panel::{Panel, PanelOutput, PanelStyle};

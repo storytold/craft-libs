@@ -27,6 +27,44 @@ pub enum BrushLevel {
     Opacity,
     /// The brush density (Liquify).
     Density,
+    /// The brush flow.
+    Flow,
+}
+
+/// The chord set that starts a resize.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResizeChords {
+    /// Alt with the secondary button, or Control and Alt with the primary button.
+    #[default]
+    AltDrag,
+    /// The Command-drag chord set.
+    CommandDrag,
+}
+
+impl ResizeChords {
+    /// The axes a press of `button` with `mods` resizes under this chord set; `None` when the press is not a resize.
+    pub fn axes(self, button: PointerButton, mods: Mods) -> Option<ResizeAxes> {
+        let _ = (self, button, mods);
+        todo!("vp.C5")
+    }
+
+    /// Whether a brush tool takes a press of `button` with `mods` under this chord set.
+    pub fn takes(self, button: PointerButton, mods: Mods) -> bool {
+        let _ = (self, button, mods);
+        todo!("vp.C5")
+    }
+}
+
+/// The pair of values a resize's travel changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResizeAxes {
+    /// Horizontal travel sets the diameter, vertical travel the level.
+    #[default]
+    DiameterLevel,
+    /// Horizontal travel sets the angle, vertical travel the level.
+    LevelAngle,
 }
 
 /// The two values a resize sets: the diameter in document units and the level (0 to 1) its [`BrushLevel`] names.
@@ -37,12 +75,21 @@ pub struct BrushDimensions {
     pub diameter: f64,
     /// The new level, 0 to 1, of the [`BrushLevel`] being resized.
     pub level: f64,
+    /// The new angle, in degrees.
+    pub angle: f64,
 }
 
 impl BrushDimensions {
-    /// Dimensions with `diameter` and `level`.
+    /// Dimensions with `diameter` and `level`, and angle 0.
     pub const fn new(diameter: f64, level: f64) -> Self {
-        BrushDimensions { diameter, level }
+        BrushDimensions { diameter, level, angle: 0.0 }
+    }
+
+    /// These dimensions with `angle`, in degrees.
+    #[must_use]
+    pub const fn with_angle(mut self, angle: f64) -> Self {
+        self.angle = angle;
+        self
     }
 }
 
@@ -58,12 +105,21 @@ pub struct BrushResizeOptions {
     pub travel: f32,
     /// The preview's tint: the user's Brush Preview colour. `None` uses the preview's themed tint.
     pub tint: Option<DataColor>,
+    /// The chord set that starts a resize.
+    pub chords: ResizeChords,
 }
 
 impl BrushResizeOptions {
     /// Hardness, `max_diameter`, [`RESIZE_TRAVEL`] and the themed tint.
     pub fn new(max_diameter: f64) -> Self {
-        BrushResizeOptions { level: BrushLevel::Hardness, max_diameter, travel: RESIZE_TRAVEL, tint: None }
+        BrushResizeOptions { level: BrushLevel::Hardness, max_diameter, travel: RESIZE_TRAVEL, tint: None, chords: ResizeChords::AltDrag }
+    }
+
+    /// The chord set that starts a resize.
+    #[must_use]
+    pub fn chords(mut self, chords: ResizeChords) -> Self {
+        self.chords = chords;
+        self
     }
 
     /// What up and down change.
@@ -165,7 +221,15 @@ impl BrushResize {
     /// Starts a resize at the screen point `at` from the brush's `start` values. A resize whose release was lost is
     /// dropped first without a step. Returns `Begin`, or `None` when `view` cannot map `at` (a non-finite point or
     /// zoom): the press is then not a resize.
-    pub fn begin(&mut self, view: &CanvasView, at: Pos2, start: BrushDimensions, options: &BrushResizeOptions) -> Option<ResizeStep> {
+    pub fn begin(
+        &mut self,
+        view: &CanvasView,
+        at: Pos2,
+        axes: ResizeAxes,
+        start: BrushDimensions,
+        options: &BrushResizeOptions,
+    ) -> Option<ResizeStep> {
+        let _ = axes; // P3(viewport-w2): vp.C5
         self.run = None;
         if !(at.x.is_finite() && at.y.is_finite() && view.zoom.is_finite() && view.zoom > 0.0) {
             return None;
@@ -184,7 +248,8 @@ impl BrushResize {
     /// `diameter = start + 2 d.x`, rounded, clamped to 1 through `max_diameter`; `level = start + d.y * zoom /
     /// travel`, clamped to 0 through 1 and rounded to a whole percent. Non-finite offsets count as 0, a non-finite or
     /// non-positive zoom as 1. Returns `Update` when either value changed, else `None`.
-    pub fn track(&mut self, view: &CanvasView, at: Pos2) -> Option<ResizeStep> {
+    pub fn track(&mut self, view: &CanvasView, at: Pos2, mods: Mods) -> Option<ResizeStep> {
+        let _ = mods; // P3(viewport-w2): vp.C5
         let run = self.run.as_mut()?;
         let now = Self::values(run, view, at);
         if now == run.now {
@@ -196,7 +261,8 @@ impl BrushResize {
 
     /// The release at `at`: [`track`](Self::track)'s values, then `Commit`, with `changed` false when they equal the
     /// start. `None` when no resize runs.
-    pub fn finish(&mut self, view: &CanvasView, at: Pos2) -> Option<ResizeStep> {
+    pub fn finish(&mut self, view: &CanvasView, at: Pos2, mods: Mods) -> Option<ResizeStep> {
+        let _ = mods; // P3(viewport-w2): vp.C5
         let mut run = self.run.take()?;
         run.now = Self::values(&run, view, at);
         Some(run.step(GesturePhase::Commit, run.now))
@@ -239,6 +305,7 @@ impl BrushResize {
             BrushLevel::Hardness => &words.hardness,
             BrushLevel::Opacity => &words.opacity,
             BrushLevel::Density => &words.density,
+            BrushLevel::Flow => &words.flow,
         };
         let pixels = units.pixels(run.now.diameter.round().max(0.0));
         let level = units.text(UnitKind::Percent, run.now.level * PERCENT, 0..=0);

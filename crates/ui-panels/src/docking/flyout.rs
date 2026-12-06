@@ -120,7 +120,7 @@ impl Flyout {
             .resize_edges(free.union(ResizeEdges::TOP).union(ResizeEdges::BOTTOM))
             .dismiss(
                 Dismiss::new()
-                    .outside(if self.auto_collapse { Outside::Close } else { Outside::Keep })
+                    .outside(if self.auto_collapse { Outside::Absorb } else { Outside::Keep })
                     .focus_left(self.auto_collapse)
                     .commands(false),
             )

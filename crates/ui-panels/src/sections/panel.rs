@@ -8,7 +8,7 @@ use super::words::SectionWords;
 use crate::contract::overlay::Popup;
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, FooterRegion, HeaderRegion, LabelScheme, NoValue, Outcome, Pad, PaintUi,
-    Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PastEnd, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
@@ -94,6 +94,12 @@ pub struct Panel<'a> {
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     footer: Option<FooterFn<'a>>,
+    /// A band between the title row (or the top edge) and the scrolling body, outside the scroll view.
+    #[allow(dead_code)] // P3(controls-w5): pp.F1
+    strip: Option<FooterFn<'a>>,
+    /// Whether the header draws its title row: set by `titled` and `band`.
+    #[allow(dead_code)] // P3(controls-w5): pp.F2
+    title_row: bool,
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
     closed: Option<CloseReason>,
@@ -122,6 +128,8 @@ impl<'a> Panel<'a> {
             actions: Vec::new(),
             commands: Vec::new(),
             footer: None,
+            strip: None,
+            title_row: false,
             taken: None,
             menu_opener: None,
             closed: None,
@@ -139,6 +147,7 @@ impl<'a> Panel<'a> {
     #[must_use]
     pub fn titled(mut self) -> Self {
         self.props.header = Some(HeaderRegion::new().rule(self.strength.ruled()).heads(true));
+        self.title_row = true;
         self
     }
 
@@ -169,7 +178,23 @@ impl<'a> Panel<'a> {
     #[must_use]
     pub fn band(mut self, kind: SurfaceKind) -> Self {
         self.props.header = Some(HeaderRegion::new().fill(kind).inset(Pad::Regular));
+        self.title_row = true;
         self
+    }
+
+    /// How far the body's scroll goes past its end ([`PastEnd`]).
+    #[must_use]
+    pub fn past_end(self, past_end: PastEnd) -> Self {
+        let _ = past_end;
+        todo!("ct.C31")
+    }
+
+    /// A band between the title row (or the top edge) and the scrolling body, in the header region outside the scroll
+    /// view.
+    #[must_use]
+    pub fn strip(self, content: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        let _ = content;
+        todo!("pp.F1")
     }
 
     /// The action parts at the end of the header, in reading order.

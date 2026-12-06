@@ -926,6 +926,14 @@ impl<'m> ToolHost<'m> {
         crate::primitives::member_gesture_running(ctx, viewport, canvas)
     }
 
+    /// Hands the held primary press to the tool part of the canvas `canvas`, which is the id of the `Canvas` response
+    /// (`CanvasOutput::response.id`): the rest of the press runs as the selected tool's press from `origin`. Does
+    /// nothing when no press can be handed over.
+    pub fn hand_over_press(ctx: &Context, canvas: Id, origin: Pos2) {
+        let _ = (ctx, canvas, origin);
+        todo!("vp.C7b")
+    }
+
     /// The canvas space the host of `canvas` used in its last pass, `None` before its first.
     pub fn shown_space(ctx: &Context, canvas: Id) -> Option<CanvasSpace> {
         with_session(ctx, state_id(canvas), |state: &mut HostState| state.space)

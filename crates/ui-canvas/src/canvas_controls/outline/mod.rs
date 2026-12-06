@@ -407,7 +407,7 @@ impl SelectionOutline<'_> {
                             points.extend(points.first().copied());
                         }
                         let color = self.color.map_or(style.line.egui(), |color| color.0);
-                        shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color));
+                        shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color, egui::Rect::EVERYTHING)); // P3(viewport-w1): vp.C4b
                     }
                 }
             }

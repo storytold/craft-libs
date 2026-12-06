@@ -165,6 +165,17 @@ impl Outcome for TitleOutput {
     }
 }
 
+/// How a title row's gate looks: the check box lead, or an end switch that only it flips (a title click still folds).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GateLook {
+    /// A check box lead.
+    #[default]
+    Check,
+    /// A switch at the end of the row.
+    Switch,
+}
+
 enum Lead<'a> {
     None,
     Disclosure(Bind<'a, bool>),
@@ -251,6 +262,9 @@ pub struct TitleRow<'a> {
     /// Whether the gate's value is mixed: the check box lead shows the mixed face.
     #[prop]
     gate_mixed: bool,
+    /// How the gate looks.
+    #[allow(dead_code)] // P3(controls-w5): ct.C29
+    gate_look: GateLook,
     /// Whether the action parts are framed squares: an outlined standard-size icon button, centered on the row, that
     /// shows its edge at rest. A dialog's title row frames its close action.
     #[prop]
@@ -290,6 +304,7 @@ impl<'a> TitleRow<'a> {
             handle: false,
             lead: Lead::None,
             gate_mixed: false,
+            gate_look: GateLook::default(),
             framed_actions: false,
             actions: Vec::new(),
             commands: Vec::new(),
@@ -305,6 +320,14 @@ impl<'a> TitleRow<'a> {
     pub fn gate(mut self, gate: Bind<'a, bool>) -> Self {
         self.lead = Lead::Check(gate);
         self
+    }
+
+    /// How the gate looks: `Switch` makes it an end switch that alone flips the gate, while a title click still folds;
+    /// `Check` (the default) keeps the check box lead.
+    #[must_use]
+    pub fn gate_look(self, look: GateLook) -> Self {
+        let _ = look;
+        todo!("ct.C29")
     }
 
     /// A disclosure lead bound to the container's open state.

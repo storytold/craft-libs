@@ -266,6 +266,9 @@ pub struct SplitAreaOutput<P> {
     /// The path of the split whose divider was double-clicked this pass (`vec![]` for a pair); the host sets the
     /// default back. No layout edit is made.
     pub reset: Option<Vec<bool>>,
+    /// The state the divider's fold button asked for this pass (`fold_second`): `Some(true)` folds the second body,
+    /// `Some(false)` unfolds it; the host hands it back in the next pass.
+    pub fold: Option<bool>,
 }
 
 /// The first body's share of a pair's room when its layout holds none: an even split.
@@ -344,6 +347,15 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         key.feed_hash(&bodies);
         let root = Node::split(axis, size, Node::tabs(vec![bodies.0], 0), Node::tabs(vec![bodies.1], 0));
         Self::new(label, Bind::given(Layout::new(Some(root), Vec::new())), rules, key.finish())
+    }
+
+    /// A named option on the two-body [`pair`](SplitArea::pair): the divider handle carries a fold button named for
+    /// `pane` that folds or unfolds the second body. `folded` is the state the host holds; the area reports the state
+    /// asked for in [`SplitAreaOutput::fold`]. Folded, the second body takes no room and the divider stays as the handle.
+    #[must_use]
+    pub fn fold_second(self, folded: bool, pane: impl Into<Label>) -> Self {
+        let _ = (folded, pane.into());
+        todo!("ct.C40")
     }
 
     /// The frames of this run (`SplitArea::frames`), else the ones derived for the caller's revision of `layout` in
@@ -615,7 +627,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                 Some((path, rect, crate::runtime::access::sub_node_id(cx.core.id, part)))
             })
             .collect();
-        SplitAreaOutput { edit: cx.edit_response(), dividers, reset: self.reset }
+        SplitAreaOutput { edit: cx.edit_response(), dividers, reset: self.reset, fold: None }
     }
 }
 
