@@ -114,7 +114,9 @@ pub struct Slider<'a> {
     #[prop]
     thumb: SliderThumb,
     hide_empty_thumb: bool,
-    /// A SliderField's wrapping range: the range's end and its start are the same value.
+    /// The range's end and its start are the same value (a hue): a host that writes the end back as the start has not
+    /// changed the value under a drag.
+    #[prop(vis = "pub(crate)")]
     wraps: bool,
     marks: Marks,
     /// The change of one wheel notch where it is coarser than the step (an offset of 0.0001 steps that wants 0.01 a
@@ -228,13 +230,6 @@ impl<'a> Slider<'a> {
     /// Keep the track when a disabled composite supplies no display value.
     pub(crate) fn hide_empty_thumb(mut self) -> Self {
         self.hide_empty_thumb = true;
-        self
-    }
-
-    /// The range's end and its start are the same value (a hue): a host that writes the end back as the start has not
-    /// changed the value under a drag.
-    pub(crate) fn wraps(mut self, on: bool) -> Self {
-        self.wraps = on;
         self
     }
 
