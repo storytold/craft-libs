@@ -177,8 +177,10 @@ fn a_claim_narrower_than_a_pane_keeps_the_resting_layout_of_its_neighbours() {
     let canvas_frames = |list: &craft_ui::docking::tree::Frames<'_, usize>| {
         list.groups.iter().filter(|group| !group.is_dock()).map(|group| group.rect).collect::<Vec<_>>()
     };
-    let resting = frames(&layout(rail), room, &sizes, &base, false);
+    let (rail_layout, wide_layout) = (layout(rail), layout(175.0));
+    let resting = frames(&rail_layout, room, &sizes, &base, false);
     let claim = |edge| (edge == DockEdge::End).then_some(rail);
-    let revealed = frames(&layout(175.0), room, &sizes, &base.dock_claim_width(&claim), false);
+    let rules = base.dock_claim_width(&claim);
+    let revealed = frames(&wide_layout, room, &sizes, &rules, false);
     assert_eq!(canvas_frames(&revealed), canvas_frames(&resting), "the canvas keeps its resting rect while the end dock is revealed");
 }
