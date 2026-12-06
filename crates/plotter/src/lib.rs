@@ -11,8 +11,8 @@
 //! writing a program to it and polling for replies are the caller's business, and so is what a
 //! particular machine can do (cutting area, force range, which tools it holds).
 //!
-//! Input is not trusted. A job is bounded by [`MAX_OPERATIONS`], [`MAX_POINTS`], [`MAX_PASSES`]
-//! and [`MAX_OVERCUT_MM`], and must be finite; a reply is read only up to
+//! Input is not trusted. A job is bounded by [`MAX_OPERATIONS`], [`MAX_POINTS`], [`MAX_PASSES`],
+//! [`MAX_OVERCUT_MM`] and [`MAX_ACCELERATION`], and must be finite; a reply is read only up to
 //! [`gpgl::silhouette::MAX_REPLY_LEN`] bytes. Nothing here panics.
 //!
 //! Depends on no other Craft crate. Where the protocol facts come from is in the README.
@@ -33,6 +33,9 @@ pub const MAX_PASSES: u8 = 10;
 pub const MAX_OPERATIONS: usize = 64;
 /// Largest line-segment overcut at sharp corners, mm.
 pub const MAX_OVERCUT_MM: f64 = 2.0;
+/// Largest acceleration step an operation may ask for. This is the crate's own bound on input;
+/// what a particular machine takes is the caller's to check.
+pub const MAX_ACCELERATION: u32 = 10;
 
 /// Why a job was refused. Nothing is encoded from a refused job.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -47,6 +50,18 @@ pub enum Error {
     Overcut(f64),
     #[error("a coordinate, offset or setting is not finite")]
     NotFinite,
+    #[error("acceleration {0} outside 1..={MAX_ACCELERATION}")]
+    Acceleration(u32),
+    #[error("blade offset {0} mm outside 0..={max}", max = hpgl::MAX_BLADE_OFFSET_MM)]
+    BladeOffset(f64),
+    #[error("media feed {0} mm outside 0..={max}", max = hpgl::MAX_FEED_MM)]
+    Feed(f64),
+    #[error("band length {0} mm outside 0..={max}", max = hpgl::MAX_FEED_MM)]
+    Band(f64),
+    #[error("{0} bands exceeds the {max} cap", max = hpgl::MAX_BANDS)]
+    TooManyBands(usize),
+    #[error("{0} points added at band edges exceeds the {MAX_POINTS} cap")]
+    TooManyBandPoints(usize),
 }
 
 /// A polyline in mm, `(x right, y down)`.
@@ -62,6 +77,9 @@ pub struct ToolSettings {
     pub force: Option<u32>,
     /// Speed in the device's own steps.
     pub speed: Option<u32>,
+    /// Acceleration in the device's own steps, 1..=[`MAX_ACCELERATION`] (HP-GL `AS`; the other
+    /// languages do not send it).
+    pub acceleration: Option<u32>,
     /// Trace each path this many times, back to back (0 counts as 1; at most [`MAX_PASSES`]).
     pub passes: u8,
     /// Blade depth 0..10 for a blade the machine adjusts itself (Silhouette `TF`, holder 1 only).
@@ -81,6 +99,7 @@ impl Default for ToolSettings {
         ToolSettings {
             force: None,
             speed: None,
+            acceleration: None,
             passes: 1,
             depth: None,
             overcut_mm: 0.0,
@@ -163,6 +182,9 @@ impl Job {
             }
             if s.overcut_mm.is_nan() || s.overcut_mm > MAX_OVERCUT_MM {
                 return Err(Error::Overcut(s.overcut_mm));
+            }
+            if let Some(a) = s.acceleration.filter(|a| !(1..=MAX_ACCELERATION).contains(a)) {
+                return Err(Error::Acceleration(a));
             }
             finite &= [s.overcut_mm, s.blade_offset_mm, s.sharpen_start_mm, s.sharpen_end_mm].iter().all(|v| v.is_finite());
             for path in &op.paths {
@@ -269,6 +291,48 @@ pub fn overcut_path(path: &[(f64, f64)], o: f64) -> Path {
         }
     }
     out
+}
+
+/// The runs of `path` inside the band `y0 <= y <= y1` (y down, mm), and how many points were made
+/// at the band's edges. A segment lying on the lower edge `y1` belongs to the next band unless
+/// `last`, so a line along a band edge is traced once. A run that only touches an edge is dropped.
+pub fn clip_band(path: &[(f64, f64)], y0: f64, y1: f64, last: bool) -> (Vec<Path>, usize) {
+    let mut runs: Vec<Path> = Vec::new();
+    let mut made = 0usize;
+    // Whether the last run ends at the end of the previous segment, so the next piece continues it.
+    let mut open = false;
+    for pair in path.windows(2) {
+        let &[a, b] = pair else { continue };
+        // Half differences: finite for any finite coordinates, where a whole difference can overflow.
+        let half = |p: f64, q: f64| q * 0.5 - p * 0.5;
+        let (hx, hy) = (half(a.0, b.0), half(a.1, b.1));
+        let (t0, t1) = if hy == 0.0 {
+            if y0 <= a.1 && (a.1 < y1 || (last && a.1 <= y1)) { (0.0, 1.0) } else { (1.0, 0.0) }
+        } else {
+            let (ta, tb) = (half(a.1, y0) / hy, half(a.1, y1) / hy);
+            (ta.min(tb).max(0.0), ta.max(tb).min(1.0))
+        };
+        if t0 >= t1 {
+            open = false;
+            continue;
+        }
+        let at = |t: f64| {
+            if t <= 0.0 {
+                a
+            } else if t >= 1.0 {
+                b
+            } else {
+                (a.0 + hx * t + hx * t, a.1 + hy * t + hy * t)
+            }
+        };
+        made += usize::from(t0 > 0.0) + usize::from(t1 < 1.0);
+        match runs.last_mut() {
+            Some(run) if open && t0 <= 0.0 => run.push(at(t1)),
+            _ => runs.push(vec![at(t0), at(t1)]),
+        }
+        open = t1 >= 1.0;
+    }
+    (runs, made)
 }
 
 /// Millimetres to a language's integer device units, rounded.
@@ -514,6 +578,37 @@ mod tests {
         assert_eq!(j.check(), Err(Error::Overcut(MAX_OVERCUT_MM + 0.01)));
         j.operations[0].settings.overcut_mm = f64::NAN;
         assert!(matches!(j.check(), Err(Error::Overcut(_))));
+
+        let mut j = job(vec![square()]);
+        j.operations[0].settings.acceleration = Some(MAX_ACCELERATION);
+        assert_eq!(j.check(), Ok(()));
+        j.operations[0].settings.acceleration = Some(MAX_ACCELERATION + 1);
+        assert_eq!(j.check(), Err(Error::Acceleration(MAX_ACCELERATION + 1)));
+        j.operations[0].settings.acceleration = Some(0);
+        assert_eq!(j.check(), Err(Error::Acceleration(0)));
+    }
+
+    #[test]
+    fn clip_band_keeps_the_runs_inside_and_cuts_an_edge_line_once() {
+        // A zigzag down through the band 5..=15: entering and leaving make one point each.
+        let zig = vec![(0.0, 0.0), (10.0, 10.0), (20.0, 20.0)];
+        assert_eq!(clip_band(&zig, 5.0, 15.0, false), (vec![vec![(5.0, 5.0), (10.0, 10.0), (15.0, 15.0)]], 2));
+        // Out, in, out again: two runs.
+        let wave = vec![(0.0, 0.0), (0.0, 10.0), (10.0, 0.0), (10.0, 10.0)];
+        assert_eq!(clip_band(&wave, 5.0, 20.0, false), (vec![vec![(0.0, 5.0), (0.0, 10.0), (5.0, 5.0)], vec![(10.0, 5.0), (10.0, 10.0)]], 3));
+        // A line along the edge between two bands is the lower band's; the last band keeps its own.
+        let edge = vec![(0.0, 10.0), (5.0, 10.0)];
+        assert_eq!(clip_band(&edge, 0.0, 10.0, false).0, Vec::<Path>::new());
+        assert_eq!(clip_band(&edge, 10.0, 20.0, false).0, vec![edge.clone()]);
+        assert_eq!(clip_band(&edge, 0.0, 10.0, true).0, vec![edge.clone()]);
+        // Touching an edge at one point traces nothing.
+        assert_eq!(clip_band(&[(0.0, 0.0), (0.0, 5.0)], 5.0, 10.0, false), (vec![], 0));
+        // Coordinates whose difference overflows still cross the band where they should.
+        let wide = [(-1e308, -1e308), (1e308, 1e308)];
+        let (runs, made) = clip_band(&wide, 0.0, 1e307, false);
+        assert_eq!((runs.len(), made), (1, 2));
+        assert_eq!(runs[0][0], (0.0, 0.0));
+        assert!(runs[0][1].0.is_finite() && (runs[0][1].0 - 1e307).abs() < 1e293);
     }
 
     #[test]
