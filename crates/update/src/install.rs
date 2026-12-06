@@ -437,27 +437,40 @@ pub fn available_kinds() -> Vec<PackageKind> {
 /// or GitHub's per-file digest, else the release's `SHA256SUMS.txt`. A release with neither is
 /// refused before anything is fetched: a file nothing vouches for is never installed (#90).
 pub(crate) fn download(release: &Release, asset: &Asset, job: &mut Job<'_>) -> Result<PathBuf, String> {
+    let dest = download_path(job.paths, asset);
+    download_to(release, asset, &dest, job.http, job.stop, job.phase)?;
+    Ok(dest)
+}
+
+/// Same published-download check for a caller that owns a separate staging destination.
+pub(crate) fn download_to(
+    release: &Release,
+    asset: &Asset,
+    dest: &Path,
+    http: &Http,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+) -> Result<String, String> {
     if !release::valid_file_name(&asset.name) {
         return Err("the release has an unexpected file name".into());
     }
     let sha = match &asset.sha256 {
         Some(s) => Some(s.clone()),
-        None => published_checksum(release, asset, job.http)?,
+        None => published_checksum(release, asset, http)?,
     };
-    let Some(sha) = sha else {
+    let Some(mut sha) = sha else {
         return Err(format!(
             "the release publishes no checksum for {}, so it can't be verified and wasn't installed. Try again later, or report it on GitHub.",
             asset.name
         ));
     };
-    let dest = download_path(job.paths, asset);
-    let phase = &mut *job.phase;
-    job.http.download(&asset.url, &dest, asset.size, &sha, job.stop, &mut |t| match t {
+    http.download(&asset.url, dest, asset.size, &sha, stop, &mut |t| match t {
         Transfer::Bytes { done, total } => phase(JobPhase::Downloading { done, total }),
         Transfer::Reconnecting { done, total } => phase(JobPhase::Reconnecting { done, total }),
     })?;
-    (job.phase)(JobPhase::Verifying);
-    Ok(dest)
+    phase(JobPhase::Verifying);
+    sha.make_ascii_lowercase();
+    Ok(sha)
 }
 
 /// The file's line in the release's `SHA256SUMS.txt`. `Ok(None)` only when the release really
