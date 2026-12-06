@@ -1742,6 +1742,7 @@ dependencies = [
  "craft-ai-core",
  "craft-android-res",
  "craft-anicraft-format",
+ "craft-asr",
  "craft-assuan",
  "craft-atomic",
  "craft-audio",
