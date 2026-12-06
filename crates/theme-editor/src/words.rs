@@ -14,6 +14,12 @@ pub fn summary(mode: Mode, contrast: Contrast, count: usize) -> String {
     }
 }
 
+/// "Dark: checking…" while the contrast sweep of the shown draft runs.
+pub fn checking(mode: Mode) -> String {
+    let name = if mode == Mode::Light { "Light" } else { "Dark" };
+    format!("{name}: checking…")
+}
+
 /// The token's group as in `ColorTokens`: its first path segment.
 pub(crate) fn group_of(token: ColorToken) -> &'static str {
     let path = token.path();

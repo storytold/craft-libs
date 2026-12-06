@@ -1,6 +1,6 @@
 [package]
 name = "craft-theme-editor"
-description = "The theme editor's panels: the token browser, token detail, problems list and app size overrides over an explained theme."
+description = "The theme editor: editing sessions of themes with undo and drafts kept across runs, and the panels (token browser, token detail, problems list, app size overrides) over an explained theme."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,12 +20,22 @@ screen-testing = ["craft-ui/testing"]
 
 [dependencies]
 craft-behavior = { workspace = true }
+craft-host = { workspace = true }
 craft-theme = { workspace = true }
+craft-theme-store = { workspace = true }
+craft-tracked = { workspace = true }
 craft-ui = { workspace = true }
 egui = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# The drafts' recovery store and autosave timer.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-platform = { workspace = true, default-features = false }
 
 [dev-dependencies]
 craft-ui = { workspace = true, features = ["suite"] }
+tempfile = "3"
 
 [lints]
 workspace = true

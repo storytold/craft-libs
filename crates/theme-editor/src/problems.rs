@@ -1,22 +1,26 @@
 //! The Problems view: the contrast pairs the subject theme falls short on.
 //!
-//! The sweep ([`craft_theme::report::contrast_report`]) resolves the theme for every mode, contrast and size.
-//! Standard contrast reports pairs as warnings (below their minimum); High contrast must meet every minimum, so its
-//! pairs are errors.
+//! The list is the explanation's warnings for the shown appearance, current as soon as the draft is. The count line of
+//! each mode comes from the sweep ([`craft_theme::report::contrast_report`]), which resolves the theme for every mode,
+//! contrast and size: a background job keyed by the draft, so a newer draft drops the older job. Standard contrast
+//! reports pairs as warnings (below their minimum); High contrast must meet every minimum, so its pairs are errors.
 
 use super::chip::pair;
 use super::subject::{Pick, ThemeSubject};
-use super::words::summary;
+use super::words::{checking, summary};
 use craft_behavior::{Selection, SelectionChange};
-use craft_theme::report::ContrastReport;
-use craft_theme::{Appearance, ColorToken, Contrast, ContrastCheck, Explained, Mode, Variants};
-use craft_ui::contract::{Bind, CollectionEvent, Pattern, Show as _, ShowCollection as _, ShowContainer as _, WordSetCx as _};
+use craft_theme::report::{ContrastReport, contrast_report};
+use craft_theme::{Appearance, ColorToken, Contrast, ContrastCheck, Explained, Mode, ThemeDef, Variants};
+use craft_ui::contract::{
+    Bind, CollectionEvent, Job, MemoKey, Pattern, Pending, Show as _, ShowCollection as _, ShowContainer as _, Tracked, WordSetCx as _,
+};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{Finding, Findings, FindingsList, FindingsSummary, FindingsWords, Severity, ThumbSize};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::TypeRole;
 use egui::Ui;
+use std::sync::Arc;
 
 /// The row selected, by its pair so that it survives a new report.
 #[derive(Clone, Default)]
@@ -33,31 +37,27 @@ pub struct ProblemsOutput {
 }
 
 /// The pairs below their minimum in the shown appearance, with a count line per mode of the theme and the list of
-/// pairs. Selecting or activating a pair reports its foreground token.
+/// pairs. Selecting or activating a pair reports its foreground token. A count line reads "checking" until the sweep of
+/// the shown draft has finished.
 #[derive(Pattern)]
 pub struct Problems<'a> {
-    report: &'a ContrastReport,
     explained: &'a Explained,
-    variants: Variants,
+    theme: &'a Tracked<Arc<ThemeDef>>,
     appearance: Appearance,
 }
 
 impl<'a> Problems<'a> {
-    /// The problems of `subject` in `report`, with the colours of `explained`.
-    pub fn new(report: &'a ContrastReport, explained: &'a Explained, subject: &ThemeSubject<'_>) -> Self {
-        Problems { report, explained, variants: subject.theme.variants, appearance: subject.appearance }
-    }
-
-    /// The warnings of the shown mode, contrast and size.
-    fn warnings(&self) -> &'a [ContrastCheck] {
-        warnings_of(self.report, self.appearance.mode, self.appearance)
+    /// The problems of `subject`, with the warnings and colours of `explained`, its explanation.
+    pub fn new(explained: &'a Explained, subject: &ThemeSubject<'a>) -> Self {
+        Problems { explained, theme: subject.theme, appearance: subject.appearance }
     }
 
     /// Shows the view across the room offered.
     pub fn show(self, ui: &mut Ui) -> ProblemsOutput {
+        let Problems { explained, theme, appearance } = self;
         let mut out = ProblemsOutput::default();
-        let warnings = self.warnings();
-        let severity = if self.appearance.contrast == Contrast::High { Severity::Error } else { Severity::Warning };
+        let warnings = explained.resolved.warnings.as_slice();
+        let severity = if appearance.contrast == Contrast::High { Severity::Error } else { Severity::Warning };
         let findings: Vec<Finding> = warnings
             .iter()
             .enumerate()
@@ -68,10 +68,18 @@ impl<'a> Problems<'a> {
             .collect();
         Stack::new()
             .fill()
-            .header(|ui, _| {
-                for &mode in modes(self.variants) {
-                    let count = warnings_of(self.report, mode, self.appearance).len();
-                    Text::new(summary(mode, self.appearance.contrast, count)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            .header(|ui, cx| {
+                let swept = Arc::clone(&**theme);
+                let report = match cx.pending(MemoKey::of(&theme), move || Job::new(move |_, _| Ok::<_, ()>(Arc::new(contrast_report(&swept))))) {
+                    Pending::Ready(report) => Some(Arc::clone(report)),
+                    _ => None,
+                };
+                for &mode in modes(theme.variants) {
+                    let line = match &report {
+                        Some(report) => summary(mode, appearance.contrast, warnings_of(report, mode, appearance).len()),
+                        None => checking(mode),
+                    };
+                    Text::new(line).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                 }
                 FindingsSummary::new(&findings).show(ui);
             })
@@ -88,7 +96,7 @@ impl<'a> Problems<'a> {
                         match warnings.get(at) {
                             Some(check) => row.thumb(
                                 ThumbSize::Small,
-                                pair(self.explained.resolved.tokens.color(check.fg), self.explained.resolved.tokens.color(check.bg)),
+                                pair(explained.resolved.tokens.color(check.fg), explained.resolved.tokens.color(check.bg)),
                             ),
                             None => row,
                         }
