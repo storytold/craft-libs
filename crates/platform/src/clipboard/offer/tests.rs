@@ -172,6 +172,20 @@ fn svg_and_pdf_are_found_on_offer() {
     assert!(offered_has(&names(&["image/png"]), PNG));
 }
 
+// EMF and EPS on offer are found by their MIME types on Linux and the BSDs, as the read that takes them finds them, so
+// a deferred read picks them.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn emf_and_eps_are_found_on_offer() {
+    use super::unix::offered_has;
+    use crate::clipboard::types::{EMF, EPS};
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let offered = names(&["TARGETS", "Application/PostScript", "UTF8_STRING"]);
+    assert!(offered_has(&offered, EPS));
+    assert!(!offered_has(&offered, EMF));
+    assert!(offered_has(&names(&["image/emf"]), EMF));
+}
+
 // A read finds the name an offer lists in any letter case, as discovery does, and reads it by the source's spelling.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
