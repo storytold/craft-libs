@@ -25,7 +25,7 @@ struct Seen {
 }
 
 /// A panel with jump tabs over four sections, the section at each index holding that many `rows`.
-fn jumping(rows: [usize; 4], seen: &Seen, diag: &'static str) -> Fixture {
+fn jumping(rows: [usize; 4], seen: &Seen) -> Fixture {
     let seen = seen.clone();
     Fixture::new(move |ui| {
         let sections: Vec<JumpSection<u8>> = (0_u8..)
@@ -36,12 +36,7 @@ fn jumping(rows: [usize; 4], seen: &Seen, diag: &'static str) -> Fixture {
         let pass = ui.ctx().current_pass_index();
         Panel::new("Properties")
             .strip(|ui, cx| {
-                let keys: Vec<u8> = sections.iter().map(|section| section.key).collect();
-                let (in_view, position) = (cx.child_at_view_start(&keys), cx.scroll_position());
                 let out = JumpTabs::new(&sections).label("Sections").show(ui, cx);
-                if out.lit.is_none() || out.jumped.is_some() {
-                    eprintln!("DIAG {diag}: pass {pass} in_view {in_view:?} position {position:?} lit {:?} jumped {:?}", out.lit, out.jumped);
-                }
                 seen.lit.set(out.lit);
                 if let Some(key) = out.jumped {
                     seen.jumps.borrow_mut().push((pass, key));
@@ -74,7 +69,7 @@ fn named(fixture: &Fixture, role: Role, name: &str) -> Option<Target> {
 #[trial]
 fn a_jump_tab_reveals_its_section_and_stays_lit_until_the_view_moves() {
     let seen = Seen::default();
-    let mut fixture = jumping([10; 4], &seen, "a_jump_tab_reveals_its_section_and_stays_lit_until_the_view_moves");
+    let mut fixture = jumping([10; 4], &seen);
     fixture.room(vec2(320.0, 240.0)).settle();
     assert_eq!(seen.lit.get(), Some(0), "at rest the first section is lit");
     let top = named(&fixture, Role::HEADING, "Layout").expect("the first section shows").rect.min.y;
@@ -110,7 +105,7 @@ fn a_jump_tab_reveals_its_section_and_stays_lit_until_the_view_moves() {
 #[trial]
 fn a_clicked_tab_whose_section_cannot_reach_the_view_start_stays_lit() {
     let seen = Seen::default();
-    let mut fixture = jumping([10, 10, 1, 1], &seen, "a_clicked_tab_whose_section_cannot_reach_the_view_start_stays_lit");
+    let mut fixture = jumping([10, 10, 1, 1], &seen);
     fixture.room(vec2(320.0, 400.0)).settle();
     let heading = named(&fixture, Role::HEADING, "Layout").expect("the first section shows").rect;
     let (top, body) = (heading.min.y, heading.center());
