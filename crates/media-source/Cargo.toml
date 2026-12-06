@@ -12,6 +12,9 @@ workspace = true
 
 [features]
 y4m = ["dep:craft-y4m"]
+# MPEG-1 and MPEG-2 video elementary streams (`.m2v`, `.m1v`, `.mpv`): craft-media's MPEG-2 Systems
+# reader indexes them and craft-video's MPEG video decoder decodes them.
+mpeg-es = ["craft-media/mpegts", "craft-video/mpeg2-decode"]
 
 [dependencies]
 craft-audio = { workspace = true }
@@ -25,6 +28,9 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# FFV1 round trips for the decoded-picture conversion's tests.
-craft-video = { workspace = true, features = ["ffv1"] }
+# ffmpeg discovery and the hostile-input hammer, for the MPEG elementary stream tests.
+craft-media-testkit = { workspace = true }
+# FFV1 round trips for the decoded-picture conversion's tests; the MPEG-2 encoder writes the
+# elementary streams the MPEG tests read when ffmpeg is not installed.
+craft-video = { workspace = true, features = ["ffv1", "mpeg2-encode"] }
 serde_json = { workspace = true }
