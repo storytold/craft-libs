@@ -116,6 +116,8 @@ pub use props::{Common, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, Toolti
 pub use registry::{CollectionEntry, ContainerEntry, Exemption, LeafEntry, PatternKind, PatternProbe, Probe, Registration, ShowEntry};
 pub use sampler::{CanvasGesture, Sampler};
 pub use settle::SettleCx;
+#[doc(hidden)]
+pub use steps::scrub_press_blocked as edit_target_press_blocked;
 pub use text::{EDIT_MENU, drafts_parse, retire_drafts, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 
@@ -460,6 +462,12 @@ pub trait Component: Meta + Sized {
         Vec2::ZERO
     }
 
+    /// Whether the component takes no space and skips painting, accessibility and interaction, including at an explicit rect.
+    /// Collection items ignore this method, regardless of `Collection::MEMBERS`.
+    fn inert(&self) -> bool {
+        false
+    }
+
     /// The axis along which the component takes all the room the flow offers when that is more than it measured,
     /// as a container with `Sizing::Fill` does: the width when its caller set `Sizing::FillWidth` (a search field
     /// before a count) or `Sizing::Fill` (which takes the height as well). A component that fills by what it is
@@ -662,6 +670,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// A one-shot request to scroll an item into view.
     fn reveal(&self) -> Option<&Self::Key> {
+        None
+    }
+
+    /// A one-shot request to move the lead to an item, taken before the pass's keys act on the lead. It does not scroll
+    /// and reports no lead move. A disabled item or a section header is not taken. The bound keyboard lead, when the
+    /// collection has one, takes precedence.
+    fn lead_to(&self) -> Option<&Self::Key> {
         None
     }
 
