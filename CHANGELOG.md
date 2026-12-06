@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-text: look-around and back-references in find
+
+- A regular expression with look-around (`(?=…)`, `(?!…)`, `(?<=…)`, `(?<!…)`) or back-references (`\1`,
+  `\k<name>`), which the linear-time engine refuses, compiles to fancy-regex's backtracking engine, stopped after
+  `BACKTRACK_LIMIT` steps; every other expression keeps the linear-time engine. Case folding, groups and replacements
+  work with both.
+- `FindPattern::try_find_all` says when the backtracking engine gave up (`RegexError::TooComplex`); `find_all` keeps
+  the matches found until then.
+- `(?R)` is refused (`RegexError::Recursion`): both engines read it as the CRLF flag and matched something else.
+- `\K` and `\G` are refused (`RegexError::Unsupported`), so a replacement never gets empty groups for a match that
+  depends on where the search started.
+- Words: `find.regexRecursion` and `find.regexTooComplex`; `find.regexUnsupported` now says "This kind of
+  expression is not supported".
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved

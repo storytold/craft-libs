@@ -14,6 +14,10 @@ pub const SECTION_MARK: char = '\u{1D}';
 /// allows 1024).
 pub const MAX_PATTERN: usize = 1024;
 
+/// The steps the backtracking engine (expressions with look-around or back-references) may take
+/// for one search before it gives up with [`RegexError::TooComplex`].
+pub const BACKTRACK_LIMIT: usize = 1_000_000;
+
 /// The largest count in a wildcard `{n,m}`.
 pub const MAX_COUNT: u32 = 1000;
 
@@ -103,8 +107,15 @@ pub enum RegexError {
     BadEscape,
     /// A group name that is empty, repeated or not a name.
     BadGroupName,
-    /// Back-references (`\1`) and look-around, which the linear-time engine leaves out.
+    /// What neither engine reads (a back-reference to a group that is not there, an unknown
+    /// look-around form).
     Unsupported,
+    /// `(?R)`: recursion, which neither engine has (both would read it as the CRLF flag and
+    /// match something else).
+    Recursion,
+    /// The expression backtracks too much on this text (look-around and back-references use a
+    /// backtracking engine, stopped after [`BACKTRACK_LIMIT`] steps).
+    TooComplex,
     /// A flag group (`(?i)`) the engine does not read.
     BadFlag,
     /// The expression is too big or too deeply nested to compile.
@@ -181,7 +192,15 @@ pub struct FindPattern {
     expression: Option<String>,
     /// The pattern can match a paragraph mark, so the app must search across paragraphs.
     spans_paragraphs: bool,
-    regex: Option<regex::Regex>,
+    regex: Option<Engine>,
+}
+
+/// The engine an expression compiled to: the linear-time one, or the backtracking one for
+/// look-around and back-references.
+#[derive(Clone, Debug)]
+enum Engine {
+    Linear(regex::Regex),
+    Backtracking(fancy_regex::Regex),
 }
 
 impl FindPattern {
@@ -255,27 +274,62 @@ impl FindPattern {
     /// (PdfCraft caps a page at its `limit` so a one-letter search can't build millions).
     // pdfcraft: crates/render/src/text.rs:142 `find_opts_limited`; wordcraft:
     // crates/engine/src/cmd/find_pattern.rs:142 (the compiled expression's use).
+    ///
+    /// An expression with look-around or back-references that backtracks too much stops at the
+    /// matches found so far: [`try_find_all`](Self::try_find_all) says when it did.
     pub fn find_all(&self, text: &str, limit: usize) -> Vec<Range<usize>> {
-        if limit == 0 {
-            return Vec::new();
+        self.find_until(text, limit).0
+    }
+
+    /// [`find_all`](Self::find_all), or [`RegexError::TooComplex`] when the backtracking engine
+    /// gave up before the end of `text` (its matches would be incomplete).
+    pub fn try_find_all(&self, text: &str, limit: usize) -> Result<Vec<Range<usize>>, FindError> {
+        match self.find_until(text, limit) {
+            (_, Some(error)) => Err(error),
+            (found, None) => Ok(found),
         }
-        if let Some(regex) = &self.regex {
-            let mut chars_before = 0;
-            let mut byte = 0;
-            let mut out = Vec::new();
-            for found in regex.find_iter(text).filter(|m| !m.is_empty()) {
-                chars_before += text.get(byte..found.start()).map_or(0, |s| s.chars().count());
-                let length = found.as_str().chars().count();
-                out.push(chars_before..chars_before + length);
-                chars_before += length;
-                byte = found.end();
-                if out.len() == limit {
-                    break;
+    }
+
+    /// The matches, and the error that stopped the search early.
+    fn find_until(&self, text: &str, limit: usize) -> (Vec<Range<usize>>, Option<FindError>) {
+        if limit == 0 {
+            return (Vec::new(), None);
+        }
+        let mut chars_before = 0;
+        let mut byte = 0;
+        let mut out = Vec::new();
+        let mut push = |start: usize, end: usize| {
+            chars_before += text.get(byte..start).map_or(0, |s| s.chars().count());
+            let length = text.get(start..end).map_or(0, |s| s.chars().count());
+            out.push(chars_before..chars_before + length);
+            chars_before += length;
+            byte = end;
+            out.len() == limit
+        };
+        match &self.regex {
+            Some(Engine::Linear(regex)) => {
+                for found in regex.find_iter(text).filter(|m| !m.is_empty()) {
+                    if push(found.start(), found.end()) {
+                        break;
+                    }
                 }
             }
-            return out;
+            Some(Engine::Backtracking(regex)) => {
+                for found in regex.find_iter(text) {
+                    match found {
+                        Ok(m) if m.start() == m.end() => {}
+                        Ok(m) => {
+                            if push(m.start(), m.end()) {
+                                break;
+                            }
+                        }
+                        Err(_) => return (out, Some(FindError::Regex(RegexError::TooComplex))),
+                    }
+                }
+            }
+            None => return (self.find_plain(text, limit), None),
         }
-        self.find_plain(text, limit)
+        (out, None)
     }
 
     /// One page's matches for `FindMatches::set_page`: [`find_all`](Self::find_all) with
@@ -290,8 +344,12 @@ impl FindPattern {
     /// The names of the pattern's named groups with their group numbers, in group order. Plain
     /// patterns have none. `resolve_group_names` takes [`group_index`](Self::group_index).
     pub fn group_names(&self) -> Vec<(usize, &str)> {
-        let Some(regex) = &self.regex else { return Vec::new() };
-        regex.capture_names().enumerate().filter_map(|(index, name)| name.map(|name| (index, name))).collect()
+        let names: Box<dyn Iterator<Item = Option<&str>>> = match &self.regex {
+            Some(Engine::Linear(regex)) => Box::new(regex.capture_names()),
+            Some(Engine::Backtracking(regex)) => Box::new(regex.capture_names()),
+            None => return Vec::new(),
+        };
+        names.enumerate().filter_map(|(index, name)| name.map(|name| (index, name))).collect()
     }
 
     /// The number of the group named `name`, if the pattern has one.
@@ -303,15 +361,24 @@ impl FindPattern {
     /// for a group that took part in no match. Plain patterns have group 0 only.
     pub fn groups(&self, text: &str, found: Range<usize>) -> Vec<Option<Range<usize>>> {
         let whole = vec![Some(found.clone())];
-        let Some(regex) = &self.regex else { return whole };
         let to_byte = |char_index: usize| text.char_indices().nth(char_index).map_or(text.len(), |(b, _)| b);
         let (start, end) = (to_byte(found.start), to_byte(found.end));
-        let Some(captures) = regex.captures_at(text, start) else { return whole };
-        if captures.get(0).is_none_or(|m| m.start() != start || m.end() != end) {
+        let bytes: Vec<Option<(usize, usize)>> = match &self.regex {
+            Some(Engine::Linear(regex)) => match regex.captures_at(text, start) {
+                Some(captures) => captures.iter().map(|g| g.map(|m| (m.start(), m.end()))).collect(),
+                None => return whole,
+            },
+            Some(Engine::Backtracking(regex)) => match regex.captures_from_pos(text, start) {
+                Ok(Some(captures)) => captures.iter().map(|g| g.map(|m| (m.start(), m.end()))).collect(),
+                _ => return whole,
+            },
+            None => return whole,
+        };
+        if bytes.first().copied().flatten() != Some((start, end)) {
             return whole;
         }
         let to_char = |byte: usize| text.get(..byte).map_or(0, |s| s.chars().count());
-        captures.iter().map(|group| group.map(|m| to_char(m.start())..to_char(m.end()))).collect()
+        bytes.into_iter().map(|group| group.map(|(s, e)| to_char(s)..to_char(e))).collect()
     }
 
     /// The plain path: a prefix-table search over chars, non-overlapping, with the word rules.
@@ -390,14 +457,79 @@ fn advance(needle: &[char], prefix: &[usize], mut matched: usize, c: char) -> us
 fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty: FindPattern) -> Result<FindPattern, FindError> {
     // Word's wildcard search always matches case.
     let case_insensitive = !options.match_case && (!options.wildcards || options.regex);
-    let regex = regex::RegexBuilder::new(&pattern).case_insensitive(case_insensitive).build().map_err(|error| {
-        if options.wildcards && !options.regex {
-            FindError::Wildcards(WildcardError::Refused)
-        } else {
-            FindError::Regex(RegexError::of(&pattern, &error))
-        }
-    })?;
+    let marks = if options.regex { Marks::of(&pattern) } else { Marks::default() };
+    if marks.recursion {
+        return Err(FindError::Regex(RegexError::Recursion));
+    }
+    let backtracking = |pattern: &str| {
+        let flags = if case_insensitive { "(?i)" } else { "" };
+        let built = fancy_regex::RegexBuilder::new(&format!("{flags}{pattern}")).backtrack_limit(BACKTRACK_LIMIT).build();
+        built.map(Engine::Backtracking).map_err(|_| FindError::Regex(RegexError::Unsupported))
+    };
+    let regex = match regex::RegexBuilder::new(&pattern).case_insensitive(case_insensitive).build() {
+        Ok(regex) => Engine::Linear(regex),
+        Err(_) if options.wildcards && !options.regex => return Err(FindError::Wildcards(WildcardError::Refused)),
+        // `\K` and `\G` make a match's groups depend on where the search started, which a
+        // replacement's look-up of them does not know: refused, as the linear-time engine refuses
+        // them. Checked once that engine failed, so the same letters in an `(?x)` comment pass.
+        Err(_) if marks.keep_out || marks.search_start => return Err(FindError::Regex(RegexError::Unsupported)),
+        Err(error) => match RegexError::of(&pattern, &error) {
+            // Look-around and back-references: the backtracking engine, with its step limit.
+            RegexError::Unsupported => backtracking(&pattern)?,
+            // regex-syntax reads `\k<name>` as an unknown escape, not a back-reference.
+            RegexError::BadEscape if marks.named_reference => backtracking(&pattern)?,
+            kind => return Err(FindError::Regex(kind)),
+        },
+    };
     Ok(FindPattern { expression: Some(pattern), spans_paragraphs: spans, regex: Some(regex), ..empty })
+}
+
+/// What an expression holds outside its classes, unescaped, that decides its engine.
+#[derive(Debug, Default)]
+struct Marks {
+    /// `(?R)`, PCRE's recursion of the whole expression.
+    recursion: bool,
+    /// `\K`, which keeps the text before it out of the match.
+    keep_out: bool,
+    /// `\G`, where the search started.
+    search_start: bool,
+    /// `\k<name>`, `\k{name}` or `\k'name'`: a named back-reference.
+    named_reference: bool,
+}
+
+impl Marks {
+    fn of(pattern: &str) -> Marks {
+        let mut marks = Marks::default();
+        // Classes nest (`[a[b]]`); a `]` right after `[` or `[^` is a literal.
+        let mut depth = 0usize;
+        let mut chars = pattern.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '\\' => {
+                    let next = chars.next().map(|(_, n)| n);
+                    if depth == 0 {
+                        let after = chars.peek().map(|(_, a)| *a);
+                        marks.keep_out |= next == Some('K');
+                        marks.search_start |= next == Some('G');
+                        marks.named_reference |= next == Some('k') && matches!(after, Some('<' | '{' | '\''));
+                    }
+                }
+                '[' => {
+                    depth += 1;
+                    if chars.peek().is_some_and(|(_, n)| *n == '^') {
+                        chars.next();
+                    }
+                    if chars.peek().is_some_and(|(_, n)| *n == ']') {
+                        chars.next();
+                    }
+                }
+                ']' if depth > 0 => depth -= 1,
+                '(' if depth == 0 && pattern.get(i..).is_some_and(|rest| rest.starts_with("(?R)")) => marks.recursion = true,
+                _ => {}
+            }
+        }
+        marks
+    }
 }
 
 /// What a `^` code stands for in Find what.

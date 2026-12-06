@@ -36,3 +36,46 @@ fn word_codes_and_wildcards_compile() {
 // without the signal clears it.
 
 // A pattern lists its named groups with their numbers; the lookup resolves `${name}` in a replacement.
+
+// Look-around and back-references, which the linear-time engine refuses, are found through the
+// backtracking engine, case folded as asked; their groups come back for a replacement.
+#[trial]
+fn look_around_and_back_references_are_found() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    let text = r"\section{A} section \Section{B}";
+    let behind = compile(r"(?<=\\)section", regex);
+    assert_eq!(behind.find_all(text, 10).len(), 2, "case folded, and the plain word left out");
+    let cased = compile(r"(?<=\\)section", FindOptions { match_case: true, ..regex });
+    assert_eq!(cased.find_all(text, 10).len(), 1);
+    let ahead = compile(r"foo(?!bar)", regex);
+    assert_eq!(ahead.find_all("foobar foobaz", 10), [span(7, 10)]);
+    let twice = compile(r"\b(\w+) \1\b", regex);
+    let found = twice.find_all("the the cat cat dog", 10);
+    assert_eq!(found.len(), 2);
+    let groups = twice.groups("the the cat cat dog", found[1].clone());
+    assert_eq!(groups.get(1).cloned().flatten(), Some(span(8, 11)));
+    // A named back-reference alone, which regex-syntax reads as an unknown escape.
+    let named = compile(r"(?<w>a)\k<w>", regex);
+    assert_eq!(named.find_all("xaay", 10), [span(1, 3)]);
+    assert!(named.group_index("w").is_some());
+    // `\K` is refused rather than giving a replacement empty groups.
+    assert!(FindPattern::compile(r"(?=a)(a)\Kb", &regex).is_err());
+    // `\G` likewise; the same letters in a comment are text the linear engine skips.
+    assert!(FindPattern::compile(r"(?!\G)(a)", &regex).is_err());
+    assert!(FindPattern::compile("(?x)a # \\K", &regex).is_ok(), "a comment's \\K");
+}
+
+// `(?R)`, which both engines would read as a flag and match something else, is refused; an
+// expression that backtracks without end is stopped and says so instead of passing for complete.
+#[trial]
+fn recursion_is_refused_and_runaway_backtracking_is_reported() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    assert_eq!(FindPattern::compile(r"\((?:[^()]|(?R))*\)", &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::Recursion));
+    for class in [r"[(?R)]", r"[a[b](?R)]", r"[](?R)]", r"[^](?R)]"] {
+        assert!(FindPattern::compile(class, &regex).is_ok(), "(?R) in the class {class} is characters");
+    }
+    let runaway = compile(r"(a+)+(?=b)\1", regex);
+    let text = "a".repeat(40);
+    assert_eq!(runaway.try_find_all(&text, 10).unwrap_err(), FindError::Regex(crate::find::RegexError::TooComplex));
+    assert!(compile(r"a(?=a)", regex).try_find_all(&text, 10).is_ok_and(|found| !found.is_empty()));
+}
