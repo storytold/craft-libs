@@ -320,6 +320,7 @@ const TRANSFER_SYNTAX_EXPLICIT_VR_LE: &str = "1.2.840.10008.1.2.1";
 /// `a2b5621a-c62a-448b-988e-5e72d20558cb`, assigned by this crate to avoid using
 /// an organisation root the project does not control.
 const IMPLEMENTATION_CLASS_UID: &str = "2.25.216276730845953688970816314865820719307";
+const IMPLEMENTATION_VERSION_NAME: &str = concat!("CRAFT-IC ", env!("CARGO_PKG_VERSION"));
 
 fn write_ui(b: &mut Vec<u8>, group: u16, elem: u16, val: &str) {
     let mut s = val.as_bytes().to_vec();
@@ -353,7 +354,19 @@ fn write_cs(b: &mut Vec<u8>, group: u16, elem: u16, val: &str) {
     b.extend_from_slice(&s);
 }
 
-/// Type 2 attribute with a zero-length value (unknown), for the short-length text VRs.
+fn write_text(b: &mut Vec<u8>, group: u16, elem: u16, vr: &[u8; 2], val: &str) {
+    let mut s = val.as_bytes().to_vec();
+    if s.len() % 2 == 1 {
+        s.push(b' ');
+    }
+    b.extend_from_slice(&group.to_le_bytes());
+    b.extend_from_slice(&elem.to_le_bytes());
+    b.extend_from_slice(vr);
+    b.extend_from_slice(&(s.len() as u16).to_le_bytes());
+    b.extend_from_slice(&s);
+}
+
+/// Attribute with a zero-length value (unknown), for the short-length text VRs.
 fn write_empty(b: &mut Vec<u8>, group: u16, elem: u16, vr: &[u8; 2]) {
     b.extend_from_slice(&group.to_le_bytes());
     b.extend_from_slice(&elem.to_le_bytes());
@@ -443,6 +456,7 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     write_ui(&mut meta, 0x0002, 0x0003, &instance_uid);
     write_ui(&mut meta, 0x0002, 0x0010, TRANSFER_SYNTAX_EXPLICIT_VR_LE);
     write_ui(&mut meta, 0x0002, 0x0012, IMPLEMENTATION_CLASS_UID);
+    write_text(&mut meta, 0x0002, 0x0013, b"SH", IMPLEMENTATION_VERSION_NAME);
     let meta_len = u32::try_from(meta.len()).map_err(|_| enc("file meta group too large".into()))?;
     out.extend_from_slice(&[0x02, 0x00, 0x00, 0x00]); // (0002,0000) File Meta Information Group Length
     out.extend_from_slice(b"UL");
@@ -450,8 +464,9 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     out.extend_from_slice(&meta_len.to_le_bytes());
     out.extend_from_slice(&meta);
 
-    // Secondary Capture dataset: identity, patient/study/series/equipment attributes (Type 2 ones
-    // empty), in ascending tag order.
+    // Secondary Capture dataset: identity, patient/study/series/equipment and image attributes,
+    // in ascending tag order. Attributes for which there is no source metadata are present empty.
+    write_empty(&mut out, 0x0008, 0x0008, b"CS"); // Image Type
     write_ui(&mut out, 0x0008, 0x0016, SOP_CLASS_SECONDARY_CAPTURE);
     write_ui(&mut out, 0x0008, 0x0018, &instance_uid);
     write_empty(&mut out, 0x0008, 0x0020, b"DA"); // Study Date
@@ -459,11 +474,19 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     write_empty(&mut out, 0x0008, 0x0050, b"SH"); // Accession Number
     write_cs(&mut out, 0x0008, 0x0060, "OT"); // Modality
     write_cs(&mut out, 0x0008, 0x0064, "WSD"); // Conversion Type: workstation
+    write_empty(&mut out, 0x0008, 0x0070, b"LO"); // Manufacturer
     write_empty(&mut out, 0x0008, 0x0090, b"PN"); // Referring Physician's Name
+    write_empty(&mut out, 0x0008, 0x1090, b"LO"); // Manufacturer's Model Name
     write_empty(&mut out, 0x0010, 0x0010, b"PN"); // Patient's Name
     write_empty(&mut out, 0x0010, 0x0020, b"LO"); // Patient ID
     write_empty(&mut out, 0x0010, 0x0030, b"DA"); // Patient's Birth Date
     write_empty(&mut out, 0x0010, 0x0040, b"CS"); // Patient's Sex
+    write_empty(&mut out, 0x0018, 0x1000, b"LO"); // Device Serial Number
+    write_empty(&mut out, 0x0018, 0x1010, b"LO"); // Secondary Capture Device ID
+    write_empty(&mut out, 0x0018, 0x1012, b"DA"); // Date of Secondary Capture
+    write_empty(&mut out, 0x0018, 0x1014, b"TM"); // Time of Secondary Capture
+    write_empty(&mut out, 0x0018, 0x1020, b"LO"); // Software Versions
+    write_empty(&mut out, 0x0018, 0x1022, b"CS"); // Video Image Format Acquired
     write_ui(&mut out, 0x0020, 0x000D, &study_uid);
     write_ui(&mut out, 0x0020, 0x000E, &series_uid);
     write_empty(&mut out, 0x0020, 0x0010, b"SH"); // Study ID
@@ -766,6 +789,15 @@ mod tests {
         assert_eq!(declared, group);
         assert_eq!(find(0x0002, 0x0001).unwrap(), [0, 1]);
         assert_eq!(String::from_utf8(find(0x0002, 0x0012).unwrap().into_iter().take_while(|b| *b != 0).collect()).unwrap(), IMPLEMENTATION_CLASS_UID);
+        assert_eq!(
+            els.iter().find(|x| (x.0, x.1) == (0x0002, 0x0013)),
+            Some(&(
+                0x0002,
+                0x0013,
+                *b"SH",
+                IMPLEMENTATION_VERSION_NAME.as_bytes().iter().copied().chain((IMPLEMENTATION_VERSION_NAME.len() % 2 == 1).then_some(b' ')).collect()
+            ))
+        );
 
         let tags: Vec<(u16, u16)> = els.iter().map(|x| (x.0, x.1)).collect();
         assert!(tags.windows(2).all(|w| w[0] < w[1]), "tags ascend: {tags:?}");
@@ -773,6 +805,21 @@ mod tests {
             assert!(find(required.0, required.1).is_some_and(|v| !v.is_empty()), "{required:?}");
         }
         assert_eq!(find(0x0020, 0x0020), Some(Vec::new()), "Patient Orientation (0020,0020) present");
+        for empty in [
+            (0x0008, 0x0008, *b"CS"),
+            (0x0008, 0x0070, *b"LO"),
+            (0x0008, 0x1090, *b"LO"),
+            (0x0018, 0x1000, *b"LO"),
+            (0x0018, 0x1010, *b"LO"),
+            (0x0018, 0x1012, *b"DA"),
+            (0x0018, 0x1014, *b"TM"),
+            (0x0018, 0x1020, *b"LO"),
+            (0x0018, 0x1022, *b"CS"),
+        ] {
+            let element = els.iter().find(|x| (x.0, x.1) == (empty.0, empty.1)).unwrap_or_else(|| panic!("{:?} present", (empty.0, empty.1)));
+            assert_eq!(element.2, empty.2);
+            assert!(element.3.is_empty());
+        }
         assert_eq!(find(0x0002, 0x0003), find(0x0008, 0x0018), "meta and dataset name the same instance");
         assert_eq!(find(0x0028, 0x0004).unwrap(), b"RGB ", "CS pads with SPACE");
 
