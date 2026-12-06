@@ -51,7 +51,7 @@ pub use crypt::{
 };
 pub use flat::{XmlKind, sniff_xml, write as write_flat, write_with_options as write_flat_with_options};
 pub use fonts::{EmbeddedFont, embedded_fonts};
-pub use read::{AltChunk, ChunkImporter, ReadOptions, read};
+pub use read::{AltChunk, ChunkImporter, ReadOptions, lang_script, read};
 pub use smart_art::smart_art_items;
 pub use wordml2003_write::write as write_wordml2003;
 pub use write::{WriteOptions, write, write_as, write_as_with_options};
