@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::SpeechError;
+use crate::transcribe::SpeechError;
 
 /// Generous ceiling above every published Whisper vocabulary, before allocating a dense id table.
 const MAX_VOCAB_ID: u64 = 1_000_000;

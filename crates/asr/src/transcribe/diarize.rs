@@ -21,10 +21,10 @@
 //! very similar voices or music beds confuse it. Labels are editable in the Text panel (rename a
 //! speaker, or assign words to a speaker by hand), which is the fallback when it gets them wrong.
 
-use filmcraft_project::{Speaker, Transcript};
-use filmcraft_time::Tick;
+use crate::transcribe::{Speaker, Transcript};
+use craft_time::Tick;
 
-use crate::{SAMPLE_RATE, TICKS_PER_SAMPLE};
+use crate::transcribe::{SAMPLE_RATE, TICKS_PER_SAMPLE};
 
 /// Tunables (defaults chosen on LibriSpeech test-clean dialogues; see `docs/transcripts.md`).
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +45,7 @@ impl Default for Params {
 
 const N_MELS: usize = 40;
 const N_MFCC: usize = 20;
-const FRAME_TICKS: i64 = TICKS_PER_SAMPLE * crate::mel::HOP as i64;
+const FRAME_TICKS: i64 = TICKS_PER_SAMPLE * crate::transcribe::mel::HOP as i64;
 /// Agglomerative linkage is cubic in the number of turns; beyond this, retain a safe single-speaker
 /// transcript instead of making a document-controlled amount of work.
 const MAX_CLUSTER_CHUNKS: usize = 256;
@@ -81,7 +81,7 @@ pub fn chunks(t: &Transcript, p: &Params) -> Vec<std::ops::Range<usize>> {
 }
 
 fn mfcc_frames(audio: &[f32]) -> (usize, Vec<f32>, Vec<f32>) {
-    let (frames, mel) = crate::mel::mel_energies(audio, N_MELS);
+    let (frames, mel) = crate::transcribe::mel::mel_energies(audio, N_MELS);
     // per frame: log energies (dB-ish) and the DCT-II of the log mel
     let mut energy = vec![0f32; frames];
     let mut mfcc = vec![0f32; frames * N_MFCC];
@@ -250,8 +250,8 @@ pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seconds_tick;
-    use filmcraft_project::Word;
+    use crate::transcribe::Word;
+    use crate::transcribe::seconds_tick;
 
     /// A synthetic "voice": a pulse train at `f0` through two resonances (formants), with a slow
     /// syllable envelope.

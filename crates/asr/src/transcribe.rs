@@ -1,30 +1,30 @@
-//! Speech-to-text for FilmCraft's Text panel ▸ Transcript.
+//! Whole-file transcription with word timings, from FilmCraft's `crates/speech`.
 //!
 //! - [`Transcriber`]: the trait every speech recogniser implements. It takes mono 16 kHz samples
 //!   and returns a [`Transcript`] whose words carry media-time bounds (`Tick`s; one 16 kHz sample
 //!   is exactly 15 876 000 ticks).
 //! - [`models`]: the catalogue of downloadable Whisper models (source URL pinned to a revision,
-//!   SHA-256, size, licence), where they live in the per-user data directory, and (feature
-//!   `download`) the verified downloader. Weights are **never** bundled or committed.
+//!   SHA-256, size, licence) and where they live in a models folder. Weights are **never**
+//!   bundled or committed.
 //! - [`whisper`] (feature `whisper`): Whisper inference in pure Rust on candle, with timestamp
 //!   decoding, language detection and word-level timestamps from cross-attention alignment (DTW).
+//!   Built with the crate's `candle` feature.
 //! - [`diarize`]: speaker labelling by clustering per-chunk MFCC statistics (classical, no model).
 //! - [`mel`]: the log-mel front end shared by Whisper and diarization.
 //! - [`vad`]: energy-based tightening of word bounds (keeps pauses out of words).
 //!
-//! See `docs/transcripts.md` for the user-facing behaviour and accuracy numbers.
-
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
+//! - [`transcript`]: the app-neutral [`Transcript`], [`Word`] and [`Speaker`] it returns.
 
 pub mod diarize;
 pub mod mel;
 pub mod models;
+pub mod transcript;
 pub mod vad;
-#[cfg(feature = "whisper")]
+#[cfg(feature = "candle")]
 pub mod whisper;
 
-use filmcraft_project::Transcript;
-use filmcraft_time::{TICKS_PER_SECOND, Tick};
+use craft_time::{TICKS_PER_SECOND, Tick};
+pub use transcript::{Speaker, Transcript, Word, normalize_word};
 
 /// The sample rate every transcriber takes.
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -118,25 +118,25 @@ impl Transcriber for FixedTranscriber {
     }
 }
 
-/// Load the transcriber for catalogue model `id` from `models_dir` (feature `whisper`).
+/// Load the transcriber for catalogue model `id` from `models_dir` (feature `candle`).
 pub fn load(models_dir: &std::path::Path, id: &str) -> Result<std::sync::Arc<dyn Transcriber>, SpeechError> {
     let m = models::find(id).ok_or_else(|| SpeechError::UnknownModel(id.into()))?;
     if !models::installed(models_dir, m) {
         return Err(SpeechError::NotInstalled(id.into()));
     }
-    #[cfg(feature = "whisper")]
+    #[cfg(feature = "candle")]
     {
         Ok(std::sync::Arc::new(whisper::Whisper::load(&models::model_dir(models_dir, m), m.id)?))
     }
-    #[cfg(not(feature = "whisper"))]
+    #[cfg(not(feature = "candle"))]
     {
-        Err(SpeechError::Unavailable("built without the `whisper` feature".into()))
+        Err(SpeechError::Unavailable("built without the `candle` feature".into()))
     }
 }
 
 /// Whether this build can run speech models.
 pub const fn available() -> bool {
-    cfg!(feature = "whisper")
+    cfg!(feature = "candle")
 }
 
 /// Mix a multi-channel buffer down to mono.
@@ -152,9 +152,7 @@ pub fn downmix(channels: &[Vec<f32>]) -> Vec<f32> {
 /// Word error rate between a reference and a hypothesis (words compared case-insensitively
 /// without punctuation, hyphenated words split): (substitutions + deletions + insertions) / reference words.
 pub fn word_error_rate(reference: &str, hypothesis: &str) -> f64 {
-    let norm = |s: &str| -> Vec<String> {
-        s.split(|c: char| c.is_whitespace() || c == '-').map(filmcraft_project::transcript::normalize_word).filter(|w| !w.is_empty()).collect()
-    };
+    let norm = |s: &str| -> Vec<String> { s.split(|c: char| c.is_whitespace() || c == '-').map(normalize_word).filter(|w| !w.is_empty()).collect() };
     let (r, h) = (norm(reference), norm(hypothesis));
     if r.is_empty() {
         return if h.is_empty() { 0.0 } else { 1.0 };
@@ -174,7 +172,6 @@ pub fn word_error_rate(reference: &str, hypothesis: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filmcraft_project::Word;
 
     #[test]
     fn sample_ticks_are_exact() {

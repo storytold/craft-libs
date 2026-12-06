@@ -175,7 +175,9 @@ impl Encoder {
             conv1: candle_nn::conv1d(cfg.num_mel_bins, d, 3, c1, vb.pp("conv1"))?,
             conv2: candle_nn::conv1d(d, d, 3, c2, vb.pp("conv2"))?,
             pos: vb.get((cfg.max_source_positions, d), "embed_positions.weight")?,
-            blocks: (0..cfg.encoder_layers).map(|i| Block::new(d, cfg.encoder_attention_heads, false, vb.pp(format!("layers.{i}")))).collect::<Result<_>>()?,
+            blocks: (0..cfg.encoder_layers)
+                .map(|i| Block::new(d, cfg.encoder_attention_heads, false, vb.pp(format!("layers.{i}"))))
+                .collect::<Result<_>>()?,
             ln: candle_nn::layer_norm(d, 1e-5, vb.pp("layer_norm"))?,
         })
     }
@@ -213,7 +215,9 @@ impl Decoder {
             tok_t: tok.embeddings().t()?.contiguous()?,
             tok,
             pos: vb.get((cfg.max_target_positions, d), "embed_positions.weight")?,
-            blocks: (0..cfg.decoder_layers).map(|i| Block::new(d, cfg.decoder_attention_heads, true, vb.pp(format!("layers.{i}")))).collect::<Result<_>>()?,
+            blocks: (0..cfg.decoder_layers)
+                .map(|i| Block::new(d, cfg.decoder_attention_heads, true, vb.pp(format!("layers.{i}"))))
+                .collect::<Result<_>>()?,
             ln: candle_nn::layer_norm(d, 1e-5, vb.pp("layer_norm"))?,
             offset: 0,
         })

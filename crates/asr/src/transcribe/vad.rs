@@ -21,10 +21,10 @@
 //! 2. **Silence at the edges is trimmed.** Each word's start and end are moved inward past
 //!    frames below the threshold. A word keeps at least 60 ms.
 
-use filmcraft_project::Word;
-use filmcraft_time::Tick;
+use crate::transcribe::Word;
+use craft_time::Tick;
 
-use crate::{SAMPLE_RATE, TICKS_PER_SAMPLE};
+use crate::transcribe::{SAMPLE_RATE, TICKS_PER_SAMPLE};
 
 const FRAME: usize = (SAMPLE_RATE / 100) as usize;
 const MIN_WORD_FRAMES: usize = 6;
@@ -192,15 +192,16 @@ pub fn tighten_words(audio: &[f32], words: &mut [Word]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seconds_tick;
+    use crate::transcribe::seconds_tick;
 
     /// `seconds` of audio: a faint noise floor, with a tone over each `(from, to)` range.
     fn audio(seconds: f64, tones: &[(f64, f64)]) -> Vec<f32> {
         let n = (seconds * SAMPLE_RATE as f64) as usize;
         let mut a: Vec<f32> = (0..n).map(|i| if i % 2 == 0 { 0.0001 } else { 0.0 }).collect();
         for &(from, to) in tones {
-            for i in (from * SAMPLE_RATE as f64) as usize..((to * SAMPLE_RATE as f64) as usize).min(n) {
-                a[i] = 0.3 * (i as f32 * 0.2).sin();
+            let (start, end) = ((from * SAMPLE_RATE as f64) as usize, ((to * SAMPLE_RATE as f64) as usize).min(n));
+            for (i, s) in a.iter_mut().enumerate().take(end).skip(start) {
+                *s = 0.3 * (i as f32 * 0.2).sin();
             }
         }
         a
@@ -211,7 +212,7 @@ mod tests {
     }
 
     fn bounds(w: &[Word]) -> Vec<(f64, f64)> {
-        let s = |t: Tick| (t.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64 * 100.0).round() / 100.0;
+        let s = |t: Tick| (t.0 as f64 / craft_time::TICKS_PER_SECOND as f64 * 100.0).round() / 100.0;
         w.iter().map(|w| (s(w.start), s(w.end))).collect()
     }
 

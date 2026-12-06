@@ -2,7 +2,7 @@
 //!
 //! Transcription follows the procedure described with the model (sequential 30-second windows):
 //!
-//! 1. The whole clip's log-mel spectrogram is computed once ([`crate::mel`]), padded with 30 s of
+//! 1. The whole clip's log-mel spectrogram is computed once ([`crate::transcribe::mel`]), padded with 30 s of
 //!    silence. A window of 3000 frames starting at `seek` is encoded.
 //! 2. **Language**: unless given, the first window's decoder logits after `<|startoftranscript|>`
 //!    are compared over the language tokens and the most likely language is used.
@@ -19,11 +19,11 @@
 //!    and averaged; dynamic time warping through the negated matrix gives each token's start frame
 //!    (20 ms resolution). Tokens are grouped into words at spaces, punctuation joins its word.
 //!
-//! 6. Word bounds are tightened against the audio ([`crate::vad`]): a pause inside a word's span
+//! 6. Word bounds are tightened against the audio ([`crate::transcribe::vad`]): a pause inside a word's span
 //!    ends the word (the alignment puts a start after a pause late, so the span holds the pause
 //!    and the next word's beginning), then silence at the edges is trimmed. Pauses stay pauses.
 //!
-//! Optional speaker labelling runs afterwards ([`crate::diarize`]).
+//! Optional speaker labelling runs afterwards ([`crate::transcribe::diarize`]).
 
 mod align;
 mod model;
@@ -32,10 +32,10 @@ pub mod tokenizer;
 use std::path::Path;
 use std::sync::Mutex;
 
+use crate::transcribe::{Transcript, Word};
 use candle_core::Tensor;
-use filmcraft_project::{Transcript, Word};
 
-use crate::{Options, ProgressFn, SpeechError, Transcriber, sample_tick};
+use crate::transcribe::{Options, ProgressFn, SpeechError, Transcriber, sample_tick};
 use model::{Config, Model};
 use tokenizer::Tokenizer;
 
@@ -43,7 +43,7 @@ use tokenizer::Tokenizer;
 const N_FRAMES: usize = 3000;
 /// Mel frames per timestamp step (0.02 s).
 const FRAMES_PER_TS: usize = 2;
-const SAMPLES_PER_FRAME: usize = crate::mel::HOP;
+const SAMPLES_PER_FRAME: usize = crate::transcribe::mel::HOP;
 const MAX_TOKENS: usize = 224;
 /// More than the total alignment heads in any published Whisper architecture.
 const MAX_ALIGNMENT_HEADS: usize = 4_096;
@@ -202,10 +202,16 @@ fn alignment_heads(cfg: &Config, generation: &serde_json::Value) -> Result<Vec<(
         return values
             .iter()
             .map(|pair| {
-                let layer =
-                    pair.get(0).and_then(serde_json::Value::as_u64).and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad("invalid alignment head"))?;
-                let head =
-                    pair.get(1).and_then(serde_json::Value::as_u64).and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad("invalid alignment head"))?;
+                let layer = pair
+                    .get(0)
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or_else(|| bad("invalid alignment head"))?;
+                let head = pair
+                    .get(1)
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or_else(|| bad("invalid alignment head"))?;
                 if layer >= cfg.decoder_layers || head >= cfg.decoder_attention_heads {
                     return Err(bad("alignment head is outside the decoder architecture"));
                 }
@@ -214,7 +220,11 @@ fn alignment_heads(cfg: &Config, generation: &serde_json::Value) -> Result<Vec<(
             .collect();
     }
     let first_layer = cfg.decoder_layers / 2;
-    let count = cfg.decoder_layers.saturating_sub(first_layer).checked_mul(cfg.decoder_attention_heads).ok_or_else(|| bad("alignment-head count overflow"))?;
+    let count = cfg
+        .decoder_layers
+        .saturating_sub(first_layer)
+        .checked_mul(cfg.decoder_attention_heads)
+        .ok_or_else(|| bad("alignment-head count overflow"))?;
     if count > MAX_ALIGNMENT_HEADS {
         return Err(bad("alignment-head fallback is too large"));
     }
@@ -275,7 +285,7 @@ impl Transcriber for Whisper {
         }
         let trace = std::env::var_os("FILMCRAFT_SPEECH_TRACE").is_some();
         let clock = std::time::Instant::now();
-        let (frames, mel) = crate::mel::log_mel(&padded, n_mels);
+        let (frames, mel) = crate::transcribe::mel::log_mel(&padded, n_mels);
         if trace {
             eprintln!("mel {:.3}s", clock.elapsed().as_secs_f64());
         }
@@ -346,13 +356,13 @@ impl Transcriber for Whisper {
         }
         let mut t = Transcript { language: language.unwrap_or_else(|| "en".into()), source: self.id.clone(), speakers: Vec::new(), words };
         t.normalize();
-        crate::vad::tighten_words(audio, &mut t.words);
+        crate::transcribe::vad::tighten_words(audio, &mut t.words);
         if opts.diarize && !t.words.is_empty() {
             if !progress(0.96, "Labelling speakers") {
                 return Err(SpeechError::Cancelled);
             }
-            let p = crate::diarize::Params { max_speakers: opts.max_speakers, ..Default::default() };
-            crate::diarize::diarize(audio, &mut t, &p);
+            let p = crate::transcribe::diarize::Params { max_speakers: opts.max_speakers, ..Default::default() };
+            crate::transcribe::diarize::diarize(audio, &mut t, &p);
         }
         progress(1.0, "Done");
         Ok(t)
