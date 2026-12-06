@@ -156,9 +156,9 @@ fn synthesize_1d(low: &[i32], high: &[i32], shift: u32, steps: &[LiftingStep], o
         apply_lifting_step(out, step);
     }
     if shift > 0 {
-        let round = 1i32 << (shift - 1);
+        let round = 1i64 << (shift - 1);
         for v in out.iter_mut() {
-            *v = (*v + round) >> shift;
+            *v = ((i64::from(*v) + round) >> shift) as i32;
         }
     }
 }
@@ -284,5 +284,12 @@ mod tests {
                 assert!(max_err <= 8, "filter {filter:?} max roundtrip error {max_err}");
             }
         }
+    }
+
+    #[test]
+    fn synthesis_shift_rounding_does_not_overflow() {
+        let mut out = [0; 2];
+        synthesize_1d(&[i32::MAX], &[i32::MAX], 1, &[], &mut out);
+        assert_eq!(out, [1_073_741_824, 1_073_741_824]);
     }
 }

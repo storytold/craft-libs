@@ -202,7 +202,7 @@ impl Encoder {
             color: cfg.color,
             picture_coding_mode: 0,
         };
-        let seq_payload = seq.write();
+        let seq_payload = seq.write()?;
 
         Ok(Self { cfg, seq, seq_payload, qmat, custom_qmat, picture_number: 0, prev_parse_offset: 0 })
     }

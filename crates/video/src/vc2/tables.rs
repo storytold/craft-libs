@@ -363,14 +363,37 @@ pub fn primaries_to_h273(index: u32) -> Option<u8> {
     }
 }
 
+/// Map ITU-T H.273 `ColourPrimaries` to a VC-2 `color_primaries_index`.
+pub fn primaries_from_h273(code: u8) -> Option<u32> {
+    match code {
+        1 => Some(0),
+        6 => Some(1),
+        5 => Some(2),
+        9 => Some(4),
+        _ => None,
+    }
+}
+
 /// Map VC-2 `color_matrix_index` (Table 11.8) to ITU-T H.273 `MatrixCoefficients`.
 pub fn matrix_to_h273(index: u32) -> Option<u8> {
     match index {
         0 => Some(1), // HDTV (ITU-R BT.709)
         1 => Some(5), // SDTV (ITU-R BT.601)
-        2 => Some(7), // Reversible (YCgCo)
+        2 => Some(8), // Reversible (YCgCo)
         3 => Some(0), // RGB (Identity)
         4 => Some(9), // UHDTV (ITU-R BT.2020 non-constant luminance)
+        _ => None,
+    }
+}
+
+/// Map ITU-T H.273 `MatrixCoefficients` to a VC-2 `color_matrix_index`.
+pub fn matrix_from_h273(code: u8) -> Option<u32> {
+    match code {
+        1 => Some(0),
+        5 => Some(1),
+        8 => Some(2),
+        0 => Some(3),
+        9 => Some(4),
         _ => None,
     }
 }
@@ -384,6 +407,19 @@ pub fn transfer_to_h273(index: u32) -> Option<u8> {
         3 => Some(2),  // D-Cinema
         4 => Some(16), // PQ (SMPTE ST 2084)
         5 => Some(18), // HLG (ITU-R BT.2100)
+        _ => None,
+    }
+}
+
+/// Map ITU-T H.273 `TransferCharacteristics` to a VC-2 `transfer_function_index`.
+pub fn transfer_from_h273(code: u8) -> Option<u32> {
+    match code {
+        1 => Some(0),
+        14 => Some(1),
+        8 => Some(2),
+        2 => Some(3),
+        16 => Some(4),
+        18 => Some(5),
         _ => None,
     }
 }
@@ -497,9 +533,10 @@ pub fn dequantize(coeff: i32, qindex: u8) -> i32 {
     }
     let qf = quant_factor(qindex);
     let qo = quant_offset(qindex);
-    let mag = ((i64::from(coeff.unsigned_abs()) * qf) + qo + 2) >> 2;
-    let clamped = mag.min(i64::from(i32::MAX)) as i32;
-    if coeff < 0 { -clamped } else { clamped }
+    let mag = ((i128::from(coeff.unsigned_abs()) * i128::from(qf)) + i128::from(qo) + 2) >> 2;
+    let limit = if coeff < 0 { i128::from(i32::MAX) + 1 } else { i128::from(i32::MAX) };
+    let clamped = mag.min(limit);
+    if coeff < 0 { i32::try_from(-clamped).unwrap_or(i32::MIN) } else { clamped as i32 }
 }
 
 /// Forward-quantise a wavelet subband coefficient `coeff` at effective quantisation index `qindex`.
@@ -561,5 +598,22 @@ pub(super) fn dc_predict(grid: &[i32], stride: usize, x: usize, y: usize) -> i32
             let sum = i64::from(grid[y * stride + (x - 1)]) + i64::from(grid[(y - 1) * stride + x]) + i64::from(grid[(y - 1) * stride + (x - 1)]);
             ((sum + sum.signum()) / 3) as i32
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{dequantize, matrix_from_h273, matrix_to_h273};
+
+    #[test]
+    fn reversible_matrix_uses_ycgco_code() {
+        assert_eq!(matrix_to_h273(2), Some(8));
+        assert_eq!(matrix_from_h273(8), Some(2));
+    }
+
+    #[test]
+    fn dequantize_saturates_without_integer_overflow() {
+        assert_eq!(dequantize(i32::MAX, 127), i32::MAX);
+        assert_eq!(dequantize(i32::MIN, 127), i32::MIN);
     }
 }

@@ -5,8 +5,8 @@ use std::process::Command;
 
 use craft_video::frame::{ColorFamily, Samples, Subsampling, VideoFrame};
 use craft_video::vc2::{
-    ChromaFormat, Decoder, Encoder, EncoderConfig, Error, Frame, PARSE_INFO_PREFIX, ParseCode, Profile, QuantMatrixMode, RateControl, WaveletFilter,
-    decode_frame, probe, split_parse_units,
+    ChromaFormat, ColorSpec, Decoder, Encoder, EncoderConfig, Error, Frame, PARSE_INFO_PREFIX, ParseCode, Profile, QuantMatrixMode, RateControl,
+    WaveletFilter, decode_frame, probe, split_parse_units,
 };
 
 fn synth_frame(width: u32, height: u32, chroma: ChromaFormat, bit_depth: u8, t: u32) -> Frame {
@@ -115,6 +115,15 @@ fn lossless_roundtrip_all_reversible_wavelets_and_profiles() {
             assert_eq!(dec.cr, src.cr, "Cr mismatch for {profile:?} {wavelet:?}");
         }
     }
+}
+
+#[test]
+fn encoder_preserves_custom_colour_specification() {
+    let mut cfg = EncoderConfig::new(64, 32, ChromaFormat::Yuv422, 10);
+    cfg.color = ColorSpec { primaries: 9, transfer: 16, matrix: 8, full_range: false };
+    let mut enc = Encoder::new(cfg).expect("encoder");
+    let packet = enc.encode(&synth_frame(64, 32, ChromaFormat::Yuv422, 10, 0)).expect("encode");
+    assert_eq!(probe(&packet).expect("probe").color, cfg.color);
 }
 
 #[test]

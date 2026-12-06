@@ -4,8 +4,8 @@
 use craft_media::bitstream::{BitReader, BitWriter};
 
 use super::tables::{
-    base_video_format, default_quant_matrix, matrix_to_h273, preset_color_spec, preset_frame_rate, preset_pixel_aspect_ratio, primaries_to_h273,
-    transfer_to_h273,
+    base_video_format, default_quant_matrix, matrix_from_h273, matrix_to_h273, preset_color_spec, preset_frame_rate, preset_pixel_aspect_ratio,
+    primaries_from_h273, primaries_to_h273, transfer_from_h273, transfer_to_h273,
 };
 use super::{ChromaFormat, ColorSpec, Error, MAX_DIMENSION, Profile, Result, SignalRange, WaveletFilter};
 
@@ -427,7 +427,7 @@ impl SequenceHeader {
     }
 
     /// Encode `sequence_header()` payload bytes (§11.1).
-    pub fn write(&self) -> Vec<u8> {
+    pub fn write(&self) -> Result<Vec<u8>> {
         let mut w = BitWriter::new();
         write_uint(&mut w, u32::from(self.version_major));
         write_uint(&mut w, u32::from(self.version_minor));
@@ -482,12 +482,36 @@ impl SequenceHeader {
         }
 
         // 8. custom_color_spec_flag
-        w.write_bit(false);
+        let base_color =
+            preset_color_spec(0, self.signal_range.full_range).ok_or(Error::Input("VC-2 base colour specification is unavailable".into()))?;
+        if self.color == base_color {
+            w.write_bit(false);
+        } else {
+            w.write_bit(true);
+            let preset = (1..=4).find(|&idx| preset_color_spec(idx, self.signal_range.full_range) == Some(self.color));
+            if let Some(idx) = preset {
+                write_uint(&mut w, idx);
+            } else {
+                write_uint(&mut w, 0);
+                let primaries = primaries_from_h273(self.color.primaries)
+                    .ok_or_else(|| Error::Input(format!("unsupported VC-2 colour primaries {}", self.color.primaries)))?;
+                let matrix = matrix_from_h273(self.color.matrix)
+                    .ok_or_else(|| Error::Input(format!("unsupported VC-2 colour matrix {}", self.color.matrix)))?;
+                let transfer = transfer_from_h273(self.color.transfer)
+                    .ok_or_else(|| Error::Input(format!("unsupported VC-2 transfer function {}", self.color.transfer)))?;
+                w.write_bit(true);
+                write_uint(&mut w, primaries);
+                w.write_bit(true);
+                write_uint(&mut w, matrix);
+                w.write_bit(true);
+                write_uint(&mut w, transfer);
+            }
+        }
 
         // picture_coding_mode
         write_uint(&mut w, u32::from(self.picture_coding_mode));
         align_writer(&mut w, false);
-        w.finish()
+        Ok(w.finish())
     }
 }
 
