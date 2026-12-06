@@ -5,6 +5,7 @@ pub(crate) mod add_beside;
 pub(crate) mod corner;
 pub(crate) mod presses;
 pub(crate) mod shape_cells;
+pub(crate) mod star_gear;
 
 // draw-gradient-b
 pub(crate) mod gradient_fill;
