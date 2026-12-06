@@ -418,8 +418,9 @@ fn plain(_: &mut Plain, ui: &mut Ui) {
 }
 
 /// How a memoized view whose content fills nothing took part in the calls of the frame that made the probe after it
-/// wider, in a row whose fill panel follows that probe, so the share of the panel shrinks.
-fn plain_view_when_the_share_changes() -> Vec<MemoRun> {
+/// wider, in a row whose fill panel follows that probe, so the share of the panel shrinks; with the panel's width before
+/// and after that frame.
+fn plain_view_when_the_share_changes() -> (Vec<MemoRun>, [f32; 2]) {
     let wide = Cell::new(false);
     let mut frames = Frames::new();
     let frame = |frames: &mut Frames| {
@@ -438,15 +439,19 @@ fn plain_view_when_the_share_changes() -> Vec<MemoRun> {
     for _ in 0..30 {
         frame(&mut frames);
     }
+    let before = FILLED.with(|seen| seen.borrow().rect.width());
     wide.set(true);
     frame(&mut frames);
-    last_frame_memo_runs(&frames.ctx).into_iter().filter(|(name, _, _)| name.ends_with("::Plain")).map(|(_, _, run)| run).collect()
+    let after = FILLED.with(|seen| seen.borrow().rect.width());
+    let runs = last_frame_memo_runs(&frames.ctx).into_iter().filter(|(name, _, _)| name.ends_with("::Plain")).map(|(_, _, run)| run).collect();
+    (runs, [before, after])
 }
 
 /// A memoized view whose content fills nothing does not read the share of the body around it, so a new share replays
-/// it in every call of the frame.
+/// it in every call of the frame. The fill panel's width shrinks by the 50 the probe grew, so the share did change.
 #[trial]
 fn a_memoized_view_that_fills_nothing_replays_when_the_share_changes() {
-    let runs = plain_view_when_the_share_changes();
+    let (runs, [before, after]) = plain_view_when_the_share_changes();
+    assert!((before - after - 50.0).abs() < 0.5, "the panel's share shrinks by 50: {before} then {after}");
     assert!(!runs.is_empty() && runs.iter().all(|run| *run == MemoRun::Replayed), "the view replays in every call: {runs:?}");
 }
