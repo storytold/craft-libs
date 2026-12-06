@@ -191,6 +191,35 @@ mod imp {
             assert!(files.iter().any(|f| f.to_string_lossy().to_lowercase().starts_with(&fonts)), "{} files, {:?}", files.len(), files.first());
         }
 
+        /// A font only GDI has loaded, from a file without an extension outside the font folders,
+        /// is in the catalog's families after a scan with the font service.
+        #[cfg(windows)]
+        #[test]
+        fn a_font_only_gdi_has_loaded_is_in_the_catalog() {
+            let dir = std::env::temp_dir().join(format!("craft-font-catalog-gdi-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
+            let mut data = std::fs::read(source).unwrap();
+            let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+            for (from, to) in [(utf16("Ubuntu"), utf16("GdiCat")), (b"Ubuntu".to_vec(), b"GdiCat".to_vec())] {
+                let mut i = 0;
+                while let Some(at) = data[i..].windows(from.len()).position(|w| w == from) {
+                    data[i + at..i + at + to.len()].copy_from_slice(&to);
+                    i += at + to.len();
+                }
+            }
+            let file = dir.join("29458");
+            std::fs::write(&file, data).unwrap();
+            let font = craft_font_os_windows::PrivateFont::load(&file).unwrap();
+            let catalog = crate::Catalog::new(crate::FontEnv::from_process()).with_font_service(true).with_registry(false);
+            catalog.rescan();
+            drop(font);
+            let families = catalog.families();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(families.iter().any(|f| f == "GdiCat"), "GdiCat not in {} families", families.len());
+        }
+
         #[test]
         fn store_files_leave_out_large_collections_and_deep_folders_and_follow_links() {
             let dir = std::env::temp_dir().join(format!("craft-font-catalog-store-files-{}", std::process::id()));

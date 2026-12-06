@@ -33,5 +33,11 @@ windows-registry = "0.6"
 [dev-dependencies]
 write-fonts = "0.54"
 
+[target.'cfg(windows)'.dev-dependencies]
+craft-font-os-windows = { workspace = true, features = ["test-support"] }
+
+[package.metadata.craft]
+reads = ["crates/font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf"]
+
 [lints]
 workspace = true

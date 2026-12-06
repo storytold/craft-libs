@@ -21,8 +21,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory, IDWriteFontFile, IDWriteGdiInterop, IDWriteLocalFontFileLoader,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateFontIndirectW, DEFAULT_CHARSET, DeleteDC, DeleteObject, EnumFontFamiliesExW, HDC, HGDIOBJ, LOGFONTW, RASTER_FONTTYPE,
-    SelectObject, TEXTMETRICW,
+    CreateCompatibleDC, CreateFontIndirectW, DEFAULT_CHARSET, DeleteDC, DeleteObject, EnumFontFamiliesExW, GetFontData, HDC, HGDIOBJ, LOGFONTW,
+    RASTER_FONTTYPE, SelectObject, TEXTMETRICW,
 };
 use windows::core::Interface;
 
@@ -97,13 +97,15 @@ fn gdi_files(refresh: bool) -> windows::core::Result<Vec<PathBuf>> {
         enum_fonts(&dc, *family, add_face, &mut faces);
     }
     faces.truncate(MAX_GDI_FONTS);
-    // A face listed once for each of its character sets is read once.
+    // Faces with the same name, weight and style can come from different files for different
+    // character sets, so only a face listed twice for the same character set is read once.
     faces.sort_by_key(face_key);
     faces.dedup_by_key(|f| face_key(f));
     // Asking for a face's files takes about a third of a millisecond, and apps look at the fonts
-    // every few seconds: the faces still listed keep the files they had while those exist. A face
-    // no longer listed is forgotten, so one activated again is asked for anew, and one whose files
-    // couldn't be read is asked again at the next look.
+    // every few seconds: a face still listed keeps the files it had while those exist and GDI's
+    // font for it still has the same `head` table. A face no longer listed is forgotten, so one
+    // activated again is asked for anew, and one whose files couldn't be read is asked again at
+    // the next look.
     let mut known = KNOWN_FACES.lock().unwrap_or_else(PoisonError::into_inner);
     if refresh {
         known.clear();
@@ -111,28 +113,85 @@ fn gdi_files(refresh: bool) -> windows::core::Result<Vec<PathBuf>> {
     let mut now = BTreeMap::new();
     for f in &faces {
         let key = face_key(f);
-        let files = match known.remove(&key) {
-            Some(files) if !files.is_empty() && files.iter().all(|p| p.is_file()) => files,
-            _ => face_files(&interop, &dc, f),
-        };
-        now.insert(key, files);
+        let cached = known.remove(&key);
+        let face = with_font(&dc, f, || {
+            let head = head_table(&dc);
+            let files = match cached {
+                Some(KnownFace { head: Some(was), files })
+                    if head.as_ref() == Some(&was) && !files.is_empty() && files.iter().all(|p| p.is_file()) =>
+                {
+                    files
+                }
+                _ => face_files(&interop, &dc),
+            };
+            KnownFace { head, files }
+        });
+        now.insert(key, face.unwrap_or(KnownFace { head: None, files: Vec::new() }));
     }
     *known = now;
-    let mut files: Vec<PathBuf> = known.values().flatten().cloned().collect();
+    let mut files: Vec<PathBuf> = known.values().flat_map(|f| &f.files).cloned().collect();
     files.sort();
     files.dedup();
     Ok(files)
 }
 
-/// A GDI face: its name (NUL-padded), weight and whether it's italic.
-type FaceKey = ([u16; 32], i32, u8);
+/// A GDI face: its name (NUL-padded), weight, whether it's italic, and its character set.
+type FaceKey = ([u16; 32], i32, u8, u8);
 
 fn face_key(f: &LOGFONTW) -> FaceKey {
-    (f.lfFaceName, f.lfWeight, f.lfItalic)
+    (f.lfFaceName, f.lfWeight, f.lfItalic, f.lfCharSet.0)
 }
 
-/// The files of the faces GDI listed at the last look ([`gdi_files`]).
-static KNOWN_FACES: Mutex<BTreeMap<FaceKey, Vec<PathBuf>>> = Mutex::new(BTreeMap::new());
+/// What the last look found for a face: the `head` table of GDI's font for it, and its files.
+struct KnownFace {
+    head: Option<Vec<u8>>,
+    files: Vec<PathBuf>,
+}
+
+/// The faces GDI listed at the last look ([`gdi_files`]).
+static KNOWN_FACES: Mutex<BTreeMap<FaceKey, KnownFace>> = Mutex::new(BTreeMap::new());
+
+/// Runs `f` with a font made from `font` selected into the guard's device context, then puts the
+/// context's own font back and deletes the font. `None` when GDI can't make or select the font.
+#[allow(unsafe_code)]
+fn with_font<R>(dc: &MemoryDc, font: &LOGFONTW, f: impl FnOnce() -> R) -> Option<R> {
+    // SAFETY: the font is selected into the guard's device context only while `f` runs, then the
+    // context's own font goes back and the font is deleted.
+    unsafe {
+        let gdi_font = CreateFontIndirectW(font);
+        if gdi_font.is_invalid() {
+            return None;
+        }
+        let first = SelectObject(dc.0, HGDIOBJ::from(gdi_font));
+        if first.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ::from(gdi_font));
+            return None;
+        }
+        let out = f();
+        SelectObject(dc.0, first);
+        // Failing to delete it leaks a handle, which there's nothing to do about.
+        let _ = DeleteObject(HGDIOBJ::from(gdi_font));
+        Some(out)
+    }
+}
+
+/// The `head` table of the font selected into the guard's device context, which tells one font
+/// file from another (its checksum, revision and dates). `None` for fonts without one.
+#[allow(unsafe_code)]
+fn head_table(dc: &MemoryDc) -> Option<Vec<u8>> {
+    const HEAD: u32 = u32::from_le_bytes(*b"head");
+    /// A `head` table is 54 bytes long.
+    const MAX_HEAD: u32 = 256;
+    // SAFETY: the buffer is sized from GDI's answer, which is checked against its limit.
+    unsafe {
+        let len = GetFontData(dc.0, HEAD, 0, None, 0);
+        if len == 0 || len > MAX_HEAD {
+            return None;
+        }
+        let mut head = vec![0u8; len as usize];
+        (GetFontData(dc.0, HEAD, 0, Some(head.as_mut_ptr().cast()), len) == len).then_some(head)
+    }
+}
 
 /// Have GDI call `add` with `out` for each font of the family named `family` (NUL-padded), or for
 /// one font of each family when it's empty.
@@ -176,27 +235,14 @@ unsafe extern "system" fn add_face(font: *const LOGFONTW, _: *const TEXTMETRICW,
     i32::from(out.len() < MAX_GDI_FONTS)
 }
 
-/// The local files of the DirectWrite font face GDI uses for `font`.
+/// The local files of the DirectWrite font face GDI uses for the font selected into the guard's
+/// device context.
 #[allow(unsafe_code)]
-fn face_files(interop: &IDWriteGdiInterop, dc: &MemoryDc, font: &LOGFONTW) -> Vec<PathBuf> {
-    // SAFETY: the font is selected into the guard's device context only while DirectWrite reads
-    // it, then the context's own font goes back and the font is deleted; the files array is
-    // sized from DirectWrite's count.
+fn face_files(interop: &IDWriteGdiInterop, dc: &MemoryDc) -> Vec<PathBuf> {
+    // SAFETY: DirectWrite reads the font selected into the guard's device context; the files
+    // array is sized from DirectWrite's count.
     unsafe {
-        let gdi_font = CreateFontIndirectW(font);
-        if gdi_font.is_invalid() {
-            return Vec::new();
-        }
-        let first = SelectObject(dc.0, HGDIOBJ::from(gdi_font));
-        if first.is_invalid() {
-            let _ = DeleteObject(HGDIOBJ::from(gdi_font));
-            return Vec::new();
-        }
-        let face = interop.CreateFontFaceFromHdc(dc.0);
-        SelectObject(dc.0, first);
-        // Failing to delete it leaks a handle, which there's nothing to do about.
-        let _ = DeleteObject(HGDIOBJ::from(gdi_font));
-        let Ok(face) = face else { return Vec::new() };
+        let Ok(face) = interop.CreateFontFaceFromHdc(dc.0) else { return Vec::new() };
         let mut count = 0;
         if face.GetFiles(&mut count, None).is_err() || count == 0 || count > MAX_FACE_FILES {
             return Vec::new();
@@ -209,19 +255,55 @@ fn face_files(interop: &IDWriteGdiInterop, dc: &MemoryDc, font: &LOGFONTW) -> Ve
     }
 }
 
+/// A font file loaded with GDI for this process only (`AddFontResourceExW` with `FR_PRIVATE`),
+/// unloaded when dropped. DirectWrite's system font collection never holds such a font.
+#[cfg(any(test, feature = "test-support"))]
+pub struct PrivateFont(windows::core::HSTRING);
+
+#[cfg(any(test, feature = "test-support"))]
+impl PrivateFont {
+    /// Loads the font file at `path` for this process.
+    #[allow(unsafe_code)]
+    pub fn load(path: &std::path::Path) -> std::io::Result<Self> {
+        use windows::Win32::Graphics::Gdi::{AddFontResourceExW, FR_PRIVATE};
+        let path = windows::core::HSTRING::from(path.as_os_str());
+        // SAFETY: a NUL-terminated path that outlives the call.
+        if unsafe { AddFontResourceExW(&path, FR_PRIVATE, None) } == 0 {
+            return Err(std::io::Error::other("GDI loaded no font from the file"));
+        }
+        Ok(Self(path))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for PrivateFont {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        use windows::Win32::Graphics::Gdi::{FR_PRIVATE, RemoveFontResourceExW};
+        // SAFETY: the NUL-terminated path the font was loaded from. Failing to unload it leaves it
+        // loaded until the process ends.
+        let _ = unsafe { RemoveFontResourceExW(&self.0, FR_PRIVATE.0, None) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
-    /// Loads the test font, renamed to `family` (as many letters as "Ubuntu"), with GDI for this
-    /// process only, from a file without an extension outside the font folders, and returns
-    /// [`super::gdi_font_files`] and the file's path while it is loaded.
-    #[allow(unsafe_code)]
-    fn files_with_private_font(family: &str) -> (Vec<PathBuf>, PathBuf) {
-        use windows::Win32::Graphics::Gdi::{AddFontResourceExW, FR_PRIVATE, RemoveFontResourceExW};
+    use super::PrivateFont;
+
+    /// Held by each test that looks at GDI's fonts, so one test's refresh doesn't clear the
+    /// remembered faces another test relies on.
+    static LOOKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn one_look_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        LOOKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Writes the test font, renamed to `family` (as many letters as "Ubuntu"), to `name` in
+    /// `dir`. With `touch`, the modified date in its `head` table differs from the original's.
+    fn renamed_font(dir: &Path, name: &str, family: &str, touch: bool) -> PathBuf {
         assert_eq!(family.len(), "Ubuntu".len());
-        let temp = tempfile::Builder::new().prefix("craft-gdi-fonts-").tempdir().unwrap();
-        let file = temp.path().join("29457");
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
         let mut data = std::fs::read(source).unwrap();
         let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
@@ -232,13 +314,28 @@ mod tests {
                 i += at + to.len();
             }
         }
+        if touch {
+            let tables = usize::from(u16::from_be_bytes([data[4], data[5]]));
+            let head = (0..tables).map(|t| 12 + 16 * t).find(|&r| &data[r..r + 4] == b"head").unwrap();
+            let offset = u32::from_be_bytes(data[head + 8..head + 12].try_into().unwrap()) as usize;
+            // The low byte of `modified`, a LONGDATETIME at offset 28.
+            data[offset + 35] ^= 1;
+        }
+        let file = dir.join(name);
         std::fs::write(&file, data).unwrap();
-        let path = windows::core::HSTRING::from(file.as_os_str());
-        // SAFETY: a NUL-terminated path that outlives the call.
-        assert_eq!(unsafe { AddFontResourceExW(&path, FR_PRIVATE, None) }, 1);
+        file
+    }
+
+    /// Loads the test font, renamed to `family`, with GDI for this process only, from a file
+    /// without an extension outside the font folders, and returns [`super::gdi_font_files`] and
+    /// the file's path while it is loaded.
+    fn files_with_private_font(family: &str) -> (Vec<PathBuf>, PathBuf) {
+        let temp = tempfile::Builder::new().prefix("craft-gdi-fonts-").tempdir().unwrap();
+        let file = renamed_font(temp.path(), "29457", family, false);
+        let _look = one_look_at_a_time();
+        let font = PrivateFont::load(&file).unwrap();
         let files = super::gdi_font_files(true);
-        // SAFETY: as above.
-        let _ = unsafe { RemoveFontResourceExW(&path, FR_PRIVATE.0, None) };
+        drop(font);
         (files, file)
     }
 
@@ -250,6 +347,7 @@ mod tests {
     /// GDI lists the installed fonts, by their files' full paths.
     #[test]
     fn gdi_lists_the_installed_font_files() {
+        let _look = one_look_at_a_time();
         let files = super::gdi_font_files(true);
         assert!(files.iter().all(|f| f.is_absolute()), "{:?}", files.first());
         let fonts = Path::new(&std::env::var("WINDIR").unwrap()).join("Fonts").to_string_lossy().to_lowercase();
@@ -270,5 +368,24 @@ mod tests {
     fn a_gdi_font_named_like_an_installed_one_is_listed_by_its_file() {
         let (files, file) = files_with_private_font("Tahoma");
         assert!(listed(&files, &file), "{} not in {} files", file.display(), files.len());
+    }
+
+    /// A face GDI now takes from another file is listed by the new file at the next look, even
+    /// while the file it came from still exists.
+    #[test]
+    fn a_face_that_moves_to_another_file_is_listed_by_the_new_one() {
+        let temp = tempfile::Builder::new().prefix("craft-gdi-fonts-").tempdir().unwrap();
+        let first = renamed_font(temp.path(), "first", "GdiMov", false);
+        let second = renamed_font(temp.path(), "second", "GdiMov", true);
+        let _look = one_look_at_a_time();
+        let font = PrivateFont::load(&first).unwrap();
+        let files = super::gdi_font_files(false);
+        drop(font);
+        assert!(listed(&files, &first), "{} not in {} files", first.display(), files.len());
+        let font = PrivateFont::load(&second).unwrap();
+        let files = super::gdi_font_files(false);
+        drop(font);
+        assert!(listed(&files, &second), "{} not in {} files", second.display(), files.len());
+        assert!(!listed(&files, &first), "{} still listed", first.display());
     }
 }

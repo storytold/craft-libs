@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+# `PrivateFont`, which loads a font for this process only, for other crates' tests.
+test-support = []
+
 [package.metadata.craft]
 reads = ["crates/font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf"]
 

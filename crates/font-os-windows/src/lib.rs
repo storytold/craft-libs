@@ -71,6 +71,10 @@ pub fn gdi_font_files(refresh: bool) -> Vec<PathBuf> {
 #[cfg(windows)]
 mod gdi;
 
+/// A font file loaded with GDI for this process only, for tests of code that lists GDI's fonts.
+#[cfg(all(windows, feature = "test-support"))]
+pub use gdi::PrivateFont;
+
 #[cfg(windows)]
 mod imp {
     use std::io;
