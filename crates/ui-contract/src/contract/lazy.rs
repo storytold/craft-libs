@@ -116,6 +116,7 @@ impl Lazy {
             _ => None,
         };
         let available = room_of(ui, &env, (id, memo), share, cap.map(|cap| cap.width));
+        let row = if memo { centered_grid_row(ui, &env) } else { None };
         let owner = view.map(|view| view.owner);
         // A run around this one that is replayed later keeps the child's entry.
         replay::journal(&ctx, || (owner, id), |ctx, &(owner, id)| lazy::keep(ctx, owner, id));
@@ -132,7 +133,7 @@ impl Lazy {
                 if real {
                     layout_memory::backstop(&ctx, id, size);
                     lazy::replay(&ctx, id);
-                    lazy::place(&ctx, &view, id, took);
+                    lazy::place(&ctx, &view, id, took, row_bounds(took, row));
                 }
                 #[cfg(feature = "testing")]
                 count_memo_run(&ctx, name, id, MemoRun::OutOfView, real);
@@ -180,7 +181,7 @@ impl Lazy {
                 layout_memory::backstop(&ctx, id, size);
                 let kept = lazy::replay_settled(&ctx, id, &shift);
                 if let Some(view) = view {
-                    lazy::place(&ctx, &view, id, took);
+                    lazy::place(&ctx, &view, id, took, row_bounds(took, row));
                 }
                 kept
             } else {
@@ -223,7 +224,7 @@ impl Lazy {
         let content_fills = crate::layout::take_view_content_fill(&ctx, &env, id, memo);
         let record = run.recording.then(|| replay::close(&ctx, place.layer));
         if let Some(shift) = audited {
-            return place_audit_run(ui, &env, Audited { name, id, view, rect, record: record.as_ref(), shift }, out, &run);
+            return place_audit_run(ui, &env, Audited { name, id, view, rect, row, record: record.as_ref(), shift }, out, &run);
         }
         #[cfg(feature = "testing")]
         if let Some(record) = &record
@@ -248,7 +249,7 @@ impl Lazy {
         if let Some(view) = view
             && real
         {
-            lazy::place(&ctx, &view, id, rect);
+            lazy::place(&ctx, &view, id, rect, row_bounds(rect, row));
         }
         if let Some(record) = record {
             // The key from before the run: a run that wrote through its props moved the key, so the view runs once more,
@@ -269,12 +270,12 @@ impl Lazy {
 /// run replayed at the place `shift` names (`runtime::audit`). It keeps the kept run: every later pass compares with
 /// what a replay adds.
 fn place_audit_run<R>(ui: &mut Ui, env: &Env, audited: Audited<'_>, out: R, run: &Run) -> Shown<R> {
-    let Audited { name, id, view, rect, record, shift } = audited;
+    let Audited { name, id, view, rect, row, record, shift } = audited;
     let ctx = ui.ctx().clone();
     layout_memory::backstop(&ctx, id, rect.size());
     place_view(ui, env, rect);
     if let Some(view) = view {
-        lazy::place(&ctx, &view, id, rect);
+        lazy::place(&ctx, &view, id, rect, row_bounds(rect, row));
     }
     #[cfg(feature = "testing")]
     {
@@ -293,6 +294,8 @@ struct Audited<'a> {
     id: egui::Id,
     view: Option<lazy::View>,
     rect: Rect,
+    /// The centered grid row used for scroll anchoring.
+    row: Option<egui::Rangef>,
     record: Option<&'a replay::Record>,
     /// Where the replay would have added the kept run.
     shift: egui::RecordShift,
@@ -347,15 +350,12 @@ fn room_of(ui: &Ui, env: &Env, (id, memo): (egui::Id, bool), share: Option<(Axis
     let wrapped = lazy::last_extent(ui.ctx(), id).filter(|_| memo).and_then(|size| crate::layout::wrapped_region(ui, env, size.x));
     let mut region = wrapped.unwrap_or_else(|| flow_region(ui, env));
     // A wrapping row measures each unit at the full line width before deciding which line takes it. A row that scrolls
-    // along its line has no finite line width, and the room keeps its region's finite bounds.
-    if memo && in_wrapping_row(ui, env) {
-        let width = crate::layout::flow_room(ui, env).x;
-        if width.is_finite() {
-            if rtl {
-                region.min.x = region.max.x - width;
-            } else {
-                region.max.x = region.min.x + width;
-            }
+    // along its line has no finite measuring width, and the room keeps its region's bounds.
+    if let Some(width) = memo.then(|| wrapping_width(ui, env)).flatten() {
+        if rtl {
+            region.min.x = region.max.x - width;
+        } else {
+            region.max.x = region.min.x + width;
         }
     }
     let room = match share {
@@ -370,34 +370,65 @@ fn in_wrapping_row(ui: &Ui, env: &Env) -> bool {
     env.grid.is_none() && env.flow_body.is_some() && ui.layout().main_wrap && ui.layout().is_horizontal()
 }
 
+/// The line width of the wrapping row that places children in `ui` under `env`: the room it offers each child, which
+/// a container that sets a paragraph line length bounds already. `None` outside a wrapping row, and in a row that
+/// scrolls along its line, which does not wrap.
+fn wrapping_width(ui: &Ui, env: &Env) -> Option<f32> {
+    let width = crate::layout::flow_room(ui, env).x;
+    (in_wrapping_row(ui, env) && width.is_finite()).then_some(width)
+}
+
 /// The bounds the out-of-view decision measures the child `id` by, a memoized view's when `memo`, for an extent of
 /// `size` in its room `available`. A memoized view in a wrapping row can take the current or next line after its
-/// content changes, so its bounds take in both lines. The facts are read here, before the decision, which calls the
-/// returned closure.
-fn visibility_rect(ui: &Ui, env: &Env, (id, memo): (egui::Id, bool), available: Rect) -> impl Fn(Vec2) -> Rect {
-    let (width, height) = if memo { decided_extent(ui.ctx(), env, id, available) } else { (None, None) };
+/// content changes, so each possible placement is tested: each placement on the current line down to the next line's
+/// top; and, where the row can wrap the view, the whole width of the next line, which new content can take. The facts
+/// are read here, before the decision, which calls the returned closure.
+fn visibility_rect(ui: &Ui, env: &Env, (id, memo): (egui::Id, bool), available: Rect) -> impl Fn(Vec2) -> [Option<Rect>; 3] {
+    let (width, row) = if memo { decided_extent(ui.ctx(), env, id, available) } else { (None, None) };
     let rtl = ui.layout().prefer_right_to_left();
     let line = (memo && in_wrapping_row(ui, env)).then(|| (flow_region(ui, env), ui.min_rect().bottom() + ui.spacing().item_spacing.y));
+    // The next line as the row wraps a child there: in a row of finite line width, once its current line has begun.
+    let next = line.filter(|_| wrapping_width(ui, env).is_some()).and_then(|_| crate::layout::wrapped_region(ui, env, f32::INFINITY));
     move |size: Vec2| {
-        let size = Vec2::new(width.unwrap_or(size.x), height.unwrap_or(size.y));
-        let rect = Rect::from_min_size(at_start(available, rtl, size), size);
-        line.map_or(rect, |(line, next_top)| {
-            let mut rect = rect.union(Rect::from_min_size(at_start(line, rtl, size), size));
-            rect.max.y = rect.max.y.max(next_top + size.y);
+        let size = Vec2::new(width.unwrap_or(size.x), size.y);
+        let rect = row_bounds(Rect::from_min_size(at_start(available, rtl, size), size), row);
+        let current = |mut rect: Rect| {
+            if let Some((_, next_top)) = line {
+                rect.max.y = rect.max.y.max(next_top);
+            }
             rect
-        })
+        };
+        [
+            Some(current(rect)),
+            line.map(|(line, _)| current(Rect::from_min_size(at_start(line, rtl, size), size))),
+            next.map(|next| Rect::from_min_size(next.min, Vec2::new(next.width(), size.y))),
+        ]
     }
 }
 
-/// The width and height the out-of-view decision measures the memoized view `id` by in its room `available`, where
-/// they differ from the extent it took: in a `Grid` cell, the cell's width, which its content's direct children take;
-/// and, in a cell that no pass measured yet or whose row none did, the room's height, which in a measured row is the
-/// row's, since the view moves to the middle of the row once one did (`in_grid_cell`).
-fn decided_extent(ctx: &egui::Context, env: &Env, id: egui::Id, available: Rect) -> (Option<f32>, Option<f32>) {
-    let height = crate::layout::next_grid_cell(ctx, env, Vec2::ZERO)
-        .filter(|cell| !env.grid_top && (cell.height() <= 0.0 || lazy::last_extent(ctx, id).is_none()))
-        .map(|_| available.height());
-    (crate::layout::view_cell_width(ctx, env, id), height)
+/// The width and vertical span the out-of-view decision measures the memoized view `id` by in its room `available`,
+/// where they differ from the extent it took: in a `Grid` cell, the cell's width, which its content's direct children
+/// take; and, in a cell of a grid that sets its cells in the middle of their row, the whole of its row
+/// (`layout::next_grid_row`), or the room's height in a row no pass measured yet. A view whose content changes moves
+/// within its row, so it runs whenever its row is in view.
+fn decided_extent(ctx: &egui::Context, env: &Env, id: egui::Id, available: Rect) -> (Option<f32>, Option<egui::Rangef>) {
+    let row = crate::layout::next_grid_cell(ctx, env, Vec2::ZERO)
+        .filter(|_| !env.grid_top)
+        .map(|_| crate::layout::next_grid_row(ctx, env).unwrap_or(available.y_range()));
+    (crate::layout::view_cell_width(ctx, env, id), row)
+}
+
+/// The vertical span of the row of the next cell under `env`, when that cell is in a `Grid` that sets its cells in the
+/// middle of their row (`in_grid_cell`) and a pass measured the row; `None` elsewhere and on a row's line.
+fn centered_grid_row(ui: &Ui, env: &Env) -> Option<egui::Rangef> {
+    if env.grid_top || env.row_line.is_some_and(|line| line.places) { None } else { crate::layout::next_grid_row(ui.ctx(), env) }
+}
+
+/// `rect` stretched across the vertical span `row`, and below it when `rect` is taller: the bounds a memoized view in a
+/// centered `Grid` cell is decided out of view by and the scroll anchor it reports (`lazy::place`). The anchor stays at
+/// the row's top when the view's extent changes and it moves within the row, so the scroll view does not move.
+fn row_bounds(rect: Rect, row: Option<egui::Rangef>) -> Rect {
+    row.map_or(rect, |row| Rect::from_x_y_ranges(rect.x_range(), egui::Rangef::new(row.min, row.max.max(row.min + rect.height()))))
 }
 
 /// Where a memoized view of extent `size` stands in `ui`, from its room `available`: on the next line of a wrapping
@@ -503,7 +534,7 @@ fn on_row_line(ui: &Ui, env: &Env, id: egui::Id, room: Rect) -> Rect {
 /// The room of the memoized view `id` in the flow region `room` of `ui`, when the view is a cell of a `Grid` that sets
 /// its cells in the middle of their row (`CellAlign::Center`). Its content starts a layout room of its own, so it would
 /// sit at the top of its cell; as a child placed in flow (`place_in_cell`), a view sits at the vertical middle of its
-/// cell instead: its room moves down by the whole pixels that put the centre of the extent it took (in this pass's
+/// cell instead: its room moves down by the whole pixels that put the center of the extent it took (in this pass's
 /// measuring run, else its last real run) at the middle of the cell. A view as tall as its row, a view no run measured
 /// yet and a view on a row's line (`on_row_line`) stay where they are. The room keeps its size, so a kept run replays
 /// moved with it.

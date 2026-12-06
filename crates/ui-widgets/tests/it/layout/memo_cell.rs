@@ -1,11 +1,11 @@
 //! A memoized view in a `Grid` cell or a `Row` lands where the same content shown directly there does.
 
 use craft_behavior::ColumnWidth;
-use craft_ui::contract::{MemoView, Scroll, Show as _, ShowContainer as _};
+use craft_ui::contract::{LeastWidth, MemoView, Scroll, Show as _, ShowContainer as _, WrapWidth};
 use craft_ui::display::Text;
 use craft_ui::layout::{CellAlign, RowAlign};
 use craft_ui::layout_components::{Grid, Row, Stack};
-use craft_ui::runtime::env::{Direction, with_env};
+use craft_ui::runtime::env::{Direction, Env, with_env};
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, pointer, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
@@ -122,12 +122,17 @@ fn a_line_after_a_memoized_stack_in_a_wrapping_row_sits_at_the_lines_middle() {
 /// body that scrolls in a view 300 by 200 at the origin, with a block below the grid to scroll past it, in a frame
 /// carrying `events`; `None` for a line out of view.
 fn scrolled_cell(frames: &mut Frames, key: &str, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect) {
+    scrolled_cell_under(frames, key, 150.0, events)
+}
+
+/// The memoized line, its row and the viewport under a block `height` tall, with only the line eligible to anchor.
+fn scrolled_cell_under(frames: &mut Frames, key: &str, height: f32, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect) {
     let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
     frames.frame(events, |ui| {
         in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
             Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
                 seen.2 = cx.rect;
-                let _ = Block::new(Vec2::new(100.0, 150.0)).show(ui);
+                let _ = Block::new(Vec2::new(100.0, height)).show(ui);
                 Grid::new(&HALVES).fill().show(ui, |ui, _| {
                     seen.0 = MemoView::new(key, (), line).show(ui);
                     seen.1 = Block::new(Vec2::new(100.0, 400.0)).show(ui).rect;
@@ -158,6 +163,82 @@ fn a_new_memoized_line_in_a_centered_cell_runs_when_the_rows_middle_is_in_view()
     assert!(tall.top() < view.top() && view.contains(tall.center()), "the row's top is above the view and its middle in it: {tall:?} {view:?}");
     let line = line.expect("the new line in view runs");
     assert!((line.center().y - tall.center().y).abs() <= SLACK, "the new line {line:?} sits at the middle of the row {tall:?}");
+}
+
+/// A visible memoized cell anchors the scroll view by its row's top when content above the grid grows, with that top
+/// above the viewport and no other child eligible to anchor: the row stays where it was in the view.
+#[trial]
+fn a_visible_memoized_cell_keeps_its_place_when_content_above_its_centered_row_grows() {
+    let mut frames = Frames::new();
+    for _ in 0..4 {
+        scrolled_cell_under(&mut frames, "anchor", 150.0, vec![]);
+    }
+    let view = scrolled_cell_under(&mut frames, "anchor", 150.0, vec![]).2;
+    scrolled_cell_under(&mut frames, "anchor", 150.0, vec![pointer::moved(view.center())]);
+    scrolled_cell_under(&mut frames, "anchor", 150.0, vec![pointer::wheel(-200.0)]);
+    let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
+    for _ in 0..4 {
+        seen = scrolled_cell_under(&mut frames, "anchor", 150.0, vec![]);
+    }
+    let (cell, row, view) = seen;
+    let cell = cell.expect("the visible cell runs or replays");
+    assert!(row.top() < view.top() && view.contains_rect(cell), "the row starts above the view and the cell inside it: {row:?} {cell:?} {view:?}");
+    for frame in 0..4 {
+        let (_, grown, _) = scrolled_cell_under(&mut frames, "anchor", 230.0, vec![]);
+        assert!((grown.top() - row.top()).abs() <= SLACK, "frame {frame}: the row stays where it was in the view: {row:?} {grown:?}");
+    }
+}
+
+/// A block 100 wide and `height` tall, shown directly or as a memoized view's content.
+fn block_tall(height: &mut u32, ui: &mut Ui) -> Rect {
+    Block::new(Vec2::new(100.0, *height as f32)).show(ui).rect
+}
+
+/// Where a block `height` tall lands in a centered grid cell beside a block 800 tall, in a body that scrolls in a view
+/// 300 by 200 at the origin, shown directly or, with `memo`, in a memoized view, and the view's rect; `None` for a
+/// memoized view out of view.
+fn growing_cell(frames: &mut Frames, memo: bool, height: u32) -> (Option<Rect>, Rect) {
+    let mut seen = (None, Rect::NOTHING);
+    frames.frame(vec![], |ui| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+            Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                seen.1 = cx.rect;
+                Grid::new(&HALVES).fill().show(ui, |ui, _| {
+                    let mut height = height;
+                    seen.0 = if memo { MemoView::new("grow", height, block_tall).show(ui) } else { Some(block_tall(&mut height, ui)) };
+                    let _ = Block::new(Vec2::new(100.0, 800.0)).show(ui);
+                });
+            });
+        });
+    });
+    seen
+}
+
+/// A `MemoView` in a visible centered row takes part even when its short content is below the view. Growing content
+/// reaches into the view at the row's middle in the first changed frame and later frames.
+#[trial]
+fn a_memoized_view_out_of_view_in_a_centered_cell_runs_when_new_props_reach_into_view() {
+    let mut frames = Frames::new();
+    for _ in 0..4 {
+        growing_cell(&mut frames, false, 600);
+    }
+    let (direct, view) = growing_cell(&mut frames, false, 600);
+    let direct = direct.expect("the direct block is placed");
+    assert!(direct.intersects(view), "the direct block reaches into the view: {direct:?} {view:?}");
+    for _ in 0..8 {
+        growing_cell(&mut frames, true, 20);
+    }
+    let runs = craft_ui::testing::last_pass_memo_runs(&frames.ctx);
+    assert!(!runs.is_empty(), "the short view takes part in the last pass");
+    assert!(runs.iter().all(|run| run.2 != craft_ui::testing::MemoRun::OutOfView), "the short view's visible row runs or replays: {runs:?}");
+    for frame in 0..4 {
+        let (memoized, _) = growing_cell(&mut frames, true, 600);
+        let memoized = memoized.expect("the memoized block that reaches into the view runs");
+        assert!(
+            (memoized.top() - direct.top()).abs() <= SLACK && (memoized.bottom() - direct.bottom()).abs() <= SLACK,
+            "frame {frame}: the memoized block {memoized:?} lands where the direct one {direct:?} does"
+        );
+    }
 }
 
 /// Where a short memoized line and a cell-wide block below it land in a wide grid that scrolls horizontally, together
@@ -253,6 +334,80 @@ fn a_memoized_view_in_a_horizontally_scrolling_wrapping_row_replays_on_idle_fram
 /// A block `width` wide, shown directly or as a memoized view's content.
 fn block_of(width: &mut u32, ui: &mut Ui) -> Rect {
     Block::new(Vec2::new(*width as f32, 20.0)).show(ui).rect
+}
+
+/// A memoized block beyond the viewport stays culled when a horizontally scrolling wrapping row has no finite line
+/// width, including when its props change.
+#[trial]
+fn a_memoized_block_beyond_a_horizontally_scrolling_wrapping_row_stays_culled() {
+    use craft_ui::testing::{MemoRun, last_pass_memo_runs};
+
+    let mut frames = Frames::new();
+    for revision in 0..5 {
+        let warm = revision == 0;
+        let mut seen = (None, Rect::NOTHING);
+        frames.idle(4, |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+                Stack::new().fill().scroll(Scroll::horizontal()).show(ui, |ui, cx| {
+                    seen.1 = cx.rect;
+                    Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                        let _ = Block::new(Vec2::new(900.0, 20.0)).show(ui);
+                        let view = MemoView::new("distant block", 100 + revision, block_of);
+                        seen.0 = if warm { view.shown_out_of_view().show(ui) } else { view.show(ui) };
+                    });
+                });
+            });
+        });
+        if warm {
+            let block = seen.0.expect("the warm run places the distant block");
+            assert!(block.left() > seen.1.right(), "the block lies beyond the viewport: {block:?} {:?}", seen.1);
+        } else {
+            assert!(seen.0.is_none(), "revision {revision}: the distant block stays culled: {seen:?}");
+            let runs = last_pass_memo_runs(&frames.ctx);
+            assert!(
+                !runs.is_empty() && runs.iter().all(|run| run.2 == MemoRun::OutOfView),
+                "revision {revision}: the distant view stays culled: {runs:?}"
+            );
+        }
+    }
+}
+
+/// A memoized block stays culled when its current-line placement is right of the viewport and its next-line
+/// placement is below it, including when its props change.
+#[trial]
+fn a_memoized_block_stays_culled_between_offscreen_wrap_positions() {
+    use craft_ui::testing::{MemoRun, last_pass_memo_runs};
+
+    let mut frames = Frames::new();
+    for revision in 0..5 {
+        let warm = revision == 0;
+        let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
+        frames.idle(4, |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+                Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                    seen.2 = cx.rect;
+                    Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                        seen.1 = Block::new(Vec2::new(900.0, 300.0)).show(ui).rect;
+                        let view = MemoView::new("block between lines", 100 + revision, block_of);
+                        seen.0 = if warm { view.shown_out_of_view().show(ui) } else { view.show(ui) };
+                    });
+                });
+            });
+        });
+        assert!(seen.1.right() > seen.2.right(), "the current line's cursor is right of the viewport: {seen:?}");
+        assert!(seen.1.bottom() > seen.2.bottom(), "the next line starts below the viewport: {seen:?}");
+        if warm {
+            let block = seen.0.expect("the warm run places the block");
+            assert!(block.top() > seen.2.bottom(), "the block wraps below the viewport: {seen:?}");
+        } else {
+            assert!(seen.0.is_none(), "revision {revision}: the block stays culled: {seen:?}");
+            let runs = last_pass_memo_runs(&frames.ctx);
+            assert!(
+                !runs.is_empty() && runs.iter().all(|run| run.2 == MemoRun::OutOfView),
+                "revision {revision}: neither wrap position meets the viewport: {runs:?}"
+            );
+        }
+    }
 }
 
 /// Where the third of three blocks and a short block after it land in a wrapping row 800 wide, and the row's rect, in
@@ -369,6 +524,44 @@ fn a_memoized_paragraph_keeps_the_offered_width_after_an_oversized_sibling() {
     assert_eq!(paragraph_after_a_block(true, 900.0), direct, "the memoized paragraph takes the same line and room");
 }
 
+/// A block that uses its available width, up to a limit wider than the paragraph line length.
+fn width_sensitive_block(_: &mut (), ui: &mut Ui) -> Rect {
+    let limit = WrapWidth::Dialog.points(Env::of(ui).tokens.tokens()) * 1.25;
+    Block::new(Vec2::new(ui.available_width().min(limit), 20.0)).show(ui).rect
+}
+
+/// The width-sensitive child and the paragraph line length in a wrapping row aligned within a content-sized stack.
+fn aligned_block_at_a_line_length(memo: bool, align: RowAlign) -> (Rect, f32) {
+    let mut seen = (Rect::NOTHING, 0.0);
+    Frames::new().idle(4, |ui| {
+        Row::new().show(ui, |ui, _| {
+            Stack::new().least_width(LeastWidth::WideDialog).wrap_width(WrapWidth::Dialog).show(ui, |ui, _| {
+                seen.1 = WrapWidth::Dialog.points(Env::of(ui).tokens.tokens());
+                Row::new().wrap(true).fill_width().align(align).show(ui, |ui, _| {
+                    seen.0 = if memo {
+                        MemoView::new("width-sensitive block", (), width_sensitive_block).show(ui).unwrap_or(Rect::NOTHING)
+                    } else {
+                        width_sensitive_block(&mut (), ui)
+                    };
+                });
+            });
+        });
+    });
+    seen
+}
+
+/// Center and End rows offer a memoized child the same measuring width as a direct child when a paragraph limit
+/// applies to the surrounding stack. Both children can take more than the paragraph line length.
+#[trial]
+fn a_memoized_child_of_an_aligned_wrapping_row_keeps_the_offered_width() {
+    for align in [RowAlign::Center, RowAlign::End] {
+        let (direct, measure) = aligned_block_at_a_line_length(false, align);
+        assert!(direct.is_positive() && direct.width() > measure, "{align:?}: the direct child exceeds the paragraph limit: {direct:?} {measure}");
+        let (memoized, _) = aligned_block_at_a_line_length(true, align);
+        assert_eq!(memoized, direct, "{align:?}: the memoized child gets the direct child's room and placement");
+    }
+}
+
 /// The changing memoized block, its preceding sibling and the viewport in a vertically scrolling wrapping row.
 /// `warm` shows the memoized block outside the viewport to establish its extent before scrolling.
 fn scrolled_wrapping_block(frames: &mut Frames, width: u32, warm: bool, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect) {
@@ -416,8 +609,156 @@ fn a_narrowed_memoized_block_is_visible_when_only_its_new_line_is_in_view() {
     }
 }
 
-/// The second block, its preceding sibling and the viewport in a vertically scrolling wrapping row, with the second
-/// block shown directly or, with `memo`, in a new memoized view.
+/// The memoized block `height` tall, its taller sibling and the viewport in a wrapping row under `scroll`.
+/// `warm` places the block even outside the viewport, to establish its extent before it grows.
+fn growing_wrapping_block(frames: &mut Frames, scroll: Scroll, height: u32, warm: bool, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect) {
+    let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
+    frames.frame(events, |ui| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+            Stack::new().fill().scroll(scroll).show(ui, |ui, cx| {
+                seen.2 = cx.rect;
+                Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                    seen.1 = Block::new(Vec2::new(100.0, 1000.0)).show(ui).rect;
+                    let view = MemoView::new("growing block", height, block_tall);
+                    seen.0 = if warm { view.shown_out_of_view().show(ui) } else { view.show(ui) };
+                });
+                let _ = Block::new(Vec2::new(100.0, 1000.0)).show(ui);
+            });
+        });
+    });
+    seen
+}
+
+/// A memoized block above the viewport runs when its props make it taller on a line whose taller sibling is visible,
+/// with the next line below the viewport, and its run reaches into the viewport.
+#[trial]
+fn a_memoized_block_above_the_view_runs_when_it_grows_on_a_visible_wrapping_line() {
+    growing_block_on_a_visible_line(Scroll::vertical());
+}
+
+/// A memoized block above the viewport runs when it grows into the visible part of its line in a body that scrolls
+/// along both axes, even though the row has no finite wrapping width.
+#[trial]
+fn a_memoized_block_above_the_view_runs_when_it_grows_on_a_horizontally_scrolling_wrapping_line() {
+    growing_block_on_a_visible_line(Scroll::both());
+}
+
+/// Checks that a short memoized block above the viewport runs when it grows into its visible line under `scroll`.
+fn growing_block_on_a_visible_line(scroll: Scroll) {
+    use craft_ui::testing::{MemoRun, last_pass_memo_runs};
+
+    let mut frames = Frames::new();
+    for _ in 0..4 {
+        growing_wrapping_block(&mut frames, scroll, 20, true, vec![]);
+    }
+    let view = growing_wrapping_block(&mut frames, scroll, 20, true, vec![]).2;
+    growing_wrapping_block(&mut frames, scroll, 20, true, vec![pointer::moved(view.center())]);
+    growing_wrapping_block(&mut frames, scroll, 20, true, vec![pointer::wheel(-700.0)]);
+    let mut short = (None, Rect::NOTHING, Rect::NOTHING);
+    for _ in 0..4 {
+        short = growing_wrapping_block(&mut frames, scroll, 20, true, vec![]);
+    }
+    let (block, tall, view) = short;
+    let block = block.expect("the short block is placed before growing");
+    assert!(block.bottom() < view.top(), "the short block is above the viewport: {block:?} {view:?}");
+    assert!(tall.intersects(view) && tall.bottom() > view.bottom(), "the tall sibling is visible and the next line below: {tall:?} {view:?}");
+    assert!(block.y_range().intersects(tall.y_range()), "the blocks share the first line: {block:?} {tall:?}");
+    let (grown, _, view) = growing_wrapping_block(&mut frames, scroll, 900, false, vec![]);
+    let runs = last_pass_memo_runs(&frames.ctx);
+    assert!(runs.iter().any(|run| run.2 == MemoRun::Ran), "the grown view runs: {runs:?}");
+    let grown = grown.expect("the grown view returns its run's value");
+    assert!(grown.height() == 900.0 && grown.intersects(view), "the grown block reaches into the viewport: {grown:?} {view:?}");
+}
+
+/// The changing block, its preceding sibling, the viewport and the paragraph line length in a row inside a
+/// content-sized stack. `wide` makes the block wrap; `warm` establishes its extent outside the viewport.
+fn block_at_a_line_length(frames: &mut Frames, memo: bool, wide: bool, warm: bool, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect, f32) {
+    let mut seen = (None, Rect::NOTHING, Rect::NOTHING, 0.0);
+    frames.frame(events, |ui| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+            Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, cx| {
+                seen.2 = cx.rect;
+                seen.3 = WrapWidth::Dialog.points(Env::of(ui).tokens.tokens());
+                let width = if wide { (seen.3 * 0.8) as u32 } else { 20 };
+                let _ = Block::new(Vec2::new(100.0, 450.0)).show(ui);
+                Row::new().show(ui, |ui, _| {
+                    Stack::new().wrap_width(WrapWidth::Dialog).show(ui, |ui, _| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
+                            seen.1 = Block::new(Vec2::new(seen.3 * 0.6, 100.0)).show(ui).rect;
+                            seen.0 = if memo {
+                                let view = MemoView::new("changing block", width, block_of);
+                                if warm { view.shown_out_of_view().show(ui) } else { view.show(ui) }
+                            } else {
+                                Some(block_of(&mut { width }, ui))
+                            };
+                        });
+                    });
+                });
+                let _ = Block::new(Vec2::new(seen.3 * 3.0, 1000.0)).show(ui);
+            });
+        });
+    });
+    seen
+}
+
+/// A measured child that widens onto a paragraph's next line runs when only its wider next-line placement meets a
+/// viewport panned along both axes. Its real run lands where the direct child does in the changed frame.
+#[trial]
+fn a_widened_memoized_block_runs_on_the_next_line_of_a_row_that_wraps_at_a_line_length() {
+    use craft_ui::testing::{MemoRun, last_pass_memo_runs};
+
+    let mut probe = Frames::new();
+    for _ in 0..4 {
+        block_at_a_line_length(&mut probe, false, true, false, vec![]);
+    }
+    let (block, first, view, line_width) = block_at_a_line_length(&mut probe, false, true, false, vec![]);
+    let block = block.expect("the direct wide block is placed");
+    assert!(block.top() > first.bottom() && block.left() == first.left(), "the wide direct child wraps: {block:?} {first:?}");
+    let gap = block.top() - first.bottom();
+    let pan = Vec2::new(line_width * 0.55, block.top() + 5.0 - view.top());
+    let mut direct = Rect::NOTHING;
+    for memo in [false, true] {
+        let mut frames = Frames::new();
+        for _ in 0..4 {
+            block_at_a_line_length(&mut frames, memo, false, true, vec![]);
+        }
+        let (short, first, view, _) = block_at_a_line_length(&mut frames, memo, false, true, vec![]);
+        let short = short.expect("the narrow child is measured before scrolling");
+        assert!(short.y_range().intersects(first.y_range()), "the narrow child fits the first line: {short:?} {first:?}");
+        block_at_a_line_length(&mut frames, memo, false, true, vec![pointer::moved(view.center())]);
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: -pan,
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        block_at_a_line_length(&mut frames, memo, false, true, vec![wheel]);
+        for _ in 0..4 {
+            block_at_a_line_length(&mut frames, memo, false, true, vec![]);
+        }
+        let (short, first, view, _) = block_at_a_line_length(&mut frames, memo, false, true, vec![]);
+        let short = short.expect("the warm run keeps the narrow extent");
+        let old_next = Rect::from_min_size(Pos2::new(first.left(), first.bottom() + gap), short.size());
+        assert!(first.bottom() + gap < view.top(), "the current line and next-line top are above the viewport: {first:?} {view:?}");
+        assert!(old_next.right() < view.left(), "the old next-line width cannot reach the viewport: {old_next:?} {view:?}");
+        let (changed, _, view, _) = block_at_a_line_length(&mut frames, memo, true, false, vec![]);
+        if memo {
+            let runs = last_pass_memo_runs(&frames.ctx);
+            assert!(runs.iter().any(|run| run.2 == MemoRun::Ran), "the changed frame runs the memoized child: {runs:?}");
+        }
+        let changed = changed.expect("the widened child is placed in the changed frame");
+        assert!(changed.intersects(view) && changed.top() < view.top(), "the wider second line is partly visible: {changed:?} {view:?}");
+        if memo {
+            assert_eq!(changed, direct, "the real memoized run matches the direct child in the changed frame");
+        } else {
+            direct = changed;
+        }
+    }
+}
+
+/// The second block, its oversized preceding sibling and the viewport in a vertically scrolling wrapping row, with
+/// the second block shown directly or, with `memo`, in a new memoized view.
 fn new_scrolled_wrapping_block(frames: &mut Frames, memo: bool, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect) {
     let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
     frames.frame(events, |ui| {
@@ -426,7 +767,7 @@ fn new_scrolled_wrapping_block(frames: &mut Frames, memo: bool, events: Vec<egui
                 seen.2 = cx.rect;
                 let _ = Block::new(Vec2::new(100.0, 450.0)).show(ui);
                 Row::new().wrap(true).fill_width().show(ui, |ui, _| {
-                    seen.1 = Block::new(Vec2::new(200.0, 100.0)).show(ui).rect;
+                    seen.1 = Block::new(Vec2::new(400.0, 100.0)).show(ui).rect;
                     seen.0 = if memo { MemoView::new("new block", 150, block_of).show(ui) } else { Some(block_of(&mut 150, ui)) };
                 });
                 let _ = Block::new(Vec2::new(100.0, 1000.0)).show(ui);
@@ -456,6 +797,7 @@ fn a_new_memoized_block_runs_when_only_the_next_wrapped_line_is_in_view() {
     let (block, first, view) = direct;
     let block = block.expect("the direct block is placed");
     assert!(first.bottom() < view.top(), "the first line is above the viewport: {first:?} {view:?}");
+    assert!(first.right() > view.right(), "the cursor after the first block is right of the viewport: {first:?} {view:?}");
     assert!(block.top() > first.bottom() && view.contains_rect(block), "the direct block wraps into the viewport: {block:?} {first:?} {view:?}");
     for frame in 0..4 {
         let (memoized, _, _) = new_scrolled_wrapping_block(&mut frames, true, vec![]);
@@ -465,7 +807,7 @@ fn a_new_memoized_block_runs_when_only_the_next_wrapped_line_is_in_view() {
 }
 
 /// Shows many measured rows, reporting which memoized cells are shown and where the view and rows lie.
-fn many_scrolled_cells(frames: &mut Frames, events: Vec<egui::Event>) -> (Vec<bool>, Vec<Rect>, Rect) {
+fn many_scrolled_cells(frames: &mut Frames, revision: u32, events: Vec<egui::Event>) -> (Vec<bool>, Vec<Rect>, Rect) {
     let mut seen = (vec![false; 60], vec![Rect::NOTHING; 60], Rect::NOTHING);
     frames.frame(events, |ui| {
         in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
@@ -473,7 +815,7 @@ fn many_scrolled_cells(frames: &mut Frames, events: Vec<egui::Event>) -> (Vec<bo
                 seen.2 = cx.rect;
                 Grid::new(&HALVES).fill().show(ui, |ui, _| {
                     for row in 0..60 {
-                        seen.0[row] = MemoView::new(row, (), line).show(ui).is_some();
+                        seen.0[row] = MemoView::new(row, revision, |_, ui| line(&mut (), ui)).show(ui).is_some();
                         seen.1[row] = Block::new(Vec2::new(100.0, 40.0)).show(ui).rect;
                     }
                 });
@@ -488,14 +830,15 @@ fn many_scrolled_cells(frames: &mut Frames, events: Vec<egui::Event>) -> (Vec<bo
 fn memoized_cells_far_above_and_below_a_scrolled_grid_do_not_run() {
     let mut frames = Frames::new();
     for _ in 0..4 {
-        many_scrolled_cells(&mut frames, vec![]);
+        many_scrolled_cells(&mut frames, 0, vec![]);
     }
-    let view = many_scrolled_cells(&mut frames, vec![]).2;
-    many_scrolled_cells(&mut frames, vec![pointer::moved(view.center())]);
-    many_scrolled_cells(&mut frames, vec![pointer::wheel(-1000.0)]);
+    let view = many_scrolled_cells(&mut frames, 0, vec![]).2;
+    many_scrolled_cells(&mut frames, 0, vec![pointer::moved(view.center())]);
+    many_scrolled_cells(&mut frames, 0, vec![pointer::wheel(-1000.0)]);
     let mut seen = (Vec::new(), Vec::new(), Rect::NOTHING);
-    for _ in 0..4 {
-        seen = many_scrolled_cells(&mut frames, vec![]);
+    for revision in 1..=4 {
+        seen = many_scrolled_cells(&mut frames, revision, vec![]);
+        assert!(!seen.0[0] && !seen.0[59], "revision {revision}: cells far outside the view do not run: {:?}", seen.0);
     }
     assert!(seen.1[0].bottom() < seen.2.top() && seen.1[59].top() > seen.2.bottom(), "end rows are outside the view");
     assert!(!seen.0[0] && !seen.0[59], "cells far outside the view do not run: {:?}", seen.0);

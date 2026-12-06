@@ -1749,6 +1749,12 @@ pub(crate) fn next_grid_cell(ctx: &egui::Context, env: &Env, size: Vec2) -> Opti
     })
 }
 
+/// The vertical span of the row of the cell the next child placed under `env` takes, when the body that places it is a
+/// `Grid` and a pass measured that row; `None` elsewhere. The grid's cursor does not move.
+pub(crate) fn next_grid_row(ctx: &egui::Context, env: &Env) -> Option<egui::Rangef> {
+    next_grid_cell(ctx, env, Vec2::ZERO).filter(|cell| cell.height() > 0.0).map(|cell| cell.y_range())
+}
+
 /// The width of the `Grid` cell the memoized view `id`, placed in flow under `env`, takes at the extent its last run
 /// took (`lazy::last_extent`), at no extent before a run measured it; a view that is a direct child of the content of a
 /// view in a cell takes that view's (`Scoped::view_cell`). `None` outside a grid.

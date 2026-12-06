@@ -142,11 +142,17 @@ impl Placed {
 
     /// Notes that the child `id` took a place `at` from the view's start and is `extent` long.
     pub(crate) fn note(&mut self, id: Id, at: Vec2, extent: Vec2) {
+        self.note_at(id, at, extent, at);
+    }
+
+    /// Notes the anchor's place `at` and `extent`, with the child's actual `start` deciding whether it can be the
+    /// first anchor. A centered grid cell tracks its row's top while starting inside the row.
+    fn note_at(&mut self, id: Id, at: Vec2, extent: Vec2, start: Vec2) {
         let (anchor, reveal, axes) = self.names;
         if anchor == Some(id) {
             self.anchor = Some((at, extent));
         }
-        if self.first.is_none() && (!axes.0 || at.x >= 0.0) && (!axes.1 || at.y >= 0.0) {
+        if self.first.is_none() && (!axes.0 || start.x >= 0.0) && (!axes.1 || start.y >= 0.0) {
             self.first = Some((id, at));
         }
         if reveal == Some(id) {
@@ -530,13 +536,13 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
     out
 }
 
-/// Decides whether the child `id`, whose content starts at `at` in this run, runs this pass. It runs when its shown
-/// extent placed at `at` meets the view, or when one of its stops holds focus or is the target of a focus request. Its
-/// shown extent is the one its last real run showed it at, else the one a measuring run found, else `estimate`. The
-/// first run of a pass decides; every later run of the pass gets the same answer, so a measuring run and the real run
-/// lay out the same children. The answer does not depend on which kind of run decides: a child whose real extent is
+/// Decides whether the child `id`, whose content may take any of the places `at` gives in this run, runs this pass. It
+/// runs when its shown extent at one of those places meets the view, or when one of its stops holds focus or is the
+/// target of a focus request. Its shown extent is the one its last real run showed it at, else the one a measuring run
+/// found, else `estimate`. The first run of a pass decides; every later run of the pass gets the same answer, so a
+/// measuring run and the real run lay out the same children. The answer does not depend on which kind of run decides: a child whose real extent is
 /// more than its content's (a card its grid row stretches) meets the view by its shown extent in both.
-pub(crate) fn decide(ctx: &Context, id: Id, view: &View, at: impl FnOnce(Vec2) -> Rect, sizing: bool, estimate: Vec2) -> Decision {
+pub(crate) fn decide(ctx: &Context, id: Id, view: &View, at: impl FnOnce(Vec2) -> [Option<Rect>; 3], sizing: bool, estimate: Vec2) -> Decision {
     let targets = crate::runtime::focus::targets(ctx);
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(Some(view.owner), id, frame);
@@ -548,7 +554,7 @@ pub(crate) fn decide(ctx: &Context, id: Id, view: &View, at: impl FnOnce(Vec2) -
             _ => {
                 let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
                 let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
-                let skip = !focus && !at(shown).intersects(view.rect);
+                let skip = !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect));
                 entry.decided = Some((pass_nr, skip));
                 skip
             }
@@ -976,20 +982,22 @@ pub(crate) fn begin(ctx: &Context, view: View, anchor: Option<Id>, reveal: Optio
 }
 
 /// Reports, in the real run that lays out the content of `view`'s area, that the child `id` took `rect`, run or not.
-pub(crate) fn place(ctx: &Context, view: &View, id: Id, rect: Rect) {
-    note_place(ctx, view.owner, id, rect);
+/// Its actual start decides whether it can anchor; `bounds` tracks the anchor's movement and extent.
+pub(crate) fn place(ctx: &Context, view: &View, id: Id, rect: Rect, bounds: Rect) {
+    note_place(ctx, view.owner, id, rect, bounds);
 }
 
-/// Reports that the child `id` of the area `owner` took `rect`. A settled run around the child that is replayed later
-/// reports it again, moved with the run, and the area takes its place from the view it shows then; an area inside the
-/// replayed run does not lay out in that pass, and its places were taken (`placed`).
-fn note_place(ctx: &Context, owner: Id, id: Id, rect: Rect) {
-    replay::journal(ctx, || (owner, id, rect), |ctx, &(owner, id, rect)| note_place(ctx, owner, id, rect));
+/// Reports that the child `id` of the area `owner` took `rect`, with anchor bounds `bounds`. A settled run around the
+/// child that is replayed later reports both again, moved with the run, and the area takes their places from the view
+/// it shows then; an area inside the replayed run does not lay out in that pass, and its places were taken (`placed`).
+fn note_place(ctx: &Context, owner: Id, id: Id, rect: Rect, bounds: Rect) {
+    replay::journal(ctx, || (owner, id, rect, bounds), |ctx, &(owner, id, rect, bounds)| note_place(ctx, owner, id, rect, bounds));
     with(ctx, |store, _, _| {
         if let Some(placed) = store.placed.get_mut(&owner)
             && let Some(view) = placed.view
         {
-            placed.note(id, view.start_of(rect) - view.start_of(view.rect), rect.size());
+            let start = view.start_of(view.rect);
+            placed.note_at(id, view.start_of(bounds) - start, bounds.size(), view.start_of(rect) - start);
         }
     });
 }
