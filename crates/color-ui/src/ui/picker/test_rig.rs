@@ -13,6 +13,9 @@ use egui::{Key, Modifiers, vec2};
 
 use crate::ui::ColorPickerDialog;
 
+/// The room the rig's window gives the dialog: enough for the Full picker with its buttons.
+const ROOM: egui::Vec2 = vec2(900.0, 700.0);
+
 /// The open dialog and the fixture that shows it.
 pub(super) struct Rig {
     pub fixture: Fixture,
@@ -25,7 +28,7 @@ impl Rig {
         let dialogs = Rc::new(RefCell::new(DialogHost::new()));
         let shown = Rc::clone(&dialogs);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-        fixture.room(vec2(900.0, 700.0));
+        fixture.room(ROOM);
         fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
         let colour = Srgba::from_hex(start).expect("a colour");
         dialogs.borrow_mut().open(ColorPickerDialog::new("foreground", "Color Picker (Foreground Color)", colour).web_colors_remembered(false));
@@ -38,7 +41,7 @@ impl Rig {
         let dialogs = Rc::new(RefCell::new(DialogHost::new()));
         let shown = Rc::clone(&dialogs);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-        fixture.room(vec2(900.0, 700.0));
+        fixture.room(ROOM);
         fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
         let request = craft_ui::runtime::requests::ColorRequest::new("foreground", None);
         dialogs.borrow_mut().open(ColorPickerDialog::from_request(request).web_colors_remembered(false));

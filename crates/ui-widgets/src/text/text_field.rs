@@ -97,8 +97,10 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     /// `TypeRole::Mono` for a monospace field (`TextField::mono`).
     #[style_key]
     face: TypeRole,
-    /// Where a commit whose parse held the typed number to the codec's range writes that number
-    /// ([`held_into`](Self::held_into)).
+    /// Writes into `out`, in the pass the draft commits, the number typed when the codec held it to its range
+    /// ([`ParseNote::held`](craft_behavior::ParseNote::held)): the host shows the reference's "Closest value inserted"
+    /// alert. `out` is left alone in every other pass.
+    #[prop(name = "held_into")]
     held: Option<&'a mut Option<f64>>,
     reports_empty_backspace: bool,
     empty_backspace: bool,
@@ -158,15 +160,6 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             empty_backspace: false,
         }
         .label(label)
-    }
-
-    /// Writes into `out`, in the pass the draft commits, the number typed when the codec held it to its range
-    /// ([`ParseNote::held`](craft_behavior::ParseNote::held)): the host shows the reference's "Closest value inserted"
-    /// alert. `out` is left alone in every other pass.
-    #[must_use]
-    pub fn held_into(mut self, out: &'a mut Option<f64>) -> Self {
-        self.held = Some(out);
-        self
     }
 
     /// Shown while the text is empty.
