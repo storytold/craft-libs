@@ -44,8 +44,7 @@ pub struct Gallery {
     persisted: Persisted,
     /// The services the stories and the theme workspace's background work use.
     host: Arc<Host>,
-    /// The theme drafts kept across runs; none on the web and in tests.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// The theme drafts kept across runs; none in tests.
     drafts: Option<craft_theme_editor::Drafts>,
     /// The suite library behind the Theme select.
     suite: SuiteClient,
@@ -83,14 +82,17 @@ impl Gallery {
             let (files, panels) = craft_dialogs::service::FileService::new(craft_host::Wake::new(move || wake.request_repaint()));
             (host_builder().files(Arc::new(files)).build(), Some(panels))
         };
-        #[cfg(not(all(not(target_arch = "wasm32"), feature = "dialogs")))]
+        #[cfg(target_arch = "wasm32")]
+        let host = {
+            let wake = ctx.clone();
+            host_builder().files(Arc::new(craft_platform::browser_files::BrowserFiles::new(move || wake.request_repaint()))).build()
+        };
+        #[cfg(all(not(target_arch = "wasm32"), not(feature = "dialogs")))]
         let host = host_builder().build();
         let gallery = Gallery::with_host(Catalog::linked(), Persisted::open(), suite, Arc::new(host));
         #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
         let gallery = Gallery { panels, ..gallery };
-        #[cfg(not(target_arch = "wasm32"))]
-        let gallery = gallery.with_drafts();
-        gallery
+        gallery.with_drafts()
     }
 
     /// The viewer of `catalog` over `persisted`, with the suite library behind `suite`; its host has no file pickers.
@@ -110,7 +112,6 @@ impl Gallery {
             #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
             panels: None,
             host,
-            #[cfg(not(target_arch = "wasm32"))]
             drafts: None,
             notes: Vec::new(),
             ran_documents: Vec::new(),
@@ -120,14 +121,20 @@ impl Gallery {
         }
     }
 
-    /// Opens the recovery folder's theme drafts and restores the sessions they hold, without asking.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Opens the theme drafts, in the recovery folder or, on the web, in the browser's storage, and restores the
+    /// sessions they hold, without asking.
     fn with_drafts(mut self) -> Self {
-        use craft_platform::autosave::{SettingsMode, recovery_dir};
-        let Some(dir) = recovery_dir(APP_ID, APP_ID, self.persisted.dir(), SettingsMode::Platform, |name| std::env::var_os(name)) else {
-            return self;
+        #[cfg(not(target_arch = "wasm32"))]
+        let opened = {
+            use craft_platform::autosave::{SettingsMode, recovery_dir};
+            let Some(dir) = recovery_dir(APP_ID, APP_ID, self.persisted.dir(), SettingsMode::Platform, |name| std::env::var_os(name)) else {
+                return self;
+            };
+            craft_theme_editor::Drafts::open(dir)
         };
-        match craft_theme_editor::Drafts::open(dir) {
+        #[cfg(target_arch = "wasm32")]
+        let opened = craft_theme_editor::Drafts::open_browser();
+        match opened {
             Ok(mut drafts) => {
                 for session in drafts.restore(self.host.files()) {
                     self.viewer.themes.sessions.open(session);
@@ -167,22 +174,16 @@ impl Gallery {
             self.notes.extend(notes);
             ctx.request_repaint();
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(drafts) = self.drafts.as_mut() {
             for key in &discarded {
                 drafts.discard(key);
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = discarded;
     }
 
     /// Shows what the settings and a dropped file have to say, once each, as toasts.
     fn announce(&mut self, ctx: &egui::Context) {
-        #[cfg(not(target_arch = "wasm32"))]
         let drafts = self.drafts.as_mut().and_then(craft_theme_editor::Drafts::take_note);
-        #[cfg(target_arch = "wasm32")]
-        let drafts = None;
         let notes = self.persisted.notes().into_iter().chain(std::mem::take(&mut self.notes)).chain(drafts);
         for note in notes {
             if self.noted.insert(note.clone()) {
@@ -465,7 +466,6 @@ impl ShellApp for Gallery {
             // `frame_input` took the root's environment before this ran, so the change reaches the screen next frame.
             ctx.request_repaint();
         }
-        #[cfg(not(target_arch = "wasm32"))]
         for id in &synced.discarded {
             if let Some(drafts) = self.drafts.as_mut() {
                 drafts.discard(id);
@@ -511,12 +511,8 @@ impl ShellApp for Gallery {
         if let Some(settings) = merged {
             self.viewer.restore(&settings);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let deadline = {
-            let drafts = self.drafts.as_mut().and_then(|drafts| drafts.tick(now, &self.viewer.themes.sessions, self.host.jobs()));
-            deadline.into_iter().chain(drafts).min()
-        };
-        deadline
+        let drafts = self.drafts.as_mut().and_then(|drafts| drafts.tick(now, &self.viewer.themes.sessions, self.host.jobs()));
+        deadline.into_iter().chain(drafts).min()
     }
 
     fn close_requested(&mut self) -> CloseDecision {

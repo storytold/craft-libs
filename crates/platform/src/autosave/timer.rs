@@ -2,7 +2,8 @@
 
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// PhotoCraft's default interval, `fileHandling.autosaveMinutes = 10` (minimum 1).
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(10 * 60);

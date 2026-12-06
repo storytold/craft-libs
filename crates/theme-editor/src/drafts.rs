@@ -1,29 +1,40 @@
-//! Unsaved drafts across runs: each dirty editable session's draft is a record in the app's recovery folder, written
-//! on the suite's autosave timer and restored, without asking, at the next start.
+//! Unsaved drafts across runs: each dirty editable session's draft is a record, written on the suite's autosave timer
+//! and restored, without asking, at the next start. The records are files in the app's recovery folder, or, where there
+//! is no folder (the web), one item of the settings store.
 //!
 //! A record is a small JSON envelope: the theme's id, the stamp of the file the draft is based on, the path of that
 //! file when it is outside the library, and the base and the draft as theme file text. The recovery store keys records
 //! by document id: each document gets one for the run, and a restored record's key is adopted, so the next write
-//! replaces it.
+//! replaces it. The settings item keeps one record per theme.
 
 use crate::{SessionKey, Sessions, ThemeSession, ThemeSource};
 use craft_host::{Files, Jobs};
-use craft_platform::autosave::{Autosave, AutosaveDoc, RecoveryMeta, RecoveryStore};
 use craft_theme::format;
 use craft_theme_store::FileStamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
+
+mod backend;
+use backend::{Backend, SettingsBox};
+use craft_platform::autosave::{Autosave, AutosaveDoc};
+use craft_settings::SettingsFiles;
+use std::path::PathBuf;
 
 /// The extension of a draft record.
 pub const EXTENSION: &str = "themedraft";
 
 /// How long after a change a draft is written at the latest.
 pub const INTERVAL: Duration = Duration::from_secs(1);
+
+/// The most the browser's storage item of the drafts may hold; a write that would pass it fails, and the host shows
+/// the failure once.
+#[cfg(target_arch = "wasm32")]
+pub const BROWSER_LIMIT: usize = 2 << 20;
 
 /// What a record holds.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -70,9 +81,9 @@ struct Written {
     result: Result<(), String>,
 }
 
-/// The drafts of a run: the recovery store, the autosave timer and the document id of each theme.
+/// The drafts of a run: the record store, the autosave timer and the document id of each theme.
 pub struct Drafts {
-    store: Arc<RecoveryStore>,
+    store: Arc<Backend>,
     timer: Autosave,
     docs: BTreeMap<SessionKey, u64>,
     /// Per document, a count `discard` bumps; a write job started under an older count is stale and writes nothing.
@@ -85,10 +96,34 @@ pub struct Drafts {
 
 impl Drafts {
     /// The drafts in the recovery folder `dir`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(dir: impl Into<PathBuf>) -> std::io::Result<Drafts> {
+        Ok(Drafts::over(Backend::Recovery(craft_platform::autosave::RecoveryStore::open(dir)?)))
+    }
+
+    /// The drafts in one item of the settings kept in `dir` of `files`: the way the web keeps them, in browser
+    /// storage ([`Drafts::open_browser`]). An error when that item cannot be written.
+    pub fn in_settings(dir: impl Into<PathBuf>, files: Arc<dyn SettingsFiles>) -> std::io::Result<Drafts> {
+        Ok(Drafts::over(Backend::Settings(SettingsBox::open(dir.into(), files)?)))
+    }
+
+    /// The drafts in the browser's local storage, under [`BROWSER_LIMIT`] bytes.
+    #[cfg(target_arch = "wasm32")]
+    pub fn open_browser() -> std::io::Result<Drafts> {
+        Drafts::in_settings("craft-theme-drafts", Arc::new(craft_settings::LocalStorageFiles::new(BROWSER_LIMIT)))
+    }
+
+    fn over(store: Backend) -> Drafts {
         let (sent, written) = channel();
-        let store = Arc::new(RecoveryStore::open(dir)?);
-        Ok(Drafts { store, timer: Autosave::new(Some(INTERVAL)), docs: BTreeMap::new(), generations: BTreeMap::new(), sent, written, note: None })
+        Drafts {
+            store: Arc::new(store),
+            timer: Autosave::new(Some(INTERVAL)),
+            docs: BTreeMap::new(),
+            generations: BTreeMap::new(),
+            sent,
+            written,
+            note: None,
+        }
     }
 
     /// The document id of the session of `key` in this run.
@@ -110,19 +145,15 @@ impl Drafts {
     /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed.
     pub fn restore(&mut self, files: &dyn Files) -> Vec<ThemeSession> {
         let mut restored: Vec<ThemeSession> = Vec::new();
-        for entry in self.store.leftovers() {
-            if entry.meta.extension != EXTENSION {
-                continue;
-            }
-            let session =
-                files.read(&entry.path).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()).and_then(|record| record.restore());
+        for left in self.store.leftovers(files) {
+            let session = left.bytes.as_deref().and_then(|bytes| serde_json::from_slice::<Record>(bytes).ok()).and_then(|record| record.restore());
             let Some(session) = session else { continue };
             if restored.iter().any(|kept| kept.key() == session.key()) {
-                let _ = self.store.remove(&entry);
+                self.store.remove(&left);
                 continue;
             }
             let doc = self.doc(session.key());
-            self.store.adopt(doc, &entry);
+            self.store.adopt(doc, &left);
             self.timer.mark_autosaved(doc, session.draft().revision().count);
             restored.push(session);
         }
@@ -145,7 +176,7 @@ impl Drafts {
         let due = self.timer.due(now, docs.iter().copied());
         for doc in due.discard {
             self.invalidate(doc);
-            let _ = self.store.discard(doc);
+            self.store.discard(doc);
         }
         for doc in due.save {
             let Some((session, revision)) = editable.iter().zip(&docs).find(|(_, d)| d.id == doc).map(|(session, d)| (*session, d.revision)) else {
@@ -161,8 +192,7 @@ impl Drafts {
                     continue;
                 }
             };
-            let meta =
-                RecoveryMeta { name: session.id().as_str().to_owned(), original: None, extension: EXTENSION.to_owned(), revision, protected: false };
+            let name = session.id().as_str().to_owned();
             let (store, sent) = (Arc::clone(&self.store), self.sent.clone());
             let generation = Arc::clone(self.generations.entry(doc).or_default());
             let started = generation.load(Ordering::SeqCst);
@@ -172,7 +202,7 @@ impl Drafts {
                     if generation.load(Ordering::SeqCst) != started {
                         return;
                     }
-                    let result = store.write(doc, &meta, &bytes).map_err(|error| error.to_string());
+                    let result = store.write(doc, &name, revision, &bytes);
                     let _ = sent.send(Written { doc, revision, result });
                 }),
             );
@@ -185,7 +215,7 @@ impl Drafts {
         if let Some(&doc) = self.docs.get(&key.into()) {
             self.timer.forget(doc);
             self.invalidate(doc);
-            let _ = self.store.discard(doc);
+            self.store.discard(doc);
         }
     }
 

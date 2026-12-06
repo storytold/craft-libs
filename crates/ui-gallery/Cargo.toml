@@ -107,6 +107,8 @@ craft-font-manager = { workspace = true, features = ["suite"], optional = true }
 craft-update = { workspace = true, features = ["suite"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# The web's file service (Save As downloads or saves through the browser).
+craft-platform = { workspace = true, features = ["browser"] }
 wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]

@@ -37,12 +37,25 @@ struct DiskPicks {
     queued: std::collections::VecDeque<craft_host::Picked>,
     asked: Vec<craft_host::PickRequest>,
     answered: Vec<(craft_host::PickId, craft_host::Picked)>,
+    browser: bool,
+    saved: Vec<Vec<u8>>,
 }
 
 impl DiskFiles {
     /// Answers the next pick with `picked`.
     pub(crate) fn queue(&self, picked: craft_host::Picked) {
         self.picks().queued.push_back(picked);
+    }
+
+    /// Makes this a browser's file service: no picker opens a path, and a save hands its bytes to the browser.
+    pub(crate) fn in_browser(self) -> Self {
+        self.picks().browser = true;
+        self
+    }
+
+    /// The bytes of every save the browser took.
+    pub(crate) fn saved(&self) -> Vec<Vec<u8>> {
+        self.picks().saved.clone()
     }
 
     /// Every pick asked so far.
@@ -92,15 +105,16 @@ impl craft_host::Files for DiskFiles {
         None
     }
 
-    fn save(&self, request: craft_host::PickRequest, _bytes: Vec<u8>) -> craft_host::PickId {
+    fn save(&self, request: craft_host::PickRequest, bytes: Vec<u8>) -> craft_host::PickId {
+        self.picks().saved.push(bytes);
         self.pick(request)
     }
 
     fn can_pick(&self) -> bool {
-        true
+        !self.picks().browser
     }
 
     fn browser_saves(&self) -> bool {
-        false
+        self.picks().browser
     }
 }

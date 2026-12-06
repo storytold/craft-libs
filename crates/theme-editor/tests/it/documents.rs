@@ -134,7 +134,11 @@ impl Desk {
 }
 
 fn read_theme(path: &Path) -> craft_theme::ThemeDef {
-    format::parse(&std::fs::read(path).unwrap()).expect("a theme file").theme
+    read_theme_bytes(&std::fs::read(path).unwrap())
+}
+
+fn read_theme_bytes(bytes: &[u8]) -> craft_theme::ThemeDef {
+    format::parse(bytes).expect("a theme file").theme
 }
 
 fn library_file(dir: &Path, id: &str) -> PathBuf {
@@ -178,6 +182,29 @@ fn save_as_into_the_library_takes_the_slug_then_a_free_one() {
         assert_eq!((session.saved().name.as_str(), session.saved().version), ("My Theme", 1));
         assert!(library_file(dir.path(), expected).exists());
     }
+}
+
+/// In a browser, Save As to another place hands the theme file to the browser through `Files::save` and leaves the
+/// document as it was: no file to name, no path written, the draft kept.
+#[trial]
+fn save_as_in_a_browser_downloads_the_file_and_keeps_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = Desk::over(dir.path(), None);
+    desk.files = DiskFiles::default().in_browser();
+    let builtin = ThemeId::suite_default();
+    let root = desk.library.open(&desk.suite, &builtin, &desk.list, &mut desk.sessions).expect("the built-in is listed");
+    desk.shown = SessionKey::from(root.id());
+    let before = desk.shown.clone();
+    desk.run(ThemeCommands::SaveAs);
+    desk.files.queue(craft_host::Picked::Downloaded("my-theme.json".into()));
+    desk.name("My Theme", Place::Elsewhere);
+    desk.passes(2);
+    let saved = desk.files.saved();
+    assert_eq!(saved.len(), 1, "the browser took one save; notes: {:?}", desk.notes);
+    assert_eq!(read_theme_bytes(&saved[0]).name, "My Theme");
+    assert_eq!(desk.shown, before, "the document stays as it was");
+    assert!(desk.notes.iter().any(|note| note.contains("downloaded")), "notes: {:?}", desk.notes);
+    assert!(!library_file(dir.path(), "my-theme").exists());
 }
 
 /// Another app saves over the open library theme; Save then asks, and Overwrite writes the draft.

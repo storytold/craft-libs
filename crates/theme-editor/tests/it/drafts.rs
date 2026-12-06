@@ -41,6 +41,36 @@ fn a_draft_written_in_one_run_is_restored_in_the_next() {
     assert!(written.contains("kept by every write"), "an unknown key of the loaded file survives the write: {written}");
 }
 
+/// The settings-store records the web keeps drafts in behave as the recovery folder's: written on the timer, restored
+/// by the next run, removed by `discard`.
+#[trial]
+fn drafts_kept_in_the_settings_store_are_saved_restored_and_discarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Drafts::in_settings(dir.path(), Arc::new(craft_settings::DiskFiles)).unwrap();
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel colour")).unwrap();
+    let edited = (***session.draft()).clone();
+    let jobs = ManualJobs::new();
+    {
+        let mut drafts = open();
+        let start = Instant::now();
+        drafts.tick(start, &sessions, &jobs);
+        drafts.tick(start + INTERVAL, &sessions, &jobs);
+        assert_eq!(jobs.run_all(), 1, "the dirty draft is written once");
+        drafts.tick(start + INTERVAL, &sessions, &jobs);
+        assert_eq!(drafts.take_note(), None, "the write succeeded");
+    }
+    let mut drafts = open();
+    let restored = drafts.restore(&NoPickFiles::default());
+    assert_eq!(restored.len(), 1);
+    assert_eq!(***restored[0].draft(), edited, "the draft");
+    assert!(restored[0].is_dirty() && restored[0].can_undo(), "the draft is one step over the base");
+    drafts.discard(restored[0].key());
+    assert!(open().restore(&NoPickFiles::default()).is_empty(), "the record is gone");
+}
+
 /// A theme file's draft comes back as a session of that file, with its stamp, beside the library theme of the same id.
 #[trial]
 fn a_theme_file_s_draft_is_restored_as_that_file() {

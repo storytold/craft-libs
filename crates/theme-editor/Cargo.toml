@@ -29,6 +29,8 @@ craft-behavior = { workspace = true }
 # The seed wells and their picker.
 craft-color-ui = { workspace = true, features = ["ui"] }
 craft-host = { workspace = true }
+craft-platform = { workspace = true }
+craft-settings = { workspace = true }
 craft-theme = { workspace = true }
 craft-theme-store = { workspace = true }
 craft-tracked = { workspace = true }
@@ -36,10 +38,7 @@ craft-ui = { workspace = true }
 egui = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-
-# The drafts' recovery store and autosave timer.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-craft-platform = { workspace = true }
+web-time = "1.1"
 
 [dev-dependencies]
 craft-ui = { workspace = true, features = ["suite"] }

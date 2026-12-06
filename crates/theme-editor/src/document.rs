@@ -353,6 +353,9 @@ enum Then {
 enum PickFor {
     Open,
     Save(Made),
+    /// A theme file the browser takes (Save As where the file service saves through the browser): the document stays
+    /// as it is, since the page keeps no file of it.
+    Browser,
 }
 
 /// Where a theme file goes once the sets it carries are in hand.
@@ -361,6 +364,8 @@ enum Landing {
     Save { key: SessionKey, path: Arc<Path> },
     /// A new theme file at `path`, from the session `from` (Save As).
     New { path: PathBuf, from: Option<SessionKey> },
+    /// A copy the browser saves or downloads, asked for by `request`.
+    Browser { request: PickRequest },
 }
 
 /// A theme file waiting for library sets to embed: the export requests it sent, by set.
@@ -524,7 +529,11 @@ impl ThemeDocuments {
                 {
                     request = request.directory(folder);
                 }
-                self.picks.push((cx.files.pick(request), PickFor::Save(made)));
+                if cx.files.browser_saves() {
+                    self.write_embedding(made.file, Landing::Browser { request }, cx, &mut out);
+                } else {
+                    self.picks.push((cx.files.pick(request), PickFor::Save(made)));
+                }
             }
         }
         out
@@ -557,6 +566,15 @@ impl ThemeDocuments {
                 self.picks.push((pick, purpose));
                 continue;
             };
+            if matches!(purpose, PickFor::Browser) {
+                match &picked {
+                    Picked::Downloaded(name) => out.notes.push(format!("{name} was downloaded")),
+                    Picked::Saved { path, .. } => out.notes.push(format!("{} was saved", path.display())),
+                    Picked::Failed(message) => out.notes.push(message.clone()),
+                    _ => {}
+                }
+                continue;
+            }
             let path = match &picked {
                 Picked::Paths(paths) => paths.first().cloned(),
                 Picked::Saved { path, .. } => Some(path.clone()),
@@ -574,6 +592,7 @@ impl ThemeDocuments {
             match purpose {
                 PickFor::Open => self.open_path(&path, reborrow(&mut cx), &mut out),
                 PickFor::Save(made) => self.save_made_to(&path, made, reborrow(&mut cx), &mut out),
+                PickFor::Browser => {}
             }
         }
         self.take_store_answers(&mut cx, &mut out);
@@ -657,7 +676,7 @@ impl ThemeDocuments {
         let icons = file.theme.app_icons.clone().filter(|id| !id.is_builtin() && file.embedded.app_icons.is_none());
         let icons = icons.map(|id| (watch.request(Op::ExportAppIcons(id.clone())), id));
         if pack.is_none() && icons.is_none() {
-            land(file, landing, cx, out);
+            land(file, landing, cx, out, &mut self.picks);
         } else {
             self.embedding.push(Embedding { file, pack, icons, landing });
         }
@@ -709,7 +728,7 @@ impl ThemeDocuments {
             if pending.pack.is_some() || pending.icons.is_some() {
                 self.embedding.push(pending);
             } else {
-                land(pending.file, pending.landing, reborrow(cx), out);
+                land(pending.file, pending.landing, reborrow(cx), out, &mut self.picks);
             }
         }
     }
@@ -853,7 +872,7 @@ impl ThemeDocuments {
 }
 
 /// Writes the theme `file` where `landing` says, with the sets it now carries.
-fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
+fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut DocumentsOutput, picks: &mut Vec<(PickId, PickFor)>) {
     let text = match format::write(&file) {
         Ok(text) => text,
         Err(error) => {
@@ -863,6 +882,7 @@ fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut Documen
     };
     match landing {
         Landing::Save { path, .. } => write_file(cx.files, cx.sessions, &path, file, &text, WriteIntent::Save, out),
+        Landing::Browser { request } => picks.push((cx.files.save(request, text.into_bytes()), PickFor::Browser)),
         Landing::New { path, from } => {
             if let Err(error) = cx.files.write(&path, text.as_bytes(), WriteIntent::SaveAs) {
                 out.notes.push(format!("The theme was not saved: {error}"));

@@ -4524,6 +4524,7 @@ dependencies = [
  "craft-color-ui",
  "craft-host",
  "craft-platform",
+ "craft-settings",
  "craft-theme",
  "craft-theme-store",
  "craft-tracked",
@@ -4532,6 +4533,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "web-time",
 ]
 
 [[package]]

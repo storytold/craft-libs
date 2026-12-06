@@ -13,7 +13,6 @@ mod changes;
 mod chip;
 pub(crate) mod detail;
 mod document;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod drafts;
 pub(crate) mod editing;
 pub(crate) mod editor;
@@ -38,7 +37,6 @@ pub use document::{
     ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, Place, ShownDocument, ThemeCommands,
     ThemeDocuments, slug,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use drafts::Drafts;
 pub use editing::{EditLayer, ReadOnly, Refusal};
 pub use editor::TokenEditor;
