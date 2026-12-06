@@ -499,3 +499,11 @@ mod row_prediction {
         }
     }
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn writes_xmp_metadata_date_from_the_modification_date() {
+    let text = String::from_utf8_lossy(&document(false)).into_owned();
+    assert!(text.contains("<xmp:ModifyDate>2026-10-12"), "missing xmp:ModifyDate");
+    assert!(text.contains("<xmp:MetadataDate>2026-10-12"), "missing xmp:MetadataDate");
+}
