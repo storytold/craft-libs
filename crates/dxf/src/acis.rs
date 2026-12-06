@@ -191,9 +191,15 @@ pub fn text_data(region: &EntityRecord<'_>) -> Option<String> {
 
 /// The binary data of each REGION (in the entities or a block) by its handle, from the ACDSDATA
 /// section: an `ACDSRECORD` names its entity's handle (320), then holds the bytes (310 chunks)
-/// after `2 ASM_Data`, their count in 94. A record that holds fewer bytes than it declares, or
-/// more than [`MAX_BYTES`], is left out, and so is one whose chunks, as its tags hold them, are
-/// not hex. [`crate::parse`] keeps only the hex digits of a chunk it reads and pads an odd count.
+/// after `2 ASM_Data`. Decoding stops after the first chunk that takes the cumulative byte count
+/// past [`MAX_BYTES`]. If the first group 94 value converts to `usize`, it declares the effective
+/// length: the collected bytes are truncated to that length, or the record is left out if it
+/// declares more bytes than were collected. Otherwise, the collected byte count is used.
+///
+/// The limit applies to the effective length. A record whose chunks exceed [`MAX_BYTES`] is kept
+/// if group 94 truncates it to at most that many bytes. A record is left out if its effective
+/// length exceeds the limit or if any chunk read fails hex decoding. [`crate::parse`] keeps only
+/// the hex digits of a chunk it reads and pads an odd count.
 pub fn binary_data(doc: &Document<'_>) -> HashMap<u64, Vec<u8>> {
     let records = doc.entities.iter().chain(doc.blocks.iter().flat_map(|b| &b.entities));
     let wanted: HashSet<u64> = records.filter(|e| e.kind == "REGION").filter_map(|e| e.record().handle()).collect();
