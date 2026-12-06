@@ -63,6 +63,15 @@ let path = Path::new("export.png");
 write_new(path, b"png bytes...").expect("exclusive write");
 ```
 
+### Checking Before the File Is Put in Place
+
+`atomic_write_checked` and `write_new_checked` call the check before creating the temporary
+file. After writing and flushing it, `atomic_write_checked` checks right before each rename
+attempt, and `write_new_checked` checks right before creating the hard link. On volumes without
+hard links, `write_new_checked` checks again right before creating the destination for the copy;
+once the copy starts, the check does not stop it. A check error removes any temporary file,
+leaves the destination unchanged, and is returned unchanged.
+
 ### Removing Orphaned Staging Files
 
 ```rust
