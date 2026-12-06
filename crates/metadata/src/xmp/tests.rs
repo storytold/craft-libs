@@ -15,6 +15,104 @@ fn settings(d: &XmpData) -> Option<&str> {
     d.properties.get("lc:settings").and_then(|v| v.first()).map(String::as_str)
 }
 
+#[test]
+fn document_properties_and_existing_photoshop_namespace_round_trip() {
+    let photo = XmpNamespace { prefix: "photoshop", uri: "http://ns.adobe.com/photoshop/1.0/" };
+    let dates = XmpDocumentProperties {
+        created_at: Some("2026-11-30T05:00:00-08:00"),
+        modified_at: Some("2026-12-01T05:00:00-08:00"),
+        metadata_modified_at: Some("2026-12-02T05:00:00-08:00"),
+        format: Some("image/vnd.adobe.photoshop"),
+    };
+    let meta = Metadata { software: Some("An editor & tool".into()), ..Metadata::default() };
+    let with = XmpWrite { toolkit: "An editor", namespace: Some(photo), properties: &[("ColorMode", "3"), ("ICCProfile", "A & B")] };
+    let xml = write_xmp_with_document_properties(&meta, &with, dates);
+    assert_eq!(xml.matches("xmlns:photoshop=").count(), 1);
+    let result = parse_xmp(&xml).expect("standard document tags and caller properties parse");
+    for (key, value) in [
+        ("xmp:CreatorTool", meta.software.as_deref()),
+        ("xmp:CreateDate", dates.created_at),
+        ("xmp:ModifyDate", dates.modified_at),
+        ("xmp:MetadataDate", dates.metadata_modified_at),
+        ("dc:format", dates.format),
+        ("photoshop:ColorMode", Some("3")),
+        ("photoshop:ICCProfile", Some("A & B")),
+    ] {
+        assert_eq!(result.values.get(key).and_then(XmpValue::text), value, "{key}");
+    }
+    assert!(!write_xmp_with(&meta, &with).contains("xmp:CreateDate"), "existing callers do not acquire new fields");
+}
+
+#[test]
+fn a_conflicting_prefix_preserves_standard_and_caller_properties() {
+    let meta = Metadata { rating: Some(4), ..Default::default() };
+    let with = XmpWrite {
+        namespace: Some(XmpNamespace { prefix: "xmp", uri: LC.uri }),
+        properties: &[("flag", "pick & keep"), ("CreateDate", "custom")],
+        ..Default::default()
+    };
+    let date = "2026-12-01T05:00:00-08:00";
+    let document = XmpDocumentProperties { created_at: Some(date), ..Default::default() };
+    let legacy = write_xmp_with(&meta, &with);
+    let typed = write_xmp_with_document_properties(&meta, &with, document);
+    for xml in [&legacy, &typed] {
+        assert_eq!(xml.matches("xmlns:xmp=").count(), 1);
+        let parsed = parse_xmp(xml).expect("the caller namespace and standard XMP both round trip");
+        assert_eq!(parsed.metadata.rating, Some(4));
+        assert_eq!(parsed.properties["lc:flag"], ["pick & keep"]);
+        assert_eq!(parsed.properties["lc:CreateDate"], ["custom"]);
+    }
+    assert!(!parse_xmp(&legacy).unwrap().properties.contains_key("xmp:CreateDate"));
+    assert_eq!(parse_xmp(&typed).unwrap().properties["xmp:CreateDate"], [date]);
+}
+
+#[test]
+fn supplied_document_properties_win_over_caller_properties_by_namespace_uri() {
+    let meta = Metadata::default();
+    let document = XmpDocumentProperties {
+        created_at: Some("2026-11-30T05:00:00-08:00"),
+        modified_at: Some("2026-12-01T05:00:00-08:00"),
+        metadata_modified_at: Some("2026-12-02T05:00:00-08:00"),
+        format: Some("image/png"),
+    };
+    let xmp_uri = "http://ns.adobe.com/xap/1.0/";
+    for prefix in ["xmp", "app_xmp"] {
+        let with = XmpWrite {
+            namespace: Some(XmpNamespace { prefix, uri: xmp_uri }),
+            properties: &[
+                ("CreateDate", "2000-01-01T00:00:00Z"),
+                ("ModifyDate", "2000-01-02T00:00:00Z"),
+                ("MetadataDate", "2000-01-03T00:00:00Z"),
+                ("Label", "Keep & preserve"),
+            ],
+            ..Default::default()
+        };
+        let xml = write_xmp_with_document_properties(&meta, &with, document);
+        let parsed = parse_xmp(&xml).expect("XMP with overlapping caller properties parses");
+        assert_eq!(parsed.properties["xmp:CreateDate"], [document.created_at.unwrap()]);
+        assert_eq!(parsed.properties["xmp:ModifyDate"], [document.modified_at.unwrap()]);
+        assert_eq!(parsed.properties["xmp:MetadataDate"], [document.metadata_modified_at.unwrap()]);
+        assert_eq!(parsed.properties["xmp:Label"], ["Keep & preserve"]);
+
+        let xml = write_xmp_with_document_properties(&meta, &with, XmpDocumentProperties { metadata_modified_at: None, ..document });
+        assert_eq!(parse_xmp(&xml).unwrap().properties["xmp:MetadataDate"], ["2000-01-03T00:00:00Z"]);
+    }
+
+    let with = XmpWrite {
+        namespace: Some(XmpNamespace { prefix: "dc", uri: "http://purl.org/dc/elements/1.1/" }),
+        properties: &[("format", "image/jpeg")],
+        ..Default::default()
+    };
+    let xml = write_xmp_with_document_properties(&meta, &with, document);
+    assert_eq!(parse_xmp(&xml).unwrap().properties["dc:format"], ["image/png"]);
+
+    let with = XmpWrite { namespace: Some(LC), properties: &[("CreateDate", "custom")], ..Default::default() };
+    let xml = write_xmp_with_document_properties(&meta, &with, document);
+    let parsed = parse_xmp(&xml).unwrap();
+    assert_eq!(parsed.properties["lc:CreateDate"], ["custom"]);
+    assert_eq!(parsed.properties["xmp:CreateDate"], [document.created_at.unwrap()]);
+}
+
 fn full() -> Metadata {
     Metadata {
         // write_xmp doesn't emit regions yet, so the
