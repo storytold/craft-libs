@@ -1,0 +1,71 @@
+{
+  "package": "bzip2-rs",
+  "version": "0.1.2",
+  "registry": "crates.io",
+  "files": [
+    {
+      "path": "src/bitreader.rs",
+      "sha256": "f4ef954a7bab20fff7d6cc052befa15d49b3e2fbbb3fdcf830413b23fc891f9e"
+    },
+    {
+      "path": "src/block/bwt.rs",
+      "sha256": "8925c622a817db4dab8766a16deccbff1ced8ecb75100cbcc232fa4f48f0d7d8"
+    },
+    {
+      "path": "src/block/error.rs",
+      "sha256": "ba3d9d734193168c031b74149341764fa47ff7384842f41cf277cb17a0498b43"
+    },
+    {
+      "path": "src/block/mod.rs",
+      "sha256": "74f4316752c066f3d8cb91a2b05cccc2ac2208073aba88fc93e08df4073dd194"
+    },
+    {
+      "path": "src/crc.rs",
+      "sha256": "5c4131175ea1577debcf87dad78fcea0644c4e0f45d4c080aab3703d33946b4f"
+    },
+    {
+      "path": "src/decoder/error.rs",
+      "sha256": "76d97c3946f787f4284d3ee6a1efe5b0156b4e7bb880f1e3b374f9b7b41e22a9"
+    },
+    {
+      "path": "src/decoder/mod.rs",
+      "sha256": "e503fe4cedeec78583333b85c5b5ecc564258f7d753e3a174a778ca3447562c3"
+    },
+    {
+      "path": "src/decoder/reader.rs",
+      "sha256": "d7bda72190fc3cc5e65e7d2c50d4de7dc84823fbdf66ba691f851c2beef6503f"
+    },
+    {
+      "path": "src/header/error.rs",
+      "sha256": "bf4e10e2a510be54aaac74dbcaa885d4d2dc1f6c40de6da6bebc90f184bdd54b"
+    },
+    {
+      "path": "src/header/mod.rs",
+      "sha256": "3fdd8e79714d103a4c5972133e27da44bf87809456ff31c17ec3d584ece83ebc"
+    },
+    {
+      "path": "src/huffman.rs",
+      "sha256": "70eaf4c1294280bae889c7f0f2f514e1d41444a52132d7241558d47cb157342e"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "d35f0f27eaad7d68afe1230911b97e095f1666fbca0b40c9bf6f46b8ff00b7b0"
+    },
+    {
+      "path": "src/move_to_front.rs",
+      "sha256": "69e05eae97e9ce1074f2e9a59a0e174b9c08a7fa60f36cbb4d9006056a89717e"
+    },
+    {
+      "path": "LICENSE-MIT",
+      "sha256": "a45da9aad6e4c77faac5b8be230daf2e2cab653b66e95b0f21e353116fed2da9"
+    },
+    {
+      "path": "LICENSE-APACHE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "path": "README.md",
+      "sha256": "8af5e3ccbbf1c71cfabc0d66f47054401e12329d029ece8022fd8d4095c027d9"
+    }
+  ]
+}
