@@ -182,7 +182,7 @@ impl DockSizes {
             card: cx.tokens.space.gap.stack,
             card_gutter: cx.tokens.space.gap.tight,
             column_cards: ColumnCards::None,
-            grip: super::group::grip_strip(cx.tokens),
+            grip: super::group::grip_strip(cx),
         }
     }
 

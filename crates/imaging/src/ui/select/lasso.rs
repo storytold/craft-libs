@@ -1,7 +1,7 @@
 //! [`LassoTool`]: the freehand Lasso with Alt-latched straight segments, and the pieces the Polygonal Lasso shares.
 
 use craft_behavior::geometry::{ConstrainStyle, DraftEvent, DraftKind, DraftPoint, DraftReach, OutlineDraft, SelectionOperation};
-use craft_behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton, PointerGlyph};
+use craft_behavior::{CancelReason, Cursor, CursorBadge, CursorIcon, PaintedCursor, PointerButton, PointerGlyph};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, ToolIcon};
@@ -18,7 +18,8 @@ pub(super) fn reach(cx: &ToolContext<'_>) -> DraftReach {
 }
 
 /// Turns a draft's answer into the tool's events: `Started` latches the operation from the press's intent, `Closed`
-/// is the commit. Shared by the Lasso and the Polygonal Lasso.
+/// is the commit, and so is the Polygonal Lasso's `ClosedLine` (2 points: an empty selection, which the app warns
+/// about). Shared by the Lasso and the Polygonal Lasso.
 pub(super) fn apply(
     event: Option<DraftEvent>,
     bar: SelectionOperation,
@@ -28,7 +29,9 @@ pub(super) fn apply(
 ) {
     match event {
         Some(DraftEvent::Started { intent, .. }) => *operation = SelectionOperation::resolve(bar, intent, has_selection),
-        Some(DraftEvent::Closed { points, .. }) => report.push(SelectEvent::Commit { shape: SelectionShape::Polygon(points), operation: *operation }),
+        Some(DraftEvent::Closed { points, .. } | DraftEvent::ClosedLine { points, .. }) => {
+            report.push(SelectEvent::Commit { shape: SelectionShape::Polygon(points), operation: *operation })
+        }
         _ => {}
     }
 }
@@ -73,6 +76,10 @@ pub(super) fn cursor(shown: &LassoCursor<'_>, probe: &dyn SelectionProbe, cx: &T
     // Under the canvas's precise cursor (Other Cursors > Precise, swapped by Caps Lock) the pointer is the crosshair,
     // its centre the point the outline takes, with the operation's badge.
     if cx.precise() {
+        let badge = match badge {
+            Some(CursorBadge::Intersect) if matches!(icon, ToolIcon::Lasso) => Some(CursorBadge::IntersectStar),
+            other => other,
+        };
         return badge.map_or(CursorIcon::Crosshair.into(), |badge| PaintedCursor::badged(CursorIcon::Crosshair, badge).into());
     }
     PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, icon.icon(), badge).into()
@@ -176,7 +183,7 @@ pub(super) fn draft_key(
             draft.cancel();
         }
         DraftKey::Retract => {
-            draft.retract();
+            draft.retract_clicked();
         }
     }
     true
@@ -189,9 +196,9 @@ pub(super) fn draft_key(
 /// closes; Alt held at the press subtracts (the operation) until it is released and pressed again, except with nothing
 /// selected, where it starts straight segments. Between clicks the outline closes on a click near the first point (3
 /// or more points), on a click at the last, on Enter or on a double-click. Backspace, Delete or a secondary click
-/// retract the last vertex (the last one cancels); the tool claims those keys from Edit > Clear
+/// retract the last clicked corner and keep the freehand part (`OutlineDraft::retract_clicked`); the tool claims those keys from Edit > Clear
 /// (`CanvasTool::claims`) and takes the secondary button while [`OutlineDraft::takes_retract`], so the app shows no
-/// context menu then. Escape cancels. The outline is dropped when the document changes
+/// context menu then. With the button held the deletes are claimed too and ignored: the drag goes on. Escape cancels. The outline is dropped when the document changes
 /// ([`SelectionProbe::document`]) and on [`reset`](Self::reset).
 ///
 /// A press inside the selection drags it (module docs) instead of drawing; a Cmd press outside it is
@@ -296,8 +303,17 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
         }
     }
 
+    /// Between clicks the keyboard and the deletes; with the button down on a freehand outline only the deletes, which
+    /// do nothing then, so Backspace or Delete mid-drag reaches neither the outline nor the app's Delete.
     fn claims(&self) -> ToolClaims {
-        if self.tool.draft.takes_retract() { ToolClaims::NONE.keyboard().deletes() } else { ToolClaims::NONE }
+        let draft = &self.tool.draft;
+        if draft.takes_retract() {
+            ToolClaims::NONE.keyboard().deletes()
+        } else if draft.is_down() {
+            ToolClaims::NONE.deletes()
+        } else {
+            ToolClaims::NONE
+        }
     }
 
     /// The primary button always, the secondary between straight-segment clicks (it retracts the last vertex).
@@ -307,6 +323,9 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
+        if tool.inside.as_ref().is_some_and(|drag| drag.kind() == DragKind::Outline) {
+            return PaintedCursor::BlackArrow.into();
+        }
         let shown = LassoCursor {
             icon: ToolIcon::Lasso,
             draft: &tool.draft,
@@ -326,7 +345,7 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (tool, probe) = (&mut *self.tool, self.probe);
         if pointer.button == PointerButton::Secondary {
-            tool.draft.retract();
+            tool.draft.retract_clicked();
             return ToolAction::Done;
         }
         let Some(place) = Place::of(cx) else { return ToolAction::Ignored };
