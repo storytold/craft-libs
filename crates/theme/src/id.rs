@@ -16,7 +16,7 @@ const MAX_LEN: usize = 64;
 pub struct ThemeId(Arc<str>);
 
 /// Why an id is not valid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum IdError {
     /// Shorter than 2 or longer than 64 bytes.
     Length,

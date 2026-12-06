@@ -188,6 +188,21 @@ pub(crate) fn variant_pairs() -> Vec<(ColorToken, ColorToken)> {
     pairs
 }
 
+/// The variant table's pairs that the contrast pass does not measure (`measured` are the pairs it did), on the final
+/// `colors`. No colour moves for them, so a shortfall is a finding about the theme: `Resolved::warnings` lists it and
+/// the explanation reports it.
+pub(crate) fn unmeasured_pairs(colors: &crate::tokens::ColorTokens, measured: &[crate::ContrastCheck], contrast: crate::Contrast) -> Vec<crate::ContrastCheck> {
+    let minimum = match contrast {
+        crate::Contrast::Standard => crate::values::TEXT_MIN.0,
+        crate::Contrast::High => crate::values::TEXT_MIN.1,
+    };
+    variant_pairs()
+        .into_iter()
+        .filter(|&(fg, bg)| !measured.iter().any(|p| p.fg == fg && p.bg == bg))
+        .map(|(fg, bg)| crate::ContrastCheck { fg, bg, ratio: crate::contrast::contrast_ratio(colors.get(fg), colors.get(bg)), minimum })
+        .collect()
+}
+
 impl VariantLook {
     /// A look with no edge and control corners.
     pub const fn new(fill: States<Rgba>, text: States<Rgba>) -> Self {

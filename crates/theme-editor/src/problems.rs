@@ -8,19 +8,20 @@
 //! appearance. A selected pair can be pinned to the nearest passing colour in the shown layer.
 
 use super::chip::pair;
-use super::editing::{EditLayer, ReadOnly, Refusal};
+use super::editing::{EditLayer, ReadOnly, Refusal, refusal_help};
 use super::session::SessionEdit;
 use super::subject::{Pick, ThemeSubject};
 use super::words::{NEAREST_PASSING, appearance_words, count_words};
 use craft_behavior::{Selection, SelectionChange, keyed};
-use craft_theme::edit::Edit;
+use craft_theme::edit::{Edit, Key};
 use craft_theme::report::appearance_report;
 use craft_theme::{AppId, Appearance, ColorToken, Contrast, ContrastCheck, Explained, Mode, Size, ThemeDef, Variants, ensure_contrast};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
-    Bind, CollectionEvent, Job, MemoKey, Pattern, Pending, Show as _, ShowCollection as _, ShowContainer as _, Tracked, WordSetCx as _, clicked,
+    Bind, CollectionEvent, Job, MemoKey, Pattern, Pending, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Tracked, WordSetCx as _, clicked,
 };
 use craft_ui::display::{Shade, Text};
+use craft_ui::form::Help;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{Finding, Findings, FindingsList, FindingsSummary, FindingsWords, List, ListRow, Severity, ThumbSize};
 use craft_ui::runtime::memory::Remember as _;
@@ -117,7 +118,7 @@ impl<'a> Problems<'a> {
                     .map(|cell| {
                         let (swept, app) = (Arc::clone(&**theme), cell.app.clone());
                         let (mode, contrast, size) = (cell.mode, cell.contrast, cell.size);
-                        let key = MemoKey::of(&(theme, cell.app.as_ref(), mode, contrast, size));
+                        let key = MemoKey::of(&(theme, appearance_words(cell.app.as_ref(), mode, contrast, size)));
                         match cx.pending(key, move || {
                             Job::new(move |_, _| Ok::<_, ()>(Arc::new(appearance_report(&swept, app.as_ref(), mode, contrast, size).warnings.len())))
                         }) {
@@ -131,7 +132,8 @@ impl<'a> Problems<'a> {
                 let rows: Vec<u64> = (0..cells.len() as u64).collect();
                 let source = keyed(&rows, |at: &u64| *at);
                 let events = List::<u64>::new("Appearances")
-                    .select(craft_behavior::SelectMode::Single)
+                    .select(SelectMode::Single)
+                    .natural_height(true)
                     .selection(Bind::bound(&mut selection))
                     .show_items(ui, &source, &mut |key, _| {
                         let at = *key as usize;
@@ -154,10 +156,8 @@ impl<'a> Problems<'a> {
                 if let (true, Some(check)) = (clicked(&fix), failing) {
                     out.borrow_mut().edits.push(nearest_passing(theme, explained, appearance, app, check));
                 }
-                if let Some(refusal) = refused.filter(|refusal| refusal.theme == theme.id) {
-                    if let Some(error) = refusal.errors.iter().next() {
-                        Text::new(error.to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                    }
+                if let Some(Help::Status(_, message)) = refusal_help(refused, &theme.id, |key| matches!(key, Key::Pin(..))) {
+                    Text::new(message).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                 }
             })
             .show(ui, |ui, cx| {
