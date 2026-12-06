@@ -1,5 +1,6 @@
 //! Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 
+mod app_icon_art;
 mod auto_scroll_mark;
 pub mod backdrop;
 mod color_ranges;

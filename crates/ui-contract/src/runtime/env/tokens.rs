@@ -3,8 +3,8 @@
 use super::root::{ResolvedRoot, RootEnv};
 use crate::runtime::egui::pass;
 use crate::runtime::pass_state;
-use crate::style::IconPacks;
 use crate::style::UiTokens;
+use crate::style::{AppIconSets, IconPacks};
 use craft_theme::{AccentSeeds, AppId, AppSizes, Appearance, Contrast, Mode, SUITE_DEFAULT, Size, TextSize, ThemeDef, ThemeId, builtins};
 use egui::Context;
 use std::sync::Arc;
@@ -114,10 +114,17 @@ fn resolve_inputs(inputs: &TokenInputs) -> Arc<UiTokens> {
             .unwrap_or(&themes[0]),
     };
     let accented = inputs.accent.map(|seeds| theme.with_accents(seeds));
-    Arc::new(UiTokens::of_theme(accented.as_ref().unwrap_or(theme), appearance, inputs.app.as_ref(), &inputs.sizes, &inputs.icon_packs))
+    Arc::new(UiTokens::of_theme(
+        accented.as_ref().unwrap_or(theme),
+        appearance,
+        inputs.app.as_ref(),
+        &inputs.sizes,
+        &inputs.icon_packs,
+        &inputs.app_icon_sets,
+    ))
 }
 
-/// What the resolved root tokens depend on. The sizes and the icon packs are compared by identity, as `set_input` does.
+/// What the resolved root tokens depend on. The sizes, the icon packs and the app-icon sets are compared by identity, as `set_input` does.
 #[derive(Clone)]
 pub(crate) struct TokenInputs {
     pub(super) sizes: Arc<AppSizes>,
@@ -133,6 +140,8 @@ pub(crate) struct TokenInputs {
     pub(super) app: Option<AppId>,
     /// The library icon packs a theme may name.
     pub(super) icon_packs: Arc<IconPacks>,
+    /// The library app-icon sets a theme may name.
+    pub(super) app_icon_sets: Arc<AppIconSets>,
 }
 
 impl TokenInputs {
@@ -149,6 +158,7 @@ impl TokenInputs {
             text_size: root.text_size,
             app,
             icon_packs: root.icon_packs.clone(),
+            app_icon_sets: root.app_icon_sets.clone(),
         }
     }
 
@@ -165,6 +175,7 @@ impl TokenInputs {
             && self.text_size == other.text_size
             && self.app == other.app
             && (Arc::ptr_eq(&self.icon_packs, &other.icon_packs) || self.icon_packs == other.icon_packs)
+            && (Arc::ptr_eq(&self.app_icon_sets, &other.app_icon_sets) || self.app_icon_sets == other.app_icon_sets)
     }
 
     fn same(&self, other: &TokenInputs) -> bool {
@@ -178,11 +189,17 @@ impl TokenInputs {
             && self.text_size == other.text_size
             && self.app == other.app
             && same_packs(&self.icon_packs, &other.icon_packs)
+            && same_app_icon_sets(&self.app_icon_sets, &other.app_icon_sets)
     }
 }
 
 /// Whether two sets of library packs are the same set: one allocation, or both empty (every default root makes its own).
 fn same_packs(a: &Arc<IconPacks>, b: &Arc<IconPacks>) -> bool {
+    Arc::ptr_eq(a, b) || (a.is_empty() && b.is_empty())
+}
+
+/// Whether two collections of library app-icon sets are the same: one allocation, or both empty.
+fn same_app_icon_sets(a: &Arc<AppIconSets>, b: &Arc<AppIconSets>) -> bool {
     Arc::ptr_eq(a, b) || (a.is_empty() && b.is_empty())
 }
 

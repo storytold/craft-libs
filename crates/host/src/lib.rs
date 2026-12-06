@@ -17,7 +17,7 @@ pub use files::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::ThreadJobs;
-pub use services::{AppInfo, Commands, InlineJobs, Jobs, ManualJobs, MemorySections, NoCommands, Section, SectionStore, Wake};
+pub use services::{AppIconSource, AppInfo, Commands, InlineJobs, Jobs, ManualJobs, MemorySections, NoCommands, Section, SectionStore, Wake};
 #[cfg(feature = "ui")]
 pub use ui::HostScope;
 
@@ -26,7 +26,7 @@ pub use ui::HostScope;
 #[derive(Clone)]
 pub struct Host {
     app: AppInfo,
-    icon_png: Option<&'static [u8]>,
+    app_icon: Option<AppIconSource>,
     i18n: Option<Arc<I18n>>,
     lang: Lang,
     settings: Arc<dyn SectionStore>,
@@ -46,7 +46,7 @@ fn next_generation() -> u64 {
 /// Collects a [`Host`]'s services; each one defaults when not set.
 pub struct HostBuilder {
     app: AppInfo,
-    icon_png: Option<&'static [u8]>,
+    app_icon: Option<AppIconSource>,
     i18n: Option<Arc<I18n>>,
     lang: Option<Lang>,
     settings: Option<Arc<dyn SectionStore>>,
@@ -58,7 +58,7 @@ pub struct HostBuilder {
 impl Host {
     /// Starts a host for `app`; every service not set on the builder gets its default.
     pub fn builder(app: AppInfo) -> HostBuilder {
-        HostBuilder { app, icon_png: None, i18n: None, lang: None, settings: None, commands: None, jobs: None, files: None }
+        HostBuilder { app, app_icon: None, i18n: None, lang: None, settings: None, commands: None, jobs: None, files: None }
     }
 
     /// Which host this is: a host and its clones hold the same services and language, and one built anew
@@ -73,9 +73,9 @@ impl Host {
         &self.app
     }
 
-    /// The app's icon as PNG bytes ([`HostBuilder::icon_png`]); `None` when the app gave none.
-    pub fn icon_png(&self) -> Option<&'static [u8]> {
-        self.icon_png
+    /// The app's shipped icon ([`HostBuilder::app_icon`]); `None` when the app gave none.
+    pub fn app_icon(&self) -> Option<&AppIconSource> {
+        self.app_icon.as_ref()
     }
 
     /// The app's catalogs; `None` until the app uses craft-i18n (library words are English then).
@@ -158,10 +158,11 @@ impl Host {
 }
 
 impl HostBuilder {
-    /// The app's icon as PNG bytes, its 128 px app icon: the library dialogs that name the app (the update dialogs)
-    /// show it beside the name. Default: none; those dialogs then show the name's first letter in its place.
-    pub fn icon_png(mut self, png: &'static [u8]) -> Self {
-        self.icon_png = Some(png);
+    /// The app's shipped icon: its window icon on Windows and Linux, and what the suite's places that show the app
+    /// draw (`AppIcon`, the update dialogs), unless the followed theme names an app-icon set with an entry for
+    /// [`AppInfo::id`]. Default: none; the window then has no icon and those dialogs show the name's first letter.
+    pub fn app_icon(mut self, icon: AppIconSource) -> Self {
+        self.app_icon = Some(icon);
         self
     }
 
@@ -206,7 +207,7 @@ impl HostBuilder {
         let lang = self.lang.or_else(|| self.i18n.as_ref().map(|i18n| i18n.system_lang())).unwrap_or(Lang::EN);
         Host {
             app: self.app,
-            icon_png: self.icon_png,
+            app_icon: self.app_icon,
             i18n: self.i18n,
             lang,
             settings: self.settings.unwrap_or_else(|| Arc::new(MemorySections::default())),

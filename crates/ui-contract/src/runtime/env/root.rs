@@ -4,7 +4,7 @@ use super::app_values::AppValues;
 use super::values::{AltCodeKeys, AltCodePages, Scale, WheelSpeed};
 use crate::runtime::egui::memory::Service;
 use crate::runtime::focus::TabReach;
-use crate::style::IconPacks;
+use crate::style::{AppIconSets, IconPacks};
 use craft_behavior::MotionMode;
 use craft_i18n::CalendarDate;
 use craft_i18n::Direction;
@@ -65,6 +65,9 @@ pub struct RootEnv {
     /// The library icon packs a theme may name, here and in every theme scope under the root. Private, so it changes
     /// only through its setter, which keeps the held `Arc` the token cache compares by.
     pub(super) icon_packs: Arc<IconPacks>,
+    /// The library app-icon sets a theme may name, here and in every theme scope under the root. Private, so it changes
+    /// only through its setter, which keeps the held `Arc` the token cache compares by.
+    pub(super) app_icon_sets: Arc<AppIconSets>,
     /// Root app values.
     pub values: AppValues,
     /// Today's date in the host's time zone; the runtime reads no wall clock.
@@ -109,6 +112,7 @@ impl Default for RootEnv {
             theme_def: None,
             accent: None,
             icon_packs: Arc::default(),
+            app_icon_sets: Arc::default(),
             values: AppValues::default(),
             today: None,
             wheel: WheelSpeed::default(),
@@ -211,6 +215,25 @@ impl RootEnv {
     /// The library icon packs a theme may name.
     pub fn loaded_icon_packs(&self) -> &Arc<IconPacks> {
         &self.icon_packs
+    }
+
+    /// Sets the library app-icon sets a theme may name ([`AppIconSets::follow`] builds them from what the host loaded).
+    pub fn app_icon_sets(mut self, sets: Arc<AppIconSets>) -> Self {
+        self.app_icon_sets = sets;
+        self
+    }
+
+    /// Sets the library app-icon sets in place. The root keeps its value when it already holds this very `sets`, so a
+    /// repeat costs its readers nothing.
+    pub fn set_app_icon_sets(&mut self, sets: &Arc<AppIconSets>) {
+        if !Arc::ptr_eq(&self.app_icon_sets, sets) {
+            self.app_icon_sets = Arc::clone(sets);
+        }
+    }
+
+    /// The library app-icon sets a theme may name.
+    pub fn loaded_app_icon_sets(&self) -> &Arc<AppIconSets> {
+        &self.app_icon_sets
     }
 
     /// Overrides `seeds.accent` of whichever theme resolves, built-in or library, in both modes; the accent ramp derives

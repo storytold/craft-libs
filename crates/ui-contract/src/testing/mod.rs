@@ -7,6 +7,8 @@
 //! crate-private services the trials check.
 
 pub mod access;
+#[cfg(feature = "suite")]
+pub(crate) mod app_icon_trials;
 pub mod bypass;
 pub mod contract;
 pub mod dump;

@@ -210,14 +210,19 @@ pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
     // The monitors are not known before the window exists, so the saved geometry is kept as it is.
     let placed = place(saved.as_ref(), &[], None, &spec.defaults);
     let scale = placed.scale.max(f32::EPSILON);
+    // The empty icon, which eframe takes as "leave it alone": macOS keeps the bundle's icon, which the system draws in
+    // its own style, and elsewhere the window shows no icon until the runtime gives it the app's own in the first
+    // frame (the host that holds it is built after the window opens), so eframe's logo never shows.
+    let icon = std::sync::Arc::new(egui::IconData::default());
     if spec.windowless_root {
         // No window is created for the root; the builder only names the app.
-        let viewport = ViewportBuilder::default().with_title(spec.title.clone()).with_app_id(spec.app_id.clone()).with_visible(false);
+        let viewport = ViewportBuilder::default().with_title(spec.title.clone()).with_app_id(spec.app_id.clone()).with_visible(false).with_icon(icon);
         return eframe::NativeOptions { viewport, root_viewport_mode: eframe::RootViewportMode::Windowless, ..eframe::NativeOptions::default() };
     }
     let mut viewport = ViewportBuilder::default()
         .with_title(spec.title.clone())
         .with_app_id(spec.app_id.clone())
+        .with_icon(icon)
         .with_inner_size(placed.normal.size)
         .with_min_inner_size(spec.defaults.min)
         .with_maximized(placed.maximized)

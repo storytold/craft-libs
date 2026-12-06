@@ -1,0 +1,228 @@
+//! Building app icons from what an app ships and from library app-icon sets, each drawing checked once, and
+//! rasterising a drawing at a pixel size: SVG through the bounded SVG stack, PNG through tiny-skia's decoder.
+
+use super::svg_tree;
+use crate::style::{AppIconArt, AppIconDrawing, AppIconSet, AppIconSets, Art, small_index};
+use craft_host::AppIconSource;
+use craft_svg::tree::draw::tiny_skia;
+use craft_theme::app_icons::{AppIcon, AppIconSetDef, Drawing, MAX_PNG_MASTER_SIDE, MAX_SMALL_SCALE, Png, SmallSize};
+use egui::{Color32, ColorImage, IconData};
+use std::fmt::Display;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, OnceLock};
+
+/// The side, in pixels, the window icon is rasterised at: the largest size Windows and X11 show in a title bar,
+/// task switcher or taskbar, which each scales down from it.
+const WINDOW_ICON_SIDE: u32 = 256;
+
+/// How far a view box may be from square, as a share of its larger side, and still count as square.
+const SQUARE_TOLERANCE: f32 = 1e-3;
+
+/// What a drawing is checked as.
+#[derive(Clone, Copy)]
+enum Slot {
+    Master,
+    Small(SmallSize),
+}
+
+impl Slot {
+    /// The largest side a PNG drawing in this slot may have.
+    fn max_png_side(self) -> u32 {
+        match self {
+            Slot::Master => MAX_PNG_MASTER_SIDE,
+            Slot::Small(size) => size.px() * MAX_SMALL_SCALE,
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Slot::Master => "master".to_owned(),
+            Slot::Small(size) => format!("{} px drawing", size.key()),
+        }
+    }
+}
+
+impl AppIconArt {
+    /// The icon an app ships ([`craft_host::Host::app_icon`]). `None` when its master fails its check (with a log
+    /// line); a small drawing that fails is left out, so that size draws the master.
+    pub fn of_source(source: &AppIconSource) -> Option<AppIconArt> {
+        let small = source.small_drawings().iter().filter_map(|(side, drawing)| {
+            let size = SmallSize::ALL.into_iter().find(|size| size.px() == *side);
+            if size.is_none() {
+                log::warn!("shipped app icon: a drawing for {side} points is not used; small drawings are for 16, 24 or 32");
+            }
+            Some((size?, Arc::<[u8]>::from(*drawing)))
+        });
+        build("shipped app icon", Arc::from(source.master()), small)
+    }
+
+    /// The icon a library set gives an app. `None` when its master fails its check (with a log line), so the app
+    /// shows its shipped icon; a small drawing that fails is left out.
+    pub fn of_set(icon: &AppIcon) -> Option<AppIconArt> {
+        let bytes = |drawing: &Drawing| -> Arc<[u8]> {
+            match drawing {
+                Drawing::Svg(text) => Arc::<[u8]>::from(Arc::clone(text)),
+                Drawing::Png(png) => Arc::clone(png.bytes()),
+            }
+        };
+        build("app-icon set entry", bytes(&icon.master), icon.sizes.iter().map(|(size, drawing)| (*size, bytes(drawing))))
+    }
+
+    /// The drawing `drawing` at `side` x `side` physical pixels, fitted and centred; `None` for a side outside
+    /// `1..=4096` or a drawing that does not draw.
+    pub fn rasterise(&self, drawing: AppIconDrawing, side: u32) -> Option<ColorImage> {
+        match self.art(drawing) {
+            Art::Svg(svg) => svg_tree::rasterise(svg, side, side),
+            Art::Png(png) => png_at(png, side),
+        }
+    }
+
+    /// The window icon: the master at 256 pixels, rasterised the first time it is asked for and kept, so every
+    /// window shows the same `Arc` while the icon is unchanged.
+    pub fn window_icon(&self) -> Option<Arc<IconData>> {
+        self.window
+            .get_or_init(|| {
+                let image = self.rasterise(AppIconDrawing::Master, WINDOW_ICON_SIDE)?;
+                let rgba = image.pixels.iter().flat_map(|pixel| pixel.to_srgba_unmultiplied()).collect();
+                Some(Arc::new(IconData { rgba, width: WINDOW_ICON_SIDE, height: WINDOW_ICON_SIDE }))
+            })
+            .clone()
+    }
+}
+
+/// The icon of `master` and `small` (labelled `what` in log lines), each drawing checked once.
+fn build(what: &str, master: Arc<[u8]>, small: impl IntoIterator<Item = (SmallSize, Arc<[u8]>)>) -> Option<AppIconArt> {
+    let master = checked(what, Slot::Master, master)?;
+    let mut drawings: [Option<Art>; 3] = [None, None, None];
+    for (size, bytes) in small {
+        drawings[small_index(size)] = checked(what, Slot::Small(size), bytes);
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hash_art(&master, &mut hasher);
+    for art in &drawings {
+        art.as_ref().map(|art| hash_art(art, &mut hasher)).hash(&mut hasher);
+    }
+    Some(AppIconArt { key: hasher.finish(), master, small: drawings, window: OnceLock::new() })
+}
+
+fn hash_art(art: &Art, hasher: &mut impl Hasher) {
+    match art {
+        Art::Svg(bytes) => (0u8, &**bytes).hash(hasher),
+        Art::Png(bytes) => (1u8, &**bytes).hash(hasher),
+    }
+}
+
+/// `bytes` as a drawing for `slot`: a PNG whose header gives a square image within the slot's limit, or an SVG the
+/// bounded parser takes whose view box is square. Anything else is left out with a log line.
+fn checked(what: &str, slot: Slot, bytes: Arc<[u8]>) -> Option<Art> {
+    let refuse = |reason: &dyn Display| {
+        log::warn!("{what}: the {} is left out: {reason}", slot.name());
+        None
+    };
+    if let Some(png) = Png::read(Arc::clone(&bytes)) {
+        let limit = slot.max_png_side();
+        if png.width() != png.height() {
+            return refuse(&format_args!("the PNG is {} x {} px, not square", png.width(), png.height()));
+        }
+        if png.width() > limit {
+            return refuse(&format_args!("the PNG is {} px a side, over {limit}", png.width()));
+        }
+        return Some(Art::Png(bytes));
+    }
+    let size = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| svg_tree::parse(&bytes).map(|tree| tree.size())));
+    match size {
+        Ok(Ok(size)) if (size.width() - size.height()).abs() <= SQUARE_TOLERANCE * size.width().max(size.height()) => Some(Art::Svg(bytes)),
+        Ok(Ok(size)) => refuse(&format_args!("the SVG view box is {} x {}, not square", size.width(), size.height())),
+        Ok(Err(reason)) => refuse(&reason),
+        Err(_) => refuse(&"the SVG does not parse"),
+    }
+}
+
+/// The PNG `bytes` at `side` x `side` pixels: halved by averaging while at least twice the side, then scaled once
+/// with bicubic filtering, so a large master shrinks without aliasing.
+fn png_at(bytes: &[u8], side: u32) -> Option<ColorImage> {
+    if !(1..=svg_tree::MAX_RASTER_SIDE).contains(&side) {
+        return None;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<ColorImage> {
+        let mut pixmap = tiny_skia::Pixmap::decode_png(bytes).ok()?;
+        while pixmap.width() >= side * 2 && pixmap.height() >= side * 2 {
+            pixmap = drawn(&pixmap, pixmap.width().div_ceil(2), pixmap.height().div_ceil(2), tiny_skia::FilterQuality::Bilinear)?;
+        }
+        let image = drawn(&pixmap, side, side, tiny_skia::FilterQuality::Bicubic)?;
+        let pixels = image.pixels().iter().map(|p| Color32::from_rgba_premultiplied(p.red(), p.green(), p.blue(), p.alpha())).collect();
+        Some(ColorImage::new([side as usize, side as usize], pixels))
+    }))
+    .ok()
+    .flatten()
+}
+
+/// `source` scaled onto a new `width` x `height` pixmap with `quality`.
+fn drawn(source: &tiny_skia::Pixmap, width: u32, height: u32, quality: tiny_skia::FilterQuality) -> Option<tiny_skia::Pixmap> {
+    let mut target = tiny_skia::Pixmap::new(width, height)?;
+    let scale = tiny_skia::Transform::from_scale(width as f32 / source.width() as f32, height as f32 / source.height() as f32);
+    let paint = tiny_skia::PixmapPaint { quality, ..tiny_skia::PixmapPaint::default() };
+    target.draw_pixmap(0, 0, source.as_ref(), &paint, scale, None);
+    Some(target)
+}
+
+impl AppIconSet {
+    /// The set `def` defines. An entry whose master fails its check is left out with a log line, so that app shows
+    /// its shipped icon.
+    pub fn new(def: &AppIconSetDef) -> AppIconSet {
+        let apps = def
+            .apps
+            .iter()
+            .filter_map(|(app, icon)| {
+                let art = AppIconArt::of_set(icon);
+                if art.is_none() {
+                    log::warn!("app-icon set {:?}: the icon of {:?} is left out", def.id.as_str(), app.as_str());
+                }
+                Some((Arc::from(app.as_str()), Arc::new(art?)))
+            })
+            .collect();
+        AppIconSet { id: def.id.clone(), key: set_key(def), apps }
+    }
+}
+
+/// The content key of `def`: its id and every app's drawings.
+fn set_key(def: &AppIconSetDef) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    def.id.as_str().hash(&mut hasher);
+    let drawing = |drawing: &Drawing, hasher: &mut std::collections::hash_map::DefaultHasher| match drawing {
+        Drawing::Svg(text) => (0u8, text.as_bytes()).hash(hasher),
+        Drawing::Png(png) => (1u8, &**png.bytes()).hash(hasher),
+    };
+    for (app, icon) in &def.apps {
+        app.as_str().hash(&mut hasher);
+        drawing(&icon.master, &mut hasher);
+        for (size, small) in &icon.sizes {
+            size.hash(&mut hasher);
+            drawing(small, &mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+impl AppIconSets {
+    /// The sets `defs` define, as `held` holds them where it can: `held` itself when `defs` give the same sets, and
+    /// otherwise a new collection that keeps each of `held`'s sets whose content is unchanged, so only a new or
+    /// changed set is built. A host calls it when its suite snapshot changes.
+    pub fn follow<'a>(held: &Arc<AppIconSets>, defs: impl IntoIterator<Item = &'a AppIconSetDef>) -> Arc<AppIconSets> {
+        let mut wanted: Vec<(&AppIconSetDef, u64)> = defs.into_iter().map(|def| (def, set_key(def))).collect();
+        wanted.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+        wanted.dedup_by(|a, b| a.0.id == b.0.id);
+        let same = wanted.len() == held.sets.len() && wanted.iter().zip(&held.sets).all(|((def, key), set)| def.id == set.id && *key == set.key);
+        if same {
+            return Arc::clone(held);
+        }
+        let sets = wanted
+            .into_iter()
+            .map(|(def, key)| match held.sets.iter().find(|set| set.id == def.id && set.key == key) {
+                Some(kept) => Arc::clone(kept),
+                None => Arc::new(AppIconSet::new(def)),
+            })
+            .collect();
+        Arc::new(AppIconSets { sets })
+    }
+}

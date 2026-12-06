@@ -10,6 +10,7 @@ use crate::runtime::frame::PerViewport;
 use crate::runtime::ime;
 use crate::runtime::overlay;
 use crate::runtime::pass_state;
+use crate::style::AppIconArt;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use craft_host::target::{Backend, Caps, EdgeInsets, Os, ShellInfo, WindowChrome, WindowKind, WindowState};
 use craft_window::desktop::Desktop;
@@ -81,6 +82,10 @@ pub(crate) struct Shared {
     shell: Option<ShellInfo>,
     /// The app id from `InstallSpec::app_id`, which every OS window carries; empty when the app set none.
     app_id: String,
+    /// The app's icon as the root's theme shows it ([`follow_app_icon`]).
+    app_icon: Option<Arc<AppIconArt>>,
+    /// Its window icon, which every OS window carries; `None` on macOS, where the bundle's icon stays.
+    window_icon: Option<Arc<egui::IconData>>,
     system: Option<Arc<dyn WindowSystem>>,
     store: Option<Arc<Mutex<Store>>>,
     /// The system pointer read in `set_input`.
@@ -273,6 +278,31 @@ pub(crate) fn cancel_to(ctx: &Context) -> Option<ViewportId> {
 /// Whether the app runs the move of `viewport`'s window (`Overlay::moved_by_app`).
 pub(crate) fn app_moves(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_by_app)
+}
+
+/// Keeps `icon`, the app's icon as the root's theme shows it (`EnvView::app_icon`), as the icon of the app's windows:
+/// on a change the root window takes its window icon, and every child window carries it from its next pass. Called
+/// once per root pass; an unchanged icon costs one pointer compare. macOS keeps the bundle's icon, which the system
+/// draws in its own style, and a windowless root has no window of its own.
+pub(crate) fn follow_app_icon(ctx: &Context, icon: Option<Arc<AppIconArt>>) {
+    let same = shared(ctx, |shared| match (&shared.app_icon, &icon) {
+        (Some(held), Some(given)) => Arc::ptr_eq(held, given),
+        (None, None) => true,
+        _ => false,
+    });
+    if same {
+        return;
+    }
+    let shell = shell::base_shell(ctx);
+    let shown = shell.runtime == craft_host::target::Runtime::Native && shell.os != Os::Mac;
+    let window_icon = icon.as_ref().filter(|_| shown).and_then(|icon| icon.window_icon());
+    shared(ctx, |shared| {
+        shared.app_icon = icon;
+        shared.window_icon = window_icon.clone();
+    });
+    if shown && !windowless_root(ctx) {
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Icon(window_icon));
+    }
 }
 
 /// Called by `install`: keeps the shell, the app id, the OS services and the placement store.

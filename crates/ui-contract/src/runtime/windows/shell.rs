@@ -20,6 +20,12 @@ pub(crate) fn app_id(ctx: &Context) -> String {
     shared(ctx, |shared| shared.app_id.clone())
 }
 
+/// The window icon every OS window of the app carries ([`super::follow_app_icon`]); `None` while the app has none,
+/// and on macOS.
+pub(crate) fn window_icon(ctx: &Context) -> Option<Arc<egui::IconData>> {
+    shared(ctx, |shared| shared.window_icon.clone())
+}
+
 /// The operating system of the shell: the one source of the key table, the chords shown, the drop operation and
 /// the chrome. It does not differ between viewports.
 #[doc(hidden)]

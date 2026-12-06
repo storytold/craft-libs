@@ -1,7 +1,7 @@
 //! `SuiteFollow`: an app shows the suite's appearance selection and its library themes.
 
 use crate::runtime::env::RootEnv;
-use crate::style::IconPacks;
+use crate::style::{AppIconSets, IconPacks};
 use craft_theme::{AppChoice, AppDefaults, Mode, Selection, ThemeDef, ThemeId, theme_for};
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use egui::Context;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 /// The suite's selection as one app shows it: the suite's theme for each mode, mode, contrast, motion, size and text
 /// size, with the app's own choice ([`AppChoice`]) over it and the app's [`AppDefaults`] for every field nobody chose,
-/// and the library icon packs those themes name.
+/// and the library icon packs and app-icon sets those themes name.
 ///
 /// Each frame the host calls [`sync`](Self::sync), then [`apply`](Self::apply) on the root the app built. `sync` is one
 /// atomic load unless the suite folder changed; the watcher's thread asks for a repaint when it does, so nothing polls
@@ -28,6 +28,8 @@ pub struct SuiteFollow {
     shown: Followed,
     /// The library icon packs the shown themes name, as loaded in the client's snapshot.
     packs: Arc<IconPacks>,
+    /// The library app-icon sets the shown themes name, as loaded in the client's snapshot.
+    app_icon_sets: Arc<AppIconSets>,
 }
 
 /// What the follow puts at the root: the selection and the theme it shows in each mode.
@@ -50,7 +52,8 @@ impl SuiteFollow {
     pub fn new(client: SuiteClient, defaults: AppDefaults) -> Self {
         let shown = followed(&client, &defaults, None, None);
         let packs = packs_of(&client, &Arc::default());
-        SuiteFollow { client, defaults, choice: None, lent: false, shown, packs }
+        let app_icon_sets = app_icon_sets_of(&client, &Arc::default());
+        SuiteFollow { client, defaults, choice: None, lent: false, shown, packs, app_icon_sets }
     }
 
     /// Follows the suite folder ([`SuiteDir::resolve`]); the watcher asks `ctx` for a repaint when the folder changes.
@@ -70,7 +73,7 @@ impl SuiteFollow {
 
     /// Puts the followed values into `env`: the mode, contrast, motion, size, text size, the theme for the mode `env`
     /// resolves to on `ctx`, so a mode that follows the OS takes the other theme when the OS switches, and the library
-    /// icon packs the themes name.
+    /// icon packs and app-icon sets the themes name, so the app's icon is the entry the shown theme's set has for it.
     pub fn apply(&self, ctx: &Context, env: &mut RootEnv) {
         let selection = &self.shown.selection;
         env.mode = selection.mode;
@@ -87,6 +90,7 @@ impl SuiteFollow {
             RootTheme::Library(def) => env.set_library_theme(Arc::clone(def)),
         }
         env.set_icon_packs(&self.packs);
+        env.set_app_icon_sets(&self.app_icon_sets);
     }
 
     /// The app's own choice ("Use a different theme / mode / size in this app"), or `None` to follow the suite in
@@ -112,12 +116,18 @@ impl SuiteFollow {
     fn refollow(&mut self) {
         self.shown = followed(&self.client, &self.defaults, self.choice.as_ref(), Some(&self.shown));
         self.packs = packs_of(&self.client, &self.packs);
+        self.app_icon_sets = app_icon_sets_of(&self.client, &self.app_icon_sets);
     }
 }
 
 /// The library packs `client`'s snapshot loaded for the themes in use, as `held` holds them where unchanged.
 fn packs_of(client: &SuiteClient, held: &Arc<IconPacks>) -> Arc<IconPacks> {
     IconPacks::follow(held, client.snapshot().active_packs.iter().map(|record| &*record.pack))
+}
+
+/// The library app-icon sets `client`'s snapshot loaded for the themes in use, as `held` holds them where unchanged.
+fn app_icon_sets_of(client: &SuiteClient, held: &Arc<AppIconSets>) -> Arc<AppIconSets> {
+    AppIconSets::follow(held, client.snapshot().active_app_icons.iter().map(|record| &*record.set))
 }
 
 /// What `client` shows for an app with `defaults` and `choice`. A theme equal to one `before` holds keeps its `Arc`.

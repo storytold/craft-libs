@@ -1,6 +1,7 @@
 //! The style layer: the state set and its resolver, style parts and `ComponentStyle`, tokens (`UiTokens`,
 //! `StyleCx`), the token-group cache and the style cache.
 
+mod app_icons;
 pub(crate) mod cache;
 pub(crate) mod cx;
 mod icon_packs;
@@ -15,6 +16,8 @@ mod surround;
 pub(crate) mod text_measure;
 mod tokens;
 
+pub use app_icons::{AppIconArt, AppIconDrawing, AppIconSet, AppIconSets};
+pub(crate) use app_icons::{Art, small_index};
 pub use cache::{Accepted, accepted_variant};
 pub use craft_behavior::{ControlMetrics, Insets, Metrics};
 #[doc(hidden)]

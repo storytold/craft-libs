@@ -45,6 +45,8 @@ pub(crate) struct Spec<'a> {
     pub passes_pointer: bool,
     /// The app id the OS window carries (dock icon, Wayland compositor rules); empty carries none.
     pub app_id: &'a str,
+    /// The window icon; egui sends it to the OS only when it is another `Arc` than the one the window has.
+    pub icon: Option<std::sync::Arc<egui::IconData>>,
     /// The X11 window type (`_NET_WM_WINDOW_TYPE`) the window carries; other platforms ignore it.
     pub x11_type: X11WindowType,
 }
@@ -68,6 +70,9 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     }
     if !spec.app_id.is_empty() {
         builder = builder.with_app_id(spec.app_id);
+    }
+    if let Some(icon) = &spec.icon {
+        builder = builder.with_icon(std::sync::Arc::clone(icon));
     }
     builder = match spec.chrome {
         WindowChrome::Integrated => builder.with_decorations(false),
