@@ -102,12 +102,14 @@ fn web_only_click_and_drag_mark_the_pointer_while_the_color_snaps() {
     let marked = ring(&mut fixture, area);
     assert!(marked.distance(at) <= 0.5, "the marker sits at the click, not at the snapped colour or the step: {marked:?} for {at:?}");
 
+    let clicked = color.get().color;
     let (from, to) = (point(area, 0.2, 0.8), point(area, 0.63, 0.29));
     fixture.frame(vec![Event::PointerMoved(from), primary(from, true)]);
     fixture.frame(vec![Event::PointerMoved(to)]);
     fixture.frame(vec![primary(to, false)]);
     fixture.settle();
     assert!(web_safe(color.get().color));
+    assert_ne!(color.get().color, clicked, "the snapped colour does not cancel the drag; it picks at the release point");
     assert!(ring(&mut fixture, area).distance(to) <= 1.0, "the marker sits at the release point");
 
     let outside = pos2(area.right() + 30.0, area.top() - 30.0);

@@ -406,6 +406,17 @@ impl Component for PointPicker<'_> {
         Some(craft_behavior::Axis::X)
     }
 
+    /// A host that settles a pick on a point that is the same to it (`same`: a web colour's own point for a pick inside
+    /// its cell) has not changed the value under the gesture, so the drag runs on.
+    fn same_value(&self, proposed: &[Mixed<f64>; 2], host: &[Mixed<f64>; 2]) -> bool {
+        if proposed == host {
+            return true;
+        }
+        let points = (proposed.each_ref().map(Mixed::same), host.each_ref().map(Mixed::same));
+        let (Some(SamePoint(same)), ([Some(px), Some(py)], [Some(hx), Some(hy)])) = (&self.same, points) else { return false };
+        same([*px, *py], [*hx, *hy])
+    }
+
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         Vec2::new(cx.tokens.size.plot.width, 0.0)
     }
