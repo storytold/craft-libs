@@ -202,6 +202,34 @@
         "accent.text": "#c4d9ed",
         "text.on_accent": "#ffffff"
       }
+    },
+    "modelcraft": {
+      "dark": {
+        "accent.soft": "#2a3b55",
+        "accent.solid": "#378ef0",
+        "line.border": "#15181d",
+        "line.control_edge": "#4a5260",
+        "line.divider": "#1b1e24",
+        "state.hover": "#3a414d",
+        "state.pressed": "#3f4653",
+        "state.selected": "#2c4466",
+        "surface.background": "#191c22",
+        "surface.canvas": "#1f2227",
+        "surface.chrome": "#1b1f26",
+        "surface.control": "#343a46",
+        "surface.panel": "#272c35",
+        "surface.raised": "#30363f",
+        "surface.sunken": "#1d2128",
+        "text.faint": "#b0b7c1",
+        "text.muted": "#cdd2da",
+        "text.normal": "#e8ebf0"
+      },
+      "high_contrast": {
+        "dark": {
+          "surface.raised": "#30363f",
+          "text.faint": "#c4cad3"
+        }
+      }
     }
   }
 }
