@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 /// Whether every library in `sonames` is installed for this build's architecture: an ELF object
 /// for this build's machine and class, at the path the linker cache lists or in a directory of
 /// `LD_LIBRARY_PATH` (`$ORIGIN` expanded) or a usual library directory. A library the check can't
-/// find counts as missing. It runs `ldconfig` once, on the caller's thread.
+/// find counts as missing, and so does every library on an architecture the check has no ELF
+/// machine number for. It runs `ldconfig` once, on the caller's thread.
 #[cfg(target_os = "linux")]
 pub fn libraries_found(sonames: &[&str]) -> bool {
     let cache = read_ldconfig_bytes();
@@ -32,7 +33,17 @@ pub fn linker_cache_has(soname: &str) -> Option<bool> {
 /// to look in.
 #[cfg(target_os = "linux")]
 pub(crate) fn found_in(sonames: &[&str], cache: Option<&[u8]>, dirs: &[PathBuf]) -> bool {
-    let machine = elf_machine();
+    found_for(sonames, cache, dirs, elf_machine())
+}
+
+/// [`found_in`] for the ELF machine and class a library must have. When `machine` is `None` (an
+/// architecture `elf_machine` doesn't know), no library counts as found, since nothing shows a
+/// file matches this build; an empty list is still found.
+#[cfg(target_os = "linux")]
+pub(crate) fn found_for(sonames: &[&str], cache: Option<&[u8]>, dirs: &[PathBuf], machine: Option<(u16, u8)>) -> bool {
+    if machine.is_none() {
+        return sonames.is_empty();
+    }
     sonames.iter().all(|lib| {
         let cached = cache.is_some_and(|out| ldconfig_paths(out, lib, ldconfig_arch_tag()).any(|p| loadable(p, machine)));
         cached || dirs.iter().any(|d| loadable(&d.join(lib), machine))
@@ -40,22 +51,44 @@ pub(crate) fn found_in(sonames: &[&str], cache: Option<&[u8]>, dirs: &[PathBuf])
 }
 
 /// The ELF `e_machine` and class (`1` for 32-bit, `2` for 64-bit) of this build, when it is one
-/// we know.
+/// we know. The class follows the pointer width, so x32 and MIPS n32 builds take 32-bit objects.
 #[cfg(target_os = "linux")]
 pub(crate) fn elf_machine() -> Option<(u16, u8)> {
-    if cfg!(target_arch = "x86_64") {
-        Some((62, 2))
+    let machine = if cfg!(target_arch = "x86_64") {
+        62
     } else if cfg!(target_arch = "aarch64") {
-        Some((183, 2))
+        183
     } else if cfg!(target_arch = "x86") {
-        Some((3, 1))
+        3
     } else if cfg!(target_arch = "arm") {
-        Some((40, 1))
-    } else if cfg!(target_arch = "riscv64") {
-        Some((243, 2))
+        40
+    } else if cfg!(any(target_arch = "riscv64", target_arch = "riscv32")) {
+        243
+    } else if cfg!(target_arch = "powerpc64") {
+        21
+    } else if cfg!(target_arch = "powerpc") {
+        20
+    } else if cfg!(target_arch = "s390x") {
+        22
+    } else if cfg!(target_arch = "loongarch64") {
+        258
+    } else if cfg!(any(target_arch = "mips", target_arch = "mips64", target_arch = "mips32r6", target_arch = "mips64r6")) {
+        8
+    } else if cfg!(target_arch = "sparc64") {
+        43
+    } else if cfg!(target_arch = "sparc") {
+        // Rust's 32-bit SPARC Linux target builds V8+ objects, which carry EM_SPARC32PLUS.
+        18
+    } else if cfg!(target_arch = "m68k") {
+        4
+    } else if cfg!(target_arch = "csky") {
+        252
+    } else if cfg!(target_arch = "hexagon") {
+        164
     } else {
-        None
-    }
+        return None;
+    };
+    Some((machine, if cfg!(target_pointer_width = "64") { 2 } else { 1 }))
 }
 
 /// Whether `path` is an ELF shared object the loader could take for `machine` (any machine when
@@ -98,10 +131,12 @@ pub(crate) fn loadable(path: &Path, machine: Option<(u16, u8)>) -> bool {
     if u16_at(16) != 3 {
         return false;
     }
-    if let Some((e_machine, class)) = machine
-        && (header[4] != class || u16_at(18) != e_machine)
-    {
-        return false;
+    if let Some((e_machine, class)) = machine {
+        let actual_machine = u16_at(18);
+        let matches_machine = actual_machine == e_machine || (cfg!(target_arch = "sparc") && e_machine == 18 && actual_machine == 2);
+        if header[4] != class || !matches_machine {
+            return false;
+        }
     }
     let (phoff, entry_len, count) = if header[4] == 1 {
         (u64::from(u32_at(&header[28..32])), usize::from(u16_at(42)), usize::from(u16_at(44)))
@@ -137,9 +172,12 @@ pub(crate) fn ldconfig_paths<'a>(output: &'a [u8], soname: &'a str, arch_tag: Op
 }
 
 /// The `ldconfig -p` architecture tag for this build, when it is one we can tell apart from a
-/// 32-bit library of the same name (`libc6,x86-64` against plain `libc6` for i386).
+/// 32-bit library of the same name (`libc6,x86-64` against plain `libc6` for i386, and `libc6,x32`
+/// for x32).
 fn ldconfig_arch_tag() -> Option<&'static str> {
-    if cfg!(target_arch = "x86_64") {
+    if cfg!(all(target_arch = "x86_64", target_pointer_width = "32")) {
+        Some("x32")
+    } else if cfg!(target_arch = "x86_64") {
         Some("x86-64")
     } else if cfg!(target_arch = "aarch64") {
         Some("AArch64")

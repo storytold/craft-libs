@@ -30,8 +30,18 @@ mod linux {
     use std::path::{Path, PathBuf};
 
     use super::CACHE;
-    use crate::libs::{elf_machine, found_in, ldconfig_has, ldconfig_paths, loadable, search_dirs};
+    use crate::libs::{elf_machine, found_for, found_in, ldconfig_has, ldconfig_paths, loadable, search_dirs};
     use crate::temp::TempDir;
+
+    fn cache_tag() -> &'static str {
+        if cfg!(all(target_arch = "x86_64", target_pointer_width = "32")) {
+            "libc6,x32"
+        } else if cfg!(target_arch = "x86_64") {
+            "libc6,x86-64"
+        } else {
+            "libc6,AArch64"
+        }
+    }
 
     /// This returns a little-endian ELF shared object with `class` (1 or 2) and `machine`: a full
     /// header of type `ET_DYN` and one `PT_LOAD` program header right after it.
@@ -109,7 +119,7 @@ mod linux {
         std::fs::create_dir_all(&folder).unwrap();
         let lib = folder.join("libbytes.so.1");
         std::fs::write(&lib, elf(class, machine)).unwrap();
-        let tag = if cfg!(target_arch = "x86_64") { "libc6,x86-64" } else { "libc6,AArch64" };
+        let tag = cache_tag();
         let mut cache = format!("1 libs found in cache\n\tlibbytes.so.1 ({tag}) => ").into_bytes();
         cache.extend_from_slice(lib.as_os_str().as_bytes());
         cache.push(b'\n');
@@ -196,18 +206,25 @@ mod linux {
         let optimized = dir.path().join("glibc-hwcaps/x86-64-v3/libfound.so.1");
         std::fs::create_dir_all(optimized.parent().unwrap()).unwrap();
         std::fs::write(&optimized, elf(class, machine)).unwrap();
-        let tag = if cfg!(target_arch = "x86_64") { "libc6,x86-64" } else { "libc6,AArch64" };
-        let mut cache = format!("2 libs found in cache\n\tlibfound.so.1 ({tag}) => {}\n", optimized.display());
+        let tag = cache_tag();
+        let line = |path: &Path| {
+            let mut bytes = format!("\tlibfound.so.1 ({tag}) => ").into_bytes();
+            bytes.extend_from_slice(path.as_os_str().as_bytes());
+            bytes.push(b'\n');
+            bytes
+        };
+        let mut cache = b"2 libs found in cache\n".to_vec();
+        cache.extend(line(&optimized));
         // The linker cache's own answer still lists it (the file dialog probe relies on that).
-        assert!(ldconfig_has(&cache, "libfound.so.1", None));
-        assert_eq!(ldconfig_paths(cache.as_bytes(), "libfound.so.1", None).count(), 0);
-        assert!(!found_in(&["libfound.so.1"], Some(cache.as_bytes()), &[]));
+        assert!(ldconfig_has(&String::from_utf8_lossy(&cache), "libfound.so.1", None));
+        assert_eq!(ldconfig_paths(&cache, "libfound.so.1", None).count(), 0);
+        assert!(!found_in(&["libfound.so.1"], Some(&cache), &[]));
         let plain = dir.path().join("libfound.so.1");
         std::fs::write(&plain, elf(class, machine)).unwrap();
-        cache.push_str(&format!("\tlibfound.so.1 ({tag}) => {}\n", plain.display()));
-        assert!(ldconfig_has(&cache, "libfound.so.1", None));
-        assert_eq!(ldconfig_paths(cache.as_bytes(), "libfound.so.1", None).collect::<Vec<_>>(), [plain.as_path()]);
-        assert!(found_in(&["libfound.so.1"], Some(cache.as_bytes()), &[]));
+        cache.extend(line(&plain));
+        assert!(ldconfig_has(&String::from_utf8_lossy(&cache), "libfound.so.1", None));
+        assert_eq!(ldconfig_paths(&cache, "libfound.so.1", None).collect::<Vec<_>>(), [plain.as_path()]);
+        assert!(found_in(&["libfound.so.1"], Some(&cache), &[]));
     }
 
     #[test]
@@ -223,10 +240,10 @@ mod linux {
                     std::fs::write(&path, &header[..length]).unwrap();
                     assert!(!loadable(&path, expected_machine), "a truncated ELF header is not loadable");
                 }
-                header[16] = 2;
+                header[16..18].copy_from_slice(&2u16.to_ne_bytes());
                 std::fs::write(&path, &header).unwrap();
                 assert!(!loadable(&path, expected_machine), "ET_EXEC is not a shared object");
-                header[16] = 3;
+                header[16..18].copy_from_slice(&3u16.to_ne_bytes());
             }
         }
     }
@@ -241,12 +258,15 @@ mod linux {
         assert!(found_in(&["libfound.so.1"], None, &dirs), "no cache: the folder answers");
         assert!(!found_in(&["libfound.so.1", "libmissing.so.1"], None, &dirs), "one missing library is enough");
         assert!(found_in(&[], None, &[]), "nothing asked for is found");
+        assert!(!found_for(&["libfound.so.1"], None, &dirs, None), "an unknown machine proves no library matches");
+        assert!(found_for(&[], None, &dirs, None), "nothing asked for is found on an unknown machine too");
         // A cache line counts only when the file it names is there.
-        let tag = if cfg!(target_arch = "x86_64") { "libc6,x86-64" } else { "libc6,AArch64" };
-        let cache =
-            format!("2 libs found in cache\n\tlibcached.so.1 ({tag}) => {}\n\tlibgone.so.1 ({tag}) => /nonexistent/libgone.so.1\n", lib.display());
-        assert!(found_in(&["libcached.so.1"], Some(cache.as_bytes()), &[]));
-        assert!(!found_in(&["libgone.so.1"], Some(cache.as_bytes()), &[]), "a library removed since the cache was built is missing");
+        let tag = cache_tag();
+        let mut cache = format!("2 libs found in cache\n\tlibcached.so.1 ({tag}) => ").into_bytes();
+        cache.extend_from_slice(lib.as_os_str().as_bytes());
+        cache.extend_from_slice(format!("\n\tlibgone.so.1 ({tag}) => /nonexistent/libgone.so.1\n").as_bytes());
+        assert!(found_in(&["libcached.so.1"], Some(&cache), &[]));
+        assert!(!found_in(&["libgone.so.1"], Some(&cache), &[]), "a library removed since the cache was built is missing");
     }
 
     #[test]
