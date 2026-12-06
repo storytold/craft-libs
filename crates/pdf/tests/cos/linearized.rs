@@ -279,11 +279,12 @@ fn check_linearized(pdf: &[u8], hint_data: Option<&[u8]>) -> Linearized {
     };
 
     let mut r = BitReader { data, at: 0 };
-    let (counts, ids) = check_page_hints(&mut r, &pages, &objects, &adjusted, &span, first_page_objects);
+    // The page offset hints list the pages in page order, the first page at /P.
+    let (counts, ids) = check_page_hints(&mut r, &result.pages, p, &objects, &adjusted, &span, first_page_objects);
     let shared = check_shared_hints(data, &hint, pages[0], first_page_objects, &adjusted, &span);
     check_outline_hints(data, &hint, catalog, &adjusted, &span);
     let listed: Vec<HashSet<u32>> = ids.iter().map(|page| page.iter().map(|id| shared[*id as usize]).collect()).collect();
-    check_page_references(&pages, &nodes, &objects, &first_part, &counts, &listed);
+    check_page_references(&result.pages, pages[0], &nodes, &objects, &first_part, &counts, &listed);
     result
 }
 
@@ -336,6 +337,7 @@ fn check_outline_hints(data: &[u8], hint: &Object, catalog: &craft_pdf::cos::Dic
 /// What each page uses lies in its own objects, the first part or the shared objects it lists.
 fn check_page_references(
     pages: &[u32],
+    first: u32,
     nodes: &HashSet<u32>,
     objects: &HashMap<u32, Object>,
     first_part: &HashSet<u32>,
@@ -352,7 +354,7 @@ fn check_page_references(
                 assert!(own.contains(&o) || listed.contains(&o), "page {i}'s layer {o} is covered by its hints");
             }
             assert!(
-                own.contains(&o) || first_part.contains(&o) && (i == 0 || o < pages[0] || listed.contains(&o)) || listed.contains(&o),
+                own.contains(&o) || first_part.contains(&o) && (page == first || o < first || listed.contains(&o)) || listed.contains(&o),
                 "page {i} uses object {o}, which isn't among its objects or listed"
             );
             queue.extend(uses(o, page, &objects[&o]).into_iter().filter(|m| !page_set.contains(m) && !nodes.contains(m) && seen.insert(*m)));
@@ -364,6 +366,7 @@ fn check_page_references(
 fn check_page_hints(
     r: &mut BitReader<'_>,
     pages: &[u32],
+    opened: usize,
     objects: &HashMap<u32, Object>,
     adjusted: &impl Fn(u32) -> usize,
     span: &impl Fn(u32) -> usize,
@@ -373,7 +376,7 @@ fn check_page_hints(
     let (min_len, len_bits) = (r.get(32), r.get(16));
     let (min_content_at, content_at_bits, min_content_len, content_len_bits) = (r.get(32), r.get(16), r.get(32), r.get(16));
     let (nshared_bits, id_bits, numerator_bits, _denominator) = (r.get(16), r.get(16), r.get(16), r.get(16));
-    assert_eq!(first_page_at, adjusted(pages[0]), "the first page's location");
+    assert_eq!(first_page_at, adjusted(pages[opened]), "the first page's location");
     let n = pages.len();
     let counts: Vec<u64> = r.column(n, objects_bits).iter().map(|c| c + min_objects).collect();
     let lengths: Vec<u64> = r.column(n, len_bits).iter().map(|l| l + min_len).collect();
@@ -383,10 +386,13 @@ fn check_page_hints(
     r.column(nshared.iter().sum::<u64>() as usize, numerator_bits);
     let content_at: Vec<u64> = r.column(n, content_at_bits).iter().map(|c| c + min_content_at).collect();
     let content_len: Vec<u64> = r.column(n, content_len_bits).iter().map(|l| l + min_content_len).collect();
-    assert_eq!(counts[0] as u32, first_page_objects, "the first page's object count");
-    assert_eq!(nshared[0], 0, "the first page lists no shared objects");
+    assert_eq!(counts[opened] as u32, first_page_objects, "the first page's object count");
+    assert_eq!(nshared[opened], 0, "the first page lists no shared objects");
     let mut at = first_page_at;
-    for (i, &page) in pages.iter().enumerate() {
+    // The pages lie in the file from the first page on, then the others in page order.
+    let written = std::iter::once(opened).chain((0..n).filter(|i| *i != opened));
+    for i in written {
+        let page = pages[i];
         // A page's objects are numbered on from its page object, and lie together from it.
         assert_eq!(adjusted(page), at, "page {i} starts where the pages before it end");
         let len: usize = (page..page + counts[i] as u32).map(span).sum();

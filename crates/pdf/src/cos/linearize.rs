@@ -23,7 +23,7 @@
 //! thumbnail hint table. The first page part holds the page that `/OpenAction` opens (an explicit
 //! destination or a `/GoTo` action with one), named in the linearization dictionary's `/P`, and the
 //! document's first page otherwise. The other pages follow in page order, and the page offset hint
-//! table lists the pages in the order they are written.
+//! table lists every page in page order, the first page included.
 //!
 //! Content hints give the exact range when all of a page's content streams follow its page object
 //! in its section. Otherwise they give offset 0 and the whole page section's length; content
@@ -747,21 +747,34 @@ fn span(v: &[u64]) -> (u64, u32) {
 /// starts and how long it is, the hint stream left out.
 fn hint_tables(plan: &Plan, at: &HashMap<u32, (usize, usize)>) -> Result<HintTables, CosError> {
     let len = |n: &u32| at.get(n).map_or(0, |a| a.1);
-    let pages: Vec<&[u32]> = std::iter::once(plan.first_page.as_slice()).chain(plan.pages.iter().map(Vec::as_slice)).collect();
+    // The entries are in page order (the first page's at `opened`), not in the order the pages are
+    // written: written index for each page number.
+    let written: Vec<usize> = (0..=plan.pages.len())
+        .map(|i| match i.cmp(&plan.opened) {
+            std::cmp::Ordering::Less => i + 1,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => i,
+        })
+        .collect();
+    let in_file: Vec<&[u32]> = std::iter::once(plan.first_page.as_slice()).chain(plan.pages.iter().map(Vec::as_slice)).collect();
+    let ids_in_file: Vec<&[u32]> = std::iter::once(&[][..]).chain(plan.shared_ids.iter().map(Vec::as_slice)).collect();
+    let pages: Vec<&[u32]> = written.iter().map(|w| in_file[*w]).collect();
+    let contents: Vec<Option<usize>> = written.iter().map(|w| plan.contents.get(*w).copied().flatten()).collect();
+    let shared_ids: Vec<&[u32]> = written.iter().map(|w| ids_in_file[*w]).collect();
     let counts: Vec<u64> = pages.iter().map(|p| p.len() as u64).collect();
     let lengths = pages.iter().map(|p| u32_of(p.iter().map(len).sum())).collect::<Result<Vec<u64>, _>>()?;
     // Content outside the page's section uses the whole section and the shared object hints.
     let content_at = pages
         .iter()
-        .zip(&plan.contents)
+        .zip(&contents)
         .map(|(p, c)| u32_of(if c.is_some_and(|c| c > 0) { p.first().map_or(0, len) } else { 0 }))
         .collect::<Result<Vec<u64>, _>>()?;
     let content_len = pages
         .iter()
-        .zip(&plan.contents)
+        .zip(&contents)
         .map(|(p, c)| u32_of(c.map_or_else(|| p.iter().map(len).sum(), |c| p.iter().skip(1).take(c).map(len).sum())))
         .collect::<Result<Vec<u64>, _>>()?;
-    let nshared: Vec<u64> = std::iter::once(0).chain(plan.shared_ids.iter().map(|s| s.len() as u64)).collect();
+    let nshared: Vec<u64> = shared_ids.iter().map(|s| s.len() as u64).collect();
     let ((min_count, count_bits), (min_len, len_bits)) = (span(&counts), span(&lengths));
     let ((min_content_at, content_at_bits), (min_content_len, content_len_bits)) = (span(&content_at), span(&content_len));
     let entries = plan.first_page.len() + plan.shared.len();
@@ -787,7 +800,7 @@ fn hint_tables(plan: &Plan, at: &HashMap<u32, (usize, usize)>) -> Result<HintTab
     b.column(counts.iter().map(|c| c - min_count), count_bits);
     b.column(lengths.iter().map(|l| l - min_len), len_bits);
     b.column(nshared.iter().copied(), nshared_bits);
-    b.column(plan.shared_ids.iter().flatten().map(|i| u64::from(*i)), id_bits);
+    b.column(shared_ids.iter().copied().flatten().map(|i| u64::from(*i)), id_bits);
     b.column(content_at.iter().map(|c| c - min_content_at), content_at_bits);
     b.column(content_len.iter().map(|l| l - min_content_len), content_len_bits);
     // The shared object hint table: one object a group, the first page's objects first.
