@@ -179,6 +179,9 @@ pub struct FreeBin<'a, K: TextureKey + 'static> {
     slots: RefCell<Vec<Slot<K>>>,
     /// The rects of the cards that take a foreign drop, from the item step of this pass.
     takers: Vec<Rect>,
+    /// Where the positions' origin shows this pass, scrolled with the cards: their top-left corner, or under
+    /// right-to-left their top-right one (`grid_origin`).
+    origin: Option<Pos2>,
     /// A foreign drag released off the cards that take it.
     background: Option<ListDrag<K>>,
 }
@@ -206,6 +209,7 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
             cards,
             slots: RefCell::new(Vec::new()),
             takers: Vec::new(),
+            origin: None,
             background: None,
         }
         .label(label)
@@ -310,6 +314,24 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
         }
     }
 
+    /// Where the positions' origin shows this pass: read off a card the drag does not carry, whose place maps to its
+    /// rect as every card's does, else from the rows' view and offset.
+    fn grid_origin(&self, cx: &PartsCx<'_, Self>) -> Option<Pos2> {
+        let rtl = cx.flow.is_rtl();
+        let scale = self.position_scale();
+        let carried = |key: &K| self.moving.as_ref().is_some_and(|live| live.keys.contains(key));
+        let card = self.slots.borrow().iter().filter(|slot| !carried(&slot.key)).find_map(|slot| {
+            let rect = cx.rect_of(&slot.key)?;
+            let at = slot.pos * scale;
+            Some(if rtl { pos2(rect.right() + at.x, rect.top() - at.y) } else { rect.min - at })
+        });
+        card.or_else(|| {
+            let (view, offset) = (cx.rows_view()?, cx.offset());
+            let shift = vec2(offset.x as f32, offset.y as f32);
+            Some(if rtl { view.right_top() - shift } else { view.min - shift })
+        })
+    }
+
     fn position_scale(&self) -> f32 {
         match self.placement {
             FreePlacement::View => 1.0,
@@ -382,14 +404,21 @@ impl<K: TextureKey> Component for FreeBin<'_, K> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(step) = self.grid.filter(|step| step.is_finite() && *step > 0.0) {
-            let spacing = Vec2::splat(step * self.position_scale());
-            let grid = GridLines::screen(cx.rect, spacing, cx.rect, ui.content_painter(cx).painter.ctx().pixels_per_point());
+            let spacing = step * self.position_scale();
+            // The lines run through the positions' origin, as the cards do: they scroll with the cards and, under
+            // right-to-left, count from the right edge as the cards' places do.
+            let origin = self.origin.unwrap_or(if cx.flow.is_rtl() { cx.rect.right_top() } else { cx.rect.min });
+            let aligned = |origin: f32, edge: f32| edge - (edge - origin).rem_euclid(spacing);
+            let from = pos2(aligned(origin.x, cx.rect.left()), aligned(origin.y, cx.rect.top()));
+            let lattice = if from.x.is_finite() && from.y.is_finite() { Rect::from_min_max(from, cx.rect.max) } else { cx.rect };
+            let grid = GridLines::screen(lattice, Vec2::splat(spacing), cx.rect, ui.content_painter(cx).painter.ctx().pixels_per_point());
             ui.content_painter(cx).grid_lines(&grid, &GridInk::new().major(cx.style.grid));
         }
     }
 
     /// The rects of the cards that take a foreign drop.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        self.origin = self.grid.and(self.grid_origin(cx));
         self.takers.clear();
         let Some(test) = &self.drop_into else { return };
         for slot in self.slots.borrow().iter().filter(|slot| test(&slot.key)) {

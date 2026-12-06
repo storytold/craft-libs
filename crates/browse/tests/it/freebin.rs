@@ -4,6 +4,7 @@ use craft_behavior::{DisplayOrder, GesturePhase, ItemSource, Selection};
 use craft_browse::ui::freebin::{FreeBin, FreeBinMove, FreePlacement, FreeformCard};
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _};
 use craft_ui::list::ThumbAspect;
+use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Frames, input, pointer, trial};
 use craft_ui::tile_grid::Tile;
@@ -50,6 +51,8 @@ struct Scene {
     moves: RefCell<Vec<(usize, Vec2)>>,
     placement: FreePlacement,
     card_size: Option<f32>,
+    grid: Option<f32>,
+    rtl: bool,
 }
 
 impl Scene {
@@ -67,6 +70,13 @@ fn card(key: usize) -> Tile<'static> {
 }
 
 fn show_bin(ui: &mut Ui, count: usize, scene: &Scene, region: Rect) {
+    if scene.rtl {
+        return with_env(ui, |o| o.direction = Some(Direction::Rtl), |ui| show_bin_in(ui, count, scene, region));
+    }
+    show_bin_in(ui, count, scene, region);
+}
+
+fn show_bin_in(ui: &mut Ui, count: usize, scene: &Scene, region: Rect) {
     in_region(ui, region, |ui| {
         let cards = scene.cards.borrow().clone();
         let mut selection = scene.selection.borrow_mut();
@@ -78,6 +88,9 @@ fn show_bin(ui: &mut Ui, count: usize, scene: &Scene, region: Rect) {
             .drop_into(|key| *key == 1);
         if let Some(side) = scene.card_size {
             bin = bin.card_size(side);
+        }
+        if let Some(step) = scene.grid {
+            bin = bin.grid(step);
         }
         if let Some(live) = scene.moving.borrow().clone() {
             bin = bin.moving(live);
@@ -227,4 +240,38 @@ fn the_card_size_sizes_every_card_of_the_bin() {
     let grown = large[0].width() - small[0].width();
     assert!((grown - 80.0 * ZOOM).abs() < 1.0, "{grown}");
     assert!(large[1].min.x - large[0].min.x > small[1].min.x - small[0].min.x, "the flow makes room for the larger cards");
+}
+
+/// The grid lines run through the cards' places: a card on a grid point has a line along its start edge and its top,
+/// scrolled down with the cards and, under right-to-left, counted from the right edge as the cards' places are.
+#[trial]
+fn grid_lines_follow_the_cards_through_scrolling_and_right_to_left() {
+    const STEP: f32 = 45.0;
+    for rtl in [false, true] {
+        // The second card lies below the view, so the bin scrolls.
+        let cards = vec![FreeformCard::new(0, offset(2.0 * STEP, 8.0 * STEP)), FreeformCard::new(1, offset(4.0 * STEP, 20.0 * STEP))];
+        let scene = Scene { grid: Some(STEP), rtl, ..Scene::with_cards(cards) };
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| show_bin(ui, 2, &scene, bin_region());
+        frames.idle(4, &mut show);
+        let before = scene.rect(0);
+        frames.frame(vec![pointer::moved(bin_region().center()), pointer::wheel(-130.0)], &mut show);
+        frames.idle(4, &mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let card = scene.rect(0);
+        assert!(card.top() < before.top() - 1.0, "rtl={rtl}: the bin scrolled: {before:?} then {card:?}");
+        let (mut upright, mut level) = (Vec::new(), Vec::new());
+        for shape in &shapes {
+            if let egui::Shape::LineSegment { points: [a, b], .. } = shape {
+                if (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() > STEP {
+                    upright.push(a.x);
+                } else if (a.y - b.y).abs() < 0.01 && (a.x - b.x).abs() > STEP {
+                    level.push(a.y);
+                }
+            }
+        }
+        let start = if rtl { card.right() } else { card.left() };
+        assert!(upright.iter().any(|x| (x - start).abs() <= 1.0), "rtl={rtl}: a line along the card's start edge {start}: {upright:?}");
+        assert!(level.iter().any(|y| (y - card.top()).abs() <= 1.0), "rtl={rtl}: a line along the card's top {}: {level:?}", card.top());
+    }
 }
