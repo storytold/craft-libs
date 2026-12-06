@@ -972,6 +972,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     windows::end(&ctx);
     pointer::end_pass(&ctx);
     ime::end_pass(&ctx);
+    crate::runtime::egui::sizing::note_foreign(&ctx);
     pass_state::with::<FrameState, _>(&ctx, |state| state.passes_open = state.passes_open.saturating_sub(1));
     #[cfg(feature = "testing")]
     crate::runtime::egui::access::check_parents_acyclic(&ctx);

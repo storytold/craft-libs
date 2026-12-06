@@ -11,6 +11,8 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod pasteboard;
 #[cfg(test)]
 mod tests;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -29,7 +31,7 @@ use std::borrow::Cow;
 
 use super::backend::{Decode, system_error};
 use super::convert::{parse_uri_list, rgba8_image};
-use super::types::{ClipboardError, ClipboardImage, Flavor, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
+use super::types::{ClipboardError, ClipboardImage, EPS, Flavor, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
 
 /// The platform's offer state: the cached X11 `TARGETS` connection and the macOS change count recorded at a write.
 pub(super) struct Offer {
@@ -196,10 +198,10 @@ pub(super) fn read_rtf(offer: &mut Offer, limit: u64) -> Result<Option<String>, 
     Ok(text.trim_start().starts_with("{\\rtf").then(|| text.to_owned()))
 }
 
-/// The clipboard's bytes of `mime` ([`SVG`], [`PDF`] or [`PNG`]), at most `limit` of them. `None` for any
-/// other type, and where the platform has no format for it (PDF on Windows).
+/// The clipboard's bytes of `mime` ([`SVG`], [`PDF`] or [`PNG`], and [`EPS`] on macOS), at most `limit` of them.
+/// `None` for any other type, and where the platform has no format for it (PDF on Windows).
 pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    if !(ENCODED.contains(&mime) || mime == PNG) {
+    if !(ENCODED.contains(&mime) || mime == PNG || (cfg!(target_os = "macos") && mime == EPS)) {
         return Ok(None);
     }
     platform::encoded(&mut offer.state, mime, limit)
@@ -210,16 +212,24 @@ pub(super) fn formats(offer: &mut Offer) -> Vec<String> {
     platform::formats(&mut offer.state)
 }
 
-/// Whether the offer holds one of `mimes`, each looked up as [`holds`] does.
+/// Whether the offer holds one of `mimes`, each looked up as [`holds`] does. This is the paste
+/// probe's check: on Linux and the BSDs a failed X11 connection is retried after a growing wait.
 pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     let mut offered = None;
-    mimes.iter().any(|&mime| holds(offer, mime, &mut offered))
+    mimes.iter().any(|&mime| {
+        let encoded = platform::holds_encoded(&mut offer.state, mime);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let formats = || platform::probe_formats(&mut offer.state);
+        #[cfg(any(windows, target_os = "macos"))]
+        let formats = || platform::formats(&mut offer.state);
+        held(mime, encoded, &mut offered, formats)
+    })
 }
 
 /// Whether the offer holds `mime`. [`RTF`], [`SVG`] and [`PNG`] on Windows, and [`RTF`], [`SVG`], [`PDF`] and [`PNG`]
 /// on macOS, are looked up by the one format [`read_rtf`] or [`read_encoded`] reads, so a bitmap in another format does not count as PNG, and a
 /// format past the fixed count [`formats`] lists is still found. Any other type is looked up in [`formats`], which
-/// is asked once and kept in `offered` for the next lookup.
+/// is asked once and kept in `offered` for the next lookup. EPS is held only on macOS, where it is read.
 pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Vec<String>>) -> bool {
     let encoded = platform::holds_encoded(&mut offer.state, mime);
     held(mime, encoded, offered, || formats(offer))
@@ -228,6 +238,9 @@ pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Vec<Stri
 /// Whether `mime` is on offer: `encoded`, the platform's answer for a type it looks up by its own format, else a
 /// lookup in the formats on offer, which `formats` lists the first time `offered` is empty.
 fn held(mime: &str, encoded: Option<bool>, offered: &mut Option<Vec<String>>, formats: impl FnOnce() -> Vec<String>) -> bool {
+    if mime == EPS && !cfg!(target_os = "macos") {
+        return false;
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     let lookup = unix::offered_has;
     #[cfg(any(windows, target_os = "macos"))]
