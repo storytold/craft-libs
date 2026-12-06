@@ -128,7 +128,9 @@ impl FontsPanel {
     pub(crate) fn batch_bar(&mut self, ui: &mut Ui, texts: &Texts<'_>, index: &Arc<Index>) {
         let browse = texts.browse;
         let stop = self.batch_stoppable();
-        let enabled = stop || self.batch_families(index).next().is_some();
+        // A stopped batch still counts the family under way: a new one waits until it ends.
+        let ended = self.batch.as_ref().is_none_or(Batch::over);
+        let enabled = stop || (ended && self.batch_families(index).next().is_some());
         let label = if stop { &browse.batch_stop } else { &browse.batch_install };
         let pressed = Row::new().fill_width().show(ui, |ui, _| {
             Text::new(Label::from(texts.families(self.results.len()))).role(TypeRole::Caption).shade(Shade::Faint).show(ui);

@@ -350,6 +350,33 @@ fn stopping_install_all_shown_leaves_out_the_waiting_families() {
     assert!(rig.present("Install all shown"));
 }
 
+/// After Stop, the family already under way still belongs to the batch: no new one starts until it ends, so its result
+/// is counted and shown.
+#[trial]
+fn install_all_shown_waits_for_a_stopped_batch_to_end() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("batch-stopped", Arc::new(MemorySections::default()), deferred.clone());
+    rig.click("Install all shown");
+    rig.key(Key::Enter);
+    rig.store.hold();
+    let runner = std::thread::spawn({
+        let runners = runners(&deferred);
+        move || runners.into_iter().for_each(|runner| runner())
+    });
+    let started = std::time::Instant::now();
+    while !rig.store.calls().contains(&Call::Install("Amiri".into())) {
+        assert!(started.elapsed() < HANG, "the first install never started");
+        std::thread::yield_now();
+    }
+    rig.click("Stop installing");
+    assert!(rig.off("Install all shown"), "offered while Amiri is still installing");
+    rig.store.release();
+    runner.join().unwrap();
+    rig.fx.settle();
+    assert!(rig.present("1 family couldn't be installed. 2 families left out."));
+    assert!(!rig.off("Install all shown"));
+}
+
 /// Until the installed fonts have been read, the list can't tell what is installed, so nothing is offered.
 #[trial]
 fn install_all_shown_waits_for_the_installed_fonts() {
