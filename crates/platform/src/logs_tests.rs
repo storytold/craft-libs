@@ -556,6 +556,34 @@ fn a_capped_file_stays_capped_after_a_restart() {
     }
     assert_eq!(read(&full), capped);
 
+    // A file past the cap but shorter than the cap note stays unchanged through a write-only
+    // reopen.
+    let short = dir.join("photocraft-6.log");
+    let short_text = format!("{}\n", "2".repeat(19));
+    std::fs::write(&short, &short_text).expect("write");
+    let mut again = Sink::new(16);
+    again.write("kept before attaching\n");
+    again.attach(File::options().append(true).open(&short).expect("open"));
+    again.write("x\n");
+    drop(again);
+    assert_eq!(read(&short), short_text);
+
+    // One oversized first record caps a file well below a larger cap; a restart adds nothing.
+    let below_cap = dir.join("photocraft-7.log");
+    let big_note = "log file reached 1000 bytes; later records go to standard error only\n";
+    let mut first = Sink::new(1000);
+    first.attach(open(&below_cap));
+    first.write(&format!("{}\n", "y".repeat(1200)));
+    drop(first);
+    assert_eq!(read(&below_cap), big_note);
+    assert!(big_note.len() < 1000);
+    let mut again = Sink::new(1000);
+    again.write("kept before attaching\n");
+    again.attach(open(&below_cap));
+    again.write("x\n");
+    drop(again);
+    assert_eq!(read(&below_cap), big_note);
+
     // A readable file past the cap without a note gets one note, and no more after a restart.
     let unnoted = dir.join("photocraft-5.log");
     std::fs::write(&unnoted, &earlier).expect("write");

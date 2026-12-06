@@ -278,9 +278,10 @@ fn ends_with_cap_note(file: &File, len: u64, max_bytes: u64) -> Option<bool> {
     use std::io::{Read, Seek, SeekFrom};
     let note = cap_note(max_bytes);
     let note_len = u64::try_from(note.len()).unwrap_or(u64::MAX);
-    let Some(before) = len.checked_sub(note_len) else { return Some(false) };
-    // The note and the byte before it, which must be a newline unless the note starts the file.
-    let start = before.saturating_sub(1);
+    // The note and the byte before it, which must be a newline unless the note starts the file. A
+    // file shorter than the note is read whole, so an unreadable one still returns `None`.
+    let before = len.checked_sub(note_len);
+    let start = before.map_or(0, |b| b.saturating_sub(1));
     let mut reader = file;
     let position = reader.stream_position().ok()?;
     let mut tail = Vec::new();
@@ -288,6 +289,7 @@ fn ends_with_cap_note(file: &File, len: u64, max_bytes: u64) -> Option<bool> {
     if reader.seek(SeekFrom::Start(position)).is_err() || !read {
         return None;
     }
+    let Some(before) = before else { return Some(false) };
     let body = if before == 0 { &tail[..] } else { tail.strip_prefix(b"\n").unwrap_or(&[]) };
     Some(body == note.as_bytes())
 }
