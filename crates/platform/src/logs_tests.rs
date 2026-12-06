@@ -394,6 +394,41 @@ fn the_logger_filters_records_and_writes_them_to_the_attached_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A run that hands its log over to the instance it starts in its place (a restart) keeps running,
+// yet the new instance rotates that run's log to app.1.log instead of writing app-<pid>.log.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_handed_over_log_rotates_on_the_next_start() {
+    use log::Log;
+    let dir = temp_dir("hand-over");
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let record = |logger: &AppLogger, msg: &'static str| {
+        logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("{msg}")).build());
+    };
+    assert_eq!(first.attach_dir(&dir).expect("attach"), dir.join(NAMES.file()));
+    record(&first, "the run that failed");
+    first.hand_over();
+    record(&first, "after the hand-over");
+    let current = read(&dir.join(NAMES.file()));
+    assert!(current.contains("photocraft: the run that failed\n"), "{current}");
+    assert!(current.ends_with("photocraft: after the hand-over\n"), "{current}");
+    let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(next.attach_dir(&dir).expect("attach again"), dir.join(NAMES.file()));
+    let previous = read(&dir.join("photocraft.1.log"));
+    assert!(previous.contains("photocraft: the run that failed\n"), "{previous}");
+    assert!(previous.ends_with("photocraft: after the hand-over\n"), "{previous}");
+    record(&first, "after the next attach");
+    let previous = read(&dir.join("photocraft.1.log"));
+    assert!(previous.ends_with("photocraft: after the next attach\n"), "{previous}");
+    record(&next, "the replacement run");
+    let current = read(&dir.join(NAMES.file()));
+    assert!(!current.contains("photocraft: after the next attach\n"), "{current}");
+    assert!(current.ends_with("photocraft: the replacement run\n"), "{current}");
+    assert!(!dir.join(format!("photocraft-{}.log", std::process::id())).exists());
+    drop((first, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_poisoned_sink_still_logs() {
     use log::Log;
