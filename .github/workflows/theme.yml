@@ -33,6 +33,10 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
+      # Pull requests restore the cache but never save one (a large entry per open PR otherwise).
+      - uses: step-security/rust-cache@v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt -p craft-theme --check
       - run: cargo clippy -p craft-theme --all-targets --all-features --locked -- -D warnings
       - run: cargo clippy -p craft-theme --all-targets --locked -- -D warnings
