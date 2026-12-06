@@ -1,11 +1,16 @@
-//! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, and
-//! making a window handle from its raw value. Windows only; the crate is empty elsewhere.
+//! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, making a
+//! window handle from its raw value, and the displays with their ICC profiles ([`displays`]). Windows only; the crate
+//! is empty elsewhere.
 //!
 //! This is the only crate (besides the benchmark's allocator) that allows `unsafe`; the design-lint rule
 //! `contract/unsafe-allow` names it. Every block says why it is sound.
 #![warn(missing_docs)]
 #![cfg(windows)]
 #![allow(unsafe_code)]
+
+mod display;
+
+pub use display::{Display, displays};
 
 use std::collections::HashMap;
 use std::ffi::c_void;
