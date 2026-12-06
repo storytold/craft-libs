@@ -463,12 +463,20 @@ pub struct WebSlice {
     pub number: u32,
     /// The slice's rectangle in document pixels.
     pub rect: egui::Rect,
+    /// A generated slice yields to a plain alternative-pane click in 4-Up.
+    pub automatic: bool,
 }
 
 impl WebSlice {
     /// The slice numbered `number` over `rect`.
     pub const fn new(number: u32, rect: egui::Rect) -> Self {
-        Self { number, rect }
+        Self { number, rect, automatic: false }
+    }
+
+    /// Marks a generated slice. Explicit user and layer slices take clicks before the pane.
+    pub const fn automatic(mut self, automatic: bool) -> Self {
+        self.automatic = automatic;
+        self
     }
 }
 
