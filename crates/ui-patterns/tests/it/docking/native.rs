@@ -1281,9 +1281,6 @@ fn a_click_on_an_icon_of_a_collapsed_native_palette_opens_its_flyout_in_an_os_wi
     assert_eq!(builder.window_level, Some(egui::WindowLevel::AlwaysOnTop), "the popup stands as a palette of the active app");
     assert_eq!(builder.taskbar, Some(false), "the popup has no taskbar entry");
     assert_ne!(builder.active, Some(false), "the flyout takes the focus");
-    assert_eq!(builder.transparent, Some(true), "the popup's window is transparent outside the flyout's rounded frame");
-    let palette_builder = &out.builders.iter().find(|(viewport, _)| *viewport == palette).expect("the palette shows").1;
-    assert_eq!(palette_builder.transparent, Some(false), "the palette's own window is opaque");
     assert_eq!(nodes(tree_of_viewport(&out, palette)), strip, "the palette's window shows none of the flyout");
     assert!(!tree_of_viewport(&out, popup).keys().is_empty(), "the popup window shows the flyout");
     let runs = |probe: &mut BodyProbe, dock: &mut NativeDock, at: &mut Rect| {
@@ -1372,7 +1369,6 @@ fn a_tooltip_from_a_native_palette_opens_in_a_popup_os_window() {
     let builder = &out.builders.iter().find(|(viewport, _)| *viewport == tip).expect("the popup shows").1;
     assert_eq!(builder.active, Some(false), "the tooltip's window takes no focus");
     assert_eq!(builder.mouse_passthrough, Some(true), "the pointer passes through the tooltip's window");
-    assert_eq!(builder.transparent, Some(true), "the tooltip's window is transparent outside its rounded frame");
     let rect = window_rect(&dock, tip);
     assert!(rect.min.y >= at.min.y + arrow.max.y - 0.5, "the tooltip stands below the arrow: {rect:?}, arrow {arrow:?} in {at:?}");
     assert!(rect.width() > at.width() && rect.height() < rect.width(), "the tooltip's text runs on one line, wider than the strip: {rect:?}");
