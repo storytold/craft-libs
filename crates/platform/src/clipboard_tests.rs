@@ -57,7 +57,7 @@ fn a_fallible_later_read_over_a_limit_is_too_large() {
     assert!(matches!(make(), Err(ClipboardError::TooLarge { limit: 16 })), "over the image limit");
 }
 
-/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF and PNG reads
+/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF, EPS and PNG reads
 /// that reach it.
 #[derive(Clone)]
 struct CountedClipboard {
@@ -80,7 +80,7 @@ impl ClipboardBackend for CountedClipboard {
                     return Err(ClipboardError::Busy);
                 }
             }
-            if matches!(mime, RTF | SVG | PDF | PNG) {
+            if matches!(mime, RTF | SVG | PDF | EPS | PNG) {
                 self.encoded_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             if let Some(flavor) = self.held.lock().unwrap().read(&[mime], limit)? {
@@ -160,6 +160,21 @@ fn a_later_read_leaves_svg_to_the_closure() {
     assert_eq!(clipboard.bitmap_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
     let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
     assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (SVG, b"<svg/>".as_slice()));
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// Paste of copied EPS: on macOS, where it is read, the call on the UI thread transfers no EPS bytes and the closure
+// reads them; elsewhere EPS is read now, which finds nothing on a system clipboard, and the read goes on to the
+// bitmap.
+#[test]
+fn a_later_read_leaves_eps_to_the_closure_on_macos() {
+    let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n".to_vec();
+    let mut clipboard = counted(&[Flavor::new(EPS, eps.clone()), Flavor::rgba8(&image(7))]);
+    let make = read_later_counted(&mut clipboard, &[EPS, BITMAP]).unwrap();
+    let now = clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(now, usize::from(!cfg!(target_os = "macos")), "read on the calling thread");
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+    assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (EPS, eps.as_slice()));
     assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
