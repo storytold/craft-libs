@@ -192,9 +192,13 @@ pub enum StripKind {
 /// A fader beside a meter bridge, both filling the region's height.
 // It takes drawing closures, not the widgets: `Fader::show` and `MeterBridge::show` consume their values, and a layout
 // pass can run the body more than once.
+//
+// The row fills the region's width as well: the bridge fills the height, so it is no unit a row narrows, and measures
+// in the room it is offered instead (`MeterBridge::measure`). A row sized from its content would be a unit of the row
+// around it, counted in no room, where the bridge takes its full width and runs past a surround strip's edge.
 pub fn fader_meter<'a>(mut fader: impl FnMut(&mut Ui) + 'a, mut bridge: impl FnMut(&mut Ui) + 'a) -> impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a {
     move |ui: &mut Ui, _cx: &mut BodyCx<'_>| {
-        Row::new().sizing(Sizing::FillHeight).gap(Gap::Tight).show(ui, |ui, _| {
+        Row::new().sizing(Sizing::Fill).gap(Gap::Tight).show(ui, |ui, _| {
             fader(ui);
             bridge(ui);
         });
