@@ -31,9 +31,9 @@ pub const SAMPLE_RATE: u32 = 16_000;
 /// Ticks per 16 kHz sample (exact).
 pub const TICKS_PER_SAMPLE: i64 = TICKS_PER_SECOND / SAMPLE_RATE as i64;
 
-/// Media time of a 16 kHz sample index.
+/// Media time of a 16 kHz sample index, saturating at the ends of the tick range.
 pub fn sample_tick(n: i64) -> Tick {
-    Tick(n * TICKS_PER_SAMPLE)
+    Tick(n.saturating_mul(TICKS_PER_SAMPLE))
 }
 
 /// Media time of `s` seconds (rounded to the nearest 16 kHz sample).
@@ -176,6 +176,9 @@ mod tests {
     fn sample_ticks_are_exact() {
         assert_eq!(TICKS_PER_SAMPLE * SAMPLE_RATE as i64, TICKS_PER_SECOND);
         assert_eq!(seconds_tick(1.5), Tick(TICKS_PER_SECOND * 3 / 2));
+        // Hostile durations saturate instead of overflowing.
+        assert!(seconds_tick(f64::MAX) > seconds_tick(1.0e6));
+        assert!(seconds_tick(f64::MIN) < seconds_tick(-1.0e6));
     }
 
     #[test]

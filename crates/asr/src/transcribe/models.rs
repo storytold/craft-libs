@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn installed_checks_sizes() {
-        let dir = std::env::temp_dir().join(format!("filmcraft-speech-models-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("craft-asr-transcribe-models-{}", std::process::id()));
         let m = find("whisper-tiny").unwrap();
         assert!(!installed(&dir, m));
         assert_eq!(missing_bytes(&dir, m), m.size());

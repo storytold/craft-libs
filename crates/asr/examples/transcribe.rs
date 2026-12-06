@@ -2,7 +2,7 @@
 //!
 //! ```sh
 //! ffmpeg -i speech.flac -ar 16000 -ac 1 -f f32le speech.f32
-//! cargo run --release -p filmcraft-speech --features whisper --example transcribe -- <model dir> [--words] [--diarize] speech.f32…
+//! cargo run --release -p craft-asr --features candle --example transcribe -- <model dir> [--words] [--diarize] speech.f32…
 //! ```
 
 use craft_asr::transcribe::{Options, Transcriber, word_error_rate};
