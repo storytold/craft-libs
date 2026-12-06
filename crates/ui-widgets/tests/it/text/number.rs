@@ -141,6 +141,46 @@ fn arrows_step_to_the_next_multiple_and_stay_in_range() {
     assert_eq!(rig.value(), Some(0.0), "Shift moves ten steps and stops at the start of the range");
 }
 
+/// A host that keeps an f32 fraction and binds it as a percent hands the field 50.99999904632568 for 51%. The arrows
+/// treat that as 51, so each one moves a whole step after the value goes back through f32.
+#[trial]
+fn arrows_step_a_percent_that_round_trips_through_f32() {
+    let fraction = std::rc::Rc::new(Cell::new(0.51_f32));
+    let host = std::rc::Rc::clone(&fraction);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut percent = Some(f64::from(host.get()) * 100.0);
+        NumberField::new("Opacity", Bind::bound(&mut percent)).range(0.0..=100.0).step(1.0).id_salt("opacity").show(ui);
+        if let Some(percent) = percent {
+            host.set((percent / 100.0) as f32);
+        }
+    });
+    fixture.settle();
+    let target = fixture.by_label("Opacity").expect("the percent field");
+    fixture.click(&target).key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(fraction.get(), 0.52, "up from 51% goes to 52%");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(fraction.get(), 0.53, "up again goes to 53%");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(fraction.get(), 0.5, "down three times goes to 50%");
+    fraction.set(0.49);
+    fixture.settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(fraction.get(), 0.48, "down from 49%, stored a hair above it, goes to 48%");
+}
+
+/// A large f64 value a quarter of a step off the grid still goes to the next multiple in the direction of the move.
+#[trial]
+fn arrows_step_a_large_value_off_the_grid_to_the_next_multiple() {
+    let mut rig = Rig::new(10_000_000.25, None);
+    rig.focus();
+    rig.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(10_000_000.0), "down from a quarter past a multiple goes to that multiple");
+    let mut rig = Rig::new(9_999_999.75, None);
+    rig.focus();
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(10_000_000.0), "up from a quarter below a multiple goes to that multiple");
+}
+
 /// A drag on a field that is not in edit scrubs it; once a click has put it in edit, a drag is the text's.
 #[trial]
 fn a_drag_scrubs_a_field_not_in_edit_and_is_the_text_s_in_edit() {
@@ -179,6 +219,15 @@ fn typed(host: Option<Arc<Host>>, kind: Option<UnitKind>, text: &str) -> Option<
 
 /// A field set up by `configure` under `host`'s locale, with `text` typed over its value and committed.
 fn typed_with(host: Option<Arc<Host>>, text: &str, configure: impl for<'a> Fn(NumberField<'a>) -> NumberField<'a>) -> Option<f64> {
+    typed_with_states(host, text, configure).1
+}
+
+/// The bound model after typing but before Enter, and after the commit, through the same real field fixture.
+fn typed_with_states(
+    host: Option<Arc<Host>>,
+    text: &str,
+    configure: impl for<'a> Fn(NumberField<'a>) -> NumberField<'a>,
+) -> (Option<f64>, Option<f64>) {
     let mut frames = Frames::new();
     if let Some(host) = host {
         frames.host(host);
@@ -195,9 +244,24 @@ fn typed_with(host: Option<Arc<Host>>, text: &str, configure: impl for<'a> Fn(Nu
     frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
     frames.frame(vec![Event::Text(text.into())], &mut show);
     frames.idle(1, &mut show);
+    let before_enter = *value.borrow();
     frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
     frames.idle(3, &mut show);
-    value.into_inner()
+    (before_enter, value.into_inner())
+}
+
+#[trial]
+fn an_absolute_plus_field_keeps_expressions_and_relative_products() {
+    assert_eq!(typed_with_states(None, "+4", |field| field), (Some(START), Some(14.0)), "relative addition waits for Enter");
+    assert_eq!(
+        typed_with_states(None, "+4", |field| field.leading_plus_absolute(true)),
+        (Some(4.0), Some(4.0)),
+        "absolute plus applies before Enter"
+    );
+    assert_eq!(typed_with(None, "+4", |field| field), Some(14.0), "ordinary fields retain relative addition");
+    for (text, expected) in [("+4", 4.0), ("10+5", 15.0), ("2*3", 6.0), ("70-3", 67.0), ("100/4", 25.0), ("*2", 20.0), ("/2", 5.0)] {
+        assert_eq!(typed_with(None, text, |field| field.leading_plus_absolute(true)), Some(expected), "{text}");
+    }
 }
 
 /// Under a decimal-comma locale the comma is the decimal separator.
@@ -1013,6 +1077,51 @@ fn a_percent_field_shows_the_decimals_its_caller_commits() {
     assert!(whole.iter().any(|text| text == "10") && !whole.iter().any(|text| text == "10.0"), "commit_decimals(0) shows 10%: {whole:?}");
     let default = shown(None);
     assert!(default.iter().any(|text| text == "10.0"), "with no decimals set the field shows 10.0%: {default:?}");
+}
+
+/// How many times Enter in a focused number field, after a typed 12, reached the scope's default action, and the value
+/// it committed, under the root's `NumberEnter`; and how many times Enter in a plain text field beside it did.
+fn enter_reaches_the_default(enter: craft_ui::text::NumberEnter) -> (u32, Option<f64>, u32) {
+    use craft_ui::text::TextField;
+    let value = std::rc::Rc::new(RefCell::new(Some(START)));
+    let defaults = std::rc::Rc::new(Cell::new(0u32));
+    let (held, seen) = (value.clone(), defaults.clone());
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let shown = *held.borrow();
+        if let Some(typed) = NumberField::new("Number", Bind::given(shown)).id_salt("number").show(ui).value().copied() {
+            *held.borrow_mut() = typed;
+        }
+        TextField::new("Name", Bind::given(String::from("a"))).id_salt("name").show(ui);
+        if craft_ui::testing::focus::take_submit(ui.ctx()) {
+            seen.set(seen.get() + 1);
+        }
+    });
+    let mut root = craft_ui::runtime::env::RootEnv::new();
+    root.values.set(enter);
+    fixture.root(root).settle();
+    let number = fixture.by_label("Number").expect("the number field");
+    fixture.click(&number).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("12").key(Key::Enter, Modifiers::NONE).settle();
+    let from_number = defaults.get();
+    let name = fixture.by_label("Name").expect("the text field");
+    fixture.click(&name).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let committed = *value.borrow();
+    (from_number, committed, defaults.get() - from_number)
+}
+
+/// board-q151: with the root's `NumberEnter::Commits` (an app whose windows never close on Enter), Enter in a focused
+/// number field commits the typed value and never reaches the scope's default action; by default it goes on to it.
+/// Enter in a plain text field reaches it either way.
+#[trial]
+fn the_roots_number_enter_decides_whether_a_number_fields_enter_reaches_the_default_action() {
+    use craft_ui::text::NumberEnter;
+    let (number, committed, text) = enter_reaches_the_default(NumberEnter::Commits);
+    assert_eq!((number, committed), (0, Some(12.0)), "Commits: Enter commits 12 and leaves the default action alone");
+    assert!(text > 0, "Commits: Enter in a plain text field still reaches the default action");
+    let (number, committed, text) = enter_reaches_the_default(NumberEnter::DefaultAction);
+    assert!(number > 0 && committed == Some(12.0), "by default Enter commits and goes on to the default action: {number} {committed:?}");
+    assert!(text > 0, "by default Enter in a plain text field reaches the default action");
 }
 
 #[trial]

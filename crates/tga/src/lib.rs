@@ -7,7 +7,7 @@
 //! 16-bit grayscale with alpha, colour maps of 15-, 16-, 24- or 32-bit entries indexed by 8 or 16
 //! bits; any origin corner. Run-length packets may cross scan lines (older writers do it). The
 //! result is straight-alpha RGBA8, top row first, with [`Picture::layout`] naming what the file
-//! stored.
+//! stored. Premultiplied alpha declared by a TGA 2.0 extension is converted to straight alpha.
 //!
 //! Writing ([`encode`]): 8-bit grayscale, grayscale with alpha, RGB or RGBA, run-length encoded
 //! (types 10 and 11), rows stored bottom-up (the bottom-left origin every reader assumes, also
@@ -192,34 +192,39 @@ fn metadata_offset(body: &[u8], offset: usize, first_pixel: usize) -> Option<usi
     (offset >= first_pixel && offset < body.len()).then_some(offset)
 }
 
-/// The start of every developer-directory payload with a nonzero length, from the directory at
-/// `directory` in `body` (none when that offset holds no readable directory).
-fn developer_payload_starts(body: &[u8], directory: usize) -> Vec<usize> {
+/// The declared directory end and the half-open ranges of its nonempty developer payloads.
+/// Retain declared extents even when malformed metadata extends beyond the file.
+fn developer_metadata_ranges(body: &[u8], directory: usize) -> (usize, Vec<(usize, usize)>) {
     let Some(count) =
         body.get(directory..directory.saturating_add(2)).and_then(|v| v.first_chunk::<2>()).map(|v| usize::from(u16::from_le_bytes(*v)))
     else {
-        return Vec::new();
+        return (directory, Vec::new());
     };
-    let Some(fields) = body.get(directory.saturating_add(2)..) else { return Vec::new() };
-    fields
+    let directory_end = directory.saturating_add(2 + count * 10);
+    let Some(fields) = body.get(directory.saturating_add(2)..) else {
+        return (directory_end, Vec::new());
+    };
+    let payloads = fields
         .chunks(10)
         .take(count)
         .filter_map(|field| {
             let start = field.get(2..6).and_then(|v| v.first_chunk::<4>()).map(|v| u32::from_le_bytes(*v) as usize)?;
             let length = field.get(6..10).and_then(|v| v.first_chunk::<4>()).map(|v| u32::from_le_bytes(*v))?;
-            (length != 0).then_some(start)
+            (length != 0).then_some((start, start.saturating_add(length as usize)))
         })
-        .collect()
+        .collect();
+    (directory_end, payloads)
 }
 
-fn image_data_end(bytes: &[u8], first_pixel: usize) -> Result<usize> {
+// End of the pixel data and whether the extension declares premultiplied alpha.
+fn image_data_info(bytes: &[u8], first_pixel: usize) -> Result<(usize, bool)> {
     if !bytes.ends_with(SIGNATURE) {
-        return Ok(bytes.len());
+        return Ok((bytes.len(), false));
     }
     // A TGA 2.0 footer cannot begin inside the mandatory header. A legacy image
     // may end with the same signature as pixel bytes.
     let Some(footer) = bytes.len().checked_sub(SIGNATURE.len() + 8).filter(|&at| at >= HEADER) else {
-        return Ok(bytes.len());
+        return Ok((bytes.len(), false));
     };
     let offsets = bytes.get(footer..footer + 8).and_then(|b| b.first_chunk::<8>()).ok_or(Error::Malformed("truncated footer"))?;
     let extension = offsets.first_chunk::<4>().map(|v| u32::from_le_bytes(*v) as usize).ok_or(Error::Malformed("truncated footer"))?;
@@ -227,6 +232,7 @@ fn image_data_end(bytes: &[u8], first_pixel: usize) -> Result<usize> {
         offsets.get(4..).and_then(|v| v.first_chunk::<4>()).map(|v| u32::from_le_bytes(*v) as usize).ok_or(Error::Malformed("truncated footer"))?;
     let body = bytes.get(..footer).ok_or(Error::Malformed("truncated footer"))?;
     let mut end = footer;
+    let mut premultiplied = false;
 
     if let Some(offset) = metadata_offset(body, extension, first_pixel) {
         // An in-body reference is a conservative image boundary, even if it overlaps
@@ -241,21 +247,46 @@ fn image_data_end(bytes: &[u8], first_pixel: usize) -> Result<usize> {
         let declared =
             body.get(offset..offset.saturating_add(2)).and_then(|v| v.first_chunk::<2>()).map_or(0, |v| usize::from(u16::from_le_bytes(*v)));
         let mut record_end = offset.saturating_add(declared.min(495));
-        // The developer directory and its payloads may sit anywhere after the pixels, a payload
-        // before its directory included; whichever starts first after the extension ends it.
+        // The developer directory and its payloads may precede or follow the extension.
+        // Compare half-open ranges so adjacent metadata remains valid, while a range
+        // starting before the extension cannot lend it an ambiguous alpha declaration.
         // A directory offset of zero means there is none: the header is not read as one.
-        let payloads = metadata_offset(body, directory, first_pixel).map(|d| developer_payload_starts(body, d)).unwrap_or_default();
-        for next in std::iter::once(directory).chain(payloads) {
+        let (directory_end, payloads) = metadata_offset(body, directory, first_pixel).map(|d| developer_metadata_ranges(body, d)).unwrap_or_default();
+        let extension_shared = directory == offset
+            || (directory < record_end && offset < directory_end)
+            || payloads.iter().any(|&(start, end)| start < record_end && offset < end);
+        for next in std::iter::once(directory).chain(payloads.into_iter().map(|(start, _)| start)) {
             if next > offset {
                 record_end = record_end.min(next);
             }
         }
         if let Some(area) = body.get(offset..record_end.min(body.len())) {
+            // TGA 2.0 extension field 24 (byte 494): type 4 is premultiplied
+            // alpha. Read only within the bounded extension, never from
+            // a following developer payload, directory or footer.
+            premultiplied = area.get(494) == Some(&4) && !extension_shared;
             for field in [482, 486, 490] {
                 if let Some(value) = area.get(field..field + 4).and_then(|v| v.first_chunk::<4>())
                     && let Some(table) = metadata_offset(body, u32::from_le_bytes(*value) as usize, first_pixel)
                 {
                     end = end.min(table);
+                    // TGA 2.0 fields 25–27: scan-line offsets,
+                    // uncompressed postage stamp and colour correction.
+                    // The stamp uses the stored sample width, including
+                    // colour-map indices, rather than decoded RGBA.
+                    let length = match field {
+                        482 => 256 * 4 * 2,
+                        486 => {
+                            let sample_bytes = usize::from(body[16]).div_ceil(8);
+                            body.get(table..table.saturating_add(2))
+                                .and_then(|v| v.first_chunk::<2>())
+                                .map_or(2, |&[w, h]| 2 + usize::from(w) * usize::from(h) * sample_bytes)
+                        }
+                        _ => usize::from(u16::from_le_bytes([body[14], body[15]])) * 4,
+                    };
+                    if table < offset + area.len() && offset < table.saturating_add(length) {
+                        premultiplied = false;
+                    }
                 }
             }
         }
@@ -280,7 +311,7 @@ fn image_data_end(bytes: &[u8], first_pixel: usize) -> Result<usize> {
             }
         }
     }
-    Ok(end)
+    Ok((end, premultiplied))
 }
 
 /// Decodes a Targa file to straight-alpha RGBA8, top row first.
@@ -316,7 +347,7 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture> {
         Some(layout) => map_start.checked_add(map_len * layout.bytes()).ok_or(err("colour map"))?,
         None => map_start,
     };
-    let end = image_data_end(bytes, first_pixel)?;
+    let (end, premultiplied) = image_data_info(bytes, first_pixel)?;
     let bytes = bytes.get(..end).ok_or(err("truncated image data"))?;
     let at = first_pixel;
     let (stored_as, mapped) = match kind & 7 {
@@ -381,20 +412,40 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture> {
             d.copy_from_slice(&px);
         }
     }
-    // 32-bit files from writers that leave the attribute bits unset often store zero alpha
-    // everywhere: such a picture is opaque, not invisible.
-    let alpha_used = match (stored_as, mapped) {
-        (Stored::Bgra32, false) => attr_bits != 0 || rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
-        _ => true,
-    };
-    if !alpha_used {
-        rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
-    }
-    let has_alpha = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
     let layout = match (mapped, map_entry) {
         (true, Some(entry)) => entry.layout(),
         _ => stored_as.layout(),
     };
+
+    let premultiplied = premultiplied && matches!(layout, Layout::Rgba | Layout::GrayAlpha);
+
+    if premultiplied {
+        // Picture promises straight alpha, including for palette and grayscale pixels.
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            let alpha = u32::from(pixel[3]);
+            match alpha {
+                0 => pixel[..3].fill(0),
+                255 => {}
+                _ => {
+                    for channel in &mut pixel[..3] {
+                        *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                    }
+                }
+            }
+        }
+    } else {
+        // 32-bit files from writers that leave the attribute bits unset often store zero alpha
+        // everywhere: such a picture is opaque, not invisible.
+        let alpha_used = match (stored_as, mapped) {
+            (Stored::Bgra32, false) => attr_bits != 0 || rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
+            _ => true,
+        };
+        if !alpha_used {
+            rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+        }
+    }
+
+    let has_alpha = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
     Ok(Picture { width: w as u32, height: ht as u32, rgba, layout, has_alpha })
 }
 
