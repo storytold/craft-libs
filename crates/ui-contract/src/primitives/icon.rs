@@ -9,7 +9,7 @@ use craft_behavior::IconId;
 use craft_i18n::Direction;
 use craft_theme::{IconPackId, Srgba};
 use egui::emath::GuiRounding as _;
-use egui::{Color32, Painter, Rect, pos2, vec2};
+use egui::{Color32, Painter, Rect, vec2};
 use std::any::Any;
 
 pub use super::svg_set::IconSet;
@@ -389,13 +389,13 @@ impl SvgIcon {
         let side = px as f32 / ppp;
         let min = (square.center() - vec2(side, side) / 2.0).round_to_pixels(ppp);
         let rect = Rect::from_min_size(min, vec2(side, side));
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         if let Some((svg, [r, g, b, a])) = svg_set::fill_of(self.entry) {
             // The fill's key type keeps its texture apart from the layers'.
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, true);
-            let texture = TextureCache::texture(ctx, key, || svg_set::rasterise_fill(svg, px));
-            let tint = Color32::from_rgba_unmultiplied(r, g, b, a);
-            crate::runtime::egui::textures::paint(painter, texture, rect, uv, tint, egui::CornerRadius::ZERO);
+            if let Some(tex) = TextureCache::packed_if(ctx, key, || Some(svg_set::rasterise_fill(svg, px))) {
+                let tint = Color32::from_rgba_unmultiplied(r, g, b, a);
+                crate::runtime::egui::textures::paint(painter, tex.id, rect, tex.uv(), tint, egui::CornerRadius::ZERO);
+            }
         }
         let paint = |layer, color| {
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, layer);
@@ -403,10 +403,10 @@ impl SvgIcon {
                 let image = self.layer(square.width(), ppp, layer);
                 (!image.pixels.iter().all(|pixel| pixel.a() == 0)).then_some(image)
             };
-            let Some(texture) = TextureCache::texture_if(ctx, key, drawn) else {
+            let Some(tex) = TextureCache::packed_if(ctx, key, drawn) else {
                 return;
             };
-            crate::runtime::egui::textures::paint(painter, texture, rect, uv, color, egui::CornerRadius::ZERO);
+            crate::runtime::egui::textures::paint(painter, tex.id, rect, tex.uv(), color, egui::CornerRadius::ZERO);
         };
         match inks {
             LayerInks::Single(color) => paint(svg_set::Layer::Silhouette, color),

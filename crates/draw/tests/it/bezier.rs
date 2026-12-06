@@ -495,6 +495,71 @@ fn anchors_of_other_paths_draw_selected_and_stay_out_of_the_edit() {
     assert_ne!(listed, painted(sel(1, &[])), "and differs from an unselected one");
 }
 
+// The handles of an anchor listed in `others` draw only where they reach the overlay: on it, or with a line across it
+// from an anchor off it, they add vertices to the marks; wholly off it, they add none.
+#[trial]
+fn handles_of_other_paths_off_the_overlay_add_nothing_to_the_marks() {
+    let vertices = |anchor: Point, out: Point, listed: bool| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(anchor, out);
+        let mut h = harness(vec![path_a(), other]);
+        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
+        h.update(|st| st.selection = selection);
+        let shapes = h.fixture.frame_shapes();
+        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+    };
+    let on = (p(60.0, 200.0), p(90.0, 170.0));
+    assert!(vertices(on.0, on.1, true) > vertices(on.0, on.1, false), "on the overlay, the listed anchor's handles draw");
+    let across = (p(-20_000.0, 200.0), p(20_000.0, 200.0));
+    assert!(vertices(across.0, across.1, true) > vertices(across.0, across.1, false), "a line across the overlay draws");
+    let off = (p(-20_000.0, 200.0), p(-19_970.0, 170.0));
+    assert_eq!(vertices(off.0, off.1, true), vertices(off.0, off.1, false), "wholly off it, they add nothing");
+}
+
+// With sizes whose handle ends are wider than the reach of a press, the end of another path's handle that lies off the
+// overlay, but within its own half side and stroke of it, still draws: its square paints into the overlay. With a
+// fixed revision, handles widened after a pass draw too, as the shapes kept for the narrower ones are not reused.
+#[trial]
+fn a_wide_handle_end_of_another_path_just_off_the_overlay_draws() {
+    let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
+    let vertices = |listed: bool, revision: Option<u64>| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-10.0, 200.0));
+        let mut h = harness(vec![path_a(), other]);
+        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
+        h.update(|st| (st.selection, st.revision) = (selection, revision));
+        h.fixture.frame_shapes();
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        h.fixture.root(root);
+        let shapes = h.fixture.frame_shapes();
+        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+    };
+    for revision in [None, Some(1)] {
+        assert!(vertices(true, revision) > vertices(false, revision), "{revision:?}: the wide handle end 10 points off the overlay draws");
+    }
+}
+
+// The feathered edge of a wide handle end paints half a pixel past its stroke, so another path's handle end whose
+// stroke stops a quarter point short of the overlay still draws.
+#[trial]
+fn the_feathered_edge_of_another_paths_handle_end_just_off_the_overlay_draws() {
+    let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
+    let vertices = |listed: bool| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-17.25, 200.0));
+        let mut h = harness(vec![path_a(), other]);
+        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
+        h.update(|st| st.selection = selection);
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        h.fixture.root(root);
+        let shapes = h.fixture.frame_shapes();
+        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+    };
+    assert!(vertices(true) > vertices(false), "the handle end 17.25 points off the overlay paints its feathered edge into it");
+}
+
 // One anchor selected over all paths shows its handles; one in each path is two, so none.
 #[trial]
 fn one_anchor_shows_handles_only_while_one_anchor_is_selected_over_all_paths() {
@@ -596,6 +661,80 @@ fn a_revision_keeps_the_scene_and_the_outlines_from_frame_to_frame() {
     }
 }
 
+/// `n` closed squares of four smooth anchors in a grid.
+fn squares(n: u64) -> Vec<EditPath> {
+    (0..n)
+        .map(|i| {
+            let (x, y) = (20.0 + (i % 20) as f64 * 20.0, 20.0 + (i / 20) as f64 * 20.0);
+            let knots =
+                [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)].map(|(dx, dy)| Knot::smooth(p(x + dx, y + dy), p(x + dx + 3.0, y + dy + 1.0)));
+            EditPath::new(i + 1, vec![EditSubpath::new(knots.to_vec(), true)])
+        })
+        .collect()
+}
+
+// The anchors and handles paint as one shape however many there are: a frame paints one shape more than the outlines
+// alone, for 2 paths and for 60 with every anchor selected and its handles shown.
+#[trial]
+fn the_anchors_and_handles_paint_as_one_shape_however_many_there_are() {
+    for n in [2, 60] {
+        let shapes = |anchors: AnchorsShown| {
+            let mut selection = PathSelection::new(Some(1), (0..4).map(kr).collect(), None);
+            for key in 2..=n {
+                selection = selection.also(key, (0..4).map(kr).collect());
+            }
+            let mut h = harness(squares(n));
+            h.update(|st| (st.anchors, st.selection) = (anchors, selection));
+            h.fixture.frame_shapes()
+        };
+        let (all, outlines) = (shapes(AnchorsShown::All), shapes(AnchorsShown::Hidden));
+        assert_eq!(all.len(), outlines.len() + 1, "{n} paths: the anchors and handles are one more shape");
+        assert!(all.iter().any(|shape| matches!(shape, egui::Shape::Mesh(mesh) if !mesh.is_empty())), "{n} paths: they paint as a mesh");
+    }
+}
+
+// A frame at rest paints the anchors and handles the context kept and tessellates none again; a hovered anchor, a new
+// selection and a moved anchor each tessellate them again and paint what a new overlay paints.
+#[trial]
+fn the_anchors_and_handles_are_tessellated_again_only_when_they_change() {
+    use craft_ui::primitives::take_kept_mesh_builds;
+    let mut h = two_paths();
+    h.update(|st| (st.selection, st.revision) = (sel(1, &[(0, 2)]), Some(1)));
+    let rest = format!("{:?}", h.fixture.frame_shapes());
+    take_kept_mesh_builds(h.fixture.ctx());
+    h.fixture.idle(3);
+    assert_eq!(take_kept_mesh_builds(h.fixture.ctx()), 0, "frames at rest tessellate nothing");
+
+    let anchor = h.screen(p(160.0, 60.0));
+    h.move_to(anchor);
+    let hovered = format!("{:?}", h.fixture.frame_shapes());
+    assert!(take_kept_mesh_builds(h.fixture.ctx()) > 0, "the hovered anchor's look is tessellated");
+    assert_ne!(hovered, rest, "the hovered anchor shows its hover look");
+    h.move_to(h.screen(p(400.0, 300.0)));
+    assert_eq!(format!("{:?}", h.fixture.frame_shapes()), rest, "the pointer away, the anchors paint as at rest");
+
+    type Change = fn(&mut State);
+    let changes: [(&str, Change); 2] = [
+        ("another selected anchor", |st| st.selection = sel(1, &[(0, 1)])),
+        ("a moved anchor", |st| {
+            st.paths[0].subpaths[0].knots[2].anchor = p(250.0, 70.0);
+            st.revision = st.revision.map(|revision| revision + 1);
+        }),
+    ];
+    for (what, change) in changes {
+        take_kept_mesh_builds(h.fixture.ctx());
+        h.update(change);
+        assert!(take_kept_mesh_builds(h.fixture.ctx()) > 0, "{what}: tessellated again");
+        let fresh = {
+            let mut fresh = harness(h.state.borrow().paths.clone());
+            let selection = h.state.borrow().selection.clone();
+            fresh.update(|st| st.selection = selection);
+            format!("{:?}", fresh.fixture.frame_shapes())
+        };
+        assert_eq!(format!("{:?}", h.fixture.frame_shapes()), fresh, "{what}: paints what a new overlay paints");
+    }
+}
+
 // A kept drawing follows what it was kept for: after the host changes a path and its revision, the selection, or the
 // view, the overlay with a revision paints what the overlay without one paints.
 #[trial]
@@ -629,6 +768,7 @@ fn the_pass_of_a_reset_paints_the_restored_paths() {
         let placed = shapes.into_iter().filter_map(|shape| match shape {
             egui::Shape::Path(path) => Some(format!("{:?}", path.points)),
             egui::Shape::Rect(rect) => Some(format!("{:?}", rect.rect)),
+            egui::Shape::Mesh(mesh) => Some(format!("{:?}", mesh.vertices.iter().map(|vertex| vertex.pos).collect::<Vec<_>>())),
             _ => None,
         });
         placed.collect::<Vec<_>>()
