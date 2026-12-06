@@ -320,16 +320,12 @@ impl<'a> CompoundFile<'a> {
         let size = size.min(self.data.len());
         let want = size.div_ceil(self.sector_size);
         let mut ids = Vec::new();
-        let mut visited = Vec::new();
+        let mut visited = std::collections::HashSet::new();
         let mut s = start;
         while ids.len() < want {
-            if s > MAXREGSECT {
+            if s > MAXREGSECT || !visited.insert(s) {
                 break;
             }
-            if visited.contains(&s) {
-                break;
-            }
-            visited.push(s);
             ids.push(s);
             match self.fat.get(s as usize) {
                 Some(&n) => s = n,
@@ -386,12 +382,16 @@ impl<'a> CompoundFile<'a> {
                 }
             };
             if b.len() < MINI_SECTOR_SIZE && i + 1 != ids.len() {
-                return Err(invalid("mini sector is cut short inside a chain (the file may be truncated)"));
+                return Err(self
+                    .mini_error
+                    .clone()
+                    .unwrap_or_else(|| invalid("mini sector is cut short inside a chain (the file may be truncated)")));
             }
             out.extend_from_slice(b);
         }
         if out.len() < size {
-            return Err(invalid("stream is truncated"));
+            // A mini stream kept only up to its damage cuts the stream short: say why.
+            return Err(self.mini_error.clone().unwrap_or_else(|| invalid("stream is truncated")));
         }
         out.truncate(size);
         Ok(out)

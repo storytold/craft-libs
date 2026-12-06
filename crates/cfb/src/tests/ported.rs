@@ -630,3 +630,37 @@ fn a_looped_root_chain_keeps_the_mini_streams_before_the_damage() {
     // "b" needs mini sectors beyond the damage.
     assert_eq!(cf.read_path("b").unwrap(), data_b);
 }
+
+#[test]
+fn a_stream_cut_off_inside_its_last_mini_sector_fails_instead_of_coming_back_short() {
+    let data_a = vec![7u8; 64];
+    let data_b = vec![9u8; 4000];
+    let mut file = write_streams(Version::V3, &[("a", &data_a), ("b", &data_b)]).unwrap();
+    let ss = 512usize;
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let fat_off = ss + u32_at(&file, 76) as usize * ss;
+    let root_off = ss + u32_at(&file, 48) as usize * ss;
+    let mut chain = Vec::new();
+    let mut s = u32_at(&file, root_off + 116);
+    while s <= 0xFFFFFFFA {
+        chain.push(s);
+        s = u32_at(&file, fat_off + 4 * s as usize);
+    }
+    // Move the mini stream's last regular sector to the end of the file so that cutting the file
+    // truncates the root chain and leaves the kept prefix ending inside "b"'s last mini sector
+    // (the sector's last 64 bytes), of which "b" needs 32.
+    let (prev, last) = (chain[chain.len() - 2], chain[chain.len() - 1] as usize);
+    let moved = (file.len() - ss) / ss;
+    let sector = file[ss + last * ss..ss + (last + 1) * ss].to_vec();
+    file.extend_from_slice(&sector);
+    put_u32(&mut file, fat_off + 4 * prev as usize, moved as u32);
+    put_u32(&mut file, fat_off + 4 * moved, 0xFFFFFFFE);
+    // Cut 32 bytes in, "b" has every byte it needs; 16 bytes in, it fails rather than coming
+    // back short.
+    let cf = CompoundFile::open(&file[..ss + moved * ss + 448 + 32]).unwrap();
+    assert_eq!(cf.read_path("a").unwrap(), data_a);
+    assert_eq!(cf.read_path("b").unwrap(), data_b);
+    let cf = CompoundFile::open(&file[..ss + moved * ss + 448 + 16]).unwrap();
+    assert_eq!(cf.read_path("a").unwrap(), data_a);
+    assert!(cf.read_path("b").is_err());
+}
