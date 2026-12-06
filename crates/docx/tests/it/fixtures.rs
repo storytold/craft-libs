@@ -1039,6 +1039,24 @@ fn a_tables_indent_is_set_in_twips_and_cleared_by_nil_pct_or_auto() {
         assert_eq!(indent(15, Some(foo720), &pr), Some(0.0), "{pr}: the default style's 36 pt cancelled");
     }
 
+    // With no margins set, the one cancelled is what Word gives: the first cell's own 15 pt here,
+    // or Normal Table's 0.08" (measured: 5.4 pt).
+    let bare_nil = r#"<w:tblInd w:w="0" w:type="nil"/>"#;
+    assert_eq!(indent(14, Some(normal), bare_nil), Some(15.0));
+    assert_eq!(indent(14, Some(&format!("{normal}{}", style("T", "TN", ""))), &named(bare_nil)), Some(15.0));
+    let settings = format!(
+        r#"<w:settings {W_NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="14"/></w:compat></w:settings>"#
+    );
+    let styles = format!("<w:styles {W_NS}>{normal}</w:styles>");
+    let bytes = docx(
+        &format!(
+            r#"<w:tbl><w:tblPr>{bare_nil}</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"#
+        ),
+        &[("rId1", "settings", "settings.xml"), ("rId2", "styles", "styles.xml")],
+        &[("word/settings.xml", settings.as_str()), ("word/styles.xml", styles.as_str())],
+    );
+    assert_eq!(craft_docx::read(&bytes).unwrap().body[0].as_table().unwrap().props.indent, Some(5.4));
+
     // A style's: the nearest in its chain decides, the table taking a set one.
     let b720 = style("B", "", &set("720"));
     for (styles, expected) in [

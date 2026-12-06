@@ -497,10 +497,8 @@ impl Reader<'_> {
             table.props.indent = cancel;
             return;
         }
-        let Some(margins) = table.props.cell_margins.or_else(|| styles.table_style(style?)?.parts.cell_margins) else {
-            table.props.indent = cancel;
-            return;
-        };
+        // Margins nothing sets are the ones Word gives (0.08" with Normal Table behind the style).
+        let margins = table.props.cell_margins.unwrap_or_else(|| self.table_margin_base(table.props.style.as_deref()));
         let margin = table.rows.first().and_then(|r| r.cells.first()).map_or(0.0, |c| c.props.resolved_margins(margins)[1]);
         table.props.indent = if margin > 0.0 { Some(margin) } else { cancel };
     }
