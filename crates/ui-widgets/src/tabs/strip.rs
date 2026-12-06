@@ -205,6 +205,16 @@ impl<K> Default for WheelCarry<K> {
     }
 }
 
+/// The last shown tab the source lists and the keyboard follows.
+#[derive(Clone)]
+struct LastShown<K>(Option<K>);
+
+impl<K> Default for LastShown<K> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
 /// What the fit reads besides the tabs' widths: the shown tab, the kind's rule, the tabs kept ahead of the others and
 /// the end items.
 #[derive(Clone, Debug)]
@@ -576,8 +586,12 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     report: Arc<Mutex<Report>>,
     /// Each tab's key and name, as the source listed them this pass.
     texts: RefCell<Vec<(K, String)>>,
+    /// The listed keys that cannot take the lead this pass: disabled tabs and section headers.
+    no_lead: RefCell<Vec<K>>,
     more: Option<Rect>,
     picked: Option<K>,
+    /// The shown tab the keyboard moves to this pass, once listed or picked from the overflow menu.
+    follow: Option<K>,
     torn: Option<TornOff<K>>,
     /// The tab the wheel stepped to this pass.
     wheeled: Option<K>,
@@ -623,8 +637,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             held: Bind::kept(),
             report: Arc::new(Mutex::new(Report::default())),
             texts: RefCell::new(Vec::new()),
+            no_lead: RefCell::new(Vec::new()),
             more: None,
             picked: None,
+            follow: None,
             torn: None,
             wheeled: None,
             empty_drag: false,
@@ -691,6 +707,22 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         }
         carry.left = self.wheeled.clone().or_else(|| self.shown.clone());
         *cx.memory::<WheelCarry<K>>() = carry;
+    }
+
+    /// When the host shows another tab or the overflow menu picks the shown tab, the keyboard moves to that tab once the
+    /// source lists it as an enabled tab rather than a section header: Space or Enter on the strip then
+    /// keeps that tab shown, and the accessibility focus is on it. A shown key that cannot take the lead is followed again
+    /// when it can take the lead. The arrows still move the keyboard alone.
+    fn follow_shown(&mut self, cx: &mut Cx<'_, Self>) {
+        let leads = |shown: &K| self.texts.borrow().iter().any(|(key, _)| key == shown) && !self.no_lead.borrow().contains(shown);
+        let ready = self.shown.as_ref().is_none_or(leads);
+        let last = cx.keep::<LastShown<K>>();
+        if !ready {
+            last.0 = None;
+        } else if last.0 != self.shown {
+            last.0.clone_from(&self.shown);
+            self.follow.clone_from(&self.shown);
+        }
     }
 
     fn report(&self) -> Report {
@@ -922,6 +954,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             }
         }
         self.track_leaving(cx);
+        self.follow_shown(cx);
         self.wheel_step(cx);
         if !self.tear_off {
             return;
@@ -955,6 +988,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         let name = cx.label();
         let layer = crate::menu::layer(false).anchor(ui.anchor_part(OVERFLOW));
         if let Some(pick) = ui.show(popup, layer, |ui, _| Menu::inline(name.clone()).pick(ui, &entries)) {
+            // A pick of the tab already shown leaves the shown tab as it is, so the next pass follows it again; a pick of
+            // another tab is followed once the host shows it.
+            if pick.picked.is_some() && pick.picked == self.shown {
+                cx.keep::<LastShown<K>>().0 = None;
+            }
             self.picked = pick.picked.or(self.picked.take());
         }
     }
@@ -1058,7 +1096,17 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         // the room it was given.
         let width = (width - strip_lead(self.kind, cx.tokens)).max(0.0);
         let count = source.len();
-        *self.texts.borrow_mut() = (0..count).map(|at| (source.key(at), source.text(at).map(|text| text.into_owned()).unwrap_or_default())).collect();
+        let mut no_lead = self.no_lead.borrow_mut();
+        no_lead.clear();
+        *self.texts.borrow_mut() = (0..count)
+            .map(|at| {
+                let key = source.key(at);
+                if !source.enabled(at) || source.is_section(at) {
+                    no_lead.push(key.clone());
+                }
+                (key, source.text(at).map(|text| text.into_owned()).unwrap_or_default())
+            })
+            .collect();
         let selected = self.shown.as_ref().and_then(|key| source.index_of(key)).unwrap_or(usize::MAX);
         let keys: Vec<K> = (0..count).map(|at| source.key(at)).collect();
         // The roles are inputs of the fit: it runs here, before any tab is built.
@@ -1089,6 +1137,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
 
     fn can_drag(&self, key: &K) -> bool {
         self.can_drag.as_ref().is_none_or(|test| test.passes(key))
+    }
+
+    /// The shown tab the lead moves to this pass (`follow_shown`).
+    fn lead_to(&self) -> Option<&K> {
+        self.follow.as_ref()
     }
 
     fn drops(&self) -> &[DropKind<'_, K>] {
