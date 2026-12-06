@@ -83,6 +83,13 @@ pub struct Options {
     pub max_cell_text: usize,
     /// Keep the cells of this sheet only (by position); the others are listed by name, empty.
     pub only_sheet: Option<usize>,
+    /// Keep a cell's spaces, tabs and line feeds as the file has them. By default they collapse
+    /// as ODF 1.3 section 6.1.2 says for a paragraph: a run is one space, and none is kept at a
+    /// paragraph's start or end. A caller that treats the text as data (a code, a name to look
+    /// up) can ask for it as stored. `text:s`, `text:tab` and `text:line-break` expand either way.
+    /// A string cell with no `office:string-value` takes its value from this text, so its value
+    /// follows the option; a cell that carries a value attribute does not.
+    pub keep_white_space: bool,
 }
 
 impl Default for Options {
@@ -95,6 +102,7 @@ impl Default for Options {
             truncate_text: false,
             max_cell_text: 1 << 20,
             only_sheet: None,
+            keep_white_space: false,
         }
     }
 }
