@@ -13,6 +13,12 @@ autotests = false
 # screen tests in tests/it.
 harness = false
 
+[[test]]
+# Links the library without `cfg(test)`, as an app builds it, so it sees the shipped download-link
+# rules; `tests/it` is folded into the lib's test target above and can't.
+name = "release_build"
+path = "tests/release_build.rs"
+
 [lints]
 workspace = true
 
