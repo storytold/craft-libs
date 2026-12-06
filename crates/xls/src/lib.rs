@@ -8,11 +8,11 @@
 //! (number formats, fonts, fills, borders, alignment, protection, with palette colours
 //! resolved), user-defined cell styles, merged cells, column and row records, sheet display
 //! flags, calculation settings, defined names, print areas and print titles, data validation
-//! rules, cell comments, conditional formats ("cell value is" and "formula is"), pictures with
+//! rules, hyperlinks, cell comments, conditional formats ("cell value is" and "formula is"), pictures with
 //! their cell anchors, the AutoFilter range, and the 1904 date flag. Widths, heights and anchors
 //! stay in the file's units.
 //!
-//! Everything else (charts, other shapes, newer conditional formats, hyperlinks,
+//! Everything else (charts, other shapes, newer conditional formats,
 //! PivotTables, macros) is skipped and named in [`Read::warnings`]. A workbook encrypted with
 //! RC4 or RC4 CryptoAPI is read with its password ([`read_with_password`]; without one, Excel's
 //! default password is tried and [`Error::Encrypted`] says one is needed). Other encryption and
@@ -41,6 +41,7 @@ mod dv;
 mod expr;
 mod formula;
 mod ftab;
+mod link;
 mod model;
 mod notes;
 mod read;
@@ -51,6 +52,7 @@ mod styles;
 pub mod testing;
 
 pub use craft_sheet::{DEFAULT_PALETTE, quote_sheet, sheet_needs_quotes};
+pub use model::Hyperlink;
 pub use model::{
     Alignment, BorderLine, BorderStyle, Borders, Calc, CalcMode, Cell, CellError, CellFormat, CellRef, ClientAnchor, Color, Column, ConditionRule,
     ConditionalFormat, DataValidation, DefinedName, DifferentialFormat, DxfFill, ErrorStyle, Fill, Font, Formula, HAlign, Note, Operator, Pattern,
@@ -130,7 +132,9 @@ pub enum Warning {
     /// does not read them either.
     #[error("some data validation records were ignored, as Excel ignores them: no DVal record before them, or past the number of rules it gives")]
     DataValidationIgnored,
-    #[error("hyperlinks were not read")]
+    /// Hyperlinks to something other than a URL, a file or a place in the workbook (a composite
+    /// or item moniker), and damaged ones.
+    #[error("hyperlinks of an unsupported kind, and damaged ones, were skipped")]
     Hyperlinks,
     #[error("PivotTables were not read; their values were kept")]
     PivotTables,
