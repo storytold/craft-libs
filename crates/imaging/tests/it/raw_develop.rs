@@ -473,3 +473,74 @@ fn a_tone_zone_drag_moves_exposure_from_where_it_started() {
     let moved = exposure(&host);
     assert!((moved - 3.0).abs() < 0.01, "the drag counts from the press, a rerun pass inside a frame included: {moved}");
 }
+
+/// The rect each filmstrip picture was painted into, by the texture it shows.
+fn painted_pictures(shapes: &[egui::Shape]) -> Vec<(egui::TextureId, Rect)> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if !mesh.is_empty() => Some((mesh.texture_id, mesh.calc_bounds())),
+            egui::Shape::Rect(rect) => (rect.fill_texture_id() != egui::TextureId::default()).then(|| (rect.fill_texture_id(), rect.rect)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A workspace over `count` raws in a room `room` high; the first raws' pictures have the sizes `pictures` (textures
+/// `User(1..)`), the way the app hands its filmstrip thumbnails over at their own shapes.
+fn filmstrip_fixture(count: usize, room: f32, pictures: &[(f32, f32)]) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let rerun = Rc::new(Cell::new(false));
+    let mut fixture = fixture(&host, &rerun);
+    fixture.room(Vec2::new(1400.0, room));
+    let items = (0..count).map(|at| RawFilmItem::new(format!("IMG_{at:04}.CR3"))).collect();
+    let open = RawDevelopOpen::new("IMG_0000.CR3", PixelSize::new(IMAGE[0], IMAGE[1]), RawTarget::OpenRaw, RawDevelopSettings::default())
+        .demosaic(Demosaic::Ahd)
+        .filmstrip(items, 0);
+    let mut workspace = RawDevelopWorkspace::new(open);
+    for (at, (wide, high)) in pictures.iter().copied().enumerate() {
+        workspace.set_item_picture(at, egui::load::SizedTexture::new(egui::TextureId::User(at as u64 + 1), Vec2::new(wide, high)), false);
+    }
+    host.borrow_mut().open(HostedWorkspace::new(workspace, Source::new()));
+    fixture.idle(10);
+    (host, fixture)
+}
+
+/// A filmstrip picture keeps its own proportions in the tile's square cell, centred and never stretched: a landscape, a
+/// portrait and a square picture are painted at 3:2, 2:3 and 1:1 inside their cells. Painted at the cell's own shape,
+/// the round subject of every raw shows as an ellipse.
+#[trial]
+fn filmstrip_pictures_keep_their_proportions_in_the_cell() {
+    let (_host, mut fixture) = filmstrip_fixture(4, 700.0, &[(300.0, 200.0), (200.0, 300.0), (200.0, 200.0)]);
+    let shapes = fixture.frame_shapes();
+    let pictures = painted_pictures(&shapes);
+    let painted = |at: u64| pictures.iter().find(|(id, _)| *id == egui::TextureId::User(at)).map(|(_, rect)| *rect).expect("the picture is painted");
+    for (at, name, shape) in [(1, "IMG_0000.CR3", 3.0 / 2.0), (2, "IMG_0001.CR3", 2.0 / 3.0), (3, "IMG_0002.CR3", 1.0)] {
+        let (picture, tile) = (painted(at), fixture.by_label(name).expect("the tile").rect);
+        let seen = picture.width() / picture.height();
+        assert!((seen - shape).abs() < 0.02, "{name}: painted at {seen:.3}, the picture's own shape is {shape:.3}");
+        assert!(tile.contains_rect(picture), "{name}: the picture {picture:?} stays inside its tile {tile:?}");
+    }
+    let (landscape, portrait, square) = (painted(1), painted(2), painted(3));
+    assert!((landscape.width() - portrait.height()).abs() < 0.5, "the long side fills the cell for both: {landscape:?} {portrait:?}");
+    assert!(
+        (square.width() - landscape.width()).abs() < 0.5 && (square.height() - landscape.width()).abs() < 0.5,
+        "a square one fills it: {square:?}"
+    );
+    let cell_of = |name: &str| {
+        painted(3).translate(fixture.by_label(name).expect("the tile").rect.min - fixture.by_label("IMG_0002.CR3").expect("the tile").rect.min)
+    };
+    for (picture, name) in [(landscape, "IMG_0000.CR3"), (portrait, "IMG_0001.CR3")] {
+        let cell = cell_of(name);
+        assert!((picture.center() - cell.center()).length() < 0.5, "{name}: centred in its cell {cell:?}, not pinned to a corner: {picture:?}");
+    }
+}
+
+/// A picture with no usable size cannot be fitted: it fills its cell as it did, and nothing panics.
+#[trial]
+fn a_filmstrip_picture_without_a_size_fills_its_cell() {
+    let (_host, mut fixture) = filmstrip_fixture(2, 700.0, &[(0.0, f32::NAN)]);
+    let shapes = fixture.frame_shapes();
+    let rect = painted_pictures(&shapes).into_iter().find(|(id, _)| *id == egui::TextureId::User(1)).map(|(_, rect)| rect).expect("painted");
+    assert!((rect.width() - rect.height()).abs() < 0.5 && rect.width() > 1.0, "an unsized picture fills the square cell: {rect:?}");
+}
