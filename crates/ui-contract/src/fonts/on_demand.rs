@@ -165,8 +165,9 @@ impl OnDemandFonts {
     }
 
     fn record_face_count(&mut self, path: &Path, count: u32) {
-        if !self.face_counts.iter().any(|(p, _)| p == path) {
-            self.face_counts.push((path.to_path_buf(), count));
+        match self.face_counts.iter_mut().find(|(p, _)| p == path) {
+            Some((_, total)) => *total = count,
+            None => self.face_counts.push((path.to_path_buf(), count)),
         }
     }
 
