@@ -472,7 +472,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 lead_bounds = Some((row, row, None));
             }
             if cx.part_if_declared(section_part(&key)).is_none() {
-                self.report_section_node(&ctx, id, at, row, cx.core.resolved.enabled);
+                // A scrolled section row slides under the frozen rows, as an ordinary row does.
+                let below_frozen = Rect::from_min_max(Pos2::new(rect.min.x, rect.min.y + layout.frozen_band(at)), rect.max);
+                self.report_section_node(&ctx, id, at, (row, below_frozen.intersect(clip)), cx.core.resolved.enabled);
             }
         }
         // The pointer counts as over a row only while the sensing pass puts it on this collection, so a popup or another
@@ -698,7 +700,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     }
                 }
                 // After the row is shown: its toggle cells have recorded their names by then.
-                self.report_toggle_cells(&ctx, (id, item_id), (at, &key), (shown_cells.as_slice(), cx.core.resolved.enabled), &cx.core.env);
+                self.report_toggle_cells(&ctx, (id, item_id), (at, &key), (shown_cells.as_slice(), clip, cx.core.resolved.enabled), &cx.core.env);
                 let label = out.label_rect().unwrap_or(leaf);
                 self.slow_click_label(&key, label);
                 crate::runtime::keys::redirect_node(&ctx, item_id, id, ITEM_NODE.at(item_hash));
