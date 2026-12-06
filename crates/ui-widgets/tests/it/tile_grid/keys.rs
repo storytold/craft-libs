@@ -152,6 +152,158 @@ fn a_slow_click_on_the_caption_renames_and_a_double_click_activates() {
     assert!(activated && renames(&seen) == 0, "a double click activates and opens no rename");
 }
 
+/// A tile's rename ends when the app closes the group the tile is in, so Enter on a tile still shown activates it.
+#[trial]
+fn closing_the_group_of_a_renamed_tile_ends_the_rename() {
+    let open = Rc::new(std::cell::Cell::new(true));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (shown, held) = (open.clone(), seen.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| NAMES[*key].into());
+        let groups = [TileGroup::new(10, 0, 2, "First").open(shown.get()), TileGroup::new(20, 2, 2, "Second")];
+        let out = TileGrid::new("Library").groups(&groups).rename(true).show_items(ui, &source, &mut |key, _| Tile::new(NAMES[*key]));
+        held.borrow_mut().extend(out.response.events);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let first = fixture.by_label("Tile 1").expect("the tile has a node");
+    fixture.click(&first).settle();
+    fixture.key(Key::F2, Modifiers::NONE).settle();
+    assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Begin { .. }))), "F2 renames the selected tile");
+    fixture.type_text("Draft");
+    open.set(false);
+    fixture.settle();
+    let restored: Vec<String> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Cancel { before: Some(craft_behavior::Mixed::Same(before)), .. }) => Some(before.name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(restored, ["Tile 1"], "closing the tile's group ends its rename and restores the tile's name, not the draft");
+    seen.borrow_mut().clear();
+    let last = fixture.by_label("Tile 4").expect("the tile has a node");
+    fixture.click(&last).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let activated: Vec<usize> =
+        seen.borrow().iter().filter_map(|event| if let CollectionEvent::Activate(key) = event { Some(*key) } else { None }).collect();
+    assert_eq!(activated, [3], "Enter activates the shown tile once the hidden tile's rename has ended");
+}
+
+/// Tab in a tile's rename continues on the next shown tile, past the tiles of a closed group.
+#[trial]
+fn tab_in_a_rename_skips_the_tiles_of_a_closed_group() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| NAMES[*key].into());
+        let groups = [TileGroup::new(10, 0, 1, "First"), TileGroup::new(20, 1, 2, "Second").open(false), TileGroup::new(30, 3, 1, "Third")];
+        let out = TileGrid::new("Library").groups(&groups).rename(true).show_items(ui, &source, &mut |key, _| Tile::new(NAMES[*key]));
+        held.borrow_mut().extend(out.response.events);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let first = fixture.by_label("Tile 1").expect("the tile has a node");
+    fixture.click(&first).settle();
+    fixture.key(Key::F2, Modifiers::NONE).settle();
+    seen.borrow_mut().clear();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let begun: Vec<usize> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Begin { before: craft_behavior::Mixed::Same(before), .. }) => Some(before.key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(begun, [3], "Tab renames the next shown tile, and opens no rename on a hidden one");
+}
+
+/// Enter does not activate a lead tile whose group the app closed, nor the grid itself.
+#[trial]
+fn enter_does_not_activate_a_lead_in_a_closed_group() {
+    let open = Rc::new(std::cell::Cell::new(true));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let clicks = Rc::new(std::cell::Cell::new(0_usize));
+    let (shown, held, counted) = (open.clone(), seen.clone(), clicks.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key);
+        let groups = [TileGroup::new(10, 0, 2, "First").open(shown.get()), TileGroup::new(20, 2, 2, "Second")];
+        let out = TileGrid::new("Library").groups(&groups).show_items(ui, &source, &mut |key, _| Tile::new(NAMES[*key]));
+        if craft_ui::contract::clicked(&out.response.response) {
+            counted.set(counted.get() + 1);
+        }
+        held.borrow_mut().extend(out.response.events);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let first = fixture.by_label("Tile 1").expect("the tile has a node");
+    fixture.click(&first).settle();
+    open.set(false);
+    fixture.settle();
+    seen.borrow_mut().clear();
+    clicks.set(0);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let activated: Vec<usize> =
+        seen.borrow().iter().filter_map(|event| if let CollectionEvent::Activate(key) = event { Some(*key) } else { None }).collect();
+    assert!(activated.is_empty(), "Enter activates no tile hidden in a closed group: {activated:?}");
+    assert_eq!(clicks.get(), 0, "and does not activate the grid either");
+}
+
+/// F2 on a lead tile whose group the app closed opens no rename, since the tile has no editor.
+#[trial]
+fn f2_on_a_lead_in_a_closed_group_opens_no_rename() {
+    let open = Rc::new(std::cell::Cell::new(true));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (shown, held) = (open.clone(), seen.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| NAMES[*key].into());
+        let groups = [TileGroup::new(10, 0, 2, "First").open(shown.get()), TileGroup::new(20, 2, 2, "Second")];
+        let out = TileGrid::new("Library").groups(&groups).rename(true).show_items(ui, &source, &mut |key, _| Tile::new(NAMES[*key]));
+        held.borrow_mut().extend(out.response.events);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let first = fixture.by_label("Tile 1").expect("the tile has a node");
+    fixture.click(&first).settle();
+    open.set(false);
+    fixture.settle();
+    seen.borrow_mut().clear();
+    fixture.key(Key::F2, Modifiers::NONE).settle();
+    let renames = seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Rename(_))).count();
+    assert_eq!(renames, 0, "F2 opens no rename on a tile hidden in a closed group");
+}
+
+/// `request_rename` for a tile in a closed group opens no rename and leaves the lead on the shown tile.
+#[trial]
+fn a_requested_rename_of_a_hidden_tile_does_nothing() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let grid = Rc::new(std::cell::Cell::new(None));
+    let (held, id) = (seen.clone(), grid.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| NAMES[*key].into());
+        let groups = [TileGroup::new(10, 0, 2, "First").open(false), TileGroup::new(20, 2, 2, "Second")];
+        let out = TileGrid::new("Library").groups(&groups).rename(true).show_items(ui, &source, &mut |key, _| Tile::new(NAMES[*key]));
+        id.set(Some(out.response.response.id));
+        held.borrow_mut().extend(out.response.events);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let last = fixture.by_label("Tile 4").expect("the tile has a node");
+    fixture.click(&last).settle();
+    seen.borrow_mut().clear();
+    let grid_id = grid.get().expect("the grid was shown");
+    craft_ui::contract::request_rename(fixture.ctx(), grid_id, &0_usize);
+    fixture.settle();
+    let renames = seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Rename(_))).count();
+    assert_eq!(renames, 0, "a request to rename a hidden tile opens no rename");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let activated: Vec<usize> =
+        seen.borrow().iter().filter_map(|event| if let CollectionEvent::Activate(key) = event { Some(*key) } else { None }).collect();
+    assert_eq!(activated, [3], "the lead stays on the shown tile, so Enter activates it");
+}
+
 /// A double click on the grid's background reports `EmptyActivated`; a double click on a tile activates it instead.
 #[trial]
 fn a_double_click_on_the_background_activates_the_empty_space() {

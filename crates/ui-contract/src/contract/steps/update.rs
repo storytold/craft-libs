@@ -22,6 +22,10 @@ pub(crate) fn key_activation(ctx: &egui::Context) -> crate::contract::Activation
 
 /// Step 9, update, the part the library writes: the keyboard activation.
 pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
+    if super::label::click_blocked(core) && !core.activation.is_some_and(|activation| activation.by_key) {
+        core.activation = None;
+        core.response.flags.remove(egui::response::Flags::CLICKED);
+    }
     if core.intents.take(craft_behavior::Intent::Activate) && takes_activation(core.resolved) {
         core.activation = Some(key_activation(&core.ctx));
     }
@@ -40,7 +44,8 @@ pub(crate) fn gesture_gate<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
 
 /// [`gesture_gate`] apart from the component type.
 fn gesture_gate_in(v: &mut dyn ValueSteps<'_>) {
-    let held = v.core_ref().press_held() || v.scrub_press().is_some_and(|(press, _)| press.phase.button_down());
+    let held = v.core_ref().press_held()
+        || v.scrub_press().is_some_and(|(press, _)| press.phase.button_down() && !super::label::scrub_press_blocked(v.core_ref(), press));
     v.revive_gesture(held);
 }
 
@@ -104,12 +109,14 @@ fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit)
 /// A second press of a double click went down on the component's root (`Some(None)`) or one of its value parts
 /// (`Some(Some(part))`) this pass (10.2).
 fn double_click(core: &CxCore<'_>) -> Option<Option<PartRef>> {
-    if core.press.double_pressed() {
+    if core.press.double_pressed() && !super::label::scrub_press_blocked(core, core.press) {
         return Some(None);
     }
     core.value_parts
         .iter()
-        .find(|key| core.results.get(key).is_some_and(|result| result.press.double_pressed()))
+        .find(|key| {
+            core.results.get(key).is_some_and(|result| result.press.double_pressed() && !super::label::scrub_press_blocked(core, result.press))
+        })
         .map(|&(key, index)| Some(PartRef { key, index }))
 }
 

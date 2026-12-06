@@ -152,6 +152,9 @@ pub struct LayerInfo {
     pub label: Option<LabelColor>,
     /// The layer's locks: any of them shows the lock indicator.
     pub locks: LayerLocks,
+    /// A parent locks this layer. With no own lock, the row shows a dimmed inherited indicator.
+    /// `locks` continues to describe only the layer itself. The host supplies the group's explanation in `description`.
+    pub inherited_lock: bool,
     /// The Background: it can't move below another layer, isn't renamed in place (a double click
     /// on its name reports [`ActivateOn::Row`](super::panel::ActivateOn::Row)) and greys blend,
     /// opacity and fill.
@@ -233,6 +236,7 @@ impl LayerInfo {
             dimmed: false,
             label: None,
             locks: LayerLocks::default(),
+            inherited_lock: false,
             background: false,
             renamable: true,
             clipped: false,
