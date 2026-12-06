@@ -5,18 +5,33 @@
 pub(crate) mod channel;
 mod compact;
 mod full;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod hex_case_tests;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod hex_short_input_tests;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod hue_wrap_tests;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod range_alert_tests;
 pub(crate) mod screen_pick;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod shift_step_tests;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod test_rig;
 pub(crate) mod value;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod web_hex_tests;
 
 use std::sync::Arc;
 
 use craft_behavior::{EditEvent, EditEvents, GestureId, Mixed, Value};
-use craft_theme::{ColorModel, ModelValues, Srgba, builtin_models};
+use craft_theme::{ColorModel, LabModel, ModelValues, Srgba, builtin_models};
 use craft_ui::contract::{Bind, BindMut, BodyCx, EditResponse, Outcome, Props as _, Remember as _, ShowContainer};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::Label;
+use craft_ui::text::RangeAlert;
 use egui::{Pos2, Response, Ui};
 
 use super::{AreaMode, ColorWarning};
@@ -94,6 +109,18 @@ pub enum ScreenPickGesture {
     },
 }
 
+/// Input a field of the picker held to its range and replaced with the closest value, which the host reports with the
+/// reference image editor's "Closest value inserted" alert ([`ColorPickerDialog::take_range_alert`](super::ColorPickerDialog::take_range_alert)).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum HeldInput {
+    /// The Full layout's hex field took more than six digits and inserted `ffffff`.
+    Hex,
+    /// A Full layout channel field took a number outside its range and inserted the closest value; the alert names the
+    /// range without the unit, as the reference does ("An integer between 0 and 360 is required.").
+    Number(RangeAlert),
+}
+
 /// What [`ColorPicker`] reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -106,6 +133,8 @@ pub struct ColorPickerOutput {
     pub events: EditEvents<PickedColor>,
     /// The screen-pick button's press this pass.
     pub screen_pick: Option<ScreenPickGesture>,
+    /// Input a field committed in this pass that was held to its range: the host shows the range alert.
+    pub held: Option<HeldInput>,
     /// The compare block's current half was activated this pass.
     pub restored: bool,
 }
@@ -198,14 +227,28 @@ struct Collected {
     web_pick: Option<bool>,
     /// The picker held no colour when the pass began: its edits begin from Mixed.
     empty: bool,
+    /// Input a field committed held to its range.
+    held: Option<HeldInput>,
 }
 
 impl Collected {
     /// Adopts `edit` of a child as an edit of the picker's colour: `map` applies the child's value to a copy of `shown`,
     /// the colour the pass showed.
     fn adopt<V: Value>(&mut self, edit: EditResponse<V>, shown: PickedColor, map: impl Fn(&V, &mut PickedColor)) {
+        self.adopt_typed(edit, shown, &map, &map);
+    }
+
+    /// Adopts `edit` as [`adopt`](Self::adopt) does, mapping the values of a running edit (`Update`) through `typing` and
+    /// the value it ends on (`Commit`, `Set`) through `done`.
+    fn adopt_typed<V: Value>(
+        &mut self,
+        edit: EditResponse<V>,
+        shown: PickedColor,
+        typing: &dyn Fn(&V, &mut PickedColor),
+        done: &dyn Fn(&V, &mut PickedColor),
+    ) {
         let before = if self.empty { Mixed::Mixed } else { Mixed::Same(shown) };
-        let made = |value: &V| {
+        let made = |map: &dyn Fn(&V, &mut PickedColor), value: &V| {
             let mut colour = shown;
             map(value, &mut colour);
             colour
@@ -213,10 +256,10 @@ impl Collected {
         for event in &edit.events {
             let adopted = match event {
                 EditEvent::Begin { id, label, doc_key, .. } => EditEvent::begin(*id, before, label.clone(), *doc_key),
-                EditEvent::Update { id, value, .. } => EditEvent::update(*id, made(value)),
-                EditEvent::Commit { id, after, .. } => EditEvent::commit(*id, before, made(after)),
+                EditEvent::Update { id, value, .. } => EditEvent::update(*id, made(typing, value)),
+                EditEvent::Commit { id, after, .. } => EditEvent::commit(*id, before, made(done, after)),
                 EditEvent::Cancel { id, reason, .. } => EditEvent::cancel(*id, *reason, Some(before)),
-                EditEvent::Set { after, label, doc_key, .. } => EditEvent::set(before, made(after), label.clone(), *doc_key),
+                EditEvent::Set { after, label, doc_key, .. } => EditEvent::set(before, made(done, after), label.clone(), *doc_key),
                 _ => continue,
             };
             self.edits.push(adopted);
@@ -239,8 +282,12 @@ struct Pass<'a> {
     web: bool,
     /// The compare block's current half: the host's colour, or the colour at the first show.
     compare: Mixed<PickedColor>,
-    /// Whether the hex field takes the focus in this pass: the picker's first show.
-    focus_hex: bool,
+    /// Whether a field takes the initial focus in this pass.
+    initial_focus: bool,
+    /// Whether the Lab lightness field is the initial field instead of hex.
+    lab_lightness_first: bool,
+    /// Whether a typed Lab channel keeps the other Lab channels as their fields show them.
+    lab_as_shown: bool,
 }
 
 impl Pass<'_> {
@@ -279,7 +326,8 @@ impl Pass<'_> {
 ///   that has given the model values back keeps them itself, so a model-less colour it holds afterwards is its own
 ///   change and is shown as it is.
 /// - Only Web Colors ([`web_colors`](ColorPicker::web_colors), else kept by the picker): every colour reported has each
-///   of red, green and blue on a multiple of 0x33, whichever child made it. The Full layout shows the check box.
+///   of red, green and blue on a multiple of 0x33, whichever child made it. The Full layout shows the check box. A hex
+///   value typed meanwhile (`123456`) commits snapped per channel (`003366`); while it is typed, its draft shows as is.
 ///
 /// AccessKit: a `Group` named by the label; channel fields and sliders are named by the channel's name ("Hue"), or
 /// `<model> <channel>` ("OKLCH hue") while another shown model has a channel of that name.
@@ -331,6 +379,14 @@ pub struct ColorPicker<'a> {
     /// The Compact rows' model, held by the host; kept per picker without it.
     #[prop]
     shown_model: Option<Bind<'a, Option<&'static str>>>,
+    /// Focuses Lab lightness on the first show of a full picker that has a Lab model.
+    #[prop]
+    focus_lab_lightness: bool,
+    /// In the Full layout, a typed Lab channel keeps the other Lab channels as their fields show them (whole numbers),
+    /// not the unrounded values the colour converts to, so the Lab values the person sees are the ones kept: `L: 50` on
+    /// ff8000 keeps a 45 and b 75. For a host whose document is Lab. The Compact layout's channel rows do not use it.
+    #[prop]
+    lab_values_as_shown: bool,
 }
 
 impl<'a> ColorPicker<'a> {
@@ -353,6 +409,8 @@ impl<'a> ColorPicker<'a> {
             constrain: None,
             sampled: None,
             shown_model: None,
+            focus_lab_lightness: false,
+            lab_values_as_shown: false,
         }
     }
 
@@ -412,6 +470,8 @@ impl<'a> ColorPicker<'a> {
             constrain,
             sampled,
             mut shown_model,
+            focus_lab_lightness,
+            lab_values_as_shown,
         } = self;
         let full = layout == ColorPickerLayout::Full;
         let models: Vec<&'a dyn ColorModel> = models
@@ -435,6 +495,8 @@ impl<'a> ColorPicker<'a> {
             mode: mode.as_mut().map(|held| held.reborrow()),
             web: web_colors.as_mut().map(|held| held.reborrow()),
             shown_model: shown_model.as_mut().map(|held| held.reborrow()),
+            focus_lab_lightness,
+            lab_values_as_shown,
             constrain,
             sampled,
             compare,
@@ -444,8 +506,8 @@ impl<'a> ColorPicker<'a> {
             events: EditEvents::new(),
         };
         let shown = Stack::new().label(label).show(ui, |ui, body| run.show(ui, body));
-        let (events, screen_pick, restored) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick, restored }
+        let (events, screen_pick, held, restored) = shown.inner.unwrap_or_default();
+        ColorPickerOutput { response: shown.output, events, screen_pick, held, restored }
     }
 }
 
@@ -461,6 +523,8 @@ struct Run<'s, 'a> {
     web: Option<BindMut<'s, bool>>,
     /// The host's model of the Compact rows; without it `Memo.model` holds it.
     shown_model: Option<BindMut<'s, Option<&'static str>>>,
+    focus_lab_lightness: bool,
+    lab_values_as_shown: bool,
     constrain: Option<ColorConstraint<'a>>,
     sampled: Option<Srgba>,
     /// The host's compare colour.
@@ -475,7 +539,7 @@ struct Run<'s, 'a> {
 }
 
 impl<'a> Run<'_, 'a> {
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool) {
+    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, Option<HeldInput>, bool) {
         let memo = body.memory::<Memo>().clone();
         let held_mode = self.mode.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied());
         let mut mode = held_mode.unwrap_or(memo.mode);
@@ -501,7 +565,8 @@ impl<'a> Run<'_, 'a> {
         let held_model = self.shown_model.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied()).flatten();
         let wanted = if self.shown_model.is_some() { held_model } else { memo.model };
         let model = wanted.filter(|id| self.models.iter().any(|m| m.id() == *id)).or_else(|| self.models.first().map(|m| m.id()));
-        let focus_hex = first_show && body.resolved.enabled;
+        let initial_focus = first_show && body.resolved.enabled;
+        let lab_lightness_first = self.full && self.focus_lab_lightness && self.models.iter().any(|model| model.id() == LabModel.id());
         let held = self.value.read(&mut *body).and_then(|held| held.same().copied());
         // A host that stores the colour alone gives back neither the model values (the hue of a grey) nor, through its
         // own units, the exact colour the picker emitted; showing that instead would read to the children as the host
@@ -533,7 +598,18 @@ impl<'a> Run<'_, 'a> {
             self.set(body, next);
         }
 
-        let pass = Pass { shown: self.latest, empty, rules: rules.clone(), mode, model, web: held_web, compare, focus_hex };
+        let pass = Pass {
+            shown: self.latest,
+            empty,
+            rules: rules.clone(),
+            mode,
+            model,
+            web: held_web,
+            compare,
+            initial_focus,
+            lab_lightness_first,
+            lab_as_shown: self.lab_values_as_shown,
+        };
         let mut got = Collected { empty, ..Collected::default() };
         self.parts.run(ui, &pass, &mut got);
 
@@ -573,7 +649,7 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().model = Some(next),
             }
         }
-        (std::mem::take(&mut self.events), got.screen_pick, got.restored)
+        (std::mem::take(&mut self.events), got.screen_pick, got.held, got.restored)
     }
 
     /// Lands `event`, an edit of the colour: a gesture's end takes the colour it began from, the binding takes the
