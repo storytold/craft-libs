@@ -1,8 +1,8 @@
-//! The edit lifecycle of a drag on a value control: a gesture ends at its release whatever pass sees it, and a new
+//! The edit lifecycle of a drag on a value control: a gesture ends once whatever pass sees its press end, and a new
 //! press starts a new one.
 
 use super::{FIELD, START};
-use craft_behavior::EditEvent;
+use craft_behavior::{CancelReason, EditEvent};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::{Frames, pointer, trial};
 use craft_ui::text::NumberField;
@@ -10,20 +10,30 @@ use craft_ui::value_drag::Slider;
 use egui::{Ui, Vec2};
 use std::cell::{Cell, RefCell};
 
-/// The begins and commits among `events`, in order: `true` for a begin.
-fn bounds<T>(events: &[EditEvent<T>]) -> Vec<bool> {
+/// Where a gesture starts or ends.
+#[derive(Debug, PartialEq)]
+enum Bound {
+    Begin,
+    Commit,
+    Cancel(CancelReason),
+}
+
+/// The begins, commits and cancels among `events`, in order.
+fn bounds<T>(events: &[EditEvent<T>]) -> Vec<Bound> {
     events
         .iter()
         .filter_map(|event| match event {
-            EditEvent::Begin { .. } => Some(true),
-            EditEvent::Commit { .. } => Some(false),
+            EditEvent::Begin { .. } => Some(Bound::Begin),
+            EditEvent::Commit { .. } => Some(Bound::Commit),
+            EditEvent::Cancel { reason, .. } => Some(Bound::Cancel(*reason)),
             _ => None,
         })
         .collect()
 }
 
-/// A slider held in a drag whose release lands in a frame that does not show it ends that gesture with one commit,
-/// and the next press on it starts a gesture of its own.
+/// A slider held in a drag whose release lands in a frame that does not show it lost its press with the pass it
+/// missed: the gesture ends once, as a removal, when the slider is shown again, and the next press on it starts a
+/// gesture of its own.
 #[trial]
 fn a_release_in_a_pass_the_slider_did_not_run_ends_its_gesture() {
     let value = RefCell::new(START);
@@ -48,15 +58,23 @@ fn a_release_in_a_pass_the_slider_did_not_run_ends_its_gesture() {
     frames.frame(vec![pointer::release(to)], &mut show);
     shown.set(true);
     frames.idle(3, &mut show);
-    assert_eq!(bounds(&events.borrow()), [true, false], "the hidden release ended the gesture with one commit");
+    assert_eq!(
+        bounds(&events.borrow()),
+        [Bound::Begin, Bound::Cancel(CancelReason::Removed)],
+        "the slider shown again ended the gesture once, as a removal"
+    );
 
-    // The thumb now sits under `to`: a new press there and a drag start their own gesture.
+    // A new press at `to` and a drag start their own gesture, whether the press grabs the thumb or jumps it there.
     frames.frame(vec![pointer::press(to)], &mut show);
     frames.frame(vec![pointer::moved(to - Vec2::new(10.0, 0.0))], &mut show);
     frames.frame(vec![pointer::moved(to - Vec2::new(20.0, 0.0))], &mut show);
     frames.frame(vec![pointer::release(to - Vec2::new(20.0, 0.0))], &mut show);
     frames.idle(2, &mut show);
-    assert_eq!(bounds(&events.borrow()), [true, false, true, false], "the next press started a new gesture");
+    assert_eq!(
+        bounds(&events.borrow()),
+        [Bound::Begin, Bound::Cancel(CancelReason::Removed), Bound::Begin, Bound::Commit],
+        "the next press started a new gesture"
+    );
 }
 
 /// A pass of another viewport between two frames of a held drag (a floating panel in its own window) leaves the drag
@@ -80,7 +98,7 @@ fn a_drag_stays_one_gesture_while_another_viewport_ends_a_pass() {
     frames.frame(vec![pointer::release(from + Vec2::new(20.0, 0.0))], &mut show);
     frames.idle(2, &mut show);
     assert!(*value.borrow() > START, "the drag moved the value: {}", value.borrow());
-    assert_eq!(bounds(&events.borrow()), [true, false], "the drag stayed one gesture across the other viewport's pass");
+    assert_eq!(bounds(&events.borrow()), [Bound::Begin, Bound::Commit], "the drag stayed one gesture across the other viewport's pass");
 }
 
 /// A number field's scrub released and pressed again in one frame gives two gestures, not one merged edit.
@@ -102,11 +120,20 @@ fn a_release_and_a_new_press_in_one_frame_give_two_gestures() {
     frames.frame(vec![pointer::moved(restart)], &mut show);
     let before_restart = value.borrow().expect("a value");
     assert!(before_restart > START, "the first scrub moved the value: {before_restart}");
+    eprintln!("DIAG a_release_and_a_new_press_in_one_frame_give_two_gestures: before restart {before_restart} {:?}", bounds(&events.borrow()));
     frames.frame(vec![pointer::release(restart), pointer::press(restart)], &mut show);
+    eprintln!("DIAG a_release_and_a_new_press_in_one_frame_give_two_gestures: release+press {:?} {:?}", value.borrow(), bounds(&events.borrow()));
     frames.frame(vec![pointer::moved(restart + Vec2::new(10.0, 0.0))], &mut show);
+    eprintln!("DIAG a_release_and_a_new_press_in_one_frame_give_two_gestures: move 10 {:?} {:?}", value.borrow(), bounds(&events.borrow()));
     frames.frame(vec![pointer::moved(restart + Vec2::new(20.0, 0.0))], &mut show);
+    eprintln!("DIAG a_release_and_a_new_press_in_one_frame_give_two_gestures: move 20 {:?} {:?}", value.borrow(), bounds(&events.borrow()));
     frames.frame(vec![pointer::release(restart + Vec2::new(20.0, 0.0))], &mut show);
+    eprintln!("DIAG a_release_and_a_new_press_in_one_frame_give_two_gestures: release {:?} {:?}", value.borrow(), bounds(&events.borrow()));
     frames.idle(2, &mut show);
     assert!(value.borrow().expect("a value") > before_restart, "the second scrub moved the value on");
-    assert_eq!(bounds(&events.borrow()), [true, false, true, false], "the new press started its own gesture");
+    assert_eq!(
+        bounds(&events.borrow()),
+        [Bound::Begin, Bound::Commit, Bound::Begin, Bound::Commit],
+        "the new press started its own gesture"
+    );
 }
