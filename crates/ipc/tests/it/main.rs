@@ -1,4 +1,5 @@
 mod bulk;
+mod child_process;
 mod connection_limits;
 mod discovery;
 mod fetch;

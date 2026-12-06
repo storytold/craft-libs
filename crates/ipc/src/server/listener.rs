@@ -261,12 +261,33 @@ fn accept_tcp(mut stream: std::net::TcpStream, hub: &Arc<Hub>) {
         return;
     }
     let _ = stream.set_read_timeout(Some(READ_POLL));
-    let Ok(writer_stream) = stream.try_clone() else {
-        return;
-    };
-    let reader: Box<dyn Read + Send> = Box::new(stream);
-    let writer: Box<dyn Write + Send> = Box::new(writer_stream);
+    // The reader and the writer share the accepted socket. A `try_clone` would be a second handle,
+    // inheritable on Windows (rust-lang/rust#70719): every child process the app started while the
+    // connection was open would hold it open after the server closed it.
+    let socket = Arc::new(stream);
+    let reader: Box<dyn Read + Send> = Box::new(SharedTcp(Arc::clone(&socket)));
+    let writer: Box<dyn Write + Send> = Box::new(SharedTcp(socket));
     spawn(slot, Arc::clone(hub), BufReader::new(reader), Arc::new(std::sync::Mutex::new(writer)), true);
+}
+
+/// An accepted TCP socket, read by its connection's thread and written under the writer's lock,
+/// both through `&TcpStream`.
+struct SharedTcp(Arc<std::net::TcpStream>);
+
+impl Read for SharedTcp {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for SharedTcp {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        (&*self.0).flush()
+    }
 }
 
 fn refuse(stream: &mut impl Write, refusal: &Refusal) {
