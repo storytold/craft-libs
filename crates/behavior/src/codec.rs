@@ -157,7 +157,8 @@ impl Codec for PlainText {
 /// A caller's text-to-number reader.
 type Custom = Arc<dyn Fn(&str) -> Option<f64> + Send + Sync>;
 
-/// An optional number: empty text is `None`; anything else reads through a [`Reader`] unless overridden with [`NumberCodec::parse_with`].
+/// An optional number: empty text is `None` (or the value set with [`NumberCodec::empty_as`]); anything else reads
+/// through a [`Reader`] unless overridden with [`NumberCodec::parse_with`].
 #[derive(Clone)]
 pub struct NumberCodec {
     reader: Reader,
@@ -175,6 +176,8 @@ pub struct NumberCodec {
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// The value empty text reads as ([`NumberCodec::empty_as`]); `None` reads it as no value.
+    empty: Option<f64>,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -190,6 +193,7 @@ impl fmt::Debug for NumberCodec {
             .field("plus", &self.plus)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
+            .field("empty", &self.empty)
             .finish()
     }
 }
@@ -214,6 +218,7 @@ impl PartialEq for NumberCodec {
             && self.signed_zoom == other.signed_zoom
             && self.round_trip_f32 == other.round_trip_f32
             && self.plus == other.plus
+            && self.empty.map(f64::to_bits) == other.empty.map(f64::to_bits)
             && same_custom
             && same_primary
     }
@@ -260,6 +265,7 @@ impl NumberCodec {
             signed_zoom: false,
             round_trip_f32: false,
             plus: false,
+            empty: None,
         }
     }
 
@@ -347,9 +353,24 @@ impl NumberCodec {
         self
     }
 
+    /// The same codec reading empty (or blank) text as `value` instead of as no value, as a field does whose cleared
+    /// text means a number ("0"). A value that is not finite is ignored: empty text stays no value.
+    ///
+    /// A `NumberField` hands blank text to its codec only when its value can be blank (an `Option<f64>` binding, as a
+    /// form's Number row has) and it is not showing mixed values. It has no effect on a field whose value has no blank
+    /// (such as `f32` or `NamedOr`) or that shows mixed values: the field's ruled codec rejects empty text before this
+    /// codec reads it, and the field keeps what it held. Where it applies, the field reads the value in the unit it
+    /// shows, so the field's scale, `positive_only` and range apply to it as to a typed number. With
+    /// [`round_trip_f32`](Self::round_trip_f32) the value is read as its f32, as a typed number is.
+    pub fn empty_as(mut self, value: f64) -> Self {
+        self.empty = value.is_finite().then_some(value);
+        self
+    }
+
     /// The same codec with an authoritative reader for the complete, trimmed, non-empty input. It replaces the
     /// reader's expressions/relative input, zoom parsing and `or_parse`: `None` or a non-finite result rejects the
-    /// input without fallback. Empty text still means `None`. Formatting and the character filter are unchanged.
+    /// input without fallback. Empty text still means `None` (or the [`NumberCodec::empty_as`] value). Formatting and
+    /// the character filter are unchanged.
     ///
     /// Use this when a domain's existing grammar must own the whole value, rather than adding a word with `or_parse`.
     pub fn parse_with(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
@@ -466,10 +487,9 @@ impl Codec for NumberCodec {
     /// read it. With zoom typing the note's `cut` says a second decimal separator cut the text.
     fn parse_tagged(&self, text: &str, start: &Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
         let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Ok((None, ParseNote::default()));
-        }
-        let (value, note) = if let Some(parse) = &self.primary {
+        let (value, note) = if trimmed.is_empty() {
+            (self.empty, ParseNote::default())
+        } else if let Some(parse) = &self.primary {
             let number = parse(trimmed).filter(|number| number.is_finite()).ok_or(NotAValue)?;
             (Some(number), ParseNote::default())
         } else {
@@ -598,6 +618,24 @@ mod review_tests {
         assert_eq!(codec.parse(&format!("{long}--(2+3)"), &Some(10.0)), Ok(Some(5.0)));
         assert_eq!(codec.parse(&long, &Some(10.0)), Err(NotAValue));
     }
+
+    #[test]
+    fn empty_text_reads_as_the_empty_value_when_one_is_set() {
+        let plain = NumberCodec::new(Reader::new(), 0);
+        assert_eq!(plain.parse("", &Some(100.0)), Ok(None), "by default empty text is no value");
+        assert_eq!(plain.parse("   ", &Some(100.0)), Ok(None));
+
+        let percent = |text: &str| text.strip_suffix('%').and_then(|digits| digits.trim().parse::<f64>().ok());
+        let opacity = NumberCodec::new(Reader::new(), 0).or_parse(percent).empty_as(0.0);
+        assert_eq!(opacity.parse("", &Some(100.0)), Ok(Some(0.0)), "empty text reads as the empty value");
+        assert_eq!(opacity.parse("  ", &Some(100.0)), Ok(Some(0.0)), "blank text too");
+        assert_eq!(opacity.parse("50%", &Some(100.0)), Ok(Some(50.0)), "the second reader still runs");
+        assert_eq!(opacity.parse("42", &Some(100.0)), Ok(Some(42.0)));
+        assert_eq!(opacity.parse("abc", &Some(100.0)), Err(NotAValue), "other text is still rejected");
+
+        assert_eq!(NumberCodec::new(Reader::new(), 0).empty_as(f64::NAN).parse("", &None), Ok(None), "a NaN empty value is ignored");
+        assert_ne!(plain, NumberCodec::new(Reader::new(), 0).empty_as(0.0), "the empty value is part of equality");
+    }
 }
 
 #[cfg(test)]
@@ -635,5 +673,15 @@ mod float_number_tests {
         assert!(primary.parse("0.1234567", &None).is_err(), "the primary grammar cannot fall through to the default reader");
         assert!(primary.parse("raw:1e100", &None).is_err(), "a finite primary result cannot overflow f32");
         assert_eq!(NumberCodec::new(Reader::new(), 0).format(&Some(0.1234567)), "0", "the default remains decimal");
+    }
+
+    /// An exact f32 codec reads empty text as its empty value cast to f32, as it reads every other number.
+    #[test]
+    fn exact_float_text_reads_empty_text_as_the_f32_empty_value() {
+        let codec = NumberCodec::new(Reader::new(), 0).round_trip_f32(true).empty_as(0.1);
+        assert_eq!(codec.parse("", &Some(1.0)), Ok(Some(f64::from(0.1_f32))));
+        assert_eq!(codec.parse("  ", &Some(1.0)), Ok(Some(f64::from(0.1_f32))), "blank text too");
+        let past = NumberCodec::new(Reader::new(), 0).round_trip_f32(true).empty_as(1e100);
+        assert_eq!(past.parse("", &None), Err(NotAValue), "an empty value past finite f32 is rejected, as typed text is");
     }
 }
