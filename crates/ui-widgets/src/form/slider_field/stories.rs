@@ -4,6 +4,7 @@ use super::SliderField;
 use crate::contract::{Props as _, Show as _, ShowContainer as _, Validity};
 use crate::layout_components::Stack;
 use crate::runtime::env::{Message, UnitKind};
+use crate::style::{DataChannel, Hue};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use crate::value_drag::{SliderScale, TrackPress};
 use craft_behavior::Mixed;
@@ -54,6 +55,12 @@ fn slider_field_typed_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(SliderField<'static>, covers = [], drive = Drive::Never)]
 fn slider_field_track_on_press(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     SliderField::new("Flow", data.bind("flow", 60.0), PERCENT).unit_kind(UnitKind::Percent).track_press(TrackPress::OnPress).show(ui).into()
+}
+
+/// The slider's fill in a channel's colour, as a colour panel's red channel reads.
+#[story(SliderField<'static>, covers = [], drive = Drive::Type("25"), title = "Hued fill")]
+fn slider_field_hued_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    SliderField::new("Red", data.bind("red", 180.0), 0.0..=255.0).step(1.0).hue(Hue::from(DataChannel::Red)).show(ui).into()
 }
 
 #[story(SliderField<'static>, covers = [Mixed], drive = Drive::Never)]

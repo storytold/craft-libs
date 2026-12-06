@@ -1,0 +1,112 @@
+//! The edit lifecycle of a drag on a value control: a gesture ends at its release whatever pass sees it, and a new
+//! press starts a new one.
+
+use super::{FIELD, START};
+use craft_behavior::EditEvent;
+use craft_ui::contract::{Bind, Props as _, Show as _};
+use craft_ui::testing::{Frames, pointer, trial};
+use craft_ui::text::NumberField;
+use craft_ui::value_drag::Slider;
+use egui::{Ui, Vec2};
+use std::cell::{Cell, RefCell};
+
+/// The begins and commits among `events`, in order: `true` for a begin.
+fn bounds<T>(events: &[EditEvent<T>]) -> Vec<bool> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Begin { .. } => Some(true),
+            EditEvent::Commit { .. } => Some(false),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A slider held in a drag whose release lands in a frame that does not show it ends that gesture with one commit,
+/// and the next press on it starts a gesture of its own.
+#[trial]
+fn a_release_in_a_pass_the_slider_did_not_run_ends_its_gesture() {
+    let value = RefCell::new(START);
+    let shown = Cell::new(true);
+    let events = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        if shown.get() {
+            let out = Slider::new(Bind::bound(&mut *value.borrow_mut()), 0.0..=100.0).label("Opacity").show_at(ui, FIELD);
+            events.borrow_mut().extend(out.events);
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let from = FIELD.center();
+    let to = from + Vec2::new(20.0, 0.0);
+    frames.frame(vec![pointer::moved(from)], &mut show);
+    frames.frame(vec![pointer::press(from)], &mut show);
+    frames.frame(vec![pointer::moved(from + Vec2::new(10.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::moved(to)], &mut show);
+    assert!(*value.borrow() > START, "the drag moved the value: {}", value.borrow());
+    shown.set(false);
+    frames.frame(vec![pointer::release(to)], &mut show);
+    shown.set(true);
+    frames.idle(3, &mut show);
+    assert_eq!(bounds(&events.borrow()), [true, false], "the hidden release ended the gesture with one commit");
+
+    // The thumb now sits under `to`: a new press there and a drag start their own gesture.
+    frames.frame(vec![pointer::press(to)], &mut show);
+    frames.frame(vec![pointer::moved(to - Vec2::new(10.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::moved(to - Vec2::new(20.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::release(to - Vec2::new(20.0, 0.0))], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(bounds(&events.borrow()), [true, false, true, false], "the next press started a new gesture");
+}
+
+/// A pass of another viewport between two frames of a held drag (a floating panel in its own window) leaves the drag
+/// one gesture.
+#[trial]
+fn a_drag_stays_one_gesture_while_another_viewport_ends_a_pass() {
+    let value = RefCell::new(START);
+    let events = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        let out = Slider::new(Bind::bound(&mut *value.borrow_mut()), 0.0..=100.0).label("Opacity").show_at(ui, FIELD);
+        events.borrow_mut().extend(out.events);
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let from = FIELD.center();
+    frames.frame(vec![pointer::moved(from)], &mut show);
+    frames.frame(vec![pointer::press(from)], &mut show);
+    frames.frame(vec![pointer::moved(from + Vec2::new(10.0, 0.0))], &mut show);
+    frames.frame_in_viewport(egui::ViewportId::from_hash_of("floating panel"), Vec::new(), |_: &mut Ui| {});
+    frames.frame(vec![pointer::moved(from + Vec2::new(20.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::release(from + Vec2::new(20.0, 0.0))], &mut show);
+    frames.idle(2, &mut show);
+    assert!(*value.borrow() > START, "the drag moved the value: {}", value.borrow());
+    assert_eq!(bounds(&events.borrow()), [true, false], "the drag stayed one gesture across the other viewport's pass");
+}
+
+/// A number field's scrub released and pressed again in one frame gives two gestures, not one merged edit.
+#[trial]
+fn a_release_and_a_new_press_in_one_frame_give_two_gestures() {
+    let value = RefCell::new(Some(START));
+    let events = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        let out = NumberField::new("Position X", Bind::bound(&mut *value.borrow_mut())).show_at(ui, FIELD);
+        events.borrow_mut().extend(out.edit.events);
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let from = FIELD.center();
+    let restart = from + Vec2::new(20.0, 0.0);
+    frames.frame(vec![pointer::moved(from)], &mut show);
+    frames.frame(vec![pointer::press(from)], &mut show);
+    frames.frame(vec![pointer::moved(from + Vec2::new(10.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::moved(restart)], &mut show);
+    let before_restart = value.borrow().expect("a value");
+    assert!(before_restart > START, "the first scrub moved the value: {before_restart}");
+    frames.frame(vec![pointer::release(restart), pointer::press(restart)], &mut show);
+    frames.frame(vec![pointer::moved(restart + Vec2::new(10.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::moved(restart + Vec2::new(20.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::release(restart + Vec2::new(20.0, 0.0))], &mut show);
+    frames.idle(2, &mut show);
+    assert!(value.borrow().expect("a value") > before_restart, "the second scrub moved the value on");
+    assert_eq!(bounds(&events.borrow()), [true, false, true, false], "the new press started its own gesture");
+}

@@ -152,9 +152,8 @@ pub struct SliderField<'a> {
     /// Which part of the track is filled.
     #[prop]
     fill: SliderFill,
-    /// The colour from data or channel that inks the slider's fill.
+    /// The colour from data or channel that inks the slider's fill ([`Slider::hue`]).
     #[prop]
-    #[allow(dead_code)] // P3(controls-w2): ct.C20
     hue: Option<crate::style::Hue>,
     /// The look of the track in place of the groove and the fill (a colour gradient).
     #[prop]
@@ -307,6 +306,7 @@ impl<'a> SliderField<'a> {
             lengths: self.lengths,
             unit: self.unit.clone(),
             fill: self.fill,
+            hue: self.hue,
             thumb: self.thumb,
             reset: self.value.reset_value().copied(),
             field_sizing: self.field_sizing,
@@ -351,6 +351,7 @@ struct Look {
     lengths: Option<LengthUnits>,
     unit: Option<Label>,
     fill: SliderFill,
+    hue: Option<crate::style::Hue>,
     thumb: SliderThumb,
     /// The reset value of the composite's own binding, which both children restore on a double click.
     reset: Option<f64>,
@@ -405,6 +406,10 @@ impl Look {
             .label(name.clone())
             .pointer_modifiers(self.pointer_modifiers);
         let slider = if self.blank { slider.hide_empty_thumb() } else { slider };
+        let slider = match self.hue {
+            Some(hue) => slider.hue(hue),
+            None => slider,
+        };
         let slider = match self.pointer_model_step {
             Some(step) => slider.pointer_model_step(step),
             None => slider,
