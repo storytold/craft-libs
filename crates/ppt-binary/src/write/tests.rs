@@ -1152,3 +1152,16 @@ fn notes_text_takes_the_notes_masters_scheme_colours() {
     let run = &back.slides[0].notes.paragraphs[0].runs[0];
     assert_eq!(run.props.fill, Some(Fill::solid(ColorRef::rgb(Rgba::rgb(9, 99, 199)))));
 }
+
+#[test]
+fn long_sound_names_are_cut_outside_a_surrogate_pair() {
+    let mut p = deck();
+    let stem = format!("{}\u{1F600}", "s".repeat(254));
+    let chime = p.add_media(&format!("{stem}.wav"), "audio/wav", wav(8)).unwrap();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.transition = Some(craft_pptx::Transition { kind: "fade".into(), duration_ms: 750, sound: Some(chime), ..Default::default() });
+    let back = read(&crate::export(&p).unwrap());
+    let media = back.media(back.slides[0].transition.as_ref().unwrap().sound.unwrap()).unwrap();
+    assert!(media.name.starts_with(&"s".repeat(254)), "{}", media.name);
+    assert!(!media.name.contains('\u{FFFD}') && !media.name.contains('\u{1F600}'), "the half pair at the limit is left out: {}", media.name);
+}
