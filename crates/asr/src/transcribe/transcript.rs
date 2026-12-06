@@ -140,3 +140,48 @@ impl Transcript {
         Ok(())
     }
 }
+
+// Tests moved with the types from FilmCraft's `crates/project/src/transcript.rs` at
+// storytold/filmcraft@8a88f547; the `speaker_name` test stayed in FilmCraft with that lookup.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(t: &str, a: i64, b: i64) -> Word {
+        Word::new(t, Tick(a), Tick(b))
+    }
+
+    #[test]
+    fn normalize_sorts_clamps_and_labels() {
+        let mut t = Transcript { words: vec![w("b", 10, 30), w(" a ", 0, 15), w("", 40, 50), w("c", 35, 20)], ..Default::default() };
+        t.words[0].speaker = Some(1);
+        t.normalize();
+        assert_eq!(t.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(t.words[0].end, Tick(10));
+        assert_eq!(t.words[2].end, Tick(35));
+        assert_eq!(t.speakers.len(), 2);
+        assert_eq!(t.speakers[1].name, "Speaker 2");
+        t.check().unwrap();
+    }
+
+    #[test]
+    fn hostile_speaker_index_does_not_size_the_label_table() {
+        let mut t = Transcript { words: vec![w("a", 0, 10), w("b", 10, 20)], ..Default::default() };
+        t.words[0].speaker = Some(u32::MAX);
+        t.words[1].speaker = Some(MAX_SPEAKERS - 1);
+        t.normalize();
+        assert_eq!(t.words[0].speaker, None);
+        assert_eq!(t.speakers.len(), MAX_SPEAKERS as usize);
+        t.check().unwrap();
+    }
+
+    #[test]
+    fn words_in_range_and_normalized() {
+        let t = Transcript { words: vec![w("Um,", 0, 10), w("Don't!", 10, 20), w("go", 25, 30)], ..Default::default() };
+        assert_eq!(t.words_in(TimeRange::from_bounds(Tick(5), Tick(24))), 0..2);
+        assert_eq!(t.words_in(TimeRange::from_bounds(Tick(20), Tick(25))), 2..2);
+        assert_eq!(t.words[0].normalized(), "um");
+        assert_eq!(t.words[1].normalized(), "don't");
+        assert_eq!(t.text(), "Um, Don't! go");
+    }
+}

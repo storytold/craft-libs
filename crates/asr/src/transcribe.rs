@@ -13,6 +13,10 @@
 //! - [`vad`]: energy-based tightening of word bounds (keeps pauses out of words).
 //! - [`transcript`]: the app-neutral [`Transcript`], [`Word`] and [`Speaker`] it returns.
 
+// Kept from FilmCraft, where this code had to pass its never-crash lints: the workspace lints do
+// not deny these, and transcription runs on untrusted audio and model files.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
+
 pub mod diarize;
 pub mod mel;
 pub mod models;
