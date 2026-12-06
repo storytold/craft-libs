@@ -165,7 +165,7 @@ pub(super) fn tabs<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, read:
 pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, values: &S, read: &Read<'_, S>, left: &mut Left<S>) {
     let words = read.words;
     let tab = left.tab.unwrap_or(session.tab);
-    let cards = cards_of(tab, read.library, read.recent_items, &card_cx(session, values, read));
+    let cards = cards_of(tab, read.tabs, read.library, read.recent_items, &card_cx(session, values, read));
     let selected = if tab == session.tab { selected_of(tab, session, values, &cards) } else { None };
     let selection = selected.map_or_else(|| Selection::new(Vec::new(), None, None), Selection::single);
     let stamp = stamp_of(tab, cards.len());
@@ -247,6 +247,8 @@ fn route<E, S: DocumentSettings>(events: Vec<CollectionEvent<usize, E>>, cards: 
                     pick(left, cards, *index, false);
                 }
             }
+            // A click on the card already shown selected (one the details match) applies it as well.
+            CollectionEvent::Picked { key, .. } => pick(left, cards, key, false),
             CollectionEvent::Activate(index) => pick(left, cards, index, true),
             CollectionEvent::Delete(keys) => left.delete.extend(keys.iter().filter_map(|index| cards.get(*index).and_then(saved_id))),
             _ => {}
@@ -261,12 +263,18 @@ fn pick<S: DocumentSettings>(left: &mut Left<S>, cards: &[DocumentCard<S>], inde
     left.picked = Some(Picked { card: card.clone(), index, activated });
 }
 
-/// The position the grid shows selected: the card picked in the tab, else the recent document the details show.
+/// The position the grid shows selected: the card picked in the tab, else the card the details show. The Recent tab
+/// shows the recent document the details make; another tab shows the card `shows_card` names, else a card whose
+/// settings equal the details, else the first card that makes the same document.
 fn selected_of<S: DocumentSettings>(tab: TabId, session: &Session<S>, values: &S, cards: &[DocumentCard<S>]) -> Option<usize> {
     match session.card {
         Some(at) => (at < cards.len()).then_some(at),
         None if tab == TabId::Recent => cards.iter().position(|card| card.source == CardSource::Recent && card.settings.same_document(values)),
-        None => cards.iter().position(|card| values.shows_card(&card.settings)),
+        None => cards
+            .iter()
+            .position(|card| values.shows_card(&card.settings))
+            .or_else(|| cards.iter().position(|card| card.settings == *values))
+            .or_else(|| cards.iter().position(|card| card.settings.same_document(values))),
     }
 }
 
@@ -300,9 +308,22 @@ fn tab_title<P>(tab: TabId, categories: &[PresetCategory<P>], words: &NewDocumen
     }
 }
 
-/// The cards `tab` lists.
-fn cards_of<S: DocumentSettings>(tab: TabId, library: &PresetLibrary<S>, recent_items: bool, cx: &CardCx<'_, S>) -> Vec<DocumentCard<S>> {
+/// The cards `tab` of a dialog of `tabs` lists. The all-cards tab of a `Presets` dialog without categories lists the
+/// default size cards of the Recent tab, without the recent documents or the clipboard's size.
+fn cards_of<S: DocumentSettings>(
+    tab: TabId,
+    tabs: DocumentTabs,
+    library: &PresetLibrary<S>,
+    recent_items: bool,
+    cx: &CardCx<'_, S>,
+) -> Vec<DocumentCard<S>> {
     match tab {
+        TabId::Category(0) if tabs == DocumentTabs::Presets && cx.presets.is_empty() => {
+            let defaults = CardCx { recents: &[], ..*cx };
+            let mut cards = S::recent_cards(&defaults);
+            cards.retain(|card| matches!(card.source, CardSource::Preset { .. }));
+            cards
+        }
         TabId::Category(at) => {
             cx.presets.get(at).map_or_else(Vec::new, |category| category.presets.iter().map(|preset| S::preset_card(preset, cx)).collect())
         }

@@ -96,6 +96,8 @@ pub struct WindowSpec {
     /// Whether the window opens in an OS window of its own also from a full-screen or Wayland-maximized window
     /// ([`over_full_screen`](Self::over_full_screen)).
     pub over_full_screen: bool,
+    /// Whether the window is transparent where its content draws nothing, as around a popup's rounded frame.
+    pub transparent: bool,
 }
 
 impl WindowSpec {
@@ -107,9 +109,10 @@ impl WindowSpec {
 
     /// A popup window: a layer opened from a palette window (a flyout, menu or tooltip) in an OS window of its own. It
     /// has no frame, no taskbar entry and a palette level, and appears once its first pass ran, at the size and place
-    /// its layer took in that pass.
+    /// its layer took in that pass. The window is transparent outside the layer's frame, so its rounded corners show
+    /// the windows behind.
     pub fn popup() -> Self {
-        WindowSpec { chrome: Some(WindowChrome::Integrated), shown_after_first_paint: true, ..Self::tool() }
+        WindowSpec { chrome: Some(WindowChrome::Integrated), shown_after_first_paint: true, transparent: true, ..Self::tool() }
     }
 
     /// A document window with the installed decision's frame.
@@ -130,6 +133,7 @@ impl WindowSpec {
             passes_pointer: false,
             hands_on_cancel: false,
             over_full_screen: false,
+            transparent: false,
         }
     }
 
@@ -214,6 +218,13 @@ impl WindowSpec {
     #[must_use]
     pub fn over_full_screen(mut self, over_full_screen: bool) -> Self {
         self.over_full_screen = over_full_screen;
+        self
+    }
+
+    /// Sets whether the window is transparent where its content draws nothing.
+    #[must_use]
+    pub fn transparent(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
         self
     }
 }
