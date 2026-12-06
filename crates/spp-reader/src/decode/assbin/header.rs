@@ -62,7 +62,7 @@ impl AssbinHeader {
         }
         // zlib = 2-byte header + raw DEFLATE + Adler-32; the inflater wants the raw stream.
         r.skip(2).map_err(DecodeError::truncated(RECORD))?;
-        let out = crate::inflate::inflate(r.rest()).map_err(|e| DecodeError::invalid(RECORD, e))?;
+        let out = craft_material_graph::deflate::inflate(r.rest()).map_err(|e| DecodeError::invalid(RECORD, e))?;
         if out.len() != size {
             return Err(DecodeError::invalid(RECORD, format!("inflated to {} bytes, header says {size}", out.len())));
         }

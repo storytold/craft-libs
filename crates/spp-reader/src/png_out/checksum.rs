@@ -1,7 +1,6 @@
-//! Checksums of the PNG writer: CRC-32 (PNG chunks) and Adler-32 (zlib streams).
+//! Checksums the PNG writer's tests verify: CRC-32 (PNG chunks) and Adler-32 (zlib streams).
 
 pub(super) use adler2::adler32_slice as adler32;
-#[cfg(test)]
 pub(super) use crc32fast::hash as crc32;
 
 #[cfg(test)]

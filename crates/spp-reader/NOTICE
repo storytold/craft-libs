@@ -10,4 +10,5 @@ See ATTRIBUTION.md for the source history and the HDF5 fixture provenance.
 The PNG encoder in src/png_out was derived from MaterialCraft by PiJellyPin and
 contributors (https://github.com/PiJellyPin/MaterialCraft). It was copied and adapted
 in TextureCraft and is dual licensed under the Apache License 2.0 or the MIT License,
-at your option. The encoder remains private to the reader.
+at your option. The encoder remains private to the reader. Its DEFLATE compression, and
+the inflater for zlib streams in records, are craft-material-graph's `deflate` module.

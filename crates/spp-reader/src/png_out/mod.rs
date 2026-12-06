@@ -3,11 +3,11 @@
 //!
 //! Keep encoding deterministic because the PNG bytes form part of the decompiled graph's cache key.
 
+#[cfg(test)]
 mod checksum;
-mod deflate;
 
+use craft_material_graph::deflate::{self, Level};
 use crc32fast::Hasher;
-use deflate::Level;
 
 fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -149,7 +149,7 @@ pub(crate) fn decode(png: &[u8]) -> (u32, u32, u8, u8, Vec<u8>) {
     let w = u32::from_be_bytes(ihdr[0..4].try_into().unwrap());
     let h = u32::from_be_bytes(ihdr[4..8].try_into().unwrap());
     let (depth, color) = (ihdr[8], ihdr[9]);
-    let raw = crate::inflate::inflate(&idat[2..idat.len() - 4]).unwrap();
+    let raw = deflate::inflate(&idat[2..idat.len() - 4]).unwrap();
     assert_eq!(&idat[idat.len() - 4..], &checksum::adler32(&raw).to_be_bytes());
     let channels = match color {
         0 => 1,
@@ -191,6 +191,45 @@ mod tests {
         assert_eq!(decode(&encode_raw(7, 5, ColorType::Rgba, 8, &rgba)), (7, 5, 8, 6, rgba));
         let grey16: Vec<u8> = (0..3 * 4 * 2).map(|i| (i * 91 % 256) as u8).collect();
         assert_eq!(decode(&encode_raw(3, 4, ColorType::Gray, 16, &grey16)), (3, 4, 16, 0, grey16));
+    }
+
+    /// The PNG bytes are part of the decompiled graph's cache key, so the encoder's output must not change. This pins the
+    /// bytes for a varied set: every colour type and depth, flat, gradient, noisy and mixed content, sizes from one pixel
+    /// to an image of several DEFLATE blocks and IDAT chunks.
+    #[test]
+    fn encoded_bytes_stay_the_same() {
+        let mut seed = 0x2545_f491_u32;
+        let mut noise = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        };
+        let mut all = Hasher::new();
+        let mut total = 0usize;
+        for color in [ColorType::Gray, ColorType::Rgb, ColorType::Rgba] {
+            for depth in [8u8, 16] {
+                let large = (color, depth) == (ColorType::Rgba, 8);
+                for (w, h) in [(1, 1), (7, 5), (64, 64), (300, 200), (1024, 512)].into_iter().filter(|&(w, _)| w < 1024 || large) {
+                    let len = w * h * color.channels() * usize::from(depth / 8);
+                    for pattern in 0..4 {
+                        let samples: Vec<u8> = (0..len)
+                            .map(|i| match pattern {
+                                0 => 0x80,
+                                1 => (i % (w * 3 + 1) / 3) as u8,
+                                2 => noise(),
+                                _ if i % 97 < 40 => noise() & 0x0f,
+                                _ => (i / 7) as u8,
+                            })
+                            .collect();
+                        let png = encode_raw(w, h, color, depth, &samples);
+                        total += png.len();
+                        all.update(&png);
+                    }
+                }
+            }
+        }
+        assert_eq!((total, all.finalize()), (5_145_271, 0x87c5_92f3));
     }
 
     #[test]

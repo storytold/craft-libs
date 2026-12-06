@@ -9,7 +9,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-adler2 = "2"
+# The DEFLATE encoder for the PNGs the decompiler writes, and the inflater for zlib streams in records.
+craft-material-graph = { workspace = true }
 crc32fast = "1"
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-decode", "safe-encode"] }
 # Unpacks graph packages (7z, LZMA) to read their compiled graphs. Apache-2.0.
@@ -21,6 +22,7 @@ zune-jpeg = "0.5"
 zune-core = "0.5"
 
 [dev-dependencies]
+adler2 = "2"
 # Writes small 7z archives for the graph package tests.
 sevenz-rust2 = { version = "0.24", default-features = false, features = ["compress"] }
 

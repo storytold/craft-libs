@@ -182,7 +182,7 @@ fn inflate_never_panics() {
         ],
     ];
     never_panics("inflate", &seeds, |d| {
-        let _ = crate::inflate::inflate(d);
+        let _ = craft_material_graph::deflate::inflate(d);
     });
 }
 

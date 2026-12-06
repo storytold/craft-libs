@@ -22,7 +22,6 @@ pub mod inspect;
 pub mod model;
 pub mod project;
 
-mod inflate;
 mod png_out;
 #[cfg(test)]
 mod robustness_tests;

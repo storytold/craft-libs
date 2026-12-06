@@ -32,8 +32,9 @@ importer can repair the image with a warning.
 ## Dependencies
 
 `sevenz-rust2` and `lzma-rust2` (graph packages), `hayro-jpeg2000` (JPEG 2000 tiles), `zune-jpeg` (JPEGs other than
-baseline greyscale), `lz4_flex`, `crc32fast` and `adler2`. A private PNG encoder writes the images a compiled graph
-stores. Its output is deterministic, because the PNG bytes are part of the decompiled graph's cache key.
+baseline greyscale), `lz4_flex`, `crc32fast`, and `craft-material-graph` for DEFLATE. A private PNG writer writes the
+images a compiled graph stores, compressed with `craft-material-graph`'s DEFLATE encoder. Its output is deterministic,
+because the PNG bytes are part of the decompiled graph's cache key; `encoded_bytes_stay_the_same` pins it.
 
 The `dev-tools` feature builds the examples in `examples/`, which read local project files.
 

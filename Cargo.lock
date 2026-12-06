@@ -4316,6 +4316,7 @@ name = "craft-spp-reader"
 version = "0.1.0"
 dependencies = [
  "adler2",
+ "craft-material-graph",
  "crc32fast",
  "hayro-jpeg2000 0.5.0",
  "lz4_flex",
