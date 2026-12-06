@@ -7,6 +7,8 @@
 //! `RIFF AVIX` extensions of files past 1 GB), else the AVI 1.0 `idx1` (plus a scan of any `AVIX`
 //! extension it cannot see), else a scan of the `movi` lists. Frame data is read on demand with
 //! [`AviFile::read_chunk`]. Truncated files (a recording cut off) open with what is there.
+//! Writers that put more than 4 GB in one `RIFF AVI ` without OpenDML (the 32-bit `RIFF` and
+//! `movi` sizes and `idx1` offsets wrapped) are read whole: see [`unwrap_size`].
 //!
 //! Every size and count comes from the file and is treated as hostile: reads are bounded by the
 //! file length, tables by the number of chunks the file could hold, and nesting by a fixed depth.
@@ -375,16 +377,80 @@ fn header_at<S: ByteSource + ?Sized>(src: &S, at: u64) -> Result<([u8; 4], u64, 
     Ok((fourcc(&h, 0), size, data))
 }
 
+/// 2^32: where a 32-bit size or offset wraps.
+const WRAP: u64 = 1 << 32;
+/// `avih` flag: the index gives the playback order, which may differ from the file order.
+const AVIF_MUSTUSEINDEX: u32 = 0x20;
+/// A wrapped list size is looked for up to this many times 4 GB past its stated end (256 GB).
+const MAX_WRAPS: u64 = 64;
+
+/// Whether a chunk could start at `at` (or `[.., to)` ends there): its id is four letters,
+/// digits or spaces, as every RIFF id is, its size fits before `to`, and where it ends either
+/// `to` is or the next id looks like one too. Stray frame data passes rarely (the first id about
+/// once in 270, both about once in 70 000).
+fn chunk_starts<S: ByteSource + ?Sized>(src: &S, at: u64, to: u64) -> bool {
+    let id_at = |at: u64| {
+        at.checked_add(8).is_some_and(|e| e <= to) && read(src, at, 4).is_ok_and(|id| id.iter().all(|c| c.is_ascii_alphanumeric() || *c == b' '))
+    };
+    if at == to {
+        return true;
+    }
+    if !id_at(at) {
+        return false;
+    }
+    let Ok(h) = read(src, at, 8) else { return false };
+    let size = u64::from(le32(&h, 4));
+    let end = at + 8 + size + (size & 1);
+    end == to || (end == to + 1 && size & 1 == 1) || (end < to && id_at(end))
+}
+
+/// The real size of the file's first `RIFF` or of a `movi` list whose data starts at `data`
+/// inside `[.., to)`; any other chunk keeps its size (a header list never holds 4 GB, and the
+/// wrapped `movi` header after it must not make it look wrapped). A writer that puts more than
+/// 4 GB in one `RIFF AVI ` without OpenDML (Godot's movie maker, for one) stores the sizes modulo
+/// 2^32, so the stated end falls in the middle of frame data: then the size is the stated one
+/// plus the fewest multiples of 2^32 that end where a chunk starts (the `movi` list's end is the
+/// `idx1` after it). A first `RIFF` whose stated end is no chunk and that has room for a wrap
+/// runs to the end of the file, where nothing else could be (some writers also miscount its size
+/// by a few bytes). A size whose stated end is a chunk is kept: files under 4 GB, and OpenDML
+/// files whose `RIFF AVIX` extensions follow, read as before.
+fn unwrap_size<S: ByteSource + ?Sized>(src: &S, id: &[u8; 4], data: u64, size: u64, to: u64) -> u64 {
+    let room = to.saturating_sub(data);
+    if room < size.saturating_add(WRAP) {
+        return size;
+    }
+    let first_riff = id == b"RIFF" && data == 8;
+    let movi = !first_riff && id == b"LIST" && read(src, data, 4).is_ok_and(|t| t == b"movi");
+    // the list ends at the parent's end or at a chunk that is no stream's data, index or `rec `
+    // list (`idx1`, `JUNK`, a `RIFF AVIX`): frames of equal size can put another frame where a
+    // wrapped size ends
+    let frame = |id: &[u8]| id.starts_with(b"ix") || id == b"LISTrec " || Stream::number(&fourcc(id, 0)).is_some();
+    let ends_at = |size: u64| {
+        let at = data + size + (size & 1);
+        chunk_starts(src, at, to) && !(at < to && read(src, at, 12).is_ok_and(|h| frame(&[&h[..4], &h[8..]].concat())))
+    };
+    if !first_riff && !movi || ends_at(size) {
+        return size;
+    }
+    for real in (1..=MAX_WRAPS).map(|k| size + k * WRAP).take_while(|&real| real <= room) {
+        if ends_at(real) {
+            return real;
+        }
+    }
+    if first_riff { room } else { size }
+}
+
 /// Iterate the chunks of `[from, to)`: (id, size, data offset). Stops at the first unreadable
 /// header; every step moves forward, so it ends. A child's size is clamped to its parent's end,
 /// so lists never reach past their container: overlapping `movi` or `rec ` lists would otherwise
-/// each scan (and record) the same physical chunks again.
+/// each scan (and record) the same physical chunks again. Wrapped list sizes are unwrapped
+/// ([`unwrap_size`]).
 fn children<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Vec<([u8; 4], u64, u64)> {
     let mut out = Vec::new();
     let mut at = from;
     while at.checked_add(8).is_some_and(|e| e <= to) {
         let Ok((id, size, data)) = header_at(src, at) else { break };
-        let size = size.min(to.saturating_sub(data));
+        let size = unwrap_size(src, &id, data, size, to).min(to.saturating_sub(data));
         out.push((id, size, data));
         // chunks are padded to an even size
         let Some(next) = data.checked_add(size).and_then(|e| e.checked_add(size & 1)) else { break };
@@ -449,7 +515,7 @@ pub fn open_with<S: ByteSource + ?Sized>(src: &S, opts: OpenOptions) -> Result<A
         IndexSource::OpenDml
     } else if let (false, Some((at, size)), Some(first)) = (opts.ignore_idx1, idx1, movis.first()) {
         clear(&mut streams);
-        read_idx1(src, &mut streams, at, size, first.0);
+        read_idx1(src, &mut streams, at, size, (first.0, first.2), header.flags);
         if streams.iter().all(|s| s.chunks.is_empty()) {
             scan_all(src, &mut streams, &movis)
         } else {
@@ -684,7 +750,18 @@ fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
 
 /// Fill the chunk tables from `idx1` (16-byte entries: id, flags, offset, size). Offsets are
 /// relative to the `movi` list's type id, or (some writers) absolute: the first entry decides.
-fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, size: u64, movi: u64) {
+/// When the `movi` list (`movi`, its type id, to `movi_end`) reaches more than 4 GB past the
+/// offsets' base (one `RIFF` holding more than 4 GB, see [`unwrap_size`]), the 32-bit offsets have
+/// wrapped. Each entry is then placed where a chunk of the `movi` list with its id starts (a
+/// chunk boundary, found by walking the list, not matching bytes inside `JUNK` or frame data):
+/// first where file order puts it (past the next 4 GB when its offset does not rise from the one
+/// before, as no two chunks share an offset), else at the nearest other 4 GB step, so a stretch
+/// of more than 4 GB without an entry and an index in playback order (`AVIF_MUSTUSEINDEX` in
+/// `flags`, the main header's), which may step back, are placed right too. An entry that is no
+/// chunk at any step is dropped, unless one of its steps lies past where the walk stopped
+/// (damaged data): there it keeps the first such step, as nothing can be checked. Only a chunk
+/// boundary costs a read, so a hostile index costs at most one read per entry and 4 GB step.
+fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, size: u64, (movi, movi_end): (u64, u64), flags: u32) {
     let Ok(b) = read(src, at, size.min(src.len() / 2)) else { return };
     let entries: Vec<&[u8]> = b.as_chunks::<16>().0.iter().map(|e| e.as_slice()).collect();
     let id_at = |pos: u64| read(src, pos, 4).ok().map(|v| fourcc(&v, 0));
@@ -697,10 +774,37 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
         None => true,
     };
     let base = if relative { movi } else { 0 };
+    let wraps = (movi_end - base) / WRAP;
+    // where the `movi` list's chunks start (in file order): a candidate offset must be one of
+    // them, not four matching bytes inside another chunk's data
+    let mut starts = Vec::new();
+    let walked = if wraps > 0 { chunk_positions(src, movi + 4, movi_end, 0, &mut starts) } else { 0 };
+    let file_order = flags & AVIF_MUSTUSEINDEX == 0;
+    let (mut k, mut last) = (0u64, None);
     for e in entries {
-        let (id, flags, off, len) = (fourcc(e, 0), le32(e, 4), u64::from(le32(e, 8)), le32(e, 12));
+        let (id, flags, low, len) = (fourcc(e, 0), le32(e, 4), le32(e, 8), le32(e, 12));
         // AVIIF_LIST entries (`rec ` lists) and palette changes carry no samples
-        if flags & 1 != 0 || &id[2..] == b"pc" {
+        let sample = flags & 1 == 0 && &id[2..] != b"pc";
+        if wraps > 0 {
+            let at = |k: u64| base + k * WRAP + u64::from(low);
+            // in file order no two chunks share an offset: one that does not rise has wrapped
+            let guess = (k + u64::from(file_order && last.is_some_and(|last| low <= last))).min(wraps);
+            let chunk_at = |pos: u64| starts.binary_search(&pos).is_ok() && id_at(pos) == Some(id);
+            let steps = || std::iter::once(guess).chain(guess + 1..=wraps).chain((0..guess).rev());
+            if !sample {
+                k = guess;
+            } else if let Some(found) = steps().find(|&k| chunk_at(at(k))).or_else(|| steps().find(|&k| (walked..movi_end).contains(&at(k)))) {
+                k = found;
+            } else {
+                // no chunk of this id at any step of the walked list
+                last = Some(low);
+                k = guess;
+                continue;
+            }
+        }
+        last = Some(low);
+        let off = k * WRAP + u64::from(low);
+        if !sample {
             continue;
         }
         let Some(s) = Stream::number(&id).and_then(|n| streams.get_mut(n)) else { continue };
@@ -711,6 +815,30 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
         };
         s.chunks.push(Chunk { offset, size: len, key: flags & 0x10 != 0 || s.kind != StreamKind::Video });
     }
+}
+
+/// Append where each chunk of `[from, to)` starts, and those of the lists in it, in file order;
+/// return where the walk stopped (`to`, or the first header it could not take).
+/// Stops at the first header whose id is not four letters, digits or spaces (zeroed or damaged
+/// data), so a hole costs one read, not one per 8 bytes.
+fn chunk_positions<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64, depth: u32, out: &mut Vec<u64>) -> u64 {
+    if depth >= MAX_DEPTH {
+        return from;
+    }
+    let mut at = from;
+    while at.checked_add(8).is_some_and(|e| e <= to) {
+        let Ok((id, size, data)) = header_at(src, at) else { break };
+        if !id.iter().all(|c| c.is_ascii_alphanumeric() || *c == b' ') {
+            break;
+        }
+        let size = size.min(to - data);
+        out.push(at);
+        if id == *b"LIST" && size >= 4 {
+            chunk_positions(src, data + 4, data + size, depth + 1, out);
+        }
+        at = data + size + (size & 1);
+    }
+    at
 }
 
 /// Append the data chunks of a `movi` list (`[from, to)`) to the tables of the streams `want`
