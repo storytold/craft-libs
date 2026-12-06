@@ -191,6 +191,35 @@ fn leaving_incomplete_hex_keeps_the_last_valid_colour_where_the_host_asks() {
     }
 }
 
+/// With `incomplete_hex_note`, a line in the bad tone stands under the hex row while its digits are no colour, while
+/// typing and after leaving the field, and goes once they are; without it no such line shows.
+#[trial]
+fn incomplete_hex_shows_the_hosts_note_while_it_is_no_colour() {
+    const NOTE: &str = "Enter six hex digits, for example FF80C0.";
+    for noted in [true, false] {
+        let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let picker = ColorPicker::new("Color", Bind::bound(&mut *held)).keeps_incomplete_hex(true);
+            let picker = if noted { picker.incomplete_hex_note(NOTE) } else { picker };
+            let _ = picker.show(ui);
+        });
+        fixture.room(vec2(700.0, 500.0)).idle(2);
+        assert!(fixture.by_label(NOTE).is_none(), "no note over a colour");
+        let field = fixture.by_label("Hex color").expect("the hex field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND);
+        fixture.type_text("33");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fixture.by_label(NOTE).is_some(), noted, "the note shows over incomplete digits only where asked");
+        let field = fixture.by_label("Hex color").expect("the hex field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND);
+        fixture.type_text("336699");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert!(fixture.by_label(NOTE).is_none(), "the note goes once the digits are a colour");
+    }
+}
+
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     let field = fixture.by_label(label).unwrap_or_else(|| panic!("the picker shows a {label} field"));
     fixture.click(&field);

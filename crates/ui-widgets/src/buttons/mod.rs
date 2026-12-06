@@ -95,6 +95,9 @@ pub enum ControlPlace {
     /// In a rack of dense rows, as a mixer strip's effect and send slots: a button is a caption line and
     /// `space.gap.tight` high, its label in the caption role, so a strip shows its slots at a glance.
     Rack,
+    /// A page's commit buttons at its foot (FilmCraft's Export page: Send to Queue and Export): a `Button` there stands
+    /// a control and the control pad high, with the roomy pad at each side of its strong label.
+    PageCommit,
 }
 
 /// How an icon button, a toggle button or a segment that is on shows it. A tool rail sets it for its buttons (`ToolRail::active_look`),

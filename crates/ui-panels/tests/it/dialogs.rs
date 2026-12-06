@@ -1968,3 +1968,40 @@ fn a_start_footer_asks_cancel_dont_save_save() {
         assert_eq!(order, ["Cancel", "Don't Save", "Save"], "{os:?}: Cancel, Don't Save, Save");
     }
 }
+
+/// The rects of a dialog's footer content ("Import…") and its Cancel and OK, and the dialog's, with the app's
+/// `DialogFooterLook` when `look` names one.
+fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, Rect, Rect, Rect) {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Preset Manager")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+            .footer(|ui, _| {
+                craft_ui::buttons::Button::new("Import…").show(ui);
+            })
+            .show(ui, |ui, _| {
+                Text::new("A list of presets wide enough to leave room between the footer's two groups.").show(ui);
+            });
+    });
+    if let Some(look) = look {
+        fixture.root_value(look);
+    }
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    (dialog, rect("Import…"), rect("Cancel"), rect("OK"))
+}
+
+/// A dialog's footer content stands at the start edge and its buttons at the end edge, under either footer look.
+#[trial]
+fn a_dialogs_footer_content_holds_the_start_edge_apart_from_its_buttons() {
+    for look in [None, Some(craft_ui::sections::DialogFooterLook::Start)] {
+        let (dialog, import, cancel, ok) = leading_footer(look);
+        assert!(import.left() - dialog.left() < 20.0, "{look:?}: the content at the start edge: {import:?} in {dialog:?}");
+        assert!(dialog.right() - ok.right() < 20.0, "{look:?}: the buttons at the end edge: {ok:?} in {dialog:?}");
+        assert!(cancel.left() - import.right() > 40.0, "{look:?}: room between the groups: {import:?} {cancel:?}");
+        assert!(dialog.width() < 700.0, "{look:?}: the dialog keeps the width its body asks for: {dialog:?}");
+    }
+}

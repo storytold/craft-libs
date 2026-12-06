@@ -208,6 +208,8 @@ struct Collected {
     web_pick: Option<bool>,
     /// The picker held no colour when the pass began: its edits begin from Mixed.
     empty: bool,
+    /// The hex field holds text that is no colour.
+    hex_unparsed: bool,
 }
 
 impl Collected {
@@ -337,6 +339,10 @@ pub struct ColorPicker<'a> {
     /// last valid one typed, instead of the field putting back the colour it started from.
     #[prop]
     keeps_incomplete_hex: bool,
+    /// A line in the bad tone under the hex field while its text is no colour ("Enter six hex digits, for example
+    /// FF80C0."), as FilmCraft's colour editor said; without it the reason shows only as the field's tooltip.
+    #[prop(into)]
+    incomplete_hex_note: Option<Label>,
     /// The Full layout's compare block: the colour being edited over this one, the colour the host started from; a
     /// click on it sets it again, with the model values it carries. Without it the block shows the colour at the
     /// picker's first show.
@@ -376,6 +382,7 @@ impl<'a> ColorPicker<'a> {
             eyedropper: false,
             eyedropper_busy: false,
             keeps_incomplete_hex: false,
+            incomplete_hex_note: None,
             compare: None,
             compare_none: false,
             warnings: Vec::new(),
@@ -443,6 +450,7 @@ impl<'a> ColorPicker<'a> {
             eyedropper,
             eyedropper_busy,
             keeps_incomplete_hex,
+            incomplete_hex_note,
             compare,
             compare_none,
             warnings,
@@ -482,6 +490,7 @@ impl<'a> ColorPicker<'a> {
             eyedropper,
             eyedropper_busy,
             keeps_incomplete_hex,
+            incomplete_hex_note,
             key: automation_key.as_ref().map(|key| key.to_string()),
             retry_panel: layout == ColorPickerLayout::Compact && available && panel_error.is_some(),
             panel_error: panel_error.map(Label::from),

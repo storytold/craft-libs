@@ -1898,3 +1898,28 @@ fn a_header_icon_button_draws_the_icon_size_on_a_padded_square() {
     assert!((header.width() - side).abs() <= 0.5 && (header.height() - side).abs() <= 0.5, "the header button is {side} square: {header:?}");
     assert!(plain.width() > 0.0, "the plain button shows beside it: {plain:?}");
 }
+
+/// The rect of a button labelled "Export" shown in `place`.
+fn placed_button(place: ControlPlace) -> Rect {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(place);
+            },
+            |ui| Button::new("Export").show(ui),
+        );
+    });
+    fixture.settle();
+    fixture.by_label("Export").expect("the button").rect
+}
+
+/// A page's commit button (`ControlPlace::PageCommit`, FilmCraft's Export page) stands a control and the control pad
+/// high and wider than a standard button; elsewhere a button keeps its standard size.
+#[trial]
+fn a_page_commit_button_is_taller_than_a_standard_one() {
+    let standard = placed_button(ControlPlace::Standard);
+    let commit = placed_button(ControlPlace::PageCommit);
+    assert!(commit.height() >= standard.height() + 4.0, "taller: {commit:?} against {standard:?}");
+    assert!(commit.width() >= standard.width(), "no narrower: {commit:?} against {standard:?}");
+}
