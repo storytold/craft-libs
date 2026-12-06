@@ -1,11 +1,12 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-//! The Craft suite's theme files, its machine-local theme library and the shared suite
-//! selection, in the folder `ArtCraft/themes`:
+//! The Craft suite's theme files, its machine-local library of themes and icon packs, and the
+//! shared suite selection, in the folder `ArtCraft/themes`:
 //!
 //! ```text
 //! selection.json                     suite selection and revisions
 //! selection.lock                     lock file, never deleted
 //! library/<id>.json                  one user theme per file
+//! icons/<id>.json                    one icon pack per file
 //! selection.broken-<unix-ts>.json    a damaged selection, moved aside on the next write
 //! ```
 //!
@@ -48,15 +49,20 @@ mod store;
 pub mod testing;
 pub(crate) mod watch;
 
-pub use backend::{FileStamp, LibraryFile};
+pub use backend::{FileKind, FileStamp, LibraryFile};
 pub use client::{SuiteClient, SuiteView};
 /// Theme files: [`format::parse`], [`format::write`] and their errors, which
 /// [`StoreError::Format`] carries.
 pub use craft_theme::format;
 pub use craft_theme::format::{FormatError, FormatErrors, MAX_THEME_BYTES};
+/// Icon pack files: [`icon_pack::parse`] and [`icon_pack::write`].
+pub use craft_theme::icon_pack;
 pub use dir::{DirSource, SUITE_DIR_ENV, SuiteDir};
 pub use selection::{Accepted, MAX_SELECTION_BYTES, SELECTION_SCHEMA_VERSION, SelectionChange, SelectionError};
-pub use store::{Imported, LOCK_TIMEOUT, Library, ParseCounts, Problem, Saved, Store, StoreError, StoreOptions, ThemeEntry, ThemeRecord};
+pub use store::{
+    FileId, Imported, ImportedPack, LOCK_TIMEOUT, Library, PackEntry, PackLibrary, PackRecord, ParseCounts, Problem, Saved, Store, StoreError,
+    StoreOptions, ThemeEntry, ThemeRecord,
+};
 pub use watch::{Op, OpOutput, RESULTS_KEPT, STAT_INTERVAL, Snapshot, SuiteWatch, VERIFY_INTERVAL};
 
 #[cfg(test)]

@@ -32,6 +32,7 @@ pub mod dump;
 pub mod edit;
 mod explain;
 pub mod format;
+pub mod icon_pack;
 mod id;
 mod identify;
 pub mod palettes;
@@ -59,6 +60,8 @@ mod edit_tests;
 mod explain_tests;
 #[cfg(test)]
 mod format_tests;
+#[cfg(test)]
+mod icon_pack_tests;
 #[cfg(test)]
 mod palettes_tests;
 #[cfg(test)]

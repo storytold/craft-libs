@@ -10,11 +10,12 @@ use std::{
     time::Duration,
 };
 
-use craft_theme::{SuiteChoice, ThemeDef, ThemeId, ThemePair};
+use craft_theme::{IconPackId, ThemeDef, ThemeId, ThemePair};
 
 use crate::{
-    Accepted, FileStamp, LibraryFile, Problem, SelectionChange, Store, StoreError, StoreOptions, SuiteDir, ThemeEntry, ThemeRecord,
-    store::{builtin, is_other_schema},
+    Accepted, FileStamp, LibraryFile, PackEntry, PackRecord, Problem, SelectionChange, Store, StoreError, StoreOptions, SuiteDir, ThemeEntry,
+    ThemeRecord,
+    store::{LibraryItem, builtin, is_other_schema, suite_slots},
 };
 
 /// How often the worker checks `selection.json`'s stamp (length, modification time, file
@@ -32,6 +33,7 @@ const DROP_WAIT: Duration = Duration::from_millis(100);
 /// Work for the worker; [`SuiteWatch::request`] returns its id and the result appears in
 /// [`Snapshot::results`].
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum Op {
     /// Writes the fields the user changed ([`Store::update`]). `base` is the accepted state the
     /// UI showed when the user made the change.
@@ -62,6 +64,27 @@ pub enum Op {
     Delete(ThemeId),
     /// A theme file for sharing ([`Store::export`]); the result is [`OpOutput::Exported`].
     Export(ThemeId),
+    /// Adds an icon pack file to the library ([`Store::import_icon_pack`]); the result is
+    /// [`OpOutput::ImportedPack`].
+    ImportPack {
+        /// The pack file's contents.
+        bytes: Arc<[u8]>,
+        /// Give the pack a new id when its id is already in the library, instead of failing.
+        as_copy: bool,
+    },
+    /// Replaces a library icon pack ([`Store::save_icon_pack`]); the result is [`OpOutput::Saved`].
+    SavePack {
+        /// The library pack to replace.
+        id: IconPackId,
+        /// The new pack file's contents.
+        bytes: Arc<[u8]>,
+        /// The file's stamp when the app loaded it, or from its last save.
+        expected: FileStamp,
+    },
+    /// Removes a library icon pack ([`Store::delete_icon_pack`]).
+    DeletePack(IconPackId),
+    /// An icon pack file's bytes ([`Store::export_icon_pack`]); the result is [`OpOutput::Exported`].
+    ExportPack(IconPackId),
     /// Re-lists the library now, for a theme picker that opens. Unchanged files are not read.
     /// No result: a new snapshot follows only if something changed.
     Rescan,
@@ -73,13 +96,16 @@ pub enum Op {
 
 /// What a successful [`Op`] returns.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum OpOutput {
     /// The operation had no output.
     Done,
-    /// The theme file's bytes.
+    /// The theme or pack file's bytes.
     Exported(Arc<[u8]>),
     /// The stored id; for an import as copy, the new one.
     Imported(ThemeId),
+    /// The stored pack id; for an import as copy, the new one.
+    ImportedPack(IconPackId),
     /// The saved file's stamp: the `expected` stamp for the next save.
     Saved(FileStamp),
 }
@@ -99,6 +125,11 @@ pub struct Snapshot {
     /// The library themes named by [`Op::AppTheme`], light slot first and each once: the last
     /// version that parsed, gone once its file is deleted, so the app falls back to its default.
     pub app_theme: Vec<ThemeRecord>,
+    /// The library icon packs, by file name.
+    pub packs: Arc<[PackEntry]>,
+    /// The library icon packs the themes in [`active`](Self::active) and [`app_theme`](Self::app_theme) name, each
+    /// once: re-read when a file changes, gone once its file is deleted, so the theme draws the default icons.
+    pub active_packs: Vec<PackRecord>,
     /// Files and folders the store could not use.
     pub problems: Vec<Problem>,
     /// The latest operation results by request id, oldest first, at most [`RESULTS_KEPT`].
@@ -144,6 +175,11 @@ impl Snapshot {
         self.indexed(id).is_some()
     }
 
+    /// A library icon pack in [`active_packs`](Self::active_packs).
+    pub fn active_pack(&self, id: &IconPackId) -> Option<&PackRecord> {
+        self.active_packs.iter().find(|r| r.pack.id == *id)
+    }
+
     fn loaded(&self, id: &ThemeId) -> Option<&ThemeDef> {
         builtin(id).or_else(|| self.active.iter().chain(&self.app_theme).find(|r| r.theme.id == *id).map(|r| &r.theme))
     }
@@ -159,8 +195,8 @@ impl Snapshot {
 ///
 /// The worker thread ("craft-theme-watch") checks `selection.json`'s stamp every
 /// [`STAT_INTERVAL`] and parses it only when it changed, compares its bytes every
-/// [`VERIFY_INTERVAL`], re-lists the library only when `library_revision` changes or on
-/// [`Op::Rescan`] (parsing only changed files), and re-reads the themes in use only when their
+/// [`VERIFY_INTERVAL`], re-lists the library's themes and icon packs only when `library_revision` changes or on
+/// [`Op::Rescan`] (parsing only changed files), and re-reads the themes and packs in use only when their
 /// stamps change. Each change publishes a new [`Snapshot`], bumps [`generation`](Self::generation)
 /// and calls `wake` once; an unchanged poll does neither.
 ///
@@ -457,17 +493,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// A library file as last read: its stamp and what it gave; `Ok(None)` for a file in another
-/// theme format, which the index skips.
-struct Cached {
+/// format, which the index skips.
+struct Cached<R: LibraryItem> {
     stamp: FileStamp,
-    entry: Result<Option<ThemeEntry>, Problem>,
+    entry: Result<Option<R::Entry>, Problem>,
 }
 
-impl Cached {
+impl<R: LibraryItem> Cached<R> {
     /// Read failures other than a file that can't be used as it is are retried: another
     /// process may hold the file for a moment.
     fn retry(&self) -> bool {
-        matches!(&self.entry, Err(Problem::Theme { error, .. }) if !is_defect(error))
+        matches!(&self.entry, Err(Problem::File { error, .. }) if !is_defect(error))
     }
 }
 
@@ -481,42 +517,160 @@ pub(crate) fn with_library_theme(themes: Option<ThemePair>) -> Option<ThemePair>
     themes.filter(|p| !p.light.is_builtin() || !p.dark.is_builtin())
 }
 
-fn suite_slots(suite: &SuiteChoice) -> [Option<&ThemeId>; 2] {
-    [suite.theme_light.as_ref(), suite.theme_dark.as_ref()]
-}
-
 fn pair_slots(pair: Option<&ThemePair>) -> [Option<&ThemeId>; 2] {
     [pair.map(|p| &p.light), pair.map(|p| &p.dark)]
 }
 
-/// The library themes in use for one purpose, the suite's or the app's own: one [`Tracked`]
-/// per distinct id.
-struct Followed {
-    themes: Vec<Tracked>,
+/// The library files of one kind as last listed: each file by name, and the index and problems built from them.
+struct Catalog<R: LibraryItem> {
+    /// The `library_revision` of the last listing that succeeded.
+    listed: Option<u64>,
+    files: HashMap<String, Cached<R>>,
+    index: Arc<[R::Entry]>,
+    problems: Vec<Problem>,
+    /// The folder can't be listed.
+    unreadable: Option<Problem>,
+}
+
+impl<R: LibraryItem> Catalog<R> {
+    fn new() -> Self {
+        Catalog { listed: None, files: HashMap::new(), index: Arc::from([]), problems: Vec::new(), unreadable: None }
+    }
+
+    /// Re-lists the folder when `revision` moved (or `rescan`), parsing only changed files, and otherwise reads the
+    /// files that last failed with an I/O error again. Records read are offered to `followed`. Returns whether
+    /// anything changed.
+    fn settle(&mut self, store: &mut Store, revision: u64, rescan: bool, followed: &mut [&mut Followed<R>]) -> bool {
+        if rescan || self.listed != Some(revision) { self.list(store, revision, followed) } else { self.retry_unread(store, followed) }
+    }
+
+    fn list(&mut self, store: &mut Store, revision: u64, followed: &mut [&mut Followed<R>]) -> bool {
+        let files = match store.list_kind(R::KIND) {
+            Ok(files) => files,
+            Err(e) => return set_problem(&mut self.unreadable, Some(Problem::LibraryUnreadable { kind: R::KIND, error: Arc::new(e) })),
+        };
+        self.listed = Some(revision);
+        let mut changed = set_problem(&mut self.unreadable, None);
+        let mut previous = std::mem::take(&mut self.files);
+        let mut rebuild = files.len() != previous.len();
+        for file in files {
+            let cached = match previous.remove(&file.stem) {
+                Some(cached) if cached.stamp == file.stamp && !cached.retry() => cached,
+                _ => {
+                    rebuild = true;
+                    match read_file(store, &file, followed, &mut changed) {
+                        Some(cached) => cached,
+                        // Removed since the listing.
+                        None => continue,
+                    }
+                }
+            };
+            self.files.insert(file.stem, cached);
+        }
+        if rebuild || !previous.is_empty() {
+            self.rebuild_index();
+            changed = true;
+        }
+        changed
+    }
+
+    /// Reads the files that last failed with an I/O error again.
+    fn retry_unread(&mut self, store: &mut Store, followed: &mut [&mut Followed<R>]) -> bool {
+        let unread: Vec<LibraryFile> =
+            self.files.iter().filter(|(_, c)| c.retry()).map(|(stem, c)| LibraryFile { stem: stem.clone(), stamp: c.stamp }).collect();
+        let mut changed = false;
+        let mut rebuild = false;
+        for file in unread {
+            let before = self.files.remove(&file.stem).and_then(|c| c.entry.err()).map(|p| p.to_string());
+            match read_file(store, &file, followed, &mut changed) {
+                Some(cached) => {
+                    rebuild |= cached.entry.as_ref().err().map(ToString::to_string) != before;
+                    self.files.insert(file.stem, cached);
+                }
+                None => rebuild = true,
+            }
+        }
+        if rebuild {
+            self.rebuild_index();
+        }
+        changed || rebuild
+    }
+
+    fn rebuild_index(&mut self) {
+        let mut stems: Vec<&String> = self.files.keys().collect();
+        stems.sort();
+        let mut entries = Vec::with_capacity(stems.len());
+        let mut problems = Vec::new();
+        for stem in stems {
+            match self.files.get(stem).map(|c| &c.entry) {
+                Some(Ok(Some(entry))) => entries.push(entry.clone()),
+                Some(Err(problem)) => problems.push(problem.clone()),
+                Some(Ok(None)) | None => {}
+            }
+        }
+        self.index = Arc::from(entries);
+        self.problems = problems;
+    }
+}
+
+/// Reads one listed file; `None` when it was removed since the listing. A file a follower has read already (at
+/// open, or since) is not parsed twice; one parsed here is offered to the followers, setting `changed` when one
+/// takes it.
+fn read_file<R: LibraryItem>(store: &mut Store, file: &LibraryFile, followed: &mut [&mut Followed<R>], changed: &mut bool) -> Option<Cached<R>> {
+    for tracked in followed.iter().flat_map(|f| f.files.iter()) {
+        if let Some(record) = &tracked.record
+            && tracked.read
+            && tracked.stamp == Some(file.stamp)
+            && R::id_str(record.id()) == file.stem
+        {
+            return Some(Cached { stamp: file.stamp, entry: Ok(Some(record.entry(file.stamp))) });
+        }
+    }
+    let entry = match store.load_stem::<R>(&file.stem) {
+        Ok(None) => return None,
+        Ok(Some(record)) => {
+            for f in followed.iter_mut() {
+                *changed |= f.offer(&record, file.stamp);
+            }
+            Ok(Some(record.entry(file.stamp)))
+        }
+        Err(error) if is_other_schema(&error) => Ok(None),
+        Err(error) => Err(Problem::File { kind: R::KIND, stem: file.stem.clone(), error }),
+    };
+    Some(Cached { stamp: file.stamp, entry })
+}
+
+/// The library files of one kind in use for one purpose (the suite's themes, the app's own, the packs they name):
+/// one [`Tracked`] per distinct id.
+struct Followed<R: LibraryItem> {
+    files: Vec<Tracked<R>>,
     /// Keep the last record that parsed when the file goes missing: the suite's themes. The
-    /// app's own themes clear instead, so the app falls back to its default.
+    /// app's own themes and the packs clear instead, so the app falls back to its default.
     keep_missing: bool,
 }
 
-impl Followed {
+impl<R: LibraryItem> Followed<R> {
     fn new(keep_missing: bool) -> Self {
-        Followed { themes: Vec::new(), keep_missing }
+        Followed { files: Vec::new(), keep_missing }
     }
 
-    /// Follows the library themes among `slots`, each once; a theme still in use keeps its
+    /// Follows the library files among `ids`, each once; a file still in use keeps its
     /// state. Built-ins need no file. Returns whether the ids changed.
-    fn follow(&mut self, slots: [Option<&ThemeId>; 2]) -> bool {
-        let mut wanted: Vec<&ThemeId> = Vec::new();
-        for id in slots.into_iter().flatten().filter(|id| !id.is_builtin()) {
+    fn follow<'a>(&mut self, ids: impl IntoIterator<Item = Option<&'a R::Id>>) -> bool
+    where
+        R::Id: 'a,
+    {
+        let mut wanted: Vec<&R::Id> = Vec::new();
+        for id in ids.into_iter().flatten().filter(|id| !R::is_builtin(id)) {
             if !wanted.contains(&id) {
                 wanted.push(id);
             }
         }
-        if self.themes.iter().map(|t| &t.id).eq(wanted.iter().copied()) {
+        if self.files.iter().map(|t| &t.id).eq(wanted.iter().copied()) {
             return false;
         }
-        let mut old = std::mem::take(&mut self.themes);
-        self.themes = wanted
+        let mut old = std::mem::take(&mut self.files);
+        self.files = wanted
             .into_iter()
             .map(|id| match old.iter().position(|t| t.id == *id) {
                 Some(at) => old.swap_remove(at),
@@ -527,43 +681,43 @@ impl Followed {
     }
 
     fn preload(&mut self, store: &mut Store) {
-        for tracked in &mut self.themes {
+        for tracked in &mut self.files {
             tracked.preload(store);
         }
     }
 
-    fn offer(&mut self, record: &ThemeRecord, stamp: FileStamp) -> bool {
-        self.themes.iter_mut().fold(false, |changed, t| t.offer(record, stamp) | changed)
+    fn offer(&mut self, record: &R, stamp: FileStamp) -> bool {
+        self.files.iter_mut().fold(false, |changed, t| t.offer(record, stamp) | changed)
     }
 
     fn refresh(&mut self, store: &mut Store) -> bool {
-        self.themes.iter_mut().fold(false, |changed, t| t.refresh(store) | changed)
+        self.files.iter_mut().fold(false, |changed, t| t.refresh(store) | changed)
     }
 
-    fn records(&self) -> Vec<ThemeRecord> {
-        self.themes.iter().filter_map(|t| t.record.clone()).collect()
+    fn records(&self) -> impl Iterator<Item = &R> {
+        self.files.iter().filter_map(|t| t.record.as_ref())
     }
 
     fn problems(&self) -> impl Iterator<Item = &Problem> {
-        self.themes.iter().filter_map(|t| t.problem.as_ref())
+        self.files.iter().filter_map(|t| t.problem.as_ref())
     }
 }
 
-/// A library theme in use, re-read only when its stamp changes. I/O errors are retried on the
+/// A library file in use, re-read only when its stamp changes. I/O errors are retried on the
 /// next check; a file that doesn't parse is read again only once it changes.
-struct Tracked {
-    id: ThemeId,
+struct Tracked<R: LibraryItem> {
+    id: R::Id,
     /// The stamp of the last read; `None` with `read` set means the file was missing.
     stamp: Option<FileStamp>,
     read: bool,
-    record: Option<ThemeRecord>,
+    record: Option<R>,
     problem: Option<Problem>,
     /// See [`Followed::keep_missing`].
     keep_missing: bool,
 }
 
-impl Tracked {
-    fn new(id: ThemeId, keep_missing: bool) -> Self {
+impl<R: LibraryItem> Tracked<R> {
+    fn new(id: R::Id, keep_missing: bool) -> Self {
         Tracked { id, stamp: None, read: false, record: None, problem: None, keep_missing }
     }
 
@@ -578,8 +732,8 @@ impl Tracked {
     }
 
     /// A record read by the library listing, so the same file isn't parsed twice.
-    fn offer(&mut self, record: &ThemeRecord, stamp: FileStamp) -> bool {
-        if self.id != record.theme.id || (self.read && self.stamp == Some(stamp)) {
+    fn offer(&mut self, record: &R, stamp: FileStamp) -> bool {
+        if self.id != *record.id() || (self.read && self.stamp == Some(stamp)) {
             return false;
         }
         self.stamp = Some(stamp);
@@ -591,9 +745,9 @@ impl Tracked {
 
     /// Returns whether anything changed.
     fn refresh(&mut self, store: &mut Store) -> bool {
-        let id = self.id.clone();
-        let problem = |error: StoreError| Some(Problem::Theme { stem: id.as_str().to_owned(), error });
-        let stamp = match store.theme_stamp(&id) {
+        let stem = R::id_str(&self.id).to_owned();
+        let problem = |error: StoreError| Some(Problem::File { kind: R::KIND, stem, error });
+        let stamp = match store.file_stamp::<R>(&self.id) {
             Ok(stamp) => stamp,
             Err(e) => {
                 self.read = false;
@@ -607,10 +761,10 @@ impl Tracked {
             self.stamp = None;
             self.read = true;
             let cleared = !self.keep_missing && self.record.take().is_some();
-            let reported = set_problem(&mut self.problem, problem(StoreError::NotFound(id.clone())));
+            let reported = set_problem(&mut self.problem, problem(StoreError::NotFound(self.id.clone().into())));
             return cleared || reported;
         }
-        match store.load_theme(&id) {
+        match store.load_file::<R>(&self.id) {
             Ok(record) => {
                 self.stamp = stamp;
                 self.read = true;
@@ -649,15 +803,14 @@ struct Engine {
     selection_problem: Option<Problem>,
     /// Consecutive I/O errors reading `selection.json`.
     selection_failures: u32,
-    listed: Option<u64>,
     /// Whether a poll has completed.
     polled: bool,
-    files: HashMap<String, Cached>,
-    index: Arc<[ThemeEntry]>,
-    file_problems: Vec<Problem>,
-    library_problem: Option<Problem>,
-    suite_theme: Followed,
-    app_theme: Followed,
+    themes: Catalog<ThemeRecord>,
+    packs: Catalog<PackRecord>,
+    suite_theme: Followed<ThemeRecord>,
+    app_theme: Followed<ThemeRecord>,
+    /// The library packs the suite's and the app's themes name.
+    active_packs: Followed<PackRecord>,
     watcher_problem: Option<Problem>,
     results: VecDeque<(u64, Result<OpOutput, StoreError>)>,
     changed: bool,
@@ -671,22 +824,20 @@ impl Engine {
             selection_stamp: None,
             selection_problem: None,
             selection_failures: 0,
-            listed: None,
             polled: false,
-            files: HashMap::new(),
-            index: Arc::from([]),
-            file_problems: Vec::new(),
-            library_problem: None,
+            themes: Catalog::new(),
+            packs: Catalog::new(),
             suite_theme: Followed::new(true),
             app_theme: Followed::new(false),
+            active_packs: Followed::new(false),
             watcher_problem: None,
             results: VecDeque::new(),
             changed: false,
         }
     }
 
-    /// Reads `selection.json`, the app's own themes and the suite's themes (the library ones),
-    /// so the first snapshot has the real accepted state and changes made in the first
+    /// Reads `selection.json`, the app's own themes, the suite's themes (the library ones) and the
+    /// library packs they name, so the first snapshot has the real accepted state and changes made in the first
     /// frame merge against it. No library listing: open stays cheap. A failed selection read
     /// keeps the last accepted state; the worker retries it. Returns whether the selection was
     /// read (a missing file counts as read).
@@ -698,11 +849,20 @@ impl Engine {
         self.app_theme.preload(&mut self.store);
         self.suite_theme.follow(suite_slots(&self.accepted.suite));
         self.suite_theme.preload(&mut self.store);
+        self.follow_packs();
+        self.active_packs.preload(&mut self.store);
         read
     }
 
+    /// Follows the library packs the themes in use name. Built-in themes name only built-in sets, so the themes'
+    /// library records are enough. Returns whether the ids changed.
+    fn follow_packs(&mut self) -> bool {
+        let named: Vec<Option<IconPackId>> = self.suite_theme.records().chain(self.app_theme.records()).map(|r| r.theme.icon_pack.clone()).collect();
+        self.active_packs.follow(named.iter().map(Option::as_ref))
+    }
+
     /// One timer tick: `selection.json` by stamp (by bytes with `verify`), then the library and
-    /// the themes in use.
+    /// the files in use.
     fn poll(&mut self, verify: bool) {
         self.check_selection(verify);
         self.settle(false);
@@ -720,6 +880,12 @@ impl Engine {
             Op::Save { id, bytes, expected } => self.store.save_theme(&id, &bytes, expected).map(|s| OpOutput::Saved(s.stamp)),
             Op::Delete(theme) => self.store.delete(&theme).map(|_| OpOutput::Done),
             Op::Export(theme) => self.store.export(&theme).map(OpOutput::Exported),
+            Op::ImportPack { bytes, as_copy } => {
+                self.store.import_icon_pack(&bytes, as_copy).map(|i| OpOutput::ImportedPack(i.record.pack.id.clone()))
+            }
+            Op::SavePack { id, bytes, expected } => self.store.save_icon_pack(&id, &bytes, expected).map(|s| OpOutput::Saved(s.stamp)),
+            Op::DeletePack(pack) => self.store.delete_icon_pack(&pack).map(|_| OpOutput::Done),
+            Op::ExportPack(pack) => self.store.export_icon_pack(&pack).map(OpOutput::Exported),
             Op::Rescan => {
                 self.check_selection(false);
                 self.settle(true);
@@ -791,124 +957,34 @@ impl Engine {
     }
 
     /// Follows the accepted state: the library when its revision moved (or `rescan`), and the
-    /// themes in use.
+    /// files in use. The packs come after the themes, since the themes say which packs are in use.
     fn settle(&mut self, rescan: bool) {
         if *self.store.accepted() != self.accepted {
             self.accepted = self.store.accepted().clone();
             self.changed = true;
         }
+        let revision = self.accepted.library_revision;
         self.changed |= self.suite_theme.follow(suite_slots(&self.accepted.suite));
-        if rescan || self.listed != Some(self.accepted.library_revision) {
-            self.list_library();
-        } else {
-            self.retry_unread();
-        }
+        self.changed |= self.themes.settle(&mut self.store, revision, rescan, &mut [&mut self.suite_theme, &mut self.app_theme]);
         self.changed |= self.suite_theme.refresh(&mut self.store);
         self.changed |= self.app_theme.refresh(&mut self.store);
-    }
-
-    fn list_library(&mut self) {
-        let files = match self.store.library_files() {
-            Ok(files) => files,
-            Err(e) => {
-                self.changed |= set_problem(&mut self.library_problem, Some(Problem::LibraryUnreadable(Arc::new(e))));
-                return;
-            }
-        };
-        self.listed = Some(self.accepted.library_revision);
-        self.changed |= set_problem(&mut self.library_problem, None);
-        let mut previous = std::mem::take(&mut self.files);
-        let mut changed = files.len() != previous.len();
-        for file in files {
-            let cached = match previous.remove(&file.stem) {
-                Some(cached) if cached.stamp == file.stamp && !cached.retry() => cached,
-                _ => {
-                    changed = true;
-                    match self.read_library_file(&file) {
-                        Some(cached) => cached,
-                        // Removed since the listing.
-                        None => continue,
-                    }
-                }
-            };
-            self.files.insert(file.stem, cached);
-        }
-        if changed || !previous.is_empty() {
-            self.rebuild_index();
-        }
-    }
-
-    /// Reads the library files that last failed with an I/O error again.
-    fn retry_unread(&mut self) {
-        let unread: Vec<LibraryFile> =
-            self.files.iter().filter(|(_, c)| c.retry()).map(|(stem, c)| LibraryFile { stem: stem.clone(), stamp: c.stamp }).collect();
-        let mut changed = false;
-        for file in unread {
-            let before = self.files.remove(&file.stem).and_then(|c| c.entry.err()).map(|p| p.to_string());
-            match self.read_library_file(&file) {
-                Some(cached) => {
-                    changed |= cached.entry.as_ref().err().map(ToString::to_string) != before;
-                    self.files.insert(file.stem, cached);
-                }
-                None => changed = true,
-            }
-        }
-        if changed {
-            self.rebuild_index();
-        }
-    }
-
-    fn read_library_file(&mut self, file: &LibraryFile) -> Option<Cached> {
-        // A theme in use, read already (at open, or since): not parsed twice.
-        for tracked in self.suite_theme.themes.iter().chain(&self.app_theme.themes) {
-            if let Some(record) = &tracked.record
-                && tracked.read
-                && tracked.stamp == Some(file.stamp)
-                && record.theme.id.as_str() == file.stem
-            {
-                return Some(Cached { stamp: file.stamp, entry: Ok(Some(ThemeEntry::new(record, file.stamp))) });
-            }
-        }
-        let entry = match self.store.load_stem(&file.stem) {
-            Ok(None) => return None,
-            Ok(Some(record)) => {
-                self.changed |= self.suite_theme.offer(&record, file.stamp);
-                self.changed |= self.app_theme.offer(&record, file.stamp);
-                Ok(Some(ThemeEntry::new(&record, file.stamp)))
-            }
-            Err(error) if is_other_schema(&error) => Ok(None),
-            Err(error) => Err(Problem::Theme { stem: file.stem.clone(), error }),
-        };
-        Some(Cached { stamp: file.stamp, entry })
-    }
-
-    fn rebuild_index(&mut self) {
-        let mut stems: Vec<&String> = self.files.keys().collect();
-        stems.sort();
-        let mut entries = Vec::with_capacity(stems.len());
-        let mut problems = Vec::new();
-        for stem in stems {
-            match self.files.get(stem).map(|c| &c.entry) {
-                Some(Ok(Some(entry))) => entries.push(entry.clone()),
-                Some(Err(problem)) => problems.push(problem.clone()),
-                Some(Ok(None)) | None => {}
-            }
-        }
-        self.index = Arc::from(entries);
-        self.file_problems = problems;
-        self.changed = true;
+        self.changed |= self.follow_packs();
+        self.changed |= self.packs.settle(&mut self.store, revision, rescan, &mut [&mut self.active_packs]);
+        self.changed |= self.active_packs.refresh(&mut self.store);
     }
 
     fn snapshot(&self, generation: u64) -> Snapshot {
         let mut problems: Vec<Problem> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        // A broken theme in use is also a broken library file; list it once.
-        let all = [&self.watcher_problem, &self.selection_problem, &self.library_problem]
+        // A broken file in use is also a broken library file; list it once.
+        let all = [&self.watcher_problem, &self.selection_problem, &self.themes.unreadable, &self.packs.unreadable]
             .into_iter()
             .flatten()
             .chain(self.suite_theme.problems())
             .chain(self.app_theme.problems())
-            .chain(&self.file_problems);
+            .chain(self.active_packs.problems())
+            .chain(&self.themes.problems)
+            .chain(&self.packs.problems);
         for problem in all {
             if seen.insert(problem.to_string()) {
                 problems.push(problem.clone());
@@ -916,13 +992,15 @@ impl Engine {
         }
         Snapshot {
             accepted: self.accepted.clone(),
-            index: Arc::clone(&self.index),
-            active: self.suite_theme.records(),
-            app_theme: self.app_theme.records(),
+            index: Arc::clone(&self.themes.index),
+            active: self.suite_theme.records().cloned().collect(),
+            app_theme: self.app_theme.records().cloned().collect(),
+            packs: Arc::clone(&self.packs.index),
+            active_packs: self.active_packs.records().cloned().collect(),
             problems,
             results: self.results.iter().cloned().collect(),
             generation,
-            listed: self.listed.is_some(),
+            listed: self.themes.listed.is_some(),
         }
     }
 }
