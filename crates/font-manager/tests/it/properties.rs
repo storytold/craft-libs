@@ -569,6 +569,21 @@ fn replaced_reads_release_the_repaint_an_unrun_lane_holds() {
     assert_eq!(after, 1, "the replaced reads released the context");
 }
 
+/// The script filter and the shape reads use a bundled face's static bytes in place, so reading a face's tables makes
+/// no short-lived copy of the font file.
+#[trial]
+fn table_reads_use_a_static_face_in_place() {
+    static INTER: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
+    let catalog = Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false);
+    assert!(catalog.add_static(INTER, Source::Bundled).is_ok(), "bundled Inter must load");
+    let face = catalog.faces().iter().find(|f| f.family == "Inter").cloned();
+    let Some(face) = face else { panic!("Inter is listed") };
+    let (scripts_from, shape_from, scripts) = craft_font_manager::picker::table_reads(&catalog, &face);
+    assert_eq!(scripts_from, Some(INTER.as_ptr()), "the script read uses the static bytes");
+    assert_eq!(shape_from, Some(INTER.as_ptr()), "the shape read uses the static bytes");
+    assert!(scripts.contains(&craft_font_manager::picker::FontScript::Latin), "the scripts read from those bytes");
+}
+
 #[trial]
 fn outline_properties_follow_replacement_host_jobs() {
     let first = Arc::new(craft_host::ManualJobs::new());
