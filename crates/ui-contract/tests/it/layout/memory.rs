@@ -236,6 +236,13 @@ fn a_nested_change_that_keeps_its_size_leaves_the_outer_bodies_their_kept_measur
                 if kept && keeps && (runs.get() != 1 || passes != 1) {
                     failures.push(format!("{case}: the outer content ran {} times in {passes} passes in frame {step} after", runs.get()));
                 }
+                let fresh = fresh_rects(&layout, middle, width);
+                if *last.borrow() != fresh {
+                    failures.push(format!(
+                        "{case}: in frame {step} after, the blocks land at {:?}, a fresh measurement places them at {fresh:?}",
+                        last.borrow()
+                    ));
+                }
             }
             frames.idle(3, show);
             let fresh = fresh_rects(&layout, middle, to);
