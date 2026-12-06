@@ -2128,7 +2128,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         };
         // A saved place the work area moved the window from is recorded as the place it opens at, which it keeps.
         let saved = opening.room.and(window.native.as_ref()).and_then(|saved| saved.position());
-        if saved.is_some_and(|at| (Pos2::from(at) / ctx.zoom_factor() - opening.rect.min).length() > 0.5)
+        if saved.is_some_and(|at| (Pos2::from(at) - opening.rect.min).length() > 0.5)
             && let Some(rect) = native::in_app(&ctx, opening.rect)
         {
             self.report.actions.extend(native::dropped(&ctx, window, rect));
@@ -2136,7 +2136,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         (opening, width, content)
     }
 
-    /// Wraps the stepped `column`, whose first panel is `first`, to the fewest steps whose content fits `room`, the
+    /// Wraps the stepped `column`, whose first panel is `first`, to the fewest steps above its own whose content fits
+    /// `room` (the most steps when none fits), the
     /// height of its monitor's work area ([`native::Opening::room`]), when its OS window opens `height` tall, more
     /// than `room`: the window's `chrome` (`DockSizes::window_chrome`) above its content. The width of the steps it
     /// wraps to. A column that fits keeps its steps, a wrap never lowers them, and without a height or a room nothing
@@ -2154,7 +2155,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let spec_of = |panel: &P| scene.spec(panel).clone();
         let (Some(height), Some(room)) = (height, room) else { return None };
         let (grid, steps) = scene.sizes.stepped(column, &spec_of).filter(|_| height > room + 0.5)?;
-        let to = grid.steps_for_height(room - chrome, |width| self.stepped_height(ui, body, column, width, true).unwrap_or(0.0));
+        let to = grid.steps_above_for_height(steps, room - chrome, |width| self.stepped_height(ui, body, column, width, true).unwrap_or(0.0));
         (to > steps).then(|| {
             self.report.actions.push(Action::set_column_steps(first.clone(), to));
             grid.width(to)

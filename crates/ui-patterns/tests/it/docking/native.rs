@@ -791,6 +791,36 @@ fn a_native_stepped_palette_saved_below_the_work_area_opens_inside_it() {
     }
 }
 
+/// At an interface zoom too, a native stepped palette saved below the work area of its monitor opens inside it and its
+/// new place is recorded: the saved place and the place it opens at are both at the placement's scale.
+#[trial]
+fn a_native_stepped_palette_saved_below_the_work_area_records_its_new_place_at_an_interface_zoom() {
+    let zoom = 2.0;
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    let system = Arc::new(FakeSystem::new());
+    let key = MonitorKey::new("Display", [1600, 700]);
+    system.set_monitors(vec![Monitor::new(key.clone(), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660])]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([40.0, 240.0], 1.0);
+    // The work area moves the window to half its saved place, so a saved place taken in other units than the place it
+    // opens at would match it.
+    saved.position_px = Some([3040, 428]);
+    saved.monitor = Some(key);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 5);
+    dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+    // The pass that opens the window records its new place, before the OS reports where it put it.
+    let (opening, _) = dock.frame(vec![]);
+    let opened = opening.iter().find_map(|action| match action {
+        Action::SetNative { placement: Some(placement), .. } => placement.position(),
+        _ => None,
+    });
+    let at = opened_palette(&mut dock);
+    assert!(work.contains_rect(at), "the window is inside the work area {work:?}: {at:?}");
+    assert_eq!(opened, Some([at.min.x, at.min.y]), "the opening pass records where the window opened: {opening:?}");
+}
+
 /// A native stepped palette saved at a place where it fits the work area at an interface zoom keeps that place: the
 /// work area moves only a window whose pixels pass its edges.
 #[trial]
@@ -907,18 +937,20 @@ fn a_native_stepped_palette_on_a_denser_monitor_fits_its_work_area_there() {
 /// Frames of `dock` until its palette's window settles, with the window where the app opened it and then sent it, as
 /// the OS puts it: the window's rect.
 fn opened_palette(dock: &mut NativeDock) -> Rect {
-    let mut at = Rect::NOTHING;
+    let mut at = None;
     for _ in 0..8 {
         let (_, commands) = dock.frame(vec![]);
-        if let Some(builder) = dock.builder.as_ref()
+        // The window opens where the builder puts it; after that only the app's commands move it.
+        if at.is_none()
+            && let Some(builder) = dock.builder.as_ref()
             && let (Some(position), Some(size)) = (builder.position, builder.inner_size)
         {
-            at = Rect::from_min_size(position, size);
+            at = Some(Rect::from_min_size(position, size));
         }
-        at = placed_by(&commands, at);
-        dock.windows.child_info(info(true, at));
+        let at = at.insert(placed_by(&commands, at.unwrap_or(Rect::NOTHING)));
+        dock.windows.child_info(info(true, *at));
     }
-    at
+    at.unwrap_or(Rect::NOTHING)
 }
 
 fn placing(commands: &[ViewportCommand]) -> Vec<&ViewportCommand> {
