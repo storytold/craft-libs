@@ -7,7 +7,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
-use super::{Plan, Primary, arboard_write, read_padded, wrap_cf_html};
+use super::{Plan, Primary, arboard_write, read_padded, read_stable, wrap_cf_html};
 use crate::clipboard::dib::{Copied, Decoded, opaque_bmp, png_image, read_dibs};
 use crate::clipboard::types::{ClipboardError, ClipboardImage, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
 
@@ -138,17 +138,15 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64) -> Result<Opti
 }
 
 /// Reads PNG, then `CF_DIBV5` and `CF_DIB`, with at most `limit` bytes of RGBA pixels.
-/// Makes up to three attempts when the clipboard sequence changes.
+/// Makes up to three attempts when the clipboard sequence changes, and is `Busy` when it changed
+/// during all three.
 pub(super) fn read_image(_state: &mut State, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
-    for attempt in 0..3 {
+    read_stable(|| {
         let sequence = raw::seq_num();
         let mut changed = false;
         let read = read_image_once(limit, sequence, &mut changed);
-        if (!changed && raw::seq_num() == sequence) || attempt == 2 {
-            return read;
-        }
-    }
-    Ok(None)
+        (read, changed || raw::seq_num() != sequence)
+    })
 }
 
 fn read_image_once(limit: u64, sequence: Option<NonZeroU32>, changed: &mut bool) -> Result<Option<ClipboardImage>, ClipboardError> {

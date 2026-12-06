@@ -288,6 +288,21 @@ fn read_padded(mime: &str, limit: u64, read: impl FnOnce(u64) -> Result<Option<V
     Ok(Some(bytes))
 }
 
+/// Runs `read` up to three times and returns the first result whose clipboard sequence stayed
+/// the same. `read` returns its result and whether the sequence changed during it. When every
+/// attempt saw a change, the third attempt's value is kept if it read one (rendering a delayed
+/// format also changes the sequence), and otherwise the read is `Busy`.
+#[cfg(any(windows, test))]
+fn read_stable<T>(mut read: impl FnMut() -> (Result<Option<T>, ClipboardError>, bool)) -> Result<Option<T>, ClipboardError> {
+    for attempt in 0..3 {
+        let (result, changed) = read();
+        if !changed || (attempt == 2 && matches!(result, Ok(Some(_)))) {
+            return result;
+        }
+    }
+    Err(ClipboardError::Busy)
+}
+
 /// `bytes` of `mime` read from a clipboard block that may be longer than what was put in it: a PNG
 /// ends at its `IEND` chunk, and SVG markup at its last character that is not NUL. UTF-16LE markup
 /// (a byte order mark, or a NUL after its first byte) loses only whole NUL code units. A PNG whose

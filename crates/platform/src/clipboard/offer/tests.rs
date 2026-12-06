@@ -156,6 +156,34 @@ fn a_padded_read_over_the_limit_names_the_callers_limit() {
     assert!(matches!(read_padded(SVG, 6, |_| Err(ClipboardError::Busy)), Err(ClipboardError::Busy)));
 }
 
+// A read whose clipboard sequence changed on every attempt and found nothing is Busy, not an empty
+// read; a value the third attempt read is kept, and a stable attempt's result is returned as read.
+#[test]
+fn a_read_changed_on_every_attempt_is_busy() {
+    use super::read_stable;
+    use crate::clipboard::types::ClipboardError;
+
+    let mut calls = 0;
+    let changed = read_stable(|| {
+        calls += 1;
+        (Ok::<_, ClipboardError>(None::<u8>), true)
+    });
+    assert!(matches!(changed, Err(ClipboardError::Busy)), "{changed:?}");
+    assert_eq!(calls, 3);
+    let mut calls = 0;
+    let stable = read_stable(|| {
+        calls += 1;
+        (Ok(Some(calls)), calls < 2)
+    });
+    assert_eq!(stable.unwrap(), Some(2));
+    let mut calls = 0;
+    let rendered = read_stable(|| {
+        calls += 1;
+        (Ok(Some(calls)), true)
+    });
+    assert_eq!(rendered.unwrap(), Some(3));
+}
+
 // SVG, PDF and the encoded PNG on offer are found by their MIME types on Linux and the BSDs, as
 // a read takes them.
 #[cfg(all(unix, not(target_os = "macos")))]
