@@ -2566,7 +2566,9 @@ fn handle_lines_lie_under_the_anchor_marks() {
     // Each triangle's corners, in paint order.
     let triangles: Vec<[Pos2; 3]> = mesh
         .indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter_map(|tri| {
             let corner = |i: u32| mesh.vertices.get(usize::try_from(i).ok()?).map(|v| v.pos);
             Some([corner(tri[0])?, corner(tri[1])?, corner(tri[2])?])
