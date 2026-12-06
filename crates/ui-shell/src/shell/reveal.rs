@@ -208,16 +208,19 @@ impl Reveal {
     /// end strips as body-only mode does; the top strip reveals only where `mode.top` says so. Returns the earliest
     /// pending pointer transition as a delay for the next viewport repaint.
     pub(crate) fn track(&mut self, mode: Tracking, aim: Aim, delay_sides: bool, screen: ScreenMode, now: f64) -> Option<f64> {
+        let before = self.edges;
+        let owners = self.popup_edges(aim.popups);
         if !mode.allow_reveal || !(mode.only || self.panels_hidden()) {
             self.end_reveal();
+            self.close_hidden(aim.popups, &owners, before);
             return None;
         }
         if self.tab || (!mode.edge_reveal && self.pinned.is_none()) {
             self.edges = [false; 3];
             self.cancel_dwell();
+            self.close_hidden(aim.popups, &owners, before);
             return None;
         }
-        let owners = self.popup_edges(aim.popups);
         if aim.frozen || owners.iter().any(Option::is_none) {
             self.cancel_dwell();
             return None;
@@ -235,16 +238,17 @@ impl Reveal {
         if let Some((edge, _)) = self.pinned {
             self.edges = [false; 3];
             self.edges[at(edge)] = true;
+            self.close_hidden(aim.popups, &owners, before);
             return None;
         }
         if !mode.edge_reveal {
             self.edges = [false; 3];
             self.cancel_dwell();
+            self.close_hidden(aim.popups, &owners, before);
             return None;
         }
         let pointer = aim.pointer.filter(|point| aim.window.contains(*point));
         let mut next: Option<f64> = None;
-        let before = self.edges;
         for edge in EDGES {
             let index = at(edge);
             // Where the top strip does not reveal, a top reveal a command started still holds while the pointer is
@@ -264,12 +268,18 @@ impl Reveal {
                 next = Some(next.map_or(remaining, |earliest| earliest.min(remaining)));
             }
         }
-        for ((id, _, _), owner) in aim.popups.iter().zip(&owners) {
+        self.close_hidden(aim.popups, &owners, before);
+        next
+    }
+
+    /// Queues the popups opened from an edge that showed in `before` and is hidden now, whatever hid it, for the shell
+    /// to close.
+    fn close_hidden(&mut self, popups: &[(Id, Rect, Rect)], owners: &[Option<RevealEdge>], before: [bool; 3]) {
+        for ((id, _, _), owner) in popups.iter().zip(owners) {
             if owner.is_some_and(|edge| before[at(edge)] && !self.edges[at(edge)]) {
                 self.closing.push(*id);
             }
         }
-        next
     }
 
     /// The revealed edge each of `popups` was opened from: from a panel of it, or from a popup opened from it; `None`

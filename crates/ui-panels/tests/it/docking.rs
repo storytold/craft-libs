@@ -157,3 +157,28 @@ fn transient_dock_width_keeps_the_canvas_and_its_split_in_place() {
         }
     }
 }
+
+/// A dock that keeps a rail narrower than a pane: the sibling beside the revealed dock's subtree keeps the place it has
+/// at rest, as the resting rail reserves at least a pane.
+#[trial]
+fn a_claim_narrower_than_a_pane_keeps_the_resting_layout_of_its_neighbours() {
+    let sizes = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style);
+    let rail = (sizes.least_pane - 5.0).max(1.0);
+    assert!(rail < sizes.least_pane, "the rail is narrower than a pane");
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 300.0));
+    let limits = |_: &usize| SizeLimits::at_least(vec2(80.0, 20.0));
+    let base = FrameRules::new(&limits).dock_gap(9.0);
+    // The start dock asks for nearly the whole room, so the canvas and the end dock get only their minimum.
+    let layout = |end: f32| {
+        let start = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![LIBRARY], 0)]).with_width(500.0)]);
+        let end = Node::dock(DockEdge::End, vec![Column::new(vec![Group::new(vec![3], 0)]).with_width(end)]);
+        Node::split(Axis::X, SplitSize::Ratio(0.8), start, Node::split(Axis::X, SplitSize::Ratio(0.8), Node::tabs(vec![EXPLORER], 0), end))
+    };
+    let canvas_frames = |list: &craft_ui::docking::tree::Frames<'_, usize>| {
+        list.groups.iter().filter(|group| !group.is_dock()).map(|group| group.rect).collect::<Vec<_>>()
+    };
+    let resting = frames(&layout(rail), room, &sizes, &base, false);
+    let claim = |edge| (edge == DockEdge::End).then_some(rail);
+    let revealed = frames(&layout(175.0), room, &sizes, &base.dock_claim_width(&claim), false);
+    assert_eq!(canvas_frames(&revealed), canvas_frames(&resting), "the canvas keeps its resting rect while the end dock is revealed");
+}

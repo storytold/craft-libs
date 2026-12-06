@@ -328,7 +328,8 @@ impl<P> Sizer<'_, '_, P> {
                 let claim = self.dock_claim(*side);
                 let min = match claim {
                     Some(0.0) => Vec2::ZERO,
-                    Some(width) => vec2(width.min(bound), sizes.least_pane),
+                    // A dock that keeps part of its width reserves it as its resting layout does, at least a pane.
+                    Some(width) => vec2(width.clamp(sizes.least_pane, bound), sizes.least_pane),
                     None => {
                         let width = self.rules.dock_width_of(columns, sizes.column);
                         vec2(width.clamp(sizes.least_pane, bound), sizes.least_pane)
