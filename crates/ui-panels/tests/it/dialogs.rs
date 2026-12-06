@@ -1850,3 +1850,27 @@ fn a_prompts_paragraphs_stand_a_row_apart_unless_the_prompt_is_a_message_box() {
     assert!((dialog - row).abs() < 0.5, "the dialog look's paragraph stands a row ({row}) below the message: {dialog}");
     assert!(message > dialog + 0.5, "a message box sets its paragraph further off: {message} against {dialog}");
 }
+
+/// A dialog given a least width in points (`LeastWidth::Points`) is that wide inside its padding, whatever its content.
+#[trial]
+fn a_dialog_takes_a_least_width_in_points() {
+    use craft_ui::contract::LeastWidth;
+    let width = |least: Option<LeastWidth>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let dialog = Dialog::new("Rename").opened(Bind::bound(&mut open));
+            let dialog = match least {
+                Some(least) => dialog.least_width(least),
+                None => dialog,
+            };
+            dialog.show(ui, |ui, _| {
+                Text::new("Name").show(ui);
+            });
+        });
+        fixture.settle();
+        fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect.width()).expect("the dialog is shown")
+    };
+    let wide = width(Some(LeastWidth::Points(600)));
+    assert!((600.0..640.0).contains(&wide), "600 points inside the padding: {wide}");
+    assert!(width(None) < 600.0, "the default least is narrower: {}", width(None));
+}
