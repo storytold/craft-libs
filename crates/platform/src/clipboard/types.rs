@@ -19,7 +19,7 @@ pub const SVG: &str = "image/svg+xml";
 pub const PDF: &str = "application/pdf";
 /// `image/emf`: an enhanced metafile, the vector art Windows programs copy (`CF_ENHMETAFILE`). Read only.
 pub const EMF: &str = "image/emf";
-/// `application/postscript`: an EPS picture. Read only.
+/// `application/postscript`: Encapsulated PostScript. Read only; a write does not offer it.
 pub const EPS: &str = "application/postscript";
 /// `text/uri-list`: copied files, one `file://` URI per line (CRLF line ends, RFC 2483).
 pub const URI_LIST: &str = "text/uri-list";
