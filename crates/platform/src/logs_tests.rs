@@ -472,6 +472,34 @@ fn a_restart_under_the_same_pid_keeps_the_instance_log() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Another process's instance log whose lock is released for an `exec` restart, marked by its
+// restart marker, is not pruned before the replacement reopens it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pruning_keeps_another_instance_log_that_is_restarting() {
+    let dir = temp_dir("prune-restarting");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let pid = u32::MAX - 100;
+    let restarting = dir.join(format!("photocraft-{pid}.log"));
+    std::fs::write(&restarting, "before exec").expect("write");
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    File::options().write(true).open(&restarting).expect("open").set_modified(old).expect("age");
+    std::fs::write(dir.join(format!("photocraft-{pid}.restart")), "").expect("marker");
+    for n in 1..=KEEP + 1 {
+        std::fs::write(dir.join(format!("photocraft-{}.log", u32::MAX - u32::try_from(n).expect("n"))), "done").expect("write");
+    }
+    prune_instance_logs(&dir, NAMES);
+    assert!(restarting.exists(), "a log with a restart marker is not pruned");
+    let others = (1..=KEEP + 1).filter(|&n| dir.join(format!("photocraft-{}.log", u32::MAX - u32::try_from(n).expect("n"))).exists()).count();
+    assert_eq!(others, KEEP, "finished logs past KEEP are still pruned");
+
+    // A marker left by a handover whose replacement never started stops protecting the log.
+    File::options().write(true).open(dir.join(format!("photocraft-{pid}.restart"))).expect("open").set_modified(old).expect("age");
+    prune_instance_logs(&dir, NAMES);
+    assert!(!restarting.exists(), "a log with a stale restart marker is pruned");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // A fresh start whose pid matches a finished instance's log (the operating system reused the pid)
 // starts that log over instead of appending to an unrelated run; so does a start after a
 // hand-over that was taken back.

@@ -271,7 +271,13 @@ fn prune_instance_logs(dir: &Path, names: LogNames) {
             Ok(lock) => !try_hold(&lock).unwrap_or(false),
             Err(_) => false,
         };
-        if !running {
+        // A restart marker younger than a minute means a Unix `exec` replacement is about to reopen
+        // the log; its lock is released until then. An older marker was left by a handover whose
+        // replacement never started, and its log is pruned like any other.
+        let restarting = std::fs::metadata(dir.join(names.restart_marker(pid)))
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| SystemTime::now().duration_since(at).map_or(true, |age| age < std::time::Duration::from_secs(60)));
+        if !running && !restarting {
             let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(web_time::UNIX_EPOCH);
             finished.push((modified, pid));
         }
