@@ -130,10 +130,10 @@ impl Lazy {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }
             if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
-                let slot = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
-                let took = if memo { place_view(ui, &env, view_rect(ui, &env, available, slot)) } else { take_in_flow(ui, &env, size).0 };
+                let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
+                let took = if memo { place_view(ui, &env, view_rect(ui, &env, available, slot), reported.y) } else { take_in_flow(ui, &env, size).0 };
                 if real {
-                    layout_memory::backstop(&ctx, id, slot);
+                    layout_memory::backstop(&ctx, id, reported);
                     lazy::replay(&ctx, id);
                     lazy::place(&ctx, &view, id, took, row_bounds(took, row));
                 }
@@ -170,7 +170,7 @@ impl Lazy {
         };
         // The replay audit runs a view that would replay for real in place of the replay, and compares the two.
         let audited = settled.as_ref().filter(|_| audits(&ctx, real)).map(|replay| replay.shift);
-        if let Some(lazy::Replay { size, fills, content_fills, handed, rect: ran_at, shift }) = settled
+        if let Some(lazy::Replay { size, fills, content_fills, content_facts, handed, rect: ran_at, shift }) = settled
             && audited.is_none()
         {
             // A real replay is where the run's content went, moved with the room.
@@ -179,9 +179,9 @@ impl Lazy {
             forward_fills(&ctx, &env, id, fills);
             crate::layout::count_content_fill(&ctx, &env, content_fills);
             let fills = fills.filter(|_| !real);
-            let took = place_unit(ui, &env, (shrink, fills, false), id, rect);
+            let took = place_unit(ui, &env, (shrink, fills, false), id, rect, content_facts.line_extent(size).y);
             let kept = if real {
-                layout_memory::backstop(&ctx, id, size);
+                layout_memory::backstop(&ctx, id, content_facts.line_extent(size));
                 let kept = lazy::replay_settled(&ctx, id, &shift);
                 if let Some(view) = view {
                     lazy::place(&ctx, &view, id, took, row_bounds(took, row));
@@ -225,15 +225,18 @@ impl Lazy {
         drop(child);
         let rect = measured_rect(ui, &env, available, rect, (memo, real));
         let (fills, content_facts) = if memo {
-            (crate::layout::take_view_fill(&ctx, id), crate::layout::close_view_children(&ctx, id, wrap_line.map(|_| rect.size())))
+            let stretched = wrap_line.and_then(|line| line.height).is_some();
+            (crate::layout::take_view_fill(&ctx, id), crate::layout::close_view_children(&ctx, id, wrap_line.map(|_| rect.size()), stretched))
         } else {
-            (None, Default::default())
+            (None, lazy::ContentFacts::default())
         };
+        // The extent the run reports to the layout memory (`lazy::ContentFacts::line_extent`).
+        let line_extent = content_facts.line_extent(rect.size());
         forward_fills(&ctx, &env, id, fills);
         let content_fills = crate::layout::take_view_content_fill(&ctx, &env, id, memo);
         let record = run.recording.then(|| replay::close(&ctx, place.layer));
         if let Some(shift) = audited {
-            return place_audit_run(ui, &env, Audited { name, id, view, rect, row, record: record.as_ref(), shift }, out, &run);
+            return place_audit_run(ui, &env, Audited { name, id, view, rect, line_extent, row, record: record.as_ref(), shift }, out, &run);
         }
         #[cfg(feature = "testing")]
         if let Some(record) = &record
@@ -242,10 +245,10 @@ impl Lazy {
             crate::runtime::audit::name_callback(&ctx, name, record);
         }
         if real {
-            layout_memory::backstop(&ctx, id, rect.size());
+            layout_memory::backstop(&ctx, id, line_extent);
         }
         if memo {
-            place_unit(ui, &env, (shrink, fills.filter(|_| !real), true), id, rect);
+            place_unit(ui, &env, (shrink, fills.filter(|_| !real), true), id, rect, line_extent.y);
         } else {
             crate::layout::close_flow_start(&ctx, &env);
             alloc::advance_past(ui, rect);
@@ -276,24 +279,25 @@ impl Lazy {
 }
 
 /// The extent a child out of view takes: `size`, or, in a real run on a wrapping row's line of `line_height`, the
-/// extent the sizing skip planned with, grown to the line's height.
-fn skipped_slot(ctx: &egui::Context, id: egui::Id, size: Vec2, line_height: Option<f32>) -> Vec2 {
+/// extent the sizing skip planned with, grown to the line's height. With it, the extent it reports to the layout memory:
+/// the one before it grew, as a run whose content took the line's height reports its content's own height
+/// (`lazy::ContentFacts::line_extent`).
+fn skipped_slot(ctx: &egui::Context, id: egui::Id, size: Vec2, line_height: Option<f32>) -> (Vec2, Vec2) {
     let Some(height) = line_height else {
-        return size;
+        return (size, size);
     };
-    let mut slot = lazy::sizing_extent(ctx, id).unwrap_or(size);
-    slot.y = slot.y.max(height);
-    slot
+    let planned = lazy::sizing_extent(ctx, id).unwrap_or(size);
+    (Vec2::new(planned.x, planned.y.max(height)), planned)
 }
 
 /// Places the audit run of a view that would have replayed, as a replay places it, and compares the run with the kept
 /// run replayed at the place `shift` names (`runtime::audit`). It keeps the kept run: every later pass compares with
 /// what a replay adds.
 fn place_audit_run<R>(ui: &mut Ui, env: &Env, audited: Audited<'_>, out: R, run: &Run) -> Shown<R> {
-    let Audited { name, id, view, rect, row, record, shift } = audited;
+    let Audited { name, id, view, rect, line_extent, row, record, shift } = audited;
     let ctx = ui.ctx().clone();
-    layout_memory::backstop(&ctx, id, rect.size());
-    place_view(ui, env, rect);
+    layout_memory::backstop(&ctx, id, line_extent);
+    place_view(ui, env, rect, line_extent.y);
     if let Some(view) = view {
         lazy::place(&ctx, &view, id, rect, row_bounds(rect, row));
     }
@@ -314,6 +318,8 @@ struct Audited<'a> {
     id: egui::Id,
     view: Option<lazy::View>,
     rect: Rect,
+    /// The extent it reports to the layout memory (`lazy::ContentFacts::line_extent`).
+    line_extent: Vec2,
     /// The centered grid row used for scroll anchoring.
     row: Option<egui::Rangef>,
     record: Option<&'a replay::Record>,
@@ -485,10 +491,10 @@ fn at_most(region: Rect, rtl: bool, width: f32) -> Rect {
 /// Any other view reports its extent to the shrinking row around it: what it takes, in the row's counting sweep, and
 /// its least, in the sweep that asks the row's body units for theirs. Like a body unit, it narrows from what it takes
 /// in no room down to what it takes with every leaf at its least.
-fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills, ran): (Option<Shrink>, Option<(Axis, f32)>, bool), id: egui::Id, rect: Rect) -> Rect {
+fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills, ran): (Option<Shrink>, Option<(Axis, f32)>, bool), id: egui::Id, rect: Rect, own: f32) -> Rect {
     let ctx = ui.ctx().clone();
     let Some((axis, weight)) = fills.filter(|(axis, _)| env.shares() == Some(*axis)) else {
-        let took = place_view(ui, env, rect);
+        let took = place_view(ui, env, rect, own);
         match shrink {
             Some(Shrink::Count(row)) => crate::layout::report_shrink(&ctx, row, id, rect.width(), rect.width(), None, (false, None)),
             Some(Shrink::Least(row)) => crate::layout::report_least(&ctx, row, id, rect.width()),
@@ -499,7 +505,7 @@ fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills, ran): (Option<Shrink>, Opt
     if !ran && crate::layout::counting_fills(&ctx, env, axis) && !env.least {
         crate::layout::count_fill_view(&ctx, env, weight);
     }
-    let took = place_view(ui, env, rect);
+    let took = place_view(ui, env, rect, own);
     if let (Axis::X, Some(Shrink::Count(row))) = (axis, shrink) {
         crate::layout::report_shrink(&ctx, row, id, rect.width(), rect.width(), Some((rect.width(), rect.width())), (false, None));
     }
@@ -509,10 +515,10 @@ fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills, ran): (Option<Shrink>, Opt
 /// Places a memoized view's extent `rect` in flow in `ui`, as its run and its replay both do, and returns `rect`: in the
 /// `Grid` or spread `Row` body that encloses `ui` directly the view takes the next cell at its extent, as its content
 /// starts a layout room of its own and takes none; elsewhere the flow moves past `rect`, and in a wrapping `Row` the view
-/// counts on its line (`layout::take_view_in_flow`).
-fn place_view(ui: &mut Ui, env: &Env, rect: Rect) -> Rect {
+/// counts on its line (`layout::take_view_in_flow`), where a memoized view whose content holds it counts it `own` tall.
+fn place_view(ui: &mut Ui, env: &Env, rect: Rect, own: f32) -> Rect {
     if take_cell(ui, env, rect.size()).is_none() {
-        crate::layout::take_view_in_flow(ui, env, rect);
+        crate::layout::take_view_in_flow(ui, env, rect, own);
     }
     rect
 }

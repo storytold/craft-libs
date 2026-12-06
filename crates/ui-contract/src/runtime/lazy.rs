@@ -220,11 +220,25 @@ struct Entry {
 pub(crate) struct ContentFacts {
     /// Every direct child sat on the content's first line; true for content with no direct children.
     pub(crate) one_line: bool,
+    /// The content's height at its direct children's own heights, when they took the height of the wrapping row's line
+    /// the view goes on and all stayed on that line; `None` when they kept their own heights, whose height the extent
+    /// is.
+    pub(crate) own_height: Option<f32>,
 }
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true }
+        Self { one_line: true, own_height: None }
+    }
+}
+
+impl ContentFacts {
+    /// The extent a real run of a view of extent `size` whose content did this reports to the layout memory
+    /// (`layout_memory::backstop`): `size` at the content's own height, which is at most the extent's. A line taller
+    /// than the content stretches the extent, which then stays the same when the content becomes shorter; the own
+    /// height changes with it, and the pass whose kept transcript holds the old line is measured again.
+    pub(crate) fn line_extent(self, size: Vec2) -> Vec2 {
+        Vec2::new(size.x, self.own_height.map_or(size.y, |own| own.min(size.y)))
     }
 }
 
@@ -659,6 +673,8 @@ pub(crate) struct Replay {
     pub(crate) fills: Option<(craft_behavior::Axis, f32)>,
     /// The measuring axis filled by its content, independently of the shared axis.
     pub(crate) content_fills: Option<craft_behavior::Axis>,
+    /// What the direct children of its content did in the run whose extent it takes (`Measured::content_facts`).
+    pub(crate) content_facts: ContentFacts,
     /// What the sizing run whose measure a sizing run takes handed forward; nothing in another run.
     pub(crate) handed: Handed,
     /// The rect the kept real run takes now.
@@ -759,28 +775,36 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
         }
         settled.and_then(|(moved, settled)| {
             // An extent depends on the room's size, not on where the room is.
-            let (size, fills, content_fills, handed) = match sizing {
+            let (size, fills, content_fills, handed, content_facts) = match sizing {
                 Some(room) => {
                     let (measured, handed) = entry.measure_in(settled.key, flow, room.size(), pass_nr)?;
                     entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
-                    (measured.size, measured.fills, measured.content_fills, handed)
+                    (measured.size, measured.fills, measured.content_fills, handed, measured.content_facts)
                 }
                 None => {
-                    let fills = entry.sizes[1].or(entry.sizes[0]).and_then(|measured| measured.fills);
-                    let content_fills = entry.sizes[1].or(entry.sizes[0]).and_then(|measured| measured.content_fills);
+                    let last = entry.sizes[1].or(entry.sizes[0]);
+                    let fills = last.and_then(|measured| measured.fills);
+                    let content_fills = last.and_then(|measured| measured.content_fills);
                     match entry.sizes[1].filter(|measured| measured.key == settled.key && measured.flow == flow) {
-                        Some(measured) => (measured.size, fills, content_fills, Handed::default()),
+                        Some(measured) => (measured.size, fills, content_fills, Handed::default(), measured.content_facts),
                         // A real run's place has the kept run's flow (`Place::shift_to`); a measuring run checks it here.
-                        None => ((settled.place.flow == flow).then(|| settled.rect.size())?, fills, content_fills, Handed::default()),
+                        // The kept run's content facts are not kept, so its extent is reported as it is.
+                        None => (
+                            (settled.place.flow == flow).then(|| settled.rect.size())?,
+                            fills,
+                            content_fills,
+                            Handed::default(),
+                            ContentFacts::default(),
+                        ),
                     }
                 }
             };
-            Some((size, fills, content_fills, handed, moved, settled))
+            Some((size, fills, content_fills, handed, content_facts, moved, settled))
         })
     });
     // The pointer over it, a press that started on it, the memory of the components it showed, the framework inputs it
     // read and the commands queued for its instances are read outside the store.
-    let (size, fills, content_fills, handed, Moved { shift, with_clip }, settled) = settled?;
+    let (size, fills, content_fills, handed, content_facts, Moved { shift, with_clip }, settled) = settled?;
     let rect = shift.rect(settled.rect);
     // The scroll view a nested child decided by: the run's, moved with the record, while the clip moved with it; a run
     // that lay wholly in its clip ran every nested child, which holds at any view.
@@ -803,7 +827,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
         }
         return None;
     }
-    Some(Replay { size, fills, content_fills, handed, rect, shift })
+    Some(Replay { size, fills, content_fills, content_facts, handed, rect, shift })
 }
 
 /// Whether something a memoized view's run read outside its props moved since: a framework input it read has another

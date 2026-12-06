@@ -270,6 +270,65 @@ fn a_memoized_block_in_a_wrapping_row_sits_where_a_direct_one_does() {
     }
 }
 
+/// Where a tall block and a 20-tall block after it land in a wrapping row in `direction`, one frame for each height in
+/// `tall`: the tall block shown directly or, with `memo_tall`, in a `MemoView`, and the block after it shown directly or,
+/// with `memo_after`, in a `MemoView`. Each frame also gives the passes it took.
+fn blocks_after_a_changing_sibling(direction: Direction, (memo_tall, memo_after): (bool, bool), tall: &[f32]) -> Vec<(Rect, Rect, usize)> {
+    let mut frames = Frames::new();
+    tall.iter()
+        .map(|&tall| {
+            let mut seen = (Rect::NOTHING, Rect::NOTHING);
+            let passes = frames.frame(vec![], |ui| {
+                with_env(
+                    ui,
+                    |o| o.direction = Some(direction),
+                    |ui| {
+                        Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                            let tall_block = |height: &mut u32, ui: &mut Ui| Block::new(Vec2::new(100.0, *height as f32)).show(ui).rect;
+                            let mut height = tall as u32;
+                            let tall = if memo_tall {
+                                MemoView::new("changing sibling", height, tall_block).show(ui)
+                            } else {
+                                Some(tall_block(&mut height, ui))
+                            };
+                            let after = |_: &mut (), ui: &mut Ui| Block::new(Vec2::new(40.0, 20.0)).show(ui).rect;
+                            let after =
+                                if memo_after { MemoView::new("after a changing sibling", (), after).show(ui) } else { Some(after(&mut (), ui)) };
+                            seen = (tall.unwrap_or(Rect::NOTHING), after.unwrap_or(Rect::NOTHING));
+                        });
+                    },
+                );
+            });
+            (seen.0, seen.1, passes)
+        })
+        .collect()
+}
+
+/// Regression: in a wrapping row a memoized block that became shorter kept its line at its old height: its content took
+/// that line's height, so the extent its run reported did not change and the row was not measured again, and the block
+/// after it stayed at the middle of the old line. A line follows a memoized block that shrinks or grows as it follows the
+/// same block shown directly, in both directions, whether the block after it is shown directly or memoized. A frame that
+/// repeats the one before it takes no more passes than the direct blocks take.
+#[trial]
+fn a_line_follows_a_memoized_block_that_shrinks_or_grows() {
+    let tall = [100.0, 100.0, 100.0, 60.0, 60.0, 60.0, 120.0, 120.0];
+    let mut off = Vec::new();
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let direct = blocks_after_a_changing_sibling(direction, (false, false), &tall);
+        for memo in [(true, false), (true, true), (false, true)] {
+            let memoized = blocks_after_a_changing_sibling(direction, memo, &tall);
+            for (frame, (direct, memoized)) in direct.iter().zip(&memoized).enumerate().skip(1) {
+                assert!(direct.1.is_positive(), "{direction:?} frame {frame}: the block after the sibling is placed: {direct:?}");
+                let repeats = tall[frame] == tall[frame - 1];
+                if (memoized.0, memoized.1) != (direct.0, direct.1) || (repeats && memoized.2 > direct.2) {
+                    off.push(format!("{direction:?} {memo:?} frame {frame}: memoized {memoized:?}, direct {direct:?}"));
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "the blocks land where the direct blocks do, in as many passes on a repeated frame:\n{}", off.join("\n"));
+}
+
 /// Direct children of a memoized view that wrap onto two lines inside its content do not take the height of the line
 /// the view goes on: the first sits at the line's top at its own height, and the second follows it on the next line of
 /// the content.
@@ -409,6 +468,77 @@ fn a_skipped_memoized_view_uses_the_current_wrapping_line_height() {
                 }
             }
         }
+    }
+}
+
+/// The passes of each frame that scrolls content on a taller wrapping line out of view and then idles: shown directly
+/// or, with `memo`, in a `MemoView`; and whether the memoized content was skipped in the last pass of each frame.
+/// The content receives whether it is memoized, so nested views can show their content directly for comparison.
+fn passes_scrolling_content_away(memo: bool, content: fn(&mut bool, &mut Ui)) -> Vec<(usize, bool)> {
+    use craft_ui::testing::{MemoRun, last_pass_memo_runs};
+
+    let mut frames = Frames::new();
+    (0..9)
+        .map(|frame| {
+            let events = match frame {
+                4 => vec![pointer::moved(Pos2::new(150.0, 100.0))],
+                5 => vec![pointer::wheel(-300.0)],
+                _ => vec![],
+            };
+            let passes = frames.frame(events, |ui| {
+                in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+                    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                        Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                            let _ = Block::new(Vec2::new(40.0, 100.0)).show(ui);
+                            if memo {
+                                let _ = MemoView::new("content scrolled away", memo, content).show(ui);
+                            } else {
+                                content(&mut false, ui);
+                            }
+                        });
+                        let _ = Block::new(Vec2::new(100.0, 1000.0)).show(ui);
+                    });
+                });
+            });
+            let runs = last_pass_memo_runs(&frames.ctx);
+            (passes, !runs.is_empty() && runs.iter().all(|run| run.2 == MemoRun::OutOfView))
+        })
+        .collect()
+}
+
+/// A short memoized block on a taller wrapping line reports the same extent to the layout memory whether it runs or is
+/// skipped out of view: scrolling it away takes no more passes than scrolling the same block shown directly.
+#[trial]
+fn a_short_memoized_block_scrolled_off_a_taller_line_takes_no_extra_passes() {
+    fn content(_: &mut bool, ui: &mut Ui) {
+        let _ = Block::new(Vec2::new(180.0, 20.0)).show(ui);
+    }
+
+    let direct = passes_scrolling_content_away(false, content);
+    let memoized = passes_scrolling_content_away(true, content);
+    assert!(memoized[6..].iter().all(|(_, skipped)| *skipped), "the memoized block is skipped once scrolled away: {memoized:?}");
+    for (frame, ((direct, _), (memoized, _))) in direct.iter().zip(&memoized).enumerate().skip(1) {
+        assert!(memoized <= direct, "frame {frame}: the memoized block takes {memoized} passes, the direct block {direct}");
+    }
+}
+
+/// A nested memoized block reports its own height through its parent when scrolling off a taller wrapping line.
+#[trial]
+fn a_nested_memoized_block_scrolled_off_a_taller_line_takes_no_extra_passes() {
+    fn content(memo: &mut bool, ui: &mut Ui) {
+        let block = |_: &mut (), ui: &mut Ui| Block::new(Vec2::new(180.0, 20.0)).show(ui).rect;
+        if *memo {
+            let _ = MemoView::new("nested block scrolled away", (), block).show(ui);
+        } else {
+            block(&mut (), ui);
+        }
+    }
+
+    let direct = passes_scrolling_content_away(false, content);
+    let memoized = passes_scrolling_content_away(true, content);
+    assert!(memoized[6..].iter().all(|(_, skipped)| *skipped), "the nested content is skipped once scrolled away: {memoized:?}");
+    for (frame, ((direct, _), (memoized, _))) in direct.iter().zip(&memoized).enumerate().skip(1) {
+        assert!(memoized <= direct, "frame {frame}: the nested view takes {memoized} passes, the direct content {direct}");
     }
 }
 
