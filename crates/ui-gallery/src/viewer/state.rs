@@ -12,9 +12,9 @@ use crate::chrome::GallerySpecs;
 use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
-use craft_theme::{AppSizes, ThemeId};
-use craft_theme_editor::{ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace};
-use craft_ui::contract::{Level, Tracked};
+use craft_theme::{AppSizes, ThemeDef, ThemeId};
+use craft_theme_editor::{RootTheme, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace};
+use craft_ui::contract::{Level, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
 use craft_ui::runtime::env::RootEnv;
@@ -97,6 +97,10 @@ pub struct Viewer {
     pub picked_theme: Option<ThemeId>,
     /// The saved library theme that waits for the library's first listing; the settings keep saving it meanwhile.
     pub wanted_theme: Option<ThemeId>,
+    /// Whether the theme workspace shows the open draft in the editor's own chrome too, by putting it at the root.
+    pub show_edits: bool,
+    /// The draft the root holds while the editor's chrome shows it; `None` while the root holds the saved theme.
+    root_draft: Option<Arc<ThemeDef>>,
     /// The components workspace's dock layout.
     pub dock: Arc<Dock<PanelId>>,
     /// The theme workspace's dock layout.
@@ -136,6 +140,8 @@ impl Viewer {
             theme_list: Tracked::default(),
             picked_theme: None,
             wanted_theme: None,
+            show_edits: false,
+            root_draft: None,
             dock: Arc::new(layout::default_components()),
             theme_dock: Arc::new(layout::default_theme()),
             specs: Tracked::new(GallerySpecs),
@@ -150,6 +156,7 @@ impl Viewer {
     pub fn restore(&mut self, settings: &GallerySettings) {
         settings.restore_env(&mut self.env);
         self.wanted_theme = settings.library_theme();
+        self.show_edits = settings.show_edits;
         self.workspace = settings.workspace();
         self.preview = settings.preview();
         let browser = &mut self.browser;
@@ -191,6 +198,52 @@ impl Viewer {
             });
         }
         id
+    }
+
+    /// The scope the preview and the components centre resolve their tokens under: the open draft, while the session is
+    /// editable and the root does not hold it. A read-only session shows the saved theme, which the root resolves.
+    pub fn draft_scope(&self) -> Option<ThemeScope> {
+        if self.root_draft.is_some() {
+            return None;
+        }
+        let session = self.themes.sessions.get(self.env.theme_id()).filter(|session| !session.is_read_only())?;
+        Some(ThemeScope::new().theme(Arc::clone(session.shown())))
+    }
+
+    /// Puts at the root what the theme and the toggle say: the open draft while the theme workspace shows edits in the
+    /// editor too, else the saved theme. The root keeps its value when it already holds the draft, so a repeat costs
+    /// nothing. Returns whether the root changed, so the host runs another pass.
+    pub fn sync_root(&mut self) -> bool {
+        let id = self.env.theme_id().clone();
+        let draft = (self.show_edits && self.workspace == Workspace::Theme)
+            .then(|| self.themes.sessions.get(&id).filter(|session| !session.is_read_only()).map(|session| Arc::clone(session.shown())))
+            .flatten();
+        match draft {
+            Some(shown) => {
+                let changed = !self.root_draft.as_ref().is_some_and(|held| Arc::ptr_eq(held, &shown));
+                self.env.set_library_theme(Arc::clone(&shown));
+                self.root_draft = Some(shown);
+                changed
+            }
+            None => {
+                if self.root_draft.take().is_none() {
+                    return false;
+                }
+                if let Some(listed) = self.theme_list.get(&id) {
+                    let saved = match listed.origin {
+                        ThemeOrigin::Builtin => RootTheme::Builtin(id),
+                        _ => RootTheme::Library(Arc::clone(&listed.theme)),
+                    };
+                    saved.apply(&mut self.env);
+                }
+                true
+            }
+        }
+    }
+
+    /// Notes that the root was set from outside (a picked or restored theme), so the draft it held is gone.
+    pub fn root_replaced(&mut self) {
+        self.root_draft = None;
     }
 
     /// The registered name of the selected component.

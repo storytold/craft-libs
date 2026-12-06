@@ -2,7 +2,7 @@
 
 use craft_ui::contract::Level;
 use craft_ui::testing::trial;
-use craft_ui_gallery::viewer::{Catalog, ComponentInfo, PanelId, TabName, Workspace, default_for, load_layout, open_tabs, save_layout};
+use craft_ui_gallery::viewer::{Catalog, ComponentInfo, GallerySettings, PanelId, TabName, Viewer, Workspace, default_for, load_layout, open_tabs, save_layout};
 
 const COMPONENTS: [PanelId; 6] = [PanelId::Components, PanelId::Stories, PanelId::Properties, PanelId::Inspect, PanelId::Overview, PanelId::Tokens];
 const THEME: [PanelId; 5] = [PanelId::Preview, PanelId::Detail, PanelId::Problems, PanelId::AppSizes, PanelId::Tokens];
@@ -72,4 +72,15 @@ fn the_overview_is_pinned_and_a_component_tab_is_not() {
     let mut floated = dock.clone();
     assert!(floated.apply(Action::float(tab.clone(), rect), false, |panel| panel.permissions()).is_ok(), "the component tab floats");
     assert!(dock.apply(Action::close(tab.clone()), false, |panel| panel.permissions()).is_ok(), "the component tab closes");
+}
+
+/// The toggle that shows edits in the editor's own chrome is saved, and a file without it reads as off.
+#[trial]
+fn show_edits_is_saved_and_defaults_off() {
+    let mut settings = GallerySettings::default();
+    settings.show_edits = true;
+    let viewer = Viewer::new(Catalog::linked(), &settings);
+    assert!(viewer.show_edits);
+    assert!(GallerySettings::of(&viewer).show_edits);
+    assert!(!Viewer::new(Catalog::linked(), &GallerySettings::default()).show_edits);
 }

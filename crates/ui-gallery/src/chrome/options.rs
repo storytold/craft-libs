@@ -77,7 +77,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
     let has_target = viewer.browser.target_story().is_some();
     let workspace = viewer.workspace;
     let mut more = None;
-    let Viewer { env, more_open, variants, preview, workspace: shown, picked_theme, .. } = viewer;
+    let Viewer { env, more_open, variants, preview, workspace: shown, picked_theme, show_edits, .. } = viewer;
     Bar::new("Appearance", BarKind::Options)
         .trailing(|ui, _| {
             IconButton::command(IconId::new("undo"), GalleryCommands::ResetLayout).show(ui);
@@ -102,7 +102,10 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
                         *variants = Some(axis);
                     }
                 }
-                Workspace::Theme => choose(ui, "Preview", preview, &previews),
+                Workspace::Theme => {
+                    choose(ui, "Preview", preview, &previews);
+                    ToggleButton::new("Show edits in the editor too", Bind::bound(show_edits)).show(ui);
+                }
             }
         });
     // The popover is a layer of its own: shown inside the bar it would take the bar's height.

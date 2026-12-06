@@ -38,6 +38,8 @@ pub struct GallerySettings {
     pub workspace: String,
     /// What the theme workspace's preview shows: `app` or `components`.
     pub preview: String,
+    /// Whether the theme workspace shows the open draft in the editor's chrome too.
+    pub show_edits: bool,
     /// The slug of the level the Overview shows; empty when none is chosen.
     pub level: String,
     /// The name of the story each component's card shows, by the component's registered type name.
@@ -77,6 +79,7 @@ impl GallerySettings {
             direction: DIRECTIONS.name(env.direction).to_owned(),
             workspace: workspace_name(viewer.workspace).to_owned(),
             preview: preview_name(viewer.preview).to_owned(),
+            show_edits: viewer.show_edits,
             level: (*browser.level).clone(),
             stories: browser.story_of.iter().map(|(component, story)| ((*component).to_owned(), (*story).to_owned())).collect(),
             filter: (*browser.filter).clone(),

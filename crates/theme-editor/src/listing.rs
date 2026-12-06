@@ -78,6 +78,11 @@ impl ThemeList {
                 .all(|(a, b)| a.id == b.id && a.name == b.name && a.origin == b.origin && Arc::ptr_eq(&a.theme, &b.theme))
     }
 
+    /// The listed themes, built-ins first.
+    pub fn iter(&self) -> impl Iterator<Item = &ListedTheme> {
+        self.entries.iter()
+    }
+
     /// The listed theme `id` names.
     pub fn get(&self, id: &ThemeId) -> Option<&ListedTheme> {
         self.entries.iter().find(|listed| listed.id == *id)

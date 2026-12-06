@@ -184,7 +184,24 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let selected = front_component(viewer).map(PanelId::component);
     let theme = viewer.open_session();
     step_session(cx, viewer, &theme);
-    let Viewer { env, workspace, preview, browser, dock, themes, theme_dock, specs, mock, variants, variants_tab, inspect_layers, .. } = viewer;
+    let scope = viewer.draft_scope();
+    let Viewer {
+        env,
+        workspace,
+        preview,
+        browser,
+        dock,
+        themes,
+        theme_list,
+        theme_dock,
+        specs,
+        mock,
+        variants,
+        variants_tab,
+        inspect_layers,
+        picked_theme,
+        ..
+    } = viewer;
     let appearance = env.appearance(ui.ctx());
     let in_theme = *workspace == Workspace::Theme;
     let dock: &mut Arc<Dock<_>> = if in_theme { theme_dock } else { dock };
@@ -193,7 +210,15 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         on: !in_theme && variants.is_none() && front(&PanelId::Inspect),
         front: [Some(PanelId::Overview), selected].into_iter().flatten().filter(|panel| front(panel)).collect(),
     };
-    let window = Look { mode: Some(appearance.mode), direction: Some(env.direction), set: Some(env.component_set()), ..Look::default() };
+    let window = Look {
+        mode: Some(appearance.mode),
+        direction: Some(env.direction),
+        set: Some(env.component_set()),
+        theme: Some(env.theme_id().clone()),
+        contrast: Some(appearance.contrast),
+        density: Some(env.density),
+        ..Look::default()
+    };
     let variants_in = (*variants).zip(variants_tab.clone()).map(|(axis, tab)| (tab, VariantsIn::new(axis, window)));
     let mut content = GalleryDock {
         browser,
@@ -201,6 +226,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         layers: inspect_layers,
         variants: variants_in,
         theme: ThemePanels::new(themes, &theme, appearance),
+        themes: theme_list,
+        scope,
         preview: *preview,
         app: mock,
         opened: Vec::new(),
@@ -224,6 +251,15 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
             }
             if let Some(set) = look.set {
                 env.values.set(set);
+            }
+            if let Some(contrast) = look.contrast {
+                env.contrast = contrast.into();
+            }
+            if let Some(density) = look.density {
+                env.density = density;
+            }
+            if let Some(theme) = look.theme {
+                *picked_theme = Some(theme);
             }
         }
         *variants = None;
@@ -269,6 +305,7 @@ impl ShellApp for Gallery {
         let synced = self.library.sync(&mut self.suite, held);
         if let Some(show) = synced.show {
             show.apply(env);
+            self.viewer.root_replaced();
         }
         if let Some(note) = synced.note {
             self.drop_note = Some(note);
@@ -327,7 +364,12 @@ impl ShellApp for Gallery {
             let Viewer { env, themes, theme_list, .. } = &mut self.viewer;
             if let Some(show) = self.library.open(&self.suite, &id, theme_list, &mut themes.sessions) {
                 show.apply(env);
+                self.viewer.root_replaced();
             }
+            ui.ctx().request_repaint();
+        }
+        // The root holds the open draft while the toggle is on: an edit of this pass shows in the next one.
+        if self.viewer.sync_root() {
             ui.ctx().request_repaint();
         }
         self.announce(ui.ctx());
