@@ -2136,14 +2136,12 @@ impl KeptComments {
 /// Whether markup holding element `q` can be kept as read. Pictures, shapes and text boxes can
 /// (their text is a story of its own, kept while it is as read: see `KeptComments`), and
 /// embedded objects (a formula's text and a chart's data are the paragraph's, an object's files
-/// are kept with it), plugins and floating frames; form controls (named afresh in the forms)
-/// can't, nor
-/// marks that pair up with others elsewhere by ids the writer gives (comments and tracked
-/// changes are paired apart). Bookmarks can: their names are kept, so either end may be
-/// written as read and the other from the model.
+/// are kept with it), plugins and floating frames, and form controls (the file's forms are kept
+/// as read, and the ids it gave its controls stay); marks that pair up with others elsewhere by
+/// ids the writer gives (comments and tracked changes are paired apart) can't. Bookmarks can:
+/// their names are kept, so either end may be written as read and the other from the model.
 fn keepable(q: &str) -> bool {
-    !(q == "draw:control"
-        || q.starts_with("office:annotation")
+    !(q.starts_with("office:annotation")
         || q.starts_with("text:change")
         || q.starts_with("form:")
         || (q.ends_with("-start") || q.ends_with("-end")) && !q.starts_with("text:bookmark-"))

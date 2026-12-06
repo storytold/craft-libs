@@ -1,7 +1,7 @@
 //! Form controls (ODF 1.3 §13): `office:forms` controls placed by `draw:control`, read as
 //! WordCraft content controls and written back as form controls LibreOffice shows.
 
-use crate::text::tests::{NS_T, entry, package, paras};
+use crate::text::tests::{NS_T, entry, export_model, package, paras};
 use crate::text::{export, import, parse};
 use craft_flow::Inline;
 use craft_wordmodel::control::{ControlKind, ListItem};
@@ -64,7 +64,7 @@ fn form_controls_open_as_content_controls() {
 #[test]
 fn content_controls_are_saved_as_form_controls() {
     let doc = import(&package(&doc_xml(), None)).unwrap();
-    let saved = export(&doc).unwrap();
+    let saved = export_model(&doc).unwrap();
     let content = entry(&saved, "content.xml");
     for want in [
         r#"<office:forms form:automatic-focus="false" form:apply-design-mode="false"><form:form form:name="Form""#,
@@ -107,7 +107,7 @@ fn hostile_forms_are_bounded() {
 
 #[test]
 fn controls_keep_their_size() {
-    let saved = export(&import(&package(&doc_xml(), None)).unwrap()).unwrap();
+    let saved = export_model(&import(&package(&doc_xml(), None)).unwrap()).unwrap();
     let content = entry(&saved, "content.xml");
     // Each control 1in × 0.2in, as it was, not sized to its text.
     assert_eq!(content.matches(r#"svg:width="72pt" svg:height="14.4pt""#).count(), 9, "{content}");
@@ -123,7 +123,7 @@ fn buttons_are_kept() {
     // It shows its label, which can't be edited.
     let p = doc.body[0].as_para().unwrap();
     assert!(p.text.contains("Send & close"), "{:?}", p.text);
-    let saved = export(&doc).unwrap();
+    let saved = export_model(&doc).unwrap();
     let c = entry(&saved, "content.xml");
     assert!(
         c.contains(r#"<form:button xml:id="control1" form:id="control1" form:name="Go" form:control-implementation="ooo:com.sun.star.form.component.CommandButton" form:label="Send &amp; close" form:image-position="center"><form:properties><form:property form:property-name="DefaultControl""#),
@@ -145,7 +145,7 @@ fn buttons_are_kept() {
     let made = crate::text::forms::form_xml(&c, "\u{2612}", "control1", 1).unwrap().0;
     assert!(made.starts_with("<form:checkbox "), "{made}");
     // And again: still a button.
-    let again = entry(&export(&import(&saved).unwrap()).unwrap(), "content.xml");
+    let again = entry(&export_model(&import(&saved).unwrap()).unwrap(), "content.xml");
     assert_eq!(again.matches("<form:button ").count(), 1, "{again}");
 }
 
@@ -159,7 +159,7 @@ fn hostile_kept_controls_are_bounded() {
         r#"<office:document-content {NS_T} {NS_F}><office:body><office:text><office:forms><form:form><form:button form:id="a">{deep}</form:button><form:button form:id="b">{wide}</form:button><form:button form:label="no id"/><form:image form:id="c"><form:button form:id="d"/></form:image></form:form></office:forms><text:p><draw:control draw:control="a" svg:width="-1in" svg:height="1e40in"/><draw:control draw:control="b"/><draw:control draw:control="c"/><draw:control draw:control="d"/></text:p></office:text></office:body></office:document-content>"#
     );
     let doc = import(&package(&content, None)).unwrap();
-    let c = entry(&export(&doc).unwrap(), "content.xml");
+    let c = entry(&export_model(&doc).unwrap(), "content.xml");
     // Too long to keep whole: left out; a control inside a kept one is part of it.
     assert_eq!(c.matches("<form:image ").count(), 1, "{c}");
     assert!(!c.contains(r#"office:string-value="vvvv"#), "the over-long button isn't kept");
@@ -167,7 +167,7 @@ fn hostile_kept_controls_are_bounded() {
     let content = format!(
         r#"<office:document-content {NS_T} {NS_F}><office:body><office:text><office:forms><form:form><form:button form:id="a" xmlns:odd="urn:x"><odd:thing/></form:button><form:button form:id="b" odd:attr="1"/><form:button form:id="c"><office:event-listeners><script:event-listener script:language="ooo:script" script:event-name="dom:click" xlink:href="vnd.sun.star.script:x"/></office:event-listeners></form:button></form:form></office:forms><text:p><draw:control draw:control="a"/><draw:control draw:control="b"/><draw:control draw:control="c"/></text:p></office:text></office:body></office:document-content>"#
     );
-    let c = entry(&export(&import(&package(&content, None)).unwrap()).unwrap(), "content.xml");
+    let c = entry(&export_model(&import(&package(&content, None)).unwrap()).unwrap(), "content.xml");
     assert_eq!(c.matches("<form:button ").count(), 1, "{c}");
     assert!(c.contains("<script:event-listener "), "{c}");
 }
@@ -179,7 +179,7 @@ fn hidden_controls_are_kept() {
     let content = format!(
         r#"<office:document-content {NS_T} {NS_F}><office:body><office:text><office:forms><form:form form:name="Form">{hidden}<form:text form:name="Name" form:id="control2"/></form:form></office:forms><text:p>Name <draw:control draw:control="control2"/></text:p></office:text></office:body></office:document-content>"#
     );
-    let saved = export(&import(&package(&content, None)).unwrap()).unwrap();
+    let saved = export_model(&import(&package(&content, None)).unwrap()).unwrap();
     let c = entry(&saved, "content.xml");
     assert!(
         c.contains(r#"<form:hidden xml:id="hidden0" form:id="hidden0" form:name="Source" form:value="web &amp; mail"><form:properties><form:property form:property-name="Tag""#),
@@ -187,13 +187,13 @@ fn hidden_controls_are_kept() {
     );
     // Its id doesn't clash with the text control's, and it survives another save.
     assert_eq!(c.matches(r#"form:id="control1""#).count(), 1, "{c}");
-    let again = entry(&export(&import(&saved).unwrap()).unwrap(), "content.xml");
+    let again = entry(&export_model(&import(&saved).unwrap()).unwrap(), "content.xml");
     assert_eq!(again.matches("<form:hidden ").count(), 1, "{again}");
     // Only hidden controls: still written.
     let only = format!(
         r#"<office:document-content {NS_T} {NS_F}><office:body><office:text><office:forms><form:form>{hidden}</form:form></office:forms><text:p>x</text:p></office:text></office:body></office:document-content>"#
     );
-    let c = entry(&export(&import(&package(&only, None)).unwrap()).unwrap(), "content.xml");
+    let c = entry(&export_model(&import(&package(&only, None)).unwrap()).unwrap(), "content.xml");
     assert!(c.contains("<office:forms") && c.contains("<form:hidden "), "{c}");
 }
 
@@ -214,11 +214,11 @@ fn controls_keep_their_place_on_the_line_and_a_text_area_its_lines() {
         .filter_map(|o| if let craft_wordmodel::para::InlineObject::ControlStart { control } = o { Some(control.form_raise) } else { None })
         .collect();
     assert!(!raises.is_empty() && raises.iter().all(|r| r.is_some_and(|v| (v + 14.4).abs() < 0.01)), "{raises:?}");
-    let out = entry(&export(&doc).unwrap(), "content.xml");
+    let out = entry(&export_model(&doc).unwrap(), "content.xml");
     assert!(out.contains(r#"style:vertical-pos="from-top" style:vertical-rel="baseline""#) && out.contains(r#"svg:y="0pt""#), "{out}");
     assert!(out.contains(r#"form:property-name="MultiLine" office:value-type="boolean" office:boolean-value="true""#), "{out}");
     // Saved without a raise, a control still says it stands on the baseline.
-    let plain = entry(&export(&import(&package(&doc_xml(), None)).unwrap()).unwrap(), "content.xml");
+    let plain = entry(&export_model(&import(&package(&doc_xml(), None)).unwrap()).unwrap(), "content.xml");
     assert!(plain.contains(r#"style:vertical-pos="top" style:vertical-rel="baseline""#), "{plain}");
 }
 
@@ -245,4 +245,84 @@ fn password_number_time_and_grid_controls_are_kept() {
     // And again.
     let again = entry(&export(&import(&saved).unwrap()).unwrap(), "content.xml");
     assert!(again.contains("<form:password ") && again.contains("<form:grid ") && again.matches("<draw:control ").count() == 4, "{again}");
+}
+
+/// Each control in a paragraph of its own: a label pointing at a text field, a list box and a combo
+/// box that stay open (the list box with two options chosen), and a tri-state check box left
+/// undecided. `id(n)` names the `n`th (from 1) control.
+fn kept_forms_file(id: impl Fn(usize) -> String) -> Vec<u8> {
+    let forms = format!(
+        r#"<office:forms><form:form form:name="Order"><form:fixed-text form:name="Caption" xml:id="{0}" form:id="{0}" form:label="Item" form:for="{1}"/><form:text form:name="Item" xml:id="{1}" form:id="{1}" form:current-value="Bolt"/><form:listbox form:name="Sizes" xml:id="{2}" form:id="{2}" form:dropdown="false" form:multiple="true"><form:option form:label="S" form:current-selected="true" form:selected="true"/><form:option form:label="M"/><form:option form:label="L" form:current-selected="true" form:selected="true"/></form:listbox><form:checkbox form:name="Gift" xml:id="{3}" form:id="{3}" form:is-tristate="true" form:current-state="unknown" form:state="checked"/><form:combobox form:name="Colour" xml:id="{4}" form:id="{4}" form:dropdown="false" form:current-value="Red"><form:item form:label="Red"/><form:item form:label="Blue"/></form:combobox></form:form></office:forms>"#,
+        id(1),
+        id(2),
+        id(3),
+        id(4),
+        id(5)
+    );
+    let anchor = |id: &str| format!(r#"<draw:control text:anchor-type="as-char" svg:width="1in" svg:height="0.3in" draw:control="{id}"/>"#);
+    let body: String = (1..=5).map(|n| format!("<text:p>Row {}</text:p>", anchor(&id(n)))).collect();
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_F}><office:body><office:text>{forms}{body}</office:text></office:body></office:document-content>"#
+    );
+    package(&content, None)
+}
+
+#[test]
+fn a_save_that_edits_nothing_keeps_the_ids_and_settings_of_the_files_controls() {
+    let names = ["caption", "item", "sizes", "gift", "colour"];
+    let saved = export(&import(&kept_forms_file(|n| names[n - 1].to_string())).unwrap()).unwrap();
+    let c = entry(&saved, "content.xml");
+    // The label still points at the field it named, which still has its id.
+    assert!(c.contains(r#"form:for="item""#), "{c}");
+    assert!(c.contains(r#"form:id="item""#), "{c}");
+    // Open lists stay open, both chosen options stay chosen, and the box is still undecided.
+    assert_eq!(c.matches(r#"form:dropdown="false""#).count(), 2, "{c}");
+    assert_eq!(c.matches(r#"form:selected="true""#).count(), 2, "{c}");
+    assert!(c.contains(r#"form:current-state="unknown""#), "{c}");
+    assert!(c.contains(r#"form:state="checked""#), "{c}");
+}
+
+#[test]
+fn a_control_written_from_the_model_does_not_take_the_id_of_one_shown_as_read() {
+    // Named as WordCraft names its own, so that a new one would take the next of these.
+    let mut doc = import(&kept_forms_file(|n| format!("control{n}"))).unwrap();
+    // The text field's paragraph is written from the model, the others as read.
+    doc.insert_text(&craft_wordmodel::Pos::body(1, 0), "Edited ", &Default::default()).unwrap();
+    let c = entry(&export(&doc).unwrap(), "content.xml");
+    let ids: Vec<&str> = c.split("<form:").skip(1).filter_map(|e| e.split("form:id=\"").nth(1)?.split('"').next()).collect();
+    let mut unique = ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(ids.len(), unique.len(), "an id is used twice: {ids:?}");
+    // And every anchor names a control that is there.
+    for anchor in c.split("draw:control=\"").skip(1).filter_map(|a| a.split('"').next()) {
+        assert!(ids.contains(&anchor), "{anchor} names no control: {ids:?}");
+    }
+    assert_eq!(c.matches("<draw:control ").count(), 5, "{c}");
+}
+
+#[test]
+fn several_controls_written_from_the_model_each_take_an_id_of_their_own() {
+    let mut doc = import(&kept_forms_file(|n| format!("control{n}"))).unwrap();
+    for para in [1, 2] {
+        doc.insert_text(&craft_wordmodel::Pos::body(para, 0), "Edited ", &Default::default()).unwrap();
+    }
+    let c = entry(&export(&doc).unwrap(), "content.xml");
+    let ids: Vec<&str> = c.split("<form:").skip(1).filter_map(|e| e.split("form:id=\"").nth(1)?.split('"').next()).collect();
+    let mut unique = ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(ids.len(), unique.len(), "an id is used twice: {ids:?}");
+}
+
+#[test]
+fn a_control_id_is_found_when_an_attribute_value_holds_a_greater_than_sign() {
+    let forms = r#"<office:forms><form:form><form:text form:name="A > B" xml:id="item" form:id="item"/></form:form></office:forms>"#;
+    assert!(crate::text::kept::form_control_ids(forms).contains("item"));
+}
+
+#[test]
+fn a_control_anchor_may_be_followed_by_a_line_break() {
+    let ids = crate::text::kept::control_ids("<text:p><draw:control\ndraw:control=\"item\"/></text:p>");
+    assert!(ids.contains("item"), "{ids:?}");
 }
